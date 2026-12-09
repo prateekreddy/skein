@@ -771,7 +771,7 @@ fn a_fenced_server_shows_the_owner_and_writes_nothing_to_the_volume() {
         .unwrap()
         .contains("fleet-owner claim"));
 
-    for page in ["/", "/v2", "/vendor/fence.js"] {
+    for page in ["/", "/v2", "/next", "/vendor/fence.js"] {
         assert_eq!(http(d.port, "GET", page, Some(TOKEN), "").0, 200, "{page}");
     }
     let (status, body) = http(d.port, "GET", "/api/health", Some(TOKEN), "");

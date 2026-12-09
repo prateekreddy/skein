@@ -1,0 +1,101 @@
+// ---------- the rail ----------
+//
+// Which repos are open and which fold is `railTree` (cockpit/src/rail.mjs); this only draws it.
+const railBody = document.getElementById("railbody");
+function railBoxRow(b) {
+  const on = NX.place === "box" && NX.box === b.name;
+  return `<button type="button" class="rbox${b.open ? " open" : ""}${on ? " on" : ""}" data-box="${esc(b.name)}" title="${esc(b.branch ? `${b.name} · ${b.branch}` : b.name)}">`
+    + `<span class="dot ${b.dot}"></span><span class="bn">${esc(b.name)}</span>`
+    + `<span class="bnote${b.dot === "wait" || b.dot === "attn" ? " wait" : ""}">${esc(b.note)}</span></button>`;
+}
+function renderRail() {
+  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf });
+  const open = tree.repos.filter(l => !l.folded);
+  const folded = tree.repos.filter(l => l.folded);
+  let html = "";
+  for (const l of open) {
+    html += `<button type="button" class="rrepo" data-repo="${esc(l.repo)}" aria-expanded="true">`
+      + `<span class="chev">▾</span><span class="rn">${esc(l.repo || "no repo")}</span>`
+      + `<span class="rc">${l.boxes.length}</span></button>`;
+    html += l.boxes.map(railBoxRow).join("");
+  }
+  if (folded.length) {
+    if (open.length) html += `<div class="rsep"></div>`;
+    html += folded.map(l => `<button type="button" class="rrepo folded" data-repo="${esc(l.repo)}" aria-expanded="false">`
+      + `<span class="chev">▸</span><span class="rn">${esc(l.repo || "no repo")}</span>`
+      + (l.dot ? `<span class="dot ${l.dot}"></span>` : "")
+      + `<span class="rc">${esc(foldedNote(l))}</span></button>`).join("");
+  }
+  if (tree.stopped.boxes.length) {
+    html += `<div class="rsep"></div>`;
+    html += `<button type="button" class="rrepo${tree.stopped.folded ? " folded" : ""}" data-stopped aria-expanded="${!tree.stopped.folded}">`
+      + `<span class="chev">${tree.stopped.folded ? "▸" : "▾"}</span><span class="rn">Stopped boxes</span>`
+      + `<span class="rc">${tree.stopped.boxes.length}</span></button>`;
+    if (!tree.stopped.folded) html += tree.stopped.boxes.map(railBoxRow).join("");
+  }
+  if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
+  railBody.innerHTML = html;
+  const n = NX.queue.length;
+  const count = document.getElementById("inboxcount");
+  count.textContent = String(n);
+  count.hidden = !n;
+  const running = NX.jobs && Array.isArray(NX.jobs.jobs) ? NX.jobs.jobs.length : 0;
+  document.getElementById("fleetnote").textContent = running ? `${running} job${running === 1 ? "" : "s"}` : "";
+}
+railBody.addEventListener("click", e => {
+  const box = e.target.closest("[data-box]");
+  if (box) { openBox(box.dataset.box); return; }
+  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf });
+  if (e.target.closest("[data-stopped]")) {
+    NX.folds[RAIL_STOPPED] = !tree.stopped.folded;
+  } else {
+    const repo = e.target.closest("[data-repo]");
+    if (!repo) return;
+    const line = tree.repos.find(l => l.repo === repo.dataset.repo);
+    if (!line) return;
+    NX.folds[line.repo] = !line.folded;
+  }
+  renderRail();
+  saveView();
+});
+const railFilter = document.getElementById("rfilter");
+railFilter.addEventListener("input", () => { NX.filter = railFilter.value; renderRail(); });
+railFilter.addEventListener("keydown", e => {
+  if (e.key === "Escape") { railFilter.value = ""; NX.filter = ""; renderRail(); railFilter.blur(); }
+  if (e.key === "Enter") {
+    const first = railOrder(railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf }))[0];
+    if (first) openBox(first);
+  }
+});
+for (const el of document.querySelectorAll(".navi[data-place]")) el.addEventListener("click", () => go(el.dataset.place));
+
+// ---------- the gauges at the foot of the rail ----------
+//
+// CPU, memory and disk are the fleet sandbox's, from `/api/fleet/resources` (the current cockpit's
+// `loadResources`). CPU is the load average against the cores until guide 1.2 replaces it with
+// CPU in use. The two Claude limits have no route yet: their rows say so rather than draw a zero.
+const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
+function gaugeLine(key, pct, value, hint, cls = "") {
+  const p = Math.max(0, Math.min(100, pct || 0));
+  return `<div class="gauge${p >= 85 ? " hot" : ""}${cls === "none" ? " none" : ""}" title="${esc(hint)}"><span class="gk">${esc(key)}</span>`
+    + `<span class="gbar"><span class="gfill${cls === "limit" ? " limit" : ""}" style="display:block;width:${p.toFixed(1)}%"></span></span>`
+    + `<span class="gv">${esc(value)}</span></div>`;
+}
+function renderGauges() {
+  const r = NX.res;
+  const pct = (n, d) => d > 0 ? n * 100 / d : 0;
+  const rows = [];
+  if (r && r.cpus) rows.push(gaugeLine("CPU", pct(r.load1, r.cpus), `${Number(r.load1).toFixed(1)}/${r.cpus} cores`,
+    `load average ${Number(r.load1).toFixed(2)} across ${r.cpus} cores`));
+  else rows.push(gaugeLine("CPU", 0, "no reading", "the fleet sandbox has not answered", "none"));
+  if (r && r.mem_total) rows.push(gaugeLine("Mem", pct(r.mem_used, r.mem_total), `${GIB(r.mem_used)}/${GIB(r.mem_total)} GB`,
+    "the fleet sandbox's memory"));
+  else rows.push(gaugeLine("Mem", 0, "no reading", "the fleet sandbox has not answered", "none"));
+  if (r && r.disk_total) rows.push(gaugeLine("Disk", pct(r.disk_used, r.disk_total), `${GIB(r.disk_used)}/${GIB(r.disk_total)} GB`,
+    "the filesystem holding every box's checkout"));
+  else rows.push(gaugeLine("Disk", 0, "no reading", "the fleet sandbox has not answered", "none"));
+  const noLimit = "skein does not read the Claude limits yet";
+  rows.push(gaugeLine("5 h", 0, "not read", noLimit, "none"));
+  rows.push(gaugeLine("Week", 0, "not read", noLimit, "none"));
+  document.getElementById("gauges").innerHTML = rows.join("");
+}

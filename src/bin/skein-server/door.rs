@@ -14,9 +14,9 @@ use super::*;
 /// state read, nothing mutated. `/` is here so an unauthenticated visitor gets a page that can
 /// explain itself instead of a bare 401, and so `?t=` has somewhere to land.
 fn open_to_all(path: &str) -> bool {
-    // `/v2` for the same reason as `/`: it is the same bytes for every fleet, it reads no state, and
-    // it is where `?t=` lands. An unauthenticated visitor gets a page that can explain itself.
-    path == "/" || path == "/v2" || path.starts_with("/vendor/")
+    // `/v2` and `/next` for the same reason as `/`: each is the same bytes for every fleet, reads no
+    // state, and is where `?t=` lands. An unauthenticated visitor gets a page that can explain itself.
+    path == "/" || path == "/v2" || path == "/next" || path.starts_with("/vendor/")
 }
 
 /// The whole cockpit, when the auth-off switch is set where it is refused (SKEIN-962).
@@ -124,6 +124,11 @@ pub(super) async fn index(Query(q): Query<HashMap<String, String>>) -> Response 
 /// item. A surface that is 90% ported and cut over is worse than one that is 60% ported and not.
 pub(super) async fn board_v2(Query(q): Query<HashMap<String, String>>) -> Response {
     page(&q, "/v2", V2)
+}
+
+/// The new cockpit (SKEIN-1587), beside the current one until the swap, for the reason `/v2` is.
+pub(super) async fn next_cockpit(Query(q): Query<HashMap<String, String>>) -> Response {
+    page(&q, "/next", NEXT)
 }
 
 /// One page, one session exchange.

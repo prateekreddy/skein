@@ -1,0 +1,71 @@
+// ---------- the command palette ----------
+//
+// The current cockpit's palette (src/web/app/panels.js), with its matching moved to
+// cockpit/src/palette.mjs. ⌘K opens it from anywhere, a terminal included.
+const pal = document.getElementById("pal");
+const palInput = document.getElementById("pal-input");
+const palList = document.getElementById("pal-list");
+let palItems = [], palSel = 0;
+function palCommands() {
+  const places = [
+    { sec: "Places", label: "Inbox", meta: NX.queue.length ? `${NX.queue.length} need you` : "", run: () => go("inbox") },
+    { sec: "Places", label: "Fleet", run: () => go("fleet") },
+    { sec: "Places", label: "Settings", run: () => go("settings") },
+  ];
+  const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
+    sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),
+  }));
+  const acts = [{ sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() }];
+  if (NX.place === "box" && NX.box) {
+    const name = NX.box;
+    acts.unshift({ sec: "Actions", label: `Close the tab for ${name}`, run: () => closeBox(name) });
+  }
+  return [...boxes, ...places, ...acts];
+}
+function openPalette() {
+  pal.classList.add("open");
+  pal.setAttribute("aria-hidden", "false");
+  palInput.value = "";
+  renderPal("");
+  palInput.focus();
+}
+function closePalette() {
+  pal.classList.remove("open");
+  pal.setAttribute("aria-hidden", "true");
+  const s = NX.place === "box" ? terms.get(NX.box) : null;
+  if (s) s.term.focus();
+}
+function renderPal(q) {
+  palItems = paletteMatches(palCommands(), q);
+  palSel = 0;
+  let html = "", lastSec = null;
+  palItems.forEach((c, i) => {
+    if (c.sec !== lastSec) { html += `<div class="pal-sec">${esc(c.sec)}</div>`; lastSec = c.sec; }
+    html += `<div class="pal-item${i === 0 ? " on" : ""}" data-i="${i}">`
+      + (c.dot ? `<span class="dot ${c.dot}"></span>` : `<span class="dot" style="background:transparent"></span>`)
+      + `<span class="lbl">${esc(c.label)}</span>${c.meta ? `<span class="meta">${esc(c.meta)}</span>` : ""}</div>`;
+  });
+  palList.innerHTML = html || `<div class="pal-sec">no matches</div>`;
+}
+function setPalSel(i) {
+  palSel = i;
+  for (const el of palList.querySelectorAll(".pal-item")) el.classList.toggle("on", +el.dataset.i === i);
+  palList.querySelector(".pal-item.on")?.scrollIntoView({ block: "nearest" });
+}
+function runPal() {
+  const c = palItems[palSel];
+  if (!c) return;
+  closePalette();
+  c.run();
+}
+palList.addEventListener("mousemove", e => { const el = e.target.closest(".pal-item"); if (el) setPalSel(+el.dataset.i); });
+palList.addEventListener("click", e => { const el = e.target.closest(".pal-item"); if (el) { setPalSel(+el.dataset.i); runPal(); } });
+palInput.addEventListener("input", () => renderPal(palInput.value));
+palInput.addEventListener("keydown", e => {
+  if (e.key === "ArrowDown") { e.preventDefault(); setPalSel(Math.min(palSel + 1, palItems.length - 1)); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); setPalSel(Math.max(palSel - 1, 0)); }
+  else if (e.key === "Enter") { e.preventDefault(); runPal(); }
+  else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+});
+pal.addEventListener("mousedown", e => { if (e.target === pal) closePalette(); });
+document.getElementById("palbtn").addEventListener("click", openPalette);

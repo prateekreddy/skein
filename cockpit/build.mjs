@@ -23,11 +23,13 @@
 // Both outputs are committed, because the binary embeds them (`src/cockpit.rs`) and `cargo build`
 // does not run node. So edit `src/web/app/`, never `src/web/index.html`, then run this.
 //
-//   node cockpit/build.mjs           rewrite the bundle and the page
-//   node cockpit/build.mjs --check   fail if either committed output is not what its sources build
+// The new cockpit at `/next` is built the same way from `src/web/next/` into `src/web/next.html`.
+//
+//   node cockpit/build.mjs           rewrite the bundle and both pages
+//   node cockpit/build.mjs --check   fail if any committed output is not what its sources build
 
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -35,6 +37,12 @@ const src = join(here, "src");
 const bundle = join(here, "..", "src", "web", "vendor", "cockpit.js");
 const app = join(here, "..", "src", "web", "app");
 const pageOut = join(here, "..", "src", "web", "index.html");
+// The new cockpit (SKEIN-1587), served at `/next` beside the page above until the swap. Its own
+// folder and its own shell, under the same rule: every file in `src/web/next/` is included by its
+// shell exactly once. The two pages share nothing but the bundle, so neither folder's rule can be
+// satisfied by a file in the other.
+const next = join(here, "..", "src", "web", "next");
+const nextOut = join(here, "..", "src", "web", "next.html");
 
 // A whole line and nothing else, so a directive cannot hide inside a longer comment and a real
 // comment cannot be mistaken for one unless it is spelled exactly like this.
@@ -69,20 +77,21 @@ export function build() {
   return parts.join("\n") + "\n";
 }
 
-// The page: `shell.html` with every include line replaced by the named part, verbatim.
+// A page: `<dir>/shell.html` with every include line replaced by the named part, verbatim.
 //
-// Every file in `src/web/app/` must be named by the shell exactly once, and every part must end in a
+// Every file in the page's folder (`src/web/app/` for `/`, `src/web/next/` for `/next`) must be named by the shell exactly once, and every part must end in a
 // newline. A part nothing includes is code that is not served while it reads as if it were; a part
 // included twice runs twice; and a part without its final newline would glue its last line to the
 // shell's next one. Each of those is refused rather than built.
-export function buildPage() {
-  const shell = readFileSync(join(app, "shell.html"), "utf8");
-  const parts = readdirSync(app).filter(f => f !== "shell.html").sort();
+export function buildPage(dir = app) {
+  const where = `src/web/${basename(dir)}`;
+  const shell = readFileSync(join(dir, "shell.html"), "utf8");
+  const parts = readdirSync(dir).filter(f => f !== "shell.html").sort();
   const used = new Set();
   const out = [];
   const lines = shell.split("\n");
   // The shell ends in a newline, so the last element is empty and is not a line of its own.
-  if (lines.pop() !== "") throw new Error("src/web/app/shell.html does not end in a newline");
+  if (lines.pop() !== "") throw new Error(`${where}/shell.html does not end in a newline`);
   for (const line of lines) {
     const m = INCLUDE.exec(line);
     if (!m) {
@@ -90,16 +99,16 @@ export function buildPage() {
       continue;
     }
     const name = m[1];
-    if (!parts.includes(name)) throw new Error(`shell.html includes ${name}, and src/web/app has no such file`);
-    if (used.has(name)) throw new Error(`shell.html includes ${name} twice`);
+    if (!parts.includes(name)) throw new Error(`${where}/shell.html includes ${name}, and ${where} has no such file`);
+    if (used.has(name)) throw new Error(`${where}/shell.html includes ${name} twice`);
     used.add(name);
-    const text = readFileSync(join(app, name), "utf8");
-    if (!text.endsWith("\n")) throw new Error(`src/web/app/${name} does not end in a newline`);
+    const text = readFileSync(join(dir, name), "utf8");
+    if (!text.endsWith("\n")) throw new Error(`${where}/${name} does not end in a newline`);
     out.push(text);
   }
   const unused = parts.filter(p => !used.has(p));
   if (unused.length) {
-    throw new Error(`src/web/app/ has ${unused.join(", ")}, which shell.html never includes, so it is not served`);
+    throw new Error(`${where}/ has ${unused.join(", ")}, which its shell.html never includes, so it is not served`);
   }
   return out.join("");
 }
@@ -117,6 +126,12 @@ function main() {
       "src/web/index.html is not what src/web/app/ builds — a part was edited without a rebuild, or\n" +
         "the page was edited by hand. Edit src/web/app/, never src/web/index.html",
     ],
+    [
+      nextOut,
+      buildPage(next),
+      "src/web/next.html is not what src/web/next/ builds — a part was edited without a rebuild, or\n" +
+        "the page was edited by hand. Edit src/web/next/, never src/web/next.html",
+    ],
   ];
   if (process.argv.includes("--check")) {
     let stale = false;
@@ -131,7 +146,10 @@ function main() {
       }
     }
     if (stale) process.exit(1);
-    console.log("the cockpit bundle is what cockpit/src builds, and the page is what src/web/app builds");
+    console.log(
+      "the cockpit bundle is what cockpit/src builds, and each page is what its folder builds " +
+        "(src/web/app, src/web/next)"
+    );
   } else {
     for (const [path, built] of outputs) {
       writeFileSync(path, built);

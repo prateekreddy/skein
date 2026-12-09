@@ -34,7 +34,7 @@ use std::io::{Read, Write};
 use std::time::Duration;
 use tokio_stream::StreamExt;
 
-use skein::cockpit::{INDEX, V2};
+use skein::cockpit::{INDEX, NEXT, V2};
 
 mod agents;
 mod asks;
@@ -368,6 +368,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/", get(index))
         // Beside `/`, not instead of it: the cutover is its own change, and a reversible one.
         .route("/v2", get(board_v2))
+        // The new cockpit (SKEIN-1587), beside `/` until the swap.
+        .route("/next", get(next_cockpit))
         .route("/vendor/xterm.js", get(|| asset("xterm.min.js")))
         .route("/vendor/xterm.css", get(|| asset("xterm.min.css")))
         .route("/vendor/addon-fit.js", get(|| asset("addon-fit.min.js")))
@@ -1420,10 +1422,11 @@ mod cockpit_routes {
     /// change. It survived because this list named only the two HTML files, and two tests asserted
     /// the broken string rather than the route table. One list, used by both gates, so the bundle
     /// cannot fall out of one of them.
-    fn scanned() -> [(&'static str, &'static str); 4] {
+    fn scanned() -> [(&'static str, &'static str); 5] {
         [
             ("src/web/index.html", include_str!("../../web/index.html")),
             ("src/web/v2.html", include_str!("../../web/v2.html")),
+            ("src/web/next.html", include_str!("../../web/next.html")),
             (
                 "src/web/vendor/cockpit.js",
                 include_str!("../../web/vendor/cockpit.js"),

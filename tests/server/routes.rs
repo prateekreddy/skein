@@ -137,6 +137,37 @@ fn server_serves_ui_vendor_and_guards_routes() {
         "the session cookie is reachable from script"
     );
 
+    // The new cockpit (SKEIN-1587), served the same way: the page, uncached, and a token offered
+    // to it exchanged for a session that lands back on it.
+    let (st, next) = http_get(&addr, "/next");
+    assert_eq!(st, 200, "the new cockpit is not served");
+    assert!(
+        next.contains("/vendor/cockpit.js") && next.contains("id=\"rail\""),
+        "/next is not the new cockpit: {}",
+        &next[..next.len().min(400)]
+    );
+    assert!(
+        next.to_ascii_lowercase()
+            .contains("cache-control: no-store"),
+        "a cached new cockpit outlives the binary its API belongs to"
+    );
+    // Open to a visitor with no session yet, like `/`: the `?t=` link a person is handed is exactly
+    // such a visit, and a 401 there would leave them nowhere to land.
+    let (st, _) = http_get_unauthenticated(&addr, "/next");
+    assert_eq!(
+        st, 200,
+        "/next refuses a visitor who has not got a session yet"
+    );
+    let (st, exchanged) = http_get(&addr, &format!("/next?t={API_TOKEN}"));
+    assert_eq!(
+        st, 303,
+        "the token offered to /next was not exchanged for a session"
+    );
+    assert!(
+        exchanged.to_ascii_lowercase().contains("location: /next"),
+        "the session exchange sent the visitor away from /next: {exchanged}"
+    );
+
     // The four vendor URLs are unchanged — the code behind them moved to the generated table, and
     // "unchanged" is the whole claim of that move.
     for (path, ct) in [

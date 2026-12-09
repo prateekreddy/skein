@@ -1,0 +1,24 @@
+/* The visual tokens, as src/web/app/cockpit.css's :root has them (SKEIN-1587). Copied rather than
+   included: each page's folder is built under its own "every file included once" rule, and the old
+   folder is deleted at the swap, at which point this copy is the only one. Change a token in both
+   until then. */
+  :root {
+    /* surfaces: darkest → lightest */
+    --bg:#0a0c0f; --inset:#06080a; --panel:#13161b; --elevated:#1a1e25; --overlay:#212733;
+    --card:#13161b;                       /* alias of --panel */
+    /* hairlines & borders: subtle → strong */
+    --line:#1f252d; --border:#1a1f26; --border-2:#2a313a; --border-3:#3b434d;
+    /* text: brightest → faintest */
+    --text:#e8edf3; --fg:#e8edf3; --text-2:#b4bec9; --dim:#828d99; --faint:#7b8590;
+    /* accent (periwinkle — the one chromatic identity, used with restraint) */
+    --accent:#7d80f2; --accent-2:#9fa2f8; --accent-bg:rgba(125,128,242,.12);
+    /* state — functional colour only; shared by dot, pill, tab, chip */
+    --attn:#f85149; --waiting:#e3b341; --working:#58a6ff; --done:#3fb950; --idle:#828d99; --stale:#3b434c;
+    --error:#f0883e; /* API failure — a hot amber, distinct from the attn-red "needs you" and yellow "waiting" */
+    --dur-fast:100ms; --dur:150ms; --dur-med:240ms; --ease:cubic-bezier(.2,0,0,1);
+    --radius:10px; --radius-sm:7px;
+    /* type: mono carries identifiers & structural labels (it's terminal-native and the names ARE
+       git strings); grotesk carries prose (headlines, tasks, empty states). */
+    --mono:ui-monospace,"JetBrains Mono","SF Mono","Cascadia Code",Menlo,monospace;
+    --ui:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Roboto,sans-serif;
+  }

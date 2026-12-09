@@ -43,6 +43,13 @@ pub const INDEX: &str = include_str!("web/index.html");
 /// the gate that decides when `/` becomes this, and until then both are shipped.
 pub const V2: &str = include_str!("web/v2.html");
 
+/// The new cockpit (SKEIN-1587), served at `/next` beside the current one until the swap.
+///
+/// Assembled from `src/web/next/` by `cockpit/build.mjs` and committed, like [`INDEX`]: edit the
+/// parts, not this file. Its own folder rather than a mode of the old page, for the reason [`V2`]
+/// is: the two are meant to diverge, and at the swap `/` serves this and `src/web/app/` goes.
+pub const NEXT: &str = include_str!("web/next.html");
+
 /// The cockpit's pure functions, built from `cockpit/src` by `cockpit/build.mjs`.
 ///
 /// Embedded like the vendored scripts, because it is the same kind of thing: bytes the page needs.
@@ -1106,6 +1113,90 @@ mod tests {
             V2.contains("href=\"/\""),
             "there is no way back to the old board"
         );
+    }
+
+    /// The new cockpit at `/next` (SKEIN-1587) speaks the server's words: the terminal socket and
+    /// its resize frame, the stream's event names, and the routes its rail and placeholders read.
+    ///
+    /// A wire join, so a string match is what can make it. Each fails on renaming one side: a
+    /// resize frame of another shape leaves every box at 100x30, an event name the stream does not
+    /// send leaves the rail frozen, and a route the page no longer asks leaves a view empty.
+    #[test]
+    fn the_next_cockpit_listens_and_resizes_in_the_words_the_server_uses() {
+        for event in ["snapshot", "changed", "behind"] {
+            assert!(
+                NEXT.contains(&format!("\"{event}\"")),
+                "/next ignores the {event} event, so its rail stops updating without saying so"
+            );
+        }
+        assert!(
+            NEXT.contains("JSON.stringify({ resize: { cols: s.term.cols, rows: s.term.rows } })"),
+            "the resize frame on /next is not the shape the terminal route reads"
+        );
+        assert!(NEXT.contains("/api/boxes/${encodeURIComponent(name)}/terminal?agent="));
+        for route in [
+            "\"/api/boxes\"",
+            "\"/api/queue\"",
+            "\"/api/repos\"",
+            "\"/api/fleet/resources\"",
+            "\"/api/fleet/jobs\"",
+            "\"/api/events\"",
+        ] {
+            assert!(NEXT.contains(route), "/next no longer asks {route}");
+        }
+        // The rows the rail and the Inbox draw, by the names the server serialises them under.
+        for field in ["r.waiting_secs", "r.headline", "body.waiting"] {
+            assert!(NEXT.contains(field), "/next does not read `{field}`");
+        }
+    }
+
+    /// `/next` is one self-contained document that takes its decisions from the bundle.
+    ///
+    /// Fails on: a `<script>` left open, a CDN, the fence banner's script dropped, or the rail's
+    /// grouping or the palette's matching reimplemented in the page instead of called from
+    /// `cockpit/src` (where `cockpit/test/rail.test.mjs` and `palette.test.mjs` test them).
+    #[test]
+    fn the_next_cockpit_is_one_self_contained_document() {
+        assert_eq!(
+            NEXT.matches("<script").count(),
+            NEXT.matches("</script>").count(),
+            "unbalanced <script> tags silently blank the page"
+        );
+        assert!(NEXT.trim_end().ends_with("</html>"));
+        assert!(
+            !NEXT.contains("cdn."),
+            "the cockpit must work with no network"
+        );
+        for asset in [
+            "/vendor/cockpit.js",
+            "/vendor/xterm.js",
+            "/vendor/xterm.css",
+            "/vendor/addon-fit.js",
+            "/vendor/fence.js",
+        ] {
+            assert!(NEXT.contains(asset), "/next does not load {asset}");
+        }
+        for called in [
+            "railTree(",
+            "railOrder(",
+            "foldedNote(",
+            "paletteMatches(",
+            "tabShortcutFor(",
+            "shortcutFor(",
+            "groupOf",
+        ] {
+            assert!(NEXT.contains(called), "/next does not call {called})");
+        }
+        for copy in [
+            "function railTree",
+            "function paletteFuzzy",
+            "function groupOf",
+        ] {
+            assert!(
+                !NEXT.contains(copy),
+                "/next reimplements `{copy}` instead of calling the bundle's"
+            );
+        }
     }
 
     /// The committed bundle is what `cockpit/src` builds, and the committed page is what
