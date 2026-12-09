@@ -1,0 +1,232 @@
+// The Inbox at /next: everything waiting on the owner, and how each is answered (SKEIN-1589).
+//
+// **No order of its own.** The items are `/api/queue`'s rows in the server's order
+// (`queue::who_needs_you`, one comparator); this only chooses which rows are the owner's to answer
+// and says, for each, what the answers are and what each one sends. The page draws and sends.
+//
+// **What an answer sends is what the page showed.** Every answer route takes the fields the card
+// was drawn from and decides on those, not on a re-read, because a box can rewrite its request
+// between the render and the press. So a request's answers are built from its own record — the
+// question's text and options, the package list, the repository — as `/api/fleet/asks`,
+// `/api/fleet/substrate` and `/api/fleet/git-grants` returned it, matched to its row by box and id.
+// A row whose record has not been read yet has no answers rather than answers built from a guess.
+//
+// **Every word a box wrote is escaped by the page**: the question, its options, the packages, the
+// repository, the reason and the box's name are all the box's, and nothing here formats them.
+
+// A row's kind: the tag drawn on it and what answers it. `box` rows are the agent's own dialog on
+// its screen, which only its terminal can take.
+const INBOX_KINDS = {
+  "question": "Question",
+  "package": "Package",
+  "git-write": "Write access",
+  "disk": "Disk",
+  "setup": "Failed check",
+};
+
+// The rows that are the owner's to answer, in the server's order, each made an item.
+//
+// Left out: pull requests (the review queue is dropped from the Inbox), and every box row that is
+// not waiting on the owner — a box that finished or is working is the rail's, not the Inbox's.
+export function inboxItems(rows) {
+  const out = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || !r.source) continue;
+    let tag = INBOX_KINDS[r.source];
+    if (r.source === "box") {
+      if (r.need !== "you" || !r.name) continue;
+      tag = r.blocked === "permission" ? "Permission" : r.blocked === "question" ? "Question" : "Needs you";
+    } else if (!tag) {
+      continue;
+    }
+    if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
+    out.push({
+      key: inboxKeyOf(r),
+      source: r.source,
+      tag,
+      box: r.source === "setup" ? "" : r.name,
+      check: r.source === "setup" ? r.name : "",
+      repo: r.repo || "",
+      text: r.headline || r.state || "",
+      why: r.why || "",
+      fix: r.fix || "",
+      blocked: r.blocked || "",
+      id: r.id || (r.disk && r.disk.id) || "",
+      asked: r.asked || "",
+      secs: r.waiting_secs === undefined ? null : r.waiting_secs,
+      disk: r.disk || null,
+    });
+  }
+  return out;
+}
+
+// What keeps a selection on the same item across a refresh: the request it was drawn from, or for a
+// row that is no request, what it is about.
+export function inboxKeyOf(r) {
+  const id = r.id || (r.disk && r.disk.id) || "";
+  return `${r.source}/${r.name || ""}/${id || r.blocked || ""}`;
+}
+
+// The record a request row was drawn from, out of the lists the panels read, or null.
+//
+// `lists` is `{ asks, packages, writes }`: `/api/fleet/asks`, `/api/fleet/substrate`, and
+// `/api/fleet/git-grants`'s `requests`. By box and id together: an id is the box's choice, so two
+// boxes can file the same one.
+export function inboxRecord(item, lists) {
+  if (!item || !lists) return null;
+  const list = { "question": lists.asks, "package": lists.packages, "git-write": lists.writes }[item.source];
+  if (!Array.isArray(list)) return null;
+  return list.find(x => x && x.id === item.id && x.box === item.box) || null;
+}
+
+// What follows each grant of write access: hours to the route, where 0 means no expiry.
+const INBOX_WRITE_GRANTS = [
+  { hours: 1, label: "For 1 hour", note: "Then the box has to ask again" },
+  { hours: 24, label: "For a day", note: "24 hours, the usual grant" },
+  { hours: 0, label: "With no expiry", note: "Until you revoke it, for this box and this repo" },
+];
+
+// The answers an item offers, numbered as the keys that press them: each is
+// `{ label, note, send: { url, body } }`, or `{ label, open: <box> }` for one only the box's
+// terminal can take. `reply` says whether the item also takes a line typed in the owner's own
+// words, and `dismiss` is the quiet answer that is not one of the numbered ones.
+export function inboxAnswers(item, record) {
+  const none = { choices: [], reply: false, dismiss: null };
+  if (!item) return none;
+  const enc = encodeURIComponent;
+  if (item.source === "box") {
+    return { ...none, choices: [{ label: "Open its terminal", note: "Only its terminal can take this answer", open: item.box }] };
+  }
+  if (item.source === "disk") {
+    if (!item.disk || !item.disk.id || !item.disk.mb) return none;
+    const send = approve => ({ url: `/api/boxes/${enc(item.box)}/disk-ask`, method: "POST",
+      body: { id: item.disk.id, mb: Number(item.disk.mb), approve } });
+    return { ...none, choices: [
+      { label: "Approve", note: `Raise its allowance to ${inboxGb(item.disk.mb)}`, send: send(true) },
+      { label: "Deny", note: "Its allowance stays as it is", send: send(false) },
+    ] };
+  }
+  if (!record) return none;
+  if (item.source === "question") {
+    const shown = { box: record.box, question: record.question || "", options: record.options || [] };
+    const send = body => ({ url: `/api/fleet/asks/${enc(record.id)}`, method: "POST", body: { ...shown, ...body } });
+    return {
+      choices: shown.options.map(o => ({ label: o, note: "", send: send({ answer: o }) })),
+      reply: true,
+      dismiss: { label: "Dismiss", send: send({ dismiss: true }) },
+      // The typed line's answer, built the same way (`inboxReply`).
+      send,
+    };
+  }
+  if (item.source === "package") {
+    const shown = { box: record.box, kind: record.kind || "", packages: record.packages || [] };
+    const send = (approve, remember) => ({ url: `/api/fleet/substrate/${enc(record.id)}`, method: "POST",
+      body: { approve, remember, ...shown } });
+    return { ...none, choices: [
+      { label: "Approve", note: "Installed for every box, and again after a rebuild", send: send(true, true) },
+      { label: "Approve once", note: "Installed now; a rebuilt sandbox comes back without it", send: send(true, false) },
+      // A denial never records anything (`decideSubq`'s rule on the current page).
+      { label: "Deny", note: "Nothing is installed", send: send(false, false) },
+    ] };
+  }
+  if (item.source === "git-write") {
+    const shown = { box: record.box, repo: record.repo || "" };
+    const send = (approve, hours) => ({ url: `/api/fleet/git-grants/${enc(record.id)}`, method: "POST",
+      body: { approve, hours, ...shown } });
+    return { ...none, choices: [
+      ...INBOX_WRITE_GRANTS.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours) })),
+      { label: "Deny", note: "The box cannot push there", send: send(false, 24) },
+    ] };
+  }
+  return none;
+}
+
+// The body of a typed answer to a question, or null when there is nothing typed to send.
+export function inboxReply(answers, typed) {
+  const line = String(typed || "").trim();
+  if (!answers || !answers.reply || !line) return null;
+  return answers.send({ answer: line });
+}
+
+function inboxGb(mb) {
+  const gb = Number(mb) / 1024;
+  return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
+}
+
+// Everything decided, newest first, from the same three lists: `{ what, text, box, at }`. A
+// decision whose time cannot be read is left out, since it cannot be placed. Disk asks are not
+// here: no route lists the decided ones.
+export function inboxDecided(lists) {
+  const out = [];
+  const add = (what, text, box, decided) => {
+    const at = new Date(decided || "").getTime();
+    if (Number.isNaN(at)) return;
+    out.push({ what, text, box: box || "", at });
+  };
+  for (const a of (lists && lists.asks) || []) {
+    if (a.state === "answered") add(`Answered "${a.answer || ""}"`, a.question || "", a.box, a.decided);
+    else if (a.state === "dismissed") add("Dismissed", a.question || "", a.box, a.decided);
+  }
+  for (const p of (lists && lists.packages) || []) {
+    const what = { approved: "Approved", installed: "Approved", failed: "Approved", denied: "Denied" }[p.state];
+    if (what) add(what, `${p.kind || "package"} ${(p.packages || []).join(" ")}`.trim(), p.box, p.decided);
+  }
+  for (const w of (lists && lists.writes) || []) {
+    const what = { granted: "Allowed", denied: "Denied" }[w.state];
+    if (what) add(what, `write to ${w.repo || ""}`, w.box, w.decided);
+  }
+  return out.sort((x, y) => y.at - x.at);
+}
+
+// What was decided today, in the reader's own day (`now` is a Date in their zone), newest first.
+export function inboxAnsweredToday(lists, now) {
+  const day = d => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const today = day(now);
+  return inboxDecided(lists).filter(x => day(new Date(x.at)) === today);
+}
+
+// "Leading up to this": the transcript's messages before the ask, as lines of
+// `{ time, who, text }`. The person's own words are "you"; the agent's turn is its text, or the
+// tools it called when it said nothing. One line each, cut at `max` characters: a step, not a page.
+export function inboxSteps(view, max = 160) {
+  const msgs = view && Array.isArray(view.messages) ? view.messages : [];
+  return msgs.filter(m => m && !m.sidechain).map(m => {
+    const said = String(m.text || "").replace(/\s+/g, " ").trim();
+    const tools = Array.isArray(m.tools) ? m.tools.join(", ") : "";
+    let text = m.role === "assistant" ? (said || tools) : said;
+    if (text.length > max) text = text.slice(0, max - 1) + "…";
+    const d = new Date(m.ts || "");
+    const two = n => String(n).padStart(2, "0");
+    return {
+      time: Number.isNaN(d.getTime()) ? "" : `${two(d.getHours())}:${two(d.getMinutes())}`,
+      who: m.role === "assistant" ? "agent" : "you",
+      text,
+    };
+  }).filter(s => s.text);
+}
+
+// The Inbox's keys, as an action, or null. `ctx` is `{ inField, dialogOpen, open }`: inside a text
+// field only Escape is the Inbox's; `open` is whether an item is open as a panel over the list.
+//
+//   j / ↓  next item        k / ↑  previous       1…9  that answer
+//   r      reply field      ↵      open the box   esc  close the panel
+export function inboxKeyFor(e, ctx = {}) {
+  if (!e || e.metaKey || e.ctrlKey || e.altKey || ctx.dialogOpen) return null;
+  if (e.key === "Escape") return ctx.inField || ctx.open ? "close" : null;
+  if (ctx.inField) return null;
+  if (e.key === "j" || e.key === "ArrowDown") return "next";
+  if (e.key === "k" || e.key === "ArrowUp") return "previous";
+  if (e.key === "r") return "reply";
+  if (e.key === "Enter") return "open-box";
+  if (/^[1-9]$/.test(e.key)) return `answer-${e.key}`;
+  return null;
+}
+
+// The key of the item `d` steps from `key` (1 down, -1 up), clamped at the ends; the first item
+// when nothing is selected or the selection is gone.
+export function inboxStep(items, key, d) {
+  if (!items.length) return null;
+  const i = items.findIndex(x => x.key === key);
+  if (i < 0) return items[0].key;
+  return items[Math.max(0, Math.min(items.length - 1, i + d))].key;
+}

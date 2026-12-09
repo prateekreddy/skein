@@ -1,19 +1,286 @@
-// ---------- Inbox (a placeholder for SKEIN-1587) ----------
+// ---------- the Inbox (SKEIN-1589) ----------
 //
-// The rows of `/api/queue` as the server orders them, one line each. The real Inbox — the list
-// beside the selected item, its answers and what led up to it — is guide 1.3.
+// The list of what waits on the owner beside the selected item, its answers and what led up to it.
+// Which rows are items, what each answer sends and what was decided today are cockpit/src/inbox.mjs;
+// this draws them and sends. In a narrow window the item opens as a panel over the list instead
+// (screen 16), and with nothing waiting the list says so and shows what is working and what was
+// answered today (screen 14).
+const IB = {
+  sel: null,            // the selected item's key
+  open: false,          // whether the item is open as a panel over the list (narrow window)
+  lists: { asks: null, packages: null, writes: null },
+  listsAt: 0,
+  listsFor: "",         // the request ids the lists were last read for
+  steps: new Map(),     // item key -> { steps, note } once read, "reading" while it is
+  sending: "",          // the key of the item whose answer is on its way
+  said: "",             // what the last answer's refusal said, shown on its item
+  typed: new Map(),     // item key -> the reply being written, kept across redraws
+};
+const ibEl = document.getElementById("inbox");
+const ibList = document.getElementById("inboxlist");
+const ibDetail = document.getElementById("inboxdetail");
+
+async function loadInboxLists() {
+  const [asks, packages, grants] = await Promise.all([
+    readJson("/api/fleet/asks").catch(() => null),
+    readJson("/api/fleet/substrate").catch(() => null),
+    readJson("/api/fleet/git-grants").catch(() => null),
+  ]);
+  if (Array.isArray(asks)) IB.lists.asks = asks;
+  if (Array.isArray(packages)) IB.lists.packages = packages;
+  if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
+  IB.listsAt = Date.now();
+  renderInbox();
+}
+
+const ibItems = () => inboxItems(NX.queue);
+const ibSelected = items => items.find(i => i.key === IB.sel) || null;
+const ibAge = secs => ageNow(secs, Date.now() - NX.queueAt);
+const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
+
 function renderInbox() {
-  const list = document.getElementById("inboxlist");
-  const n = NX.queue.length;
-  document.getElementById("inboxsub").textContent = n ? `${n} need${n === 1 ? "s" : ""} you` : "";
+  const items = ibItems();
+  const n = items.length;
+  document.title = n ? `(${n}) skein` : "skein";
+  document.getElementById("inboxsub").textContent = n ? `${n} need${n === 1 ? "s" : ""} you` : (NX.queueAt ? "nothing waiting" : "");
+  // A request whose record is not in hand has nothing to press, so the lists are read again when
+  // the set of requests changes, and at most every 20 seconds besides.
+  const ids = items.filter(i => i.id).map(i => i.key).join(" ");
+  if (ids !== IB.listsFor || Date.now() - IB.listsAt > 20000) {
+    IB.listsFor = ids;
+    IB.listsAt = Date.now();
+    loadInboxLists();
+  }
+  if (!ibSelected(items)) {
+    IB.sel = items.length ? items[0].key : null;
+    IB.open = false;
+  }
+  ibEl.classList.toggle("calm", !n);
+  ibEl.classList.toggle("open", IB.open && !!IB.sel);
   if (!n) {
-    list.innerHTML = `<div class="note">${NX.queueAt ? "Nothing needs you." : "Reading what needs you…"}</div>`;
+    ibPut(ibList, NX.queueAt ? ibCalmHtml() : `<div class="note">Reading what needs you…</div>`);
+    ibPut(ibDetail, "");
+    ibDetail.dataset.item = "";
     return;
   }
-  const since = Date.now() - NX.queueAt;
-  list.innerHTML = NX.queue.map(r => `<div class="qrow" data-row="${esc(r.name)}">`
-    + `<span class="qtop"><span class="tag">${esc(r.source || r.need || "")}</span>`
-    + `<span class="from">${esc([r.name, r.repo].filter(Boolean).join(" · "))}</span>`
-    + `<span class="age">${esc(ageNow(r.waiting_secs, since))}</span></span>`
-    + `<span>${esc(r.headline || r.state || "")}</span></div>`).join("");
+  ibPut(ibList, items.map(i => `<button type="button" class="qrow${i.key === IB.sel ? " on" : ""}" data-item="${esc(i.key)}">`
+    + `<span class="qtop"><span class="tag${i.source === "setup" ? " bad" : ""}">${esc(i.tag)}</span>`
+    + `<span class="from">${esc([i.box || i.check, i.repo].filter(Boolean).join(" · "))}</span>`
+    + `<span class="age">${i.secs === null ? "" : esc(ibAge(i.secs))}</span></span>`
+    + `<span class="qtext">${esc(i.text)}</span></button>`).join("")
+    + ibTodayHtml(false));
+  renderInboxDetail(ibSelected(items));
 }
+
+// Screen 14: nothing waiting is said, then what is working and what was decided today.
+function ibCalmHtml() {
+  const since = Date.now() - NX.boxesAt;
+  const working = NX.boxes.filter(b => railDot(b.state, groupOf) === "work");
+  return `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
+    + `<div class="dim">New questions, requests and failed checks appear here as they arrive, and the tab title shows the count.</div></div>`
+    + (working.length ? `<div class="iblock"><div class="ibhead"><span class="lab">Working now</span><span class="dim">${working.length} box${working.length === 1 ? "" : "es"}</span></div>`
+      + working.map(b => `<button type="button" class="irow" data-open="${esc(b.name)}"><span class="dot work"></span>`
+        + `<span class="mono ib-box">${esc(b.name)}</span><span class="dim ib-repo">${esc(b.repo || "")}</span>`
+        + `<span class="ib-what">${esc(b.headline || labelOf(b.state))}</span>`
+        + `<span class="dim">${b.age_secs === undefined || b.age_secs === null ? "" : esc(ageNow(b.age_secs, since))}</span></button>`).join("")
+      + `</div>` : "")
+    + ibTodayHtml(true);
+}
+
+function ibTodayHtml(boxed) {
+  const today = inboxAnsweredToday(IB.lists, new Date());
+  if (!today.length) return "";
+  const rows = today.map(d => `<div class="irow done"><span class="dot"></span>`
+    + `<span class="mono ib-box">${esc(d.box)}</span><span class="ib-what"><span class="ib-did">${esc(d.what)}</span> ${esc(d.text)}</span>`
+    + `<span class="dim">${esc(localStamp(new Date(d.at).toISOString(), true))}</span></div>`).join("");
+  return `<div class="iblock${boxed ? "" : " flat"}" id="inboxtoday"><div class="ibhead"><span class="lab">Answered today</span><span class="dim">${today.length}</span></div>${rows}</div>`;
+}
+
+function renderInboxDetail(item) {
+  if (!item) { ibPut(ibDetail, ""); ibDetail.dataset.item = ""; return; }
+  const record = inboxRecord(item, IB.lists);
+  const answers = inboxAnswers(item, record);
+  const busy = IB.sending === item.key ? " disabled" : "";
+  const b = item.box ? boxNamed(item.box) : null;
+  const head = `<div class="phead idhead"><span class="tag${item.source === "setup" ? " bad" : ""}">${esc(item.tag)}</span>`
+    + (item.box ? `<button type="button" class="idbox" data-open="${esc(item.box)}">${esc(item.box)}</button>` : `<span class="mono">${esc(item.check)}</span>`)
+    + `<span class="dim">${esc([item.repo, b && b.branch, item.secs === null ? "" : `asked ${ibAge(item.secs)}`].filter(Boolean).join(" · "))}</span>`
+    + `<span class="grow"></span>`
+    + (item.box ? `<button type="button" class="btn" data-open="${esc(item.box)}">Open box</button>` : "")
+    + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
+  let body = `<h2 class="idask">${esc(item.text)}</h2>`;
+  if (item.why) body += `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(item.why)}</span></div>`;
+  if (item.fix) body += `<div class="idwhy"><span class="lab">What clears it</span><span class="mono">${esc(item.fix)}</span></div>`;
+  if (item.box && item.asked) body += ibStepsHtml(item);
+  if (answers.choices.length || answers.reply) {
+    body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`
+      + answers.choices.map((c, i) => `<button type="button" class="opt" data-choice="${i}"${busy}>`
+        + `<span class="ot">${i < 9 ? `<kbd>${i + 1}</kbd>` : ""}${esc(c.label)}</span>`
+        + (c.note ? `<span class="on">${esc(c.note)}</span>` : "") + `</button>`).join("")
+      + `</div>`;
+    if (answers.reply) {
+      body += `<div class="idreply"><textarea id="inboxreply" aria-label="Answer in your own words" placeholder="${answers.choices.length ? "Or answer in your own words…" : "Answer in your own words…"}"${busy}>${esc(IB.typed.get(item.key) || "")}</textarea>`
+        + `<button type="button" class="btn primary" data-reply${busy}>Send</button></div>`;
+    }
+    if (answers.dismiss) body += `<div><button type="button" class="btn quiet" data-dismiss${busy}>${esc(answers.dismiss.label)}</button></div>`;
+    body += `</div>`;
+  } else if (item.id && !record && item.source !== "disk") {
+    body += `<div class="dim">${IB.lists.asks === null ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
+  }
+  if (IB.sending === item.key) body += `<div class="dim">Sending…</div>`;
+  if (IB.said && IB.said.key === item.key) body += `<div class="idsaid">${esc(IB.said.text)}</div>`;
+  const facts = b ? `<div class="idfacts"><span class="lab">This box</span>`
+    + ibFact("State", labelOf(b.state)) + ibFact("Repo", b.repo || "") + ibFact("Branch", b.branch || "")
+    + (b.headline ? ibFact("Doing", b.headline) : "") + `</div>` : "";
+  const earlier = item.box ? inboxDecided(IB.lists).filter(d => d.box === item.box).slice(0, 3) : [];
+  const past = earlier.length ? `<div class="idfacts"><span class="lab">Earlier answers to this box</span>`
+    + earlier.map(d => `<span class="idpast">${esc(d.what)} · ${esc(d.text)} <span class="dim">· ${esc(localStamp(new Date(d.at).toISOString()))}</span></span>`).join("")
+    + `</div>` : "";
+  // Not redrawn under someone writing an answer: the stream redraws the page every few seconds,
+  // and a redraw would take the caret out of the field.
+  const writing = document.activeElement && document.activeElement.id === "inboxreply";
+  if (writing && ibDetail.dataset.item === item.key && !IB.sending && !IB.said) return;
+  ibPut(ibDetail, head + `<div class="idbody"><div class="idmain">${body}</div>`
+    + (facts || past ? `<aside class="idside">${facts}${past}</aside>` : "") + `</div>`);
+  ibDetail.dataset.item = item.key;
+}
+// Only when it changed, so a redraw that says the same thing leaves the hover and focus alone.
+const ibDrawn = new WeakMap();
+function ibPut(el, html) {
+  if (ibDrawn.get(el) === html) return;
+  el.innerHTML = html;
+  ibDrawn.set(el, html);
+}
+const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
+
+// "Leading up to this": the last few steps of the box's conversation before it asked, read once
+// per item from the transcript route's `before=` (SKEIN-1590).
+function ibStepsHtml(item) {
+  const got = IB.steps.get(item.key);
+  if (!got) { loadInboxSteps(item); }
+  let inner;
+  if (!got || got === "reading") inner = `<div class="dim idstep">Reading the box's conversation…</div>`;
+  else if (!got.steps.length) inner = `<div class="dim idstep">${esc(got.note || "Nothing in the box's conversation before it asked.")}</div>`;
+  else inner = got.steps.map(s => `<div class="idstep"><span class="t">${esc(s.time)}</span><span class="w">${esc(s.who)}</span><span class="x">${esc(s.text)}</span></div>`).join("");
+  return `<div class="idlead"><span class="lab">Leading up to this</span><div class="idsteps">${inner}</div></div>`;
+}
+async function loadInboxSteps(item) {
+  IB.steps.set(item.key, "reading");
+  let got = { steps: [], note: "Could not read the box's conversation." };
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(item.box)}/transcript?before=${encodeURIComponent(item.asked)}&steps=5`,
+      { headers: { accept: "application/json" } });
+    if (r.ok) {
+      const view = await r.json();
+      got = { steps: inboxSteps(view), note: view.note || "" };
+    }
+  } catch { /* the note above says so */ }
+  IB.steps.set(item.key, got);
+  if (IB.sel === item.key) renderInbox();
+}
+
+// Send one answer. The item stays until the queue no longer has it; a refusal is said on the item,
+// in the server's words, because it is the only way the person learns the card was stale.
+async function ibSend(item, send) {
+  if (!send || IB.sending) return;
+  IB.sending = item.key;
+  IB.said = "";
+  renderInbox();
+  try {
+    const r = await fetch(send.url, { method: send.method, headers: { "content-type": "application/json" }, body: JSON.stringify(send.body) });
+    if (!r.ok) {
+      const why = (await r.text().catch(() => "")).trim();
+      IB.said = { key: item.key, text: why || `Not recorded (HTTP ${r.status}).` };
+    } else {
+      IB.typed.delete(item.key);
+      // The next item takes the selection, so answering down the list is one key after another.
+      const items = ibItems();
+      const i = items.findIndex(x => x.key === item.key);
+      const next = items[i + 1] || items[i - 1];
+      IB.sel = next ? next.key : null;
+      if (!next) IB.open = false;
+    }
+  } catch (e) {
+    IB.said = { key: item.key, text: `Not recorded: ${(e && e.message) || e}` };
+  }
+  IB.sending = "";
+  await Promise.all([loadQueue(), loadInboxLists()]);
+  renderInbox();
+}
+
+function ibAct(item, what) {
+  if (!item) return;
+  const answers = inboxAnswers(item, inboxRecord(item, IB.lists));
+  if (what === "dismiss") return ibSend(item, answers.dismiss && answers.dismiss.send);
+  if (what === "reply") {
+    const field = document.getElementById("inboxreply");
+    const send = inboxReply(answers, field ? field.value : "");
+    if (!send) { if (field) field.focus(); return; }
+    return ibSend(item, send);
+  }
+  const c = answers.choices[what];
+  if (!c) return;
+  if (c.open) openBox(c.open);
+  else ibSend(item, c.send);
+}
+
+function ibSelect(key, open) {
+  IB.sel = key;
+  IB.open = !!open;
+  IB.said = "";
+  renderInbox();
+  const on = ibList.querySelector(".qrow.on");
+  if (on) on.scrollIntoView({ block: "nearest" });
+}
+
+ibList.addEventListener("click", e => {
+  const row = e.target.closest("[data-item]");
+  if (row) { ibSelect(row.dataset.item, ibNarrow()); return; }
+  const box = e.target.closest("[data-open]");
+  if (box) openBox(box.dataset.open);
+});
+ibDetail.addEventListener("click", e => {
+  const item = ibSelected(ibItems());
+  const t = e.target;
+  if (t.closest("[data-close]")) { IB.open = false; renderInbox(); return; }
+  const box = t.closest("[data-open]");
+  if (box) { openBox(box.dataset.open); return; }
+  const c = t.closest("[data-choice]");
+  if (c) { ibAct(item, Number(c.dataset.choice)); return; }
+  if (t.closest("[data-reply]")) { ibAct(item, "reply"); return; }
+  if (t.closest("[data-dismiss]")) ibAct(item, "dismiss");
+});
+ibDetail.addEventListener("input", e => {
+  if (e.target.id === "inboxreply" && IB.sel) IB.typed.set(IB.sel, e.target.value);
+});
+ibDetail.addEventListener("keydown", e => {
+  // ⌘↵ / Ctrl+↵ sends the typed answer; a plain ↵ is a new line.
+  if (e.target.id === "inboxreply" && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    ibAct(ibSelected(ibItems()), "reply");
+  }
+});
+document.addEventListener("keydown", e => {
+  if (NX.place !== "inbox") return;
+  const t = e.target;
+  const inField = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
+  const action = inboxKeyFor(e, { inField, dialogOpen: pal.classList.contains("open"), open: IB.open && ibNarrow() });
+  if (!action) return;
+  const items = ibItems();
+  const item = ibSelected(items);
+  e.preventDefault();
+  if (action === "close") {
+    if (inField) t.blur();
+    else { IB.open = false; renderInbox(); }
+  } else if (action === "next" || action === "previous") {
+    const key = inboxStep(items, IB.sel, action === "next" ? 1 : -1);
+    if (key) ibSelect(key, IB.open);
+  } else if (action === "reply") {
+    const field = document.getElementById("inboxreply");
+    if (field) { if (ibNarrow()) { IB.open = true; renderInbox(); } document.getElementById("inboxreply")?.focus(); }
+  } else if (action === "open-box") {
+    if (item && item.box) openBox(item.box);
+  } else if (action.startsWith("answer-")) {
+    ibAct(item, Number(action.slice(7)) - 1);
+  }
+});
