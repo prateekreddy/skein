@@ -228,6 +228,13 @@ pub struct Job {
     /// class default.
     #[serde(default)]
     pub memory_need_mib: u64,
+    /// The free memory, in MiB, of the reading it was granted against. While the reading the
+    /// schedule sees is still that one, the job's memory is not in it yet: the reading is taken at
+    /// most every 30 s and the queue ticks every 2, so [`schedule`] takes the job's need off the
+    /// free memory itself until a new reading arrives (SKEIN-1572). `None` when it was granted with
+    /// memory unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_reading: Option<u64>,
     /// How many processes skein stopped in its cgroup after it ended: what its command left
     /// running once its wrapper had gone ([`cgroup::stop_leftovers`]).
     #[serde(default)]
@@ -422,6 +429,21 @@ impl Job {
             0 => DEFAULT_CORES,
             n => n,
         }
+    }
+
+    /// The memory it is expected to need, in MiB: [`Job::memory_need_mib`], or its class's
+    /// default in a queue from before the history.
+    fn memory_need(&self) -> u64 {
+        match self.memory_need_mib {
+            0 => class_memory_mib(&self.class),
+            n => n,
+        }
+    }
+
+    /// The memory a running job would give back by ending, in MiB: what its cgroup holds, or,
+    /// before its first reading, what it is expected to need.
+    fn memory_held(&self) -> u64 {
+        self.mem_mib.unwrap_or_else(|| self.memory_need())
     }
 }
 
@@ -907,7 +929,9 @@ fn gb(mib: u64) -> String {
 ///   reading predates this pass, so what this pass grants is added to it. `None`, unread, gates
 ///   nothing;
 /// * the memory free exceeds the job's `memory_need_mib` ([`memory_estimate_mib`], which the tick
-///   sets), less what this pass already granted against.
+///   sets), less what every job granted since the reading was taken is expected to need
+///   ([`Job::mem_reading`]): the reading is refreshed every 30 s and the queue ticks every 2, so
+///   two ticks inside one reading would otherwise grant the same memory twice.
 ///
 /// A job with a `min` starts with fewer than it asked, never fewer than `min`, when that is what
 /// fits.
@@ -919,8 +943,11 @@ fn gb(mib: u64) -> String {
 ///
 /// **What waits behind what.** A job that does not fit for cores holds the cores it waits for:
 /// every job after it waits too, so a big ask is not passed for ever by small ones, and another
-/// repo's job really does get the next freed cores. A job held by memory, or whose box is asked
-/// to free memory, does not hold anything up. Every job left waiting carries its reason. Nothing
+/// repo's job really does get the next freed cores. A job refused for memory holds the jobs
+/// after it too, but only while the memory free and what running jobs hold ([`Job::mem_mib`],
+/// from the last tick) would be enough once they end; one that would not fit even then holds
+/// nothing up and says so (SKEIN-1572). A job whose box is asked to free memory does not hold
+/// anything up. Every job left waiting carries its reason. Nothing
 /// running is ever stopped here.
 pub fn schedule(
     queue: &mut Queue,
@@ -971,7 +998,25 @@ pub fn schedule(
     };
     let mut given: u32 = 0;
     let mut per_repo = cores_by_repo(queue);
-    let mut mem_free = limits.mem_free_mib;
+    // The memory free, less what every job granted since this reading was taken is expected to
+    // need: a stale reading does not have them in it yet (SKEIN-1572).
+    let mut mem_free = limits.mem_free_mib.map(|free| {
+        let since: u64 = queue
+            .jobs
+            .iter()
+            .filter(|j| j.state == "granted" && j.mem_reading == Some(free))
+            .map(Job::memory_need)
+            .sum();
+        free.saturating_sub(since)
+    });
+    // What every running job would give back by ending: what a job refused for memory may yet
+    // have, and so whether it holds the jobs after it.
+    let mut mem_running: u64 = queue
+        .jobs
+        .iter()
+        .filter(|j| j.state == "granted")
+        .map(Job::memory_held)
+        .sum();
     let mut left = waiting_order(queue);
     // The repo of the first job that did not fit for cores, which holds those cores against
     // every job after it.
@@ -995,12 +1040,21 @@ pub fn schedule(
             };
             continue;
         }
-        let need = match job.memory_need_mib {
-            0 => class_memory_mib(&job.class),
-            n => n,
-        };
+        let need = job.memory_need();
         if let Some(have) = mem_free.filter(|&have| have <= need) {
             job.reason = format!("memory: needs ~{} GB, {} GB free", gb(need), gb(have));
+            // Held back while running jobs ending can free what it needs, so newer jobs do not
+            // pass it on every tick for ever; never while even that would not be enough, or a
+            // job that cannot fit would stop every job behind it (SKEIN-1572).
+            match have + mem_running > need {
+                true => held_for = Some(job.repo.clone()),
+                false if mem_running > 0 => job.reason.push_str(&format!(
+                    " and {} GB held by running jobs: it cannot fit while the boxes use what \
+                     they do now",
+                    gb(mem_running)
+                )),
+                false => {}
+            }
             continue;
         }
         let fits = free(granted, used);
@@ -1027,7 +1081,9 @@ pub fn schedule(
         given += give;
         used += give as f64;
         *per_repo.entry(job.repo.clone()).or_default() += give;
+        job.mem_reading = limits.mem_free_mib;
         mem_free = mem_free.map(|m| m.saturating_sub(need));
+        mem_running += need;
     }
     Pool {
         cores: limits.cores,
@@ -2621,6 +2677,141 @@ mod tests {
         assert_eq!(state_of(&q, "w-b1"), "granted", "{q:#?}");
         assert_eq!(state_of(&q, "w-b2"), "waiting", "{q:#?}");
         assert_eq!(find(&q, "w-b2").reason, "memory: needs ~2 GB, 1.5 GB free");
+    }
+
+    /// **A job refused for memory holds newer jobs back while running jobs ending would free
+    /// what it needs, and starts when they do, however many small jobs keep arriving**
+    /// (SKEIN-1572). 2.5 GB free, a running job holding 3 GB: the `ci` job (4 GB) waits, and the
+    /// newer 2 GB job behind it, which fits, waits behind it. Once the running job ends the `ci`
+    /// job starts, and the next small job still waits, now for memory.
+    ///
+    /// What would make it fail: the memory-refused job not setting `held_for` (the sabotage that
+    /// was run: `w-s1` is granted on the first pass, and the `ci` job never sees the memory the
+    /// running job gives back), or the running job's memory not counted as what can free.
+    #[test]
+    fn a_job_waiting_for_memory_holds_newer_jobs_back_while_running_jobs_can_free_it() {
+        let mut ci = job("w-ci", "web", 2, "waiting");
+        ci.class = "ci".into();
+        let mut run = job("r-1", "ops", 2, "granted");
+        run.mem_mib = Some(3072);
+        let mut q = Queue {
+            schema: 1,
+            jobs: vec![run, ci, job("w-s1", "api", 2, "waiting")],
+        };
+        let limits = |free| Limits {
+            mem_free_mib: Some(free),
+            ..machine(16)
+        };
+        schedule(
+            &mut q,
+            limits(2560),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "w-ci"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "w-ci").reason, "memory: needs ~4 GB, 2.5 GB free");
+        assert_eq!(state_of(&q, "w-s1"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "w-s1").reason, "another repo's job goes first");
+
+        // The running job ends and gives its memory back; another small job has arrived.
+        q.jobs[0].state = "done".into();
+        q.jobs.push(job("w-s2", "api", 2, "waiting"));
+        schedule(
+            &mut q,
+            limits(5632),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "w-ci"), "granted", "{q:#?}");
+        assert_eq!(state_of(&q, "w-s1"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "w-s1").reason, "memory: needs ~2 GB, 1.5 GB free");
+    }
+
+    /// **A job that would not fit even if every running job ended holds nothing back, and says
+    /// why.** 3 GB free and 0.5 GB held by running jobs: the `ci` job (4 GB) cannot fit, so the
+    /// 2 GB job behind it starts.
+    ///
+    /// What would make it fail: the guard gone, so any memory-refused job holds the jobs behind
+    /// it (the sabotage that was run: `w-s1` waits, "another repo's job goes first"), or the
+    /// reason not saying it cannot fit.
+    #[test]
+    fn a_job_that_cannot_fit_in_memory_holds_nothing_back_and_says_why() {
+        let mut ci = job("w-ci", "web", 2, "waiting");
+        ci.class = "ci".into();
+        let mut run = job("r-1", "ops", 2, "granted");
+        run.mem_mib = Some(512);
+        let mut q = Queue {
+            schema: 1,
+            jobs: vec![run, ci, job("w-s1", "api", 2, "waiting")],
+        };
+        let limits = Limits {
+            mem_free_mib: Some(3072),
+            ..machine(16)
+        };
+        schedule(&mut q, limits, &no_box_asked, &unmeasured, &none_idle, None);
+        assert_eq!(state_of(&q, "w-ci"), "waiting", "{q:#?}");
+        assert_eq!(state_of(&q, "w-s1"), "granted", "{q:#?}");
+        assert_eq!(
+            find(&q, "w-ci").reason,
+            "memory: needs ~4 GB, 3 GB free and 0.5 GB held by running jobs: it cannot fit while \
+             the boxes use what they do now"
+        );
+    }
+
+    /// **Two ticks inside one memory reading do not grant the same memory twice** (SKEIN-1572).
+    /// 5 GB free: a 2 GB job starts. The next tick reads the same 5 GB, which does not have that
+    /// job in it yet, so a 4 GB job waits on the 3 GB left. A fresh reading counts the running job
+    /// itself, so it is not taken off a second time: 6 GB read, the 4 GB job starts.
+    ///
+    /// What would make it fail: the jobs granted since the reading not taken off it (the sabotage
+    /// that was run: `w-big` is granted on the second pass in memory the first already gave), or
+    /// taken off a fresh reading too (`w-big` waits on the third).
+    #[test]
+    fn two_ticks_inside_one_memory_reading_do_not_grant_the_same_memory_twice() {
+        let mut q = Queue {
+            schema: 1,
+            jobs: vec![job("w-a", "web", 2, "waiting")],
+        };
+        let limits = |free| Limits {
+            mem_free_mib: Some(free),
+            ..machine(16)
+        };
+        schedule(
+            &mut q,
+            limits(5120),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "w-a"), "granted", "{q:#?}");
+        q.jobs[0].mem_mib = Some(2048);
+        let mut big = job("w-big", "api", 2, "waiting");
+        big.memory_need_mib = 4096;
+        q.jobs.push(big);
+        schedule(
+            &mut q,
+            limits(5120),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "w-big"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "w-big").reason, "memory: needs ~4 GB, 3 GB free");
+        schedule(
+            &mut q,
+            limits(6144),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "w-big"), "granted", "{q:#?}");
     }
 
     /// **Another box is shown a command in two words, never its argv.**
