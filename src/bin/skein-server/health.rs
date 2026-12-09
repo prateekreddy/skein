@@ -185,6 +185,12 @@ pub(super) async fn warm_usage() {
 /// it out of date". An old reading that says how old it is beats an empty pane, and this is the
 /// field that says so. Only a failure with nothing stored behind it is a 500, which the page shows
 /// as "skein could not read the fleet's usage".
+///
+/// # `from` and `to`
+///
+/// Optional `YYYY-MM-DD` UTC days, both inclusive, restricting every figure in the answer through
+/// [`skein::usage::UsageReport::within`]. They never cause a scan: the period is summed from the
+/// reading's cells, whichever reading this route would have served without them.
 pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Response {
     // Presence means the caller meant it, and only an explicit negative is read as "no". The page
     // sends `?refresh=1` and nothing else, so this generosity is for a person typing the URL: on a
@@ -195,6 +201,16 @@ pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Respo
         q.get("refresh").map(|v| v.trim()),
         None | Some("") | Some("0") | Some("false")
     );
+    // `from` and `to`, UTC days, restrict every figure in the answer (SKEIN-1622). Refused before
+    // any scan rather than read as "all time": a period the caller misspelt would otherwise come
+    // back as the whole bill, labelled as if it were the period.
+    let period = match skein::usage::Period::parse(
+        q.get("from").map(String::as_str),
+        q.get("to").map(String::as_str),
+    ) {
+        Ok(p) => p,
+        Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
+    };
     let _one_at_a_time = USAGE_SCAN.lock().await;
     // `spawn_blocking` because the scan is filesystem-bound and can run for seconds. On the async
     // worker it would hold up every other request on that thread — the freeze
@@ -214,9 +230,9 @@ pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Respo
         tokio::task::spawn_blocking(|| told(skein::usage::report(USAGE_MAX_AGE))).await
     };
     match taken {
-        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Ok(report)) => Json(report.within(&period)).into_response(),
         Ok(Err(why)) => match tokio::task::spawn_blocking(skein::usage::cached).await {
-            Ok(Some(stale)) => Json(stale).into_response(),
+            Ok(Some(stale)) => Json(stale.within(&period)).into_response(),
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("skein could not read the fleet's usage: {why}"),

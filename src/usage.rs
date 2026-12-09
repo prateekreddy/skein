@@ -51,6 +51,11 @@
 //! digests and the report in one file it was 255 ms, because reaching the report meant parsing
 //! 10.9 MB of per-request rows first. They are two files for that reason and no other.
 //!
+//! **The 20 kB is from before [`UsageReport::cells`]** (SKEIN-1622), which put one cell per day,
+//! box or call site, and model into the report so that any period can be summed from it. That
+//! grows with the fleet's days × boxes × models rather than staying a few hundred rows, and the
+//! page-load figure has not been measured again since.
+//!
 //! # The record shape, established from the data rather than from the field names
 //!
 //! An `assistant` record carries `message.usage`. Four things about it are worth knowing before
@@ -491,6 +496,11 @@ pub struct Readings {
     pub per_finished: Option<f64>,
     /// `tokens / finished`, rounded, beside it.
     pub tokens_per_finished: Option<u64>,
+    /// The report is restricted to a period, and `finished` and `unfinished` are not: the ledger
+    /// does not date a reading's outcome, so they are every reading it holds, and the two
+    /// per-reading figures are `None` rather than a period's cost divided by all time's readings.
+    #[serde(default)]
+    pub counted_all_time: bool,
 }
 
 impl Readings {
@@ -550,6 +560,142 @@ pub struct UsageReport {
     /// the days, and in no box's row.
     #[serde(default)]
     pub own: OwnSpend,
+    /// The first UTC day every figure above is restricted to, `None` for no lower bound.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// The last UTC day, inclusive, `None` for no upper bound.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// What every figure above is summed from: one cell per UTC day × box or call site × model,
+    /// inside [`from`](Self::from)..=[`to`](Self::to). [`UsageReport::within`] re-derives the rest
+    /// from these alone, so any period is a sum over them rather than a second reading.
+    #[serde(default)]
+    pub cells: Vec<Cell>,
+}
+
+/// One UTC day of one box's work, or of one of skein's own call sites, on one model (SKEIN-1622).
+///
+/// Exactly one of [`name`](Self::name) and [`site`](Self::site) is set. Counts, ids, names and a
+/// date; nothing here can hold text from a record.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cell {
+    pub day: String,
+    /// The box whose work this was; `None` for skein's own call.
+    #[serde(rename = "box")]
+    pub name: Option<String>,
+    /// `S1` … for skein's own call, [`crate::ai::Site::code`]; `None` for a box's work.
+    pub site: Option<String>,
+    /// The repo the box belongs to, [`repo_of_box`]; `None` for skein's own call or a box no
+    /// registered repo claims.
+    pub repo: Option<String>,
+    pub model: String,
+    pub tokens: Tokens,
+    /// What these tokens cost at [`PRICES_AS_OF`]; zero for a model [`price_of`] does not know.
+    /// Worked out each time a report is built, never read back from a stored one.
+    pub cost: f64,
+    /// Distinct requests.
+    pub turns: u64,
+    /// skein's own calls that **began** in this cell: a call is counted once, on the day of its
+    /// first turn, so a sum over any period counts each call at most once. Zero for a box's work.
+    pub calls: u64,
+}
+
+/// A span of UTC days, both ends inclusive, either end open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Period {
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+impl Period {
+    /// `from` and `to` as `YYYY-MM-DD`. An empty value is no bound; anything else that is not a
+    /// calendar date, or a `from` after `to`, is refused rather than read as no bound.
+    pub fn parse(from: Option<&str>, to: Option<&str>) -> Result<Period, String> {
+        let day = |what: &str, v: Option<&str>| -> Result<Option<String>, String> {
+            match v.map(str::trim) {
+                None | Some("") => Ok(None),
+                Some(v) => chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d")
+                    .map(|d| Some(d.format("%Y-%m-%d").to_string()))
+                    .map_err(|_| format!("{what} must be a UTC day as YYYY-MM-DD, not {v:?}")),
+            }
+        };
+        let period = Period {
+            from: day("from", from)?,
+            to: day("to", to)?,
+        };
+        if let (Some(f), Some(t)) = (&period.from, &period.to) {
+            if f > t {
+                return Err(format!("from ({f}) is after to ({t})"));
+            }
+        }
+        Ok(period)
+    }
+
+    fn holds(&self, day: &str) -> bool {
+        self.from.as_deref().is_none_or(|f| day >= f) && self.to.as_deref().is_none_or(|t| day <= t)
+    }
+
+    fn is_all(&self) -> bool {
+        self.from.is_none() && self.to.is_none()
+    }
+}
+
+/// The repo a box belongs to, by id.
+///
+/// **The one place this is decided.** Today it is the box name's prefix, through
+/// [`crate::repos::repo_for_box`]. When a box's state directory records the repo it was made for
+/// (rebuild 0.3), that record is read here first and the prefix stays only for older boxes.
+fn repo_of_box(name: &str) -> Option<String> {
+    crate::repos::repo_for_box(name).map(|r| r.id)
+}
+
+/// What the reading itself was, as opposed to what it found: none of it depends on the period.
+struct Scan {
+    notes: Notes,
+    boxes_read: usize,
+    transcripts_read: usize,
+    bytes_read: u64,
+    read_at: String,
+    unlabelled_in_boxes: bool,
+    readings_finished: u64,
+    readings_unfinished: u64,
+}
+
+impl UsageReport {
+    /// This report with every figure restricted to `period`, summed again from its cells.
+    ///
+    /// A period wider than the report's own is cut to it: the cells outside it are not here to
+    /// add back. The facts about the reading — what was read, when, and what could not be — are
+    /// kept as they are.
+    pub fn within(&self, period: &Period) -> UsageReport {
+        let narrower =
+            |mine: &Option<String>, asked: &Option<String>, later: bool| match (mine, asked) {
+                (Some(m), Some(a)) => Some(if (a > m) == later {
+                    a.clone()
+                } else {
+                    m.clone()
+                }),
+                (m, a) => m.clone().or_else(|| a.clone()),
+            };
+        let period = Period {
+            from: narrower(&self.from, &period.from, true),
+            to: narrower(&self.to, &period.to, false),
+        };
+        let scan = Scan {
+            notes: self.notes.clone(),
+            boxes_read: self.boxes_read,
+            transcripts_read: self.transcripts_read,
+            bytes_read: self.bytes_read,
+            read_at: self.read_at.clone(),
+            unlabelled_in_boxes: self.own.unlabelled_in_boxes,
+            readings_finished: self.own.readings.finished,
+            readings_unfinished: self.own.readings.unfinished,
+        };
+        let mut out = summarise(self.cells.clone(), scan, &period);
+        out.fresh = self.fresh;
+        out.age_secs = self.age_secs;
+        out
+    }
 }
 
 // ─────────────────────────────── parsing ───────────────────────────────
@@ -890,6 +1036,11 @@ struct Stored {
 /// counts — a cache half-written by the old rule and half by the new is a number nobody can defend.
 const CACHE_VERSION: u32 = 2;
 
+/// The shape of `usage.json` alone, apart from [`CACHE_VERSION`] so that a new report shape costs
+/// the 0.11 s re-summing of the digests rather than the 5.2 s re-reading of every transcript.
+/// 3 is the first with [`UsageReport::cells`]: a report without them cannot answer for a period.
+const REPORT_VERSION: u32 = 3;
+
 /// The per-transcript digests. Large, and read only by [`refresh`].
 fn digest_path() -> PathBuf {
     crate::config::skein_home().join("usage-digests.json")
@@ -909,7 +1060,7 @@ fn load_digests() -> Option<Cache> {
 fn load_stored() -> Option<Stored> {
     let body = std::fs::read_to_string(report_path()).ok()?;
     let stored: Stored = serde_json::from_str(&body).ok()?;
-    (stored.version == CACHE_VERSION).then_some(stored)
+    (stored.version == REPORT_VERSION).then_some(stored)
 }
 
 /// Write via a same-directory temp and a rename.
@@ -1210,24 +1361,28 @@ pub fn refresh() -> Result<UsageReport, String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mut report = aggregate(
-        &per_box,
-        &own.into_values().collect::<Vec<_>>(),
+    let scan = Scan {
         notes,
-        transcripts,
-        bytes,
-        read_at_unix,
+        boxes_read: per_box.len(),
+        transcripts_read: transcripts,
+        bytes_read: bytes,
+        read_at: unix_to_rfc3339(read_at_unix),
+        unlabelled_in_boxes,
+        readings_finished: ledger.readings_finished,
+        readings_unfinished: ledger.readings_unfinished,
+    };
+    let own: Vec<OwnTurn> = own.into_values().collect();
+    let report = summarise(
+        cells_of(&per_box, &own, repo_of_box),
+        scan,
+        &Period::default(),
     );
-    report.own.readings.finished = ledger.readings_finished;
-    report.own.readings.unfinished = ledger.readings_unfinished;
-    report.own.readings.divide();
-    report.own.unlabelled_in_boxes = unlabelled_in_boxes;
     cache.read_at_unix = read_at_unix;
     write_json(digest_path(), &cache)?;
     write_json(
         report_path(),
         &Stored {
-            version: CACHE_VERSION,
+            version: REPORT_VERSION,
             read_at_unix,
             report: report.clone(),
         },
@@ -1245,10 +1400,73 @@ fn merge_own(into: &mut HashMap<u64, OwnTurn>, own: OwnTurn) {
     }
 }
 
-/// Turn the deduplicated turns into the shape that leaves.
+/// The deduplicated turns, as cells: day × box or call site × model, with their full counts.
 ///
-/// skein's own turns are in every total, month, model and day, and in no box's row: the headline
-/// is still the whole bill, and a box is charged only for what it did.
+/// `repo_of` names each box's repo once; [`refresh`] passes [`repo_of_box`].
+fn cells_of(
+    per_box: &BTreeMap<String, HashMap<u64, Turn>>,
+    own: &[OwnTurn],
+    repo_of: impl Fn(&str) -> Option<String>,
+) -> Vec<Cell> {
+    type Key = (String, Option<String>, Option<String>, String);
+    let mut cells: BTreeMap<Key, Cell> = BTreeMap::new();
+    let mut put = |key: Key, repo: Option<String>, turn: &Turn| -> Key {
+        let cell = cells.entry(key.clone()).or_insert_with(|| Cell {
+            day: key.0.clone(),
+            name: key.1.clone(),
+            site: key.2.clone(),
+            repo,
+            model: key.3.clone(),
+            ..Default::default()
+        });
+        cell.tokens.add(&turn.tokens);
+        cell.turns += 1;
+        key
+    };
+    for (name, turns) in per_box {
+        if turns.is_empty() {
+            continue;
+        }
+        let repo = repo_of(name);
+        for turn in turns.values() {
+            let key = (
+                turn.day.clone(),
+                Some(name.clone()),
+                None,
+                turn.model.clone(),
+            );
+            put(key, repo.clone(), turn);
+        }
+    }
+    // Each call is counted in the cell of its first turn: earliest day, then moment, then model,
+    // so the choice does not depend on the order the turns arrive in.
+    let mut first: BTreeMap<&str, (&str, i64, &str, Key)> = BTreeMap::new();
+    for o in own {
+        let key = (
+            o.turn.day.clone(),
+            None,
+            Some(o.site.code()),
+            o.turn.model.clone(),
+        );
+        let key = put(key, None, &o.turn);
+        let this = (o.turn.day.as_str(), o.turn.ms, o.turn.model.as_str(), key);
+        match first.get(o.call.as_str()) {
+            Some(had) if (had.0, had.1, had.2) <= (this.0, this.1, this.2) => {}
+            _ => {
+                first.insert(&o.call, this);
+            }
+        }
+    }
+    for (_, (_, _, _, key)) in first {
+        if let Some(cell) = cells.get_mut(&key) {
+            cell.calls += 1;
+        }
+    }
+    cells.into_values().collect()
+}
+
+/// Turn the deduplicated turns into the shape that leaves, over all time.
+#[cfg(test)]
 fn aggregate(
     per_box: &BTreeMap<String, HashMap<u64, Turn>>,
     own: &[OwnTurn],
@@ -1257,112 +1475,118 @@ fn aggregate(
     bytes: u64,
     read_at_unix: u64,
 ) -> UsageReport {
+    let scan = Scan {
+        notes,
+        boxes_read: per_box.len(),
+        transcripts_read: transcripts,
+        bytes_read: bytes,
+        read_at: unix_to_rfc3339(read_at_unix),
+        unlabelled_in_boxes: false,
+        readings_finished: 0,
+        readings_unfinished: 0,
+    };
+    summarise(cells_of(per_box, own, |_| None), scan, &Period::default())
+}
+
+/// Every figure of the report, summed from the cells inside `period` and from nothing else.
+///
+/// skein's own cells are in every total, month, model and day, and in no box's row: the headline
+/// is still the whole bill, and a box is charged only for what it did.
+fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
+    let mut cells: Vec<Cell> = cells.into_iter().filter(|c| period.holds(&c.day)).collect();
     let mut totals = Totals::default();
     let mut by_model: BTreeMap<String, (Tokens, u64)> = BTreeMap::new();
-    let mut by_month: BTreeMap<String, Tokens> = BTreeMap::new();
-    let mut by_month_cost: BTreeMap<String, f64> = BTreeMap::new();
-    let mut by_day: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
-    let mut by_day_tokens: BTreeMap<String, BTreeMap<String, BoxDay>> = BTreeMap::new();
-    let mut day_cost: BTreeMap<String, f64> = BTreeMap::new();
-    let mut boxes: Vec<BoxRow> = Vec::new();
-
-    // Everything a turn contributes that does not depend on whose it was. Returns its cost.
-    let mut count = |turn: &Turn, totals: &mut Totals| -> f64 {
-        let cost = price_of(&turn.model)
-            .map(|p| turn.tokens.cost(&p))
-            .unwrap_or(0.0);
-        let entry = by_model.entry(turn.model.clone()).or_default();
-        entry.0.add(&turn.tokens);
-        entry.1 += 1;
-        let month = turn.day[..7].to_string();
-        by_month.entry(month.clone()).or_default().add(&turn.tokens);
-        *by_month_cost.entry(month).or_default() += cost;
-        *day_cost.entry(turn.day.clone()).or_default() += cost;
-        totals.cost += cost;
-        totals.input += turn.tokens.input;
-        totals.output += turn.tokens.output;
-        totals.cache_read += turn.tokens.cache_read;
-        totals.cache_write += turn.tokens.cache_write;
-        totals.cache_write_5m += turn.tokens.cache_write_5m;
-        totals.cache_write_1h += turn.tokens.cache_write_1h;
-        totals.tokens += turn.tokens.total();
-        cost
-    };
-
-    for (name, turns) in per_box {
-        let mut row = BoxRow {
-            name: name.clone(),
-            ..Default::default()
-        };
-        let mut days: BTreeMap<String, ()> = BTreeMap::new();
-        let mut box_tokens = Tokens::default();
-        for turn in turns.values() {
-            let cost = count(turn, &mut totals);
-            box_tokens.add(&turn.tokens);
-            row.cost += cost;
-            *row.models.entry(turn.model.clone()).or_default() += cost;
-            days.insert(turn.day.clone(), ());
-            *by_day
-                .entry(turn.day.clone())
-                .or_default()
-                .entry(name.clone())
-                .or_default() += cost;
-            let cell = by_day_tokens
-                .entry(turn.day.clone())
-                .or_default()
-                .entry(name.clone())
-                .or_default();
-            cell.input += turn.tokens.input;
-            cell.output += turn.tokens.output;
-            cell.cache_read += turn.tokens.cache_read;
-            cell.cache_write += turn.tokens.cache_write;
-            cell.unpriced |= price_of(&turn.model).is_none();
-        }
-        row.tokens = box_tokens.total();
-        row.days = days.len() as u64;
-        row.first = days.keys().next().cloned().unwrap_or_default();
-        row.last = days.keys().next_back().cloned().unwrap_or_default();
-        if !turns.is_empty() {
-            boxes.push(row);
-        }
-    }
-    boxes.sort_by(|a, b| b.cost.total_cmp(&a.cost));
-
+    let mut by_month: BTreeMap<String, (Tokens, f64)> = BTreeMap::new();
+    let mut by_day: BTreeMap<String, DayRow> = BTreeMap::new();
+    let mut by_box: BTreeMap<String, (BoxRow, Tokens, BTreeMap<String, ()>)> = BTreeMap::new();
     let mut mine = OwnSpend::default();
-    let mut sites: BTreeMap<crate::ai::Site, (SiteRow, BTreeMap<&str, ()>)> = BTreeMap::new();
-    let mut calls: BTreeMap<&str, ()> = BTreeMap::new();
-    for o in own {
-        let cost = count(&o.turn, &mut totals);
-        let tokens = o.turn.tokens.total();
-        mine.cost += cost;
-        mine.tokens += tokens;
-        calls.insert(&o.call, ());
-        let (row, site_calls) = sites.entry(o.site).or_insert_with(|| {
-            (
-                SiteRow {
-                    site: o.site.code(),
-                    ..Default::default()
-                },
-                BTreeMap::new(),
-            )
+    let mut sites: BTreeMap<String, SiteRow> = BTreeMap::new();
+
+    for cell in &mut cells {
+        let price = price_of(&cell.model);
+        cell.cost = price.map(|p| cell.tokens.cost(&p)).unwrap_or(0.0);
+        let (cost, t) = (cell.cost, cell.tokens);
+        let entry = by_model.entry(cell.model.clone()).or_default();
+        entry.0.add(&t);
+        entry.1 += cell.turns;
+        let month = by_month.entry(cell.day[..7].to_string()).or_default();
+        month.0.add(&t);
+        month.1 += cost;
+        totals.cost += cost;
+        totals.input += t.input;
+        totals.output += t.output;
+        totals.cache_read += t.cache_read;
+        totals.cache_write += t.cache_write;
+        totals.cache_write_5m += t.cache_write_5m;
+        totals.cache_write_1h += t.cache_write_1h;
+        totals.tokens += t.total();
+        // The day's cost is every cell that day, skein's own included, so it is summed on its own
+        // rather than from `by_box` — which names only boxes, and would drop skein's share.
+        let day = by_day.entry(cell.day.clone()).or_insert_with(|| DayRow {
+            day: cell.day.clone(),
+            ..Default::default()
         });
-        row.cost += cost;
-        row.tokens += tokens;
-        site_calls.insert(&o.call, ());
-        if o.site.is_reading() {
-            mine.readings.cost += cost;
-            mine.readings.tokens += tokens;
+        day.cost += cost;
+        if let Some(name) = &cell.name {
+            *day.by_box.entry(name.clone()).or_default() += cost;
+            let bd = day.box_tokens.entry(name.clone()).or_default();
+            bd.input += t.input;
+            bd.output += t.output;
+            bd.cache_read += t.cache_read;
+            bd.cache_write += t.cache_write;
+            bd.unpriced |= price.is_none();
+            let (row, tokens, days) = by_box.entry(name.clone()).or_insert_with(|| {
+                let row = BoxRow {
+                    name: name.clone(),
+                    ..Default::default()
+                };
+                (row, Tokens::default(), BTreeMap::new())
+            });
+            row.cost += cost;
+            *row.models.entry(cell.model.clone()).or_default() += cost;
+            tokens.add(&t);
+            days.insert(cell.day.clone(), ());
+        }
+        if let Some(code) = &cell.site {
+            mine.cost += cost;
+            mine.tokens += t.total();
+            mine.calls += cell.calls;
+            let row = sites.entry(code.clone()).or_insert_with(|| SiteRow {
+                site: code.clone(),
+                ..Default::default()
+            });
+            row.cost += cost;
+            row.tokens += t.total();
+            row.calls += cell.calls;
+            if crate::ai::Site::from_code(code).is_some_and(|s| s.is_reading()) {
+                mine.readings.cost += cost;
+                mine.readings.tokens += t.total();
+            }
         }
     }
-    mine.calls = calls.len() as u64;
-    mine.sites = sites
+
+    let mut boxes: Vec<BoxRow> = by_box
         .into_values()
-        .map(|(mut row, site_calls)| {
-            row.calls = site_calls.len() as u64;
+        .map(|(mut row, tokens, days)| {
+            row.tokens = tokens.total();
+            row.days = days.len() as u64;
+            row.first = days.keys().next().cloned().unwrap_or_default();
+            row.last = days.keys().next_back().cloned().unwrap_or_default();
             row
         })
         .collect();
+    boxes.sort_by(|a, b| b.cost.total_cmp(&a.cost));
+
+    mine.sites = sites.into_values().collect();
     mine.sites.sort_by(|a, b| b.cost.total_cmp(&a.cost));
+    mine.unlabelled_in_boxes = scan.unlabelled_in_boxes;
+    mine.readings.finished = scan.readings_finished;
+    mine.readings.unfinished = scan.readings_unfinished;
+    if period.is_all() {
+        mine.readings.divide();
+    } else {
+        mine.readings.counted_all_time = true;
+    }
 
     let mut unpriced = Vec::new();
     let mut models = Vec::new();
@@ -1394,8 +1618,8 @@ fn aggregate(
 
     let months = by_month
         .into_iter()
-        .map(|(month, t)| MonthRow {
-            cost: by_month_cost.get(&month).copied().unwrap_or(0.0),
+        .map(|(month, (t, cost))| MonthRow {
+            cost,
             month,
             tokens: t.total(),
             input: t.input,
@@ -1404,34 +1628,26 @@ fn aggregate(
             cache_write: t.cache_write,
         })
         .collect();
-    // The day's cost is every turn that day, skein's own included, so it is summed on its own
-    // rather than from `by_box` — which names only boxes, and would drop skein's share.
-    let daily = day_cost
-        .into_iter()
-        .map(|(day, cost)| DayRow {
-            by_box: by_day.remove(&day).unwrap_or_default(),
-            box_tokens: by_day_tokens.remove(&day).unwrap_or_default(),
-            cost,
-            day,
-        })
-        .collect();
 
     UsageReport {
         prices_as_of: PRICES_AS_OF.to_string(),
-        read_at: unix_to_rfc3339(read_at_unix),
+        read_at: scan.read_at,
         fresh: true,
         age_secs: 0,
-        boxes_read: per_box.len(),
-        transcripts_read: transcripts,
-        bytes_read: bytes,
+        boxes_read: scan.boxes_read,
+        transcripts_read: scan.transcripts_read,
+        bytes_read: scan.bytes_read,
         totals,
         unpriced,
         boxes,
         months,
-        daily,
+        daily: by_day.into_values().collect(),
         models,
-        notes,
+        notes: scan.notes,
         own: mine,
+        from: period.from.clone(),
+        to: period.to.clone(),
+        cells,
     }
 }
 
@@ -2194,5 +2410,174 @@ echo "$id"
             1,
             "only the regular file is a transcript"
         );
+    }
+
+    /// One turn, for the period tests.
+    fn turn_on(key: u64, day: &str, ms: i64, model: &str, t: (u64, u64, u64, u64)) -> Turn {
+        let (input, output, w5, w1) = t;
+        Turn {
+            key,
+            model: model.into(),
+            day: day.into(),
+            ms,
+            tokens: Tokens {
+                input,
+                output,
+                cache_read: 0,
+                cache_write: w5 + w1,
+                cache_write_5m: w5,
+                cache_write_1h: w1,
+            },
+        }
+    }
+
+    /// Two boxes over three days and one of skein's calls that runs across midnight.
+    fn three_days() -> UsageReport {
+        let mut per_box: BTreeMap<String, HashMap<u64, Turn>> = BTreeMap::new();
+        let a = per_box.entry("acme-one".into()).or_default();
+        a.insert(
+            1,
+            turn_on(1, "2026-11-01", 0, "claude-opus-5", (1000, 10, 100, 0)),
+        );
+        a.insert(
+            2,
+            turn_on(2, "2026-11-02", 0, "claude-haiku-4-5", (2000, 20, 0, 200)),
+        );
+        let b = per_box.entry("other-two".into()).or_default();
+        b.insert(
+            3,
+            turn_on(3, "2026-11-03", 0, "claude-opus-5", (4000, 40, 0, 0)),
+        );
+        let call = |key, day: &str, ms| OwnTurn {
+            turn: turn_on(key, day, ms, "claude-sonnet-5", (300, 3, 0, 0)),
+            site: crate::ai::Site::Summary,
+            call: "S1-call".into(),
+        };
+        let own = [call(4, "2026-11-02", 9), call(5, "2026-11-01", 5)];
+        let scan = Scan {
+            notes: Notes::default(),
+            boxes_read: 2,
+            transcripts_read: 3,
+            bytes_read: 0,
+            read_at: "2026-11-04T00:00:00Z".into(),
+            unlabelled_in_boxes: false,
+            readings_finished: 2,
+            readings_unfinished: 0,
+        };
+        let repo = |name: &str| name.starts_with("acme-").then(|| "acme".to_string());
+        summarise(cells_of(&per_box, &own, repo), scan, &Period::default())
+    }
+
+    /// **Every figure answers for the period asked, and two periods side by side add up to their
+    /// span** (SKEIN-1622).
+    ///
+    /// Fails if a figure is left at its all-time value under a period, if a day on either bound is
+    /// dropped, if a call running across midnight is counted on both days, or if the per-reading
+    /// figure divides a period's cost by all time's readings.
+    #[test]
+    fn a_period_restricts_every_figure_and_periods_add_up() {
+        let all = three_days();
+        let p = |f: &str, t: &str| Period::parse(Some(f), Some(t)).unwrap();
+        let first = all.within(&p("2026-11-01", "2026-11-01"));
+        let rest = all.within(&p("2026-11-02", "2026-11-03"));
+
+        assert_eq!(first.totals.input, 1000 + 300);
+        assert_eq!(rest.totals.input, 2000 + 4000 + 300);
+        assert_eq!(first.daily.len(), 1);
+        assert_eq!(first.months[0].input, 1300);
+        assert_eq!(
+            first.models.iter().map(|m| m.tokens).sum::<u64>(),
+            first.totals.tokens
+        );
+        assert_eq!(
+            first
+                .boxes
+                .iter()
+                .map(|b| (b.name.as_str(), b.days))
+                .collect::<Vec<_>>(),
+            vec![("acme-one", 1)]
+        );
+        assert_eq!(
+            rest.boxes.len(),
+            2,
+            "other-two worked on the 3rd, the period's last day"
+        );
+        assert_eq!((first.own.tokens, first.own.calls), (303, 1));
+        assert_eq!(
+            (rest.own.tokens, rest.own.calls),
+            (303, 0),
+            "the call began on the 1st, so the 2nd's turn of it is not a second call"
+        );
+        assert_eq!(all.own.calls, 1);
+
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(first.totals.cost + rest.totals.cost, all.totals.cost));
+        assert_eq!(first.totals.tokens + rest.totals.tokens, all.totals.tokens);
+        assert!(close(
+            first.own.readings.cost + rest.own.readings.cost,
+            all.own.readings.cost
+        ));
+
+        assert_eq!(
+            all.own.readings.per_finished,
+            Some(all.own.readings.cost / 2.0)
+        );
+        assert!(first.own.readings.counted_all_time);
+        assert_eq!(first.own.readings.per_finished, None);
+        assert_eq!(
+            (first.from.as_deref(), first.to.as_deref()),
+            (Some("2026-11-01"), Some("2026-11-01"))
+        );
+        assert_eq!(
+            first.read_at, all.read_at,
+            "the reading's own facts are kept"
+        );
+        assert_eq!(first.transcripts_read, 3);
+    }
+
+    /// **A cell keeps what the page needs to sum any way it likes**: the box or call site, the
+    /// repo, the model and the full counts, the 5-minute and 1-hour cache writes apart.
+    ///
+    /// Fails if the TTL split is collapsed, if skein's own cell is given a box or a repo, or if a
+    /// box's repo is not carried.
+    #[test]
+    fn a_cell_carries_box_repo_model_and_every_count() {
+        let all = three_days();
+        let cell = |day: &str, model: &str| {
+            all.cells
+                .iter()
+                .find(|c| c.day == day && c.model == model)
+                .cloned()
+                .unwrap()
+        };
+        let a = cell("2026-11-02", "claude-haiku-4-5");
+        assert_eq!(
+            (a.name.as_deref(), a.repo.as_deref(), a.site.as_deref()),
+            (Some("acme-one"), Some("acme"), None)
+        );
+        assert_eq!((a.tokens.cache_write_5m, a.tokens.cache_write_1h), (0, 200));
+        assert_eq!(
+            cell("2026-11-01", "claude-opus-5").tokens.cache_write_5m,
+            100
+        );
+        assert_eq!(cell("2026-11-03", "claude-opus-5").repo, None);
+        let own = cell("2026-11-01", "claude-sonnet-5");
+        assert_eq!(
+            (own.name, own.repo, own.site.as_deref(), own.calls),
+            (None, None, Some("S1"), 1)
+        );
+        let priced = a.tokens.cost(&price_of("claude-haiku-4-5").unwrap());
+        assert!((a.cost - priced).abs() < 1e-12 && a.cost > 0.0);
+    }
+
+    /// A period that is not two calendar days in order is refused, not read as all time.
+    #[test]
+    fn a_misspelt_period_is_refused() {
+        assert!(Period::parse(Some("2026-11-31"), None).is_err());
+        assert!(Period::parse(Some("11/01/2026"), None).is_err());
+        assert!(Period::parse(Some("2026-11-02"), Some("2026-11-01")).is_err());
+        assert_eq!(Period::parse(Some(""), None).unwrap(), Period::default());
+        let p = Period::parse(None, Some("2026-11-01")).unwrap();
+        assert!(p.holds("2026-11-01") && !p.holds("2026-11-02"));
     }
 }
