@@ -40,7 +40,15 @@
 #
 # **A nested call never waits.** The child runs with `SKEIN_JOB_ID` set, and a `skein-job` that
 # finds it set runs its command straight away: it already holds its parent's cores, and waiting for
-# more behind itself is a deadlock (SYNAP-517).
+# more behind itself is a deadlock (SYNAP-517). It says so in one line, naming the job it is inside,
+# so a caller who expected a queue knows why there was none (SKEIN-1608).
+#
+# **While it waits it says where it is**: its place in the fleet's queue, why it waits, the jobs
+# running now (box, command, cores, how long so far) and, when skein can guess it from how long
+# those commands usually run, roughly when it starts. A line is said again only when its place, its
+# reason or the jobs running change. A second job in a box whose own job holds the box's lock is
+# filed in the queue before it waits on that lock, so the queue shows it, behind this box's own
+# job, rather than nothing (SKEIN-1608).
 #
 # **The owner can stop it from the cockpit**, waiting or running (SKEIN-1422). skein then marks the
 # job `stopped` in the box's view: a waiting job's wrapper reads that and exits; a running one's
@@ -86,6 +94,11 @@ STOPPED_STATUS = 137
 # How long, after its command was killed, it looks for skein's mark that the owner did it: skein
 # writes the view in the same tick that killed the command, and a tick runs every two seconds.
 STOPPED_LOOK_SECONDS = 10.0
+# The reason skein gives a job filed while its wrapper waits for the box's own lock:
+# `BEHIND_OWN_BOX` in src/jobs.rs.
+BEHIND_OWN_BOX = "behind this box's own job"
+# How many of the running jobs a wait line names before it says how many more.
+HOLDERS_SAID = 3
 
 
 def say(line):
@@ -146,9 +159,10 @@ def held_by_an_ancestor(path):
     return bool(holders & ancestors())
 
 
-def take_box_lock():
+def take_box_lock(behind=None):
     """Take the box's own heavy lock, or `None` when an ancestor already holds it. The returned
-    file must stay open for as long as the lock is wanted."""
+    file must stay open for as long as the lock is wanted. `behind` is called once, just before
+    waiting for the lock when another holds it, and says so."""
     try:
         fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o666)
     except OSError as e:
@@ -160,7 +174,10 @@ def take_box_lock():
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        say("waiting for this box's heavy-work lock, %s" % LOCK)
+        if behind is None:
+            say("waiting for this box's heavy-work lock, %s" % LOCK)
+        else:
+            behind()
         fcntl.flock(fd, fcntl.LOCK_EX)
     return fd
 
@@ -281,13 +298,53 @@ def wait_for_grant(path, body):
                 "running under this box's lock alone" % UNANSWERED_SECONDS)
             return False
         if job is not None:
-            now = (job.get("position"), job.get("reason"))
+            holders = [h for h in view.get("holders") or [] if isinstance(h, dict)]
+            # Not the minutes: a line every minute a job runs on is noise.
+            now = (job.get("position"), job.get("reason"),
+                   tuple((h.get("box"), h.get("command")) for h in holders))
             if now != last:
-                where = ordinal(int(now[0])) if isinstance(now[0], int) else "waiting"
-                say("%s in the fleet's heavy-work queue%s" % (
-                    where, ": " + now[1] if now[1] else ""))
+                say(wait_line(job, holders))
                 last = now
         time.sleep(POLL_SECONDS)
+
+
+def roughly(secs):
+    """A guess at a span, said as one: `under a minute`, `about 5m`, `about 1h20m`."""
+    m = int(round(secs / 60.0))
+    if m < 1:
+        return "under a minute"
+    if m < 60:
+        return "about %dm" % m
+    return "about %dh%02dm" % (m // 60, m % 60)
+
+
+def held_said(h):
+    """One running job, as a wait line names it: `api-main's cargo test (4 cores, 6m so far)`."""
+    what = "%s's %s" % (h.get("box") or "a box", h.get("command") or "job")
+    facts = []
+    if number(h.get("cores")):
+        facts.append(cores_said(int(h["cores"])))
+    if number(h.get("secs")):
+        facts.append("%s so far" % duration(h["secs"]))
+    return what + (" (%s)" % ", ".join(facts) if facts else "")
+
+
+def wait_line(job, holders):
+    """What a waiting job says: its place and reason, the jobs running now, and a rough start
+    when skein could guess one."""
+    pos = job.get("position")
+    where = ordinal(pos) if isinstance(pos, int) and not isinstance(pos, bool) else "waiting"
+    line = "%s in the fleet's heavy-work queue" % where
+    if job.get("reason"):
+        line += ": " + job["reason"]
+    if holders:
+        named = [held_said(h) for h in holders[:HOLDERS_SAID]]
+        if len(holders) > HOLDERS_SAID:
+            named.append("%d more" % (len(holders) - HOLDERS_SAID))
+        line += "; running now: " + ", ".join(named)
+    if number(job.get("start_secs")):
+        line += "; likely to start in " + roughly(job["start_secs"])
+    return line
 
 
 def wait_for_end(job_id):
@@ -461,6 +518,8 @@ def run(args):
 
     # Already inside a job: this one has its parent's cores.
     if os.environ.get("SKEIN_JOB_ID"):
+        say("inside heavy job %s, so this runs now on that job's cores, without queueing"
+            % os.environ["SKEIN_JOB_ID"])
         try:
             os.execvp(argv[0], argv)
         except OSError as e:
@@ -468,16 +527,39 @@ def run(args):
             return 127
 
     job_id = "j-" + secrets.token_hex(4)
-    lock = take_box_lock()
-    request = None
     granted = False
     drop, unqueued = drop_box()
     body = dict({"id": job_id, "class": job_class, "argv": argv, "cwd": os.getcwd(),
                  "pid": os.getpid(), "state": "waiting"}, **counts)
+    request = os.path.join(drop, job_id + ".json") if drop is not None else None
+    filed = []
+
+    def behind():
+        # Filed before the wait on the box's own lock, so the queue shows it behind this box's own
+        # job; skein grants it nothing until it is filed again without `box_lock` (SKEIN-1608).
+        if request is not None:
+            try:
+                write_request(request, dict(body, box_lock=True))
+                filed.append(request)
+                say("waiting for this box's own heavy job to finish (its lock, %s); filed in the "
+                    "fleet's queue meanwhile" % LOCK)
+                return
+            except OSError:
+                pass
+        say("waiting for this box's heavy-work lock, %s" % LOCK)
+
+    try:
+        lock = take_box_lock(behind)
+    except KeyboardInterrupt:
+        for path in filed:
+            try:
+                write_request(path, dict(body, state="cancelled"))
+            except OSError:
+                pass
+        raise
     if unqueued is not None:
         say("not waiting for a fleet slot: " + unqueued)
     if drop is not None:
-        request = os.path.join(drop, job_id + ".json")
         try:
             granted = wait_for_grant(request, body)
         except KeyboardInterrupt:

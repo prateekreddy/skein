@@ -96,6 +96,9 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(180);
 /// The kinds of heavy work a job may say it is. Anything else is read as `build`.
 pub const CLASSES: [&str; 5] = ["build", "test", "ci", "webkit", "train"];
 
+/// The reason of a job whose wrapper waits for its own box's heavy-work lock (SKEIN-1608).
+pub const BEHIND_OWN_BOX: &str = "behind this box's own job";
+
 /// How many jobs one box may have waiting or running at once. A box that writes more files than
 /// this has the rest left unread until earlier ones finish: the queue is shared, and one box must
 /// not be able to fill it (architecture §8.5).
@@ -170,6 +173,11 @@ pub struct Request {
     /// The fewest cores it will start with (`--min`). Absent ⇒ all it asked for.
     #[serde(default)]
     pub min: Option<u32>,
+    /// `true` while its wrapper waits for the box's own heavy-work lock, behind another of the
+    /// box's jobs (SKEIN-1608): filed before the lock so the queue shows it, and never granted
+    /// until the wrapper files it again without this.
+    #[serde(default)]
+    pub box_lock: bool,
 }
 
 /// One job, as the queue holds it. Every field but the box's words (`class`, `command`, `cwd`) is
@@ -241,6 +249,14 @@ pub struct Job {
     /// cores.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capped: bool,
+    /// Whether its wrapper is waiting for its box's own heavy-work lock ([`Request::box_lock`],
+    /// as its file says on each tick). It waits with [`BEHIND_OWN_BOX`] and holds nothing up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub box_lock: bool,
+    /// The seconds its command usually runs, from the history ([`history::History::secs`]): set
+    /// while it waits and kept once it runs, so a waiting job can be told roughly when it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_secs: Option<i64>,
     /// How many processes skein stopped in its cgroup after it ended: what its command left
     /// running once its wrapper had gone ([`cgroup::stop_leftovers`]).
     #[serde(default)]
@@ -591,6 +607,27 @@ pub struct View {
     /// named with its box. Empty when nothing of this box waits.
     #[serde(default)]
     pub ahead: Vec<Ahead>,
+    /// Every running job in the fleet, the most cores first, each named with its box: who holds
+    /// the cores a waiting job of this box waits for (SKEIN-1608). Empty when nothing of this box
+    /// waits.
+    #[serde(default)]
+    pub holders: Vec<Holder>,
+}
+
+/// A running job, in a view whose box has a job waiting.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Holder {
+    #[serde(rename = "box")]
+    pub box_name: String,
+    /// Its command in two words ([`short_command`]): never its whole argv.
+    pub command: String,
+    /// The cores it holds.
+    pub cores: u32,
+    /// Seconds it has run so far.
+    pub secs: i64,
+    /// The seconds its command usually runs ([`Job::expect_secs`]), when it has run before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_secs: Option<i64>,
 }
 
 /// A waiting job ahead of the box's own, in its view.
@@ -640,6 +677,12 @@ pub struct ViewJob {
     /// `reason` then says it in words, such as `idle 6m, its cores lent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_secs: Option<i64>,
+    /// Roughly how many seconds until it starts, while it waits for cores: when enough running
+    /// jobs are expected to have ended, by how long their commands usually run, to free its
+    /// cores and those of every job ahead of it ([`rough_start`]). `None` when no such guess can
+    /// be made: it waits on something else, or a job it waits behind has never run before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_secs: Option<i64>,
 }
 
 // ───────────────────────────── one tick ─────────────────────────────
@@ -809,6 +852,7 @@ pub fn merge(
             job.ended = stamp(now);
             job.reason.clear();
         }
+        job.box_lock = job.state == "waiting" && req.is_some_and(|r| r.box_lock);
     }
     for (name, mine) in requests {
         let mut active = queue
@@ -852,6 +896,7 @@ pub fn merge(
                 queued: stamp(now),
                 min: req.min.unwrap_or(0),
                 short: short_command(&req.argv),
+                box_lock: req.box_lock,
                 ..Job::default()
             };
             // No ask is left at zero, and the tick fills it from the command's history before it
@@ -949,12 +994,13 @@ fn gb(mib: u64) -> String {
 ///
 /// **What waits behind what.** A job that does not fit for cores holds the cores it waits for:
 /// every job after it waits too, so a big ask is not passed for ever by small ones, and another
-/// repo's job really does get the next freed cores. A job refused for memory holds the jobs
-/// after it too, but only while the memory free and what running jobs hold ([`Job::mem_mib`],
-/// from the last tick) would be enough once they end; one that would not fit even then holds
-/// nothing up and says so (SKEIN-1572). A job whose box is asked to free memory does not hold
-/// anything up. Every job left waiting carries its reason. Nothing
-/// running is ever stopped here.
+/// repo's job really does get the next freed cores. A job whose wrapper waits for its own box's
+/// heavy-work lock ([`Job::box_lock`]) is not granted and holds nothing up (SKEIN-1608). A job
+/// refused for memory holds the jobs after it too, but only while the memory free and what
+/// running jobs hold ([`Job::mem_mib`], from the last tick) would be enough once they end; one
+/// that would not fit even then holds nothing up and says so (SKEIN-1572). A job whose box is
+/// asked to free memory does not hold anything up. Every job left waiting carries its reason.
+/// Nothing running is ever stopped here.
 pub fn schedule(
     queue: &mut Queue,
     limits: Limits,
@@ -1037,6 +1083,12 @@ pub fn schedule(
         let job = &mut queue.jobs[left.remove(pick)];
         if memory_asked(&job.box_name) {
             job.reason = "this box is asked to free memory".into();
+            continue;
+        }
+        // Its wrapper cannot start it until the box's own job ends, so cores granted now would
+        // sit unused; and it holds nothing up, since it is not waiting on the fleet.
+        if job.box_lock {
+            job.reason = BEHIND_OWN_BOX.into();
             continue;
         }
         if let Some(repo) = &held_for {
@@ -1129,26 +1181,31 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
             box_name: queue.jobs[i].box_name.clone(),
             id: queue.jobs[i].id.clone(),
             class: queue.jobs[i].class.clone(),
-            command: match queue.jobs[i].short.as_str() {
-                // A job queued before the short form was kept: its first two words, which is the
-                // same for any argv without a space inside a word.
-                "" => {
-                    let words: Vec<String> = queue.jobs[i]
-                        .command
-                        .split_whitespace()
-                        .map(str::to_string)
-                        .collect();
-                    short_command(&words)
-                }
-                s => s.to_string(),
-            },
+            command: short_of(&queue.jobs[i]),
             cores: queue.jobs[i].cores,
         })
         .collect::<Vec<_>>();
-    let ahead = match order.iter().any(|&i| queue.jobs[i].box_name == name) {
+    let waits = order.iter().any(|&i| queue.jobs[i].box_name == name);
+    let ahead = match waits {
         true => ahead,
         false => Vec::new(),
     };
+    let mut holders: Vec<Holder> = match waits {
+        true => queue
+            .jobs
+            .iter()
+            .filter(|j| j.state == "granted")
+            .map(|j| Holder {
+                box_name: j.box_name.clone(),
+                command: short_of(j),
+                cores: j.holds(),
+                secs: secs_between(&j.granted, now),
+                expect_secs: j.expect_secs,
+            })
+            .collect(),
+        false => Vec::new(),
+    };
+    holders.sort_by_key(|h| std::cmp::Reverse(h.cores));
     let mut jobs = Vec::new();
     for (i, job) in queue.jobs.iter().enumerate() {
         if job.box_name != name {
@@ -1190,6 +1247,9 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
                 .flatten(),
             used: job.used,
             idle_secs,
+            start_secs: (job.state == "waiting")
+                .then(|| rough_start(queue, &order, i, pool, now))
+                .flatten(),
         });
     }
     View {
@@ -1202,7 +1262,75 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
         running: queue.jobs.iter().filter(|j| j.state == "granted").count(),
         jobs,
         ahead,
+        holders,
     }
+}
+
+/// A job's command in two words: [`Job::short`], or for a job queued before the short form was
+/// kept, the first two words of its command, which is the same for any argv without a space inside
+/// a word.
+fn short_of(job: &Job) -> String {
+    match job.short.as_str() {
+        "" => {
+            let words: Vec<String> = job.command.split_whitespace().map(str::to_string).collect();
+            short_command(&words)
+        }
+        s => s.to_string(),
+    }
+}
+
+/// Roughly how many seconds until waiting job `i` starts, for its view (SKEIN-1608), or `None`.
+///
+/// Only for a job waiting on cores: for its own, or behind a job ahead that waits for them. It
+/// needs the fewest cores it and every job ahead of it in `order` will start with, less what is
+/// free now; the running jobs are taken in the order they are expected to end, each by how long
+/// its command usually runs ([`Job::expect_secs`]) less how long it has run, and the guess is when
+/// the cores they hold first cover that. A running job whose command has never run before has no
+/// expected end and frees nothing here, so the guess may be `None` though the job will start.
+/// Rough on purpose: a job may run longer than it usually does, and a new job of a repo holding
+/// fewer cores may go first.
+fn rough_start(
+    queue: &Queue,
+    order: &[usize],
+    i: usize,
+    pool: Pool,
+    now: DateTime<Utc>,
+) -> Option<i64> {
+    let job = &queue.jobs[i];
+    let on_cores = job.reason.starts_with("waiting for ")
+        || job.reason == "an earlier job goes first"
+        || job.reason == "another repo's job goes first";
+    if !on_cores {
+        return None;
+    }
+    let at = order.iter().position(|&o| o == i)?;
+    let need: u32 = order[..=at]
+        .iter()
+        .map(|&o| &queue.jobs[o])
+        .filter(|j| !j.box_lock)
+        .map(|j| j.min.max(1))
+        .sum();
+    let mut free = pool.free;
+    if free >= need {
+        return None;
+    }
+    let mut ends: Vec<(i64, u32)> = queue
+        .jobs
+        .iter()
+        .filter(|j| j.state == "granted")
+        .filter_map(|j| {
+            let left = j.expect_secs? - secs_between(&j.granted, now);
+            Some((left.max(0), j.holds()))
+        })
+        .collect();
+    ends.sort();
+    for (left, cores) in ends {
+        free += cores;
+        if free >= need {
+            return Some(left);
+        }
+    }
+    None
 }
 
 pub fn read_queue(path: &Path) -> Queue {
@@ -1342,6 +1470,7 @@ pub fn tick(
             job.cores = default_cores(history, job, cap);
         }
         job.memory_need_mib = memory_estimate_mib(history, job);
+        job.expect_secs = history.secs(&job.repo, &job.short);
     }
     let before = granted(&queue);
     rates.retain(&|b, id| before.contains(&(b.to_string(), id.to_string())));
@@ -2829,6 +2958,99 @@ mod tests {
             None,
         );
         assert_eq!(state_of(&q, "w-big"), "granted", "{q:#?}");
+    }
+
+    /// **A job whose wrapper waits for its own box's lock is in the queue but not granted, holds
+    /// nothing back, and is granted once its file no longer says so** (SKEIN-1608).
+    ///
+    /// What would make it fail: the schedule granting it anyway (the sabotage that was run: the
+    /// `box_lock` check taken out, and `j-l` is granted cores its wrapper cannot use), the flag
+    /// not read from the request, it holding the job after it back, or the flag not followed when
+    /// the wrapper files the job again (it waits on for ever).
+    #[test]
+    fn a_job_behind_its_own_boxs_lock_waits_without_holding_anything_back() {
+        let f = Fleet::new(&["web-main"]);
+        f.submit(
+            "web-main",
+            "j-l",
+            961,
+            serde_json::json!({"cores": 2, "box_lock": true}),
+        );
+        f.submit("web-main", "j-n", 962, serde_json::json!({"cores": 2}));
+        let q = f.tick(0, machine(4), &[]);
+        assert_eq!(state_of(&q, "j-l"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "j-l").reason, BEHIND_OWN_BOX, "{q:#?}");
+        assert_eq!(state_of(&q, "j-n"), "granted", "{q:#?}");
+
+        f.submit("web-main", "j-l", 961, serde_json::json!({"cores": 2}));
+        let q = f.tick(2, machine(4), &[]);
+        assert_eq!(state_of(&q, "j-l"), "granted", "{q:#?}");
+    }
+
+    /// **A box with a job waiting is shown every running job, the most cores first, and roughly
+    /// when its job starts** (SKEIN-1608).
+    ///
+    /// Six cores, none free. `ops`' job holds 4 and usually runs 10 minutes, `api`'s holds 2 and
+    /// usually runs 2; both started a minute ago. `web`'s job needs 4: `api`'s ending in a minute
+    /// frees 2, not enough, and `ops`' ending in 9 frees the rest, so it starts in about 540 s. Its
+    /// second job waits on memory, which no end of a running job is guessed for. A box with
+    /// nothing waiting is shown no running jobs.
+    ///
+    /// What would make it fail: the first end that frees anything taken for the start (the
+    /// sabotage that was run: the loop returning at the first end, and the guess is 60), the
+    /// running time not taken off the usual one (600), the jobs ahead or the cores free left out of
+    /// what it needs, a guess for a job waiting on memory, or the holders unordered.
+    #[test]
+    fn a_waiting_box_is_shown_who_holds_the_cores_and_roughly_when_it_starts() {
+        let mut r1 = job("r1", "ops", 4, "granted");
+        r1.granted = stamp(at(0));
+        r1.expect_secs = Some(600);
+        r1.short = "cargo test".into();
+        let mut r2 = job("r2", "api", 2, "granted");
+        r2.granted = stamp(at(0));
+        r2.expect_secs = Some(120);
+        r2.short = "make".into();
+        let mut w = job("w", "web", 4, "waiting");
+        w.min = 4;
+        w.reason = "waiting for 4 cores (0 free)".into();
+        let mut w2 = job("w2", "web", 2, "waiting");
+        w2.box_name = "web-w".into();
+        w2.reason = "memory: needs ~2 GB, 1 GB free".into();
+        let q = Queue {
+            schema: 1,
+            jobs: vec![r2, r1, w, w2],
+        };
+        let pool = Pool {
+            cores: 6,
+            granted: 6,
+            free: 0,
+            lent: 0,
+        };
+        let v = view_for(&q, "web-w", pool, at(60));
+        let held: Vec<(&str, &str, u32, i64, Option<i64>)> = v
+            .holders
+            .iter()
+            .map(|h| {
+                (
+                    h.box_name.as_str(),
+                    h.command.as_str(),
+                    h.cores,
+                    h.secs,
+                    h.expect_secs,
+                )
+            })
+            .collect();
+        assert_eq!(
+            held,
+            vec![
+                ("ops-r1", "cargo test", 4, 60, Some(600)),
+                ("api-r2", "make", 2, 60, Some(120))
+            ]
+        );
+        let start = |id: &str| v.jobs.iter().find(|j| j.id == id).unwrap().start_secs;
+        assert_eq!(start("w"), Some(540), "{v:#?}");
+        assert_eq!(start("w2"), None, "{v:#?}");
+        assert!(view_for(&q, "ops-r1", pool, at(60)).holders.is_empty());
     }
 
     /// **Another box is shown a command in two words, never its argv.**

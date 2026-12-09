@@ -158,6 +158,23 @@ impl History {
         Some((p75.ceil() as u32).clamp(1, cap.max(1)))
     }
 
+    /// The seconds `command` in `repo` usually runs: the median (the lower of the middle two) of
+    /// its kept runs' seconds. `None` before it has run. What a waiting job's rough start is
+    /// guessed from (SKEIN-1608).
+    pub fn secs(&self, repo: &str, command: &str) -> Option<i64> {
+        let mut secs: Vec<i64> = self
+            .runs(repo, command)
+            .iter()
+            .map(|r| r.secs)
+            .filter(|s| *s > 0)
+            .collect();
+        if secs.is_empty() {
+            return None;
+        }
+        secs.sort();
+        Some(secs[(secs.len() - 1) / 2])
+    }
+
     /// The memory `command` in `repo` is expected to need, in MiB: the most any of its last
     /// [`MEMORY_RUNS`] counted runs held at once, plus a quarter or [`MEMORY_MARGIN_MIB`],
     /// whichever is more. `None` while no run of it was counted.
@@ -219,6 +236,37 @@ mod tests {
         h.record("api", "make", run(0.0, Some(100)));
         assert_eq!(h.cores("api", "make", 4), Some(1), "never fewer than one");
         assert_eq!(h.memory_mib("api", "make"), Some(356));
+    }
+
+    /// **A command usually runs for the median of its runs' seconds**, the lower of the middle
+    /// two, leaving out a run of no seconds (SKEIN-1608).
+    ///
+    /// What would make it fail: the mean in place of the median (the sabotage that was run: 240),
+    /// a run of 0 s counted, or the upper of the middle two taken.
+    #[test]
+    fn a_command_usually_runs_for_the_median_of_its_runs() {
+        let mut h = History::default();
+        assert_eq!(h.secs("web", "cargo test"), None);
+        for secs in [30, 600, 0, 90] {
+            h.record(
+                "web",
+                "cargo test",
+                Run {
+                    secs,
+                    ..run(1.0, None)
+                },
+            );
+        }
+        assert_eq!(h.secs("web", "cargo test"), Some(90));
+        h.record(
+            "web",
+            "cargo test",
+            Run {
+                secs: 120,
+                ..run(1.0, None)
+            },
+        );
+        assert_eq!(h.secs("web", "cargo test"), Some(90));
     }
 
     /// **A run capped at its grant teaches no default cores** (SKEIN-1586): capped, it could not
