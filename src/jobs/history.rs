@@ -16,8 +16,8 @@
 //! read, and the history starts again.
 //!
 //! **What it gives.** The cores to ask for: the 75th percentile of the cores the command used on
-//! average, rounded up ([`History::cores`]). The memory to expect: the most it held at once in any
-//! kept run, plus a margin ([`History::memory_mib`]). A command with no runs yet gives neither, and
+//! average in runs that were not capped, rounded up ([`History::cores`]). The memory to expect: the most it held at once in any
+//! of its latest runs, plus a margin ([`History::memory_mib`]). A command with no runs yet gives neither, and
 //! the queue's own defaults hold.
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,11 @@ pub const COMMANDS_KEPT: usize = 100;
 /// A history file larger than this is not read. Twice what [`RUNS_KEPT`] × [`COMMANDS_KEPT`] runs
 /// take as written, so only a file something else wrote is ever refused.
 pub const MAX_BYTES: u64 = 2 << 20;
+
+/// How many of a command's latest counted runs its memory estimate is taken from: a peak older
+/// than these no longer reserves memory, so one run that once held far more than the command
+/// does now does not keep its next runs waiting for ever (SKEIN-1572).
+pub const MEMORY_RUNS: usize = 5;
 
 /// The least memory added to a command's past peak, in MiB: a peak is one run's, and the next may
 /// hold a little more.
@@ -56,6 +61,11 @@ pub struct Run {
     pub peak_mem_mib: Option<u64>,
     /// The seconds it ran.
     pub secs: i64,
+    /// Whether it was capped at its grant for some of its run (SKEIN-1586): its average then
+    /// says what the cap allowed, not what the command wants, and [`History::cores`] leaves it
+    /// out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
 }
 
 /// Every run of one command in one repo, oldest first.
@@ -129,12 +139,13 @@ impl History {
     }
 
     /// The cores `command` in `repo` should ask for: the 75th percentile (nearest rank) of the
-    /// cores its runs used on average, rounded up, at least one and at most `cap`. `None` before it
-    /// has run.
+    /// cores its runs used on average, rounded up, at least one and at most `cap`. A run that was
+    /// capped at its grant is left out. `None` before it has run uncapped.
     pub fn cores(&self, repo: &str, command: &str, cap: u32) -> Option<u32> {
         let mut avg: Vec<f64> = self
             .runs(repo, command)
             .iter()
+            .filter(|r| !r.capped)
             .map(|r| r.avg_cores)
             .filter(|a| a.is_finite() && *a >= 0.0)
             .collect();
@@ -147,14 +158,33 @@ impl History {
         Some((p75.ceil() as u32).clamp(1, cap.max(1)))
     }
 
-    /// The memory `command` in `repo` is expected to need, in MiB: the most any kept run held at
-    /// once, plus a quarter or [`MEMORY_MARGIN_MIB`], whichever is more. `None` while no run of it
-    /// was counted.
+    /// The seconds `command` in `repo` usually runs: the median (the lower of the middle two) of
+    /// its kept runs' seconds. `None` before it has run. What a waiting job's rough start is
+    /// guessed from (SKEIN-1608).
+    pub fn secs(&self, repo: &str, command: &str) -> Option<i64> {
+        let mut secs: Vec<i64> = self
+            .runs(repo, command)
+            .iter()
+            .map(|r| r.secs)
+            .filter(|s| *s > 0)
+            .collect();
+        if secs.is_empty() {
+            return None;
+        }
+        secs.sort();
+        Some(secs[(secs.len() - 1) / 2])
+    }
+
+    /// The memory `command` in `repo` is expected to need, in MiB: the most any of its last
+    /// [`MEMORY_RUNS`] counted runs held at once, plus a quarter or [`MEMORY_MARGIN_MIB`],
+    /// whichever is more. `None` while no run of it was counted.
     pub fn memory_mib(&self, repo: &str, command: &str) -> Option<u64> {
         let peak = self
             .runs(repo, command)
             .iter()
+            .rev()
             .filter_map(|r| r.peak_mem_mib)
+            .take(MEMORY_RUNS)
             .max()?;
         Some(peak + (peak / 4).max(MEMORY_MARGIN_MIB))
     }
@@ -172,6 +202,7 @@ mod tests {
             peak_cores: None,
             peak_mem_mib: mem,
             secs: 60,
+            capped: false,
         }
     }
 
@@ -205,6 +236,81 @@ mod tests {
         h.record("api", "make", run(0.0, Some(100)));
         assert_eq!(h.cores("api", "make", 4), Some(1), "never fewer than one");
         assert_eq!(h.memory_mib("api", "make"), Some(356));
+    }
+
+    /// **A command usually runs for the median of its runs' seconds**, the lower of the middle
+    /// two, leaving out a run of no seconds (SKEIN-1608).
+    ///
+    /// What would make it fail: the mean in place of the median (the sabotage that was run: 240),
+    /// a run of 0 s counted, or the upper of the middle two taken.
+    #[test]
+    fn a_command_usually_runs_for_the_median_of_its_runs() {
+        let mut h = History::default();
+        assert_eq!(h.secs("web", "cargo test"), None);
+        for secs in [30, 600, 0, 90] {
+            h.record(
+                "web",
+                "cargo test",
+                Run {
+                    secs,
+                    ..run(1.0, None)
+                },
+            );
+        }
+        assert_eq!(h.secs("web", "cargo test"), Some(90));
+        h.record(
+            "web",
+            "cargo test",
+            Run {
+                secs: 120,
+                ..run(1.0, None)
+            },
+        );
+        assert_eq!(h.secs("web", "cargo test"), Some(90));
+    }
+
+    /// **A run capped at its grant teaches no default cores** (SKEIN-1586): capped, it could not
+    /// show wanting more. Two runs averaging 1.0, one capped at 6.0: the default is 1, and with
+    /// only the capped run there is none. Its memory still counts.
+    ///
+    /// What would make it fail: capped runs counted (the sabotage that was run: the filter taken
+    /// out, and the default reads 6), or capped runs dropped from the memory estimate too.
+    #[test]
+    fn a_capped_run_teaches_no_default_cores() {
+        let mut h = History::default();
+        let capped = Run {
+            capped: true,
+            ..run(6.0, Some(4000))
+        };
+        h.record("web", "only", capped.clone());
+        assert_eq!(h.cores("web", "only", 8), None);
+        assert_eq!(h.memory_mib("web", "only"), Some(5000));
+        h.record("web", "cargo test", run(1.0, None));
+        h.record("web", "cargo test", capped);
+        h.record("web", "cargo test", run(1.0, None));
+        assert_eq!(h.cores("web", "cargo test", 8), Some(1));
+    }
+
+    /// **The memory estimate is taken from the latest runs, so one old peak does not reserve
+    /// memory for ever** (SKEIN-1572). A run that held 8000 MiB, one fewer than [`MEMORY_RUNS`]
+    /// runs of 1000, and a run with none counted: the old peak is still among the latest counted,
+    /// and the estimate is 8000 and its quarter, 10000. One more run of 1000 and it is not: 1000
+    /// and its margin, 1256.
+    ///
+    /// What would make it fail: the peak taken over every kept run (the sabotage that was run:
+    /// the second estimate stays 10000), the oldest runs taken in place of the latest, or a run
+    /// with no count taking a place among them (the first estimate is 1256).
+    #[test]
+    fn the_memory_estimate_forgets_a_peak_older_than_the_latest_runs() {
+        let mut h = History::default();
+        h.record("web", "cargo test", run(1.0, Some(8000)));
+        for _ in 0..MEMORY_RUNS - 1 {
+            h.record("web", "cargo test", run(1.0, Some(1000)));
+        }
+        h.record("web", "cargo test", run(1.0, None));
+        assert_eq!(h.memory_mib("web", "cargo test"), Some(10000));
+        h.record("web", "cargo test", run(1.0, Some(1000)));
+        assert_eq!(h.memory_mib("web", "cargo test"), Some(1256));
     }
 
     /// **The file stays bounded: [`RUNS_KEPT`] runs a command, [`COMMANDS_KEPT`] commands, the

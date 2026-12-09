@@ -25,11 +25,16 @@
 //! before, with the reason in its view. The weight and the memory floor are written before the pid
 //! is moved, so a job never runs for a moment in a cgroup of its own without them.
 //!
-//! **A weight, never a cap** (SKEIN-1469). A job's cgroup gets no `cpu.max`: a two-core job capped
-//! at two cores peaked at 2.1 with the fleet idle, which is cores left unused while work waited on
-//! them. Its weight shares the CPU out when jobs contend for it, and costs nothing when they do
-//! not, so a job may use every free core. The cores it was granted still reach its tools as
-//! `CARGO_BUILD_JOBS` and the rest, as a request for that much parallelism.
+//! **A weight always, a cap only beside another job** (SKEIN-1469, SKEIN-1586). A job's weight
+//! shares the CPU out when jobs contend for it, and costs nothing when they do not. A job alone in
+//! the queue gets no cap: a two-core job capped at two cores peaked at 2.1 with the fleet idle,
+//! which was cores left unused while nothing waited on them. While any other job is running or
+//! waiting, each tick caps every running job at the cores it was granted ([`cap`], `cpu.max`), so
+//! one job cannot take the cores the queue gave another; the cap follows the grant, not the ask,
+//! and comes off again the tick the job is alone. A run that was ever capped is kept out of what
+//! the history learns a command's cores from (`history::Run::capped`): capped, it could never show
+//! wanting more. The cores it was granted also reach its tools as `CARGO_BUILD_JOBS` and the rest,
+//! as a request for that much parallelism.
 //!
 //! **Measured at the end, then removed.** [`finish`] reads `cpu.stat`'s `usage_usec` and
 //! `memory.peak` from the job's cgroup and removes it. A job whose wrapper is gone, killed with `-9`
@@ -68,8 +73,9 @@ pub const BOX_LEAF: &str = "box";
 /// more than an idle agent and its shells ever use, so they stay responsive. A job's weight is
 /// capped below the leaf's, so no single job, however many cores it was granted, outweighs the
 /// person; 300 still lets a three-core job take three times a one-core job's share beside it.
-/// Nothing caps a job's speed (SKEIN-1469): a weight decides only while the CPU is contended and
-/// costs nothing while the machine is quiet, so a job may use every core nobody else wants.
+/// A weight decides only while the CPU is contended and costs nothing while the machine is quiet;
+/// a job alone in the queue is not capped either, so it may use every core nobody else wants
+/// ([`cap`], SKEIN-1586).
 pub const BOX_LEAF_WEIGHT: u32 = 400;
 
 /// A job's `cpu.weight` for each core it was granted. See [`BOX_LEAF_WEIGHT`].
@@ -88,6 +94,18 @@ pub const BOX_WEIGHT_PER_CORE: u32 = 100;
 
 /// The largest `cpu.weight` the kernel takes.
 pub const CPU_WEIGHT_MAX: u32 = 10_000;
+
+/// The `cpu.max` period, in microseconds: the kernel's default.
+pub const PERIOD_USEC: u64 = 100_000;
+
+/// `cpu.max` for a job capped at `cores`, or uncapped (`max`) for `None`.
+pub fn cpu_max_for(cores: Option<u32>) -> String {
+    match cores {
+        // The kernel refuses a quota under 1 ms; no grant is below one core.
+        Some(c) => format!("{} {PERIOD_USEC}", (c.max(1) as u64) * PERIOD_USEC),
+        None => format!("max {PERIOD_USEC}"),
+    }
+}
 
 /// Where box `box_name`'s job `id` has its cgroup.
 pub fn job_cgroup(cgroups: &Path, box_name: &str, id: &str) -> PathBuf {
@@ -354,7 +372,8 @@ impl Cgroupfs for Kernel {
 // ───────────────────────────── a job's cgroup ─────────────────────────────
 
 /// Move box `box_name`'s wrapper `pid`, for job `id`, into a cgroup of the job's own, with a
-/// `cpu.weight` for `cores` (one core's when none are given) and never a `cpu.max`. Returns the
+/// `cpu.weight` for `cores` (one core's when none are given). Its `cpu.max` is the tick's, written
+/// by [`cap`] in the same tick, before the job's view says `granted`. Returns the
 /// job's cgroup, or why the job runs in its box's cgroup instead, in words for the job's view.
 pub fn place(
     cgroups: &Path,
@@ -413,6 +432,31 @@ pub(crate) fn place_with(
         }
     }
     Ok(dir)
+}
+
+/// Cap box `box_name`'s running job `id` at `cores`, or take its cap off for `None` (SKEIN-1586):
+/// its cgroup's `cpu.max`, written only when it does not already read so, so a quiet fleet costs
+/// no `sudo` each tick. Returns whether the job is capped now, or `None` when it has no cgroup of
+/// its own with a `cpu.max` (the `cpu` controller not handed on), or the write was refused, and
+/// then it runs as it was.
+pub fn cap(cgroups: &Path, box_name: &str, id: &str, cores: Option<u32>) -> Option<bool> {
+    cap_with(&Kernel, cgroups, box_name, id, cores)
+}
+
+pub(crate) fn cap_with(
+    fs: &dyn Cgroupfs,
+    cgroups: &Path,
+    box_name: &str,
+    id: &str,
+    cores: Option<u32>,
+) -> Option<bool> {
+    let file = job_cgroup(cgroups, box_name, id).join("cpu.max");
+    let now = std::fs::read_to_string(&file).ok()?;
+    let want = cpu_max_for(cores);
+    if now.trim() != want {
+        fs.write(&file, &want).ok()?;
+    }
+    Some(cores.is_some())
 }
 
 /// Read what box `box_name`'s job `id` used, then remove its cgroup. `None` when the job had no
@@ -673,17 +717,19 @@ mod tests {
             .to_string()
     }
 
-    /// **A granted job gets its own cgroup, weighted for the cores it was granted and never capped
-    /// at them, with its weight and floor set before its pid is moved** (SKEIN-1469).
+    /// **A granted job gets its own cgroup, weighted for the cores it was granted, with its weight
+    /// and floor set before its pid is moved** (SKEIN-1469). Placing it caps nothing: whether it is
+    /// capped is the tick's, by whether another job is running or waiting ([`cap`], SKEIN-1586).
     ///
-    /// What would make it fail: any `cpu.max` written for the job (the sabotage that was run: the
-    /// `cpu.max` write put back into `place_with`, and the list of writes then names it); the
+    /// What would make it fail: any `cpu.max` written by placing the job (the sabotage that was
+    /// run, before SKEIN-1586: the `cpu.max` write put back into `place_with`, and the list of
+    /// writes then names it); the
     /// weight not following the cores; the pid written into the box's cgroup or leaf instead of the
     /// job's; the pid moved before the weight (the order is asserted, because a job moved first
     /// runs unweighted until the weight lands); the box's floor not reaching the job
     /// (`memory.min`).
     #[test]
-    fn a_placed_job_is_weighted_for_its_cores_and_never_capped() {
+    fn a_placed_job_is_weighted_for_its_cores_and_placing_it_caps_nothing() {
         let (_d, cgroups) = tree("cpu memory", true);
         let fs = Fake::default();
         let dir = place_with(&fs, &cgroups, "web-main", "j-1", 4242, Some(1.5)).unwrap();
@@ -712,6 +758,55 @@ mod tests {
             order.iter().position(|f| f == "cgroup.procs"),
             Some(order.len() - 1),
             "the pid was moved before its weight was set: {order:?}"
+        );
+    }
+
+    /// **A cap is `cpu.max` at the cores given, `max` for none, written only when it does not
+    /// already read so; a job with no `cpu.max` of its own, or whose write is refused, is not
+    /// capped** (SKEIN-1586).
+    ///
+    /// What would make it fail: the quota not the cores times the period (the sabotage that was
+    /// run: `c` periods written as `c`, and the file reads `2 100000`); a cap taken off as anything
+    /// but `max`; a write every tick though the file already reads right; a missing `cpu.max`
+    /// invented, or a refused write reported as capped.
+    #[test]
+    fn a_cap_is_cpu_max_at_the_cores_given_and_max_for_none() {
+        let (_d, cgroups) = tree("cpu memory", true);
+        let dir = job_cgroup(&cgroups, "web-main", "j-1");
+        let fs = Fake::default();
+        assert_eq!(cap_with(&fs, &cgroups, "web-main", "j-1", Some(2)), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(cap_with(&fs, &cgroups, "web-main", "j-1", Some(2)), None);
+        assert!(!dir.join("cpu.max").exists(), "a cpu.max was invented");
+
+        std::fs::write(dir.join("cpu.max"), "max 100000\n").unwrap();
+        assert_eq!(
+            cap_with(&fs, &cgroups, "web-main", "j-1", Some(2)),
+            Some(true)
+        );
+        assert_eq!(read(&dir.join("cpu.max")), "200000 100000");
+        assert_eq!(
+            cap_with(&fs, &cgroups, "web-main", "j-1", Some(2)),
+            Some(true)
+        );
+        assert_eq!(
+            fs.wrote.borrow().len(),
+            1,
+            "a cap already set was written again"
+        );
+        assert_eq!(
+            cap_with(&fs, &cgroups, "web-main", "j-1", None),
+            Some(false)
+        );
+        assert_eq!(read(&dir.join("cpu.max")), "max 100000");
+
+        let refusing = Fake {
+            refuse: Some("cpu.max"),
+            ..Fake::default()
+        };
+        assert_eq!(
+            cap_with(&refusing, &cgroups, "web-main", "j-1", Some(1)),
+            None
         );
     }
 
@@ -1014,6 +1109,64 @@ mod tests {
             job(&q, "j-a").state,
             "granted",
             "a job whose wrapper is in its own cgroup read as gone: {q:#?}"
+        );
+    }
+
+    /// **A running job is capped at the cores it was granted while another job is running, and
+    /// uncapped again once it is alone; its run is then kept as capped, and teaches its command no
+    /// default cores** (SKEIN-1586).
+    ///
+    /// `j-a` runs alone on two cores: no cap. `j-b` arrives and is granted: `j-a` is capped at
+    /// `200000 100000`. `j-b` ends: `j-a` is uncapped, and says it was capped. It finishes having
+    /// used 3 cores on average, and its run is in the history as capped, so the next `cargo test`
+    /// still asks for the default two rather than 3.
+    ///
+    /// What would make it fail: no cap written in the tick (the sabotage that was run: the cap
+    /// pass given `None` for every job, and `j-a` reads `max` beside `j-b`); the job itself counted
+    /// as the other job, so a job alone is capped; the cap not taken off when the other ends; the
+    /// run not kept as capped, or a capped run counted (the next ask reads 3).
+    #[test]
+    fn a_running_job_is_capped_at_its_grant_beside_another_and_uncapped_alone() {
+        let (_d, places) = fleet(true);
+        let leaf = places.cgroups.join("web-main").join(BOX_LEAF);
+        std::fs::write(leaf.join("cgroup.procs"), "31337\n31338\n31339\n").unwrap();
+        submit(&places, "j-a", 31337, "waiting");
+        tick(&places, 0);
+        let cg = job_cgroup(&places.cgroups, "web-main", "j-a");
+        // What the kernel gives a new cgroup.
+        std::fs::write(cg.join("cpu.max"), "max 100000\n").unwrap();
+        let q = tick(&places, 2);
+        assert_eq!(
+            read(&cg.join("cpu.max")),
+            "max 100000",
+            "a job alone was capped"
+        );
+        assert!(!job(&q, "j-a").capped, "{q:#?}");
+
+        submit(&places, "j-b", 31338, "waiting");
+        let q = tick(&places, 4);
+        assert_eq!(job(&q, "j-b").state, "granted", "{q:#?}");
+        assert_eq!(read(&cg.join("cpu.max")), "200000 100000", "{q:#?}");
+        assert!(job(&q, "j-a").capped, "{q:#?}");
+
+        submit(&places, "j-b", 31338, "done");
+        let q = tick(&places, 6);
+        assert_eq!(read(&cg.join("cpu.max")), "max 100000", "{q:#?}");
+        assert!(job(&q, "j-a").capped, "a job capped once stopped saying so");
+
+        std::fs::write(cg.join("cpu.stat"), "usage_usec 30000000\n").unwrap();
+        submit(&places, "j-a", 31337, "done");
+        tick(&places, 10);
+        let h = crate::jobs::history::History::read(&places.history());
+        let runs = h.runs("web-main", "cargo test");
+        assert_eq!(runs.len(), 1, "{h:#?}");
+        assert!(runs[0].capped, "{h:#?}");
+        submit(&places, "j-n", 31339, "waiting");
+        let q = tick(&places, 12);
+        assert_eq!(
+            job(&q, "j-n").cores,
+            2,
+            "a capped run set the default: {q:#?}"
         );
     }
 

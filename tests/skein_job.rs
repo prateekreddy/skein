@@ -673,16 +673,17 @@ fn a_queued_job_does_not_say_it_skipped_the_queue() {
     assert!(!err.contains(UNQUEUED), "{err}");
 }
 
-/// **A nested call stays silent, even in a box with no drop-box.** It runs on its parent's cores
-/// by design (SYNAP-517), so it skipped no queue and has nothing to explain: the outer call
-/// already said it if there was anything to say.
+/// **A nested call says, in one line, that it is nested, and nothing about the queue, even in a
+/// box with no drop-box** (SKEIN-1608). It runs on its parent's cores by design (SYNAP-517), so it
+/// skipped no queue: the outer call already said it if there was anything to say.
 ///
 /// What would make it fail: the drop-box check made before the nested call's early `exec` (the
 /// sabotage that was run: the `drop_box()` call and its `say` moved above it, and the nested call
-/// says `not waiting for a fleet slot`).
+/// says `not waiting for a fleet slot`), or no line saying it is nested (also run: the `say`
+/// taken out, and stderr is empty).
 #[cfg(target_os = "linux")]
 #[test]
-fn a_nested_call_says_nothing_about_the_queue() {
+fn a_nested_call_says_it_is_nested_and_nothing_about_the_queue() {
     let fleet = Fleet::new(
         "skein-job-nested-quiet",
         "web-main",
@@ -694,7 +695,70 @@ fn a_nested_call_says_nothing_about_the_queue() {
         c.env("SKEIN_JOB_ID", "j-outer");
     });
     assert_eq!(out.trim(), "ran", "{err}");
-    assert_eq!(err, "", "a nested call said something");
+    assert_eq!(
+        err,
+        "skein-job: inside heavy job j-outer, so this runs now on that job's cores, without \
+         queueing\n",
+        "a nested call did not say just that it is nested"
+    );
+}
+
+/// **A second job in a box whose own job holds the box's lock is filed in the queue before it
+/// waits for that lock, shows there behind this box's own job, and runs once the first ends**
+/// (SKEIN-1608). Before, it waited on the lock unfiled, and the queue showed nothing of it.
+///
+/// What would make it fail: the lock taken before the job is filed (the sabotage that was run:
+/// `behind` not passed to `take_box_lock`, and no second job reaches the queue), the file not
+/// saying `box_lock` (skein grants it cores its wrapper cannot use yet), or the wrapper not filing
+/// it again once it has the lock (it waits for ever).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_job_in_a_box_is_filed_before_it_waits_for_the_boxs_lock() {
+    let fleet = Fleet::new(
+        "skein-job-box-lock",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        4,
+    );
+    let gate = fleet.dir.path().join("gate");
+    let first = fleet
+        .wrapper()
+        .args(["run", "--cores", "1", "--", "sh", "-c"])
+        .arg(format!(
+            "while [ ! -e {} ]; do sleep 0.1; done",
+            gate.display()
+        ))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let held = job_in(&fleet, "granted");
+    let second = fleet
+        .wrapper()
+        .args(["run", "--cores", "1", "--", "echo", "second-ran"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let behind = job_in(&fleet, "waiting");
+    assert_ne!(held.id, behind.id);
+    assert!(behind.box_lock, "{behind:#?}");
+    let reason = eventually(Duration::from_secs(10), "no reason given", || {
+        fleet
+            .queue()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == behind.id && !j.reason.is_empty())
+            .map(|j| j.reason)
+    });
+    assert_eq!(reason, skein::jobs::BEHIND_OWN_BOX);
+
+    fs::write(&gate, "").unwrap();
+    let (out, err) = finish_within(second, Duration::from_secs(20)).unwrap();
+    assert_eq!(out.trim(), "second-ran", "{err}");
+    assert!(
+        err.contains("waiting for this box's own heavy job to finish"),
+        "{err}"
+    );
+    finish_within(first, Duration::from_secs(10)).unwrap();
 }
 
 /// **A job ends with one line saying what it asked for and what it used, as skein measured it
@@ -846,21 +910,22 @@ fn eventually<T>(bound: Duration, what: &str, mut ok: impl FnMut() -> Option<T>)
     }
 }
 
-/// **A granted job runs in a cgroup of its own under its box's, weighted and never capped; a kill
-/// of the box's cgroup still ends it; and once it has ended, what it used is read back and its
-/// cgroup removed** (SKEIN-1419). On real cgroups, through the real scheduler and the shipped
-/// wrapper.
+/// **A granted job runs in a cgroup of its own under its box's, weighted, and uncapped while
+/// alone; a kill of the box's cgroup still ends it; and once it has ended, what it used is read
+/// back and its cgroup removed** (SKEIN-1419). On real cgroups, through the real scheduler and the
+/// shipped wrapper.
 ///
 /// The wrapper starts in the box's leaf, as one a box's shell started does. The job's command
 /// reports its own `/proc/self/cgroup` before it does anything else, so where it says it is is
 /// where the tick put the wrapper **before** the wrapper read `granted`. The kernel's own `cpu.max`
-/// for the job's cgroup is read back, and must be the uncapped `max` it makes every cgroup with
-/// (SKEIN-1469). The box's cgroup is killed as `fleet::box_cgroup_kill` kills it, at the box's
+/// for the job's cgroup is read back, and must be the uncapped `max` it makes every cgroup with:
+/// the job is alone in the queue, and only a job beside another is capped (SKEIN-1469,
+/// SKEIN-1586). The box's cgroup is killed as `fleet::box_cgroup_kill` kills it, at the box's
 /// level and not the job's, and the job's processes must be gone. The scheduler then sees the
 /// wrapper gone, reads what the job used, and removes its cgroup.
 ///
 /// What would make it fail: no placement in the tick's grant path, or one after the view says
-/// `granted` (the command reports the leaf: `/…/demo/box`); any `cpu.max` written for the job;
+/// `granted` (the command reports the leaf: `/…/demo/box`); a cap written for a job alone;
 /// a job cgroup made outside the box's (the kill misses it and `sleep` survives); the end path not
 /// reading the job's cgroup or not removing it. **Not run inside a box**, which has no cgroup it
 /// can write: there it skips and says so, and CI's runner, which has `sudo`, is where it runs.
@@ -934,7 +999,8 @@ fn a_granted_job_has_its_own_cgroup_is_killed_with_its_box_and_is_measured_at_th
         .and_then(|p| p.parse().ok())
         .expect("the job said no pid");
 
-    // (a) no cap, though the one-core machine granted one core: the kernel's own `max`.
+    // (a) no cap, though the one-core machine granted one core: the job is alone in the queue, so
+    // its cgroup keeps the kernel's own `max`.
     assert_eq!(
         fs::read_to_string(job_cg.join("cpu.max"))
             .unwrap()
