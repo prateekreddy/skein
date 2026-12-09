@@ -656,7 +656,7 @@ depends_on = ["config", "repos", "util"]
 # `warden_client` for one call and not for a doer: destroying a box is the most consequential thing
 # skein does WITHOUT asking the warden to do it, and §9.5 R6 says the record of it belongs in a log
 # skein does not own. The edge carries an audit entry, never a decision.
-depends_on = ["ai", "fleet", "kit", "place", "registry", "repos", "runtime", "sbx", "tracking", "util", "warden_client"]
+depends_on = ["fleet", "kit", "place", "registry", "repos", "runtime", "sbx", "tracking", "util", "warden_client"]
 
 [current.sbx]
 # `boxfile` for `branch_at`, which reads `.git` and `HEAD` out of a box's tree, a directory the box
