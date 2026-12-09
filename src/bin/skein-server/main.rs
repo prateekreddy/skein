@@ -498,7 +498,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/boxes/:name/restart-agent", post(api_restart_agent))
         .route("/api/boxes/:name/restart", post(api_restart_box))
         .route("/api/boxes/:name/narrate", get(api_narrate))
-        .route("/api/resume-batch", post(api_resume_batch))
         .route("/api/boxes/:name/stop", post(api_stop))
         .route("/api/boxes/:name/destroy", post(api_destroy))
         .route("/api/boxes/:name/clean", get(api_cleanable).post(api_clean))

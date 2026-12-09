@@ -5,9 +5,8 @@
 //! opt-in, on demand only, cached per turn-end, and never a per-tick fleet sweep.
 //!
 //! The governing rule, which every function here obeys: **AI may only add scrutiny, never remove
-//! it.** The batch-resume gate can hold a box back; it can never clear one the free heuristic
-//! wouldn't already have cleared. A flaky, garbled or absent answer therefore fails toward asking
-//! you.
+//! it.** A flaky, garbled or absent answer therefore fails toward the free signals, never toward
+//! acting for you.
 //!
 //! ## Layout
 //!

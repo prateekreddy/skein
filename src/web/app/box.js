@@ -64,23 +64,6 @@ function destroyNow(name) {
   }).catch(e => notice(`could not destroy ${name}: ${failText(e)}`))
     .finally(() => doneActing(name));
 }
-function batchResume() {
-  const ps = boxes.filter(b => b.pause === "proceed");
-  if (!ps.length) return;
-  const list = ps.map(b => `  • ${b.name} — ${b.headline || "proceed?"}`).join("\n");
-  if (!confirm(`Continue ${ps.length} box${ps.length === 1 ? "" : "es"} paused on a trivial "proceed?":\n\n${list}\n\n`
-      + `Each resumes its agent and runs in the shared rate-limit window. They'll pause again if they hit real doubt.`)) return;
-  fetch("/api/resume-batch", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ names: ps.map(b => b.name) })
-  }).then(r => r.json()).then(d => {
-    const n = (d.resumed || []).length, h = (d.held || []).length;
-    if (!d.ok) { notice(d.error || "could not continue those boxes"); if (h && d.held[0]) select(d.held[0]); return; }
-    // held = boxes the AI safety gate flagged as a real decision (only when SKEIN_AI=on) — route to one
-    toast(`continuing ${n}${h ? ` · held ${h} for your eyes` : ""}`);
-    if (h && d.held[0]) select(d.held[0]);
-  }).catch(e => notice(`could not continue those boxes: ${failText(e)}`));
-}
 
 // An error nobody can see is an error nobody can report.
 //

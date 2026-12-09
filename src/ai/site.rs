@@ -54,7 +54,9 @@ pub enum Site {
     ModuleNote = 8,
     /// S9: a one-line narration of what a box did.
     Narrate = 9,
-    /// S10: the hold-or-continue gate in front of batch resume.
+    /// S10: the hold-or-continue gate that stood in front of batch resume. Nothing asks it any
+    /// more (Continue N was removed, SKEIN-1582); it stays so a transcript or ledger line written
+    /// before then still reads as S10, and the number is never reused.
     HoldGate = 10,
     /// S11: `skein doctor` asking whether the model answers.
     Doctor = 11,

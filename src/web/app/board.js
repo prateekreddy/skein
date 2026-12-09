@@ -233,8 +233,6 @@ function makeRow(name) {
     <div class="taskline"><span class="ttext"></span></div></div>
     <span class="pill"></span><span class="age"></span><span class="chev">›</span>`;
   el.addEventListener("click", e => {
-    // the "proceed?" chip is the action itself — one click continues the box, no terminal trip
-    if (e.target.classList.contains("pchip") && e.target.classList.contains("proceed")) { resumeBox(name); return; }
     // the "sign in" chip opens the same login terminal the expired-login banner does — the one fix
     // that works from the cockpit, and every box inherits what it signs in (SKEIN-1183)
     if (e.target.classList.contains("pchip") && e.target.classList.contains("k-auth")) { openLoginTerminal(agentOf(name)); return; }
@@ -266,9 +264,8 @@ function makeRow(name) {
   });
   return el;
 }
-// One-click continue for a single box paused on a trivial "proceed?" — the per-box sibling of the
-// header's batch ▸ Continue N (same endpoint the batch flow uses, same never-silent philosophy:
-// it's always your click).
+// Continue one named box — the voice "continue" verb's action. Never silent: it is always the
+// person's own act, on the one box they meant.
 function resumeBox(name) {
   toast(`continuing ${name}…`);
   fetch(`/api/boxes/${encodeURIComponent(name)}/resume`, { method:"POST" }).then(r => r.json()).then(d => {
@@ -545,13 +542,13 @@ function updateRow(el, b, showRepo) {
   pc.className = "pchip" + (showChip ? " " + (b.blocked_kind ? "k-" + b.blocked_kind : p) : "");
   pc.textContent = showChip ? chip : "";
   pc.style.display = showChip ? "" : "none";
-  pc.title = showChip ? (KTIP[b.blocked_kind] || (p === "proceed" ? "click to continue this box" : "")) : "";
-  // dedupe: the actionable chip (needs you / proceed?) already names what's owed, so drop the
+  pc.title = showChip ? (KTIP[b.blocked_kind] || "") : "";
+  // dedupe: the actionable chip (needs you / asks) already names what's owed, so drop the
   // right-side state word on those rows — no printing "needs you" twice.
   el.querySelector(".pill").style.display = showChip && !acting ? "none" : "";
 }
 // pause → row-chip label (the fork-detector's verdict; statement/none get no chip)
-const PCHIP = { "needs-input":"needs you", fork:"asks", proceed:"proceed?" };
+const PCHIP = { "needs-input":"needs you", fork:"asks" };
 // blocked_kind → chip label + tooltip. Observed from the box's screen rather than inferred, so these
 // win over PCHIP above; `trust` and `auth` are states no hook can report at all.
 const KCHIP = { permission:"needs you", question:"asks", trust:"trust?", auth:"sign in" };
@@ -575,7 +572,7 @@ function fleetArrived(snapshot) {
 function render(snapshot) {
   boxes = snapshot.slice().sort((a,b) => (a.tier ?? 9) - (b.tier ?? 9) || a.name.localeCompare(b.name));
   // `boxes` is every sandbox `sbx ls` knows; `mine` is the ones skein placed. Everything a person
-  // reads as "the fleet" — the counts, the empty state, the ▸ Continue batch — is about `mine`.
+  // reads as "the fleet" — the counts and the empty state — is about `mine`.
   const mine = boxes.filter(b => !b.foreign);
   const foreignN = boxes.length - mine.length;
   // Counted, not subtracted out. A managed box is one of `mine` — skein's own box, spending skein's
@@ -589,7 +586,6 @@ function render(snapshot) {
   // Nothing from the server yet: say so, and draw neither a count nor the first run.
   if (!fleetKnown) {
     document.getElementById("counts").innerHTML = `<span class="seg">loading…</span>`;
-    document.getElementById("contall").style.display = "none";
     if (!fleet.querySelector(".empty.loading")) {
       fleet.querySelector(".empty")?.remove();
       for (const [, s] of sectionEls) s.section.style.display = "none";
@@ -606,13 +602,6 @@ function render(snapshot) {
     + (need ? `<span class="seg"><span class="pip" style="background:var(--attn)"></span><span class="n">${need}</span> need you</span>` : "")
     + (working ? `<span class="seg"><span class="pip" style="background:var(--working)"></span><span class="n">${working}</span> working</span>` : "")
     + (done ? `<span class="seg"><span class="pip" style="background:var(--done)"></span><span class="n">${done}</span> done</span>` : "");
-
-  // batch-resolve button: count the boxes paused on a trivial "proceed?" (the fork-detector's verdict)
-  const proceedN = mine.filter(b => b.pause === "proceed").length;
-  const ca = document.getElementById("contall");
-  ca.style.display = proceedN ? "" : "none";
-  ca.textContent = `▸ Continue ${proceedN}`;
-  ca.title = `Resume ${proceedN} box${proceedN === 1 ? "" : "es"} paused on a trivial "proceed?" (one gesture, not silent)`;
 
   fleet.querySelector(".empty")?.remove();
   // No boxes of skein's ⇒ the first run, even on a machine with other sandboxes running. Those used
