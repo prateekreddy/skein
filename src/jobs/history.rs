@@ -16,7 +16,7 @@
 //! read, and the history starts again.
 //!
 //! **What it gives.** The cores to ask for: the 75th percentile of the cores the command used on
-//! average, rounded up ([`History::cores`]). The memory to expect: the most it held at once in any
+//! average in runs that were not capped, rounded up ([`History::cores`]). The memory to expect: the most it held at once in any
 //! of its latest runs, plus a margin ([`History::memory_mib`]). A command with no runs yet gives neither, and
 //! the queue's own defaults hold.
 
@@ -61,6 +61,11 @@ pub struct Run {
     pub peak_mem_mib: Option<u64>,
     /// The seconds it ran.
     pub secs: i64,
+    /// Whether it was capped at its grant for some of its run (SKEIN-1586): its average then
+    /// says what the cap allowed, not what the command wants, and [`History::cores`] leaves it
+    /// out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
 }
 
 /// Every run of one command in one repo, oldest first.
@@ -134,12 +139,13 @@ impl History {
     }
 
     /// The cores `command` in `repo` should ask for: the 75th percentile (nearest rank) of the
-    /// cores its runs used on average, rounded up, at least one and at most `cap`. `None` before it
-    /// has run.
+    /// cores its runs used on average, rounded up, at least one and at most `cap`. A run that was
+    /// capped at its grant is left out. `None` before it has run uncapped.
     pub fn cores(&self, repo: &str, command: &str, cap: u32) -> Option<u32> {
         let mut avg: Vec<f64> = self
             .runs(repo, command)
             .iter()
+            .filter(|r| !r.capped)
             .map(|r| r.avg_cores)
             .filter(|a| a.is_finite() && *a >= 0.0)
             .collect();
@@ -179,6 +185,7 @@ mod tests {
             peak_cores: None,
             peak_mem_mib: mem,
             secs: 60,
+            capped: false,
         }
     }
 
@@ -212,6 +219,28 @@ mod tests {
         h.record("api", "make", run(0.0, Some(100)));
         assert_eq!(h.cores("api", "make", 4), Some(1), "never fewer than one");
         assert_eq!(h.memory_mib("api", "make"), Some(356));
+    }
+
+    /// **A run capped at its grant teaches no default cores** (SKEIN-1586): capped, it could not
+    /// show wanting more. Two runs averaging 1.0, one capped at 6.0: the default is 1, and with
+    /// only the capped run there is none. Its memory still counts.
+    ///
+    /// What would make it fail: capped runs counted (the sabotage that was run: the filter taken
+    /// out, and the default reads 6), or capped runs dropped from the memory estimate too.
+    #[test]
+    fn a_capped_run_teaches_no_default_cores() {
+        let mut h = History::default();
+        let capped = Run {
+            capped: true,
+            ..run(6.0, Some(4000))
+        };
+        h.record("web", "only", capped.clone());
+        assert_eq!(h.cores("web", "only", 8), None);
+        assert_eq!(h.memory_mib("web", "only"), Some(5000));
+        h.record("web", "cargo test", run(1.0, None));
+        h.record("web", "cargo test", capped);
+        h.record("web", "cargo test", run(1.0, None));
+        assert_eq!(h.cores("web", "cargo test", 8), Some(1));
     }
 
     /// **The memory estimate is taken from the latest runs, so one old peak does not reserve

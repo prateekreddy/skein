@@ -42,8 +42,9 @@
 //! while it stays so: two CI runs were measured holding two cores each for six minutes at 0.01,
 //! waiting on their own script's lock. It is never stopped and its grant is never taken back; the
 //! moment it is read busy again it holds its cores again, and the pool may be over-granted until
-//! enough jobs end. Nothing is capped (a job's cgroup has a weight and no `cpu.max`), so the kernel
-//! shares the cores by weight meanwhile, and nothing new is granted until the busy jobs fit.
+//! enough jobs end. Each job is capped at its own grant while another job runs or waits
+//! ([`cgroup::cap`], SKEIN-1586), so the kernel shares the cores by weight within those caps
+//! meanwhile, and nothing new is granted until the busy jobs fit.
 //!
 //! **A grant is freed by the kernel's word, not the box's.** A granted job holds its cores while
 //! the wrapper's pid is in the box's `cgroup.procs`; a wrapper killed with `-9` writes no done
@@ -235,6 +236,11 @@ pub struct Job {
     /// memory unread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_reading: Option<u64>,
+    /// Whether a tick ever capped it at its grant while it ran ([`cgroup::cap`], SKEIN-1586):
+    /// what its run in the history says, so a capped run does not teach its command's default
+    /// cores.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
     /// How many processes skein stopped in its cgroup after it ended: what its command left
     /// running once its wrapper had gone ([`cgroup::stop_leftovers`]).
     #[serde(default)]
@@ -1300,6 +1306,7 @@ pub fn tick(
                         peak_cores: used.peak_cores,
                         peak_mem_mib: used.peak_mem_mib,
                         secs: used.secs,
+                        capped: job.capped,
                     },
                 );
             recorded = true;
@@ -1370,9 +1377,9 @@ pub fn tick(
         machine.now,
     );
     granted_now(&mut queue, &before, now);
-    // A job granted now moves into a cgroup of its own, weighted for the cores it was granted and
-    // never capped at them (SKEIN-1469), before its view says `granted`, which is what the wrapper
-    // waits for before it starts the command (SKEIN-1419).
+    // A job granted now moves into a cgroup of its own, weighted for the cores it was granted
+    // (SKEIN-1469), before its view says `granted`, which is what the wrapper waits for before it
+    // starts the command (SKEIN-1419).
     for job in queue.jobs.iter_mut().filter(|j| j.state == "granted") {
         if before.contains(&(job.box_name.clone(), job.id.clone())) {
             continue;
@@ -1391,6 +1398,16 @@ pub fn tick(
                 .any(|j| &j.box_name == name && j.id == id && j.state == "granted")
         };
         cgroup::sweep(&places.cgroups, name, &running);
+    }
+    // Every running job capped at the cores it holds while any other job is running or waiting,
+    // and uncapped while it is alone (SKEIN-1586): written each tick, so the cap follows a grant,
+    // a job's cores lent and taken back, and the queue emptying, before any view says `granted`.
+    let others = queue.jobs.iter().filter(|j| j.is_active()).count() > 1;
+    for job in queue.jobs.iter_mut().filter(|j| j.state == "granted") {
+        let cores = others.then(|| job.holds());
+        if cgroup::cap(&places.cgroups, &job.box_name, &job.id, cores) == Some(true) {
+            job.capped = true;
+        }
     }
     let mut granted_by_box: BTreeMap<String, u32> = BTreeMap::new();
     for j in queue.jobs.iter().filter(|j| j.state == "granted") {
