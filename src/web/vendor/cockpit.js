@@ -811,7 +811,14 @@ function fleetJobs(view) {
     const parts = [];
     if (j.reason) parts.push(j.reason);
     else parts.push(j.min && j.min < j.cores ? `needs ${j.min}–${j.cores} cores` : `needs ${flCores(j.cores)}`);
-    if (flNum(j.start_secs)) parts.push(j.start_secs < 60 ? "starts within a minute" : `starts in about ${fleetSpan(j.start_secs)}`);
+    if (flNum(j.start_secs)) {
+      // The rough start is when one running job is expected to end (`jobs::rough_start`), so the
+      // job whose usual end it is holds the cores this one waits for, and is named.
+      const holder = jobs.find(h => h.state === "granted" && flNum(h.expect_secs)
+        && Math.max(0, h.expect_secs - (h.secs | 0)) === j.start_secs);
+      const when = j.start_secs < 60 ? "within a minute" : `in about ${fleetSpan(j.start_secs)}`;
+      parts.push(holder ? `starts when ${holder.box}'s ${holder.short || holder.id} ends, ${when}` : `starts ${when}`);
+    }
     parts.push(`waiting ${fleetSpan(j.secs)}`);
     return { ...line(j), line: parts.join(" · "), first: j.position ? flOrdinal(j.position) : "", ago: "" };
   });

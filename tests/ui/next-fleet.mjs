@@ -172,7 +172,7 @@ await check("the heavy jobs say what runs, what waits and when it starts, and wh
   for (const want of [
     "4 of 8 cores granted",
     "ci-run --full", "4 cores granted, 3.9 used", "usually ends in about 12 min",
-    "1st", "waiting for 6 cores (4 free)", "starts in about 12 min",
+    "1st", "waiting for 6 cores (4 free)", "starts when alpha-main's ci-run --full ends, in about 12 min",
     "cargo clippy", "Ended · 4 cores asked, 2.6 used · 1.9 GB · 3 min", "14 min ago",
   ]) {
     if (!t.includes(want)) throw new Error(`the jobs column has no ${JSON.stringify(want)}: ${JSON.stringify(t)}`);

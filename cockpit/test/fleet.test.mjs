@@ -102,7 +102,7 @@ test("the heavy jobs column says what runs, when each waiting job starts, and wh
   assert.deepEqual(j.running.map(r => r.line), ["4 cores granted, 3.9 used · 6.1 GB · 41 min · usually ends in about 12 min"]);
   assert.equal(j.running[0].where, "master · synapse");
   assert.deepEqual(j.waiting.map(r => [r.first, r.line]), [
-    ["1st", "waiting for 8 cores (6 free) · starts in about 12 min · waiting 2 min"],
+    ["1st", "waiting for 8 cores (6 free) · starts when master's ci-run --full ends, in about 12 min · waiting 2 min"],
     ["2nd", "memory: needs ~9 GB, 7 GB free · waiting 30s"],
   ]);
   assert.deepEqual(j.finished.map(r => [r.cmd, r.line, r.ago]), [
