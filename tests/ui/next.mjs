@@ -16,12 +16,19 @@
 //
 // # How each check was made to fail
 //
-// Each was broken in the page, the suite run, and the named check and no other went red:
+// Each was broken, the page and server rebuilt, and the suite run. The first check named went red,
+// and where later checks went red too it is because they start from what the first one does:
 //
-// - `openBox` not pushing the tab: "a click on a box opens it in a tab".
-// - the terminal's `onData` not sending: "what is typed reaches the box and its answer comes back".
-// - `railTree` opening every repo with a running box: "a repo with nothing open folds to one line".
-// - the capture-phase tab key listener removed: "⌥1 from inside a terminal goes to the first tab".
+// - `openBox` not pushing the tab: "a click on a box opens it in a tab", and every tab check after.
+// - the terminal's `onData` not sending: "what is typed reaches the box and its answer comes back"
+//   alone.
+// - `railTree` opening every repo with a running box: "every repo has its line, a quiet one folded
+//   with its count" and "a repo with nothing open folds to one line", and the checks that click a
+//   folded line.
+// - the capture-phase tab key listener ignoring every key: "⌥1 from inside a terminal goes to the
+//   first tab" alone.
+// - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
+//   /next", and everything after it, since the page never loads.
 //
 //   node tests/ui/next.mjs
 import { chromium } from "playwright";
