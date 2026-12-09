@@ -112,13 +112,52 @@
   .qrow .tag { font-family:var(--mono); font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--waiting); }
   .qrow .from { flex:1 1 0; min-width:0; font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .qrow .age { font-family:var(--mono); font-size:11px; color:var(--dim); }
-  .frow { display:grid; grid-template-columns:minmax(130px,1.1fr) minmax(170px,1.7fr) 70px; gap:14px; align-items:center;
-          padding:6px 16px; border-bottom:1px solid var(--line); }
+  /* ---------- Fleet: every box's use beside the heavy jobs (SKEIN-1594) ---------- */
+  .pgrow { flex:1 1 0; }
+  .seg { display:inline-flex; border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; }
+  .seg button { border:0; background:transparent; color:var(--text-2); font-size:12px; padding:4px 10px; cursor:pointer; }
+  .seg button[aria-pressed="true"] { background:var(--elevated); color:var(--text); }
+  .fpage { display:flex; flex-wrap:wrap; min-height:100%; }
+  .fmain { flex:999 1 560px; min-width:0; display:flex; flex-direction:column; }
+  .fscroll { overflow-x:auto; }
+  .frow { display:grid; grid-template-columns:minmax(130px,1.1fr) minmax(170px,1.7fr) 78px 118px 112px 46px; gap:14px; align-items:center;
+          padding:6px 16px; min-width:700px; box-sizing:border-box; border-bottom:1px solid var(--line); }
+  .frow.fhead { padding:8px 16px 6px; }
+  .frow .fcell { min-width:0; display:flex; flex-direction:column; gap:1px; }
   .frow .fn { display:flex; align-items:center; gap:8px; border:0; background:none; padding:0; color:var(--text);
               font-family:var(--mono); font-size:12px; font-weight:600; cursor:pointer; text-align:left; }
   .frow .fw { font-size:11px; color:var(--dim); padding-left:16px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .frow .fst { font-size:12px; font-weight:600; color:var(--text-2); }
+  .frow .fst.wait { color:var(--waiting); }
+  .frow .fst.work { color:var(--working); }
+  .frow .fst.attn { color:var(--attn); }
+  .frow .fst.stop { color:var(--dim); font-weight:400; }
   .frow .fs { font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .frow .fa { font-family:var(--mono); font-size:11px; color:var(--dim); text-align:right; }
+  .fuse { display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .fuse .fv { font-family:var(--mono); font-size:11px; color:var(--text-2); white-space:nowrap; }
+  .fuse .gbar { display:block; height:4px; border-radius:2px; background:var(--border-2); overflow:hidden; }
+  .fuse .gfill { height:100%; background:var(--working); }
+  .fuse .gfill.hot { background:var(--waiting); }
+  .fjobs { flex:1 1 380px; max-width:440px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line);
+           display:flex; flex-direction:column; }
+  .fjhead { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 16px; border-bottom:1px solid var(--line); }
+  .fjtitle { font-weight:650; }
+  .fsub { display:flex; align-items:center; gap:8px; padding:12px 16px 6px; }
+  .fcount { font-family:var(--mono); font-size:11px; }
+  .fjob { display:flex; align-items:center; gap:10px; padding:7px 16px; border-bottom:1px solid var(--line); }
+  .fjt { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  .fjc { display:flex; gap:8px; align-items:baseline; min-width:0; }
+  .fcmd { font-family:var(--mono); font-size:12px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .fwhere { font-size:11px; color:var(--dim); white-space:nowrap; }
+  .fjl { font-size:12px; color:var(--text-2); }
+  .ffirst { color:var(--waiting); }
+  .fago { font-size:11px; white-space:nowrap; }
+  .fbtn { flex:none; border:1px solid var(--border-2); border-radius:var(--radius-sm); background:transparent; color:var(--text-2);
+          font-size:12px; padding:3px 10px; cursor:pointer; }
+  .fbtn:hover { color:var(--text); background:var(--elevated); }
+  .fbtn[disabled] { cursor:default; opacity:.6; }
+  @media (max-width: 900px) { .fjobs { max-width:none; border-left:0; border-top:1px solid var(--line); } }
 
   /* ---------- a box: one header line over its terminal ---------- */
   .bhead .bname { font-family:var(--mono); font-size:14px; font-weight:600; }

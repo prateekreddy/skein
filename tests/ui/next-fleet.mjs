@@ -1,0 +1,218 @@
+// The Fleet page and the rail's CPU gauge at /next (SKEIN-1594, SKEIN-1588), in a real browser
+// against a real `skein-server`.
+//
+// The boxes are real (placed, as in next.mjs). What each box uses, the machine and the heavy jobs
+// are faked in the BROWSER, for the reason smoke.mjs gives about its gauges: `/api/fleet/load` and
+// `/api/fleet/resources` measure whatever machine runs the test, and the jobs list is whatever the
+// queue's last tick wrote, so an assertion against either is environment-dependent or unfailable.
+// What is under test is what the PAGE does with an answer; the answers' own shape is the Rust tests'
+// (`jobs::tests::the_cockpits_list_says_when_waiting_jobs_start_and_what_finished`,
+// `fleet::resources::tests::the_cpu_gauge_is_the_queues_cores_in_use_not_the_load_average`).
+//
+// # How each check was made to fail
+//
+// Each was broken, the page rebuilt, and the suite run; the check named went red:
+//
+// - `renderGauges` drawing `load1` again: "the rail's CPU gauge is the cores in use now".
+// - `fleetRows` not joining the load by name (every cell blank): "every box is listed with its CPU,
+//   memory and disk".
+// - the waiting line without `start_secs`: "the heavy jobs say what runs, what waits and when it
+//   starts, and what finished".
+// - Stop posting to the wrong job: "Stop asks the queue to stop that job".
+// - `loadFleet` called from `loadMachine`: "the boxes are measured only while the page is on
+//   screen".
+//
+//   node tests/ui/next-fleet.mjs
+import { chromium } from "playwright";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { erring, ledger } from "./harness/browser.mjs";
+import { startServer } from "./harness/server.mjs";
+import { stopThenRemove } from "./harness/teardown.mjs";
+import { writeExecutable } from "./harness/executable.mjs";
+
+const API_TOKEN = "f".repeat(64);
+const FLEET = "skein-next-fleet-page";
+const RUNNING = ["alpha-main", "alpha-fix", "beta-docs"];
+const STOPPED = ["beta-old"];
+const GIB = 1073741824;
+
+const root = freshFixture(fixtureRoot(), "skein-next-fleet-ui");
+const home = path.join(root, "home");
+const fleet = path.join(root, "fleet");
+fs.mkdirSync(path.join(home, "places"), { recursive: true });
+fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
+fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha", "beta"].map(id => ({
+  id, source: `/src/${id}`, work: path.join(root, "work", id), store: path.join(root, "store", id),
+  agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
+}))));
+const bin = path.join(root, "bin");
+fs.mkdirSync(bin);
+const sbx = path.join(bin, "sbx");
+writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
+const listeners = [];
+for (const name of [...RUNNING, ...STOPPED]) {
+  fs.writeFileSync(path.join(home, "places", `${name}.json`),
+    JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
+  fs.mkdirSync(path.join(fleet, name), { recursive: true });
+}
+for (const name of RUNNING) {
+  const srv = net.createServer(c => c.destroy());
+  await new Promise(res => srv.listen(path.join(fleet, name, "session.sock"), res));
+  listeners.push(srv);
+}
+
+const { check, report } = ledger();
+const door = await openDoor();
+const { log } = await startServer({
+  door,
+  token: API_TOKEN,
+  env: {
+    SKEIN_HOME: home,
+    SKEIN_FLEET_ROOT: fleet,
+    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
+    SKEIN_LS_CMD: `${sbx} ls --json`,
+    SKEIN_ATTACH_CMD: "exec cat",
+    PATH: `${bin}:${process.env.PATH}`,
+    SKEIN_SELF: "",
+  },
+});
+
+// The answers, spelled as `FleetResources`, `BoxLoad` and `FleetView` serialise them.
+let resources = {
+  mem_total: 32768, mem_used: 12000, boxes: 8000, docker: 1000, disk_total: 102400, disk_used: 40000,
+  cpus: 8, cpu_busy: 2.5, workload_max: 24576, stale: false,
+};
+const loads = [
+  { name: "alpha-main", cores: 3.9, mem_anon: 6 * GIB, mem_cache: GIB, pids: 300, disk_mb: 11 * 1024, disk_limit_mb: 12 * 1024 },
+  { name: "alpha-fix", cores: 0.1, mem_anon: GIB, mem_cache: 0, pids: 20, disk_mb: 2048, disk_limit_mb: null },
+  { name: "beta-docs", cores: 0, mem_anon: GIB / 2, mem_cache: 0, pids: 9, disk_mb: 0, disk_limit_mb: null },
+];
+const jobs = {
+  at: "2026-12-09T12:00:00Z", cores: 8, granted: 4, free: 0, lent: 0, running: true,
+  jobs: [
+    { box: "alpha-main", repo: "alpha", id: "j-run", class: "ci", short: "ci-run --full", command: "ci-run --full --deep", state: "granted",
+      cores: 4, min: 4, granted_cores: 4, using: 3.9, mem_mib: 6246, mem_measured: true, reason: "", secs: 2460, expect_secs: 3180 },
+    { box: "alpha-fix", repo: "alpha", id: "j-wait", class: "test", short: "cargo nextest", command: "cargo nextest run", state: "waiting",
+      cores: 6, min: 6, granted_cores: 0, mem_mib: 2048, position: 1, reason: "waiting for 6 cores (4 free)", secs: 90, start_secs: 720 },
+  ],
+  finished: [
+    { box: "beta-docs", repo: "beta", id: "j-done", short: "cargo clippy", command: "cargo clippy --all-targets", state: "done",
+      cores: 4, granted_cores: 4, secs: 182, ended_secs: 840, used: { avg_cores: 2.6, peak_mem_mib: 1946, secs: 182 } },
+  ],
+};
+let loadAsks = 0;
+const stops = [];
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+page.setDefaultTimeout(6000);
+page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
+const json = body => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+await page.route("**/api/fleet/resources", route => route.fulfill(json(resources)));
+await page.route("**/api/fleet/load", route => { loadAsks++; route.fulfill(json(loads)); });
+await page.route("**/api/fleet/jobs", route => route.fulfill(json(jobs)));
+await page.route("**/api/fleet/jobs/*/*/stop", route => {
+  stops.push(new URL(route.request().url()).pathname + " " + route.request().method());
+  route.fulfill(json({ stopped: true }));
+});
+const base = `http://127.0.0.1:${door.port}`;
+const until = async (f, ms = 8000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await page.waitForTimeout(100); }
+  return !!(await f());
+};
+const cpuGauge = () => page.locator("#gauges .gauge").first().innerText();
+const rowText = name => page.locator(`#fleetlist .frow[data-row="${name}"]`).innerText();
+const jobsText = () => page.locator("#fleetlist .fjobs").innerText();
+
+await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
+
+console.log("\nthe rail's CPU gauge");
+await check("the rail's CPU gauge is the cores in use now", async () => {
+  if (!(await until(async () => (await cpuGauge()).includes("2.5/8 cores")))) throw new Error(`the gauge says ${JSON.stringify(await cpuGauge())}`);
+  const hint = await page.locator("#gauges .gauge").first().getAttribute("title");
+  if (!/in use over the last 2 seconds/.test(hint)) throw new Error(`its hover says ${JSON.stringify(hint)}`);
+});
+await check("with no recent reading it says so rather than draw an idle machine", async () => {
+  resources = { ...resources, cpu_busy: undefined, load1: 7.5 };
+  await page.evaluate(() => loadGauges());
+  if (!(await until(async () => (await cpuGauge()).includes("no reading")))) throw new Error(`the gauge says ${JSON.stringify(await cpuGauge())}`);
+  resources = { ...resources, cpu_busy: 2.5 };
+  await page.evaluate(() => loadGauges());
+});
+
+console.log("\nthe Fleet page");
+await check("the boxes are measured only while the page is on screen", async () => {
+  if (loadAsks) throw new Error(`/api/fleet/load was asked ${loadAsks} times before Fleet was opened`);
+  await page.locator("#nav-fleet").click();
+  if (!(await until(() => loadAsks > 0))) throw new Error("opening Fleet did not measure the boxes");
+});
+await check("every box is listed with its CPU, memory and disk", async () => {
+  if (!(await until(async () => (await page.locator("#fleetlist .frow[data-row]").count()) === 4))) {
+    throw new Error(`${await page.locator("#fleetlist .frow[data-row]").count()} rows, want 4`);
+  }
+  if (!(await until(async () => (await rowText("alpha-main")).includes("3.9")))) throw new Error(`alpha-main: ${await rowText("alpha-main")}`);
+  const main = await rowText("alpha-main");
+  for (const want of ["alpha · main", "3.9", "6 GB", "11 / 12 GB"]) {
+    if (!main.includes(want)) throw new Error(`alpha-main's row has no ${JSON.stringify(want)}: ${JSON.stringify(main)}`);
+  }
+  const old = await rowText("beta-old");
+  if (!old.includes("stopped")) throw new Error(`beta-old: ${JSON.stringify(old)}`);
+  if (/\d\.\d|GB/.test(old)) throw new Error(`a stopped box is drawn with figures: ${JSON.stringify(old)}`);
+  const sub = await page.locator("#fleetsub").innerText();
+  if (!sub.includes("4 boxes · 2 repos · sandbox of 8 cores, 32 GB, 100 GB disk")) throw new Error(`the subtitle says ${JSON.stringify(sub)}`);
+});
+await check("the heavy jobs say what runs, what waits and when it starts, and what finished", async () => {
+  const t = await jobsText();
+  for (const want of [
+    "4 of 8 cores granted",
+    "ci-run --full", "4 cores granted, 3.9 used", "usually ends in about 12 min",
+    "1st", "waiting for 6 cores (4 free)", "starts in about 12 min",
+    "cargo clippy", "Ended · 4 cores asked, 2.6 used · 1.9 GB · 3 min", "14 min ago",
+  ]) {
+    if (!t.includes(want)) throw new Error(`the jobs column has no ${JSON.stringify(want)}: ${JSON.stringify(t)}`);
+  }
+});
+await check("Stop asks the queue to stop that job", async () => {
+  await page.locator('#fleetlist .fjob[data-job="alpha-main/j-run"] button[data-stop]').click();
+  if (!(await until(() => stops.length > 0))) throw new Error("no stop was sent");
+  if (stops[0] !== "/api/fleet/jobs/alpha-main/j-run/stop POST") throw new Error(`sent ${stops[0]}`);
+});
+await check("By repo orders the boxes by their repo", async () => {
+  const order = () => page.locator("#fleetlist .frow[data-row]").evaluateAll(els => els.map(e => e.dataset.row));
+  const byState = await order();
+  if (byState[byState.length - 1] !== "beta-old") throw new Error(`by state the stopped box is not last: ${byState}`);
+  await page.locator('#fleetby [data-by="repo"]').click();
+  const want = ["alpha-fix", "alpha-main", "beta-docs", "beta-old"];
+  if (!(await until(async () => JSON.stringify(await order()) === JSON.stringify(want)))) throw new Error(`by repo: ${await order()}`);
+});
+await check("a click on a box's name opens it", async () => {
+  await page.locator('#fleetlist .frow[data-row="alpha-fix"] .fn').click();
+  if (!(await until(() => page.locator('#tabs .tab[data-tab="alpha-fix"]').isVisible()))) throw new Error("no tab for alpha-fix");
+});
+await check("the page raised no errors", () => {
+  page.seen.sayBlips();
+  if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
+});
+if (process.env.SKEIN_NEXT_SHOT) {
+  await page.locator("#nav-fleet").click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: process.env.SKEIN_NEXT_SHOT });
+  console.log(`screenshot: ${process.env.SKEIN_NEXT_SHOT}`);
+}
+
+const failed = report({ log });
+if (failed.length) {
+  const shot = path.join(root, "next-fleet-failure.png");
+  await page.screenshot({ path: shot }).catch(() => {});
+  console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
+}
+await browser.close();
+for (const srv of listeners) srv.close();
+const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
+process.exit(failed.length || leftRunning.length ? 1 : 0);

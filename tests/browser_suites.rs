@@ -171,6 +171,10 @@ const BROWSER_SUITES: [&str; 23] = [
     // the real terminal route, the tab keys from inside it, the palette, and a reload that keeps
     // the tabs (SKEIN-1587).
     "next",
+    // The Fleet page at /next: every box with its CPU, memory and disk, the heavy jobs running,
+    // waiting with a rough start, and finished, Stop, the By repo order, and the rail's CPU gauge
+    // drawn from the cores in use now (SKEIN-1594, SKEIN-1588).
+    "next-fleet",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts
