@@ -82,6 +82,9 @@ const { log } = await startServer({
     SKEIN_LS_CMD: `${sbx} ls --json`,
     SKEIN_ATTACH_CMD: `printf '${READY}\\r\\n'; exec cat`,
     PATH: `${bin}:${process.env.PATH}`,
+    // Set and empty, so a server started inside a box does not add that box to the fixture's
+    // fleet: `board::load_views` takes `$SANDBOX_VM_ID` as its own box unless this is set.
+    SKEIN_SELF: "",
   },
 });
 
