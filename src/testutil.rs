@@ -1080,6 +1080,9 @@ mod tests {
         let elsewhere = tempdir();
         let target = elsewhere.join("store");
         fs::create_dir_all(target.join("memory")).unwrap();
+        // A mode `reopen` never gives a directory, set rather than inherited: under a umask of 002
+        // a fresh directory is 0775, and the assertion once read "not 0755" as "re-moded".
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
 
         let dir = tempdir();
         std::os::unix::fs::symlink(&target, dir.join("link")).unwrap();
@@ -1087,7 +1090,7 @@ mod tests {
 
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(
-            mode, 0o755,
+            mode, 0o700,
             "reopen re-moded a directory a symlink pointed at, and one outside its own tree at that"
         );
         assert!(
