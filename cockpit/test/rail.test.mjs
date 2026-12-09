@@ -1,0 +1,104 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { groupOf } from "../src/groups.mjs";
+import { RAIL_STOPPED, foldedNote, railDot, railMatches, railOrder, railTree } from "../src/rail.mjs";
+
+// The sketch's own fleet, cut down: the repos it draws open and the ones it draws folded.
+const FLEET = [
+  { name: "master", repo: "synapse", state: "working" },
+  { name: "swift-otter", repo: "synapse", state: "needs-input" },
+  { name: "amber-fox", repo: "synapse", state: "working" },
+  { name: "calm-heron", repo: "skein", state: "needs-decision" },
+  { name: "quiet-wren", repo: "skein", state: "done", age: "25m" },
+  { name: "main", repo: "slate", state: "working" },
+  { name: "ledger", repo: "billing", state: "working" },
+  { name: "invoices", repo: "billing", state: "live" },
+  { name: "docs-rewrite", repo: "oyster", state: "done" },
+  { name: "old-spike", repo: "slate", state: "stale" },
+  { name: "gone", repo: "notes", state: "stale" },
+];
+const OPEN = ["swift-otter", "master", "main"];
+const tree = (over = {}) =>
+  railTree(FLEET, { repos: ["design-tokens"], open: OPEN, groupOf, ...over });
+const line = (t, repo) => t.repos.find(l => l.repo === repo);
+
+test("a repo opens for a box in a tab or a box that needs you, and folds otherwise", () => {
+  const t = tree();
+  assert.equal(line(t, "synapse").folded, false, "a box open in a tab opens its repo");
+  assert.equal(line(t, "skein").folded, false, "a box that needs you opens its repo, with no tab");
+  assert.equal(line(t, "slate").folded, false);
+  // Fails on: opening a repo because it has running boxes — the sketch folds `billing` with two.
+  assert.equal(line(t, "billing").folded, true, "working boxes alone do not open a repo");
+  assert.equal(line(t, "oyster").folded, true);
+});
+
+test("open repos come first, then folded ones, each in name order", () => {
+  assert.deepEqual(tree().repos.map(l => l.repo),
+    ["skein", "slate", "synapse", "billing", "design-tokens", "notes", "oyster"]);
+});
+
+test("stopped boxes leave their repo for one folded line at the end", () => {
+  const t = tree();
+  assert.deepEqual(t.stopped.boxes.map(b => b.name), ["gone", "old-spike"]);
+  assert.equal(t.stopped.folded, true);
+  assert.deepEqual(line(t, "slate").boxes.map(b => b.name), ["main"], "the stopped box is not under its repo");
+  // A repo whose only box is stopped still has its line, and says none of them run.
+  assert.equal(foldedNote(line(t, "notes")), "none running");
+  assert.equal(foldedNote(line(t, "billing")), "2 running");
+});
+
+test("a registered repo with no box at all still has its line", () => {
+  const l = line(tree(), "design-tokens");
+  assert.ok(l, "the repo is missing from the rail");
+  assert.equal(l.folded, true);
+  assert.equal(l.running, 0);
+});
+
+test("a box open in a tab is marked, so the rail can draw it in bold", () => {
+  const rows = line(tree(), "synapse").boxes;
+  assert.deepEqual(rows.filter(b => b.open).map(b => b.name), ["master", "swift-otter"]);
+});
+
+test("a folded repo shows its most urgent dot", () => {
+  const t = railTree([
+    { name: "a", repo: "r", state: "done" },
+    { name: "b", repo: "r", state: "working" },
+  ], { groupOf });
+  assert.equal(t.repos[0].dot, "work");
+});
+
+test("the person's own click wins over the rule, both ways", () => {
+  const t = tree({ folds: { synapse: true, billing: false, [RAIL_STOPPED]: false } });
+  assert.equal(line(t, "synapse").folded, true);
+  assert.equal(line(t, "billing").folded, false);
+  assert.equal(t.stopped.folded, false);
+});
+
+test("a filter shows every match unfolded, stopped ones too, and nothing else", () => {
+  const t = tree({ filter: "o", folds: { [RAIL_STOPPED]: true, oyster: true } });
+  assert.ok(t.repos.every(l => !l.folded), "a filtered repo stayed folded");
+  assert.equal(t.stopped.folded, false, "a filtered stopped box stayed folded");
+  // `design-tokens` has no box to match, so it is not drawn while filtering.
+  assert.equal(line(t, "design-tokens"), undefined);
+  assert.ok(t.repos.flatMap(l => l.boxes).every(b => b.name.includes("o") || b.repo.includes("o")));
+  assert.ok(railMatches({ name: "x", branch: "feat/Enclave" }, "enclave"), "the branch, ignoring case");
+  assert.ok(railMatches({ name: "x", headline: "asked about staging" }, "staging"));
+  assert.ok(!railMatches({ name: "x" }, "y"));
+});
+
+test("a box with no repo is grouped under the empty repo, not dropped", () => {
+  const t = railTree([{ name: "loose", repo: "", state: "needs-input" }], { groupOf });
+  assert.deepEqual(t.repos.map(l => [l.repo, l.boxes.map(b => b.name)]), [["", ["loose"]]]);
+});
+
+test("the dots are the sketch's four colours and the hollow stopped one", () => {
+  assert.equal(railDot("error", groupOf), "attn");
+  assert.equal(railDot("needs-input", groupOf), "wait");
+  assert.equal(railDot("live", groupOf), "work");
+  assert.equal(railDot("stale", groupOf), "stop");
+  assert.equal(railDot("waiting", groupOf), "done");
+});
+
+test("the walk order is the open lines only", () => {
+  assert.deepEqual(railOrder(tree()), ["calm-heron", "quiet-wren", "main", "amber-fox", "master", "swift-otter"]);
+});

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>skein</title>
+<link rel="stylesheet" href="/vendor/xterm.css" />
+<style>
+<!-- include tokens.css -->
+<!-- include next.css -->
+</style>
+</head>
+<body>
+<script src="/vendor/fence.js"></script>
+<div id="app">
+  <aside id="rail" aria-label="Boxes and places">
+    <div class="rhead">
+      <span class="word">skein</span>
+      <span class="host" id="host"></span>
+      <button type="button" class="kb" id="palbtn" title="Command palette (⌘K)" aria-label="Command palette" data-keys>⌘K</button>
+    </div>
+    <nav class="rnav">
+      <button type="button" class="navi" id="nav-inbox" data-place="inbox"><span class="t">Inbox</span><span class="count" id="inboxcount" hidden></span></button>
+      <button type="button" class="navi" id="nav-fleet" data-place="fleet"><span class="t">Fleet</span><span class="dim" id="fleetnote" style="font-size:11px"></span></button>
+    </nav>
+    <div class="rboxes"><span class="lab">Boxes</span></div>
+    <div class="rfilter"><input id="rfilter" type="search" placeholder="Filter boxes  /" aria-label="Filter boxes" autocomplete="off" spellcheck="false" /></div>
+    <div id="railbody"></div>
+    <div id="gauges" aria-label="The machine and the limits"></div>
+    <div class="rfoot">
+      <button type="button" class="navi" id="nav-settings" data-place="settings"><span class="t">Settings</span></button>
+      <span class="live" id="live" title="the live connection to skein"><span class="pip"></span><span id="livetext">connecting</span></span>
+    </div>
+  </aside>
+  <main id="main">
+    <div id="tabs" role="tablist" aria-label="Open boxes"></div>
+    <div id="view">
+      <section class="place" id="place-inbox" aria-label="Inbox">
+        <div class="phead"><h1>Inbox</h1><span class="dim" id="inboxsub"></span></div>
+        <div class="pbody" id="inboxlist"></div>
+      </section>
+      <section class="place" id="place-fleet" aria-label="Fleet">
+        <div class="phead"><h1>Fleet</h1><span class="dim" id="fleetsub"></span></div>
+        <div class="pbody" id="fleetlist"></div>
+      </section>
+      <section class="place" id="place-settings" aria-label="Settings">
+        <div class="phead"><h1>Settings</h1></div>
+        <div class="pbody"><div class="note">Settings are not in the new cockpit yet. They are on <a href="/">the current cockpit</a>.</div></div>
+      </section>
+      <section class="place" id="place-box" aria-label="Box">
+        <div class="phead bhead" id="boxhead"></div>
+        <div id="terms"></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div id="pal" aria-hidden="true">
+  <div class="pal-card" role="dialog" aria-label="Command palette">
+    <input id="pal-input" placeholder="Search boxes and places…" autocomplete="off" spellcheck="false" aria-label="Search boxes and places" />
+    <div class="pal-list" id="pal-list"></div>
+    <div class="pal-foot"><span><kbd>↵</kbd> run</span><span><kbd>↑↓</kbd> move</span><span><kbd>esc</kbd> close</span></div>
+  </div>
+</div>
+
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/addon-fit.js"></script>
+<script src="/vendor/cockpit.js"></script>
+<script>
+<!-- include state.js -->
+<!-- include rail.js -->
+<!-- include tabs.js -->
+<!-- include inbox.js -->
+<!-- include fleet.js -->
+<!-- include box.js -->
+<!-- include palette.js -->
+<!-- include boot.js -->
+</script>
+</body>
+</html>

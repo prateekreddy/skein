@@ -1,0 +1,57 @@
+// ---------- what the page knows (SKEIN-1587) ----------
+//
+// One object rather than a dozen globals: this script shares its global scope with the bundle
+// (`/vendor/cockpit.js`), and a `const` here with a name the bundle also declares is a SyntaxError
+// that blanks the whole page. Everything else on the page reads and writes this.
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+const NX = {
+  boxes: [],          // /api/boxes
+  repos: [],          // /api/repos ids, so a repo with no box still has its line
+  queue: [],          // /api/queue's `waiting` rows
+  queueAt: 0,         // when they arrived, so their ages keep advancing
+  boxesAt: 0,
+  jobs: null,         // /api/fleet/jobs
+  res: null,          // /api/fleet/resources
+  place: "inbox",     // inbox | fleet | settings | box
+  box: null,          // the box on screen when place is "box"
+  tabs: [],           // box names open in a tab, in strip order
+  folds: {},          // the person's own fold clicks, by repo id (and RAIL_STOPPED)
+  filter: "",
+};
+const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
+const glyph = k => platformKeys(k, MAC);
+const boxNamed = name => NX.boxes.find(b => b.name === name) || null;
+
+// What survives a reload: the tabs, where you were, and what you folded. A convenience only — a
+// browser that refuses storage still gets a working page, just a fresh one.
+const NX_SAVED = "skein.next.view";
+function saveView() {
+  try {
+    localStorage.setItem(NX_SAVED, JSON.stringify({
+      tabs: NX.tabs, place: NX.place, box: NX.box, folds: NX.folds,
+    }));
+  } catch { /* a convenience */ }
+}
+function loadView() {
+  try {
+    const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
+    if (!v) return;
+    if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
+    if (["inbox", "fleet", "settings", "box"].includes(v.place)) NX.place = v.place;
+    if (typeof v.box === "string") NX.box = v.box;
+    if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
+  } catch { /* a convenience */ }
+}
+
+// Go to a place. Every view change goes through here so the rail, the strip and the view agree.
+function go(place, box) {
+  NX.place = place;
+  if (place === "box") NX.box = box;
+  for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
+  for (const el of document.querySelectorAll(".navi[data-place]")) el.classList.toggle("on", el.dataset.place === place);
+  if (place === "box") showTerm(box);
+  renderTabs();
+  renderRail();
+  saveView();
+}
