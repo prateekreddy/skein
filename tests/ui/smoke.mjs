@@ -1026,7 +1026,7 @@ console.log("\nfleet gauges");
     mem_total: 32768, mem_used: 20480, boxes: 12288, docker: 4096,
     disk_total: 20480, disk_used: 8192,
     images_total: 40960, images_used: 30720,
-    cpus: 8, load1: 3.5, load5: 1.25, workload_max: 24576, stale: false,
+    cpus: 8, cpu_busy: 3.5, workload_max: 24576, stale: false,
   };
   let served = FULL;
   await page.route("**/api/fleet/resources", route => route.fulfill({

@@ -53,8 +53,21 @@ pub struct FleetResources {
     /// The image store's [`FleetResources::disk_avail`]: `df`'s Available, not total minus used.
     pub images_avail: u64,
     pub cpus: u64,
-    pub load1: f64,
-    pub load5: f64,
+    /// The cores in use on the whole machine now (SKEIN-1588): `/proc/stat` busy over the last two
+    /// seconds, the very reading the heavy-job queue admits on ([`crate::jobs::machine::PUBLISHED`]).
+    /// `None` when the queue's tick has not read two in the last ten seconds.
+    ///
+    /// **Not the load average**, which this gauge used to draw. Load counts tasks *waiting* for a
+    /// core as well as those on one, and a task blocked on I/O too, so a machine reading 6/11 could
+    /// be six cores busy or two busy and four stuck on a disk; and its one-minute decay kept a
+    /// finished build on the gauge for minutes. The queue had to stop trusting it for the same
+    /// reason (SKEIN-1430), and a gauge that disagreed with the queue about how busy the machine is
+    /// would answer "why is my job waiting" wrongly.
+    ///
+    /// Outside the 30-second gate: it is an in-process read, current on every answer even when the
+    /// figures beside it are the last ones that arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_busy: Option<f64>,
     /// What [`memory_plan`] allows the workload — `boxes` and `docker` **together**, because they
     /// share one pool taken first-come rather than holding a slice each. One number, so the gauge
     /// cannot imply two separate allowances where there is one. Zero when no fleet total is
@@ -227,8 +240,14 @@ pub fn fleet_resources() -> Option<FleetResources> {
     if let Some(plan) = memory_plan() {
         resources.workload_max = plan.boxes;
     }
+    with_cpu_in_use(&mut resources, chrono::Utc::now());
     resources.stale = RESOURCE_GATE.degraded();
     Some(resources)
+}
+
+/// The cores in use now, from the queue's last reading of the machine ([`FleetResources::cpu_busy`]).
+fn with_cpu_in_use(r: &mut FleetResources, now: chrono::DateTime<chrono::Utc>) {
+    r.cpu_busy = crate::jobs::machine::PUBLISHED.latest(now);
 }
 
 /// The gated reading itself, before anything is worked out from it — shared by
@@ -290,7 +309,6 @@ fn resource_script() -> String {
         "awk '/^MemTotal:/{{t=$2}} /^MemAvailable:/{{a=$2}} \
          END{{print \"mem_total\", int(t/1024); print \"mem_used\", int((t-a)/1024)}}' /proc/meminfo; \
          echo \"cpus $(nproc 2>/dev/null || echo 0)\"; \
-         awk '{{print \"load1\", $1; print \"load5\", $2}}' /proc/loadavg; \
          df -Pm {root} 2>/dev/null \
          | awk 'NR==2{{print \"disk_dev\", $1; print \"disk_total\", $2; print \"disk_used\", $3; print \"disk_avail\", $4}}'; \
          df -Pm {docker} 2>/dev/null \
@@ -353,8 +371,6 @@ fn parse_resources(out: &str) -> Option<FleetResources> {
             "images_avail" => r.images_avail = number(),
             "images_dev" => images_dev = value.to_string(),
             "cpus" => r.cpus = number(),
-            "load1" => r.load1 = value.parse().unwrap_or(0.0),
-            "load5" => r.load5 = value.parse().unwrap_or(0.0),
             _ => {}
         }
     }
@@ -563,7 +579,7 @@ b idle 5000000 4 1048576 1048576
 
     /// Verbatim output of [`resource_script`] on a live fleet, so the parser is tested against what
     /// the guest actually prints rather than against what this file assumes it prints.
-    const LIVE_REPLY: &str = "mem_total 26377\nmem_used 11215\ncpus 11\nload1 6.89\nload5 5.48\n\
+    const LIVE_REPLY: &str = "mem_total 26377\nmem_used 11215\ncpus 11\n\
                               disk_dev overlay\ndisk_total 60168\ndisk_used 20986\n\
                               images_dev /dev/vdd\nimages_total 50089\nimages_used 45433\n\
                               skein 1440\ndocker 8880\n";
@@ -574,7 +590,6 @@ b idle 5000000 4 1048576 1048576
         assert_eq!((r.mem_total, r.mem_used), (26377, 11215));
         assert_eq!((r.boxes, r.docker), (1440, 8880));
         assert_eq!((r.disk_total, r.disk_used, r.cpus), (60168, 20986, 11));
-        assert_eq!((r.load1, r.load5), (6.89, 5.48));
         // Docker's own disk, which the strip did not draw at all until this: the reply above is a
         // fleet whose boxes' disk is a third full while the one Docker writes to is at 91%. A build
         // that ran out of space there did so against a gauge showing two thirds free.
@@ -713,10 +728,37 @@ b idle 5000000 4 1048576 1048576
         // A sandbox mid-boot answers `sbx exec` successfully and prints nothing useful. Taking that
         // as an answer would park a machine of zero bytes behind the Gate for the next 30 seconds.
         assert!(parse_resources("").is_none());
-        assert!(parse_resources("cpus 8\nload1 0.10\n").is_none());
+        assert!(parse_resources("cpus 8\n").is_none());
         // Missing pieces of a real reply are fine — a fleet root on a filesystem `df` cannot see
         // loses the disk gauge, not the memory one.
         let partial = parse_resources("mem_total 4096\nmem_used 900\n").unwrap();
         assert_eq!((partial.mem_total, partial.disk_total), (4096, 0));
+    }
+
+    /// **The CPU gauge is the cores in use now, from the queue's reading, and the load average is
+    /// gone from the answer** (SKEIN-1588). What would make it fail: the answer not taking the
+    /// published reading, keeping one past its freshness, or the script still reading
+    /// `/proc/loadavg` into fields the page would draw.
+    #[test]
+    fn the_cpu_gauge_is_the_queues_cores_in_use_not_the_load_average() {
+        assert!(
+            !resource_script().contains("loadavg"),
+            "the load average is no longer measured"
+        );
+        let now = chrono::Utc::now();
+        let mut r = parse_resources(LIVE_REPLY).unwrap();
+        crate::jobs::machine::PUBLISHED.publish(&crate::jobs::machine::Busy::now(Some(3.25)), now);
+        with_cpu_in_use(&mut r, now);
+        assert_eq!(r.cpu_busy, Some(3.25));
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["cpu_busy"], 3.25);
+        assert_eq!(json["cpus"], 11);
+        assert!(
+            json.get("load1").is_none() && json.get("load5").is_none(),
+            "{json}"
+        );
+        with_cpu_in_use(&mut r, now + chrono::Duration::seconds(60));
+        assert_eq!(r.cpu_busy, None, "a minute-old reading is not now");
+        assert!(serde_json::to_value(&r).unwrap().get("cpu_busy").is_none());
     }
 }

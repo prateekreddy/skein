@@ -1656,6 +1656,7 @@ pub async fn watch_jobs() {
             let limits = limits();
             let now = Utc::now();
             let busy = machine.read(Path::new("/proc/stat"), limits.cores, now);
+            machine::PUBLISHED.publish(&busy, now);
             let r = tick(
                 &Places::live(),
                 limits,
