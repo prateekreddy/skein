@@ -840,6 +840,45 @@ mod tests {
         assert!(!partial.contains("7D"));
         assert!(!partial.contains('$'));
         assert!(!partial.contains(" │ "));
+        assert!(
+            !line.contains("DISK") && !line.contains("CPU"),
+            "no resource signal in the box, yet the line shows resources: {line}"
+        );
+
+        // The box's resource signal, as skein writes it (SKEIN-1612): disk against its allowance,
+        // anonymous memory against `memory.high`, and cores in use.
+        let signals = dir.join(".box-script/state/signals");
+        std::fs::create_dir_all(&signals).unwrap();
+        let signal = signals.join("resources.json");
+        std::fs::write(
+            &signal,
+            r#"{"disk":{"mb":20480,"limit_mb":25600},
+                "memory":{"anon":1073741824,"high":4294967296},
+                "cpu":{"cores":1.63}}"#,
+        )
+        .unwrap();
+        let line = render(input);
+        assert!(
+            line.contains("DISK\x1b[0m \x1b[0;31m20.0\x1b[0m\x1b[2m/25.0G"),
+            "disk at 80% of its allowance, in red: {line}"
+        );
+        assert!(
+            line.contains("MEM\x1b[0m \x1b[0;32m1.0\x1b[0m\x1b[2m/4.0G"),
+            "anon against high, in green at 25%: {line}"
+        );
+        assert!(line.contains("CPU\x1b[0m 1.6 \x1b[2mcores"), "{line}");
+        assert_eq!(line.matches(" │ ").count(), 7);
+
+        // A figure the signal lacks is left out, and so is a signal that does not parse; the rest
+        // of the line is as it was.
+        std::fs::write(&signal, r#"{"disk":{"mb":512},"memory":{"high":"max"}}"#).unwrap();
+        let line = render(input);
+        assert!(line.contains("DISK\x1b[0m 0.5G"), "{line}");
+        assert!(!line.contains("MEM") && !line.contains("CPU"), "{line}");
+        std::fs::write(&signal, "{ torn").unwrap();
+        let line = render(input);
+        assert!(!line.contains("DISK"), "{line}");
+        assert_eq!(line.matches(" │ ").count(), 4, "{line}");
     }
 
     /// A command string of every hook in a settings value, event by event.

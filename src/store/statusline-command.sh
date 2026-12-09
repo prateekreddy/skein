@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Claude Code status line: context window + rate limits, with usage bars that
-# also show the projected end-of-window level. Refresh via statusLine.refreshIntervalMs.
+# also show the projected end-of-window level, and the box's disk, memory and CPU in use.
+# Refresh via statusLine.refreshIntervalMs.
 
 input=$(cat)
 
@@ -122,12 +123,48 @@ cost_line=""
 model_line=""
 [ -n "$model" ] && model_line="${DIM}${model}${RST}"
 
+# ── the box's own resources ───────────────────────────────────────────────────
+# Disk, memory and CPU in use, from the resource signal skein writes into this box every 60 s
+# (`$SKEIN_STATE/signals/resources.json`; SKEIN_STATE is exported by the launcher before the agent
+# starts). No signal, no jq, or a figure missing: that segment is left out, and nothing is said.
+
+gib() { awk "BEGIN{printf \"%.1f\", $1/$2}"; }  # gib <n> <units per GiB>
+
+pct_of() { awk "BEGIN{printf \"%.0f\", 100*$1/$2}"; }
+
+# level <LABEL> <used> <limit> <units per GiB> : "DISK 10.3/25.0G", coloured by how full
+level() {
+  local label="$1" used="$2" limit="$3" per="$4"
+  [ -z "$used" ] && return
+  if [ -n "$limit" ] && [ "$limit" != 0 ]; then
+    local col; col=$(color_for_pct "$(pct_of "$used" "$limit")")
+    printf '%s' "${DIM}${label}${RST} ${col}$(gib "$used" "$per")${RST}${DIM}/$(gib "$limit" "$per")G${RST}"
+  else
+    printf '%s' "${DIM}${label}${RST} $(gib "$used" "$per")G"
+  fi
+}
+
+disk_line=""; mem_line=""; cpu_line=""
+signal="${SKEIN_STATE:+$SKEIN_STATE/signals/resources.json}"
+if [ -n "$signal" ] && [ -r "$signal" ] && command -v jq >/dev/null 2>&1; then
+  figures=$(jq -r '[.disk.mb, .disk.limit_mb, .memory.anon, .memory.high, .cpu.cores]
+                   | map(if type == "number" then tostring else "" end) | join(",")' \
+              "$signal" 2>/dev/null)
+  IFS=, read -r disk_mb disk_limit mem_anon mem_high cpu_cores <<< "$figures"
+  disk_line=$(level "DISK" "$disk_mb" "$disk_limit" 1024)
+  mem_line=$(level "MEM" "$mem_anon" "$mem_high" 1073741824)
+  [ -n "$cpu_cores" ] && cpu_line="${DIM}CPU${RST} $(awk "BEGIN{printf \"%.1f\", $cpu_cores}") ${DIM}cores${RST}"
+fi
+
 # ── assemble ──────────────────────────────────────────────────────────────────
 
 parts=()
 [ -n "$ctx_line"  ] && parts+=("$ctx_line")
 [ -n "$five_line" ] && parts+=("$five_line")
 [ -n "$week_line" ] && parts+=("$week_line")
+[ -n "$disk_line" ] && parts+=("$disk_line")
+[ -n "$mem_line"  ] && parts+=("$mem_line")
+[ -n "$cpu_line"  ] && parts+=("$cpu_line")
 [ -n "$cost_line" ] && parts+=("$cost_line")
 [ -n "$model_line" ] && parts+=("$model_line")
 
