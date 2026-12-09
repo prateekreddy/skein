@@ -178,8 +178,6 @@
   .ic { width:13px; height:13px; flex:none; fill:none; stroke:currentColor; stroke-width:2;
         stroke-linecap:round; stroke-linejoin:round; }
   .kbtn.ghost .ic { width:15px; height:15px; }
-  .kbtn.go { color:var(--accent); border-color:color-mix(in srgb,var(--accent) 45%,transparent); background:var(--accent-bg); font-weight:600; }
-  .kbtn.go:hover { color:var(--accent); border-color:var(--accent); }
   /* the one primary action in the rail — everything else stays quiet */
   .kbtn.primary { color:var(--accent); border-color:color-mix(in srgb,var(--accent) 50%,transparent);
                   background:var(--accent-bg); font-weight:600; }
@@ -336,13 +334,12 @@
            padding:1px 6px; border-radius:999px; }
   .pchip.needs-input { color:var(--attn); background:color-mix(in srgb,var(--attn) 16%,transparent); }
   .pchip.fork { color:var(--waiting); background:color-mix(in srgb,var(--waiting) 16%,transparent); }
-  .pchip.proceed { color:var(--accent); background:var(--accent-bg); }
   .pchip.k-permission, .pchip.k-trust { color:var(--attn); background:color-mix(in srgb,var(--attn) 16%,transparent); }
   .pchip.k-question { color:var(--waiting); background:color-mix(in srgb,var(--waiting) 16%,transparent); }
   .pchip.k-auth { color:var(--error); background:color-mix(in srgb,var(--error) 16%,transparent); }
 
   /* state word — a quiet right-aligned annotation. The dot is the colour anchor; this just names it.
-     It's hidden on rows that show an actionable pause chip (decision / proceed?) so state isn't
+     It's hidden on rows that show an actionable pause chip (needs you / asks) so state isn't
      printed twice. */
   .pill { font-family:var(--mono); font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.06em;
           padding:0; border:0; background:transparent; color:var(--dim); white-space:nowrap; }
@@ -1589,7 +1586,6 @@
   /* A finger needs a target near 40px; these were 15–24px (SKEIN-1300). */
   @media (pointer: coarse) {
     .ghead .gpull, .ghead .gadd, .fsbtn { min-width:40px; min-height:40px; }
-    .pchip.proceed { padding:8px 12px; }
   }
 </style>
 </head>
@@ -1606,7 +1602,6 @@
             <input id="ffilter" class="ffilter" type="search" placeholder="name, branch, repo…" aria-label="Filter boxes" title="Filter by name, branch, repo or headline. Type `foreign:` to see sandboxes skein did not create — hidden by default, since they are on the list only because `sbx ls` reports every sandbox on the machine. Type `managed:` to narrow to the boxes skein started itself — those are never hidden, only grouped." autocomplete="off" spellcheck="false" tabindex="-1" />
           </div>
           <div class="right">
-            <button type="button" class="kbtn go" id="contall" onclick="batchResume()" style="display:none"></button>
             <button type="button" class="kbtn primary" onclick="openNewBox()" title="Launch a new box (⌘N)" aria-label="Launch a new box (⌘N)" data-keys><svg class="ic" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>box</button>
             <span class="hdiv"></span>
             <button type="button" class="kbtn ghost" onclick="addRepoPrompt()" title="Add a repository" aria-label="Add a repository"><svg class="ic" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>repo</button>
@@ -2019,7 +2014,7 @@
             <label class="set-field narrow"><span class="set-title">Git name</span><span class="desc">who boxes commit as, from each box's next start. Blank reads it from this sandbox's global git config — a box has a private HOME, so it inherits no gitconfig of its own. One box can commit as someone else in its own settings.</span><input id="set-gitname" placeholder="(from this sandbox's git config)" autocomplete="off" spellcheck="false" /></label>
             <label class="set-field narrow"><span class="set-title">Git email</span><span class="desc">the address on those commits, from each box's next start</span><input id="set-gitemail" placeholder="(from this sandbox's git config)" autocomplete="off" spellcheck="false" /></label>
             <label class="set-row"><span class="set-txt"><span class="set-title">Confirm before Destroy</span><span class="desc">clone-mode boxes lose unpushed commits</span></span><input type="checkbox" id="set-confirmdestroy" class="switch"></label>
-            <label class="set-row"><span class="set-txt"><span class="set-title">AI enrichment <span class="pill"></span></span><span class="set-envnote" data-held="ai_enrichment" hidden></span><span class="desc">Rationed Haiku calls on your Claude subscription (no API key) summarise boxes with no journal, and hold back a "proceed?" that is really a decision. <details><summary>why it is off by default</summary>spends <b>rationed Haiku calls on your Claude subscription</b> — no API key — to do two things the free signals can't. A box with no journal gets a one-line summary of what it just did or is asking (marked in its <b>Session</b> tab, never mixed in with what the box actually said). And <b>▸ Continue N</b> gains a second opinion: a box the heuristic thinks is a routine "shall I proceed?" is <i>held back</i> if the model reads it as a real decision. The gate can only ever add a hold, never grant a continue — a flaky or missing answer errs toward asking you. Off by default because skein runs inside a box where <code>claude</code> is logged in, so these calls share the same rate-limit window as the fleet doing your real work; when on it's lazy, on demand, and cached per turn-end — never a per-tick sweep.</details></span></span><input type="checkbox" id="set-ai" class="switch"></label>
+            <label class="set-row"><span class="set-txt"><span class="set-title">AI enrichment <span class="pill"></span></span><span class="set-envnote" data-held="ai_enrichment" hidden></span><span class="desc">Rationed Haiku calls on your Claude subscription (no API key) summarise boxes with no journal. <details><summary>why it is off by default</summary>spends <b>rationed Haiku calls on your Claude subscription</b> — no API key — to do one thing the free signals can't: a box with no journal gets a one-line summary of what it just did or is asking (marked in its <b>Session</b> tab, never mixed in with what the box actually said). Off by default because skein runs inside a box where <code>claude</code> is logged in, so these calls share the same rate-limit window as the fleet doing your real work; when on it's lazy, on demand, and cached per turn-end — never a per-tick sweep.</details></span></span><input type="checkbox" id="set-ai" class="switch"></label>
             <p class="set-note" id="set-ainote"></p>
             <label class="set-row"><span class="set-txt"><span class="set-title">Module notes</span><span class="set-envnote" data-held="review_summaries" hidden></span><span class="desc">Lets the review pane write a standing note on a part of a repo when you press for one. Off, it writes none. Nothing is written unless you ask.</span></span><input type="checkbox" id="set-prai" class="switch"></label>
             <!-- The box plugin, fleet-wide (SKEIN-1058). Words approved by the owner on SKEIN-1057, verbatim. -->
@@ -2295,8 +2290,6 @@ function makeRow(name) {
     <div class="taskline"><span class="ttext"></span></div></div>
     <span class="pill"></span><span class="age"></span><span class="chev">›</span>`;
   el.addEventListener("click", e => {
-    // the "proceed?" chip is the action itself — one click continues the box, no terminal trip
-    if (e.target.classList.contains("pchip") && e.target.classList.contains("proceed")) { resumeBox(name); return; }
     // the "sign in" chip opens the same login terminal the expired-login banner does — the one fix
     // that works from the cockpit, and every box inherits what it signs in (SKEIN-1183)
     if (e.target.classList.contains("pchip") && e.target.classList.contains("k-auth")) { openLoginTerminal(agentOf(name)); return; }
@@ -2328,9 +2321,8 @@ function makeRow(name) {
   });
   return el;
 }
-// One-click continue for a single box paused on a trivial "proceed?" — the per-box sibling of the
-// header's batch ▸ Continue N (same endpoint the batch flow uses, same never-silent philosophy:
-// it's always your click).
+// Continue one named box — the voice "continue" verb's action. Never silent: it is always the
+// person's own act, on the one box they meant.
 function resumeBox(name) {
   toast(`continuing ${name}…`);
   fetch(`/api/boxes/${encodeURIComponent(name)}/resume`, { method:"POST" }).then(r => r.json()).then(d => {
@@ -2607,13 +2599,13 @@ function updateRow(el, b, showRepo) {
   pc.className = "pchip" + (showChip ? " " + (b.blocked_kind ? "k-" + b.blocked_kind : p) : "");
   pc.textContent = showChip ? chip : "";
   pc.style.display = showChip ? "" : "none";
-  pc.title = showChip ? (KTIP[b.blocked_kind] || (p === "proceed" ? "click to continue this box" : "")) : "";
-  // dedupe: the actionable chip (needs you / proceed?) already names what's owed, so drop the
+  pc.title = showChip ? (KTIP[b.blocked_kind] || "") : "";
+  // dedupe: the actionable chip (needs you / asks) already names what's owed, so drop the
   // right-side state word on those rows — no printing "needs you" twice.
   el.querySelector(".pill").style.display = showChip && !acting ? "none" : "";
 }
 // pause → row-chip label (the fork-detector's verdict; statement/none get no chip)
-const PCHIP = { "needs-input":"needs you", fork:"asks", proceed:"proceed?" };
+const PCHIP = { "needs-input":"needs you", fork:"asks" };
 // blocked_kind → chip label + tooltip. Observed from the box's screen rather than inferred, so these
 // win over PCHIP above; `trust` and `auth` are states no hook can report at all.
 const KCHIP = { permission:"needs you", question:"asks", trust:"trust?", auth:"sign in" };
@@ -2637,7 +2629,7 @@ function fleetArrived(snapshot) {
 function render(snapshot) {
   boxes = snapshot.slice().sort((a,b) => (a.tier ?? 9) - (b.tier ?? 9) || a.name.localeCompare(b.name));
   // `boxes` is every sandbox `sbx ls` knows; `mine` is the ones skein placed. Everything a person
-  // reads as "the fleet" — the counts, the empty state, the ▸ Continue batch — is about `mine`.
+  // reads as "the fleet" — the counts and the empty state — is about `mine`.
   const mine = boxes.filter(b => !b.foreign);
   const foreignN = boxes.length - mine.length;
   // Counted, not subtracted out. A managed box is one of `mine` — skein's own box, spending skein's
@@ -2651,7 +2643,6 @@ function render(snapshot) {
   // Nothing from the server yet: say so, and draw neither a count nor the first run.
   if (!fleetKnown) {
     document.getElementById("counts").innerHTML = `<span class="seg">loading…</span>`;
-    document.getElementById("contall").style.display = "none";
     if (!fleet.querySelector(".empty.loading")) {
       fleet.querySelector(".empty")?.remove();
       for (const [, s] of sectionEls) s.section.style.display = "none";
@@ -2668,13 +2659,6 @@ function render(snapshot) {
     + (need ? `<span class="seg"><span class="pip" style="background:var(--attn)"></span><span class="n">${need}</span> need you</span>` : "")
     + (working ? `<span class="seg"><span class="pip" style="background:var(--working)"></span><span class="n">${working}</span> working</span>` : "")
     + (done ? `<span class="seg"><span class="pip" style="background:var(--done)"></span><span class="n">${done}</span> done</span>` : "");
-
-  // batch-resolve button: count the boxes paused on a trivial "proceed?" (the fork-detector's verdict)
-  const proceedN = mine.filter(b => b.pause === "proceed").length;
-  const ca = document.getElementById("contall");
-  ca.style.display = proceedN ? "" : "none";
-  ca.textContent = `▸ Continue ${proceedN}`;
-  ca.title = `Resume ${proceedN} box${proceedN === 1 ? "" : "es"} paused on a trivial "proceed?" (one gesture, not silent)`;
 
   fleet.querySelector(".empty")?.remove();
   // No boxes of skein's ⇒ the first run, even on a machine with other sandboxes running. Those used
@@ -5861,23 +5845,6 @@ function destroyNow(name) {
   }).catch(e => notice(`could not destroy ${name}: ${failText(e)}`))
     .finally(() => doneActing(name));
 }
-function batchResume() {
-  const ps = boxes.filter(b => b.pause === "proceed");
-  if (!ps.length) return;
-  const list = ps.map(b => `  • ${b.name} — ${b.headline || "proceed?"}`).join("\n");
-  if (!confirm(`Continue ${ps.length} box${ps.length === 1 ? "" : "es"} paused on a trivial "proceed?":\n\n${list}\n\n`
-      + `Each resumes its agent and runs in the shared rate-limit window. They'll pause again if they hit real doubt.`)) return;
-  fetch("/api/resume-batch", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ names: ps.map(b => b.name) })
-  }).then(r => r.json()).then(d => {
-    const n = (d.resumed || []).length, h = (d.held || []).length;
-    if (!d.ok) { notice(d.error || "could not continue those boxes"); if (h && d.held[0]) select(d.held[0]); return; }
-    // held = boxes the AI safety gate flagged as a real decision (only when SKEIN_AI=on) — route to one
-    toast(`continuing ${n}${h ? ` · held ${h} for your eyes` : ""}`);
-    if (h && d.held[0]) select(d.held[0]);
-  }).catch(e => notice(`could not continue those boxes: ${failText(e)}`));
-}
 
 // An error nobody can see is an error nobody can report.
 //
@@ -6749,11 +6716,9 @@ function voiceTarget(text) {
   );
 }
 
-// Longest phrases first, so "continue all" is never eaten by "continue". `needs` marks the verbs
+// Longest phrases first, so a longer phrase is never eaten by a shorter one. `needs` marks the verbs
 // that act on one box and therefore have to resolve a target before they can run.
 const VOICE_VERBS = [
-  { say: ["continue all", "continue everything", "resume everything", "all of them"],
-    run: () => { batchResume(); return "continuing everything that only needs a nudge"; } },
   { say: ["what needs me", "whats waiting", "what is waiting", "read the inbox", "status"],
     run: () => { sayInbox(); return null; } },
   { say: ["next", "skip", "next one"],
@@ -6769,8 +6734,8 @@ const VOICE_VERBS = [
 /// `tell it <words>` / `tell <box> <words>` — the one open path, sent verbatim.
 ///
 /// Verbatim on purpose: this is the case where the words *are* the content, so anything clever done
-/// to them here is damage. It goes to the same `/resume` the board's continue button uses, which
-/// takes a prompt.
+/// to them here is damage. It goes to the same `/resume` the "continue" verb uses, which takes a
+/// prompt.
 function voiceTell(text) {
   const m = text.match(/^tell\s+(.+)$/s);
   if (!m) return null;

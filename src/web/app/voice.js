@@ -76,11 +76,9 @@ function voiceTarget(text) {
   );
 }
 
-// Longest phrases first, so "continue all" is never eaten by "continue". `needs` marks the verbs
+// Longest phrases first, so a longer phrase is never eaten by a shorter one. `needs` marks the verbs
 // that act on one box and therefore have to resolve a target before they can run.
 const VOICE_VERBS = [
-  { say: ["continue all", "continue everything", "resume everything", "all of them"],
-    run: () => { batchResume(); return "continuing everything that only needs a nudge"; } },
   { say: ["what needs me", "whats waiting", "what is waiting", "read the inbox", "status"],
     run: () => { sayInbox(); return null; } },
   { say: ["next", "skip", "next one"],
@@ -96,8 +94,8 @@ const VOICE_VERBS = [
 /// `tell it <words>` / `tell <box> <words>` — the one open path, sent verbatim.
 ///
 /// Verbatim on purpose: this is the case where the words *are* the content, so anything clever done
-/// to them here is damage. It goes to the same `/resume` the board's continue button uses, which
-/// takes a prompt.
+/// to them here is damage. It goes to the same `/resume` the "continue" verb uses, which takes a
+/// prompt.
 function voiceTell(text) {
   const m = text.match(/^tell\s+(.+)$/s);
   if (!m) return null;

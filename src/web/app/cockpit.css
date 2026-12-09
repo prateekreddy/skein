@@ -170,8 +170,6 @@
   .ic { width:13px; height:13px; flex:none; fill:none; stroke:currentColor; stroke-width:2;
         stroke-linecap:round; stroke-linejoin:round; }
   .kbtn.ghost .ic { width:15px; height:15px; }
-  .kbtn.go { color:var(--accent); border-color:color-mix(in srgb,var(--accent) 45%,transparent); background:var(--accent-bg); font-weight:600; }
-  .kbtn.go:hover { color:var(--accent); border-color:var(--accent); }
   /* the one primary action in the rail — everything else stays quiet */
   .kbtn.primary { color:var(--accent); border-color:color-mix(in srgb,var(--accent) 50%,transparent);
                   background:var(--accent-bg); font-weight:600; }
@@ -328,13 +326,12 @@
            padding:1px 6px; border-radius:999px; }
   .pchip.needs-input { color:var(--attn); background:color-mix(in srgb,var(--attn) 16%,transparent); }
   .pchip.fork { color:var(--waiting); background:color-mix(in srgb,var(--waiting) 16%,transparent); }
-  .pchip.proceed { color:var(--accent); background:var(--accent-bg); }
   .pchip.k-permission, .pchip.k-trust { color:var(--attn); background:color-mix(in srgb,var(--attn) 16%,transparent); }
   .pchip.k-question { color:var(--waiting); background:color-mix(in srgb,var(--waiting) 16%,transparent); }
   .pchip.k-auth { color:var(--error); background:color-mix(in srgb,var(--error) 16%,transparent); }
 
   /* state word — a quiet right-aligned annotation. The dot is the colour anchor; this just names it.
-     It's hidden on rows that show an actionable pause chip (decision / proceed?) so state isn't
+     It's hidden on rows that show an actionable pause chip (needs you / asks) so state isn't
      printed twice. */
   .pill { font-family:var(--mono); font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.06em;
           padding:0; border:0; background:transparent; color:var(--dim); white-space:nowrap; }
@@ -1581,5 +1578,4 @@
   /* A finger needs a target near 40px; these were 15–24px (SKEIN-1300). */
   @media (pointer: coarse) {
     .ghead .gpull, .ghead .gadd, .fsbtn { min-width:40px; min-height:40px; }
-    .pchip.proceed { padding:8px 12px; }
   }

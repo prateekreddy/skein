@@ -196,11 +196,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return (StatusCode::FORBIDDEN, \"cross-origin stream blocked\").into_response();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:719"]
-line = "\"ok\": false,"
-window = "serde_json::json!({\u000b\"ok\": false,\u000b\"resumed\": resumed,"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/bin/skein-server/door.rs:131"]
 line = "/// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was"
 cited_by = ["docs/threat-model.md"]
@@ -280,19 +275,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:605"]
+["src/bin/skein-server/main.rs:603"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:615"]
+["src/bin/skein-server/main.rs:613"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:706"]
+["src/bin/skein-server/main.rs:704"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:712"]
+["src/bin/skein-server/main.rs:710"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1479,34 +1474,34 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\" The kernel has killed {n} process(es) for memory since skein last looked{}.\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:562"]
+["src/health/report.rs:561"]
 line = "None => HealthCheck::unsatisfied("
 window = "// box across. Nothing may drive this on its own.\u000bNone => HealthCheck::unsatisfied(\u000b\"no memory ceiling anywhere: not per box, not on the boxes together, not on Docker. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:599"]
+["src/health/report.rs:598"]
 line = "Err(error) => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:610"]
+["src/health/report.rs:609"]
 line = "(false, true) => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:612"]
+["src/health/report.rs:611"]
 line = "format!(\"install {name}, or start the server from a shell whose PATH has it\"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:631"]
+["src/health/report.rs:630"]
 line = "false => HealthCheck::unsatisfied("
 window = "let gh = match crate::github::have_curl() {\u000bfalse => HealthCheck::unsatisfied(\u000b\"curl is not installed, and skein reads GitHub with it — pull requests, diffs, merges, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:736"]
+["src/health/report.rs:735"]
 line = "false => HealthCheck::unsatisfied("
 window = "true => HealthCheck::satisfied(format!(\"installed for {} managed repos\", repos.len())),\u000bfalse => HealthCheck::unsatisfied(\u000bprobe_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:746"]
+["src/health/report.rs:745"]
 line = "false => HealthCheck::unsatisfied("
 window = "}\u000bfalse => HealthCheck::unsatisfied(\u000bmailbox_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
@@ -1633,14 +1628,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn pull_repo(id: &str) -> Result<String, String> {"
 cited_by = ["docs/architecture.md"]
 
-["src/repos/boxes.rs:114"]
-line = "return Err(\"invalid box name\".into());"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/repos/boxes.rs:118"]
-line = "return Err(\"branch is empty\".into());"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/repos/list.rs:78"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
@@ -1671,78 +1658,78 @@ cited_by = ["docs/architecture.md", "docs/parity.md"]
 line = "pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &["
 cited_by = ["docs/decisions/harness-as-a-plugin.md"]
 
-["src/sandbox.rs:281"]
+["src/sandbox.rs:280"]
 line = "return Err(\"drop path too deep\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:296"]
+["src/sandbox.rs:295"]
 line = "return Err(\"drop path too long\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:314"]
+["src/sandbox.rs:313"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:385"]
+["src/sandbox.rs:383"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:393"]
+["src/sandbox.rs:391"]
 line = "return Err(format!("
 window = "Some(_) => {\u000breturn Err(format!(\u000b\"box {name:?} is not running; attach/start it before resuming\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:399"]
+["src/sandbox.rs:397"]
 line = "\"cannot tell whether box {name:?} is running; attach/start it before resuming\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:467"]
+["src/sandbox.rs:465"]
 line = "\"resume exited {}{}; see {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:540"]
-line = "return Err(\"invalid box name\".into());"
-window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
+["src/sandbox.rs:516"]
+line = "// No placement record, and so no box of skein's to stop. The answer is the one"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:557"]
-line = "// No placement record, and so no box of skein's to stop. The answer is the one"
+["src/sandbox.rs:499"]
+line = "return Err(\"invalid box name\".into());"
+window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/sandbox.rs:575"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_STOP_CMD`, the test seam that ran a shell for a box skein had not placed: Stop on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:606"]
+["src/sandbox.rs:565"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:724"]
-line = "return Err(\"invalid box name\".into());"
-window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/sandbox.rs:754"]
+["src/sandbox.rs:713"]
 line = "// Same as `stop_box`: no placement record means there is no box here to tear down, and the"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/sandbox.rs:683"]
+line = "return Err(\"invalid box name\".into());"
+window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/sandbox.rs:781"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_DESTROY_CMD`, the test seam that ran a shell for a box skein had not placed: Destroy on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:987"]
+["src/sandbox.rs:946"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1048"]
+["src/sandbox.rs:1007"]
 line = "if branch.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1157"]
+["src/sandbox.rs:1116"]
 line = "fn refusal_argv(name: &str) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1920,51 +1907,51 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 line = "else { foreignRows = []; foreignError = (body && body.error) || `sbx could not be asked (${r.status})`; }"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:276"]
+["src/web/app/board.js:273"]
 line = "else notice(`could not continue ${name}: ${d.error || \"no reason given\"}`);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:405"]
+["src/web/app/board.js:402"]
 line = "if (session) { session.dead = true; reconnectSession(name, \"agent\"); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:408"]
+["src/web/app/board.js:405"]
 line = "}).catch(error => notice(`could not restart ${runtimeLabel(runtime)} in ${name}: ${failText(error)}`)).finally(done);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:878"]
+["src/web/app/board.js:867"]
 line = "else if (s.dead) reconnectSession(name, kind); // clicking a disconnected tab reconnects it"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:929"]
+["src/web/app/board.js:918"]
 line = "\"wait-pty\": [\"waiting for a terminal to close\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:933"]
+["src/web/app/board.js:922"]
 line = "\"no-watch\": [\"skein could not open this terminal\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:942"]
+["src/web/app/board.js:931"]
 line = "const RETRY_BACKOFF_MS = [3000, 10000, 30000, 60000, 120000];"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:980"]
+["src/web/app/board.js:969"]
 line = "disco.innerHTML = `<div class=\"disco-card\"><div class=\"disco-t\">session not connected</div><div class=\"disco-b\">click to reconnect</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:981"]
+["src/web/app/board.js:970"]
 line = "disco.addEventListener(\"click\", () => reconnectSession(box, kind));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:1053"]
+["src/web/app/board.js:1042"]
 line = "ws.onclose = e => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:1250"]
+["src/web/app/board.js:1239"]
 line = "retryTries.delete(s.sid); reconnectSession(s.box, s.kind);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:1282"]
+["src/web/app/board.js:1271"]
 line = "reconnectSession(s.box, s.kind, false);"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2030,31 +2017,23 @@ cited_by = ["docs/recovery-survey.md"]
 line = "}).catch(e => notice(`could not destroy ${name}: ${failText(e)}`))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:78"]
-line = "if (!d.ok) { notice(d.error || \"could not continue those boxes\"); if (h && d.held[0]) select(d.held[0]); return; }"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/web/app/box.js:82"]
-line = "}).catch(e => notice(`could not continue those boxes: ${failText(e)}`));"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/web/app/box.js:104"]
+["src/web/app/box.js:87"]
 line = "toast(`something went wrong in the page: ${line}`);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:275"]
+["src/web/app/box.js:258"]
 line = "sesspane.innerHTML = `<div class=\"sess\"><div class=\"note\">loading…</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:681"]
+["src/web/app/box.js:664"]
 line = ".catch(e => { fv.innerHTML = `<div class=\"note\">could not read ${esc(path)} — ${esc(reason(e))}</div>`; });"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:687"]
+["src/web/app/box.js:670"]
 line = "diffpane.innerHTML = `<div class=\"diff\"><div class=\"note\">asking the box…</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:698"]
+["src/web/app/box.js:681"]
 line = "diffpane.innerHTML = `<div class=\"diff\"><div class=\"note\">could not load the diff — ${esc(failText(e))}</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2157,7 +2136,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "arSetMsg(`${host} is not GitHub: boxes of this repo can commit but not push, and it has no review queue. Add it anyway?`, \"warn\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/voice.js:126"]
+["src/web/app/voice.js:124"]
 line = ".catch(() => toast(\"send failed\"));"
 cited_by = ["docs/recovery-survey.md"]
 

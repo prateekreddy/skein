@@ -17,7 +17,7 @@ use std::path::PathBuf;
 /// fallback below is right in production and catastrophic in a test: on a developer box
 /// [`volume_marker`] resolves to the fleet's real home, so a fixture box name becomes a directory
 /// under the owner's live `~/.skein/boxes`, beside the state skein has *decided* about every real
-/// box. That is not hypothetical — `resume_batch_holds_real_decisions_when_ai_on` wrote
+/// box. That is not hypothetical — a batch-resume test, since removed with Continue N, wrote
 /// `~/.skein/boxes/box-route/resume.log` on this box, twice, and a fixture name that collided with
 /// a real box would have written into that box's decisions instead (SKEIN-626). The sibling test
 /// directly above it pins the variable and says why; the next one down did not carry it, which is
@@ -135,7 +135,7 @@ pub struct Config {
     #[serde(default)]
     pub github_app_key: String,
     /// Spend *rationed* Haiku calls on the Claude subscription to enrich the board: a one-line
-    /// summary for a box with no journal, and a conservative safety gate on **Continue N**.
+    /// summary for a box with no journal.
     ///
     /// Off by default because skein runs inside a box where `claude` is logged in, so these calls
     /// share the fleet's rate-limit window. `$SKEIN_AI=off` holds it off, and nothing in the

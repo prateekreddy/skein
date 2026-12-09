@@ -198,7 +198,7 @@ A self-contained dark page (no build step) that live-updates over SSE. The fleet
 inbox**: boxes sort "who needs you first" (a decision-blocked box, then a turn that ended on a
 question, then work in flight), and each row carries a one-line **headline** — the prompt it's
 blocked on, or the gist of its last message — with a chip from the **fork-detector**
-(`decision` / `asks` / `proceed?`) so a real fork stands out from a rote "shall I proceed?". Click any
+(`decision` / `asks`) so a real fork stands out from a rote "shall I proceed?". Click any
 box to open its **embedded terminal** (xterm.js ↔ a persistent per-runtime tmux session in the box),
 its **diff**, or a **Session** digest — "what happened here" assembled for free from the branch's
 commits, the agent's `.skein/journal.md`, and its last message, so you can catch up without reading the
@@ -231,9 +231,6 @@ Signals come through Claude's `Notification`, `TodoWrite`, and turn lifecycle ho
 task, session, diff, telemetry and mailbox files that skein reads and ranks.
 
 More attention helpers, all free unless noted:
-- **One-click continue** — boxes paused on a trivial "shall I proceed?" get a `proceed?` chip; **▸ Continue N**
-  resumes them all in one gesture using each box's native runtime, fire-and-forget. Never silent — always
-  your click — and a real decision or a permission prompt is never auto-resumed.
 - **Peripheral preview** — every row shows what its box is *doing right now* — the in-progress TodoWrite
   item the agent reports (`box-task.sh`), or its journal's `next …` line as a free fallback — so you can
   see what the other tabs are working on without switching to them. The same signal upgrades a tier-0
@@ -244,10 +241,7 @@ More attention helpers, all free unless noted:
 - **AI enrichment (opt-in — Settings → Boxes)** — skein runs inside an `sbx run` box where `claude`
   is logged in, so it can spend *rationed* Haiku calls on the subscription with no API key: a one-line
   summary for a box with no journal (marked ✨ and labelled as model-written, never mixed in with what
-  the box actually said), and a conservative safety gate on **Continue N** — a box the heuristic reads as
-  a routine "shall I proceed?" is held back if the model reads it as a real decision. The gate can only
-  ever *add* a hold, never grant a continue, so a flaky or absent answer errs toward asking you. Off by
-  default because these calls share the fleet's rate-limit window; lazy, on demand and cached per
+  the box actually said). Off by default because these calls share the fleet's rate-limit window; lazy, on demand and cached per
   turn-end when on — never a per-tick sweep. `$SKEIN_AI=off` holds it off whatever the setting says (an
   environment variable can only turn things off), and `skein doctor`
   reports what would actually happen (including "on, but `claude` is not on PATH").
@@ -272,8 +266,8 @@ substituting one tree for the other silently.
 API, the part you would reach for: `GET /api/{boxes,health,runtimes}`, `GET /api/events` (SSE),
 `GET /api/boxes/:name/{diff,session,narrate}`, `GET /api/boxes/:name/files?path=` +
 `GET /api/boxes/:name/file?path=` (the Files tab), `GET /api/{repos,settings,mailbox}`,
-`POST /api/boxes/:name/{resume,stop,destroy,repin,upload}`,
-`POST /api/{resume-batch,repos,settings,mailbox}`, `GET /api/boxes/:name/terminal` (WebSocket).
+`POST /api/boxes/:name/{resume,stop,destroy,upload}`,
+`POST /api/{repos,settings,mailbox}`, `GET /api/boxes/:name/terminal` (WebSocket).
 That is a selection and not the set. Every route is declared in one `Router` in
 `src/bin/skein-server/main.rs`, so `.route(` in that file is the list, and it is the only version of it
 that cannot go stale — this paragraph used to name four routes (`ship`, `pr`, `merge`, `pick-path`)

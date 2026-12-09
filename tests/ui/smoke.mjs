@@ -589,7 +589,7 @@ await check("AI enrichment is a visible setting, not folklore in an env var", as
   const box = await mustSee("#set-ai", "the AI enrichment toggle");
   if (await box.isChecked()) throw new Error("it must default to off — the calls share the fleet's rate limit");
   const why = await page.$eval("#set-ai", e => e.closest(".set-row").querySelector(".desc").textContent);
-  for (const claim of ["rate-limit", "Continue N", "subscription"])
+  for (const claim of ["rate-limit", "journal", "subscription"])
     if (!why.includes(claim)) throw new Error(`the description should explain "${claim}": ${why}`);
   const note = await text("#set-ainote");
   if (!/^off —/.test(note)) throw new Error(`it should report its real state, got "${note}"`);

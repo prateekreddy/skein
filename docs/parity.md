@@ -75,8 +75,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   cores on the pool line are averaged over, from readings the server keeps in memory
   (`cgroup::Rates::averages`, `machine::MachineBusy::averages`); a span not covered yet shows the
   longest that is, and says so.
-- **Continue N** — batch resume of boxes classed proceed, with an AI safety gate that can only ever
-  *add* a hold.
 - **The board's state taxonomy** — `GROUPS`, in `cockpit/src/groups.mjs` since the pure functions
   moved there (`9116043`), with node tests of its own: ranked groups, each naming the states it
   takes, plus `NEEDS_YOU` and `labelOf`. Its comment records a shipped defect: three copies of "owed to you"
@@ -109,7 +107,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   keep structure; capped at 200 files and `UPLOAD_CAP` 2 GB per file, enforced as the bytes go past; streamed not buffered; one batch directory per drop; the in-box path
   is pasted into the live terminal.
 - **Terminal clipboard** — `⌘C`/`⌘V` inside the keydown gesture; `⌃C` deliberately never intercepted.
-- Session lifecycle: start, stop, restart, resume, **resume in batch**. **Restart is one button
+- Session lifecycle: start, stop, restart, resume. **Restart is one button
   that chooses** (SKEIN-1326): a box that started under an older launcher than the one installed
   (its row's `cover`) is restarted whole, after asking — `skein restart`'s own path, the route
   `/api/boxes/:name/restart` — and every other box restarts only its agent (`restart-agent`).
@@ -213,7 +211,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 
 ## 4. Box and fleet management
 
-- Create, destroy with confirmation, stop, repin, per-box disk allowance, identity, git scope,
+- Create, destroy with confirmation, stop, per-box disk allowance, identity, git scope,
   tracking, sync provisioning and refresh.
 - **Box creation happens over the WebSocket, not a REST route** — `terminal()` takes
   `?launch=<branch>` and creates the box before attaching. Any plan that ports the API before the WS
@@ -357,10 +355,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 `store/telemetry/<vmid>.jsonl` — durable per-turn token usage, written by two probes and **read by
 nothing** anywhere in the server or the page. It belongs here or it should be deleted deliberately.
 
-`repin` is **API-only** — there is no `repin` CLI arm and no UI caller. An earlier version of this
-document said "API- and CLI-only", which was wrong. It is kept because removing it should be a
-decision rather than an omission.
-
 ## 7. Deliberate removals and forced changes
 
 Each is a decision, with its cost stated in the user's terms.
@@ -373,6 +367,23 @@ a row no longer carries a model's summary. A person still reads, comments, appro
 and merges there, and an agent in a box can review with its own tools.
 [`decisions/review-engine-removed.md`](decisions/review-engine-removed.md) says what it did and how
 to recover it.
+
+**Continue N is removed, with its batch-resume route, its AI hold-back and the `proceed?` chip**
+(rebuild plan 0.2, SKEIN-1582). The header's **▸ Continue N** resumed every box the fork-detector
+classed a trivial "shall I proceed?" in one gesture, through `POST /api/resume-batch`, and with AI
+enrichment on it first asked the model whether each was really a decision and held those back. The
+row's `proceed?` chip did the same for one box. The cost: a box that ended on "shall I continue?" is
+now answered from its terminal, or by the voice "continue" verb, one box at a time. What stays: the
+fork-detector itself, which still ranks the board, labels a real question `asks` and feeds the away
+digest, and the per-box `POST /api/boxes/:name/resume`, which the voice verbs use. AI enrichment
+now does one thing, the narration of a box with no journal.
+
+**Repin is removed** (rebuild plan 0.2, SKEIN-1581). `POST /api/boxes/:name/repin` rewrote a
+box's launch spec to another branch without relaunching it, so a reconnect would stop putting the
+agent back on its creation branch. It had no CLI arm and no UI caller, and the reason for it is gone:
+the kit checks the launch branch out only on a box's first start (`src/kit/skein-startup.sh`, the
+`skein-branch-checked-out` marker), so an agent that moves to another branch stays there. The cost
+is only to someone who called the route by hand.
 
 **A repository no longer picks a runtime, and the Add-repository overlay's agent picker is gone**
 (the owner, 2026-09-27, SKEIN-1207). A runtime is one fleet default (Settings → Boxes → Default

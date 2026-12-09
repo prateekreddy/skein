@@ -373,9 +373,6 @@ vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
 [leaks."src/sandbox::repo_launch_command_uses_skein_kit_and_persistent_session"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/sandbox::resume_batch_holds_real_decisions_when_ai_on"]
-vars = ["SKEIN_AI", "SKEIN_CLAUDE_BIN", "SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY", "SKEIN_RESUME_CMD"]
-
 [leaks."src/sandbox::resume_box_guards_name_and_launches"]
 vars = ["SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY", "SKEIN_RESUME_CMD"]
 

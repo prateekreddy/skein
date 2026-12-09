@@ -101,28 +101,6 @@ pub(crate) fn write_launch_spec_for_agent(
     write_atomic(&dir.join(format!("{name}.json")), &dir, &bytes)
 }
 
-/// Re-pin an already-created box to a different branch, without relaunching it. For when the agent
-/// has moved off the box's recorded branch (e.g. branch-per-slice work) and the kit's startup hook —
-/// which re-reads the launch spec on every reconnect — needs to stop re-asserting the stale one on
-/// its next reconnect instead of the branch the agent actually wants to be on. This only rewrites the
-/// launch spec; it does not touch the box's live working tree, so if the box is currently mid-session
-/// on the wrong branch you still need to `git checkout` inside it once, or just reconnect after this.
-/// Errs for an unknown box name or one that belongs to no registered repo (the legacy single-repo
-/// path derives its branch from the box name and keeps no launch spec to repin).
-pub fn repin_branch(name: &str, branch: &str) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err("invalid box name".into());
-    }
-    let branch = branch.trim();
-    if branch.is_empty() {
-        return Err("branch is empty".into());
-    }
-    let repo = repo_for_box(name).ok_or_else(|| format!("no registered repo for box {name}"))?;
-    let agent =
-        launch_spec_agent(&repo, name).unwrap_or_else(crate::runtime::fleet_default_runtime);
-    write_launch_spec_for_agent(name, branch, &repo, &agent)
-}
-
 /// The box's current branch from its project registry, with launch branch only as a fallback.
 pub fn branch_of(name: &str) -> Option<String> {
     // SAME cascade as the board (load_views): live registry → launch spec → box-name slug → host git.
@@ -225,8 +203,13 @@ mod tests {
     fn a_box_with_no_pick_runs_the_fleets_default_agent_not_an_old_repo_copy() {
         let _g = env_lock();
         let home = tempdir();
+        let fleet = tempdir();
         let mut env = env_pins();
+        // Both pinned before anything resolves a path (SKEIN-1213), and no `sbx ls` override, so
+        // the live-record branch reads nothing and the repo record is what answers.
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        env.unset("SKEIN_LS_CMD");
         let store = home.join("st").join(".claude");
         fs::create_dir_all(&store).unwrap();
         fs::write(
@@ -250,20 +233,11 @@ mod tests {
             ["thing"],
             "the old record still reads"
         );
-        let repo = &load_repos()[0];
-        // No pick recorded for this box, so re-pinning it writes whatever it would run.
-        repin_branch("thing-feat-x", "feat-x").unwrap();
+        // No pick recorded for this box, so it runs whatever the fleet's default is.
         assert_eq!(
-            launch_spec_agent(repo, "thing-feat-x").as_deref(),
-            Some("claude"),
+            agent_for_box("thing-feat-x"),
+            "claude",
             "the fleet's default decides"
-        );
-        // And a pick, once made, is kept: it is the per-box half of the rule.
-        write_launch_spec_for_agent("thing-feat-y", "feat-y", repo, "claude").unwrap();
-        repin_branch("thing-feat-y", "feat-z").unwrap();
-        assert_eq!(
-            launch_spec_agent(repo, "thing-feat-y").as_deref(),
-            Some("claude")
         );
     }
 
@@ -314,41 +288,6 @@ mod tests {
         );
         // The control: with no pick recorded, the fleet's default is what it runs.
         assert_eq!(agent_for_box("thing-unpicked"), "claude");
-    }
-
-    #[test]
-    fn repin_branch_rewrites_launch_spec_without_relaunch() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
-        let store = home.join("st").join(".claude");
-        fs::create_dir_all(&store).unwrap();
-        let repos = vec![Repo {
-            id: "thing".into(),
-            source: "s".into(),
-            store: store.to_string_lossy().to_string(),
-            plane_project: String::new(),
-            sync_connection: String::new(),
-            review_queue: true,
-            ..Default::default()
-        }];
-        save_repos(&repos).unwrap();
-        // box created on the wrong branch (its creation branch)…
-        write_launch_spec_for_agent("thing-feat-x", "feat-x", &repos[0], "claude").unwrap();
-        assert_eq!(
-            launch_spec_branch(&repos[0], "thing-feat-x").as_deref(),
-            Some("feat-x")
-        );
-        // …re-pinned to the branch the agent actually moved to, without relaunching.
-        repin_branch("thing-feat-x", "feat-y").unwrap();
-        assert_eq!(
-            launch_spec_branch(&repos[0], "thing-feat-x").as_deref(),
-            Some("feat-y")
-        );
-        // unknown / unregistered box name errs rather than silently no-opping.
-        assert!(repin_branch("no-such-box", "main").is_err());
-        assert!(repin_branch("thing-feat-x", "").is_err());
     }
 
     #[test]

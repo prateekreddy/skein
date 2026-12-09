@@ -4,7 +4,6 @@
 //! a box does not: that is `crate::place::located(name)?.exec(..)` (or `.write`, `.bytes`), so what
 //! backs a box is a change to `place` rather than to every feature that touches one.
 
-use crate::ai::ai_says_hold;
 use crate::fleet::{box_root, box_state};
 use crate::kit::{ensure_kit, ensure_store};
 use crate::place::{forget_place, own_sandbox, place_of, shared_record};
@@ -376,10 +375,9 @@ fn open_log(path: &Path) -> Result<fs::File, String> {
 /// inbox updates over SSE without skein waiting on the (possibly minutes-long) run. Override the
 /// command with $SKEIN_RESUME_CMD (`{name}`/`{prompt}` substituted; both shell-quoted).
 ///
-/// This is NOT silent auto-continue: it only ever runs from an explicit human click, and the cockpit
-/// limits *batch* use to boxes the fork-detector tagged a trivial "proceed?" — a real fork or a
-/// permission prompt is never auto-resumed. The agent keeps its own "ask when in doubt" instinct, so
-/// if a resumed turn hits genuine uncertainty it pauses again and returns to the inbox.
+/// This is NOT silent auto-continue: it only ever runs from an explicit human act on one named box
+/// (the cockpit's voice verbs). The agent keeps its own "ask when in doubt" instinct, so if a
+/// resumed turn hits genuine uncertainty it pauses again and returns to the inbox.
 pub fn resume_box(name: &str, prompt: &str) -> Result<(), String> {
     if !valid_name(name) {
         return Err("invalid box name".into());
@@ -482,45 +480,6 @@ pub fn resume_box(name: &str, prompt: &str) -> Result<(), String> {
         let _ = child.wait();
     });
     Ok(())
-}
-
-// ---------- step 7: rationed, lazy AI enrichment (subscription `claude -p`, no API key) ----------
-
-/// What a batch Continue did with each box it was given: every name lands in exactly one list.
-#[derive(Debug, Default, PartialEq)]
-pub struct BatchOutcome {
-    pub resumed: Vec<String>,
-    pub held: Vec<String>,
-    /// Each box that did not continue, with the reason in [`resume_box`]'s own words, or
-    /// "not a box name" for one that is not a valid name at all (SKEIN-1137).
-    pub failed: Vec<(String, String)>,
-}
-
-/// Resume several paused boxes in one gesture (step 6). When AI is enabled (step 7), each box is run
-/// past [`ai_says_hold`] first; any the model flags as a genuine decision are HELD (not auto-resumed)
-/// and returned so the cockpit can route you to them. With AI off this resumes every (valid) box —
-/// the heuristic already restricted the set to `proceed`.
-///
-/// A box that did not continue is returned with its reason rather than dropped (SKEIN-1137). It used
-/// to keep only the `Ok` names, so the cockpit could say which boxes did not continue but never why,
-/// though `resume_box`'s error already said — down to the log to read.
-pub fn resume_batch(names: &[String]) -> BatchOutcome {
-    let mut out = BatchOutcome::default();
-    for name in names {
-        if !valid_name(name) {
-            out.failed.push((name.clone(), "not a box name".into()));
-            continue;
-        }
-        if ai_says_hold(name) == Some(true) {
-            out.held.push(name.clone());
-            continue;
-        }
-        match resume_box(name, "") {
-            Ok(()) => out.resumed.push(name.clone()),
-            Err(why) => out.failed.push((name.clone(), why)),
-        }
-    }
-    out
 }
 
 /// Stop a box: end every process in it. The box stays listed (it goes stale until resumed) — this
@@ -2629,73 +2588,6 @@ mod tests {
             fs::symlink_metadata(&log).unwrap().file_type().is_file(),
             "the log is still a link, so the next writer follows it"
         );
-    }
-
-    // A stub standing in for the `claude` CLI: it reads the prompt (its last arg) and echoes a
-    // canned reply, so the AI paths are exercised without a real model call.
-    #[cfg(unix)]
-    #[test]
-    #[cfg(unix)]
-    fn resume_batch_holds_real_decisions_when_ai_on() {
-        // No guard on a shell here, deliberately. The `claude` stub this test installs is a
-        // `#!/bin/sh` script, so a shell is needed — but so it is by some twenty siblings in this
-        // same binary, which spawn `bash` and `.unwrap()` the result. On a machine without one
-        // those twenty fail loudly and this one would have been the single quiet pass, which is
-        // what SKEIN-790 was about. The probe it replaces asked PATH for `sh` while what is needed
-        // is `/bin/sh` behind a shebang, so it did not even read the surface it guarded (SKEIN-825).
-        let _g = env_lock();
-        let dir = tempdir();
-        let reg = dir.join("sandboxes.json");
-        fs::write(
-            &reg,
-            r#"{"box-route":{"branch":"a","dir":"/d","lastSeen":"","status":"waiting"},
-               "box-decide":{"branch":"b","dir":"/d","lastSeen":"","status":"waiting"}}"#,
-        )
-        .unwrap();
-        write_session(&dir, "box-route", "Parser done — shall I wire it up next?");
-        write_session(&dir, "box-decide", "Stuck: which database should I target?");
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::remove_var("SKEIN_SHARED");
-        // Where skein's own state is, and therefore where the resume log goes — the same line the
-        // test above carries, and the one this test did not. Without it `config::skein_home` fell
-        // through to the volume marker and this fixture wrote `boxes/box-route/resume.log` into the
-        // owner's live `~/.skein`, beside the state of sixteen real boxes (SKEIN-626). The guard in
-        // `skein_home` now refuses that rather than doing it, so this line is what keeps the test
-        // running at all.
-        env::set_var("SKEIN_HOME", &dir);
-        env::set_var("SKEIN_CLAUDE_BIN", write_claude_stub(&dir));
-        // `ai` remembers a refusal about the setup so a broken `claude` is asked once rather than
-        // once per row. It is process-global, like the env this test already locks — so a sibling's
-        // failure would otherwise make this stub never run, in a parallel run only.
-        crate::ai::forget_refusal();
-        env::set_var("SKEIN_RESUME_CMD", "true {name} {prompt}"); // don't spawn a real agent
-        env::set_var(
-            "SKEIN_LS_CMD",
-            r#"printf '%s\n' '{"name":"box-route","agent":"claude","status":"running"}' '{"name":"box-decide","agent":"claude","status":"running"}'"#,
-        );
-        env::remove_var("SKEIN_REPO");
-
-        crate::testutil::switch_on(|c| c.ai_enrichment = true);
-        let out = resume_batch(&["box-route".to_string(), "box-decide".to_string()]);
-        assert_eq!(out.resumed, vec!["box-route".to_string()]); // ROUTINE → continued
-        assert_eq!(out.held, vec!["box-decide".to_string()]); // DECISION → held for the human
-        assert!(out.failed.is_empty(), "{:?}", out.failed);
-
-        // The resumed row's log is inside the fixture, which is the property that was false: it
-        // used to land in the real home, and only the real home. Asserted on the *resumed* row
-        // because that is the one that writes — `box-decide` was held and writes nothing.
-        assert!(
-            dir.join("boxes/box-route/resume.log").is_file(),
-            "the resume log is not in the fixture, so it went wherever `skein_home` pointed"
-        );
-
-        env::remove_var("SKEIN_HOME");
-        env::remove_var("SKEIN_AI");
-        env::remove_var("SKEIN_CLAUDE_BIN");
-        crate::ai::forget_refusal();
-        env::remove_var("SKEIN_RESUME_CMD");
-        env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
     }
 
     /// A launch that never reached `skein` says which program the shell could not run, and where it

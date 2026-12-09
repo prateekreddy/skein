@@ -498,8 +498,7 @@ fn report_with(runtime_updates: impl FnOnce() -> Vec<crate::fleet::RuntimeUpdate
     // actually tries the binary. That is a command a person runs, so it can afford the subprocess
     // and the answer arrives when somebody is asking the question.
     let ai = HealthCheck::satisfied(if !crate::ai::ai_enabled() {
-        "off — Settings → Boxes turns it on: a one-line summary for boxes with no journal, and a \
-         second opinion before Continue N resumes anything"
+        "off — Settings → Boxes turns it on: a one-line summary for boxes with no journal"
             .to_string()
     } else if !program_on_path("claude") {
         "on, but `claude` is not on PATH — every call falls back to the free signals".to_string()
