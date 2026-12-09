@@ -1171,11 +1171,12 @@ pub fn next(prev: Option<&Signals>, r: &Reading) -> Signals {
     };
 
     let prev_ask = |kind: &str| prev.and_then(|p| p.asks.iter().find(|a| a.kind == kind));
-    // A crossing keeps its id and start while the band holds; a new one is minted on entering, and
-    // on a disk ask starting or stopping holding commands, so going from far enough over to tell
-    // the agent to far enough over to hold it is a crossing the plugin has not yet shown.
+    // A crossing keeps its id and start while the band holds, and a new one is minted only on
+    // entering it. A disk ask that starts or stops holding commands is the same crossing
+    // (SKEIN-1610): the agent was told of it once, and a box whose figure moves across the hold
+    // line with every build would otherwise be told again with every build.
     let stamp = |kind: &str, fresh: Ask| -> Ask {
-        match prev_ask(kind).filter(|b| b.hold.is_empty() == fresh.hold.is_empty()) {
+        match prev_ask(kind) {
             Some(before) => Ask {
                 since: before.since.clone(),
                 crossing_id: before.crossing_id.clone(),
@@ -3051,24 +3052,27 @@ mod tests {
         }
     }
 
-    /// **Going from told to held is a new crossing, and a band that stays held keeps its id.**
+    /// **Going from told to held is the same crossing** (SKEIN-1610), and so is going back.
     ///
-    /// The plugin holds one command per crossing id, so a box that grows from a little over to far
-    /// over must get a new id, or it would never be held: its id was already "shown" by the start
-    /// line. Fails if the crossing id carries over regardless of whether the ask holds.
+    /// The agent is told of a crossing once, with what can be cleaned, and decides. A box whose
+    /// figure moves across the hold line with every build got a new id each time, and was told or
+    /// held again each time. Fails if starting or stopping holding mints an id.
     #[test]
-    fn going_from_told_to_held_is_a_new_crossing() {
+    fn going_from_told_to_held_is_the_same_crossing() {
         let files = run(&[
             over_allowance(0, 200),
             over_allowance(1, 300),
             over_allowance(2, 2048),
             over_allowance(3, 2100),
+            over_allowance(4, 300),
         ]);
         let id = |n: usize| files[n].asks[0].crossing_id.clone();
         assert_eq!(id(0), id(1), "a told band that held minted a new crossing");
-        assert_ne!(id(1), id(2), "starting to hold did not mint a new crossing");
+        assert_eq!(id(1), id(2), "starting to hold minted a new crossing");
         assert_eq!(id(2), id(3), "a held band that held minted a new crossing");
+        assert_eq!(id(3), id(4), "stopping holding minted a new crossing");
         assert!(files[1].asks[0].hold.is_empty() && !files[2].asks[0].hold.is_empty());
+        assert!(files[4].asks[0].hold.is_empty());
     }
 
     /// **No disk ask says `0.0G`** (SKEIN-1335: 73 asks to "clear 0.0G" in a month). An amount to
@@ -3864,6 +3868,8 @@ mod tests {
                 .env("SKEIN_STATE", &self.state)
                 .env("HOME", &self.home)
                 .env_remove("XDG_STATE_HOME")
+                // The session a monitor finds itself in; this process's own would leak in.
+                .env_remove("CLAUDE_CODE_SESSION_ID")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
@@ -4062,11 +4068,28 @@ mod tests {
             None,
             "a session told at start was held for the same crossing"
         );
-        // Told at start is the hour's disk warning (SKEIN-1335), so the first prompt adds nothing.
+        // Told at start is told (SKEIN-1610), so the first prompt adds nothing.
         assert_eq!(h.context("prompt", "s1"), None);
+        // A session that hears of it first at a prompt is told the entering line, which says what
+        // can be cleaned, and is then not held for it: it has been told, and decides.
+        let told = h.context("prompt", "s2").expect("s2 was never told");
+        assert_eq!(Some(told.as_str()), disk.asks[0].enter.as_deref());
+        assert!(
+            told.starts_with(
+                "skein: the fleet's disk is over its line; this box is asked to clear 2.3G it is \
+                 not using."
+            ),
+            "{told}"
+        );
         assert_eq!(
-            h.context("prompt", "s2").as_deref(),
-            Some("skein: still asked of this box: clear 2.3G of storage (it holds 9.4G).")
+            h.tool("s2"),
+            None,
+            "told at a prompt, then held for the same crossing"
+        );
+        assert_eq!(
+            h.context("prompt", "s2"),
+            None,
+            "told twice of one crossing"
         );
 
         let g = hooked();
@@ -4215,18 +4238,18 @@ mod tests {
         }
     }
 
-    /// **A box a little over its share is told, at most once an hour, and never held** (owner,
-    /// SKEIN-1335).
+    /// **A box a little over its share is told once, and never held** (owner, SKEIN-1335;
+    /// SKEIN-1610).
     ///
     /// What would make each assertion fail:
     /// * *no call is held* — the plugin holds for an ask with no hold words, or skein writes hold
     ///   words for an overage under a tenth of the share.
-    /// * *the second prompt says nothing* — the reminder is not limited to once an hour, which is
-    ///   the every-prompt reminder this replaced.
-    /// * *it is said again after the hour* — the limit never expires, so a box over all day is told
-    ///   once and never again.
+    /// * *the second prompt says nothing* — the prompt hook does not record what it told.
+    /// * *nothing an hour later* — the hourly reminder of one standing crossing is back.
+    /// * *the monitor says nothing* — the monitor does not read the session's record, and says the
+    ///   crossing a prompt already told.
     #[test]
-    fn a_little_over_is_told_hourly_and_never_held() {
+    fn a_little_over_is_told_once_and_never_held() {
         let h = hooked();
         let file = h.over(0, 200);
         assert!(file.asks[0].hold.is_empty());
@@ -4235,19 +4258,100 @@ mod tests {
         let told = h
             .context("prompt", "s1")
             .expect("a box over its share was not told");
-        assert_eq!(told, file.asks[0].remind.clone().unwrap());
-        assert_eq!(
-            h.context("prompt", "s1"),
-            None,
-            "it was told again within the hour"
-        );
+        assert_eq!(told, file.asks[0].enter.clone().unwrap());
+        assert_eq!(h.context("prompt", "s1"), None, "it was told twice");
         h.an_hour_passes("s1");
         assert_eq!(
             h.context("prompt", "s1"),
-            Some(told),
-            "an hour later and still over, it was not told again"
+            None,
+            "an hour later the same crossing was told again"
         );
         assert_eq!(h.tool("s1"), None);
+
+        // The monitor, in the same session, after the prompt told it.
+        let keep = h.home.join("monitor.json");
+        let keep = keep.to_str().unwrap();
+        let pass = |session: &str| {
+            let mut cmd = std::process::Command::new("python3");
+            let out = cmd
+                .arg(&h.script)
+                .args(["monitor", "--passes", "1", "--state", keep])
+                .env("SKEIN_STATE", &h.state)
+                .env("HOME", &h.home)
+                .env_remove("XDG_STATE_HOME")
+                .env("CLAUDE_CODE_SESSION_ID", session)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        h.over(1, 0);
+        assert_eq!(pass("s1"), "", "the first look spoke");
+        let again = h.over(2, 300);
+        assert_ne!(again.asks[0].crossing_id, file.asks[0].crossing_id);
+        assert_eq!(
+            h.context("prompt", "s1").as_deref(),
+            again.asks[0].enter.as_deref(),
+            "a new crossing an hour on was not told at the prompt"
+        );
+        assert_eq!(
+            pass("s1"),
+            "",
+            "the monitor told a crossing the prompt had already told this session"
+        );
+    }
+
+    /// **Three channels, one telling** (SKEIN-1610): a crossing the monitor told a session first is
+    /// not held for in that session, nor told again at its next prompt, and a session the monitor
+    /// is not in is still held. One prompt used to carry the same disk warning three times.
+    ///
+    /// What would make it fail: the monitor not recording what it told in the session's record
+    /// (the call is held and the prompt says it again); the record not per session (`s2` is not
+    /// held).
+    #[test]
+    fn a_crossing_the_monitor_told_is_not_held_or_told_again() {
+        let h = hooked();
+        let keep = h.home.join("monitor.json");
+        let keep = keep.to_str().unwrap();
+        let pass = || {
+            let out = std::process::Command::new("python3")
+                .arg(&h.script)
+                .args(["monitor", "--passes", "1", "--state", keep])
+                .env("SKEIN_STATE", &h.state)
+                .env("HOME", &h.home)
+                .env_remove("XDG_STATE_HOME")
+                .env("CLAUDE_CODE_SESSION_ID", "s1")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        h.over(0, 0);
+        assert_eq!(pass(), "");
+        let file = h.over(1, 2048);
+        assert!(!file.asks[0].hold.is_empty(), "2G over a 10G share holds");
+        assert_eq!(pass(), format!("{}\n", file.asks[0].enter.clone().unwrap()));
+        assert_eq!(h.tool("s1"), None, "held for a crossing the monitor told");
+        assert_eq!(h.context("prompt", "s1"), None, "told again at the prompt");
+        assert_eq!(pass(), "", "the monitor told it twice");
+        assert_eq!(
+            h.tool("s2").as_deref(),
+            Some(file.asks[0].hold.as_str()),
+            "a session the monitor is not in was not held"
+        );
+        h.over(2, 0);
+        assert_eq!(pass(), format!("{}\n", words::DISK_CLEARED));
+
+        // The other way round, with no hourly limit in the way: a process crossing the prompt told
+        // first is not said again by the monitor.
+        let pids = h.write(3, with_pids(7000), FleetDisk::NotAsked { over_by: 0 });
+        assert_eq!(
+            h.context("prompt", "s1").as_deref(),
+            pids.asks[0].enter.as_deref()
+        );
+        assert_eq!(
+            pass(),
+            "",
+            "the monitor said a crossing the prompt had told this session"
+        );
     }
 
     /// **A box far over its share is held, at most once an hour, however often its figure crosses
@@ -4327,7 +4431,7 @@ mod tests {
 
         let mut state: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&keep).unwrap()).unwrap();
-        state["_disk"]["at"] = serde_json::json!(Utc::now().timestamp() as f64 - 3601.0);
+        state["_disk_at"] = serde_json::json!(Utc::now().timestamp() as f64 - 3601.0);
         std::fs::write(&keep, state.to_string()).unwrap();
         let later = h.over(5, 2048);
         assert_eq!(
@@ -5405,8 +5509,8 @@ mod tests {
         assert_eq!(freed_of(&under), None, "the note outlived the ask");
     }
 
-    /// **The shipped hook tells a build's end at the next prompt, inside the hour** in which the
-    /// ask's own reminder is not repeated, and then not again.
+    /// **The shipped hook tells a build's end at the next prompt**, after the ask itself was told
+    /// at a prompt and is not told again, and then not again.
     ///
     /// What would make it fail: the note given the disk ask's hourly limit in `skein-resources`, or
     /// not said at all because its kind is filtered. Watched: with the prompt hook's notes said
@@ -5435,8 +5539,8 @@ mod tests {
         let building = write(0, true);
         assert_eq!(
             h.context("prompt", "s1").as_deref(),
-            disk_ask(&building).remind.as_deref(),
-            "the ask's reminder, which starts its hour"
+            disk_ask(&building).enter.as_deref(),
+            "the ask, told once at the prompt"
         );
         let ended = write(60, false);
         let text = freed_of(&ended).expect("no note").text.clone();
