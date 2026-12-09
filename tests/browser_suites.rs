@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 22] = [
+const BROWSER_SUITES: [&str; 23] = [
     "actfail",
     // Adding a private repository from the add dialog, with a pasted token and with the token
     // another repo has: the clone uses the token chosen, a refused one is never saved, a share
@@ -166,6 +166,11 @@ const BROWSER_SUITES: [&str; 22] = [
     // readable in full, a signed-out box that says so, a slow board that says it is loading, and
     // Restart that asks only when the agent is working (SKEIN-1262 … SKEIN-1300).
     "layout",
+    // The new cockpit at /next: the rail with the fixture's boxes under their repos, quiet repos
+    // and the stopped box folded, a box opened in a tab with a terminal that works both ways over
+    // the real terminal route, the tab keys from inside it, the palette, and a reload that keeps
+    // the tabs (SKEIN-1587).
+    "next",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts
