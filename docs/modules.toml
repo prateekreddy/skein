@@ -849,7 +849,9 @@ depends_on = ["config", "health", "mailbox", "util"]
 # call writes (`ai::site`). The label is decided where the call is made; this module only reads it.
 # `boxfile` for each transcript the scan reads: the box writes them, and a FIFO among them held the
 # scan lock (SKEIN-1257).
-depends_on = ["ai", "boxfile", "config", "fleet"]
+# `repos` for `repo_for_box`, one call: each day's cost cell carries the box's repo so a period
+# can be summed by repo (SKEIN-1622). `repo_of_box` is the one place that asks.
+depends_on = ["ai", "boxfile", "config", "fleet", "repos"]
 
 [current.jobs]
 # The heavy-work queue (SKEIN-1388, cores since SKEIN-1420). `config` for the per-job cap on cores
