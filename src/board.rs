@@ -177,7 +177,7 @@ pub fn load_views() -> Vec<BoxView> {
             }
             // The narrative signal (box-session.sh): a cheap per-box file read, no model call.
             // Headline = the blocking prompt when waiting on you, else the gist of the last
-            // message; pause classifies *why* it stopped so the inbox can rank and batch.
+            // message; pause classifies *why* it stopped so the inbox can rank and label it.
             let sig = session_signal(&name);
             let blocked = state == "needs-input";
             let signal_text = sig.as_ref().map(|s| {
@@ -401,7 +401,7 @@ pub struct BoxView {
     /// The peripheral "what's happening in the other tabs" signal; shown subtly on every row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
-    /// why the turn ended (the fork-detector) — lets the inbox label & batch the trivial asks.
+    /// why the turn ended (the fork-detector) — lets the inbox rank and label the asks.
     pub pause: Pause,
     /// which dialog is blocking, when the box's own screen says one is: `permission` | `question` |
     /// `trust` | `auth`. Empty when nothing blocks, or when no screen observation was available —

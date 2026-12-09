@@ -1177,14 +1177,14 @@ pub(crate) fn is_generic_wait(h: &str) -> bool {
 }
 
 /// Why a turn ended — the heuristic fork-detector (step 5). A deterministic classification of
-/// the agent's last message into what the human owes it, so the inbox can rank and (later) batch
-/// only the *trivial* asks. Read-only: this never decides for you, it only routes attention.
+/// the agent's last message into what the human owes it, so the inbox can rank and label
+/// them. Read-only: this never decides for you, it only routes attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Pause {
     /// blocked on a permission/decision (the Notification signal) — most urgent
     NeedsInput,
-    /// ended on a trivial "shall I proceed?" — a candidate for one-click batch resolve
+    /// ended on a trivial "shall I proceed?" — the least urgent kind of ask
     Proceed,
     /// ended on a real question that needs a judgement call — a genuine fork
     Fork,
@@ -1229,7 +1229,7 @@ pub fn classify_message(msg: &str, blocked: bool) -> Pause {
         .trim();
     let ends_question = last_line.ends_with('?');
     let hay = last_line.to_lowercase();
-    // Trivial "may I continue" endings — the residual that batch-resolve is for.
+    // Trivial "may I continue" endings — the least urgent ask there is.
     const PROCEED: &[&str] = &[
         "shall i proceed",
         "should i proceed",
@@ -1272,7 +1272,7 @@ mod tests {
     fn classify_message_routes_pauses() {
         // a permission prompt dominates regardless of text
         assert_eq!(classify_message("anything", true), Pause::NeedsInput);
-        // trivial "may I continue" endings → batch-resolvable
+        // trivial "may I continue" endings
         assert_eq!(
             classify_message("Done with step 1.\nShall I proceed to step 2?", false),
             Pause::Proceed
