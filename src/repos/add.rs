@@ -1073,6 +1073,15 @@ mod tests {
             "a share must be one entry and one file"
         );
         assert!(c.shared && c.repos == ["acme/first", "acme/private"]);
+        // Recorded under the identity holding the token it was added with (SKEIN-1599). What fails
+        // it: `add_repo_with_token` not setting `Repo::identity` from the saved credential.
+        let recorded = load_repos().into_iter().find(|r| r.id == "private");
+        assert_eq!(
+            recorded.and_then(|r| r.identity),
+            crate::gitgate::identity_of_credential(&first),
+            "the repo was not recorded under its token's identity"
+        );
+        assert!(crate::gitgate::identity_of_credential(&first).is_some());
 
         remove_repo("private").unwrap();
         assert!(
