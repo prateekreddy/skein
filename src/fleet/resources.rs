@@ -741,10 +741,18 @@ b idle 5000000 4 1048576 1048576
     /// `/proc/loadavg` into fields the page would draw.
     #[test]
     fn the_cpu_gauge_is_the_queues_cores_in_use_not_the_load_average() {
-        assert!(
-            !resource_script().contains("loadavg"),
-            "the load average is no longer measured"
-        );
+        {
+            // The script names the fleet root, which a test must pin before resolving.
+            let _g = crate::testutil::env_lock();
+            let home = crate::testutil::tempdir();
+            let mut env = crate::testutil::env_pins();
+            env.set("SKEIN_HOME", &home);
+            env.set("SKEIN_FLEET_ROOT", &home);
+            assert!(
+                !resource_script().contains("loadavg"),
+                "the load average is no longer measured"
+            );
+        }
         let now = chrono::Utc::now();
         let mut r = parse_resources(LIVE_REPLY).unwrap();
         crate::jobs::machine::PUBLISHED.publish(&crate::jobs::machine::Busy::now(Some(3.25)), now);
