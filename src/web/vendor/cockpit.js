@@ -1704,9 +1704,10 @@ function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", group
       name: b.name, state: b.state, branch: b.branch || "", repo: b.repo || "",
       dot: railDot(b.state, groupOf), note: railNote(b, groupOf), open: tabbed.has(b.name),
     };
-    if (row.dot === "stop") { stopped.push(row); continue; }
+    // A repo whose boxes are all stopped still has its line ("none running"); the boxes go below.
     if (!byRepo.has(row.repo)) byRepo.set(row.repo, []);
-    byRepo.get(row.repo).push(row);
+    if (row.dot === "stop") stopped.push(row);
+    else byRepo.get(row.repo).push(row);
   }
   const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   const lines = [];
