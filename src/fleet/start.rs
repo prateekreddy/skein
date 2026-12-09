@@ -476,6 +476,9 @@ pub fn start_box(
     // Whatever happened, the sweep's picture is now older than the act. On success there is a box
     // that was not there; on failure there may be a half-started one — and the caller is a person
     // who just pressed a button and is looking at the row.
+    // On the board from this moment, as starting: a box being created has no placement until late
+    // in the start, and until this it had no row at all for the minutes the clone takes (SKEIN-1580).
+    let _starting = Starting::begin(name);
     let out = disturbing_liveness(|| start_box_inner(name, repo, branch, agent_command, purpose));
     // Kept, because the person who needs it is not looking at this terminal. Creating a box from the
     // cockpit runs `skein start` in a PTY; when it fails, that terminal closes, the browser
@@ -487,6 +490,116 @@ pub fn start_box(
         Err(why) => remember_start_failure(name, why),
     }
     out
+}
+
+/// **A start under way**, kept as `starts/<box>.starting` beside the failure record for as long as
+/// [`start_box`] runs, so the board has a row for a box it would otherwise not know exists yet.
+///
+/// It names the process doing the start, because the record must not outlive it: a start that is
+/// killed (the server restarted, the terminal running `skein start` closed) runs no cleanup, and a
+/// box that read "starting" for ever would be the same lie as one that read "working" for ever.
+/// [`start_in_progress`] believes it only while that process lives, and never past
+/// [`STARTING_AT_MOST`] whatever the process table says, since a pid is reused.
+struct Starting(Option<std::path::PathBuf>);
+
+impl Starting {
+    fn begin(name: &str) -> Starting {
+        let Some(path) = starting_path(name) else {
+            return Starting(None);
+        };
+        let Some(dir) = path.parent() else {
+            return Starting(None);
+        };
+        let body = serde_json::json!({
+            "pid": std::process::id(),
+            "at": chrono::Utc::now().to_rfc3339(),
+        });
+        let wrote = std::fs::create_dir_all(dir).is_ok()
+            && crate::util::write_atomic(&path, dir, body.to_string().as_bytes()).is_ok();
+        Starting(wrote.then_some(path))
+    }
+}
+
+impl Drop for Starting {
+    // Drop rather than a line after the call, so a start that panics does not leave its box
+    // reading "starting" until the pid is reused.
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// How long a start record is believed at most. Longer than any start's own budget adds up to (a
+/// ten-minute clone, two for the session, provisioning's own), so it never cuts off a real start.
+const STARTING_AT_MOST: i64 = 60 * 60;
+
+fn starting_path(name: &str) -> Option<std::path::PathBuf> {
+    valid_name(name).then(|| skein_home().join("starts").join(format!("{name}.starting")))
+}
+
+/// Whether a start of this box is running now: its record is there, the process that wrote it is
+/// alive, and it is less than [`STARTING_AT_MOST`] old.
+pub fn start_in_progress(name: &str) -> bool {
+    let Some(text) = starting_path(name).and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let young = v
+        .get("at")
+        .and_then(|a| a.as_str())
+        .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok())
+        .is_some_and(|t| {
+            (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds() < STARTING_AT_MOST
+        });
+    let alive = v
+        .get("pid")
+        .and_then(|p| p.as_u64())
+        .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
+    young && alive
+}
+
+/// Why a start whose record outlived it failed: it was stopped from outside (the server restarted,
+/// the terminal running `skein start` closed) before it could say anything.
+const START_INTERRUPTED: &str = "Its last start stopped before it finished, and left no reason: \
+     the process running it is gone. Start it again.";
+
+/// Why this box's last start did not finish, from either record: the reason it kept
+/// ([`last_start_failure`]), or, for a start record whose process is gone without one, that it was
+/// stopped. `None` while a start is running, and for a box whose last start worked.
+pub fn start_failure_now(name: &str) -> Option<String> {
+    if start_in_progress(name) {
+        return None;
+    }
+    last_start_failure(name).or_else(|| {
+        starting_path(name)
+            .is_some_and(|p| p.exists())
+            .then(|| START_INTERRUPTED.to_string())
+    })
+}
+
+/// Every box with a start record — one running, or one that failed — whether or not it was ever
+/// placed: the names the board adds to the placements, so a box being created, and a create that
+/// failed, each have a row.
+pub fn boxes_with_start_records() -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(skein_home().join("starts")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = dir
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().into_string().ok()?;
+            let name = file
+                .strip_suffix(".err")
+                .or_else(|| file.strip_suffix(".starting"))?;
+            valid_name(name).then(|| name.to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Where the last failed start's reason is kept, per box.
@@ -1272,6 +1385,46 @@ mod tests {
         assert_eq!(last_start_failure("web-main"), None);
 
         std::env::remove_var("SKEIN_LS_CMD");
+        std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **A start record lasts exactly as long as the start**, and is not believed past its process.
+    ///
+    /// What would make it fail: a record not removed when the start ends (the board reads
+    /// `starting` for a box that is up or failed), or one believed after the process that wrote it
+    /// is gone, or one too old to be a start.
+    #[test]
+    fn a_start_is_in_progress_while_it_runs_and_not_after() {
+        let _g = env_lock();
+        let home = tempdir();
+        std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
+
+        assert!(!start_in_progress("web-main"));
+        let started = Starting::begin("web-main");
+        assert!(
+            start_in_progress("web-main"),
+            "a start under way is not seen"
+        );
+        assert_eq!(boxes_with_start_records(), vec!["web-main".to_string()]);
+        drop(started);
+        assert!(
+            !start_in_progress("web-main"),
+            "the record outlived the start"
+        );
+        assert!(boxes_with_start_records().is_empty());
+
+        let path = starting_path("web-main").unwrap();
+        let old = chrono::Utc::now() - chrono::Duration::seconds(STARTING_AT_MOST + 1);
+        std::fs::write(
+            &path,
+            serde_json::json!({ "pid": std::process::id(), "at": old.to_rfc3339() }).to_string(),
+        )
+        .unwrap();
+        assert!(
+            !start_in_progress("web-main"),
+            "a record older than any start was believed"
+        );
+
         std::env::remove_var("SKEIN_HOME");
     }
 

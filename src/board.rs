@@ -27,7 +27,7 @@ use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
     classify_message, current_status_detail, current_task, engine_health, engine_stop_line,
     hook_health, is_generic_wait, screen_health, session_signal, title_activity, title_is_fresh,
-    turn_state, Pause, Screen, TurnState,
+    turn_state, EngineRead, Pause, Screen, TurnState,
 };
 use crate::tracking::sync_docs_available;
 use crate::util::{first_line, shorten};
@@ -58,6 +58,10 @@ pub fn load_views() -> Vec<BoxView> {
     // why the registry is not consulted for existence here at all.
     let mut names: BTreeSet<String> = BTreeSet::new();
     names.extend(placed_boxes(&fleet).into_iter().map(|(name, _)| name));
+    // And every box with a start record: one being started has no placement until late in its
+    // start, and one whose create failed never gets one, so without these the board said nothing
+    // about either — a box that was asked for and is not there (SKEIN-1580).
+    names.extend(crate::fleet::boxes_with_start_records());
     // skein-server may run inside one box, which is provably up whatever any register says.
     if let Some(self_name) = &self_box {
         names.insert(self_name.clone());
@@ -155,6 +159,22 @@ pub fn load_views() -> Vec<BoxView> {
                 state = "live".into();
                 tier = 3;
             }
+            // A start beats everything the box's signals say: a box being started has, at most, the
+            // last session's words, and a restart is a new session. A failed start beats them only
+            // while the box is not running, since a box that is up is up whatever its last start
+            // said; the reason travels on the row, where it used to be only in a terminal that
+            // reconnected after the create (`fleet::last_start_failure`).
+            let mut failure = None;
+            if crate::fleet::start_in_progress(&name) {
+                state = "starting".into();
+                tier = 3;
+            } else if live != Some(Liveness::Running) {
+                if let Some(why) = crate::fleet::start_failure_now(&name) {
+                    state = "failed".into();
+                    tier = 0;
+                    failure = Some(why);
+                }
+            }
             // The narrative signal (box-session.sh): a cheap per-box file read, no model call.
             // Headline = the blocking prompt when waiting on you, else the gist of the last
             // message; pause classifies *why* it stopped so the inbox can rank and batch.
@@ -206,7 +226,11 @@ pub fn load_views() -> Vec<BoxView> {
             if let Some(line) = engine_stop_line(&engine) {
                 headline = Some(line.to_string());
             }
-            let pause = if tier == 3 || is_outcome {
+            // A failed start's headline is why it failed: the box's own last words are older.
+            if let Some(why) = failure.as_deref() {
+                headline = first_line(why);
+            }
+            let pause = if tier == 3 || is_outcome || failure.is_some() {
                 Pause::None // still working, or a terminal outcome whose pill speaks for itself
             } else {
                 classify_message(signal_text.as_deref().unwrap_or(""), blocked)
@@ -230,6 +254,12 @@ pub fn load_views() -> Vec<BoxView> {
             // Whether skein's mod is reporting from inside the session, said quietly on the row.
             let engine_health =
                 engine_health(&agent, &engine, live == Some(Liveness::Running)).to_string();
+            // When the engine last beat: a fixed time rather than an age, so a row that reads
+            // `not-reporting` does not change on every tick and is not re-sent on every one.
+            let engine_seen = match &engine {
+                EngineRead::Fresh(sig) | EngineRead::Stale(sig) => sig.seen.clone(),
+                EngineRead::Absent => String::new(),
+            };
             // Read once and asked twice below: whether skein placed this box at all, and which
             // cover it was placed under.
             let record = shared_record(&name);
@@ -265,6 +295,8 @@ pub fn load_views() -> Vec<BoxView> {
                 screen_health: screen.to_string(),
                 status_from: status_from.key().to_string(),
                 engine_health,
+                engine_seen,
+                failure,
                 // Two file reads against the repo's store — no box is woken to answer this, which is
                 // what makes it affordable on a signal computed for every row on every snapshot.
                 docs_update: repo
@@ -383,6 +415,16 @@ pub struct BoxView {
     /// inference every box had before the mod existed, not a box with a fault.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub engine_health: String,
+    /// When skein's mod last beat for this box, RFC 3339, or empty with no mod signal. With
+    /// `state` `not-reporting` it is how long the engine has been quiet; the client ages it, since
+    /// an age computed here would change the row on every tick.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub engine_seen: String,
+    /// Why the box's last start failed, with `state` `failed`: the reason `fleet::start_box` kept,
+    /// which a person creating the box from the cockpit otherwise saw only in a terminal that had
+    /// already closed. `None` for every other state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
     /// "" | "none" | "stale" | "unreadable" | "unsupported" | "newer" | "misfiled". See
     /// [`screen_health`]. Without it,
     /// falling back to hook-only turn state looks exactly like everything working.
@@ -539,6 +581,98 @@ mod tests {
         assert!(
             !names.iter().any(|n| n == "skein-fleet"),
             "the sandbox that hosts the boxes is not itself a box: {names:?}"
+        );
+
+        env::remove_var("SKEIN_FLEET_ROOT");
+        env::remove_var("SKEIN_LS_CMD");
+        env::remove_var("SKEIN_REGISTRY");
+        env::remove_var("SKEIN_HOME");
+        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// **A box being created, and a create that failed, each have a row** (SKEIN-1580).
+    ///
+    /// Neither has a placement: the first because the record is written late in the start, the
+    /// second because it never got that far. Until the start records were read here the board said
+    /// nothing about either, and the failure's reason was only in a terminal that had closed.
+    ///
+    /// What would make it fail: not adding the start records' names to the board (no row at all);
+    /// believing a start record whose process is gone (the dead one reads `starting` for ever);
+    /// dropping the reason off the row.
+    #[test]
+    fn a_box_being_created_and_a_create_that_failed_each_have_a_row() {
+        let _g = env_lock();
+        let home = tempdir();
+        env::set_var("SKEIN_HOME", &home);
+        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
+        fs::write(home.join("sandboxes.json"), "{}").unwrap();
+        env::set_var("SKEIN_LS_CMD", "echo '[]'");
+        env::set_var("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let mut config = load_config();
+        config.fleet_sandbox = "skein-fleet".into();
+        save_config(&config).unwrap();
+
+        let starts = home.join("starts");
+        fs::create_dir_all(&starts).unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        // Started by this process, which is alive: a start under way.
+        fs::write(
+            starts.join("demo-new.starting"),
+            serde_json::json!({ "pid": std::process::id(), "at": now }).to_string(),
+        )
+        .unwrap();
+        // Started by a process that has exited: killed before it could clean up.
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let gone_pid = gone.id();
+        gone.wait().unwrap();
+        fs::write(
+            starts.join("demo-dead.starting"),
+            serde_json::json!({ "pid": gone_pid, "at": now }).to_string(),
+        )
+        .unwrap();
+        crate::fleet::remember_start_failure(
+            "demo-broke",
+            "the fleet sandbox cannot see /store, so box demo-broke would come up with no store.",
+        );
+
+        let views = load_views();
+        let row = |name: &str| {
+            views
+                .iter()
+                .find(|v| v.name == name)
+                .unwrap_or_else(|| panic!("{name} has no row: {views:?}"))
+        };
+        assert_eq!(row("demo-new").state, "starting");
+        assert_eq!(row("demo-new").failure, None);
+        let dead = row("demo-dead");
+        assert_eq!(
+            dead.state, "failed",
+            "a start whose process is gone was believed, or read as anything but a failure"
+        );
+        assert!(
+            dead.failure
+                .as_deref()
+                .is_some_and(|why| why.contains("stopped before it finished")),
+            "{:?}",
+            dead.failure
+        );
+        let broke = row("demo-broke");
+        assert_eq!((broke.state.as_str(), broke.tier), ("failed", 0));
+        assert!(
+            broke
+                .failure
+                .as_deref()
+                .is_some_and(|why| why.contains("cannot see /store")),
+            "the reason the start failed is not on the row: {:?}",
+            broke.failure
+        );
+        assert!(
+            broke
+                .headline
+                .as_deref()
+                .is_some_and(|h| h.contains("cannot see /store")),
+            "a failed row's headline is why it failed: {:?}",
+            broke.headline
         );
 
         env::remove_var("SKEIN_FLEET_ROOT");

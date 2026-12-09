@@ -3,8 +3,9 @@
 //!
 //! skein's mod writes `<store>/status/<box>.mod.json` from inside the agent's Claude Code session
 //! (`src/plugin/hooks/attention.ts`): the state the engine is in, entered on the event itself, and
-//! a `seen` heartbeat. `signals::turn_state` prefers it while `seen` is fresh and falls back to the
-//! hook edge fused with the screen otherwise, which is everything an old CLI or an
+//! a `seen` heartbeat. `signals::turn_state` believes it while `seen` is fresh, reads its silence as
+//! `not-reporting` (or `ended`, when that was its last word) once it is not, and falls back to the
+//! hook edge fused with the screen only with no signal at all, which is everything an old CLI or an
 //! account with mods off still has.
 //!
 //! The screen in every case below is a real capture of a box mid-turn, sampled now: the shape the
@@ -57,7 +58,8 @@ fn row() -> skein::board::BoxView {
 }
 
 #[test]
-fn a_fresh_mod_signal_decides_the_board_and_a_stale_or_absent_one_falls_back() {
+fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_absent_one_falls_back()
+{
     let root = Scratch::boxes("skein-engine");
     let status = root.join("status");
     fs::create_dir_all(&status).unwrap();
@@ -181,14 +183,42 @@ fn a_fresh_mod_signal_decides_the_board_and_a_stale_or_absent_one_falls_back() {
         "a refused turn must say so, or it reads like any answered one"
     );
 
-    // The heartbeat stopped two minutes ago: the session may be gone, so its word is not believed
-    // and the board is back on its own reading.
-    write_mod(&status, signal("permission", 120));
+    // Compacting: busy, in its own word, where the screen also says working.
+    write_mod(&status, signal("compacting", 0));
+    let compacting = row();
+    assert_eq!(
+        (
+            compacting.state.as_str(),
+            compacting.tier,
+            compacting.status_from.as_str()
+        ),
+        ("compacting", 3, "engine")
+    );
+
+    // The heartbeat stopped two minutes ago without the session saying it ended: the session may
+    // be killed or hung, so the row says the engine is not reporting, and since when, rather than
+    // falling back to the screen's guess or the registry's `idle` (SKEIN-1580).
+    let quiet = signal("permission", 120);
+    write_mod(&status, quiet.clone());
     let stale = row();
     assert_eq!(
         (stale.state.as_str(), stale.status_from.as_str()),
-        ("working", "screen"),
-        "a mod signal past its heartbeat window must fall back to the inference"
+        ("not-reporting", "engine"),
+        "a mod signal past its heartbeat window must read as the engine not reporting"
+    );
+    assert_eq!(
+        stale.engine_seen,
+        quiet["seen"].as_str().unwrap(),
+        "the row must carry when the engine last beat"
+    );
+    assert_ne!(stale.tier, 3, "a quiet engine is not a box at work");
+
+    // A session that ended stops its heartbeat on purpose: stale, and still ended.
+    write_mod(&status, signal("ended", 600));
+    let ended = row();
+    assert_eq!(
+        (ended.state.as_str(), ended.status_from.as_str()),
+        ("ended", "engine")
     );
 
     // Fresh, but not this box's, or not a shape this build reads: no signal at all.
@@ -217,12 +247,13 @@ fn a_fresh_mod_signal_decides_the_board_and_a_stale_or_absent_one_falls_back() {
         "a signal naming no box was believed"
     );
 
-    // Loaded and nothing heard yet: the mod is there, and decides nothing.
+    // An older mod's `loaded`: the session started and no turn has run, so the person is at the
+    // prompt, which is the screen's reading wrong and the engine's right.
     write_mod(&status, signal("loaded", 0));
     let loaded = row();
     assert_eq!(
         (loaded.state.as_str(), loaded.status_from.as_str()),
-        ("working", "screen")
+        ("waiting", "engine")
     );
     assert_eq!(loaded.engine_health, "");
 
