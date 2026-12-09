@@ -457,6 +457,123 @@ pub fn read_transcript_at(
     })
 }
 
+// ---------- what led up to a moment ----------
+
+/// Most messages [`read_transcript_before`] returns: "the last few steps", not a page of history.
+pub const BEFORE_MAX_STEPS: usize = 50;
+
+/// **The last `steps` messages of a box's conversation before `before`** — what led up to an ask,
+/// for the Inbox's "Leading up to this" (SKEIN-1590). The main thread only: a subagent's chatter is
+/// not a step the box took in front of the person.
+///
+/// Read off the host like [`search_transcript`], from the newest record, and for the same reason
+/// only for a fleet box: the window has to reach back past whatever came after `before`, and only
+/// the host side can seek. It reads the tail and doubles it until it holds `steps` messages older
+/// than `before`, or the whole record, or [`TRANSCRIPT_MAX_BYTES`]. Every line in the window is
+/// parsed — not [`parse_records`], whose cap keeps the newest messages and so drops exactly the
+/// older ones asked for here when a busy turn followed the ask.
+///
+/// A message whose time cannot be read is left out: there is no saying whether it came before.
+pub fn read_transcript_before(
+    name: &str,
+    before: chrono::DateTime<chrono::Utc>,
+    steps: usize,
+) -> Result<TranscriptView, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !valid_name(name) {
+        return Err("invalid box name".into());
+    }
+    let steps = steps.clamp(1, BEFORE_MAX_STEPS);
+    let runtime = agent_for_box(name);
+    if runtime != "claude" {
+        return Ok(empty_view(&format!(
+            "the transcript reader is wired for Claude only — {runtime}'s record has a different shape and hasn't been captured yet"
+        )));
+    }
+    if shared_record(name).is_none() {
+        return Ok(empty_view(
+            "what led up to a moment is read from a fleet box's record, and this box keeps its record inside itself",
+        ));
+    }
+    let Some(path) = walk_jsonl(&box_records(name))
+        .into_iter()
+        .max_by_key(|(_, mtime)| *mtime)
+        .map(|(path, _)| path)
+    else {
+        return Ok(empty_view(
+            "no conversation record found for this box yet — the agent writes one as it runs",
+        ));
+    };
+    let (mut file, meta) =
+        crate::boxfile::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let size = meta.len();
+    let mut bytes = 256 * 1024u64;
+    loop {
+        let from = size.saturating_sub(bytes);
+        file.seek(SeekFrom::Start(from))
+            .map_err(|e| format!("seek {}: {e}", path.display()))?;
+        let mut buf = Vec::new();
+        (&mut file)
+            .take(size - from)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        let complete = from == 0;
+        // The window's first line is a fragment unless it starts the record.
+        let start = match complete {
+            true => 0,
+            false => buf
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(buf.len(), |i| i + 1),
+        };
+        let mut earlier = Vec::new();
+        let mut later = false;
+        let mut at = from + start as u64;
+        for line in buf[start..].split_inclusive(|b| *b == b'\n') {
+            let here = at;
+            at += line.len() as u64;
+            let Some(msg) = serde_json::from_slice::<serde_json::Value>(line)
+                .ok()
+                .and_then(|v| parse_line(&v, here))
+                .filter(|m| !m.sidechain)
+            else {
+                continue;
+            };
+            match chrono::DateTime::parse_from_rfc3339(&msg.ts) {
+                Ok(t) if t < before => earlier.push(msg),
+                Ok(_) => later = true,
+                Err(_) => {}
+            }
+        }
+        let enough = earlier.len() >= steps;
+        if enough || complete || bytes >= TRANSCRIPT_MAX_BYTES {
+            let keep = earlier.len().saturating_sub(steps);
+            let messages: Vec<TranscriptMsg> = earlier
+                .into_iter()
+                .skip(keep)
+                .map(|mut m| {
+                    m.text = clip(&m.text, TRANSCRIPT_MAX_TEXT);
+                    m
+                })
+                .collect();
+            return Ok(TranscriptView {
+                path: path.to_string_lossy().into_owned(),
+                session: session_of(&path),
+                current: true,
+                size,
+                scanned: buf.len() as u64,
+                from: messages.first().map_or(from, |m| m.at),
+                // Nothing older to ask for when the window is the whole record and it is all here.
+                complete: complete && keep == 0,
+                latest: !later,
+                messages,
+                note: String::new(),
+            });
+        }
+        bytes = (bytes * 2).min(TRANSCRIPT_MAX_BYTES);
+    }
+}
+
 // ---------- search: the whole record, not the loaded tail ----------
 
 /// Most messages one search returns. The cockpit draws each as a row, and past a couple of hundred
@@ -1234,6 +1351,69 @@ mod tests {
             "a window at an old message is not the end of the record"
         );
         assert!(opened.current);
+    }
+
+    /// **The last few steps before an ask** (SKEIN-1590): the messages before that time, newest
+    /// last, at most `steps` of them, the main thread only — and found however busy the turn after
+    /// the ask was.
+    ///
+    /// What would make it fail: a message at or after `before` returned (the ask's own answer, or
+    /// what came after it); more than `steps`, or the oldest instead of the newest; a subagent's
+    /// message counted as a step; the window cut to the newest messages before it is filtered, so
+    /// that the 500 messages after the ask push the ones before it out (`parse_records`'s cap).
+    #[test]
+    fn the_steps_before_an_ask_are_the_last_ones_before_it() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let slug = searchable_box(&home);
+        let mut lines = vec![
+            user("2026-10-02T09:00:00Z", "step one"),
+            claude("2026-10-02T09:00:01Z", "step two"),
+            serde_json::json!({"type": "assistant", "timestamp": "2026-10-02T09:00:02Z",
+                "isSidechain": true, "message": {"content": [{"type": "text", "text": "a subagent"}]}})
+            .to_string(),
+            serde_json::json!({"type": "assistant", "timestamp": "2026-10-02T09:00:03Z",
+                "message": {"content": [{"type": "tool_use", "name": "Bash",
+                    "input": {"command": "make test"}}]}})
+            .to_string(),
+            claude("2026-10-02T09:00:04Z", "step four"),
+            claude("2026-10-02T09:00:05Z", "the ask itself"),
+        ];
+        // A busy turn after the ask: more messages than any one read keeps, and more bytes than
+        // the first window, so the steps are only reached by reading further back.
+        let pad = "x".repeat(600);
+        lines.extend(
+            (0..TRANSCRIPT_MAX_MSGS + 100)
+                .map(|i| claude("2026-10-02T09:10:00Z", &format!("after the ask {i} {pad}"))),
+        );
+        fs::write(slug.join("newest.jsonl"), lines.join("\n") + "\n").unwrap();
+        let ask = chrono::DateTime::parse_from_rfc3339("2026-10-02T09:00:05Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        let view = read_transcript_before("web-main", ask, 3).unwrap();
+        let said: Vec<(String, String)> = view
+            .messages
+            .iter()
+            .map(|m| (m.text.clone(), m.tools.join(",")))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("step two".to_string(), String::new()),
+                (String::new(), "Bash(make test)".to_string()),
+                ("step four".to_string(), String::new()),
+            ]
+        );
+        assert!(!view.latest, "the record goes on past the ask");
+        assert!(!view.complete, "there is an older step than these");
+
+        let all = read_transcript_before("web-main", ask, 10).unwrap();
+        assert_eq!(all.messages.len(), 4, "{:?}", all.messages);
+        assert!(all.complete);
     }
 
     // Opening a result in another session: fails if `session` is ignored (the newest record is
