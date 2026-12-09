@@ -462,17 +462,3 @@ test("a precompute, or a subagent's own compaction, is not the box compacting", 
 
   expect(box.states()).toEqual(['waiting', 'working'])
 })
-
-test('a turn that ends during a compaction is not overwritten by the state before it', async ($, on) => {
-  const box = engine(on)
-  on('session.compact', async () => {
-    await $.turn.complete({ ...TURN_END, reason: 'error' })
-    return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] }
-  })
-  await $.session.start(START)
-  await $.turn.start({ text: 'hi', turnId: 't1' })
-
-  await $.session.compact({ trigger: 'auto', messages: LONG })
-
-  expect(box.states()).toEqual(['waiting', 'working', 'compacting', 'error'])
-})

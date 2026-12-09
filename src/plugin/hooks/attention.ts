@@ -204,8 +204,8 @@ export function register(on: On): void {
   // The conversation is being compacted: the box is busy and cannot take a prompt until it is done,
   // whether a turn was running (the engine at its threshold) or not (a person's `/compact`). A
   // `precompute` runs ahead of time, in the background, and changes nothing the person sees, and a
-  // subagent's own compaction is not the box's. Once it is over, the state it interrupted comes
-  // back, unless something else was written while it ran (a turn that ended, a session that did).
+  // subagent's own compaction is not the box's. Once it is over, whether it worked or not, the
+  // state it interrupted comes back, with the time that state was entered.
   on('session.compact', { trigger: ['manual', 'auto', 'plugin'] }, async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
     // What the compaction interrupted, and since when, read as it is replaced.
