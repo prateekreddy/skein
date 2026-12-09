@@ -9,7 +9,8 @@ pub fn add_repo(source: &str, id: Option<&str>, store: Option<&str>) -> Result<R
     add_repo_with_token(source, id, store, AddToken::None)
 }
 
-/// Which write token a repo being added is to use — the add dialog's choice (SKEIN-1231).
+/// Which write token a repo being added is to use — the add dialog's choice (SKEIN-1231,
+/// SKEIN-1599).
 ///
 /// No `Debug`, on purpose: `Paste` holds a token, and a derived `Debug` is how a credential reaches
 /// a log line.
@@ -19,12 +20,13 @@ pub enum AddToken<'a> {
     None,
     /// A token pasted for this repository, to be stored as its own.
     Paste(&'a str),
-    /// The stored credential with this id, to be shared with this repository as well.
-    Share(&'a str),
+    /// The stored credential with this id, to be ticked for this repository as well — a token
+    /// entered once and reused, never pasted again.
+    Credential(&'a str),
 }
 
-/// [`add_repo`], with the write token the person chose for this repository (SKEIN-1231): one they
-/// pasted, or the one another repo already has.
+/// [`add_repo`], with the write token the person chose for this repository (SKEIN-1231,
+/// SKEIN-1599): one they pasted, or one already stored.
 ///
 /// **The token chosen is the one the clone uses, and it is saved only once that clone has worked.**
 /// A pasted token used to be stored by the cockpit after the add returned, which meant the clone of
@@ -36,12 +38,15 @@ pub enum AddToken<'a> {
 ///
 /// * **Paste** saves it as this repository's own ([`crate::gitgate::store_repo_token`]), filed
 ///   under the id the repo card stores by, so a new token stored there later replaces it.
-/// * **Share** first asks GitHub whether the shared token can push to this repository
+/// * **Credential** first asks GitHub whether that stored token can push to this repository
 ///   ([`crate::gitgate::shareable_token`]) and refuses if it cannot; then the clone uses it, and
-///   only then is this repository added to that credential's coverage
-///   ([`crate::gitgate::share_credential`]) — one token, one file, so replacing it later reaches
-///   every repo that shares it. What sharing lets the boxes of each repo do is said by the add
-///   dialog before the person confirms; see the doc on [`crate::gitgate::WriteCredential`].
+///   only then is this repository ticked on it ([`crate::gitgate::share_credential`]) — one
+///   token, one file, so replacing it later reaches every repo ticked on it. What that lets the
+///   boxes of each repo do is said by the add dialog before the person confirms; see the doc on
+///   [`crate::gitgate::WriteCredential`].
+///
+/// Either way the repo is recorded under the identity that holds the token it was added with
+/// ([`Repo::identity`]); added with none, it has none yet.
 ///
 /// A token for a remote that is not on GitHub is refused before anything is written: skein files a
 /// token under the GitHub repository it covers, and there is none to file this one under.
@@ -53,7 +58,7 @@ pub fn add_repo_with_token(
 ) -> Result<Repo, String> {
     let token = match token {
         AddToken::Paste(t) if t.trim().is_empty() => AddToken::None,
-        AddToken::Share(c) if c.trim().is_empty() => AddToken::None,
+        AddToken::Credential(c) if c.trim().is_empty() => AddToken::None,
         chosen => chosen,
     };
     let id = id
@@ -134,7 +139,7 @@ pub fn add_repo_with_token(
     ensure_kit()?;
     ensure_store(&store)?;
 
-    let repo = Repo {
+    let mut repo = Repo {
         id: id.clone(),
         source: source.to_string(),
         store: store.to_string_lossy().into_owned(),
@@ -181,6 +186,8 @@ pub fn add_repo_with_token(
         // **Off**, as its serde default is: a new repo's boxes run without Claude Code's built-in
         // telemetry plugin until somebody turns it on for that repo (SKEIN-1225).
         anthropic_telemetry: false,
+        // Set below, once the token it is added with is saved: the identity holding that token.
+        identity: None,
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one
@@ -195,7 +202,9 @@ pub fn add_repo_with_token(
             crate::secret::Secret::new(t),
             "the token you pasted".to_string(),
         )),
-        AddToken::Share(credential) => Some(crate::gitgate::shareable_token(credential, &slug)?),
+        AddToken::Credential(credential) => {
+            Some(crate::gitgate::shareable_token(credential, &slug)?)
+        }
     };
     let offered = given.as_ref().map(|(t, named)| (t, named.as_str()));
     if let Some(offered) = offered {
@@ -206,20 +215,33 @@ pub fn add_repo_with_token(
     ensure_mirror_at_add(&repo, offered, true)?;
     drop(given);
     let saved = match token {
-        AddToken::None => Ok(()),
-        AddToken::Paste(t) => crate::gitgate::store_repo_token_reaching(&slug, t).map(|_| ()),
-        AddToken::Share(credential) => crate::gitgate::share_credential(credential, &slug),
+        AddToken::None => Ok(None),
+        AddToken::Paste(t) => crate::gitgate::store_repo_token_reaching(&slug, t).map(Some),
+        AddToken::Credential(credential) => crate::gitgate::share_credential(credential, &slug)
+            .map(|()| Some(credential.to_string())),
     };
-    if let Err(why) = saved {
-        return Err(format!(
-            "{source} was cloned, but the token could not be saved for it ({why}), so the repo was \
-             not added. Press Add again: the clone is kept, so the retry is quick."
-        ));
+    match saved {
+        Ok(Some(credential)) => repo.identity = crate::gitgate::identity_of_credential(&credential),
+        Ok(None) => {}
+        Err(why) => {
+            return Err(format!(
+                "{source} was cloned, but the token could not be saved for it ({why}), so the \
+                 repo was not added. Press Add again: the clone is kept, so the retry is quick."
+            ))
+        }
     }
     update_repos(|repos| {
         // Again under the lock: another add may have taken the id during the clone.
         if let Some(why) = id_collision(repos, &id, source) {
             return Err(why);
+        }
+        // Re-added with no token, it keeps the identity it had.
+        let mut repo = repo.clone();
+        if repo.identity.is_none() {
+            repo.identity = repos
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.identity.clone());
         }
         repos.retain(|r| r.id != id); // replace the same repo's entry, re-added
         repos.push(repo.clone());
@@ -1015,7 +1037,7 @@ mod tests {
             "SKEIN_GITHUB_API",
             github_answering(r#"{"permissions":{"push":false}}"#),
         );
-        let why = add_repo_with_token(source, Some("private"), None, AddToken::Share(&first))
+        let why = add_repo_with_token(source, Some("private"), None, AddToken::Credential(&first))
             .expect_err("shared although GitHub said it cannot push");
         assert!(
             why.contains("the token acme/first uses cannot push to acme/private"),
@@ -1035,7 +1057,7 @@ mod tests {
             "SKEIN_GITHUB_API",
             github_answering(r#"{"permissions":{"push":true}}"#),
         );
-        add_repo_with_token(source, Some("private"), None, AddToken::Share(&first))
+        add_repo_with_token(source, Some("private"), None, AddToken::Credential(&first))
             .unwrap_or_else(|why| panic!("the shared token did not add the repo: {why}"));
         let (c, token) = crate::gitgate::credential_for("acme/private")
             .expect("the repo was added and does not have the shared token");

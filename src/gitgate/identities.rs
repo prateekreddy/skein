@@ -1,0 +1,716 @@
+//! GitHub identities: who skein acts as on GitHub, each with its own committer and credentials,
+//! and each credential with the repositories it may be used for (SKEIN-1599, the owner's decision
+//! D of 2026-12-09: "several GitHub identities, entirely separate").
+//!
+//! **One file, `identities.json`, and no secret in it.** An identity is an id, a name, the GitHub
+//! login it answers as when skein could ask, a commit name and email, and a list of credentials. A
+//! credential is a [`WriteCredential`]: its kind (a GitHub App, a fine-grained token, a classic
+//! token), the repositories it is ticked for, and what GitHub was last measured to let it reach
+//! beyond them. Its token stays where it always was, keyed by the credential id: `github-pats/<id>`
+//! for a write token, `github-read-token` for the read token. The App's id and key path stay in
+//! `config.json`, which [`mint_token`] reads; the App credential here says which identity the App
+//! belongs to, not how to sign for it.
+//!
+//! **Before this file existed there was `github-pats.json`**, a flat list of write tokens, each
+//! covering one repository unless it had been shared. [`migrate_identities`] turns that, the read
+//! token and the App into identities once, at server start, keeping every secret file where it is
+//! and keeping `github-pats.json` beside the new file, unread, until the owner has seen the update
+//! work. Until it has run, the same conversion is made in memory on every read and without asking
+//! GitHub anything ([`load_identities`]), so a process that reads credentials before the server has
+//! migrated sees what it always saw; and a write before that point migrates first, so nothing
+//! stored in `github-pats.json` is lost by writing the new file.
+//!
+//! Which credential a box is given for a repository is still [`credential_for`]'s answer, in the
+//! order it always had: the first token ticked for the repository, then the App ([`mint_token`]).
+//! The order inside an identity changes with SKEIN-1600; choosing by the repository's identity
+//! with SKEIN-2.3's item. What this file adds is the record those will read.
+
+use super::*;
+
+/// The id of the credential that stands for the GitHub App in the identity it belongs to. No
+/// dash, so no repository's own credential id ([`repo_credential_id`]) can be it.
+pub const APP_CREDENTIAL_ID: &str = "app";
+
+/// The id of the credential that stands for the read-only token (`github-read-token`). No dash,
+/// for the same reason.
+pub const READ_CREDENTIAL_ID: &str = "read";
+
+/// What a credential is. Absent from a `github-pats.json` entry, which reads as a fine-grained
+/// token until the migration has looked at the token itself ([`token_kind`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialKind {
+    /// The GitHub App this fleet mints installation tokens with.
+    App,
+    /// A fine-grained personal access token: GitHub scopes it to the repositories chosen on
+    /// GitHub, which may be more than are ticked here.
+    #[default]
+    FineGrained,
+    /// A classic token: it reaches every repository the account can push to.
+    Classic,
+}
+
+/// What a token is, from the token itself and what GitHub said about it. A classic token is one
+/// that starts `ghp_` or `gho_`, or one GitHub answered with OAuth scopes ([`Reach::all`]); the
+/// older 40-character classic tokens have no prefix, so the second half is the only way to know.
+pub fn token_kind(token: &Secret, reaches_all: bool) -> CredentialKind {
+    let classic = ["ghp_", "gho_"]
+        .iter()
+        .any(|p| token.expose().starts_with(p));
+    match classic || reaches_all {
+        true => CredentialKind::Classic,
+        false => CredentialKind::FineGrained,
+    }
+}
+
+/// One GitHub identity: a person's account as skein acts for it.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Identity {
+    /// Lowercase letters, digits and dashes, like a credential id.
+    pub id: String,
+    /// What the owner calls it, for the cockpit.
+    #[serde(default)]
+    pub name: String,
+    /// The GitHub login its credentials answered as when skein asked ("who am I"), or empty when
+    /// it could not ask. Not a secret, and not enforced: GitHub enforces what each token reaches.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub login: String,
+    /// The commit name and email its boxes commit as. Empty means the fleet's own committer, as
+    /// before identities existed (`fleet::box_identity`).
+    #[serde(default)]
+    pub commit_name: String,
+    #[serde(default)]
+    pub commit_email: String,
+    /// Its credentials, in the order [`credential_for`] tries them.
+    #[serde(default)]
+    pub credentials: Vec<WriteCredential>,
+}
+
+/// The whole of `identities.json`.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Identities {
+    #[serde(default)]
+    pub identities: Vec<Identity>,
+}
+
+impl Identities {
+    /// The identity that holds credential `id`, if any does.
+    pub fn holding(&self, credential: &str) -> Option<&Identity> {
+        self.identities
+            .iter()
+            .find(|i| i.credentials.iter().any(|c| c.id == credential))
+    }
+}
+
+pub(super) fn identities_path() -> std::path::PathBuf {
+    crate::config::skein_home().join("identities.json")
+}
+
+/// The file identities replaced. Read only by the migration, and kept.
+pub(super) fn legacy_credentials_path() -> std::path::PathBuf {
+    crate::config::skein_home().join("github-pats.json")
+}
+
+/// Is this credential a token skein hands to boxes for the repositories ticked on it: not the App,
+/// whose tokens are minted, and not the read token, which is placed for reading only.
+pub(super) fn is_write_token(c: &WriteCredential) -> bool {
+    c.kind != CredentialKind::App && !c.reads_only
+}
+
+/// Fields that are derived rather than stored, put right on everything read.
+fn settle(c: &mut WriteCredential) {
+    // `shared` was the one way to more than one repository; with ticks it says only that there
+    // are several, which the cockpit's sentences about a token used by several repos still read.
+    c.shared = c.repos.len() > 1;
+    if c.reaches_all && c.kind == CredentialKind::FineGrained {
+        c.kind = CredentialKind::Classic;
+    }
+}
+
+/// Every identity, read fresh.
+///
+/// `identities.json` once it exists. Before it does, what [`migrate_identities`] would make of
+/// `github-pats.json`, the read token and the App without asking GitHub anything — so everything
+/// in one identity — in memory only. An unreadable file is an error, never "no identities": the
+/// callers that list credentials say so once and hand out nothing, and the writers refuse.
+pub fn load_identities() -> Result<Identities, String> {
+    match crate::util::read_json_or_why::<Identities>(&identities_path())? {
+        Some(found) => Ok(found),
+        None => from_legacy(&mut |_| None, None),
+    }
+}
+
+/// Read-modify-write `identities.json` under its lock, migrating first (offline) if it does not
+/// exist yet, so a write never drops what only `github-pats.json` held.
+pub(super) fn update_identities<R>(
+    f: impl FnOnce(&mut Identities) -> Result<R, String>,
+) -> Result<R, String> {
+    let path = identities_path();
+    crate::util::update_json(&path, |ids: &mut Identities| {
+        if !path.exists() {
+            *ids = from_legacy(&mut |_| None, None)?;
+        }
+        f(ids)
+    })
+}
+
+/// Every write token across every identity, in order, with the derived fields settled.
+pub(super) fn flat_write_tokens(ids: &Identities) -> Vec<WriteCredential> {
+    ids.identities
+        .iter()
+        .flat_map(|i| i.credentials.iter())
+        .filter(|c| is_write_token(c))
+        .cloned()
+        .map(|mut c| {
+            settle(&mut c);
+            c
+        })
+        .collect()
+}
+
+/// [`update_identities`] for the code that thinks in write tokens: `f` is handed every write token
+/// as one list, as `github-pats.json` was, and what it leaves is put back where each came from. A
+/// token that is new goes to the identity of the repository it is ticked for, when that repository
+/// has one; else to the first identity; else to a new one.
+pub(super) fn update_credentials<R>(
+    f: impl FnOnce(&mut Vec<WriteCredential>) -> Result<R, String>,
+) -> Result<R, String> {
+    update_identities(|ids| {
+        let mut flat = flat_write_tokens(ids);
+        let out = f(&mut flat)?;
+        put_back(ids, flat);
+        Ok(out)
+    })
+}
+
+fn put_back(ids: &mut Identities, flat: Vec<WriteCredential>) {
+    let owner: Vec<(String, usize)> = ids
+        .identities
+        .iter()
+        .enumerate()
+        .flat_map(|(n, i)| {
+            i.credentials
+                .iter()
+                .filter(|c| is_write_token(c))
+                .map(move |c| (c.id.clone(), n))
+        })
+        .collect();
+    for i in ids.identities.iter_mut() {
+        i.credentials.retain(|c| !is_write_token(c));
+    }
+    for mut c in flat {
+        settle(&mut c);
+        let n = match owner.iter().find(|(id, _)| *id == c.id) {
+            Some((_, n)) => *n,
+            None => home_for(ids, &c),
+        };
+        ids.identities[n].credentials.push(c);
+    }
+}
+
+/// Where a new credential goes: the identity its first ticked repository is recorded under, else
+/// the first identity, else a new one.
+fn home_for(ids: &mut Identities, c: &WriteCredential) -> usize {
+    let recorded = c.repos.first().and_then(|slug| {
+        crate::repos::load_repos()
+            .into_iter()
+            .find(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
+            .and_then(|r| r.identity)
+    });
+    if let Some(n) = recorded.and_then(|id| ids.identities.iter().position(|i| i.id == id)) {
+        return n;
+    }
+    if ids.identities.is_empty() {
+        ids.identities.push(new_identity(&[], None));
+    }
+    0
+}
+
+/// An identity for `login`, or the one for credentials whose login skein could not ask, with an
+/// id none of `taken` has, and the fleet's committer.
+fn new_identity(taken: &[Identity], login: Option<&str>) -> Identity {
+    let config = crate::config::load_config();
+    let (base, name) = match login.map(str::trim).filter(|l| !l.is_empty()) {
+        Some(login) => match repo_credential_id(login) {
+            id if id.is_empty() => ("github".to_string(), login.to_string()),
+            id => (id, login.to_string()),
+        },
+        None => ("github".to_string(), "GitHub".to_string()),
+    };
+    let id = std::iter::once(base.clone())
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .find(|id| !taken.iter().any(|i| i.id == *id))
+        .unwrap_or(base);
+    Identity {
+        id,
+        name,
+        login: login.map(str::trim).unwrap_or_default().to_string(),
+        commit_name: config.git_name.trim().to_string(),
+        commit_email: config.git_email.trim().to_string(),
+        credentials: Vec::new(),
+    }
+}
+
+/// Identities made from what skein kept before they existed: `github-pats.json` and the tokens it
+/// names, `github-read-token`, and the App in `config.json`. Reads secrets only to tell their kind
+/// and to hand to `login_of`; writes nothing.
+///
+/// Every credential goes to the identity of the GitHub login it answers as — `login_of` for a
+/// token, `app_owner` for the App — and those it could not ask about go together into one named
+/// "GitHub". So a fleet with a personal and a work token gets two identities, and one whose
+/// GitHub could not be reached gets one. A token that was shared keeps every repository it was
+/// shared with as a tick. The fleet's committer becomes each identity's committer, which is what
+/// every box committed as before.
+pub(super) fn from_legacy(
+    login_of: &mut dyn FnMut(&Secret) -> Option<String>,
+    app_owner: Option<String>,
+) -> Result<Identities, String> {
+    let legacy: Vec<WriteCredential> =
+        crate::util::read_json_or_why(&legacy_credentials_path())?.unwrap_or_default();
+    let mut ids = Identities::default();
+    let file = |ids: &mut Identities, login: Option<String>, c: WriteCredential| {
+        let login = login.filter(|l| !l.trim().is_empty());
+        let at = ids.identities.iter().position(|i| match &login {
+            Some(l) => i.login.eq_ignore_ascii_case(l.trim()),
+            None => i.login.is_empty(),
+        });
+        let n = match at {
+            Some(n) => n,
+            None => {
+                let made = new_identity(&ids.identities, login.as_deref());
+                ids.identities.push(made);
+                ids.identities.len() - 1
+            }
+        };
+        ids.identities[n].credentials.push(c);
+    };
+    for mut c in legacy {
+        let token = crate::secret::read(&credential_token_path(&c.id))
+            .ok()
+            .flatten();
+        c.kind = match &token {
+            Some(t) => token_kind(t, c.reaches_all),
+            None if c.reaches_all => CredentialKind::Classic,
+            None => CredentialKind::FineGrained,
+        };
+        settle(&mut c);
+        let login = token.as_ref().and_then(|t| login_of(t));
+        file(&mut ids, login, c);
+    }
+    if let Some(token) = read_pat() {
+        let c = WriteCredential {
+            id: READ_CREDENTIAL_ID.into(),
+            label: "read-only token".into(),
+            kind: token_kind(&token, false),
+            reads_only: true,
+            ..Default::default()
+        };
+        let login = login_of(&token);
+        file(&mut ids, login, c);
+    }
+    let app_id = crate::config::load_config()
+        .github_app_id
+        .trim()
+        .to_string();
+    if !app_id.is_empty() {
+        let c = WriteCredential {
+            id: APP_CREDENTIAL_ID.into(),
+            label: format!("GitHub App {app_id}"),
+            kind: CredentialKind::App,
+            ..Default::default()
+        };
+        file(&mut ids, app_owner, c);
+    }
+    Ok(ids)
+}
+
+/// The identity a repository was served by before identities existed: the one holding the first
+/// write token ticked for it — the token a box of it was given — else the App's, when there is an
+/// App, since that is what minted for it. `None` for a repository nothing covered.
+fn identity_that_served(ids: &Identities, slug: &str) -> Option<String> {
+    for i in &ids.identities {
+        let has_token = i.credentials.iter().any(|c| {
+            let mut c = c.clone();
+            settle(&mut c);
+            is_write_token(&c) && c.covers(slug)
+        });
+        if has_token {
+            return Some(i.id.clone());
+        }
+    }
+    ids.holding(APP_CREDENTIAL_ID).map(|i| i.id.clone())
+}
+
+/// **The one-time move to identities, run at server start** — a no-op answering `Ok(None)` once
+/// `identities.json` exists, so it is safe to run on every start and twice in one.
+///
+/// Asks GitHub which login each stored token and the App answer as, so tokens of two accounts
+/// become two identities; one it cannot ask about goes with the others it could not ask about.
+/// Then each registered repository with no identity yet is given the one that served it
+/// ([`identity_that_served`]), and only then is `identities.json` written: it is what says the move
+/// is done, so a start interrupted before it does the whole move again, and the repositories
+/// already given an identity keep it. Every secret file stays where it is, and `github-pats.json`
+/// is left beside the new file, unread.
+///
+/// Returns what it did, in a sentence for the server's log, naming identities and repositories,
+/// never a token.
+pub fn migrate_identities() -> Result<Option<String>, String> {
+    migrate_identities_with(&mut ask_login, app_owner())
+}
+
+/// [`migrate_identities`] with who-am-I answered by the caller, for the tests.
+pub(super) fn migrate_identities_with(
+    login_of: &mut dyn FnMut(&Secret) -> Option<String>,
+    app_owner: Option<String>,
+) -> Result<Option<String>, String> {
+    if identities_path().exists() {
+        return Ok(None);
+    }
+    let made = from_legacy(login_of, app_owner)?;
+    let assigned = crate::repos::update_repos(|repos| {
+        let mut assigned = Vec::new();
+        for r in repos.iter_mut().filter(|r| r.identity.is_none()) {
+            let Some(slug) = repo_slug(r) else { continue };
+            if let Some(id) = identity_that_served(&made, &slug) {
+                assigned.push(format!("{} → {id}", r.id));
+                r.identity = Some(id);
+            }
+        }
+        Ok(assigned)
+    })?;
+    let path = identities_path();
+    let wrote = crate::util::update_json(&path, |ids: &mut Identities| {
+        // Another process may have written it since the check above: what it wrote stands.
+        if path.exists() {
+            return Ok(false);
+        }
+        *ids = made.clone();
+        Ok(true)
+    })?;
+    if !wrote {
+        return Ok(None);
+    }
+    let names: Vec<String> = made
+        .identities
+        .iter()
+        .map(|i| format!("{} ({} credential(s))", i.name, i.credentials.len()))
+        .collect();
+    Ok(Some(format!(
+        "your GitHub credentials are now identities: {}{}. Every token stayed where it was, and \
+         github-pats.json is kept beside identities.json",
+        match names.is_empty() {
+            true => "none yet".to_string(),
+            false => names.join(", "),
+        },
+        match assigned.is_empty() {
+            true => String::new(),
+            false => format!("; repositories: {}", assigned.join(", ")),
+        }
+    )))
+}
+
+/// The login a token answers as, or `None` when GitHub could not be asked or would not say.
+fn ask_login(token: &Secret) -> Option<String> {
+    crate::github::get_json_within("/user", token, std::time::Duration::from_secs(15))
+        .ok()?
+        .get("login")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The account the GitHub App belongs to, or `None` when there is no App or GitHub could not be
+/// asked. An App authenticates as itself, not as a person, so this is its owner's login (`GET
+/// /app`), which is the identity it was installed for.
+fn app_owner() -> Option<String> {
+    let (app_id, key_path) = app_credentials().ok()?;
+    let jwt = sign_jwt(
+        &jwt_claim(&app_id, chrono::Utc::now().timestamp()),
+        &key_path,
+    )
+    .ok()?;
+    crate::github::get_json_within("/app", &jwt, std::time::Duration::from_secs(15))
+        .ok()?
+        .pointer("/owner/login")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The identity holding stored credential `id`, if one does.
+pub fn identity_of_credential(id: &str) -> Option<String> {
+    load_identities().ok()?.holding(id).map(|i| i.id.clone())
+}
+
+/// Record registered repository `slug` under the identity holding credential `id` — what a repo
+/// card's choice of token says about whose repository it is. Best effort: the token is already
+/// saved and works whatever this record says, so a failure is logged, not returned.
+pub(super) fn record_repo_identity(slug: &str, credential: &str) {
+    let Some(identity) = identity_of_credential(credential) else {
+        return;
+    };
+    let wrote = crate::repos::update_repos(|repos| {
+        for r in repos
+            .iter_mut()
+            .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
+        {
+            r.identity = Some(identity.clone());
+        }
+        Ok(())
+    });
+    if let Err(why) = wrote {
+        eprintln!("skein: could not record {slug} under identity {identity}: {why}");
+    }
+}
+
+/// Record that the read token is set, or that it is gone, in the identities — the token itself is
+/// written by [`set_read_pat`]. Set, it joins the first identity unless one already holds it.
+pub(super) fn note_read_token(set: bool) -> Result<(), String> {
+    update_identities(|ids| {
+        let held = ids.holding(READ_CREDENTIAL_ID).is_some();
+        match (set, held) {
+            (true, false) => {
+                let kind = read_pat()
+                    .map(|t| token_kind(&t, false))
+                    .unwrap_or_default();
+                if ids.identities.is_empty() {
+                    ids.identities.push(new_identity(&[], None));
+                }
+                ids.identities[0].credentials.push(WriteCredential {
+                    id: READ_CREDENTIAL_ID.into(),
+                    label: "read-only token".into(),
+                    kind,
+                    reads_only: true,
+                    ..Default::default()
+                });
+            }
+            (false, true) => {
+                for i in ids.identities.iter_mut() {
+                    i.credentials.retain(|c| c.id != READ_CREDENTIAL_ID);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gitgate::testkit::*;
+
+    fn digest(path: &std::path::Path) -> Vec<u8> {
+        std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// **The move to identities, from a fixture of the files a fleet keeps today.**
+    ///
+    /// `github-pats.json` holds a token shared between two repositories, one token for a work
+    /// repository, and one whose GitHub cannot be asked; the read token and an App are set; the
+    /// fleet has a committer; three repositories are registered. What each assertion would catch:
+    ///
+    /// * the grouping — two logins must make two identities, and the token GitHub could not be
+    ///   asked about its own: filing every credential under one identity fails "personal and work
+    ///   are one identity";
+    /// * the share becoming ticks — dropping `repos` beyond the first fails "lost its ticks";
+    /// * the repositories — skipping `identity_that_served` fails the `repo identity` assertion, and
+    ///   giving an App-only repo nothing fails it for `apponly`;
+    /// * every secret in place — a migration that moved or rewrote a token file, or rewrote
+    ///   `github-pats.json`, fails "a secret moved";
+    /// * safe twice — a second run that wrote again fails "the second run changed the file";
+    /// * and the tokens still being handed out for their ticks afterwards, from the new file.
+    #[test]
+    fn todays_files_become_identities_keeping_every_secret_in_place() {
+        let (_lock, home, mut env) = fresh_home();
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let pats = home.join("github-pats");
+        std::fs::create_dir_all(&pats).unwrap();
+        std::fs::write(
+            home.join("github-pats.json"),
+            r#"[
+              {"id":"me-one","label":"me/one","repos":["me/one","me/two"],"shared":true},
+              {"id":"corp-svc","label":"corp/svc","repos":["corp/svc"],"reaches_more":["corp/other"]},
+              {"id":"me-old","label":"me/old","repos":["me/old"]}
+            ]"#,
+        )
+        .unwrap();
+        for (id, token) in [
+            ("me-one", "github_pat_skein-test-personal"),
+            ("corp-svc", "ghp_skein-test-work"),
+            ("me-old", "skein-test-unasked"),
+        ] {
+            crate::secret::write(&pats.join(id), &Secret::new(token)).unwrap();
+        }
+        set_read_pat("github_pat_skein-test-read").unwrap();
+        let mut config = crate::config::load_config();
+        config.github_app_id = "12345".into();
+        config.git_name = "Pat Person".into();
+        config.git_email = "pat@example.invalid".into();
+        crate::config::save_config(&config).unwrap();
+        let repo = |id: &str, slug: &str| crate::repos::Repo {
+            id: id.into(),
+            source: format!("https://github.com/{slug}.git"),
+            ..Default::default()
+        };
+        crate::repos::save_repos(&[
+            repo("two", "me/two"),
+            repo("svc", "corp/svc"),
+            repo("apponly", "me/apponly"),
+        ])
+        .unwrap();
+        // Remove the identities file the read token's note made, so this is today's fleet.
+        let _ = std::fs::remove_file(home.join("identities.json"));
+
+        let secrets = ["github-pats.json", "github-read-token"]
+            .iter()
+            .map(|f| home.join(f))
+            .chain(
+                ["me-one", "corp-svc", "me-old"]
+                    .iter()
+                    .map(|id| pats.join(id)),
+            )
+            .collect::<Vec<_>>();
+        let before: Vec<Vec<u8>> = secrets.iter().map(|p| digest(p)).collect();
+
+        let mut login_of = |t: &Secret| match t.expose() {
+            "github_pat_skein-test-personal" | "github_pat_skein-test-read" => Some("Me".into()),
+            "ghp_skein-test-work" => Some("corp-me".into()),
+            _ => None,
+        };
+        let said = migrate_identities_with(&mut login_of, Some("me".into()))
+            .unwrap()
+            .expect("the first run did nothing");
+        assert!(
+            !said.contains("skein-test"),
+            "the log line carries a token: {said}"
+        );
+
+        let ids = load_identities().unwrap();
+        let shape: Vec<(String, Vec<String>)> = ids
+            .identities
+            .iter()
+            .map(|i| {
+                (
+                    i.id.clone(),
+                    i.credentials.iter().map(|c| c.id.clone()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (
+                    "me".to_string(),
+                    vec!["me-one".into(), "read".into(), "app".into()]
+                ),
+                ("corp-me".to_string(), vec!["corp-svc".into()]),
+                ("github".to_string(), vec!["me-old".into()]),
+            ],
+            "personal and work are one identity, or a credential went to the wrong one"
+        );
+        let me = &ids.identities[0];
+        assert_eq!(
+            (
+                me.name.as_str(),
+                me.commit_name.as_str(),
+                me.commit_email.as_str()
+            ),
+            ("Me", "Pat Person", "pat@example.invalid"),
+            "the fleet's committer did not become the identity's"
+        );
+        let cred = |id: &str| {
+            ids.identities
+                .iter()
+                .flat_map(|i| i.credentials.iter())
+                .find(|c| c.id == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(cred("me-one").repos, ["me/one", "me/two"], "lost its ticks");
+        assert_eq!(
+            (cred("corp-svc").kind, cred("corp-svc").reaches_more.clone()),
+            (CredentialKind::Classic, vec!["corp/other".to_string()]),
+            "the kind or the measured reach was lost"
+        );
+        assert_eq!(cred("me-one").kind, CredentialKind::FineGrained);
+        assert!(cred("read").reads_only && cred("app").kind == CredentialKind::App);
+
+        let identity_of = |id: &str| {
+            crate::repos::load_repos()
+                .into_iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.identity)
+        };
+        for (repo, want) in [("two", "me"), ("svc", "corp-me"), ("apponly", "me")] {
+            assert_eq!(
+                identity_of(repo).as_deref(),
+                Some(want),
+                "repo identity: {repo}"
+            );
+        }
+
+        let after: Vec<Vec<u8>> = secrets.iter().map(|p| digest(p)).collect();
+        assert!(before == after, "a secret moved or was rewritten");
+
+        let written = digest(&home.join("identities.json"));
+        assert!(
+            !String::from_utf8_lossy(&written).contains("skein-test"),
+            "identities.json holds a token"
+        );
+        let mut asked_again = false;
+        let again = migrate_identities_with(
+            &mut |_| {
+                asked_again = true;
+                None
+            },
+            None,
+        )
+        .unwrap();
+        assert!(again.is_none() && !asked_again);
+        assert_eq!(
+            digest(&home.join("identities.json")),
+            written,
+            "the second run changed the file"
+        );
+
+        // And the new file is what is read: each token for exactly its ticks.
+        for (slug, id) in [
+            ("me/one", "me-one"),
+            ("me/two", "me-one"),
+            ("corp/svc", "corp-svc"),
+        ] {
+            let (c, _) = credential_for(slug).unwrap_or_else(|| panic!("{slug} lost its token"));
+            assert_eq!(c.id, id, "{slug}");
+        }
+        assert!(credential_for("corp/other").is_none());
+        assert!(
+            write_credentials().iter().all(|c| is_write_token(c)),
+            "the App or the read token is listed as a write token"
+        );
+    }
+
+    /// **A token stored after the move goes to the identity of the repository it is for**, and
+    /// one for a repository with none goes to the first identity. What fails it: `put_back` filing
+    /// every new credential under the first identity — the work repository's token then lands in
+    /// the personal identity.
+    #[test]
+    fn a_new_token_goes_to_the_identity_of_its_repository() {
+        let (_lock, home, mut env) = fresh_home();
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        std::fs::write(
+            home.join("identities.json"),
+            r#"{"identities":[{"id":"me","name":"me"},{"id":"work","name":"work"}]}"#,
+        )
+        .unwrap();
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "svc".into(),
+            source: "https://github.com/corp/svc.git".into(),
+            identity: Some("work".into()),
+            ..Default::default()
+        }])
+        .unwrap();
+        let work = store_repo_token("corp/svc", "skein-test-work").unwrap();
+        let mine = store_repo_token("me/thing", "skein-test-mine").unwrap();
+        assert_eq!(identity_of_credential(&work).as_deref(), Some("work"));
+        assert_eq!(identity_of_credential(&mine).as_deref(), Some("me"));
+    }
+}

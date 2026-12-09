@@ -19,30 +19,27 @@
 //!   exists (SKEIN-1240, SKEIN-1332).
 //! * **write** — a GitHub App installation token scoped to **one repository**, valid an hour,
 //!   minted by the host and dropped into the box's own host-mounted state directory. Or, for
-//!   someone who would rather not install an App across their account, a fine-grained PAT they
-//!   minted themselves — stored per repository, and shared between repositories only when the
-//!   person chooses to, having been told what that costs (SKEIN-1231).
+//!   someone who would rather not install an App across their account, or cannot, a token they
+//!   minted themselves — entered once, and handed out for exactly the repositories it is ticked
+//!   for (SKEIN-1599). Both belong to a GitHub identity (`identities.rs`).
 //!
 //! So no write-capable credential sits in a box's environment at all, and the App's private key
 //! never leaves the host.
 //!
-//! **Why a stored token covers one repo unless its owner shares it.** Because the credential helper
-//! cannot contain anything. It runs *inside* the box, as the same uid as the agent, so whatever it
-//! can read the agent can read — the token file, its environment, its argv. It picks which
-//! credential to hand over; it cannot stop anyone taking the other one. A token covering three
-//! repositories is therefore write access to three repositories for every box that receives it,
-//! however carefully the helper offers it for one. One repo per token means the credential a box
-//! holds is as narrow as its rights — **provided the token itself is**: skein stores it for one
-//! repository, but GitHub decides what it reaches, and a fine-grained token made for "All
-//! repositories", or any classic token, reaches far more than the repository it is stored for.
-//! skein asks GitHub what else each stored token can push to, when it is saved and every twenty
-//! minutes, and says so on its cards (`credentials::reach_beyond`); it warns rather than refuses.
-//! That is the default. Since 2026-09-29 the owner may share one token between repos
-//! (SKEIN-1231, "Allow sharing, with a warning"): the add dialog, or since SKEIN-1241 a repo's
-//! card, states that the boxes of every repo sharing it can then push to all of them, and only
-//! that share makes a multi-repo entry
-//! (`credentials::WriteCredential`). (The other way to make a broad credential safe is for it never
-//! to enter the box — a host-side git proxy — which is a different design and not this one.)
+//! **What a token's ticks do, and what they cannot.** The credential helper cannot contain
+//! anything. It runs *inside* the box, as the same uid as the agent, so whatever it can read the
+//! agent can read — the token file, its environment, its argv. It picks which credential to hand
+//! over; it cannot stop anyone taking the other one. So a token ticked for three repositories is
+//! write access to all three for every box that receives it, and a token GitHub lets reach more
+//! than its ticks — one made for "All repositories", any classic token — is write access to all of
+//! that. What the ticks do hold is the handing out: a token goes to a box only for a repository
+//! ticked on it (`credentials::WriteCredential::covers`). The owner chose that trade on 2026-12-09
+//! (decision D) after a year of one token per repository, which made him mint a new token for
+//! every repository a stored one already covered. skein asks GitHub what else each stored token can
+//! push to, when it is saved and every twenty minutes, and says so on its cards
+//! (`credentials::reach_beyond`); it warns rather than refuses. (The other way to make a broad
+//! credential safe is for it never to enter the box — a host-side git proxy — which is a different
+//! design and not this one.)
 //!
 //! **Why the host pushes tokens rather than the box asking for one.** A credential helper has to
 //! answer inside a single `git` invocation, which wants a synchronous channel — and there isn't a
@@ -75,7 +72,7 @@
 //! box a mount namespace in which no other box's directory exists, which is what makes a per-box
 //! token mean per-box. Two exceptions, both deliberate and both named: the workshop box opts out
 //! (see [`crate::fleet::box_is_privileged`]), and the credential helper still cannot contain
-//! anything *within* a box — hence one repository per token, below.
+//! anything *within* a box — which is what the ticks above cannot change.
 //!
 //! **How this module reaches GitHub: through [`crate::github`], and through nothing else.** It used
 //! to have its own curl wrapper — a `--config` document for the JWT, a spawn, a JSON parse — which
@@ -111,6 +108,7 @@ use std::time::Duration;
 mod credentials;
 mod decide;
 mod grants;
+mod identities;
 mod mint;
 mod request;
 mod scope;
@@ -120,6 +118,7 @@ mod testkit;
 pub use credentials::*;
 pub use decide::*;
 pub use grants::*;
+pub use identities::*;
 pub use mint::*;
 pub use request::*;
 pub use scope::*;

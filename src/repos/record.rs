@@ -118,6 +118,13 @@ pub struct Repo {
     /// which a box can change. Read at launch, so a change reaches a box at its next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<String>>,
+    /// **Which GitHub identity this repo belongs to**, by id (`gitgate::Identity`, SKEIN-1599):
+    /// the account its boxes act as on GitHub. `None` for a repo given none yet. Set by the
+    /// one-time move to identities from the token that served the repo (`gitgate::migrate_identities`),
+    /// and when a repo is added with a token, to that token's identity. Recorded here for what
+    /// chooses a repo's credential by it; today's choice is still the first token ticked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 /// **What a registry entry with nothing but an id, a source and a store parses as** — and

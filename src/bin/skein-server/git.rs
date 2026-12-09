@@ -41,6 +41,10 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
     .unwrap_or_default();
     let on_record = skein::gitgate::grants_on_record();
     let now = chrono::Utc::now();
+    // The identities the credentials below belong to (SKEIN-1599): names, logins and committers,
+    // never a token. Unreadable reads as none, as the credential list beside it does.
+    let identities = skein::gitgate::load_identities().unwrap_or_default();
+    let identity_of = |id: &str| identities.holding(id).map(|i| i.id.clone());
     Json(serde_json::json!({
         "identity": identity,
         "requests": requests,
@@ -82,14 +86,26 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
         "account_seeded": skein::repos::gh_secret_seeded().is_some(),
         // Descriptions only. The tokens themselves live in 0600 files and are never served — the
         // cockpit learns whether one is set, never what it is.
+        "identities": identities.identities.iter().map(|i| serde_json::json!({
+            "id": i.id,
+            "name": i.name,
+            "login": i.login,
+            "commit_name": i.commit_name,
+            "commit_email": i.commit_email,
+            "credentials": i.credentials.iter().map(|c| serde_json::json!({
+                "id": c.id, "kind": c.kind, "repos": c.repos, "reads_only": c.reads_only,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
         "credentials": skein::gitgate::write_credentials().iter().map(|c| serde_json::json!({
             "id": c.id,
             "label": c.label,
+            "kind": c.kind,
+            "identity": identity_of(&c.id),
             "repo": c.repo(),
-            // Every repository it covers, and whether that is because its owner shared it — the
-            // repo cards name the others, never any part of the token (SKEIN-1231).
+            // Every repository it is ticked for, and whether that is more than one — the repo cards
+            // name the others, never any part of the token (SKEIN-1231, SKEIN-1599).
             "repos": c.repos,
-            "shared": c.shared && c.problem().is_none() && c.repos.len() > 1,
+            "shared": c.problem().is_none() && c.repos.len() > 1,
             "has_token": skein::gitgate::credential_has_token(&c.id),
             // Not a credential: why GitHub could not be asked about it when it was saved, or what
             // GitHub said when it was asked later. Both empty for a token that checked out
@@ -102,9 +118,9 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
             // token, or the repos found — so each card can say what its boxes can reach with it.
             "reaches_more": c.reaches_more,
             "reaches_all": c.reaches_all,
-            // Carried so an unusable entry can explain itself. One hand-edited to cover three
-            // repositories is listed and refused, and a list that silently omitted it would leave
-            // someone staring at a repo whose token "is configured" and does not work.
+            // Carried so an unusable entry can explain itself. One hand-edited to tick something
+            // that is not a repository is listed and refused, and a list that silently omitted it
+            // would leave someone staring at a repo whose token "is configured" and does not work.
             "problem": c.problem().unwrap_or_default(),
         })).collect::<Vec<_>>(),
     }))
@@ -123,12 +139,11 @@ pub(super) struct CredentialReq {
     token: Option<String>,
 }
 
-/// Store a fine-grained PAT and the repository it covers.
+/// Store a token and the repositories it is ticked for — any number of them (SKEIN-1599).
 ///
 /// **With no `repos`, it replaces the token of a credential that already exists and nothing
 /// else** — how a shared token is rotated from any card that shares it, reaching every repo on it
-/// at once, since they share one file (SKEIN-1231). Its coverage is left exactly as it is: a share
-/// is made by adding a repo or by [`api_git_join_share`], never by this route.
+/// at once, since they share one file (SKEIN-1231). Its ticks are left exactly as they are.
 ///
 /// **A token is asked about before it is saved** (SKEIN-1239): GitHub must say it can push to every
 /// repository it is to cover, or nothing is written and the token before it goes on working. A

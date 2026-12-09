@@ -174,6 +174,19 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if let Err(e) = skein::kit::ensure_kit() {
         eprintln!("skein: kit not installed ({e}); boxes will fail to provision");
     }
+    // **The one-time move to GitHub identities** (SKEIN-1599), before any route can store a token:
+    // a token stored first would move everything offline, with every credential in one identity.
+    // A no-op once `identities.json` exists. It asks GitHub who each token is, so it is off the
+    // async runtime; every secret stays where it is, and a failure leaves the old file in use.
+    match tokio::task::spawn_blocking(skein::gitgate::migrate_identities).await {
+        Ok(Ok(Some(said))) => eprintln!("skein: {said}"),
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => eprintln!(
+            "skein: your GitHub credentials were not moved to identities ({e}); the stored \
+             tokens are still used as before, and the move is tried again at the next start"
+        ),
+        Err(e) => eprintln!("skein: the move to GitHub identities stopped: {e}"),
+    }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only

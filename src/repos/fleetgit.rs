@@ -43,9 +43,10 @@ fn stored_credential_path(id: &str) -> PathBuf {
     skein_home().join("github-pats").join(id)
 }
 
-/// The list that says which repository each stored credential covers — `~/.skein/github-pats.json`.
+/// The file that says which repositories each stored credential is ticked for —
+/// `~/.skein/identities.json` (SKEIN-1599; `github-pats.json` before it).
 fn stored_credentials_path() -> PathBuf {
-    skein_home().join("github-pats.json")
+    skein_home().join("identities.json")
 }
 
 /// The fleet's optional read-only PAT — `~/.skein/github-read-token`, as [`crate::gitgate::read_pat`]
@@ -404,9 +405,9 @@ pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String 
         ),
         (Some(slug), None) => format!(
             "skein had no GitHub credential to send for {slug}, which is exactly how a private \
-             repository answers. It looks in {} for a stored token naming {slug} (the token itself \
-             is then at {}), at $GH_TOKEN and $GITHUB_TOKEN, for a read-only token at {}, and at \
-             the host's `gh` login; none had one. Store a token for {slug} on its card under \
+             repository answers. It looks in {} for a stored token ticked for {slug} (the token \
+             itself is then at {}), at $GH_TOKEN and $GITHUB_TOKEN, for a read-only token at {}, \
+             and at the host's `gh` login; none had one. Store a token for {slug} on its card under \
              Settings → Repositories",
             stored_credentials_path().display(),
             stored_credential_path("<id>").display(),
@@ -528,7 +529,7 @@ mod tests {
 
         for wanted in [
             "acme/thing",
-            &home.join("github-pats.json").display().to_string(),
+            &home.join("identities.json").display().to_string(),
             &home.join("github-read-token").display().to_string(),
         ] {
             assert!(
@@ -556,7 +557,7 @@ mod tests {
             },
         );
         assert!(
-            !offline.contains("github-pats.json"),
+            !offline.contains("identities.json"),
             "a host that could not be resolved was reported as a credential to go and store: \
              {offline}"
         );
