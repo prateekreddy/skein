@@ -59,11 +59,13 @@ export type SkeinGuide = {
 
 /**
  * What the attention feature last wrote for the cockpit (`hooks/attention.ts`): the moment the box
- * needs its person, as the engine saw it. `loaded` until the first event of the session.
+ * needs its person, as the engine saw it. `waiting` from the session's start, when no turn has run
+ * yet and the person is at the prompt; an older build wrote `loaded` there, which the cockpit still
+ * reads as `waiting`.
  */
 export type SkeinAttentionState =
-  | 'loaded'
   | 'working'
+  | 'compacting'
   | 'permission'
   | 'question'
   | 'waiting'
