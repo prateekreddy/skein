@@ -264,6 +264,81 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     )
     .unwrap();
     assert_eq!(row().status_from, "screen");
+
+    // **What an unattended restart reads is the engine and the process, never the row**
+    // (`board::engine_state`, which the rollout's idle test asks). A box anchored to this very
+    // process is running; the box above is not known to be.
+    const RUNNING: &str = "thing-running";
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    // Field 22, counted after the command name's closing parenthesis, which may hold spaces.
+    let start: u64 = stat[stat.rfind(')').unwrap() + 2..]
+        .split(' ')
+        .nth(19)
+        .unwrap()
+        .parse()
+        .unwrap();
+    skein::place::record_place(
+        RUNNING,
+        &skein::place::PlaceRecord {
+            sandbox: FLEET.into(),
+            ns_pid: std::process::id(),
+            generation: boot.trim().into(),
+            ns_start: start,
+            home: format!("/boxes/{RUNNING}/home"),
+            tree: format!("/boxes/{RUNNING}/tree"),
+            sock: format!("/boxes/{RUNNING}/session.sock"),
+            ..Default::default()
+        },
+    )
+    .expect("place a running box");
+    let write_running = |state: &str, seen_ago: i64| {
+        let mut sig = signal(state, seen_ago);
+        sig["box"] = RUNNING.into();
+        fs::write(status.join(format!("{RUNNING}.mod.json")), sig.to_string()).unwrap();
+        skein::fleet::forget_fleet_liveness();
+    };
+    let running_row = || {
+        skein::board::load_views()
+            .into_iter()
+            .find(|v| v.name == RUNNING)
+            .expect("the running box has a row")
+    };
+    use skein::fleet::idle::{idle, Idle};
+
+    write_running("waiting", 0);
+    let at_prompt = running_row();
+    assert_eq!(
+        (at_prompt.state.as_str(), at_prompt.status_from.as_str()),
+        ("waiting", "engine"),
+        "a running Claude box with a beating mod is on the engine's word"
+    );
+    assert_eq!(skein::board::engine_state(RUNNING), "waiting");
+    assert_eq!(idle(None, &skein::board::engine_state(RUNNING)), Idle::Idle);
+
+    write_running("working", 0);
+    assert_eq!(
+        idle(None, &skein::board::engine_state(RUNNING)),
+        Idle::Busy("working".into())
+    );
+
+    // Its engine went quiet mid-turn: running, and not known to be idle.
+    write_running("working", 300);
+    assert_eq!(running_row().state, "not-reporting");
+    assert_eq!(skein::board::engine_state(RUNNING), "not-reporting");
+    assert_eq!(
+        idle(None, &skein::board::engine_state(RUNNING)),
+        Idle::Unknown
+    );
+
+    // No engine signal at all: whatever the screen and the edges say, an unattended act does not
+    // know, and neither does it for the box whose process nobody can vouch for.
+    fs::remove_file(status.join(format!("{RUNNING}.mod.json"))).unwrap();
+    skein::fleet::forget_fleet_liveness();
+    assert_eq!(skein::board::engine_state(RUNNING), "unknown");
+    write_mod(&status, signal("waiting", 0));
+    assert_eq!(skein::board::engine_state(NAME), "stale");
+    assert_eq!(idle(None, &skein::board::engine_state(NAME)), Idle::Unknown);
 }
 
 /// `engine_health` is what the cockpit shows as "mod not loaded": only for a running Claude box.

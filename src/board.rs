@@ -350,6 +350,21 @@ pub fn load_views() -> Vec<BoxView> {
     views
 }
 
+/// **The state the idle test reads for a box** (`fleet::idle`): its engine's word
+/// (`signals::engine_turn_state`) while its process is up, `stale` when it is not, and `unknown`
+/// when the engine says nothing.
+///
+/// Never the row's `state`, which falls back to the screen and the hook edges, and which for a box
+/// whose engine went quiet used to read as idle (SKEIN-1580): a rollout restart decided on an
+/// inference cuts off a turn. Here rather than in `fleet::idle` because the two readings it joins,
+/// liveness and the engine, are both ones this module already makes for every row.
+pub fn engine_state(name: &str) -> String {
+    if box_liveness(name) != Some(Liveness::Running) {
+        return "stale".into();
+    }
+    crate::signals::engine_turn_state(name).unwrap_or_else(|| "unknown".into())
+}
+
 /// A registry entry enriched for display — what the CLI table and the web API both render.
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct BoxView {

@@ -101,7 +101,7 @@ static IDLE: std::sync::OnceLock<skein::fleet::versions::IdleMemory> = std::sync
 
 /// **Boxes behind a rollout move when they are idle** (the owner's decision 2), once a minute, by
 /// `fleet::versions::restart_onto_rollouts`: the box's engine state and its process
-/// ([`engine_state`]), read again at the restart, and the cockpit's own whole-box restart hold, so
+/// (`board::engine_state`), read again at the restart, and the cockpit's own whole-box restart hold, so
 /// a person's press and this never restart one box twice at once.
 pub(super) async fn watch_rollout_restarts() {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -111,7 +111,7 @@ pub(super) async fn watch_rollout_restarts() {
             let boxes: Vec<skein::fleet::versions::BoxNow> = load_views()
                 .into_iter()
                 .map(|v| skein::fleet::versions::BoxNow {
-                    state: engine_state(&v.name),
+                    state: skein::board::engine_state(&v.name),
                     name: v.name,
                 })
                 .collect();
@@ -124,7 +124,7 @@ pub(super) async fn watch_rollout_restarts() {
                         .map(|r| skein::fleet::why_cover_is_stale(name, &r))
                         .unwrap_or_default()
                 },
-                |name| skein::fleet::idle::idle(None, &engine_state(name)),
+                |name| skein::fleet::idle::idle(None, &skein::board::engine_state(name)),
                 |name| {
                     let _held = Restarting::take(name)
                         .ok_or_else(|| format!("{name} is already being restarted"))?;
@@ -141,15 +141,4 @@ pub(super) async fn watch_rollout_restarts() {
             eprintln!("skein: {what}");
         }
     }
-}
-
-/// The state the idle test reads for a box: its engine's word (`signals::engine_turn_state`) while
-/// its process is up, `stale` when it is not, and `unknown` when the engine says nothing. Never the
-/// board's state, which falls back to the screen and the hook edges and, for a box whose engine
-/// went quiet, used to read as idle (SKEIN-1580): a restart on an inference cuts off a turn.
-fn engine_state(name: &str) -> String {
-    if skein::sbx::box_liveness(name) != Some(skein::sbx::Liveness::Running) {
-        return "stale".into();
-    }
-    skein::signals::engine_turn_state(name).unwrap_or_else(|| "unknown".into())
 }
