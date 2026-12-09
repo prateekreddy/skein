@@ -125,17 +125,33 @@ const mail = () => {
 await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
 console.log("\nthe list");
-// What would make this fail: the Inbox drawing every queue row (a working box is one), or not
-// keeping the server's order (oldest first among what needs you).
-await check("the Inbox lists the question and the package, oldest first, and the rail counts them", async () => {
-  await until(async () => (await rows()).length === 2);
+// What would make this fail: the Inbox drawing every queue row (a working box is one), not
+// keeping the server's order (oldest first among what needs you, a failed check after them since
+// it has no age), or the rail and the tab counting something else.
+await check("the Inbox lists the question, the package and the fixture's failed checks, and the rail counts them", async () => {
+  await until(async () => (await rows()).length === 4);
   const got = await rows();
   const want = ["Should the enclave tests run against <b>staging</b> or the local stub?", "apt: libvips-dev"];
-  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`rows: ${JSON.stringify(got)}`);
+  if (JSON.stringify(got.slice(0, 2)) !== JSON.stringify(want)) throw new Error(`rows: ${JSON.stringify(got)}`);
+  const tags = await page.locator("#inboxlist .qrow .tag").allInnerTexts();
+  if (JSON.stringify(tags.map(t => t.toLowerCase())) !== JSON.stringify(["question", "package", "failed check", "failed check"])) {
+    throw new Error(`tags: ${JSON.stringify(tags)}`);
+  }
   const count = await page.locator("#inboxcount").innerText();
-  if (count !== "2") throw new Error(`the rail counts ${count}`);
-  if (await page.title() !== "(2) skein") throw new Error(`the tab is titled ${await page.title()}`);
+  if (count !== "4") throw new Error(`the rail counts ${count}`);
+  if (await page.title() !== "(4) skein") throw new Error(`the tab is titled ${await page.title()}`);
 });
+// The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot
+// be answered from here, so from now on the page is shown the queue without them: the rest of the
+// suite is about requests, and the calm page needs a queue with nothing in it.
+await page.route("**/api/queue", async route => {
+  const res = await route.fetch();
+  const body = await res.json();
+  body.waiting = body.waiting.filter(r => r.source !== "setup");
+  await route.fulfill({ response: res, json: body });
+});
+await page.evaluate(() => loadQueue());
+await until(async () => (await rows()).length === 2);
 
 console.log("\nthe selected item");
 // What would make this fail: the question drawn without `esc` (a <b> element appears), or the
