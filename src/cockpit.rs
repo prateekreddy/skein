@@ -144,6 +144,8 @@ mod tests {
             blocked: String::new(),
             disk: None,
             why: String::new(),
+            id: String::new(),
+            asked: String::new(),
         };
         let wire = serde_json::to_string(&row).unwrap();
         for field in [
@@ -340,6 +342,8 @@ mod tests {
             blocked: String::new(),
             disk: None,
             why: String::new(),
+            id: String::new(),
+            asked: String::new(),
         }
     }
 
@@ -546,6 +550,8 @@ mod tests {
             blocked: String::new(),
             disk: None,
             why: String::new(),
+            id: String::new(),
+            asked: String::new(),
         };
         let rows = [
             row(Source::PullRequest, format!("#{number}")),

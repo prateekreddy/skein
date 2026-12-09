@@ -123,6 +123,14 @@ pub struct Row {
     /// never as the cockpit's: nothing checked it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
+    /// The id of the request a row was drawn from (a question, a package, write access, a disk
+    /// ask): what the Inbox sends its answer back by. Empty on every other row.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// When the box asked, as it wrote it: where the Inbox reads "Leading up to this" back from
+    /// (`transcript::read_transcript_before`). Empty on every row not drawn from a request.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
     /// What a disk ask's Approve and Deny send back: the ask the row was drawn from. Absent on
     /// every other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +242,8 @@ pub fn who_needs_you() -> Vec<Row> {
             blocked: String::new(),
             disk: None,
             why: String::new(),
+            id: String::new(),
+            asked: String::new(),
         })
         .collect();
 
@@ -287,6 +297,8 @@ pub fn who_needs_you() -> Vec<Row> {
                 blocked: String::new(),
                 disk: None,
                 why: String::new(),
+                id: String::new(),
+                asked: String::new(),
             }
         }));
     }
@@ -339,6 +351,8 @@ pub(crate) fn disk_decisions(asks: Vec<DiskAsk>, repo_of: &HashMap<String, Strin
             fix: String::new(),
             blocked: String::new(),
             why: a.why,
+            id: a.id.clone(),
+            asked: a.asked,
             disk: Some(DiskRef { id: a.id, mb: a.mb }),
             name: a.box_name,
         })
@@ -406,6 +420,8 @@ fn box_row(view: &BoxView) -> Row {
         blocked: view.blocked_kind.clone(),
         disk: None,
         why: String::new(),
+        id: String::new(),
+        asked: String::new(),
     }
 }
 
@@ -446,6 +462,8 @@ pub(crate) fn decisions(
                 blocked: String::new(),
                 disk: None,
                 why: String::new(),
+                id: a.id,
+                asked: a.asked,
                 name: a.box_name,
             }),
     );
@@ -465,6 +483,8 @@ pub(crate) fn decisions(
                 blocked: String::new(),
                 disk: None,
                 why: r.why,
+                id: r.id,
+                asked: r.asked,
                 name: r.box_name,
             }),
     );
@@ -480,6 +500,8 @@ pub(crate) fn decisions(
         blocked: String::new(),
         disk: None,
         why: r.reason,
+        id: r.id,
+        asked: r.asked,
         name: r.box_name,
     }));
     rows
@@ -517,6 +539,8 @@ mod tests {
             blocked: String::new(),
             disk: None,
             why: String::new(),
+            id: String::new(),
+            asked: String::new(),
         }
     }
 
@@ -544,6 +568,8 @@ mod tests {
             blocked: String::new(),
             disk: None,
             why: String::new(),
+            id: String::new(),
+            asked: String::new(),
         }
     }
 
@@ -828,6 +854,55 @@ mod tests {
             ]
         );
         assert!(rows.iter().all(|r| r.need == Need::You), "{rows:?}");
+    }
+
+    /// **A request's row carries the request's id and when it was asked** — what the Inbox sends
+    /// its answer back by, and where it reads "Leading up to this" from (SKEIN-1589).
+    ///
+    /// What would make it fail: any of the three request arms leaving `id` or `asked` empty, or
+    /// taking one from the wrong field.
+    #[test]
+    fn a_request_row_carries_its_id_and_when_it_was_asked() {
+        let rows = decisions(
+            vec![crate::asks::Ask {
+                id: "q-1".into(),
+                box_name: "web-main".into(),
+                question: "Staging or the stub?".into(),
+                asked: "2026-10-30T07:00:00Z".into(),
+                state: "waiting".into(),
+                ..Default::default()
+            }],
+            vec![crate::substrate::Request {
+                id: "p-1".into(),
+                box_name: "web-main".into(),
+                kind: "apt".into(),
+                packages: vec!["libnss3".into()],
+                asked: "2026-10-30T09:00:00Z".into(),
+                state: "pending".into(),
+                ..Default::default()
+            }],
+            vec![crate::gitgate::Request {
+                id: "w-1".into(),
+                box_name: "web-main".into(),
+                repo: "acme/docs".into(),
+                asked: "2026-10-30T08:00:00Z".into(),
+                state: "pending".into(),
+                ..Default::default()
+            }],
+            &HashMap::new(),
+        );
+        let got: Vec<(Source, &str, &str)> = rows
+            .iter()
+            .map(|r| (r.source, r.id.as_str(), r.asked.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Source::Question, "q-1", "2026-10-30T07:00:00Z"),
+                (Source::Package, "p-1", "2026-10-30T09:00:00Z"),
+                (Source::GitWrite, "w-1", "2026-10-30T08:00:00Z"),
+            ]
+        );
     }
 
     /// **A waiting disk ask above the box's allowance is one row, in the owner's words, carrying
