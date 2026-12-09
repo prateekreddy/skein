@@ -570,16 +570,19 @@ everything stops rather than restoring a box short of its contents with nobody t
 Where the current code encodes knowledge a rewrite pays for twice. Each presents as an intermittent
 mystery rather than a clean failure.
 
-**The fleet sandbox does not outlive an `sbx exec`, and this document used to assume it did.**
-sandboxd auto-stops a sandbox ~30s after a session **disconnects** from it. Idleness is not the
-trigger and neither is the agent exiting: a sandbox nothing has ever attached to runs indefinitely,
-and the fleet's own pid 1 is a `sleep infinity` that never dies. `sbx exec` is a session, so the
-in-fleet install — which is `sbx exec -i skein-fleet bash < bootstrap.sh` — arms the timer as it
-finishes and the fleet stops about 35 seconds after the install reports success. Measured, three
-minutes per phase: never-attached ran throughout; one `sbx exec … true` stopped it 33-39s after the
-exec returned; `sbx run -d` ran throughout. The cure is `sbx stop` then `sbx run -d`, which restores
-the never-attached state permanently. There is no setting — `sbx daemon` offers only `log-level`,
-`restart`, `start`, `status`, `stop`.
+**A fleet sandbox a session started does not outlive that session, and this document used to
+assume it did.** sandboxd stops such a sandbox within half a minute of its last session
+**disconnecting**. Idleness is not the trigger and neither is the agent exiting: the fleet's own
+pid 1 is a `sleep infinity` that never dies. `sbx exec` is a session, and it starts a stopped
+sandbox, so the in-fleet install — which is `sbx exec -i skein-fleet bash < bootstrap.sh` — leaves a
+fleet that stops shortly after the install reports success. A sandbox started with `sbx run -d` is
+detached and is not affected. Measured on 2026-12-09 with sbx v0.55.1, ninety seconds per phase:
+started by an `sbx exec`, it stopped 15-30s after the exec returned, twice; started with
+`sbx run -d`, it ran throughout, across an `sbx exec … true` and an `sbx exec -i` fed on stdin.
+(On 2026-08-28 an earlier sbx stopped a detached sandbox as well, 33-39s after any exec returned.)
+The cure is `sbx stop` then `sbx run -d`, and `sbx ls` shows which state a fleet is in:
+`running (detached)` or plain `running`. There is no setting — `sbx daemon` offers only
+`log-level`, `logs`, `restart`, `start`, `status`, `stop`.
 
 **Why it did not bite host-driven skein, which is the part worth carrying.** Not because skein was
 poking sbx: with the fleet agent configured, the agent client read the recorded verified port and
@@ -587,9 +590,9 @@ poking sbx: with the fleet agent configured, the agent client read the recorded 
 at all. (Both halves of that sentence are history — the agent and the deployment are deleted,
 SKEIN-521 — and the lesson below is why it is kept.) It survived because **HTTP to a published port is not a session**,
 so nothing ever armed the timer. The lesson generalises past this bug: the fleet is safe for as long
-as it is driven over its ports, and every host-side `sbx` round trip is a small act of sabotage
-scheduled 30 seconds out. Anything a rewrite adds that shells out to `sbx` against the fleet
-inherits that, including a diagnostic someone adds to make this easier to debug.
+as it is driven over its ports, and on the sbx of that day every host-side `sbx` round trip was a
+small act of sabotage scheduled 30 seconds out. On v0.55.1 that holds only for a fleet that is not
+detached; a rewrite that shells out to `sbx` against the fleet should still not rely on which.
 
 **Process plumbing.** stdin must be written on its own thread — a pipe holds ~64 KB, past which
 `write_all` blocks *before* the timeout starts, so this is the only reason the call has a deadline at

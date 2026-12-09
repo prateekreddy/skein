@@ -45,26 +45,40 @@ hand. Safe to attach on a create as well as a re-attach — it does nothing at a
 bootstrapped, so ordering it after the install is a convenience rather than a requirement.
 
 
-**Those last two lines are not tidying up — without them the fleet stops about 35 seconds later
-and stays stopped.** sandboxd auto-stops a sandbox once a session has *disconnected* from it, and
-`sbx exec` is a session. So the install's own third line condemns the fleet it just built. A
-sandbox nothing has ever attached to is not affected, which is why `sbx create` on its own is
-fine — and why a detached start puts it back into that state for good.
+**Those last two lines are not tidying up — without them the fleet stops within half a minute
+and stays stopped.** A sandbox that a session started stops once its last session has
+*disconnected*, and `sbx exec` is a session. So the install's own third line condemns the fleet it
+just built. A sandbox started **detached** is not affected: it keeps running whoever comes and goes.
 
-Measured on 2026-08-28 against a throwaway sandbox, three minutes per phase:
+Measured on 2026-12-09 with sbx v0.55.1 against throwaway sandboxes, ninety seconds per phase:
 
-| what was done | what happened |
-|---|---|
-| created, never attached | ran for the whole three minutes |
-| one `sbx exec … true` | **stopped 33-39s after the exec returned** |
-| `sbx run -d` | ran for the whole three minutes |
+| how the sandbox was started | then | what happened |
+|---|---|---|
+| by a session (`sbx exec`) | the `sbx exec` returned | **stopped 15-30s later** |
+| by a session | an `sbx exec` held 20s, then closed | **stopped 15-30s after it closed** |
+| `sbx run -d` | nothing | ran throughout |
+| `sbx run -d` | one `sbx exec … true` | ran throughout |
+| `sbx run -d` | one `sbx exec -i … bash` fed on stdin | ran throughout |
 
-**So the rule, and it outlives the install: any `sbx exec` into the fleet stops it about 35 seconds
-after it returns.** Reaching in to look at something is what kills it, which is a poor thing to
-learn by accident. If you do exec in, put it back with the same two lines. Nothing else is needed —
-no session to hold open, nothing running on the host — because skein drives the fleet over its
-published ports, and a port is not a session. There is no setting for this: `sbx daemon` offers
-only `log-level`, `restart`, `start`, `status` and `stop`, and `sbx policy` is network rules.
+`sbx ls` tells the two apart: a fleet that will stay up reads `running (detached)`, and one a
+session is holding up reads `running`.
+
+**Starting it again is the same two lines, and they are the only start there is.** After the Mac
+restarts, after Docker restarts, or when `sbx ls` shows the fleet as `stopped` or as `running`
+without `(detached)`:
+
+```sh
+sbx stop skein-fleet
+sbx run -d --name skein-fleet --kit "$HOME/.skein/fleet-kit"
+```
+
+Do not start it with `sbx exec`. That works, and the fleet then lasts exactly as long as that
+terminal is open. Once it is detached nothing else is needed — no session to hold open, nothing
+running on the host — and reaching in with `sbx exec` to look at something no longer stops it. An
+earlier sbx stopped a detached sandbox too, 33-39s after any `sbx exec` returned (measured
+2026-08-28); if yours does, the same two lines put it back. There is no setting for this:
+`sbx daemon` offers only `log-level`, `logs`, `restart`, `start`, `status` and `stop`, and
+`sbx policy` is network rules.
 
 **The memory and CPUs are named twice on purpose, and the install refuses without them.** Once for
 `sbx`, which is the only thing that can set them, and once for `bootstrap.sh`, which is the only

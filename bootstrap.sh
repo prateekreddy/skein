@@ -900,8 +900,8 @@ mv "$doorway.new" "$doorway"
 # Nothing in this sandbox starts the door at boot. pid 1 is `tini`; there is no systemd, no cron,
 # nothing to hook — measured, not assumed. So every sandbox restart leaves the whole install intact
 # on disk with nothing serving: no tmux session, no doorway, :7878 unbound, and the host's port
-# mapping connecting to nothing. And a restart is not rare, because `sbx exec` arms a ~30s stop as
-# it disconnects — measured in the live fleet.
+# mapping connecting to nothing. And a restart is not rare, because a fleet a session started stops
+# within half a minute of its last `sbx exec` disconnecting — measured, README "Install".
 #
 # Written down here, the way back was "re-run the installer" — a fetch, a build and a minute, to
 # re-run four lines that were already right. Now those four lines are `start-door.sh`, installed
@@ -1464,7 +1464,17 @@ say "the cockpit is listening on :$port inside the sandbox, and answers as $answ
 [ "$from" = update ] && exit 0
 cat >&2 <<EOF
 
-skein: the install is done. Open the cockpit from the host with its token:
+skein: the install is done. One step is left, on the host, or the fleet stops within half a
+minute of this command returning: a sandbox that a session started stops when the session ends.
+Start it detached, which is also how to start it after a restart of the host or of Docker:
+
+    sbx stop <sandbox>
+    sbx run -d --name <sandbox> --kit "$fleet_kit"
+
+"sbx ls" then shows it as "running (detached)". Do not start the fleet with "sbx exec": it runs
+only for as long as that terminal stays open.
+
+Then open the cockpit from the host with its token:
 
     open "http://127.0.0.1:$port/?t=\$(cat ~/.skein/api-token)"
 

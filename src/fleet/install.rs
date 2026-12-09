@@ -1352,8 +1352,8 @@ mod tests {
     /// systemd, no cron, no `systemctl` — measured in the live fleet, not assumed. So a sandbox
     /// that stops and starts comes back with the entire install intact on disk and nothing
     /// serving: no tmux session, no doorway, :7878 unbound, and the host's published port
-    /// connecting to nothing. It is not rare either — `sbx exec` arms a ~30s stop as it
-    /// disconnects, so every command run against the fleet causes one.
+    /// connecting to nothing. It is not rare either — a fleet a session started stops within
+    /// half a minute of its last `sbx exec` disconnecting (README "Install").
     ///
     /// While the four lines that open the door lived *inside* `bootstrap.sh`, the only way to run
     /// them again was to run the installer again: a fetch, a build, and a minute, to redo four
