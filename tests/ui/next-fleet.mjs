@@ -11,16 +11,17 @@
 //
 // # How each check was made to fail
 //
-// Each was broken, the page rebuilt, and the suite run; the check named went red:
+// Each was broken, the page and server rebuilt, and the suite run; the check named went red, and
+// where later checks went red too it is because they start from what it does:
 //
-// - `renderGauges` drawing `load1` again: "the rail's CPU gauge is the cores in use now".
-// - `fleetRows` not joining the load by name (every cell blank): "every box is listed with its CPU,
-//   memory and disk".
-// - the waiting line without `start_secs`: "the heavy jobs say what runs, what waits and when it
-//   starts, and what finished".
-// - Stop posting to the wrong job: "Stop asks the queue to stop that job".
-// - `loadFleet` called from `loadMachine`: "the boxes are measured only while the page is on
-//   screen".
+// - `renderGauges` drawing `load1` in place of `cpu_busy`: "the rail's CPU gauge is the cores in
+//   use now" and "with no recent reading it says so rather than draw an idle machine".
+// - Stop posting the box's name where the job's id goes: "Stop asks the queue to stop that job".
+// - `renderFleet` measuring the boxes whatever place is on screen: "the boxes are measured only
+//   while the page is on screen", and the checks after it, which never open the page.
+//
+// What each row and line says is cockpit/test/fleet.test.mjs's to break: the load joined by name,
+// the rough start and the job whose end it waits for.
 //
 //   node tests/ui/next-fleet.mjs
 import { chromium } from "playwright";
