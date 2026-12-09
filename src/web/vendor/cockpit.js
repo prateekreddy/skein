@@ -1607,6 +1607,141 @@ function slug(s) {
 // `<repo-id>-<branch-slug>`, which is `repos::box_name`.
 const boxNameFor = (repoId, branch) => `${repoId}-${slug(branch)}`;
 
+// ── palette.mjs ──
+// The command palette's matching: which commands a typed query keeps, in what order.
+//
+// The rule is the current cockpit's (`fuzzy` in src/web/app/panels.js): every character of the
+// query appears in the label, in order, ignoring case. Moved here so the new cockpit's palette is
+// the same palette and can be tested without a page.
+
+function paletteFuzzy(q, s) {
+  q = String(q || "").toLowerCase();
+  s = String(s || "").toLowerCase();
+  let i = 0;
+  for (const ch of s) if (ch === q[i]) i++;
+  return i === q.length;
+}
+
+// The commands a query keeps, in the order they were given, which is the order of their sections.
+function paletteMatches(commands, q) {
+  const query = String(q || "").trim();
+  return (commands || []).filter(c => !query || paletteFuzzy(query, c.label));
+}
+
+// ── rail.mjs ──
+// The rail's box list: which repos are open, which fold to one line, and where stopped boxes go.
+//
+// The agreed design (the sketches' fourth round, ~/shared/skein-notes/product-review/ux/SKETCHES.md)
+// has to survive many repos, so most of them fold. Read off the drawing rather than its caption:
+// the caption says "repos with running boxes are open", and the drawing folds `billing` with two
+// boxes working. What every open repo in it has, and no folded one does, is a box open in a tab or a
+// box that needs you. So that is the rule, and running alone does not open a repo:
+//
+//   * a repo is OPEN when one of its running boxes is open in a tab, or needs you (`attn`, `error`);
+//   * otherwise it FOLDS to one line saying how many of its boxes are running;
+//   * every stopped box, whatever its repo, sits in one folded line at the end;
+//   * a person's own click on a repo or on the stopped line overrides the rule for that line;
+//   * a filter shows every match unfolded, the stopped ones too, because a search that answers
+//     "it is in there somewhere, folded" has not answered.
+//
+// Leaf functions only, like every module here (cockpit/build.mjs concatenates them and refuses an
+// import): `groupOf` from groups.mjs is the caller's to pass, so the page and the tests use the one
+// definition of what a state means rather than a second copy of it.
+
+// The line that stopped boxes fold into, as the key a person's click is remembered under. Not a
+// legal repo id (repo ids are slugs), so it cannot collide with one.
+const RAIL_STOPPED = " stopped";
+
+// Which coloured dot a state is drawn with, in the sketch's four colours plus the hollow stopped one.
+function railDot(state, groupOf) {
+  const g = groupOf(state);
+  if (g === "error") return "attn";
+  if (g === "attn") return "wait";
+  if (g === "working") return "work";
+  if (g === "stale") return "stop";
+  return "done";
+}
+
+// Most urgent first, for the one dot a folded repo shows.
+const RAIL_URGENCY = ["attn", "wait", "work", "done"];
+
+// The short note on a box's row. Only what the dot cannot say.
+function railNote(box, groupOf) {
+  const g = groupOf(box.state);
+  if (g === "attn") return "needs you";
+  if (g === "error") return "error";
+  if (g === "stale") return "stopped";
+  if (g === "working") return "";
+  if (g === "done" || g === "waiting") return box.age ? `done ${box.age}` : "done";
+  return g;
+}
+
+// Does the box match what was typed into the filter: its name, branch, repo or headline.
+function railMatches(box, filter) {
+  const q = String(filter || "").trim().toLowerCase();
+  if (!q) return true;
+  return [box.name, box.branch, box.repo, box.headline]
+    .some(f => String(f || "").toLowerCase().includes(q));
+}
+
+// The rail as data. `boxes` is `/api/boxes`'s rows; `repos` the registered repo ids, so a repo with
+// no box at all still has its line. `open` is the names open in a tab; `folds` is what the person
+// clicked, `{ [repo or RAIL_STOPPED]: true (folded) | false (unfolded) }`.
+//
+// Returns `{ repos, stopped }`:
+//   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
+//            the open ones first and the folded ones after, each part in repo-name order;
+//   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
+function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", groupOf } = {}) {
+  const tabbed = new Set(open);
+  const filtering = !!String(filter || "").trim();
+  const byRepo = new Map();
+  for (const id of repos) byRepo.set(id, []);
+  const stopped = [];
+  for (const b of boxes || []) {
+    if (!railMatches(b, filter)) continue;
+    const row = {
+      name: b.name, state: b.state, branch: b.branch || "", repo: b.repo || "",
+      dot: railDot(b.state, groupOf), note: railNote(b, groupOf), open: tabbed.has(b.name),
+    };
+    if (row.dot === "stop") { stopped.push(row); continue; }
+    if (!byRepo.has(row.repo)) byRepo.set(row.repo, []);
+    byRepo.get(row.repo).push(row);
+  }
+  const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const lines = [];
+  for (const [repo, rows] of byRepo) {
+    // While filtering, a repo with no match has nothing to say.
+    if (filtering && !rows.length) continue;
+    rows.sort(byName);
+    const wants = rows.some(r => r.open || r.dot === "attn" || r.dot === "wait");
+    const folded = filtering ? false : repo in folds ? !!folds[repo] : !wants;
+    const dot = RAIL_URGENCY.find(d => rows.some(r => r.dot === d)) || "";
+    lines.push({ repo, folded, running: rows.length, dot, boxes: rows });
+  }
+  const byRepoName = (a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0);
+  const repoLines = [
+    ...lines.filter(l => !l.folded).sort(byRepoName),
+    ...lines.filter(l => l.folded).sort(byRepoName),
+  ];
+  stopped.sort(byName);
+  const stoppedFolded = filtering ? false : RAIL_STOPPED in folds ? !!folds[RAIL_STOPPED] : true;
+  return { repos: repoLines, stopped: { folded: stoppedFolded, boxes: stopped } };
+}
+
+// What a folded repo's line says on its right.
+function foldedNote(line) {
+  return line.running ? `${line.running} running` : "none running";
+}
+
+// The names in the order the rail shows them, open lines only — what j/k and the palette walk.
+function railOrder(tree) {
+  const out = [];
+  for (const l of tree.repos) if (!l.folded) for (const b of l.boxes) out.push(b.name);
+  if (!tree.stopped.folded) for (const b of tree.stopped.boxes) out.push(b.name);
+  return out;
+}
+
 // ── saved.mjs ──
 // What `POST /api/fleet/save` came back with, as the one sentence above the list (SKEIN-680).
 //
