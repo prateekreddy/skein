@@ -1397,7 +1397,8 @@ mod tests {
     fn a_start_is_in_progress_while_it_runs_and_not_after() {
         let _g = env_lock();
         let home = tempdir();
-        std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
 
         assert!(!start_in_progress("web-main"));
         let started = Starting::begin("web-main");
@@ -1424,8 +1425,6 @@ mod tests {
             !start_in_progress("web-main"),
             "a record older than any start was believed"
         );
-
-        std::env::remove_var("SKEIN_HOME");
     }
 
     /// A recorded reason comes back with its LAST clause, which is the half a person acts on.

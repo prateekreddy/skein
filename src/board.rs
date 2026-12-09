@@ -618,11 +618,12 @@ mod tests {
     fn a_box_being_created_and_a_create_that_failed_each_have_a_row() {
         let _g = env_lock();
         let home = tempdir();
-        env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
+            .set("SKEIN_LS_CMD", "echo '[]'")
+            .set("SKEIN_FLEET_ROOT", home.join("boxes"));
         fs::write(home.join("sandboxes.json"), "{}").unwrap();
-        env::set_var("SKEIN_LS_CMD", "echo '[]'");
-        env::set_var("SKEIN_FLEET_ROOT", home.join("boxes"));
         let mut config = load_config();
         config.fleet_sandbox = "skein-fleet".into();
         save_config(&config).unwrap();
@@ -690,10 +691,7 @@ mod tests {
             broke.headline
         );
 
-        env::remove_var("SKEIN_FLEET_ROOT");
-        env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
-        env::remove_var("SKEIN_HOME");
+        drop(pins);
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
