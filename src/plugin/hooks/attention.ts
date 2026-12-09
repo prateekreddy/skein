@@ -67,7 +67,7 @@ type Change = (was: SkeinAttention) => SkeinAttention | null
 // Its parts of the events several features watch, which `register.tsx` hooks once and calls before
 // or after `next`, in the order written there.
 
-/** As the session starts: find the box, say the mod is loaded, and start the heartbeat. */
+/** As the session starts: find the box, say it is at the prompt, and start the heartbeat. */
 export async function onStart($: EngineInterface, e: SessionStartInput): Promise<void> {
   // Interactive sessions only: see "One writer" above.
   if (!e.isInteractive) return
@@ -97,7 +97,9 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
     box,
     version,
     session: await $.session.id(),
-    state: 'loaded',
+    // At the prompt: the session has started and no turn of it has (SKEIN-1580). `turn.start`
+    // moves it on the moment one does, so a session started with a prompt reads working at once.
+    state: 'waiting',
     at: now,
     detail: '',
     stop: '',
@@ -199,6 +201,32 @@ export async function onEnd($: EngineInterface, e: SessionEndInput): Promise<voi
 
 // The hooks that are this feature's alone, each under a matcher of its own.
 export function register(on: On): void {
+  // The conversation is being compacted: the box is busy and cannot take a prompt until it is done,
+  // whether a turn was running (the engine at its threshold) or not (a person's `/compact`). A
+  // `precompute` runs ahead of time, in the background, and changes nothing the person sees, and a
+  // subagent's own compaction is not the box's. Once it is over, whether it worked or not, the
+  // state it interrupted comes back, with the time that state was entered.
+  on('session.compact', { trigger: ['manual', 'auto', 'plugin'] }, async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+    // What the compaction interrupted, and since when, read as it is replaced.
+    const before: { state: SkeinAttentionState; at: string }[] = []
+    await change($, held => {
+      if (held.state === 'compacting') return null
+      before.push({ state: held.state, at: held.at })
+      return moved(held, 'compacting', {})
+    })
+    try {
+      return await next(e)
+    } finally {
+      const was = before[0]
+      if (was !== undefined) {
+        await change($, held =>
+          held.state === 'compacting' ? { ...held, state: was.state, at: was.at } : null,
+        )
+      }
+    }
+  })
+
   // A question put to the person opens as its call starts; `onToolCall` sees it answered.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     await change($, was =>

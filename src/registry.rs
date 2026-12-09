@@ -214,6 +214,10 @@ pub(crate) fn registry_entry_for_box(name: &str) -> Option<Sandbox> {
         .or_else(|| all_sandboxes().remove(name))
 }
 
+/// The turn state of a box whose engine stopped beating without its session saying it ended
+/// (`signals::engine_decides`): neither at work nor idle, and said as exactly that.
+pub const NOT_REPORTING: &str = "not-reporting";
+
 /// One entry in the shared `sandboxes.json` registry written by sandbox-bootstrap.sh.
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct Sandbox {
@@ -242,7 +246,8 @@ impl Sandbox {
     ///   1 waiting     (turn ended — your move)
     ///   2 done        (task finished — review / merge)
     ///   3 working     (in flight — leave it alone) / compacting / `live` when no explicit status
-    ///   4 ended       (session terminated) / idle        5 stale / unknown
+    ///   4 ended       (session terminated) / not-reporting (its engine went quiet) / idle
+    ///   5 stale / unknown
     /// Prefers the explicit status the box's hooks write; falls back to liveness
     /// derived from `lastSeen` when no box has reported a status yet.
     pub fn state(&self) -> (String, u8) {
@@ -254,6 +259,9 @@ impl Sandbox {
             "working" | "running" => return ("working".into(), 3),
             "compacting" => return ("compacting".into(), 3),
             "ended" => return ("ended".into(), 4),
+            // The engine stopped beating without the session saying it ended: not a box at work,
+            // and not one to read as idle either (`signals::engine_turn_state`).
+            NOT_REPORTING => return (NOT_REPORTING.into(), 4),
             "" => {} // derive from lastSeen below
             other => return (other.to_string(), 3),
         }
@@ -525,6 +533,8 @@ mod tests {
         assert_eq!(sb("waiting", "").state().1, 1);
         assert_eq!(sb("done", "").state().1, 2);
         assert_eq!(sb("working", "").state().1, 3);
+        // An engine gone quiet is neither at work nor idle (SKEIN-1580).
+        assert_eq!(sb(NOT_REPORTING, "").state(), (NOT_REPORTING.into(), 4));
         assert_eq!(sb("compiling", "").state(), ("compiling".into(), 3)); // passthrough
                                                                           // the richer lifecycle states
         assert_eq!(sb("error", "").state(), ("error".into(), 0)); // most urgent

@@ -79,7 +79,7 @@ const SHOWN = {
 
 const TURN_END = { answer: '', durationMs: 5, isAborted: false, turnId: 't1' } as const
 
-test('an interactive session in a box says the mod is loaded, with its version', async ($, on) => {
+test('an interactive session in a box says it is at the prompt, with the mod\'s version', async ($, on) => {
   const box = engine(on)
 
   await $.session.start(START)
@@ -96,7 +96,8 @@ test('an interactive session in a box says the mod is loaded, with its version',
     shape: 'attention-1',
     version: '9.8.7',
     session: 'session-1',
-    state: 'loaded',
+    // No turn has run: the person is at the prompt, and the cockpit reads that as waiting.
+    state: 'waiting',
     at: '2026-10-30T12:00:00.000Z',
     seen: '2026-10-30T12:00:00.000Z',
     detail: '',
@@ -184,7 +185,7 @@ test('a permission wait is written when its dialog opens, not when the verdict a
   // Handed up unchanged, and not yet the person's: a classifier may still settle it.
   expect(verdict.decision).toBe('ask')
   expect(verdict.reason).toBe('not allowed yet')
-  expect(box.states()).toEqual(['loaded', 'working'])
+  expect(box.states()).toEqual(['waiting', 'working'])
 
   await $.classic.Notification(SHOWN)
   expect(box.last().state).toBe('permission')
@@ -211,7 +212,7 @@ test('an ask that auto mode settles before any dialog opens never reads as a wai
   await $.tool.call({ tool: 'Bash', command: 'make' })
   await $.turn.complete({ ...TURN_END, reason: 'answer' })
 
-  expect(box.states()).toEqual(['loaded', 'working', 'waiting'])
+  expect(box.states()).toEqual(['waiting', 'working', 'waiting'])
 })
 
 test('a dialog shown with no ask remembered is still a wait, settled by the next call back', async ($, on) => {
@@ -240,7 +241,7 @@ test('an ask nobody but a host answers, or an allow, is not a wait on the person
   decision = 'allow'
   await $.tool.check({ tool: 'Bash', input: { command: 'ls' }, tool_use_id: 'u3', approver: 'person' })
 
-  expect(box.states()).toEqual(['loaded', 'working'])
+  expect(box.states()).toEqual(['waiting', 'working'])
 })
 
 test('a permission wait ends when the call it asked about returns', async ($, on) => {
@@ -265,7 +266,7 @@ test('a permission wait ends when the call it asked about returns', async ($, on
 
   await $.tool.call({ tool: 'Bash', command: 'make' })
 
-  expect(box.states()).toEqual(['loaded', 'working', 'permission', 'working'])
+  expect(box.states()).toEqual(['waiting', 'working', 'permission', 'working'])
   expect(box.writes[2]?.signal.detail).toBe('Bash')
 })
 
@@ -318,7 +319,7 @@ test('a rate-limit window crossing a mark is written once, and again after it re
     percentUsed: 91,
     resetsAt: '2026-10-30T15:00:00Z',
   })
-  expect(box.last().state).toBe('loaded')
+  expect(box.last().state).toBe('waiting')
   const crossed = box.writes.length
 
   await measure(93)
@@ -406,4 +407,58 @@ test("the module's own tool call does not settle a permission wait", async ($, o
 
   expect(called).toEqual([HELD])
   expect(box.last().state).toBe('permission')
+})
+
+// Compaction (SKEIN-1580): the box cannot take a prompt while it runs, so the cockpit is told.
+
+const LONG = [{ role: 'user', text: 'long', toolUses: [] }] as const
+
+test('a compaction is compacting while it runs, and the state it interrupted comes back', async ($, on) => {
+  const box = engine(on)
+  let during: unknown = null
+  on('session.compact', () => {
+    during = box.last().state
+    return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] }
+  })
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const entered = box.last().at
+
+  // The engine at its threshold, mid-turn.
+  await box.clock.advance(5_000)
+  await $.session.compact({ trigger: 'auto', messages: LONG })
+  expect(during).toBe('compacting')
+  expect(box.last().state).toBe('working')
+  expect(box.last().at).toBe(entered)
+
+  // A person's `/compact` between turns: at the prompt again afterwards.
+  await $.turn.complete({ ...TURN_END, reason: 'answer' })
+  await $.session.compact({ trigger: 'manual', messages: LONG })
+  expect(during).toBe('compacting')
+  expect(box.last().state).toBe('waiting')
+})
+
+test('a compaction that fails still gives the state back', async ($, on) => {
+  const box = engine(on)
+  on('session.compact', () => {
+    throw new Error('the summarizer failed')
+  })
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+
+  await $.session.compact({ trigger: 'auto', messages: LONG }).catch(() => undefined)
+
+  expect(box.states()).toEqual(['waiting', 'working', 'compacting', 'working'])
+})
+
+test("a precompute, or a subagent's own compaction, is not the box compacting", async ($, on) => {
+  const box = engine(on)
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }] }))
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+
+  await $.session.compact({ trigger: 'precompute', messages: LONG })
+  await $.session.compact({ trigger: 'auto', agentId: 'a1', messages: LONG })
+
+  expect(box.states()).toEqual(['waiting', 'working'])
 })

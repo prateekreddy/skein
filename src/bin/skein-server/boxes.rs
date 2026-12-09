@@ -241,13 +241,36 @@ pub(super) async fn api_boxes() -> Json<Vec<BoxView>> {
 
 /// The box's conversation as its own record has it — survives a reboot, a server restart, a page
 /// reload and the scrollback limit, none of which the rendered terminal does. `?bytes=` is how much
-/// of the tail to read; the cockpit doubles it to page backwards.
+/// of the tail to read; the cockpit doubles it to page backwards. `?before=<RFC 3339>&steps=N` is
+/// instead the last N messages before that moment — what led up to an ask (SKEIN-1590).
 pub(super) async fn api_transcript(
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if !skein::util::valid_name(&name) {
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+    }
+    if let Some(before) = q.get("before").filter(|b| !b.is_empty()) {
+        let Ok(before) = chrono::DateTime::parse_from_rfc3339(before) else {
+            return (StatusCode::BAD_REQUEST, "before is an RFC 3339 time").into_response();
+        };
+        let steps = match q.get("steps").filter(|s| !s.is_empty()) {
+            None => 5,
+            Some(steps) => match steps.parse::<usize>() {
+                Ok(steps) if steps > 0 => steps,
+                _ => return (StatusCode::BAD_REQUEST, "steps is a count").into_response(),
+            },
+        };
+        let before = before.with_timezone(&chrono::Utc);
+        return match tokio::task::spawn_blocking(move || {
+            skein::transcript::read_transcript_before(&name, before, steps)
+        })
+        .await
+        {
+            Ok(Ok(view)) => Json(view).into_response(),
+            Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
+            Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+        };
     }
     let bytes = q
         .get("bytes")

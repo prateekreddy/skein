@@ -295,33 +295,68 @@ pub(crate) fn engine_signal(name: &str) -> EngineRead {
     }
 }
 
-/// The status a fresh engine signal decides, with its blocking kind, or `None` to leave the
-/// decision to [`fuse_status`].
+/// The status the engine signal decides, with its blocking kind, or `None` to leave the decision to
+/// [`fuse_status`] — which is now only a box with no engine signal at all: a runtime other than
+/// Claude, a session whose mod did not load, or a file that is not this box's (SKEIN-1580).
 ///
-/// `loaded` decides nothing: the mod has heard no event yet, so the session's state is whatever the
-/// screen says. `done` on the hook edge is a person's verdict about the box, which the engine
-/// cannot contradict, the same exception fusion's rule 4 makes.
+/// Fresh, the engine decides every state it writes. `loaded` is an older mod's word for a session
+/// that has started and run no turn, which is a person at the prompt, so it is `waiting` as the
+/// current mod writes it. `compacting` is busy and keeps its own word, as the board's tiers do.
+///
+/// Stale, the engine has stopped beating, and what that means depends on its last word. `ended` is
+/// a session that ended and stopped the heartbeat on purpose, so the session is over. Anything else
+/// is a session that stopped reporting without saying so — killed, hung, or its mod unloaded — and
+/// the row says exactly that, `not-reporting`, rather than the screen's or the registry's guess:
+/// a stale engine on a live box used to fall back to the inference, and with nothing written
+/// recently that read as `idle` while the box might be at work.
+///
+/// `done` on the hook edge is a person's verdict about the box, which the engine cannot contradict,
+/// the same exception fusion's rule 4 makes.
 fn engine_decides(
     engine: &EngineRead,
     edge: Option<&(String, i64)>,
 ) -> Option<(&'static str, &'static str)> {
-    let EngineRead::Fresh(sig) = engine else {
-        return None;
+    let sig = match engine {
+        EngineRead::Absent => return None,
+        EngineRead::Fresh(sig) | EngineRead::Stale(sig) => sig,
     };
     if edge.is_some_and(|(status, _)| status == "done") {
         return None;
     }
+    if let EngineRead::Stale(_) = engine {
+        return Some(match sig.state.as_str() {
+            "ended" => ("ended", ""),
+            _ => (NOT_REPORTING, ""),
+        });
+    }
     match sig.state.as_str() {
         "working" => Some(("working", "")),
+        "compacting" => Some(("compacting", "")),
         "permission" => Some(("blocked", Blocked::Permission.key())),
         "question" => Some(("blocked", Blocked::Question.key())),
-        // Each is the turn over and the person's move: the answer, an interrupt they made, or a
-        // refusal they now have to word around.
-        "waiting" | "interrupted" | "refused" => Some(("waiting", "")),
+        // Each is the turn over, or none run yet, and the person's move: the answer, an interrupt
+        // they made, a refusal they now have to word around, or a session at its first prompt.
+        "waiting" | "interrupted" | "refused" | "loaded" => Some(("waiting", "")),
         "error" => Some(("error", "")),
         "ended" => Some(("ended", "")),
+        // A state this build does not know, from a newer mod: left to the inference this build
+        // has, as a shape it does not read is.
         _ => None,
     }
+}
+
+/// The state of a box whose engine signal stopped beating without the session saying it ended:
+/// see [`engine_decides`]. The row carries when it last beat, [`EngineSignal::seen`]. Kept in
+/// `registry` beside the tiers, which `signals` already depends on.
+pub use crate::registry::NOT_REPORTING;
+
+/// **The box's turn state by its engine alone**, with no screen and no hook edge behind it: what
+/// every decision that acts on a box unattended reads (the idle test, `fleet::idle`), so that a box
+/// is never restarted on an inference. `None` when the engine says nothing this build reads, which
+/// such a decision must treat as not knowing.
+pub fn engine_turn_state(name: &str) -> Option<String> {
+    engine_decides(&engine_signal(name), status_edge(name).as_ref())
+        .map(|(status, _)| status.to_string())
 }
 
 /// Whether skein's mod is reporting for this box, said quietly beside the row: `""` when it is,
@@ -1025,9 +1060,10 @@ pub enum StatusFrom {
     /// observer is perfectly healthy — so nothing said that what is displayed came from an edge,
     /// and the next sample either confirms it or silently corrects it.
     EdgeAheadOfScreen,
-    /// The box's own engine said it, through skein's mod, and is still beating ([`engine_signal`]).
-    /// Neither inferred from a screen nor an edge nothing clears: the event itself, at the moment
-    /// it happened.
+    /// The box's own engine said it, through skein's mod ([`engine_signal`]): neither inferred from
+    /// a screen nor an edge nothing clears, but the event itself, at the moment it happened. Also
+    /// the engine's silence: a signal that stopped beating is `ended` or `not-reporting` by what it
+    /// last said ([`engine_decides`]).
     Engine,
 }
 
@@ -1141,14 +1177,14 @@ pub(crate) fn is_generic_wait(h: &str) -> bool {
 }
 
 /// Why a turn ended — the heuristic fork-detector (step 5). A deterministic classification of
-/// the agent's last message into what the human owes it, so the inbox can rank and (later) batch
-/// only the *trivial* asks. Read-only: this never decides for you, it only routes attention.
+/// the agent's last message into what the human owes it, so the inbox can rank and label
+/// them. Read-only: this never decides for you, it only routes attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Pause {
     /// blocked on a permission/decision (the Notification signal) — most urgent
     NeedsInput,
-    /// ended on a trivial "shall I proceed?" — a candidate for one-click batch resolve
+    /// ended on a trivial "shall I proceed?" — the least urgent kind of ask
     Proceed,
     /// ended on a real question that needs a judgement call — a genuine fork
     Fork,
@@ -1193,7 +1229,7 @@ pub fn classify_message(msg: &str, blocked: bool) -> Pause {
         .trim();
     let ends_question = last_line.ends_with('?');
     let hay = last_line.to_lowercase();
-    // Trivial "may I continue" endings — the residual that batch-resolve is for.
+    // Trivial "may I continue" endings — the least urgent ask there is.
     const PROCEED: &[&str] = &[
         "shall i proceed",
         "should i proceed",
@@ -1236,7 +1272,7 @@ mod tests {
     fn classify_message_routes_pauses() {
         // a permission prompt dominates regardless of text
         assert_eq!(classify_message("anything", true), Pause::NeedsInput);
-        // trivial "may I continue" endings → batch-resolvable
+        // trivial "may I continue" endings
         assert_eq!(
             classify_message("Done with step 1.\nShall I proceed to step 2?", false),
             Pause::Proceed

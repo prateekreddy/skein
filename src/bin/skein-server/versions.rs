@@ -100,9 +100,9 @@ pub(super) async fn watch_versions() {
 static IDLE: std::sync::OnceLock<skein::fleet::versions::IdleMemory> = std::sync::OnceLock::new();
 
 /// **Boxes behind a rollout move when they are idle** (the owner's decision 2), once a minute, by
-/// `fleet::versions::restart_onto_rollouts`: the board's turn state, read again at the restart, and
-/// the cockpit's own whole-box restart hold, so a person's press and this never restart one box
-/// twice at once.
+/// `fleet::versions::restart_onto_rollouts`: the box's engine state and its process
+/// (`board::engine_state`), read again at the restart, and the cockpit's own whole-box restart hold, so
+/// a person's press and this never restart one box twice at once.
 pub(super) async fn watch_rollout_restarts() {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     loop {
@@ -111,8 +111,8 @@ pub(super) async fn watch_rollout_restarts() {
             let boxes: Vec<skein::fleet::versions::BoxNow> = load_views()
                 .into_iter()
                 .map(|v| skein::fleet::versions::BoxNow {
+                    state: skein::board::engine_state(&v.name),
                     name: v.name,
-                    state: v.state,
                 })
                 .collect();
             skein::fleet::versions::restart_onto_rollouts(
@@ -124,14 +124,7 @@ pub(super) async fn watch_rollout_restarts() {
                         .map(|r| skein::fleet::why_cover_is_stale(name, &r))
                         .unwrap_or_default()
                 },
-                |name| {
-                    let state = load_views()
-                        .into_iter()
-                        .find(|v| v.name == name)
-                        .map(|v| v.state)
-                        .unwrap_or_default();
-                    skein::fleet::idle::idle(None, &state)
-                },
+                |name| skein::fleet::idle::idle(None, &skein::board::engine_state(name)),
                 |name| {
                     let _held = Restarting::take(name)
                         .ok_or_else(|| format!("{name} is already being restarted"))?;
