@@ -469,31 +469,6 @@ pub(super) async fn api_mailbox_send(Json(r): Json<SendReq>) -> Response {
     }
 }
 
-#[derive(Deserialize)]
-pub(super) struct RepinReq {
-    branch: String,
-}
-
-/// Re-pin an existing box's launch spec to a different branch, without relaunching it — for a box
-/// whose agent has moved off its recorded branch (e.g. branch-per-slice work) and keeps getting
-/// checked back onto the stale one every reconnect. Takes effect on the box's next reconnect.
-/// Returns {ok, error?}.
-pub(super) async fn api_repin(
-    Path(name): Path<String>,
-    Json(r): Json<RepinReq>,
-) -> Json<serde_json::Value> {
-    if !skein::util::valid_name(&name) {
-        return Json(serde_json::json!({ "ok": false, "error": "invalid box name" }));
-    }
-    let branch = r.branch;
-    let res = tokio::task::spawn_blocking(move || skein::repos::repin_branch(&name, &branch)).await;
-    Json(match res {
-        Ok(Ok(())) => serde_json::json!({ "ok": true }),
-        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e }),
-        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-    })
-}
-
 #[derive(Deserialize, Default)]
 pub(super) struct ResumeReq {
     #[serde(default)]

@@ -213,7 +213,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 
 ## 4. Box and fleet management
 
-- Create, destroy with confirmation, stop, repin, per-box disk allowance, identity, git scope,
+- Create, destroy with confirmation, stop, per-box disk allowance, identity, git scope,
   tracking, sync provisioning and refresh.
 - **Box creation happens over the WebSocket, not a REST route** — `terminal()` takes
   `?launch=<branch>` and creates the box before attaching. Any plan that ports the API before the WS
@@ -357,10 +357,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 `store/telemetry/<vmid>.jsonl` — durable per-turn token usage, written by two probes and **read by
 nothing** anywhere in the server or the page. It belongs here or it should be deleted deliberately.
 
-`repin` is **API-only** — there is no `repin` CLI arm and no UI caller. An earlier version of this
-document said "API- and CLI-only", which was wrong. It is kept because removing it should be a
-decision rather than an omission.
-
 ## 7. Deliberate removals and forced changes
 
 Each is a decision, with its cost stated in the user's terms.
@@ -373,6 +369,13 @@ a row no longer carries a model's summary. A person still reads, comments, appro
 and merges there, and an agent in a box can review with its own tools.
 [`decisions/review-engine-removed.md`](decisions/review-engine-removed.md) says what it did and how
 to recover it.
+
+**Repin is removed** (rebuild plan 0.2, SKEIN-1581). `POST /api/boxes/:name/repin` rewrote a
+box's launch spec to another branch without relaunching it, so a reconnect would stop putting the
+agent back on its creation branch. It had no CLI arm and no UI caller, and the reason for it is gone:
+the kit checks the launch branch out only on a box's first start (`src/kit/skein-startup.sh`, the
+`skein-branch-checked-out` marker), so an agent that moves to another branch stays there. The cost
+is only to someone who called the route by hand.
 
 **A repository no longer picks a runtime, and the Add-repository overlay's agent picker is gone**
 (the owner, 2026-09-27, SKEIN-1207). A runtime is one fleet default (Settings → Boxes → Default

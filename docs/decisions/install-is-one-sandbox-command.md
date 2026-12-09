@@ -25,7 +25,7 @@ everyone will, so both routes to a privileged act are first-class.
 
 **Enforced at.**
 
-- `README.md:100-104` — the install as it is published: one file handed to `sbx`, the sandbox
+- `README.md:114-118` — the install as it is published: one file handed to `sbx`, the sandbox
   builds with a toolchain of its own, and `bootstrap.sh` is the whole install.
 - `README.md:131-134` — re-running the same lines is also the repair, because there is no skein on
   the host to repair with.

@@ -494,7 +494,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             "/api/boxes/:name/transcript/search",
             get(api_transcript_search),
         )
-        .route("/api/boxes/:name/repin", post(api_repin))
         .route("/api/boxes/:name/resume", post(api_resume))
         .route("/api/boxes/:name/restart-agent", post(api_restart_agent))
         .route("/api/boxes/:name/restart", post(api_restart_box))

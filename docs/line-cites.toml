@@ -32,7 +32,7 @@ cited_by = ["docs/decisions/parallel-agents-share-more-than-files.md"]
 line = "**And never rewrite a commit a record has cited** (SKEIN-667). A sha is evidence, and evidence"
 cited_by = ["docs/decisions/commit-before-the-gates.md", "docs/decisions/parallel-agents-share-more-than-files.md"]
 
-["README.md:100"]
+["README.md:114"]
 line = "**Nothing is built or run on the host.** You download one file and hand it to `sbx`; the sandbox"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 
@@ -196,7 +196,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return (StatusCode::FORBIDDEN, \"cross-origin stream blocked\").into_response();"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:719"]
+["src/bin/skein-server/boxes.rs:694"]
 line = "\"ok\": false,"
 window = "serde_json::json!({\u000b\"ok\": false,\u000b\"resumed\": resumed,"
 cited_by = ["docs/recovery-survey.md"]
@@ -280,19 +280,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:605"]
+["src/bin/skein-server/main.rs:604"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:615"]
+["src/bin/skein-server/main.rs:614"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:706"]
+["src/bin/skein-server/main.rs:705"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:712"]
+["src/bin/skein-server/main.rs:711"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1632,14 +1632,6 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/repos/add.rs:300"]
 line = "pub fn pull_repo(id: &str) -> Result<String, String> {"
 cited_by = ["docs/architecture.md"]
-
-["src/repos/boxes.rs:114"]
-line = "return Err(\"invalid box name\".into());"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/repos/boxes.rs:118"]
-line = "return Err(\"branch is empty\".into());"
-cited_by = ["docs/recovery-survey.md"]
 
 ["src/repos/list.rs:78"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"

@@ -272,7 +272,7 @@ substituting one tree for the other silently.
 API, the part you would reach for: `GET /api/{boxes,health,runtimes}`, `GET /api/events` (SSE),
 `GET /api/boxes/:name/{diff,session,narrate}`, `GET /api/boxes/:name/files?path=` +
 `GET /api/boxes/:name/file?path=` (the Files tab), `GET /api/{repos,settings,mailbox}`,
-`POST /api/boxes/:name/{resume,stop,destroy,repin,upload}`,
+`POST /api/boxes/:name/{resume,stop,destroy,upload}`,
 `POST /api/{resume-batch,repos,settings,mailbox}`, `GET /api/boxes/:name/terminal` (WebSocket).
 That is a selection and not the set. Every route is declared in one `Router` in
 `src/bin/skein-server/main.rs`, so `.route(` in that file is the list, and it is the only version of it
