@@ -683,8 +683,9 @@ fn a_repo_that_lives_only_on_this_machine_is_added_over_http_empty_and_from_a_fo
 /// (SKEIN-1673), all through the running server.
 ///
 /// Planted and watched to fail it, one at a time: `FolderUpload::finish` giving every file 0644
-/// (the mode), `FolderUpload::write` without its check (the refusal), and main.rs without its
-/// call of `sweep_folder_uploads` (the stale ticket).
+/// (the mode), `FolderUpload::write` without its check and `finish` without its second look,
+/// both at once (the refusal), and main.rs without its call of `sweep_folder_uploads` (the stale
+/// ticket).
 #[test]
 fn an_uploaded_folder_keeps_its_scripts_is_refused_past_its_limit_and_is_swept_when_left() {
     let home = token_home("folderupload");

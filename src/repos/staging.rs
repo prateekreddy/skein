@@ -546,9 +546,10 @@ mod tests {
     /// the limit is** (SKEIN-1673). A file sent again replaces itself and counts once.
     ///
     /// Planted and watched to fail it, one at a time: `FolderUpload::write` without its check
-    /// (the byte refusal), `begin_folder_upload` without its count check (the file refusal),
-    /// `prior` always `None` (the two replacements), and `Drop` not giving the place back (the
-    /// last file taken after a refusal).
+    /// (bytes past the limit written), `finish` without its second look (the two together),
+    /// `begin_folder_upload` without its count check (the file refusal), `prior` always `None`
+    /// (a file sent again), and `Drop` not giving the place back (the last file after one given
+    /// up).
     #[test]
     fn a_ticket_takes_so_many_bytes_and_files_and_no_more() {
         let _g = env_lock();
@@ -572,13 +573,31 @@ mod tests {
             Vec::<String>::new(),
             "a refused file's bytes were kept"
         );
-        assert_eq!(take("big", "three.txt", b"123"), Ok(3));
+        // Refused as the bytes go past, before they are written, not only once the file is whole.
+        let mut over = begin_folder_upload("big", "four.txt").unwrap();
+        assert!(
+            over.write(b"1234").is_err(),
+            "bytes past the limit were written"
+        );
+        drop(over);
+        // Two files arriving together, each within what was left when it began: the second to
+        // be whole is the one refused.
+        let mut first = begin_folder_upload("big", "first.txt").unwrap();
+        let mut second = begin_folder_upload("big", "second.txt").unwrap();
+        first.write(b"12").unwrap();
+        second.write(b"12").unwrap();
+        assert_eq!(first.finish(), Ok(2));
+        second
+            .finish()
+            .expect_err("two files together took the folder past its limit");
+        assert_eq!(take("big", "one.txt", b"1"), Ok(1));
         assert_eq!(
-            take("big", "three.txt", b"abc"),
-            Ok(3),
+            take("big", "one.txt", b"z"),
+            Ok(1),
             "a file sent again was counted twice"
         );
-        take("big", "one.txt", b"1").expect_err("a full folder took another byte");
+        take("big", "more.txt", b"1").expect_err("a full folder took another byte");
+        assert_eq!(files_under(&big), ["first.txt", "one.txt", "video.bin"]);
 
         let many = home.join("repo-folders/many");
         fs::create_dir_all(many.join("d")).unwrap();
