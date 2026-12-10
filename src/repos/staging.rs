@@ -727,7 +727,7 @@ mod tests {
         // What was counted went with it: the name starts again from none.
         assert_eq!(take("given-up", "again.txt", b"xy"), Ok(2));
 
-        let why = forget_folder_upload("reading").unwrap_err();
+        let why = forget_folder_upload("reading").expect_err("a ticket an add reads was forgotten");
         assert!(
             why.contains("still being used") && why.contains("Nothing was removed"),
             "{why}"
@@ -736,7 +736,8 @@ mod tests {
             root.join("reading/b.txt").is_file(),
             "a ticket an add reads was removed"
         );
-        let why = forget_folder_upload("arriving").unwrap_err();
+        let why = forget_folder_upload("arriving")
+            .expect_err("a ticket with a file arriving was forgotten");
         assert!(why.contains("still being used"), "{why}");
         assert!(
             root.join(".parts-arriving").is_dir(),
