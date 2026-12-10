@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoBoxLoss, repoBoxRows, repoRemoval, repoRemoveArmed, repoStillOld,
+  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoRemoval, repoRemoveArmed, repoStillOld,
 } from "../src/repopage.mjs";
 
 const fns = { groupOf, labelOf, railDot };
@@ -79,4 +79,19 @@ test("Remove is armed only by the repo's name typed", () => {
   assert.equal(repoRemoveArmed("acme", "acme2"), false);
   assert.equal(repoRemoveArmed("acme", " acme "), true);
   assert.equal(repoRemoveArmed("", ""), false);
+});
+
+// SKEIN-1657. Broken by: the running count taken from every row (a stopped or failed box counted
+// as one Archive stops), an archived record still offered Archive, or the row not saying that
+// nothing is deleted.
+test("Archive says how many boxes it stops and that it keeps everything; an archived repo offers Unarchive", () => {
+  const rows = repoBoxRows(BOXES, "acme", fns);
+  const a = repoArchive({ id: "acme" }, rows);
+  assert.equal(a.button, "Archive");
+  assert.match(a.says, /^Stops its 1 running box and keeps everything/);
+  assert.match(repoArchive({ id: "acme" }, []).says, /^Keeps everything/);
+  const back = repoArchive({ id: "acme", archived: true }, rows);
+  assert.equal(back.button, "Unarchive");
+  assert.equal(back.archived, true);
+  assert.match(back.says, /none can start/);
 });

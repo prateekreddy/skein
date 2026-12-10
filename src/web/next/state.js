@@ -8,6 +8,7 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c =>
 const NX = {
   boxes: [],          // /api/boxes
   repos: [],          // /api/repos ids, so a repo with no box still has its line
+  archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
   queue: [],          // /api/queue's `waiting` rows
   queueAt: 0,         // when they arrived, so their ages keep advancing
   boxesAt: 0,

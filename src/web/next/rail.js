@@ -2,6 +2,9 @@
 //
 // Which repos are open and which fold is `railTree` (cockpit/src/rail.mjs); this only draws it.
 const railBody = document.getElementById("railbody");
+const railNow = () => railTree(NX.boxes, { repos: NX.repos, archived: NX.archived, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
+// The fold key of the archived repos' line; like RAIL_STOPPED, not a legal repo id.
+const RAIL_ARCHIVED = " archived";
 function railBoxRow(b) {
   const on = NX.place === "box" && NX.box === b.name;
   return `<button type="button" class="rbox${b.open ? " open" : ""}${on ? " on" : ""}" data-box="${esc(b.name)}" title="${esc(b.branch ? `${b.name} · ${b.branch}` : b.name)}">`
@@ -9,7 +12,7 @@ function railBoxRow(b) {
     + `<span class="bnote${b.dot === "attn" ? " bad" : b.dot === "wait" ? " wait" : ""}">${esc(b.note)}</span></button>`;
 }
 function renderRail() {
-  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
+  const tree = railNow();
   const open = tree.repos.filter(l => !l.folded);
   const folded = tree.repos.filter(l => l.folded);
   let html = "";
@@ -33,6 +36,16 @@ function renderRail() {
       + `<span class="rc">${tree.stopped.boxes.length}</span></button>`;
     if (!tree.stopped.folded) html += tree.stopped.boxes.map(railBoxRow).join("");
   }
+  // Archived repos (SKEIN-1657): their names only, folded unless opened, each a way to its page.
+  if (tree.archived.length && !NX.filter) {
+    const shut = NX.folds[RAIL_ARCHIVED] !== false;
+    html += `<div class="rsep"></div>`;
+    html += `<button type="button" class="rrepo${shut ? " folded" : ""}" data-archived aria-expanded="${!shut}">`
+      + `<span class="chev">${shut ? "▸" : "▾"}</span><span class="rn">Archived repos</span>`
+      + `<span class="rc">${tree.archived.length}</span></button>`;
+    if (!shut) html += tree.archived.map(id => `<button type="button" class="rbox" data-arepo="${esc(id)}">`
+      + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">archived</span></button>`).join("");
+  }
   if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   railBody.innerHTML = html;
   // What the Inbox lists, not every row of the queue: a working box is a row there too.
@@ -46,8 +59,12 @@ function renderRail() {
 railBody.addEventListener("click", e => {
   const box = e.target.closest("[data-box]");
   if (box) { openBox(box.dataset.box); return; }
-  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
-  if (e.target.closest("[data-stopped]")) {
+  const arepo = e.target.closest("[data-arepo]");
+  if (arepo) { openRepo(arepo.dataset.arepo); return; }
+  const tree = railNow();
+  if (e.target.closest("[data-archived]")) {
+    NX.folds[RAIL_ARCHIVED] = NX.folds[RAIL_ARCHIVED] === false;
+  } else if (e.target.closest("[data-stopped]")) {
     NX.folds[RAIL_STOPPED] = !tree.stopped.folded;
   } else {
     const repo = e.target.closest("[data-repo]");
@@ -66,7 +83,7 @@ railFilter.addEventListener("input", () => { NX.filter = railFilter.value; rende
 railFilter.addEventListener("keydown", e => {
   if (e.key === "Escape") { railFilter.value = ""; NX.filter = ""; renderRail(); railFilter.blur(); }
   if (e.key === "Enter") {
-    const first = railOrder(railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() }))[0];
+    const first = railOrder(railNow())[0];
     if (first) openBox(first);
   }
 });

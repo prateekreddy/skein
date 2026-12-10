@@ -6,14 +6,16 @@
 // `GET /api/repos/<id>/kinds`, `POST /api/repos/<id>/settings` for the base branch and the kinds,
 // `GET /api/boxes/<name>/unpushed` per box, `POST /api/boxes/<name>/restart`, and
 // `DELETE /api/repos/<id>` with `{"name": <typed>}`, which deletes the repo's boxes first and is
-// refused unless the repo's id was typed.
+// refused unless the repo's id was typed, and `POST /api/repos/<id>/archive` with
+// `{"archived": true|false}` (SKEIN-1657), the safe step Remove offers beside itself: it stops the
+// repo's boxes and keeps everything, and no box of it starts until it is unarchived.
 //
-// Not here: Archive, which needs a flag on the repo record and every box start to honour it (plan
-// 2.7), and "Save to this Mac", which needs a route that bundles a box's branch. Both are tracked.
+// Not here: "Save to this Mac", which needs a route that bundles a box's branch. It is tracked.
 const repoEl = document.getElementById("repopage");
 // What the page knows about the repo on screen: its record, its kinds, each box's unpushed answer
 // (by name; absent while asking), what was last said under each setting, and Remove's own state.
 let RP = { id: "", rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+let archiveBusy = false;
 let repoTicket = 0;
 
 function openRepo(id) {
@@ -91,7 +93,7 @@ function renderRepo() {
   const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
-    + `<button type="button" class="btn primary" id="rpnew">New box</button>`
+    + (rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
     + (RP.said.new ? `<span class="rpsaid bad" id="rpnewsaid">${esc(RP.said.new.text)}</span>` : "") + `</div>`;
   html += `<div class="rppage"><div class="rpmain">`;
   html += `<div class="rprow rphead">${["Box", "State", "Branch", "Disk"].map((t, i) => `<span class="lab"${i === 3 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
@@ -111,6 +113,12 @@ function renderRepo() {
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="the remote's default" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
     html += `<div class="rpshead rpsub">Removing</div>`;
+    const a = repoArchive(rec, rows);
+    const asaid = RP.said.archive;
+    html += `<div class="rpset" data-row="archive"><div class="rpsk"><span class="rpsl">${a.archived ? "Archived" : "Archive"}</span>`
+      + `<button type="button" class="btn" id="rparchive"${archiveBusy ? " disabled" : ""}>${esc(archiveBusy ? (a.archived ? "Unarchiving…" : "Archiving…") : a.button)}</button></div>`
+      + `<span class="rpwhen" id="rparchivesays">${esc(a.says)}</span>`
+      + `<div class="rpsaid${asaid && asaid.tone ? ` ${asaid.tone}` : ""}" data-said="archive" aria-live="polite">${esc((asaid && asaid.text) || "")}</div></div>`;
     html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
       + `<span class="rpwhen">First lists the boxes it deletes and the unpushed work they would lose.</span></div>`;
   }
@@ -145,6 +153,7 @@ function renderRepoRemove() {
     + `<div class="rpsaid bad" id="rprmsaid" aria-live="polite">${esc(RP.rm.said)}</div></div>`
     + `<div class="rpcfoot"><span class="dim" id="rprmfoot">${esc(r.foot)}</span><span class="grow"></span>`
     + `<button type="button" class="btn quiet" data-rm="recheck">Check again</button>`
+    + (RP.rec && !RP.rec.archived ? `<button type="button" class="btn" data-rm="archive" title="${esc(repoArchive(RP.rec, rows).says)}">Archive instead</button>` : "")
     + `<button type="button" class="btn" data-rm="close">Keep ${esc(id)}</button>`
     + `<button type="button" class="btn danger" id="rprmgo"${armed ? "" : " disabled"}>${esc(RP.rm.busy ? "Removing…" : r.button)}</button></div></div>`;
 }
@@ -190,6 +199,7 @@ document.addEventListener("click", e => {
   if (!over) return;
   if (e.target === over || e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
   if (e.target.closest('[data-rm="recheck"]')) { askRepoLosses(RP.id).then(renderRepoRemove); return; }
+  if (e.target.closest('[data-rm="archive"]')) { closeRepoRemove(); archiveRepoNow(true); return; }
   const push = e.target.closest("[data-push]");
   if (push) { repoAskPush(push.dataset.push); return; }
   if (e.target.closest("#rprmgo")) removeRepoNow();
@@ -205,6 +215,33 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") { e.preventDefault(); closeRepoRemove(); }
   else if (e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
 });
+
+// ---------- Archive (SKEIN-1657) ----------
+// The flag is written and the running boxes stopped by the server; this redraws from its answer
+// and says which boxes stopped, or which would not.
+async function archiveRepoNow(on) {
+  const id = RP.id;
+  if (!id || archiveBusy) return;
+  archiveBusy = true; RP.said.archive = null;
+  renderRepo();
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/archive`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archived: on }),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+    const d = await r.json().catch(() => ({}));
+    if (RP.id !== id) return;
+    if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived };
+    const stopped = (d.stopped || []).length ? ` Stopped ${d.stopped.join(", ")}.` : "";
+    const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
+    RP.said.archive = { text: `${on ? "Archived." : "Unarchived."}${stopped}${warn}`, tone: warn ? "bad" : "ok" };
+  } catch (e) {
+    RP.said.archive = { text: `Not ${on ? "archived" : "unarchived"}: ${e.message}`, tone: "bad" };
+  }
+  archiveBusy = false;
+  renderRepo();
+  await Promise.all([loadBoxes(), loadRepos()]);
+}
 
 // ---------- saving a setting ----------
 async function saveRepoSetting(key, body) {
@@ -244,6 +281,7 @@ if (repoEl) {
     const restart = e.target.closest("[data-restart]");
     if (restart) { restartFromRepo(restart.dataset.restart, restart); return; }
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
+    if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
     if (e.target.closest("#rprm")) {
       RP.rm = { open: true, typed: "", busy: false, said: "" };
       renderRepoRemove();
