@@ -456,7 +456,7 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
     // for every grant below before the placed token was looked at.
     std::fs::write(
         home.join("repos.json"),
-        br#"[{"id":"web","source":"https://github.com/acme/web.git","identity":"me"}]"#,
+        br#"[{"id":"web","source":"https://github.com/acme/web.git","store":"/nonexistent","agent":"claude","identity":"me"}]"#,
     )
     .unwrap();
     std::fs::write(
