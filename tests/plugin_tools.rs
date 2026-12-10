@@ -177,6 +177,14 @@ impl Box_ {
             .unwrap_or_else(|| panic!("no text in {}", replies[0]));
         serde_json::from_str(text).unwrap()
     }
+
+    /// `skein_resources` with `by` (and `n`): the listing it gives under `top` (SKEIN-1611).
+    fn top(&self, box_name: &str, args: Value) -> Value {
+        let got = self.call(box_name, "skein_resources", args);
+        got.get("top")
+            .cloned()
+            .unwrap_or_else(|| panic!("no top in {got}"))
+    }
 }
 
 fn pids(top: &Value) -> Vec<u64> {
@@ -190,8 +198,8 @@ fn pids(top: &Value) -> Vec<u64> {
     v
 }
 
-/// **`skein_top` never names a pid outside the box's own cgroup**, however much larger the
-/// processes outside it are.
+/// **`skein_resources` by memory or CPU never names a pid outside the box's own cgroup**, however
+/// much larger the processes outside it are.
 ///
 /// Four processes are in the fake `/proc`, and the two outside the cgroup are the largest by both
 /// memory and CPU, so a list drawn from all of `/proc` puts them first. The PID namespace is shared
@@ -222,7 +230,7 @@ fn top_never_names_a_pid_outside_the_boxs_cgroup() {
     }
 
     for by in ["memory", "cpu"] {
-        let top = b.call("example", "skein_top", json!({"by": by, "n": 50}));
+        let top = b.top("example", json!({"by": by, "n": 50}));
         assert_eq!(pids(&top), vec![100, 101], "by {by}: {top}");
         assert_eq!(top["processes_in_box"], 2, "{top}");
         // Largest first, within the box.
@@ -230,11 +238,11 @@ fn top_never_names_a_pid_outside_the_boxs_cgroup() {
     }
 
     // SKEIN_BOX is a variable a box sets; it does not choose the cgroup.
-    let top = b.call("neighbour", "skein_top", json!({"by": "memory"}));
+    let top = b.top("neighbour", json!({"by": "memory"}));
     assert_eq!(pids(&top), vec![100, 101], "{top}");
 }
 
-/// **A box whose processes are in its leaf and its jobs' cgroups is still one box to `skein_top`**
+/// **A box whose processes are in its leaf and its jobs' cgroups is still one box to `top`**
 /// (SKEIN-1419): the server runs in the leaf, `skein/<box>/box`, a heavy job's processes in
 /// `skein/<box>/job-<id>`, and the box's own `cgroup.procs` is empty.
 ///
@@ -258,7 +266,7 @@ fn top_counts_a_boxs_leaf_and_its_jobs_as_the_box() {
     b.process(100, 101, 2_000, 50, "cargo build");
     b.process(101, 1, 1_000, 10, "node server.js");
     b.process(200, 1, 900_000, 90_000, "the neighbour's build");
-    let top = b.call("example", "skein_top", json!({"by": "memory", "n": 50}));
+    let top = b.top("example", json!({"by": "memory", "n": 50}));
     assert_eq!(pids(&top), vec![100, 101], "{top}");
     assert_eq!(top["processes_in_box"], 2, "{top}");
 }
@@ -283,14 +291,14 @@ fn outside_a_box_cgroup_top_lists_nothing() {
     b.process(200, 1, 900_000, 90_000, "the neighbour's build");
     for cg in ["/user.slice", "/skein/containers", "/skein"] {
         b.in_cgroup(cg);
-        let top = b.call("example", "skein_top", json!({"by": "memory"}));
+        let top = b.top("example", json!({"by": "memory"}));
         assert!(top.get("processes").is_none(), "in {cg}: {top}");
         assert_eq!(top["error"], "not-in-a-box-cgroup", "in {cg}: {top}");
     }
 }
 
 /// **Each process says how old it is and whether it has a parent**, which is what (3) points the
-/// agent at: "`skein_top` lists the ones with no parent."
+/// agent at: "`skein_resources` with `by: "memory"` lists the ones with no parent."
 ///
 /// What would make it fail: `parentless` computed from anything but the ppid in `stat`, the
 /// age read from the wrong field (start time is field 22, in clock ticks since boot), or the
@@ -306,11 +314,11 @@ fn top_says_which_processes_have_no_parent_and_how_old_they_are() {
     b.process(100, 101, 3_000, 5, "child");
     b.process(101, 555, 2_000, 5, "parent");
     b.process(102, 1, 1_000, 5, "orphan");
-    let top = b.call("example", "skein_top", json!({"by": "memory", "n": 1}));
+    let top = b.top("example", json!({"by": "memory", "n": 1}));
     assert_eq!(top["processes_in_box"], 3, "{top}");
     assert_eq!(top["parentless_in_box"], 1, "{top}");
     assert_eq!(top["processes"].as_array().unwrap().len(), 1, "{top}");
-    let all = b.call("example", "skein_top", json!({"by": "memory"}));
+    let all = b.top("example", json!({"by": "memory"}));
     let orphan = all["processes"]
         .as_array()
         .unwrap()
@@ -744,6 +752,65 @@ fn resources_returns_the_signal_file() {
     fs::remove_file(b.at("state/signals/resources.json")).unwrap();
     let got = b.call("example", "skein_resources", json!({}));
     assert_eq!(got["error"], "no-signal-file", "{got}");
+}
+
+/// **`skein_resources` with `by` is the signal file and, under `top`, the box's largest users of
+/// it** (SKEIN-1611): one tool says what the box is using and what it is asked to give back.
+///
+/// What would make it fail: `by` answered with the listing alone (the asks are gone), the signal
+/// file rewritten around it, `n` not reaching the listing, or a `by` it does not know answered
+/// with a listing instead of refused.
+#[test]
+fn resources_by_adds_the_listing_beside_the_signal_file() {
+    let b = Box_::new("skein-tools-it-resources-by");
+    let file = json!({"at":"2026-09-24T10:00:00Z","asks":[{"kind":"memory","crossing_id":"c-2"}],
+                      "pids":7000});
+    b.put("state/signals/resources.json", &file.to_string());
+    b.in_cgroup("/skein/example");
+    b.put(
+        "root/sys/fs/cgroup/skein/example/cgroup.procs",
+        "100\n101\n",
+    );
+    b.process(100, 1, 2_000, 50, "cargo build");
+    b.process(101, 1, 1_000, 10, "node server.js");
+
+    let mut got = b.call(
+        "example",
+        "skein_resources",
+        json!({"by": "memory", "n": 1}),
+    );
+    let top = got.as_object_mut().unwrap().remove("top").expect("no top");
+    assert_eq!(got, file, "the signal file beside the listing");
+    assert_eq!(top["by"], "memory", "{top}");
+    assert_eq!(top["processes_in_box"], 2, "{top}");
+    assert_eq!(pids(&top), vec![100], "n reaches the listing: {top}");
+
+    let got = b.call("example", "skein_resources", json!({"by": "size"}));
+    assert_eq!(got["error"], "by-must-be-memory-cpu-or-disk", "{got}");
+    assert!(
+        got.get("top").is_none() && got.get("asks").is_none(),
+        "{got}"
+    );
+}
+
+/// **`skein_top` still answers, for one release, with the same listing and a line naming
+/// `skein_resources`** (SKEIN-1611): an agent with the old name in its context is not stranded.
+///
+/// What would make it fail: the old name removed (`unknown-tool`), answering with something other
+/// than the listing `skein_resources` gives under `top`, or saying nothing about the new name.
+#[test]
+fn the_old_skein_top_answers_and_points_at_skein_resources() {
+    let b = Box_::new("skein-tools-it-old-top");
+    b.in_cgroup("/skein/example");
+    b.put("root/sys/fs/cgroup/skein/example/cgroup.procs", "100\n");
+    b.process(100, 1, 2_000, 50, "cargo build");
+    let (old, said) = b.call_said("example", "skein_top", json!({"by": "cpu"}));
+    assert_eq!(old, b.top("example", json!({"by": "cpu"})), "{old}");
+    assert_eq!(pids(&old), vec![100], "{old}");
+    assert!(
+        said.contains("skein_resources with by") && said.contains("next release"),
+        "{said:?}"
+    );
 }
 
 /// **The server speaks MCP over stdio**: it answers `initialize`, is silent on a notification,
@@ -1871,8 +1938,8 @@ fn paths_are_mapped_to_the_boxs_view_and_a_foreign_list_is_refused() {
     assert!(!c.root.join("home/.cache/pip").exists());
 }
 
-/// **`skein_top` by disk shows what the box is charged for, by kind, and the repo's shared cache on
-/// a line of its own that is not counted against the box** (SKEIN-1356).
+/// **`skein_resources` by disk shows what the box is charged for, by kind, and the repo's shared
+/// cache on a line of its own that is not counted against the box** (SKEIN-1356).
 ///
 /// What would make it fail: by-disk reading only the checkout (no `cleanable`), the shared cache
 /// folded into the box's kinds, or its line claiming it counts against the box.
@@ -1881,7 +1948,7 @@ fn top_by_disk_shows_the_box_and_the_shared_cache_apart() {
     let b = Box_::new("skein-tools-it-clean-top");
     let c = Cleanable::plant(&b);
     c.listed(&b, &c.root, (1, 0), Some(stamp_ago(600)));
-    let top = b.call("web-main", "skein_top", json!({"by": "disk"}));
+    let top = b.top("web-main", json!({"by": "disk"}));
     assert_eq!(top["charged_mb"], 2048, "{top}");
     let kinds = &top["cleanable"]["bytes_by_kind"];
     assert_eq!(kinds["download cache"], 4096, "{top}");
@@ -1898,7 +1965,7 @@ fn top_by_disk_shows_the_box_and_the_shared_cache_apart() {
     );
 }
 
-/// **The repo's CI build output is listed as the repo's, on its own line in `skein_top`, and is
+/// **The repo's CI build output is listed as the repo's, on its own line in `top`, and is
 /// never safe to remove while a skein-job runs or waits in the box** (SKEIN-1476). skein lists it
 /// under `repo CI output`; the box's charged kinds leave it out. Three ways a job is seen: skein's
 /// view says one is `granted` (running) or `waiting` (queued), or the box's job lock is in
@@ -1906,7 +1973,7 @@ fn top_by_disk_shows_the_box_and_the_shared_cache_apart() {
 ///
 /// What would make it fail: the listing treating the kind as build output (it is then safe while
 /// a job runs), reading only the lock or only the view (the case the other source covers comes back
-/// safe), or `skein_top` folding it into the box's kinds. Watched, in `bin/skein-mcp`: with the
+/// safe), or `top` folding it into the box's kinds. Watched, in `bin/skein-mcp`: with the
 /// listing's busy-job branch removed, the granted case read safe_now true; with the job check's
 /// loop over the view skipped, so did the granted case (the lock was free); with its lock check
 /// answering no, the lock case did; with the box's own rows keeping the CI rows, `bytes_by_kind`
@@ -1976,8 +2043,8 @@ fn ci_output_is_the_repos_and_never_safe_while_a_job_runs() {
     let r = row(&b.call("web-main", "skein_clean", json!({})));
     assert_eq!(r["safe_now"], false, "lock held: {r}");
 
-    // skein_top: its own line, out of the box's charged kinds.
-    let top = b.call("web-main", "skein_top", json!({"by": "disk"}));
+    // skein_resources by disk: its own line, out of the box's charged kinds.
+    let top = b.top("web-main", json!({"by": "disk"}));
     assert!(
         top["cleanable"]["bytes_by_kind"]
             .get("repo CI output")
@@ -2057,13 +2124,13 @@ fn tools_listed(b: &Box_, c: &Cleanable, checked_ago: i64) -> std::path::PathBuf
 ///
 /// skein looks at every process on the machine and says which versions are open; this box also
 /// looks at its own processes, for the minutes since skein last did. The area's size is on
-/// `skein_top`'s disk line, counted against no box.
+/// `skein_resources`' disk line, counted against no box.
 ///
 /// What would make it fail: ignoring skein's `open` (Python is removed); not looking at this box's
 /// own processes (Node is removed); trusting an old look (the first Rust removal goes through);
 /// a read-only directory not made writable before it is emptied (Go is reported not removed); a
 /// version's `rel` with `..` in it taken as given (the escape is listed); or the area missing from
-/// `skein_top`.
+/// `skein_resources` by disk.
 #[test]
 fn an_unused_tool_version_is_removed_only_while_nothing_has_it_open() {
     let b = Box_::new("skein-tools-it-clean-tools");
@@ -2136,7 +2203,7 @@ fn an_unused_tool_version_is_removed_only_while_nothing_has_it_open() {
     assert!(area.join("go/pkg/mod/golang.org").exists());
     assert!(b.at("outside/keep/precious").exists());
 
-    let top = b.call("web-main", "skein_top", json!({"by": "disk"}));
+    let top = b.top("web-main", json!({"by": "disk"}));
     let tools = &top["repo_tools"];
     assert_eq!(tools["bytes"], 5 * 1024 * 1024 * 1024u64, "{top}");
     assert_eq!(tools["counted_against_this_box"], false, "{top}");

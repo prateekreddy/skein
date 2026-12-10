@@ -281,7 +281,8 @@ pub struct Signals {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updates: Vec<Update>,
     /// What in this box can be removed and made again, for the plugin's `skein_clean` and
-    /// `skein_top` (SKEIN-1356). Absent when skein has not listed it.
+    /// `skein_resources` with `by: "disk"` (SKEIN-1356, SKEIN-1611). Absent when skein has not
+    /// listed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clean: Option<CleanList>,
     /// This box's ask for a bigger disk allowance and the owner's answer to it (SKEIN-1425), as
@@ -1321,8 +1322,9 @@ pub fn with_disk_ask(mut s: Signals, ask: Option<DiskAskView>) -> Signals {
 /// **The owner approved these texts on SKEIN-1055, 2026-09-24**, labelled (1a)–(6) in
 /// `feature-wording.md`. Two of the owner's decisions shape them: the `skein_top` and
 /// `skein_resources` sentences were left out until those tools shipped, and are in now that they
-/// have (SKEIN-1059); and the closing "This one command was held so you would see this; the next
-/// will run." stays. Every argument is a number skein measured, with one exception: the disk
+/// have (SKEIN-1059), and `skein_top`'s now name `skein_resources` with `by: "memory"`, the one
+/// tool it folded into (SKEIN-1611); and the closing "This one command was held so you would see
+/// this; the next will run." stays. Every argument is a number skein measured, with one exception: the disk
 /// ask's [`words::clean_hint`] names the box's biggest cleanable items by path (SKEIN-1356), and a
 /// box names its own directories. Only a path of plain characters is named
 /// ([`words::nameable`]), so no name can carry a line break or a sentence of its own into the
@@ -1897,7 +1899,7 @@ mod words {
             hold: format!(
                 "skein: stop processes you no longer need before you start more. This box is being \
                  slowed for memory, {} times a minute, and holds {}; the kernel slows it above {}. \
-                 `skein_top` lists this box's largest processes. {HELD}",
+                 `skein_resources` with `by: \"memory\"` lists this box's largest processes. {HELD}",
                 count(rate),
                 bytes(anon),
                 bytes(high),
@@ -1931,7 +1933,8 @@ mod words {
             hold: format!(
                 "skein: end processes you started and no longer need before you start more. This \
                  box is running {} processes against a limit of {}, and past that nothing in it \
-                 can start a new one. `skein_top` lists the ones with no parent. {HELD}",
+                 can start a new one. `skein_resources` with `by: \"memory\"` lists the ones with \
+                 no parent. {HELD}",
                 count(pids),
                 count(max),
             ),
@@ -2528,8 +2531,8 @@ mod tests {
             files[1].asks[0].hold,
             "skein: end processes you started and no longer need before you start more. This box \
              is running 6,144 processes against a limit of 8,192, and past that nothing in it can \
-             start a new one. `skein_top` lists the ones with no parent. This one command was held \
-             so you would see this; the next will run."
+             start a new one. `skein_resources` with `by: \"memory\"` lists the ones with no \
+             parent. This one command was held so you would see this; the next will run."
         );
         assert_eq!(
             files[2].cleared.get("pids").map(String::as_str),
@@ -2693,8 +2696,8 @@ mod tests {
                     format!(
                         "skein: stop processes you no longer need before you start more. This box \
                          is being slowed for memory, 84 times a minute, and holds 11.2G; the \
-                         kernel slows it above 12.0G. `skein_top` lists this box's largest \
-                         processes. {HELD}"
+                         kernel slows it above 12.0G. `skein_resources` with `by: \"memory\"` \
+                         lists this box's largest processes. {HELD}"
                     ),
                     "skein: before you start, this box is being slowed for memory (84 throttles \
                      a minute) and holds 11.2G; stop processes you no longer need before you \
@@ -2715,8 +2718,8 @@ mod tests {
                     format!(
                         "skein: end processes you started and no longer need before you start \
                          more. This box is running 6,410 processes against a limit of 8,192, and \
-                         past that nothing in it can start a new one. `skein_top` lists the ones \
-                         with no parent. {HELD}"
+                         past that nothing in it can start a new one. `skein_resources` with \
+                         `by: \"memory\"` lists the ones with no parent. {HELD}"
                     ),
                     "skein: before you start, this box is running 6,410 of its 8,192 processes; \
                      end the ones you no longer need. `skein_resources` shows where this box \
