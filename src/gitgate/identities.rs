@@ -20,10 +20,11 @@
 //! migrated sees what it always saw; and a write before that point migrates first, so nothing
 //! stored in `github-pats.json` is lost by writing the new file.
 //!
-//! Which credential a box is given for a repository is still [`credential_for`]'s answer, in the
-//! order it always had: the first token ticked for the repository, then the App ([`mint_token`]).
-//! The order inside an identity changes with SKEIN-1600; choosing by the repository's identity
-//! with SKEIN-2.3's item. What this file adds is the record those will read.
+//! Which credential a box is given for a repository is chosen by the repository's identity
+//! ([`repo_identity`], SKEIN-1600): only that identity's credentials, the App first when it owns
+//! the App, its token ticked for the repository as the fallback ([`mint_token_from`]). A
+//! repository in no identity keeps the order it always had: the first token ticked for it, then
+//! the App.
 
 use super::*;
 
@@ -433,6 +434,78 @@ fn app_owner() -> Option<String> {
         .pointer("/owner/login")?
         .as_str()
         .map(str::to_string)
+}
+
+/// Whose repository `slug` is, as its registry entry says (`Repo::identity`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RepoIdentity {
+    /// No registered repository has this slug, or none of those that do has been given an
+    /// identity. Every credential is a candidate, in the order the file holds them, as before
+    /// identities existed.
+    Unassigned,
+    /// The identity the owner assigned. Only its credentials are candidates.
+    Assigned(Identity),
+    /// An identity is recorded, but `identities.json` holds none with that id (removed, or the file
+    /// hand-edited). Nothing is a candidate: acting with another identity's credential is exactly
+    /// what the assignment rules out.
+    Unknown(String),
+}
+
+impl RepoIdentity {
+    /// Does this identity hold the GitHub App, so that the App is tried before its tokens
+    /// (SKEIN-1600)? Never for an unassigned repository, whose order stays token first.
+    pub fn owns_app(&self) -> bool {
+        match self {
+            RepoIdentity::Assigned(i) => i.credentials.iter().any(|c| c.id == APP_CREDENTIAL_ID),
+            _ => false,
+        }
+    }
+
+    /// How a sentence names it: the owner's name for it, else its id.
+    pub fn named(&self) -> String {
+        match self {
+            RepoIdentity::Unassigned => String::new(),
+            RepoIdentity::Assigned(i) if !i.name.trim().is_empty() => i.name.trim().to_string(),
+            RepoIdentity::Assigned(i) => i.id.clone(),
+            RepoIdentity::Unknown(id) => id.clone(),
+        }
+    }
+}
+
+/// The identity repository `slug` belongs to, read fresh: the first registered repository with
+/// this slug that has one. An unreadable `identities.json` answers [`RepoIdentity::Unassigned`],
+/// because every caller then reads the credentials too, and [`write_credentials`] already says
+/// once that the file is unreadable and hands out nothing.
+pub fn repo_identity(slug: &str) -> RepoIdentity {
+    let recorded = crate::repos::load_repos()
+        .into_iter()
+        .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
+        .find_map(|r| r.identity.filter(|id| !id.trim().is_empty()));
+    let Some(id) = recorded else {
+        return RepoIdentity::Unassigned;
+    };
+    match load_identities() {
+        Ok(ids) => match ids.identities.into_iter().find(|i| i.id == id) {
+            Some(found) => RepoIdentity::Assigned(found),
+            None => RepoIdentity::Unknown(id),
+        },
+        Err(_) => RepoIdentity::Unassigned,
+    }
+}
+
+/// The write tokens that may be handed out for `slug`, in order: those ticked for it, with no
+/// problem, **of the repository's own identity** when it has one (SKEIN-1600; one-identity.md:
+/// "a call about a repository of identity A never carries a credential of identity B"), and of
+/// every identity when it has none. Whether a token file is behind each is the caller's to ask.
+pub(super) fn tokens_ticked_for(slug: &str, whose: &RepoIdentity) -> Vec<WriteCredential> {
+    let pool = match whose {
+        RepoIdentity::Unassigned => write_credentials(),
+        RepoIdentity::Assigned(i) => flat_write_tokens(&Identities {
+            identities: vec![i.clone()],
+        }),
+        RepoIdentity::Unknown(_) => Vec::new(),
+    };
+    pool.into_iter().filter(|c| c.covers(slug)).collect()
 }
 
 /// The identity holding stored credential `id`, if one does.
