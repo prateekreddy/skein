@@ -356,22 +356,37 @@ def split_blocks(tail):
 
 
 def depends_on_span(text):
-    """(start, end) of the whole `depends_on = [...]` statement, brackets balanced across lines."""
+    """(start, end) of the whole `depends_on = [...]` statement, brackets balanced across lines.
+
+    Only the list's own brackets count: a `#` comment is stepped over to its line end and both TOML
+    string forms to their closing quote, as `array_items` does, so a `]` in a per-edge comment or
+    in a quoted name cannot end the statement early (SKEIN-1662).
+    """
     match = DEPENDS_ON.search(text)
     if not match:
         return None
     open_at = text.find("[", match.end())
     if open_at < 0:
         return None
-    depth = 0
-    for i in range(open_at, len(text)):
-        if text[i] == "[":
+    depth, i = 0, open_at
+    while i < len(text):
+        c = text[i]
+        if c == "#":
+            i = text.find("\n", i)
+            if i < 0:
+                return None
+        elif c in "\"'":
+            i += 1
+            while i < len(text) and text[i] != c:
+                i += 2 if c == '"' and text[i] == "\\" else 1
+        elif c == "[":
             depth += 1
-        elif text[i] == "]":
+        elif c == "]":
             depth -= 1
             if depth == 0:
                 end = text.find("\n", i)
                 return match.start(), len(text) if end < 0 else end + 1
+        i += 1
     return None
 
 
@@ -923,6 +938,27 @@ def self_check_merge():
     kept, applied, refused = merge_current(odd, modules | {"zeta"}, edges)
     if kept != odd or not any("Edit it by hand" in line for line in refused):
         wrong("a `depends_on` it cannot edit in place was rewritten instead of refused")
+    # SKEIN-1662: a bracket in a per-edge comment, or in a quoted name, is not the list's own.
+    # Counted as one, the `]` in the comment ended the statement there, the cut did not parse, and
+    # the allow-list was read as empty.
+    bracketed = SELF_CHECK_LISTED.replace("# a note on the same line", "# see [x], it returns]")
+    bracketed = bracketed.replace('  # `util`', '  "odd]name",  # "quoted] in a comment\n  # `util`')
+    span = depends_on_span(bracketed)
+    if span is None or bracketed[span[0] : span[1]].rstrip()[-1] != "]" or bracketed[span[1] :]:
+        wrong("a `]` inside a per-edge comment or a quoted name ended the `depends_on` early")
+    if providers_in(bracketed, span) != {"ai", "config", "util", "odd]name"}:
+        wrong(
+            "a `depends_on` with a `]` in a per-edge comment was read as %r, so the gate would "
+            "report every edge of that module as one nobody allowed (SKEIN-1662)"
+            % sorted(providers_in(bracketed, span))
+        )
+    edges = {("fleet", p) for p in ("ai", "config", "kit", "util", "odd]name")}
+    merged, applied, refused = merge_current(bracketed, modules | {"odd]name"}, edges)
+    if refused or merged != bracketed.replace('  "odd]name"', '  "kit",\n  "odd]name"'):
+        wrong(
+            "adding `kit` to a `depends_on` with a `]` in a per-edge comment was refused or did "
+            "more than insert one line (SKEIN-1662). Got:\n%s" % merged
+        )
 
 
 def self_check():
