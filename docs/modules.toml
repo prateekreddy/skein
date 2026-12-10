@@ -451,12 +451,11 @@ depends_on = [
   # for the bytes instead would make `runtime` depend on `probes`, which already depends on it.
   "probes",
   "repos",
-  # `runtime` for one question, and only to REFUSE with: is this word a runtime skein has an adapter
-  # for (SKEIN-405). The fleet-wide version check reads lines out of a script it ran in the sandbox,
-  # and anything else on that stream parses just as cleanly — `npm ERR! code E404` becomes an offer
-  # to update "npm ERR! code" to "E404" and puts it in the bar. Asked of the registry rather than
-  # written down beside the parser, so a runtime added there is covered without anyone remembering
-  # this. The dependency is one direction only: `runtime` knows nothing about fleets.
+  # `runtime` for the skein plugin a box is given: its files, which `versions::plugin_build`
+  # hashes so a Claude Code test passes only against the plugin of now (SKEIN-1617), and its
+  # directories, which `disk::installed_substrate_dirs` names as skein's own. It once also asked
+  # whether a word was a runtime, to refuse junk in the in-place update's output; that update is
+  # gone (SKEIN-1655). The dependency is one direction only: `runtime` knows nothing about fleets.
   "runtime",
   "sbx",
   # `secret` for the credential this module handles directly: the fleet's kept copy of an agent

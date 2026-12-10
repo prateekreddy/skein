@@ -1,9 +1,10 @@
-# Agent CLIs and Rust toolchains are known versions, rolled out by the owner and applied when idle
+# Agent CLIs and Rust toolchains are known versions, Claude Code rolled out above a floor, a toolchain by the owner, and applied when idle
 
 **Decision.** Every agent CLI (claude-code, codex) and every Rust toolchain a box runs is a version
 skein fetched into the fleet depot, checked and published read-only, and never changed afterwards.
-skein fetches and tests each new CLI version on its own; nothing changes for any box until the owner
-presses "Roll out". A rollout changes what the next start binds. A running box keeps the version it
+skein fetches and tests each new CLI version on its own, and rolls out the newest Claude Code that
+passes (below); a Rust toolchain changes for no box until the owner presses "Roll out". A rollout
+changes what the next start binds. A running box keeps the version it
 started on, shows "restart to apply", and is restarted onto the new one only when it is idle: at its
 first idle moment if it asked for that, otherwise after it has been idle for ten minutes. A working
 box is never restarted. Rust is per repo: a repo whose tree pins a toolchain in `rust-toolchain.toml`
@@ -52,9 +53,9 @@ until it is there, and an entry tested with another TypeScript, or with none, is
 **Decided by.** The project owner (SKEIN-1372), with the coordinator's addition of the same day that
 a box is told about a pending version and may choose its own moment.
 
-**Why.** `skein update-agents` rewrote the npm prefix every box runs from in place, so an update
-changed what running agents executed half-way through a session, with no record of which box ran
-which version (the box-environment design, §3.1). skein's plugin is becoming a Claude Code mod
+**Why.** The agent-CLI update command skein had before this rewrote the npm prefix every box runs
+from in place, so an update changed what running agents executed half-way through a session, with
+no record of which box ran which version (the box-environment design, §3.1). skein's plugin is becoming a Claude Code mod
 (SKEIN-1358), and a mod has to be tested against the exact CLI the boxes run, which needs that CLI to
 be one known version rather than whatever the prefix holds today. Restarting a box mid-turn loses
 work, and an agent between tasks knows better than a heuristic when it is free.
@@ -95,6 +96,8 @@ TypeScript: `the_ci_typescript_pin_is_the_fleets_pin`,
 `the_mod_check_is_given_the_pinned_tsc` (`src/fleet/versions.rs`);
 `a_claude_entry_waits_for_its_typescript_and_is_retested_when_it_arrives` and the `tsc` the planted
 check of `a_rolled_out_cli_is_read_only_in_every_box` runs (`tests/fleet_launch/versions.rs`); the
-TypeScript row of `tests/ui/updatepane.mjs`. Retiring
-`skein update-agents` is not done yet: it still exists, and still writes the sandbox's own prefix,
-which a box runs only for a CLI with nothing rolled out.
+TypeScript row of `tests/ui/updatepane.mjs`. No press for Claude Code:
+`the_view_names_claudes_floor_and_offers_a_press_only_for_rust` (`src/fleet/versions.rs`),
+`a_press_is_refused_for_claude_and_kept_for_rust` (`src/bin/skein-server/versions.rs`) and the
+Claude Code row of `tests/ui/updatepane.mjs`. The in-place update command, its three routes and the
+cockpit's control for it are gone (SKEIN-1655).

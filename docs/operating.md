@@ -170,21 +170,17 @@ runs `claude --continue` inside a new tmux session.
 runtime's native updater first, on every session start — 1.9–3.2 s, and it failed every time,
 because the CLI is root-owned in the sandbox and a box maps only its own uid, so npm cannot write
 it and the error was swallowed. `shell_and_attach_argv_differ` asserts the absence, which is the
-only way anyone would notice it coming back short of timing a box. Moving the version is
-`skein update-agents` (SKEIN-404) — one command, run where sudo works, printing what actually
-moved (`claude: 1.2.3 -> 1.2.9`) rather than "done".
+only way anyone would notice it coming back short of timing a box.
 
-**A running agent keeps the CLI it started with**, so an install moves no box until its next
-session. After one, Settings → Update lists the boxes still on the old version (SKEIN-1070): the
-install records when it finished and what moved, in `agent-installs.json` under `$SKEIN_HOME`, and
-the pane compares each running box's agent start time with that record — "3 boxes are still running
-claude 2.1.278 and move to 2.1.280 at their next session". A box whose agent is `waiting` gets one
-restart button of its own and a working box gets none; there is no "restart all" (SKEIN-1071). The
-press ends the box's agent session and opens it again with the runtime's resume command, so the
-conversation comes back and nothing is sent to it. The server reads the box's turn state again when
-the button is pressed and refuses a box that has started working since the list was drawn. Ending
-the session hangs up its terminal, which stops the agent and whatever it runs there; a process that
-ignores the hangup (`nohup`) or left the session (`setsid`) keeps running.
+**A newer Claude Code rolls out by itself** (SKEIN-1617). skein fetches npm's newest into the fleet
+depot, tests it against its own mod, and makes the newest version that passes the one boxes start
+on; `src/claude-code.version` is the floor, the oldest version allowed, moved by a reviewed commit.
+A running box keeps the CLI it started with, shows "restart to apply", and is restarted onto the
+new one only when it is truly idle, with its conversation reopened. Settings → Update shows each
+version, its tests and the boxes waiting to move; it offers "Roll out" only for a Rust toolchain.
+The decision is `docs/decisions/versions-roll-out-when-idle.md`. Nothing installs a newer CLI into
+the sandbox's own npm prefix any more: the in-place update and its per-box restart button were
+removed (SKEIN-1655).
 
 tmux is deliberately invisible: its status bar is disabled, mouse/copy scrolling is enabled, and
 pane history is enlarged.
