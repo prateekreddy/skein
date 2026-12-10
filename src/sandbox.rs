@@ -1009,8 +1009,9 @@ fn agent_session_shell(
     } else {
         String::new()
     };
-    let instruction = agent_instruction_setup(runtime);
-    let command = crate::runtime::for_box(command, name);
+    let plugin = crate::runtime::box_plugin();
+    let instruction = agent_instruction_setup(runtime, &plugin);
+    let command = crate::runtime::for_box_with(command, name, &plugin);
     let command = guarded_agent_command(agent, &command);
     // Every `tmux` below is this box's server, socket-qualified because the sandbox is shared: session
     // names are identical across boxes, so without the socket two boxes would both find a live

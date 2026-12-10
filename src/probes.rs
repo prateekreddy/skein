@@ -165,7 +165,7 @@ pub fn start_invocations() -> Vec<(&'static str, String)> {
     vec![
         (
             "the attach shell's guide refresh",
-            crate::runtime::agent_instruction_setup(claude),
+            crate::runtime::agent_instruction_setup(claude, &crate::runtime::box_plugin()),
         ),
         (
             "the attach shell's screen observer",
