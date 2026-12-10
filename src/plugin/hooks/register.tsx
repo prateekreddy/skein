@@ -34,6 +34,12 @@ import { register as band, onStart as bandStart, onTurnComplete as bandTurnCompl
 import { register as guide, onTurnComplete as guideTurnComplete } from './guide'
 import { register as identity, onStart as identityStart } from './identity'
 import { register as keeper, onStart as keeperStart } from './keeper'
+import {
+  register as permask,
+  onStart as permaskStart,
+  onToolCall as permaskToolCall,
+  onTurnComplete as permaskTurnComplete,
+} from './permask'
 import { register as tracker, onStart as trackerStart, onTurnComplete as trackerTurnComplete } from './tracker'
 import { onStart as wakeStart, onTurnComplete as wakeTurnComplete, onTurnStart as wakeTurnStart } from './wake'
 
@@ -42,6 +48,7 @@ export const register: Register = on => {
   attention(on)
   band(on)
   keeper(on)
+  permask(on)
   guide(on)
   tracker(on)
 
@@ -51,6 +58,7 @@ export const register: Register = on => {
     await quietly(attentionStart($, e))
     await quietly(bandStart($, e))
     await quietly(keeperStart($, e))
+    await quietly(permaskStart($, e))
     await quietly(trackerStart($, e))
     await quietly(wakeStart($, e))
 
@@ -66,6 +74,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     await quietly(attentionTurnComplete($, e))
+    await quietly(permaskTurnComplete($, e))
     await quietly(bandTurnComplete($, e))
     await quietly(guideTurnComplete($, e))
     await quietly(trackerTurnComplete($, e))
@@ -77,6 +86,7 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const answered = await next(e)
     await quietly(attentionToolCall($, e, next.origin))
+    await quietly(permaskToolCall($, e))
 
     return answered
   }).catch(($, e, next) => next(e))
