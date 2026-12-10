@@ -467,6 +467,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // A box's questions for its owner, and the answer to one (SKEIN-1061).
         .route("/api/fleet/asks", get(api_asks))
         .route("/api/fleet/asks/:id", post(api_ask_answer))
+        // A Claude Code permission prompt carried out of a box, answered from the Inbox (SKEIN-1592).
+        .route("/api/fleet/permissions/:id", post(api_permission_answer))
         .route("/api/fleet/git-grants", get(api_git_grants))
         .route("/api/fleet/git-grants/:id", post(api_git_grant_decide))
         .route(
@@ -1574,6 +1576,12 @@ mod cockpit_routes {
                 "GET",
                 "no caller at all; the pane opens on the merged /api/review. SKEIN-327 is the \
                  owner's keep-or-delete call, and SKEIN-252 no longer depends on the answer",
+            ),
+            (
+                "/api/fleet/permissions/:id",
+                "POST",
+                "the Inbox's answer to a permission prompt (SKEIN-1592); the server half landed \
+                 first, and the Inbox row's three buttons are wired by the lane that owns the page",
             ),
             (
                 "/api/machine/doorstep",

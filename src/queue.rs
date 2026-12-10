@@ -83,6 +83,10 @@ pub enum Source {
     /// A box asking for a bigger disk allowance (`crate::diskask`), approved or denied on the row
     /// itself: there is no panel for it, and the box-settings field is the same setting.
     Disk,
+    /// A Claude Code permission prompt open in a box's terminal, carried out by skein's plugin
+    /// (`crate::permask`), answered on the row itself: allow once, allow always, or deny. The
+    /// terminal can still answer it, and whichever answers first is the answer.
+    Permission,
 }
 
 /// One thing waiting on you.
@@ -135,6 +139,27 @@ pub struct Row {
     /// every other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<DiskRef>,
+    /// What a permission prompt's answer sends back, and what its row shows beyond the headline.
+    /// Absent on every other row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionRef>,
+}
+
+/// The permission prompt a row was drawn from (`permask::Prompt`), for the row's three buttons.
+///
+/// `tool`, `input` and `rules` are echoed back **unchanged** in the answer
+/// (`POST /api/fleet/permissions/:id`): the answer is refused unless they are what the box's ask
+/// says now, and the plugin applies it only when they are what the engine is asking about.
+/// `rule_lines` is how the rules read, for "Always allow" to say what it saves; empty means the
+/// engine offered no rule, and the row offers no "always".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PermissionRef {
+    pub tool: String,
+    pub input: serde_json::Value,
+    pub rules: Vec<serde_json::Value>,
+    pub rule_lines: Vec<String>,
+    /// The subagent whose call it is; empty for the main conversation.
+    pub agent: String,
 }
 
 /// The ask a disk row was drawn from, echoed back by its buttons (`diskask::decide`).
@@ -241,6 +266,7 @@ pub fn who_needs_you() -> Vec<Row> {
             fix: check.fix.clone(),
             blocked: String::new(),
             disk: None,
+            permission: None,
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -256,17 +282,19 @@ pub fn who_needs_you() -> Vec<Row> {
     // The decision inbox: every request a box made of you, in the same list and ranked by the same
     // comparator. Each of the three reads its queue through the function its own panel reads, so
     // the inbox and the panel cannot disagree about what is waiting.
-    let (asks, packages, writes, disks) =
+    let (asks, packages, writes, disks, prompts) =
         lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {
             (
                 crate::asks::fleet_asks(),
                 crate::substrate::fleet_requests(),
                 crate::gitgate::fleet_requests(),
                 crate::diskask::with_figures(crate::diskask::fleet_asks()),
+                crate::permask::fleet_prompts(),
             )
         });
     rows.extend(decisions(asks, packages, writes, &repo_of));
     rows.extend(disk_decisions(disks, &repo_of));
+    rows.extend(permission_decisions(prompts, &repo_of));
 
     for repo in crate::repos::load_repos() {
         if !repo.review_queue {
@@ -296,6 +324,7 @@ pub fn who_needs_you() -> Vec<Row> {
                 fix: String::new(),
                 blocked: String::new(),
                 disk: None,
+                permission: None,
                 why: String::new(),
                 id: String::new(),
                 asked: String::new(),
@@ -328,6 +357,7 @@ type DecisionLists = (
     Vec<crate::substrate::Request>,
     Vec<crate::gitgate::Request>,
     Vec<DiskAsk>,
+    Vec<crate::permask::Prompt>,
 );
 
 /// A disk ask with the two figures its row prints (`diskask::with_figures`).
@@ -354,7 +384,43 @@ pub(crate) fn disk_decisions(asks: Vec<DiskAsk>, repo_of: &HashMap<String, Strin
             id: a.id.clone(),
             asked: a.asked,
             disk: Some(DiskRef { id: a.id, mb: a.mb }),
+            permission: None,
             name: a.box_name,
+        })
+        .collect()
+}
+
+/// One row per permission prompt the Inbox can answer now (`permask::fleet_prompts`, which already
+/// dropped a dead session's, an answered one and one over the cap). [`Need::You`]: the box's turn
+/// is stopped on it until somebody answers, here or in its terminal.
+pub(crate) fn permission_decisions(
+    prompts: Vec<crate::permask::Prompt>,
+    repo_of: &HashMap<String, String>,
+) -> Vec<Row> {
+    prompts
+        .into_iter()
+        .map(|p| Row {
+            source: Source::Permission,
+            need: Need::You,
+            repo: repo_of.get(&p.box_name).cloned().unwrap_or_default(),
+            headline: p.headline(),
+            state: "waiting".into(),
+            waiting_secs: seconds_since(&p.asked),
+            url: format!("/#box={}", p.box_name),
+            fix: String::new(),
+            blocked: String::new(),
+            why: String::new(),
+            disk: None,
+            permission: Some(PermissionRef {
+                rule_lines: p.rule_lines(),
+                tool: p.tool,
+                input: p.input,
+                rules: p.rules,
+                agent: p.agent,
+            }),
+            id: p.id,
+            asked: p.asked,
+            name: p.box_name,
         })
         .collect()
 }
@@ -419,6 +485,7 @@ fn box_row(view: &BoxView) -> Row {
         fix: String::new(),
         blocked: view.blocked_kind.clone(),
         disk: None,
+        permission: None,
         why: String::new(),
         id: String::new(),
         asked: String::new(),
@@ -461,6 +528,7 @@ pub(crate) fn decisions(
                 fix: String::new(),
                 blocked: String::new(),
                 disk: None,
+                permission: None,
                 why: String::new(),
                 id: a.id,
                 asked: a.asked,
@@ -482,6 +550,7 @@ pub(crate) fn decisions(
                 fix: String::new(),
                 blocked: String::new(),
                 disk: None,
+                permission: None,
                 why: r.why,
                 id: r.id,
                 asked: r.asked,
@@ -499,6 +568,7 @@ pub(crate) fn decisions(
         fix: String::new(),
         blocked: String::new(),
         disk: None,
+        permission: None,
         why: r.reason,
         id: r.id,
         asked: r.asked,
@@ -538,6 +608,7 @@ mod tests {
             fix: String::new(),
             blocked: String::new(),
             disk: None,
+            permission: None,
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -567,6 +638,7 @@ mod tests {
             fix: String::new(),
             blocked: String::new(),
             disk: None,
+            permission: None,
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -1040,6 +1112,49 @@ mod tests {
             3,
             "a forgotten value was served"
         );
+    }
+
+    /// **A permission prompt is one row that needs you, carrying everything its answer echoes.**
+    ///
+    /// What would make it fail: the row drawn as another source, a need other than `You`, or its
+    /// `permission` missing the tool, input or rules the answer route compares, or the rule lines
+    /// "Always allow" names.
+    #[test]
+    fn a_permission_prompt_is_one_row_with_what_its_answer_echoes() {
+        let p = crate::permask::Prompt {
+            id: "toolu_1".into(),
+            box_name: "web-main".into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "git push"}),
+            rules: vec![serde_json::json!({"type": "addRules", "behavior": "allow",
+                "rules": [{"toolName": "Bash", "ruleContent": "git push:*"}],
+                "destination": "localSettings"})],
+            asked: "2026-12-10T12:00:00Z".into(),
+            ..Default::default()
+        };
+        let repo_of = HashMap::from([("web-main".to_string(), "skein".to_string())]);
+        let rows = permission_decisions(vec![p.clone()], &repo_of);
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!((r.source, r.need), (Source::Permission, Need::You));
+        assert_eq!(
+            (r.name.as_str(), r.id.as_str(), r.repo.as_str()),
+            ("web-main", "toolu_1", "skein")
+        );
+        assert_eq!(r.headline, "Bash: git push");
+        assert_eq!(
+            r.permission,
+            Some(PermissionRef {
+                tool: p.tool,
+                input: p.input,
+                rules: p.rules,
+                rule_lines: vec!["allow Bash(git push:*)".into()],
+                agent: String::new(),
+            })
+        );
+        let json = serde_json::to_value(r).unwrap();
+        assert_eq!(json["source"], "permission");
+        assert_eq!(json["permission"]["input"]["command"], "git push");
     }
 
     impl Row {
