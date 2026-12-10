@@ -342,7 +342,7 @@ depends_on = []
 depends_on = []
 
 [current.board]
-depends_on = ["diff", "fleet", "gitgate", "place", "registry", "repos", "runtime", "sbx", "signals", "tracking", "util"]
+depends_on = ["diff", "fleet", "place", "registry", "repos", "runtime", "sbx", "signals", "tracking", "util"]
 
 [current.boxfile]
 # Nothing: it opens a file a box wrote and reads it, and knowing whose file it is belongs to the
