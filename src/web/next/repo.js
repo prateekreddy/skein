@@ -1,0 +1,279 @@
+// ---------- a repo's page (SKEIN-1604, screen 4; Remove is screen 11) ----------
+//
+// Its boxes with branch, what each has not pushed and its disk; its settings, each saying when it
+// takes effect (cockpit/src/repopage.mjs's `REPO_SETTING_WHEN`); and Remove, which says what goes
+// before it is pressed. The routes are the existing ones: `GET /api/repos` for the record,
+// `GET /api/repos/<id>/kinds`, `POST /api/repos/<id>/settings` for the base branch and the kinds,
+// `GET /api/boxes/<name>/unpushed` per box, `POST /api/boxes/<name>/restart`, and
+// `DELETE /api/repos/<id>` with `{"name": <typed>}`, which deletes the repo's boxes first and is
+// refused unless the repo's id was typed.
+//
+// Not here: Archive, which needs a flag on the repo record and every box start to honour it (plan
+// 2.7), and "Save to this Mac", which needs a route that bundles a box's branch. Both are tracked.
+const repoEl = document.getElementById("repopage");
+// What the page knows about the repo on screen: its record, its kinds, each box's unpushed answer
+// (by name; absent while asking), what was last said under each setting, and Remove's own state.
+let RP = { id: "", rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+let repoTicket = 0;
+
+function openRepo(id) {
+  if (!id) return;
+  if (RP.id !== id) RP = { id, rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+  go("repo", id);
+  loadRepoPage(id);
+}
+async function loadRepoPage(id) {
+  const ticket = ++repoTicket;
+  renderRepo();
+  let repos = null, kinds = null;
+  try {
+    [repos, kinds] = await Promise.all([
+      readJson("/api/repos"),
+      readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => null),
+    ]);
+  } catch { /* drawn below as not found */ }
+  if (ticket !== repoTicket || RP.id !== id) return;
+  RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
+  RP.kinds = kinds;
+  renderRepo();
+  askRepoLosses(id);
+}
+// Each box asked once per opening, one at a time: a running box answers from inside it, and the
+// page should not ask every box of a large repo at once.
+async function askRepoLosses(id) {
+  const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
+  for (const r of rows) {
+    delete RP.losses[r.name];
+  }
+  renderRepo();
+  for (const r of rows) {
+    let u;
+    try {
+      const resp = await fetch(`/api/boxes/${encodeURIComponent(r.name)}/unpushed`);
+      u = resp.ok ? await resp.json() : { known: false, why: ((await resp.text()) || resp.statusText).trim() };
+    } catch (e) { u = { known: false, why: e.message }; }
+    if (RP.id !== id) return;
+    RP.losses[r.name] = u;
+    renderRepo();
+  }
+}
+
+function repoSettingRow(key, label, control, extra = "") {
+  const said = RP.said[key];
+  return `<div class="rpset" data-row="${key}"><div class="rpsk"><span class="rpsl">${esc(label)}</span>${control}</div>`
+    + `<span class="rpwhen">${esc(REPO_SETTING_WHEN[key] || "")}</span>${extra}`
+    + `<div class="rpsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said="${key}" aria-live="polite">${esc((said && said.text) || "")}</div></div>`;
+}
+function repoKindsControl() {
+  const k = RP.kinds;
+  if (!k || !Array.isArray(k.known)) return `<span class="dim">not read</span>`;
+  const on = new Set(k.chosen || k.detected || []);
+  return `<span class="rpkinds">${k.known.map(x => `<label><input type="checkbox" data-kind="${esc(x)}"${on.has(x) ? " checked" : ""}> ${esc(x)}</label>`).join("")}</span>`;
+}
+function repoRestartLine() {
+  const names = RP.restart.kinds || [];
+  if (!names.length) return "";
+  return `<div class="rprestart" id="rprestart"><span>Still on the old caches until restarted:</span>`
+    + names.map(n => `<button type="button" class="btn" data-restart="${esc(n)}">Restart ${esc(n)}</button>`).join("") + `</div>`;
+}
+
+function renderRepo() {
+  if (!repoEl) return;
+  const id = RP.id;
+  if (!id) { repoEl.innerHTML = ""; return; }
+  const rec = RP.rec;
+  if (rec === false) {
+    repoEl.innerHTML = `<div class="phead"><h1>${esc(id)}</h1></div><div class="note" id="rpnote">skein has no repo called ${esc(id)} any more.</div>`;
+    return;
+  }
+  const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
+  const slug = rec && rec.slug;
+  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
+    + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
+    + `<button type="button" class="btn primary" id="rpnew">New box</button>`
+    + (RP.said.new ? `<span class="rpsaid bad" id="rpnewsaid">${esc(RP.said.new.text)}</span>` : "") + `</div>`;
+  html += `<div class="rppage"><div class="rpmain">`;
+  html += `<div class="rprow rphead">${["Box", "State", "Branch", "Disk"].map((t, i) => `<span class="lab"${i === 3 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
+  html += rows.length ? rows.map(r => {
+    const l = repoBoxLoss(RP.losses[r.name]);
+    return `<div class="rprow" data-row="${esc(r.name)}"><button type="button" class="rpbn" data-box="${esc(r.name)}"><span class="dot ${r.dot}"></span>${esc(r.name)}</button>`
+      + `<span class="rpst">${esc(r.label)}</span>`
+      + `<span class="rpbr"><span class="mono">${esc(r.branch || "—")}</span><span class="rploss ${l.tone}">${esc(l.says)}</span></span>`
+      + `<span class="rpdisk mono">${esc(r.disk)}</span></div>`;
+  }).join("") : `<div class="note">${NX.boxesAt ? "No boxes yet. New box makes one." : "Reading the fleet…"}</div>`;
+  html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
+  if (!rec) html += `<div class="note">asking for ${esc(id)}'s settings…</div>`;
+  else {
+    html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
+      `<span class="rphint dim">Chosen by the token you give it, on its card in <a href="/">the current cockpit</a>.</span>`);
+    html += repoSettingRow("base_branch", "New boxes branch from",
+      `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="the remote's default" spellcheck="false" aria-label="Branch new boxes start from">`);
+    html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
+    html += `<div class="rpshead rpsub">Removing</div>`;
+    html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
+      + `<span class="rpwhen">First lists the boxes it deletes and the unpushed work they would lose.</span></div>`;
+  }
+  html += `</aside></div>`;
+  repoEl.innerHTML = html;
+  renderRepoRemove();
+}
+
+// ---------- Remove (screen 11) ----------
+function renderRepoRemove() {
+  let el = document.getElementById("rprmbox");
+  if (!RP.rm.open) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "rprmbox";
+    el.className = "rpover";
+    document.body.appendChild(el);
+  }
+  const id = RP.id;
+  const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
+  const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug) });
+  const armed = repoRemoveArmed(id, RP.rm.typed) && !RP.rm.busy;
+  el.innerHTML = `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
+    + `<div class="rpchead"><h2>Remove ${esc(id)} from skein</h2><span class="grow"></span><button type="button" class="btn quiet" data-rm="close" aria-label="Close">×</button></div>`
+    + `<div class="rpcbody"><div id="rprmsays">${esc(r.says)}</div>`
+    + (r.lines.length ? `<div class="rplose">${r.lines.map(l => `<div class="rplrow" data-lose="${esc(l.name)}"><span class="mono rpln">${esc(l.name)}</span>`
+      + `<span class="rplw"><span class="mono dim">${esc(l.branch || "")}</span><span class="rploss ${l.tone}">${esc(l.says)}</span></span>`
+      + (l.push ? `<button type="button" class="btn" data-push="${esc(l.name)}" title="Opens the box and types the request into its agent, not sent">Push branch</button>` : "")
+      + `</div>`).join("")}</div>` : "")
+    + `<div class="dim">${esc(r.kept)}</div>`
+    + `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rptyped" value="${esc(RP.rm.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
+    + `<div class="rpsaid bad" id="rprmsaid" aria-live="polite">${esc(RP.rm.said)}</div></div>`
+    + `<div class="rpcfoot"><span class="dim" id="rprmfoot">${esc(r.foot)}</span><span class="grow"></span>`
+    + `<button type="button" class="btn quiet" data-rm="recheck">Check again</button>`
+    + `<button type="button" class="btn" data-rm="close">Keep ${esc(id)}</button>`
+    + `<button type="button" class="btn danger" id="rprmgo"${armed ? "" : " disabled"}>${esc(RP.rm.busy ? "Removing…" : r.button)}</button></div></div>`;
+}
+function closeRepoRemove() { RP.rm = { open: false, typed: "", busy: false, said: "" }; renderRepoRemove(); }
+async function removeRepoNow() {
+  const id = RP.id;
+  if (!repoRemoveArmed(id, RP.rm.typed) || RP.rm.busy) return;
+  RP.rm.busy = true; RP.rm.said = "";
+  renderRepoRemove();
+  let d;
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}`, {
+      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: RP.rm.typed.trim() }),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    d = await r.json().catch(() => ({}));
+  } catch (e) {
+    RP.rm.busy = false; RP.rm.said = `Not removed: ${e.message}`;
+    renderRepoRemove();
+    loadBoxes();
+    return;
+  }
+  for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name);
+  closeRepoRemove();
+  RP = { id: "", rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+  go("fleet");
+  await Promise.all([loadBoxes(), loadRepos()]);
+  if ((d.warnings || []).length) alert(`${id} is removed, but: ${d.warnings.join(" ")}`);
+}
+// The safe step for one box: its Agent tab opened with the request typed and not sent, as a box's
+// own Delete does (`askAgentToPush`). The page leaves the repo for the box, so Remove closes.
+function repoAskPush(name) {
+  closeRepoRemove();
+  setPane(name, "agent");
+  openBox(name);
+  const s = terms.get(name);
+  if (!s) return;
+  const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
+  if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
+}
+document.addEventListener("click", e => {
+  const over = e.target.closest("#rprmbox");
+  if (!over) return;
+  if (e.target === over || e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
+  if (e.target.closest('[data-rm="recheck"]')) { askRepoLosses(RP.id).then(renderRepoRemove); return; }
+  const push = e.target.closest("[data-push]");
+  if (push) { repoAskPush(push.dataset.push); return; }
+  if (e.target.closest("#rprmgo")) removeRepoNow();
+});
+document.addEventListener("input", e => {
+  if (e.target.id !== "rptyped") return;
+  RP.rm.typed = e.target.value;
+  const go = document.getElementById("rprmgo");
+  if (go) go.disabled = !repoRemoveArmed(RP.id, RP.rm.typed) || RP.rm.busy;
+});
+document.addEventListener("keydown", e => {
+  if (!RP.rm.open) return;
+  if (e.key === "Escape") { e.preventDefault(); closeRepoRemove(); }
+  else if (e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
+});
+
+// ---------- saving a setting ----------
+async function saveRepoSetting(key, body) {
+  const id = RP.id;
+  RP.said[key] = { text: "saving…", tone: "" };
+  renderRepo();
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+    const rec = await r.json().catch(() => null);
+    if (RP.id !== id) return;
+    if (rec && rec.id === id) RP.rec = { ...RP.rec, ...rec };
+    if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);
+    RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
+    RP.said[key] = { text: "Saved.", tone: "ok" };
+  } catch (e) {
+    RP.said[key] = { text: `Not saved: ${e.message}`, tone: "bad" };
+  }
+  renderRepo();
+}
+async function restartFromRepo(name, btn) {
+  btn.disabled = true; btn.textContent = `Restarting ${name}…`;
+  let d = {};
+  try { d = await (await fetch(`/api/boxes/${encodeURIComponent(name)}/restart`, { method: "POST" })).json(); }
+  catch (e) { d = { ok: false, error: e.message }; }
+  RP.restart.kinds = (RP.restart.kinds || []).filter(n => n !== name || !d.ok);
+  RP.said.kinds = d.ok ? { text: `${name} restarted with the new caches.`, tone: "ok" } : { text: `${name} not restarted: ${d.error || "no reason given"}`, tone: "bad" };
+  renderRepo();
+  loadBoxes();
+}
+if (repoEl) {
+  repoEl.addEventListener("click", e => {
+    const box = e.target.closest("[data-box]");
+    if (box) { openBox(box.dataset.box); return; }
+    const restart = e.target.closest("[data-restart]");
+    if (restart) { restartFromRepo(restart.dataset.restart, restart); return; }
+    if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
+    if (e.target.closest("#rprm")) {
+      RP.rm = { open: true, typed: "", busy: false, said: "" };
+      renderRepoRemove();
+      document.getElementById("rptyped")?.focus();
+    }
+  });
+  repoEl.addEventListener("change", e => {
+    if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() });
+    else if (e.target.dataset.kind) {
+      const kinds = [...repoEl.querySelectorAll("[data-kind]")].filter(x => x.checked).map(x => x.dataset.kind);
+      saveRepoSetting("kinds", { kinds });
+    }
+  });
+}
+// A new box from the repo's page: the suggested short name, the repo's base branch, and the box
+// opened at once so its start steps are on screen (the box view draws them, SKEIN-1629).
+async function newBoxFromRepo(id) {
+  const btn = document.getElementById("rpnew");
+  if (btn) { btn.disabled = true; btn.textContent = "Making a box…"; }
+  try {
+    const named = await (await fetch(`/api/repos/${encodeURIComponent(id)}/box-name`)).json();
+    if (!named.box) throw new Error(named.error || "no name was suggested");
+    const r = await fetch(`/api/boxes/${encodeURIComponent(named.box)}/create`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo: id }),
+    });
+    if (r.status !== 202) throw new Error(((await r.json().catch(() => ({}))).error) || r.statusText);
+    await loadBoxes();
+    openBox(named.box);
+  } catch (e) {
+    RP.said.new = { text: `No box was made: ${e.message}`, tone: "bad" };
+    renderRepo();
+  }
+}

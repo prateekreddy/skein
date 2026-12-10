@@ -52,6 +52,8 @@ railBody.addEventListener("click", e => {
   } else {
     const repo = e.target.closest("[data-repo]");
     if (!repo) return;
+    // The repo's name opens its page (SKEIN-1604); the chevron and the count fold it.
+    if (e.target.closest(".rn") && repo.dataset.repo) { openRepo(repo.dataset.repo); return; }
     const line = tree.repos.find(l => l.repo === repo.dataset.repo);
     if (!line) return;
     NX.folds[line.repo] = !line.folded;

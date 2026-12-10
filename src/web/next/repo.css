@@ -1,0 +1,92 @@
+/* A repo's page and the add-a-repo dialog (SKEIN-1603, SKEIN-1604; screens 4, 5 and 11). */
+  .rrepo .rn { cursor:pointer; }
+  .rrepo .rn:hover { text-decoration:underline; }
+  .rpwrap { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+  .rppage { flex:1 1 auto; min-height:0; display:flex; flex-wrap:wrap; overflow:auto; }
+  .rpmain { flex:999 1 520px; min-width:0; display:flex; flex-direction:column; }
+  .rprow { display:grid; grid-template-columns:minmax(120px,1fr) 110px minmax(150px,1.4fr) 100px; gap:14px; align-items:center;
+    padding:8px 16px; border-bottom:1px solid var(--line); }
+  .rprow.rphead { padding:8px 16px 6px; }
+  .rpbn { display:flex; align-items:center; gap:8px; border:0; background:transparent; color:var(--text); padding:0;
+    font-family:var(--mono); font-size:12px; font-weight:600; cursor:pointer; text-align:left; min-width:0; }
+  .rpbn:hover { text-decoration:underline; }
+  .rpst { font-size:12px; color:var(--text-2); }
+  .rpbr { display:flex; flex-direction:column; gap:1px; min-width:0; font-size:12px; color:var(--text-2); }
+  .rploss { font-size:11px; color:var(--dim); }
+  .rploss.loss, .rploss.unknown { color:var(--waiting); }
+  .rpdisk { font-size:11px; color:var(--text-2); text-align:right; }
+  .rpside { flex:1 1 340px; max-width:440px; min-width:0; border-left:1px solid var(--line); display:flex; flex-direction:column; }
+  .rpshead { display:flex; align-items:center; height:40px; padding:0 16px; border-bottom:1px solid var(--line); font-weight:650; }
+  .rpshead.rpsub { height:auto; padding:14px 16px 6px; font-weight:600; font-size:11px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
+  .rpset { display:flex; flex-direction:column; gap:3px; padding:9px 16px; border-bottom:1px solid var(--line); }
+  .rpsk { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .rpsl { flex:1 1 0; font-size:13px; }
+  .rpwhen { font-size:11px; color:var(--text-2); }
+  .rphint { font-size:11px; }
+  .rpset input[type=text], .arfields input[type=text], .arline input, .arline select, .rptype input {
+    height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
+    background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
+  .rpkinds { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; }
+  .rpsaid { font-size:11px; min-height:0; }
+  .rpsaid.ok { color:var(--done); }
+  .rpsaid.bad { color:var(--attn); }
+  .rprestart { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--waiting); padding-top:4px; }
+  .rpover { position:fixed; inset:0; z-index:55; background:rgba(6,8,10,.78); display:flex; align-items:flex-start;
+    justify-content:center; padding:60px 16px; box-sizing:border-box; overflow:auto; }
+  .rpover[hidden] { display:none; }
+  .rpcard { flex:0 1 760px; min-width:0; background:var(--panel); border:1px solid var(--border-3); border-radius:10px;
+    box-shadow:0 24px 70px rgba(0,0,0,.6); display:flex; flex-direction:column; }
+  .rpcard.arcard { flex-basis:900px; }
+  .rpchead, .rpcfoot { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 16px; }
+  .rpchead { border-bottom:1px solid var(--line); }
+  .rpcfoot { border-top:1px solid var(--line); }
+  .rpchead h2 { margin:0; font-size:14px; font-weight:650; }
+  .rpcbody { padding:14px 16px; display:flex; flex-direction:column; gap:12px; color:var(--text-2); }
+  .rplose { border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--bg); }
+  .rplrow { display:flex; align-items:center; gap:10px; padding:8px 12px; border-bottom:1px solid var(--line); }
+  .rplrow:last-child { border-bottom:0; }
+  .rpln { flex:0 0 150px; color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; }
+  .rplw { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  .rptype { display:flex; flex-direction:column; gap:4px; font-size:12px; }
+  .rptype input { width:220px; }
+  .arbody { display:flex; flex-wrap:wrap; }
+  .armain { flex:999 1 480px; min-width:0; box-sizing:border-box; padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
+  .arside { flex:1 1 240px; max-width:320px; box-sizing:border-box; padding:14px 16px; border-left:1px solid var(--line);
+    display:flex; flex-direction:column; gap:12px; }
+  .arline { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .arline input[type=search] { flex:1 1 200px; font-family:var(--ui); }
+  .arlist { border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--bg); max-height:320px; overflow-y:auto; }
+  .arrow { display:flex; align-items:center; gap:10px; width:100%; height:32px; padding:0 12px; border:0;
+    border-bottom:1px solid var(--line); background:transparent; color:var(--text); cursor:pointer; text-align:left; }
+  .arrow.on { background:var(--accent-bg); }
+  .arrow:disabled { color:var(--dim); cursor:default; }
+  .arradio { flex:none; width:12px; height:12px; border-radius:50%; box-sizing:border-box; border:1px solid var(--border-3); }
+  .arrow.on .arradio { border:4px solid var(--accent); }
+  .arslug { flex:1 1 0; min-width:0; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .arvis { flex:0 0 60px; font-size:11px; }
+  .arwhen { flex:0 0 120px; font-size:11px; }
+  .aracc { flex:0 0 90px; font-size:11px; color:var(--dim); }
+  .aracc.ok { color:var(--done); }
+  .aracc.wait { color:var(--waiting); }
+  .arnote { padding:8px 12px; font-size:12px; }
+  .arfoot { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px; font-size:12px; }
+  .arfoot .dim { flex:1 1 260px; }
+  .arfields { display:flex; flex-wrap:wrap; gap:10px; }
+  .arfields label { flex:1 1 150px; display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--dim); }
+  .arfields label.arwide { flex-basis:100%; }
+  .arfields label.archeck { flex:0 0 auto; flex-direction:row; align-items:center; gap:6px; align-self:flex-end; height:26px; }
+  .arbox { display:flex; flex-direction:column; gap:8px; }
+  .arstep { display:flex; gap:10px; }
+  .arsn { flex:none; width:18px; height:18px; border-radius:50%; box-sizing:border-box; border:1px solid var(--border-3);
+    display:flex; align-items:center; justify-content:center; font-family:var(--mono); font-size:10px; color:var(--text-2); }
+  .arstep.doing .arsn { border-color:var(--working); color:var(--working); }
+  .arstep.done .arsn { border-color:var(--done); color:var(--done); }
+  .arstep.failed .arsn { border-color:var(--attn); color:var(--attn); }
+  .arstep.failed .arst .dim { color:var(--attn); }
+  .arst { display:flex; flex-direction:column; gap:1px; font-size:12px; color:var(--text); }
+  .arst .dim { font-size:11px; }
+  @media (max-width: 720px) {
+    .rprow { grid-template-columns:minmax(100px,1fr) 90px minmax(120px,1.2fr); }
+    .rpdisk, .rprow.rphead > :nth-child(4) { display:none; }
+    .rpside, .arside { border-left:0; border-top:1px solid var(--line); max-width:none; }
+  }

@@ -5,6 +5,138 @@
 // function that cannot be imported cannot be tested except by reimplementing it, and a
 // reimplementation agrees with the code right up until one of them changes.
 
+// ── addrepo.mjs ──
+// Adding a repo at /next is a dialog over the app (SKEIN-1603, screen 5): pick a repo an identity
+// can reach on GitHub, or make a new one there, or paste a URL; then the repo is added and its
+// first box made, each step said as it happens. Pure: the page (src/web/next/repo-add.js) asks the
+// routes and draws what these say.
+
+// The identities the "As" menu offers, from `GET /api/fleet/git-grants`'s `identities`: each with
+// what it holds, and whether it can make a repository (only a token can; the App cannot make one
+// for a person, `gitgate::create_repo`).
+function addRepoIdentities(grants) {
+  return ((grants && grants.identities) || []).map(i => {
+    const creds = i.credentials || [];
+    const app = creds.some(c => c.kind === "app");
+    const tokens = creds.filter(c => c.kind !== "app" && !c.reads_only).length;
+    const held = [app ? "the GitHub App" : "", tokens ? `${tokens} token${tokens === 1 ? "" : "s"}` : ""].filter(Boolean);
+    return {
+      id: i.id,
+      label: (i.name || "").trim() || i.id,
+      login: i.login || "",
+      holds: held.length ? held.join(" and ") : "nothing that can push",
+      canCreate: tokens > 0,
+      canList: app || tokens > 0,
+    };
+  });
+}
+
+// "pushed 2 h ago", from GitHub's RFC 3339 `pushed_at`; empty when GitHub gave none.
+function addRepoPushed(iso, now) {
+  const at = Date.parse(iso || "");
+  if (!Number.isFinite(at)) return "";
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 3600) return `pushed ${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `pushed ${Math.round(s / 3600)} h ago`;
+  const d = Math.round(s / 86400);
+  if (d === 1) return "pushed yesterday";
+  if (d < 14) return `pushed ${d} d ago`;
+  if (d < 70) return `pushed ${Math.round(d / 7)} w ago`;
+  return `pushed ${Math.round(d / 30)} mo ago`;
+}
+
+// The list's rows: `listing.repos` (`GET /api/github/repos`) filtered by what was typed, each with
+// what it can be: a repo skein already has is shown and cannot be picked; one this identity can
+// only read is shown and can be picked, and says so, since its boxes then cannot push. Repos skein
+// has go last, as drawn. `added` is every registered repo's slug.
+function addRepoRows(listing, added, query, now) {
+  const have = new Set((added || []).filter(Boolean).map(s => s.toLowerCase()));
+  const q = String(query || "").trim().toLowerCase();
+  const rows = ((listing && listing.repos) || [])
+    .filter(r => !q || r.slug.toLowerCase().includes(q))
+    .map(r => {
+      const already = have.has(r.slug.toLowerCase());
+      return {
+        slug: r.slug,
+        visibility: r.visibility || "",
+        when: addRepoPushed(r.pushed_at, now),
+        access: already ? "Already added" : r.push ? "Can push" : "Read only",
+        tone: already ? "dim" : r.push ? "ok" : "wait",
+        pickable: !already,
+        credential: r.credential || "",
+        clone_url: r.clone_url || `https://github.com/${r.slug}.git`,
+        push: !!r.push,
+      };
+    });
+  return [...rows.filter(r => r.pickable), ...rows.filter(r => !r.pickable)];
+}
+
+// A pasted source: what the add is sent, or why it would be refused before it is. A local path
+// is the one thing the server refuses outright (`registrable_source`), so it is said here first.
+function addRepoPasted(text) {
+  const source = String(text || "").trim();
+  if (!source) return { source: "", problem: "Paste the repo's git URL." };
+  if (/^(\/|~|\.\.?\/)/.test(source) || /^file:/i.test(source)) {
+    return { source, problem: "That is a path on a machine, and skein clones only from a git URL: paste the repo's https:// or git@ address." };
+  }
+  if (!/^(https?:\/\/|ssh:\/\/|git@|git:\/\/)/i.test(source)) {
+    return { source, problem: "That does not look like a git URL: it starts https://, ssh://, git:// or git@." };
+  }
+  return { source, problem: "" };
+}
+
+// The slug a GitHub URL names, lower-cased for comparing, or "" for any other host.
+function addRepoSlugOf(url) {
+  const m = /github\.com[/:]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(String(url || "").trim());
+  return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
+}
+
+// The name of a repository to make: what GitHub takes, as `gitgate::repo_name_problem` checks it
+// again on the host. "" when it will do.
+function addRepoNameProblem(name) {
+  const n = String(name || "").trim();
+  if (!n) return "Name the new repository.";
+  if (n === "." || n === ".." || n.length > 100 || !/^[A-Za-z0-9._-]+$/.test(n)) {
+    return "A GitHub repository name is letters, digits, '.', '-' and '_', at most 100 of them.";
+  }
+  return "";
+}
+
+// The body of `POST /api/repos` for what was picked: the source, the identity the owner chose, and
+// the stored token that reached it, reused by id (plan 2.2) so it is never pasted again. A repo
+// reached through the App sends no credential: the App's tokens are minted per push.
+function addRepoBody(pick, identity) {
+  const body = { source: pick.source };
+  if (identity) body.identity = identity;
+  if (pick.credential && pick.credential !== "app") body.credential = pick.credential;
+  return body;
+}
+
+// The steps the add goes through, each with what it is doing. `at` is the step under way (its
+// key), `done` the keys finished, `failed` the reason the step under way stopped. Making it on
+// GitHub is a step only when the repo is new.
+function addRepoSteps({ create = false, slug = "", identity = "", box = "", branch = "", at = "", done = [], failed = "" } = {}) {
+  const where = slug || "the repo";
+  const as = identity ? ` as ${identity}` : "";
+  const steps = [
+    create ? { key: "create", title: "Make it on GitHub", note: `${where}, with a first commit${as}` } : null,
+    { key: "clone", title: "Check access and clone", note: `skein checks it can reach ${where}${as}, then copies it here. A large repo takes minutes.` },
+    { key: "box", title: box ? `Create the box ${box}` : "Create its first box", note: `Its own checkout${branch ? ` on branch ${branch}` : " on the repo's default branch"}` },
+    { key: "agent", title: "Start the agent", note: "It opens here when it is ready for you" },
+  ].filter(Boolean);
+  return steps.map(s => {
+    const state = done.includes(s.key) ? "done" : s.key === at ? (failed ? "failed" : "doing") : "todo";
+    return { ...s, state, note: state === "failed" ? failed : s.note };
+  });
+}
+
+// The footer's one line, saying what pressing Add will do.
+function addRepoSummary({ slug = "", identity = "", push = true, box = "", branch = "" } = {}) {
+  if (!slug) return "";
+  const parts = [identity ? `as ${identity}` : "", push ? "can push" : "read only", box ? `box ${box}${branch ? ` from ${branch}` : ""}` : ""];
+  return `${slug} · ${parts.filter(Boolean).join(" · ")}`;
+}
+
 // ── ago.mjs ──
 // How long ago, in the words the board uses.
 //
@@ -2686,6 +2818,105 @@ function railOrder(tree) {
   for (const l of tree.repos) if (!l.folded) for (const b of l.boxes) out.push(b.name);
   if (!tree.stopped.folded) for (const b of tree.stopped.boxes) out.push(b.name);
   return out;
+}
+
+// ── repopage.mjs ──
+// A repo's page at /next (SKEIN-1604, screen 4; its Remove is screen 11): which of the fleet's
+// boxes are this repo's, when each of its settings takes effect, and what removing it would lose.
+// Pure: the page (src/web/next/repo.js) asks the routes and draws what these say.
+
+// The rows of the repo's box table: every box whose `repo` is this one, running ones first, then by
+// name. `running` is the box Stop would stop (`boxCanStop`'s rule): not stopped and not a failed
+// start, which is also the box a setting read at start is still waiting on.
+function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
+  const gib = mb => (mb / 1024).toFixed(mb >= 10240 ? 0 : 1);
+  return (boxes || [])
+    .filter(b => b && b.repo === id)
+    .map(b => {
+      const state = b.state || "";
+      const running = state !== "failed" && groupOf(state) !== "stale";
+      const disk = b.disk_mb == null ? ""
+        : b.disk_limit_mb ? `${gib(b.disk_mb)} / ${gib(b.disk_limit_mb)} GB` : `${gib(b.disk_mb)} GB`;
+      return {
+        name: b.name,
+        dot: railDot(state, groupOf),
+        label: state === "failed" ? "failed to start" : labelOf(state),
+        branch: b.branch || "",
+        running,
+        disk,
+      };
+    })
+    .sort((a, b) => (a.running === b.running ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.running ? -1 : 1));
+}
+
+// When each of the repo's settings takes effect, from the code that reads it: the base branch is
+// read by the clone a new box is made with (`Repo::base_branch`, `fleet::clone_script`); the kinds at
+// each box's start (`Repo::kinds`, read at launch); the identity by what chooses a token for the
+// repo's boxes on the server's token tick (`gitgate::refresh_tokens`, through `mint_token_from`) and
+// by the committer a box is started with (`identity_committer`).
+const REPO_SETTING_WHEN = {
+  base_branch: "From the next box. A box already made keeps the branch it was made on.",
+  kinds: "From each box's next start. A running box keeps the caches it started with until it is restarted.",
+  identity: "Its boxes push as it from skein's next token refresh, and commit as it from their next start.",
+};
+
+// The running boxes a just-saved setting has not reached yet, for the restart line under it. Only a
+// setting read at a box's start leaves anything waiting: the base branch never reaches a box that
+// already exists, so nothing is listed for it.
+function repoStillOld(rows, key) {
+  if (key !== "kinds") return [];
+  return (rows || []).filter(r => r.running).map(r => r.name);
+}
+
+const repoCount = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// What removing box `name` would lose, in one line, from `GET /api/boxes/<name>/unpushed` (`u`);
+// `undefined` while it is being asked.
+function repoBoxLoss(u) {
+  if (u === undefined) return { tone: "asking", says: "asking what it has not pushed…", loses: false };
+  if (!u || u.known !== true) {
+    const why = String((u && u.why) || "").trim().replace(/\.$/, "") || "it did not answer";
+    return { tone: "unknown", says: `Could not tell what it would lose: ${why}. Anything in it no remote has goes with it.`, loses: true };
+  }
+  const lost = [
+    u.commits ? `${repoCount(u.commits, "commit", "commits")} not pushed` : "",
+    u.changes ? `${repoCount(u.changes, "change", "changes")} not committed` : "",
+    u.stashes ? repoCount(u.stashes, "stash", "stashes") : "",
+  ].filter(Boolean);
+  if (!lost.length) return { tone: "none", says: "Everything is pushed. Nothing to lose.", loses: false };
+  return { tone: "loss", says: lost.join(" · "), loses: true };
+}
+
+// The whole of Remove before it is pressed: what it does, each box with what it would lose, how
+// many would lose something, and the button's words. The button is never withheld for a loss: the
+// typed name is what arms it, and this only tells (the owner's "inform and offer, never perform").
+// `losses` maps a box's name to its unpushed answer; a box not in it is still being asked.
+function repoRemoval(id, rows, losses = {}, { github = true } = {}) {
+  const n = (rows || []).length;
+  const where = github ? "The repo on GitHub is not touched." : "Its remote is not touched.";
+  const says = n
+    ? `This deletes the ${repoCount(n, "box", "boxes")} of ${id} and their checkouts from this machine. ${where}`
+    : `${id} has no boxes, so this only stops skein listing it. ${where}`;
+  const lines = (rows || []).map(r => {
+    const l = repoBoxLoss(losses[r.name]);
+    return { name: r.name, branch: r.branch, ...l, push: l.loses && l.tone !== "unknown" && r.running };
+  });
+  const losing = lines.filter(l => l.loses).length;
+  const asking = lines.some(l => l.tone === "asking");
+  const foot = asking ? "Asking each box what it has not pushed…"
+    : losing ? `${repoCount(losing, "box", "boxes")} above would lose work. The button stays as it is; this only tells you.`
+    : n ? "Nothing in them would be lost but the boxes." : "";
+  return {
+    says, lines, losing, foot,
+    kept: "Its mirror and shared store stay on disk; skein stops reading them.",
+    button: n ? `Remove ${id} and its ${repoCount(n, "box", "boxes")}` : `Remove ${id}`,
+  };
+}
+
+// Whether what was typed is the repo's id: Remove is armed by that and nothing else, as the server
+// checks it (`removal_refused`), spaces around it forgiven as there.
+function repoRemoveArmed(id, typed) {
+  return !!id && String(typed || "").trim() === id;
 }
 
 // ── saved.mjs ──
