@@ -95,6 +95,9 @@ mod tests {
             "{BUNDLE}\nconst cases = {};\nconsole.log(cases.map(c => boxNameFor('demo', c)).join('\\n'));",
             serde_json::to_string(&cases).unwrap()
         );
+        // Under the env lock: a test that narrows PATH (`sbx`'s decoy git, `github`'s pins) holds it
+        // while it does, and a node spawned in that window is not found, which reads as a skip.
+        let _env = crate::testutil::env_lock();
         let ran = std::process::Command::new("node")
             .arg("-e")
             .arg(&script)
@@ -316,6 +319,7 @@ mod tests {
     fn run_bundle(rows: &[crate::queue::Row], call: &str) -> Option<String> {
         let json = serde_json::to_string(rows).unwrap();
         let script = format!("{BUNDLE}\nconst rows = {json};\nprocess.stdout.write({call});");
+        let _env = crate::testutil::env_lock();
         let out = std::process::Command::new("node")
             .args(["-e", &script])
             .output()
@@ -562,6 +566,7 @@ mod tests {
             .map(|row| {
                 let json = serde_json::to_string(row).unwrap();
                 let script = format!("{BUNDLE}\nprocess.stdout.write(shapeUrl({json}));");
+                let _env = crate::testutil::env_lock();
                 let out = match std::process::Command::new("node")
                     .args(["-e", &script])
                     .output()
@@ -1231,6 +1236,7 @@ mod tests {
     /// machine without it able to build skein; CI has node and does not skip.
     #[test]
     fn the_cockpit_bundle_is_not_stale() {
+        let _env = crate::testutil::env_lock();
         let checked = std::process::Command::new("node")
             .args(["cockpit/build.mjs", "--check"])
             .output();

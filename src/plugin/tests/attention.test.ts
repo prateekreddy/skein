@@ -411,7 +411,7 @@ test("the module's own tool call does not settle a permission wait", async ($, o
 
 // Compaction (SKEIN-1580): the box cannot take a prompt while it runs, so the cockpit is told.
 
-const LONG = [{ role: 'user', text: 'long', toolUses: [] }] as const
+const LONG = [{ role: 'user' as const, text: 'long', toolUses: [] }]
 
 test('a compaction is compacting while it runs, and the state it interrupted comes back', async ($, on) => {
   const box = engine(on)
