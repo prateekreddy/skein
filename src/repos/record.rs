@@ -143,7 +143,8 @@ pub struct Repo {
     /// Everything stays — the registration, the mirror, the store, every box's checkout, branch
     /// and conversation — and nothing of the repo runs: archiving stops its boxes
     /// ([`archive_repo`]), no box of it starts while this is set ([`refuse_if_archived`]), the
-    /// /next rail leaves it out, and the server's token tick places no token in its boxes.
+    /// /next rail leaves it out, and its boxes hold no GitHub token: archiving takes out what was
+    /// placed and nothing is placed while this is set (`gitgate::refresh_tokens`, SKEIN-1667).
     ///
     /// **It is still the boxes' repo.** [`repo_for_box`] answers with it as before, so an archived
     /// repo's box keeps its cover, its store and its name; what changes is only whether it may run.

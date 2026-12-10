@@ -501,8 +501,16 @@ pub struct ArchivedRepo {
 /// that are up, and `stop` stops one as a box's own Stop does (`sandbox::stop_box`, passed in for
 /// the reason [`remove_repo_and_boxes`] takes its destroy). A box that will not stop does not undo
 /// the archive: it is named in the warnings, still running, for the person to stop.
+///
+/// **Then every box of the repo, `boxes`, gives back the GitHub tokens it holds** (SKEIN-1667),
+/// running or not, and one that would not stop as well: `gitgate::refresh_tokens` reads the flag
+/// just written and empties the box's token directory. After the stops, so a box is not left
+/// running a turn with its tokens gone when it was about to be stopped anyway. What could not be
+/// taken back is a warning, and the server's token pass tries again within twenty minutes, which
+/// is also what finishes this if skein stops between the flag and here.
 pub fn archive_repo(
     id: &str,
+    boxes: &[String],
     running: &[String],
     mut stop: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<ArchivedRepo, String> {
@@ -516,6 +524,14 @@ pub fn archive_repo(
                 "{name} did not stop ({why}); it is still running, and will not start again once \
                  stopped"
             )),
+        }
+    }
+    for name in boxes {
+        for problem in crate::gitgate::refresh_tokens(name) {
+            warnings.push(format!(
+                "{name} may still hold a GitHub token ({problem}); skein tries again within 20 \
+                 minutes"
+            ));
         }
     }
     Ok(ArchivedRepo {
@@ -719,7 +735,7 @@ mod tests {
 
         let running = vec!["acme-one".to_string(), "acme-two".to_string()];
         let mut flag_at_stop: Vec<bool> = Vec::new();
-        let out = archive_repo("acme", &running, |n| {
+        let out = archive_repo("acme", &running, &running, |n| {
             flag_at_stop.push(load_repos()[0].archived);
             match n {
                 "acme-two" => Err("no answer".into()),
@@ -750,7 +766,61 @@ mod tests {
 
         assert!(!set_archived("acme", false).unwrap().archived);
         assert!(refuse_if_archived("acme", "acme-one").is_ok());
-        assert!(archive_repo("nope", &[], |_| Ok(())).is_err());
+        assert!(archive_repo("nope", &[], &[], |_| Ok(())).is_err());
+    }
+
+    /// **Archiving takes the GitHub tokens out of every box of the repo, stopped, running or
+    /// refusing to stop, and says which box it could not take them from** (SKEIN-1667).
+    ///
+    /// What fails it: [`archive_repo`] not refreshing its boxes' tokens, or only the running ones
+    /// (`acme-idle` keeps its file); the withdrawal run before the flag is written (the refresh
+    /// sees the repo unarchived and mints); a box whose tokens could not be removed going unsaid.
+    #[test]
+    fn archiving_a_repo_takes_the_tokens_out_of_every_box_of_it() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let _warden = crate::testutil::no_warden();
+        one_repo();
+        let tokens =
+            |name: &str| std::path::PathBuf::from(crate::fleet::box_state(name)).join("git-tokens");
+        for name in ["acme-idle", "acme-up", "acme-stuck"] {
+            std::fs::create_dir_all(tokens(name).join("read")).unwrap();
+            std::fs::write(tokens(name).join("acme%2Facme"), "skein-test-not-a-token").unwrap();
+            std::fs::write(tokens(name).join("read/_any"), "skein-test-not-a-token").unwrap();
+        }
+        // One box whose token directory skein will not empty: a link, which it refuses to follow.
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(crate::fleet::box_state("acme-linked")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, tokens("acme-linked")).unwrap();
+
+        let boxes: Vec<String> = ["acme-idle", "acme-up", "acme-stuck", "acme-linked"]
+            .map(String::from)
+            .to_vec();
+        let running = vec!["acme-up".to_string(), "acme-stuck".to_string()];
+        let out = archive_repo("acme", &boxes, &running, |n| match n {
+            "acme-stuck" => Err("no answer".into()),
+            _ => Ok(()),
+        })
+        .unwrap();
+        for name in ["acme-idle", "acme-up", "acme-stuck"] {
+            assert_eq!(
+                std::fs::read_dir(tokens(name)).unwrap().count(),
+                0,
+                "{name} still holds a token after its repo was archived"
+            );
+        }
+        assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
+        assert!(out.warnings[0].starts_with("acme-stuck did not stop"));
+        assert!(
+            out.warnings[1].starts_with("acme-linked may still hold a GitHub token (")
+                && out.warnings[1].contains("symbolic link")
+                && out.warnings[1].ends_with("skein tries again within 20 minutes"),
+            "{:?}",
+            out.warnings
+        );
     }
 
     /// **The card's field takes a branch, clears to the remote's default, and refuses what cannot

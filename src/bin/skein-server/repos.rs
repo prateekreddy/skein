@@ -359,9 +359,10 @@ pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::By
     }
 }
 
-/// Archive or unarchive a repo (SKEIN-1657): `{"archived": true}` stops its running boxes and
-/// keeps everything ([`skein::repos::archive_repo`]); `{"archived": false}` lets its boxes start
-/// again and starts none. Answers `{repo, stopped, warnings}`.
+/// Archive or unarchive a repo (SKEIN-1657): `{"archived": true}` stops its running boxes, takes
+/// the GitHub tokens out of every box of it (SKEIN-1667) and keeps everything else
+/// ([`skein::repos::archive_repo`]); `{"archived": false}` lets its boxes start again and starts
+/// none, and each is given its tokens when it starts. Answers `{repo, stopped, warnings}`.
 pub(super) async fn api_archive_repo(
     Path(id): Path<String>,
     Json(req): Json<ArchiveReq>,
@@ -369,11 +370,13 @@ pub(super) async fn api_archive_repo(
     let r = tokio::task::spawn_blocking(move || match req.archived {
         true => {
             let live = skein::fleet::fleet_liveness();
-            let running: Vec<String> = boxes_of_repo(&id)
-                .into_iter()
-                .filter(|n| live.get(n).copied().unwrap_or(false))
+            let boxes = boxes_of_repo(&id);
+            let running: Vec<String> = boxes
+                .iter()
+                .filter(|n| live.get(*n).copied().unwrap_or(false))
+                .cloned()
                 .collect();
-            skein::repos::archive_repo(&id, &running, skein::sandbox::stop_box)
+            skein::repos::archive_repo(&id, &boxes, &running, skein::sandbox::stop_box)
         }
         false => skein::repos::set_archived(&id, false).map(|repo| skein::repos::ArchivedRepo {
             repo,
