@@ -49,6 +49,7 @@ mod private;
 mod repocache;
 mod requests;
 mod signals;
+mod sshagent;
 mod startscripts;
 
 use harness::*;
