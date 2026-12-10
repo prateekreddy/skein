@@ -40,8 +40,12 @@ somebody adds later has to be argued against a written reason rather than merely
 flag used to rewrite everything below `# @CURRENT` from the parsed graph, which deleted 320 lines
 of that reasoning, reordered what was left, and dropped every row whose `depends_on` was empty —
 silently, and on the one command whose name says it is how you keep the file current (SKEIN-614).
-It now rewrites `depends_on` statements in place and touches nothing else, it adds without
+It now edits `depends_on` statements in place and touches nothing else, it adds without
 subtracting, and `--prune` is the second gesture that applies a removal, printing what it removed.
+"In place" is literal: a name is inserted as one new line of a multi-line list (or one new element
+of a one-line list) and every other byte is kept, because `[current.fleet]` writes its argument as
+a comment above each edge, and re-rendering the statement on one line deleted them (SKEIN-1653).
+A list laid out so that the insertion would have to guess is refused, with what to add by hand.
 
 Usage:
     python3 tools/module-check.py            # check; non-zero and a reason on any violation
@@ -380,6 +384,157 @@ def providers_in(text, span):
         return set()
 
 
+def array_items(text, span):
+    """(open, close, [(name, start, end)]) for the `depends_on` array inside `span`.
+
+    Offsets are into `text`; `start:end` is a name's string literal, quotes included. Comments and
+    both TOML string forms are stepped over, so a `]` or `"` inside a per-edge comment cannot end
+    the array early. None if the statement is not one this can read exactly.
+    """
+    open_at = text.find("[", DEPENDS_ON.search(text, span[0]).end())
+    items, i = [], open_at + 1
+    while i < span[1]:
+        c = text[i]
+        if c == "#":
+            i = text.find("\n", i)
+            if i < 0:
+                return None
+        elif c == "]":
+            return open_at, i, items
+        elif c in "\"'":
+            j = i + 1
+            while j < span[1] and text[j] != c:
+                j += 2 if c == '"' and text[j] == "\\" else 1
+            if j >= span[1]:
+                return None
+            items.append((tomllib.loads("v = " + text[i : j + 1])["v"], i, j + 1))
+            i = j
+        elif not (c.isspace() or c == ","):
+            return None
+        i += 1
+    return None
+
+
+def line_start(text, at):
+    return text.rfind("\n", 0, at) + 1
+
+
+def comments_above(text, at):
+    """Where the run of comment-only lines directly above the line holding `at` begins.
+
+    In a multi-line `depends_on` that run is the reason written for the name below it, so it moves
+    and goes with that name."""
+    start = line_start(text, at)
+    while start > 0:
+        above = line_start(text, start - 1)
+        if not text[above:start].lstrip().startswith("#"):
+            break
+        start = above
+    return start
+
+
+def edit_depends_on(text, span, add, remove):
+    """`text` with `add` inserted into and `remove` taken out of its `depends_on`, IN PLACE.
+
+    Returns `(text, removed)`, `removed` being the lines deleted with a pruned name (its own line
+    and the comment written against it), or None when the statement is not one this can edit
+    exactly — the caller then refuses and says to edit by hand, rather than guess.
+
+    This replaced re-rendering the statement as `depends_on = [...]` on one line, which collapsed
+    `[current.fleet]`'s multi-line list and deleted the comment written against each edge in it
+    (SKEIN-1653). Every byte not belonging to an added or removed name is kept. A new name goes
+    before the first existing name it sorts ahead of, when the list is sorted, else at the end; in
+    a multi-line list it gets a line of its own, above the comments of the name after it.
+    """
+    want = providers_in(text, span) - set(remove) | set(add)
+    removed = []
+    for name in sorted(remove):
+        parsed = array_items(text, span)
+        if parsed is None:
+            return None
+        _, close, items = parsed
+        at = next((k for k, item in enumerate(items) if item[0] == name), None)
+        if at is None:
+            return None
+        _, start, end = items[at]
+        line, eol = line_start(text, start), text.find("\n", end)
+        rest = text[end:eol].strip()
+        # On a line of its own: nothing before it, and after it at most a comma and a comment.
+        alone = (
+            0 <= eol < close
+            and not text[line:start].strip()
+            and re.fullmatch(r",?\s*(#.*)?", rest) is not None
+        )
+        if alone:
+            cut_from, cut_to = comments_above(text, start), eol + 1
+            removed = removed + text[cut_from:cut_to].splitlines()
+        else:
+            after = end
+            while after < close and text[after] in " \t":
+                after += 1
+            if after < close and text[after] == ",":
+                cut_from, cut_to = start, after + 1
+                while cut_to < close and text[cut_to] == " ":
+                    cut_to += 1
+                if text[cut_to] == "\n":  # it ended its line: take the space before it instead
+                    while cut_from > 0 and text[cut_from - 1] in " \t":
+                        cut_from -= 1
+            else:
+                before = start
+                while before > 0 and text[before - 1] in " \t":
+                    before -= 1
+                cut_from = before - 1 if before > 0 and text[before - 1] == "," else start
+                cut_to = end
+        delta = cut_to - cut_from
+        text, span = text[:cut_from] + text[cut_to:], (span[0], span[1] - delta)
+    for name in sorted(add):
+        parsed = array_items(text, span)
+        if parsed is None:
+            return None
+        open_at, close, items = parsed
+        names = [item[0] for item in items]
+        after = next((item for item in items if item[0] > name), None) if names == sorted(names) else None
+        literal = '"%s"' % name
+        multi = "\n" in text[open_at:close]
+        if multi:
+            if after is not None:
+                at = comments_above(text, after[1])
+                indent = text[line_start(text, after[1]) : after[1]]
+                insert, where = "%s%s,\n" % (indent, literal), at
+            else:
+                at = line_start(text, close)
+                if text[at:close].strip():
+                    return None  # `"util"]` — the bracket shares a line; not guessing a layout
+                last = items[-1] if items else None
+                indent = text[line_start(text, last[1]) : last[1]] if last else "  "
+                if indent.strip():
+                    return None
+                comma = ""
+                if last is not None:
+                    tail = re.sub(r"#[^\n]*", "", text[last[2] : close])
+                    if "," not in tail:
+                        comma = ","
+                if comma:
+                    text = text[: last[2]] + comma + text[last[2] :]
+                    span, at = (span[0], span[1] + 1), at + 1
+                insert, where = "%s%s,\n" % (indent, literal), at
+        elif after is not None:
+            insert, where = literal + ", ", after[1]
+        elif items:
+            insert, where = ", " + literal, items[-1][2]
+        else:
+            if text[open_at + 1 : close].strip():
+                return None
+            text = text[: open_at + 1] + text[close:]
+            span = (span[0], span[1] - (close - open_at - 1))
+            insert, where = literal, open_at + 1
+        text = text[:where] + insert + text[where:]
+        span = (span[0], span[1] + len(insert))
+    if providers_in(text, span) != want:
+        return None
+    return text, removed
+
+
 def merge_current(tail, modules, edges, prune=False):
     """The allow-list with the code's edges merged in, and every hand-written byte still in it.
 
@@ -427,6 +582,7 @@ def merge_current(tail, modules, edges, prune=False):
                 out.append(text)
             continue
         added, dropped = sorted(want - have), sorted(have - want)
+        removed_lines = []
         keep = want if prune else have | want
         if keep != have:
             if span is None:
@@ -435,7 +591,18 @@ def merge_current(tail, modules, edges, prune=False):
                 )
                 out.append(text)
                 continue
-            text = text[: span[0]] + render_depends_on(keep) + text[span[1] :]
+            edited = edit_depends_on(text, span, want - have, have - keep)
+            if edited is None:
+                refused.append(
+                    "[current.%s]'s `depends_on` is not laid out in a way --update can edit "
+                    "without moving somebody's comments, so it was left alone. Edit it by hand: "
+                    "%s" % (key_of(module), "; ".join(
+                        ["add `%s`" % p for p in sorted(want - have)]
+                        + ["remove `%s`" % p for p in sorted(have - keep)]))
+                )
+                out.append(text)
+                continue
+            text, removed_lines = edited
         for provider in added:
             applied.append(
                 "wrote `%s` -> `%s` into [current.%s] — the note above it does not argue for `%s`"
@@ -454,6 +621,12 @@ def merge_current(tail, modules, edges, prune=False):
                     "no tool can tell which sentence that is — edit by hand, or --prune."
                     % (module, provider)
                 )
+        if removed_lines:
+            applied.append(
+                "removed these line(s) from [current.%s]'s `depends_on`, the pruned names and the "
+                "comments written against them:\n%s"
+                % (key_of(module), "".join("      | %s\n" % l for l in removed_lines))
+            )
         out.append(text)
     for module in sorted(set(wanted) - seen):
         if not "".join(out).endswith("\n\n"):
@@ -629,6 +802,43 @@ depends_on = ["beta"]
 depends_on = []
 """
 SELF_CHECK_MODULES = {"alpha", "beta", "gamma", "leaf", "added"}
+
+# A multi-line `depends_on` with a reason written against each edge, which is how `[current.fleet]`
+# is written. `--update` once collapsed it onto one line and every per-edge comment went with it,
+# in a file whose own header says --update keeps every comment (SKEIN-1653). The expected texts
+# are written out in full, because "kept every comment" is weaker than "changed one line".
+SELF_CHECK_LISTED = """
+[current.fleet]
+# Above the statement, about the module.
+depends_on = [
+  # `ai` for one call, and this is the argument for it.
+  "ai",
+  "config",  # a note on the same line
+  # `util` for its locked file.
+  "util",
+]
+"""
+SELF_CHECK_LISTED_ADDED = """
+[current.fleet]
+# Above the statement, about the module.
+depends_on = [
+  # `ai` for one call, and this is the argument for it.
+  "ai",
+  "config",  # a note on the same line
+  "kit",
+  # `util` for its locked file.
+  "util",
+]
+"""
+SELF_CHECK_LISTED_PRUNED = """
+[current.fleet]
+# Above the statement, about the module.
+depends_on = [
+  "config",  # a note on the same line
+  # `util` for its locked file.
+  "util",
+]
+"""
 SELF_CHECK_EDGES = {("alpha", "beta"): 3, ("alpha", "gamma"): 1, ("added", "beta"): 2}
 
 
@@ -688,6 +898,31 @@ def self_check_merge():
         wrong("--prune took a neighbouring block's prose with the one it removed")
     if refused or not any("gone" in line for line in applied):
         wrong("--prune removed a row without printing it")
+
+    # SKEIN-1653: a multi-line list gains ONE line, and loses only the removed edge and its comment.
+    modules = {"fleet", "ai", "config", "kit", "util"}
+    edges = {("fleet", "ai"), ("fleet", "config"), ("fleet", "kit"), ("fleet", "util")}
+    merged, applied, refused = merge_current(SELF_CHECK_LISTED, modules, edges)
+    if merged != SELF_CHECK_LISTED_ADDED or refused:
+        wrong(
+            "adding `kit` to a multi-line `depends_on` did more than insert one line — the "
+            "per-edge comments are the argument for each edge. Got:\n%s" % merged
+        )
+    edges = {("fleet", "config"), ("fleet", "util")}
+    pruned, applied, refused = merge_current(SELF_CHECK_LISTED, modules, edges, prune=True)
+    if pruned != SELF_CHECK_LISTED_PRUNED or refused:
+        wrong(
+            "--prune of `ai` from a multi-line `depends_on` did more than remove that edge and "
+            "the comment written against it. Got:\n%s" % pruned
+        )
+    if not any("this is the argument for it" in line for line in applied):
+        wrong("--prune removed the comment written against `ai` without printing it")
+    # A layout the editor cannot place a line in exactly is refused and left byte for byte.
+    odd = SELF_CHECK_LISTED.replace('  "util",\n]', '  "util"]')
+    edges = {("fleet", p) for p in ("ai", "config", "kit", "util", "zeta")}
+    kept, applied, refused = merge_current(odd, modules | {"zeta"}, edges)
+    if kept != odd or not any("Edit it by hand" in line for line in refused):
+        wrong("a `depends_on` it cannot edit in place was rewritten instead of refused")
 
 
 def self_check():
