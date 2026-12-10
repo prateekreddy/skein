@@ -76,8 +76,9 @@ for (const el of document.querySelectorAll(".navi[data-place]")) el.addEventList
 // `loadResources`). CPU is the cores in use now, the reading the heavy-job queue starts jobs on
 // (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588), so it is asked for every 10 seconds rather
 // than with the rest every 30: the sandbox's own figures sit behind a 30-second gate, and the CPU
-// figure is read in-process on each answer. The two Claude limits have no route yet: their rows say
-// so rather than draw a zero.
+// figure is read in-process on each answer. The two Claude limits are `/api/fleet/claude-limits`,
+// the newest box status line's reading (`limGauge`, cockpit/src/limits.mjs; SKEIN-1631), asked every
+// 30 seconds with the rest, which is how often a status line refreshes; no reading is "not read".
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
 function gaugeLine(key, pct, value, hint, cls = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
@@ -97,9 +98,11 @@ function renderGauges() {
   if (r && r.disk_total) rows.push(gaugeLine("Disk", pct(r.disk_used, r.disk_total), `${GIB(r.disk_used)}/${GIB(r.disk_total)} GB`,
     "the filesystem holding every box's checkout"));
   else rows.push(gaugeLine("Disk", 0, "no reading", "the fleet sandbox has not answered", "none"));
-  const noLimit = "skein does not read the Claude limits yet";
-  rows.push(gaugeLine("5 h", 0, "not read", noLimit, "none"));
-  rows.push(gaugeLine("Week", 0, "not read", noLimit, "none"));
+  const now = Date.now() / 1000;
+  for (const which of ["five_hour", "seven_day"]) {
+    const g = limGauge(NX.limits, which, now);
+    rows.push(gaugeLine(g.key, g.pct, g.value, g.hint, g.none ? "none" : "limit"));
+  }
   document.getElementById("gauges").innerHTML = rows.join("");
 }
 async function loadGauges() {
@@ -107,3 +110,12 @@ async function loadGauges() {
   renderGauges();
 }
 setInterval(loadGauges, 10000);
+// Asked with the machine (`loadMachine`, every 30 seconds). 204 is "no box has seen them", which
+// is null here; a failed ask keeps the last reading up.
+async function loadLimits() {
+  try {
+    const r = await fetch("/api/fleet/claude-limits", { headers: { accept: "application/json" } });
+    if (r.status === 204) NX.limits = null;
+    else if (r.status === 200) NX.limits = await r.json();
+  } catch { /* the last reading stays up */ }
+}

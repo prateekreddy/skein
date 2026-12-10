@@ -39,6 +39,7 @@ use skein::cockpit::{INDEX, NEXT, V2};
 mod agents;
 mod asks;
 mod boxes;
+mod claude_limits;
 mod door;
 mod events;
 mod fenced;
@@ -57,6 +58,7 @@ mod versions;
 use agents::*;
 use asks::*;
 use boxes::*;
+use claude_limits::*;
 use door::*;
 use events::*;
 use fleet::*;
@@ -456,6 +458,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/limits", post(api_fleet_limits))
         .route("/api/fleet/resources", get(api_fleet_resources))
         .route("/api/fleet/load", get(api_fleet_load))
+        // The Claude 5-hour and weekly limits, from the boxes' status lines (SKEIN-1631).
+        .route("/api/fleet/claude-limits", get(api_claude_limits))
         // The fleet's heavy jobs, and the owner's stop of one (SKEIN-1422).
         .route("/api/fleet/jobs", get(api_fleet_jobs))
         .route("/api/fleet/jobs/:name/:id/stop", post(api_fleet_job_stop))

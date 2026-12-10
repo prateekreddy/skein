@@ -189,11 +189,49 @@ pub(super) fn git_scope_health() -> HealthCheck {
     match crate::gitgate::identity_questions().as_slice() {
         _ if line.is_fault() => line,
         [] => line,
-        asked => HealthCheck::unsatisfied(
-            asked.join(" "),
-            "on the repository's card under Settings → Repositories, give it a token of the \
-             identity it belongs to",
-        ),
+        asked => identity_row(asked),
+    }
+}
+
+/// Where an identity is chosen. The row's fix says it, once, and a question that says it too has
+/// that sentence left out (SKEIN-1642).
+const CHOSEN_AT: &str = "Settings → Repositories";
+
+/// The Inbox row for repositories waiting for an identity: each question its own sentence, and the
+/// place to answer them said once, in the fix.
+///
+/// A question is either `gitgate::identity_questions`' own, which names no place, or the note kept
+/// at add, which ends "Choose on its card under Settings → Repositories, …". Joined bare, two of
+/// them ran into one another with no full stop between, and the fix said the note's last sentence
+/// again after each.
+fn identity_row(asked: &[String]) -> HealthCheck {
+    let questions: Vec<String> = asked.iter().map(|q| question_sentence(q)).collect();
+    let whose = match asked.len() {
+        1 => "the repository's card",
+        _ => "each repository's card",
+    };
+    HealthCheck::unsatisfied(
+        questions.join(" "),
+        format!("on {whose} under {CHOSEN_AT}, give it a token of the identity it belongs to"),
+    )
+}
+
+/// One question as a sentence, closed with a full stop, without the sentence telling the owner
+/// where to choose — unless that is all it says.
+fn question_sentence(q: &str) -> String {
+    let q = q.trim();
+    let kept: Vec<&str> = q
+        .split_inclusive(". ")
+        .map(str::trim)
+        .filter(|s| !s.contains(CHOSEN_AT))
+        .collect();
+    let text = match kept.is_empty() {
+        true => q.to_string(),
+        false => kept.join(" "),
+    };
+    match text.ends_with(['.', '!', '?']) {
+        true => text,
+        false => format!("{text}."),
     }
 }
 
@@ -574,6 +612,65 @@ mod tests {
     /// What would make it fail: either arm's old wording put back ("per-repo token", and no
     /// Settings → Repositories), in the detail of a fresh fleet or the fix of one where an App was
     /// tried and cannot work.
+    /// **Two repositories waiting for an identity read as two sentences, and the place to choose
+    /// is said once** (SKEIN-1642). One question is `identity_questions`' own, the other the note
+    /// `choose_identity_with` keeps at add, in its words.
+    ///
+    /// What would make it fail: the questions joined bare again (no full stop between them, nor at
+    /// the end), or the note's own "Choose on its card under Settings → Repositories" kept beside
+    /// the fix that says it.
+    #[test]
+    fn two_identity_questions_are_two_sentences_and_the_place_is_said_once() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let note = "Personal and Work can each reach o/other, so skein did not choose which of \
+                    them acts for it. Choose on its card under Settings → Repositories, by giving \
+                    it a token of the identity it belongs to";
+        crate::repos::save_repos(&[
+            crate::repos::Repo {
+                id: "acme".into(),
+                source: "https://github.com/o/acme.git".into(),
+                identity_candidates: vec!["me".into(), "work".into()],
+                ..Default::default()
+            },
+            crate::repos::Repo {
+                id: "other".into(),
+                source: "https://github.com/o/other.git".into(),
+                identity_candidates: vec!["me".into(), "work".into()],
+                identity_note: note.into(),
+                ..Default::default()
+            },
+        ])
+        .unwrap();
+
+        let row = git_scope_health();
+        assert_eq!(row.level, Level::Unsatisfied, "{row:?}");
+        assert_eq!(
+            row.detail,
+            "acme can be reached by more than one of your GitHub identities (me, work); choose \
+             which acts for it. Personal and Work can each reach o/other, so skein did not choose \
+             which of them acts for it."
+        );
+        let said = format!("{} {}", row.detail, row.fix);
+        assert_eq!(
+            said.matches("Settings → Repositories").count(),
+            1,
+            "the place to choose is said more than once: {said}"
+        );
+        assert!(row
+            .fix
+            .starts_with("on each repository's card under Settings → Repositories"));
+
+        // One question alone still names its card, and a question that is only the instruction
+        // is kept rather than emptied.
+        assert_eq!(
+            question_sentence("Choose one on its card under Settings → Repositories"),
+            "Choose one on its card under Settings → Repositories."
+        );
+    }
+
     #[test]
     fn the_scope_line_names_the_write_token_and_where_it_goes() {
         let _lock = crate::testutil::env_lock();

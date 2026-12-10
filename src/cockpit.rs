@@ -1160,6 +1160,7 @@ mod tests {
             "\"/api/queue\"",
             "\"/api/repos\"",
             "\"/api/fleet/resources\"",
+            "\"/api/fleet/claude-limits\"",
             "\"/api/fleet/jobs\"",
             "\"/api/events\"",
             "\"/api/fleet/asks\"",
@@ -1182,6 +1183,26 @@ mod tests {
         );
         for field in ["r.waiting_secs", "r.headline", "r.id", "r.asked", "r.disk"] {
             assert!(BUNDLE.contains(field), "the Inbox does not read `{field}`");
+        }
+        // The Claude limits by the names `claude_limits::ClaudeLimits` serialises (SKEIN-1631),
+        // read in the bundle (`cockpit/src/limits.mjs`): a rename on either side leaves both
+        // gauges at "not read" with nothing failing.
+        assert!(
+            NEXT.contains("limGauge(NX.limits"),
+            "/next does not draw the limits"
+        );
+        for field in [
+            "r.read_at",
+            "r.from_box",
+            "win.used_percentage",
+            "win.resets_at",
+            "five_hour",
+            "seven_day",
+        ] {
+            assert!(
+                BUNDLE.contains(field),
+                "the limit gauges do not read `{field}`"
+            );
         }
     }
 

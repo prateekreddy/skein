@@ -1,0 +1,77 @@
+// The rail's two Claude gauges, the 5-hour and the weekly limit (SKEIN-1631), as data: what each
+// says, worked out here so node can test it, and drawn by `src/web/next/rail.js`.
+//
+// **The reading is `/api/fleet/claude-limits`**: the newest of the boxes' status-line files
+// (`src/bin/skein-server/claude_limits.rs`), in Claude Code's own names — `five_hour` and
+// `seven_day`, each a `used_percentage` and a `resets_at` in epoch seconds — with `read_at` and
+// `from_box`. 204 (passed here as null) means no box has been shown them yet.
+//
+// The drawn rail is ~/shared/skein-notes/product-review/ux/sketch-source/lib.mjs: "42% · 17:20"
+// for the 5-hour window, which resets today, and "61% · Fri" for the week, which resets on a day.
+//
+// **A figure nobody read is "not read", never zero**, and a window that has reset since the
+// reading says "reset" rather than the old percentage: the old figure is the one thing it is
+// certainly not any more.
+//
+// Leaf functions only (cockpit/build.mjs concatenates this file into the page's one script), and
+// every name starts with `lim`, because the bundle is one global scope.
+
+const LIM_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const LIM_WINDOWS = {
+  five_hour: { name: "5-hour", key: "5 h" },
+  seven_day: { name: "weekly", key: "Week" },
+};
+
+const limTwo = n => String(n).padStart(2, "0");
+
+// When a window resets, as the rail says it: the time when it is within a day, the weekday after.
+// In the reader's own time zone, which is the clock they will compare it with.
+export function limWhen(resetsAt, nowSecs) {
+  return resetsAt - nowSecs < 86400 ? limClock(resetsAt) : LIM_DAYS[new Date(resetsAt * 1000).getDay()];
+}
+
+// The time of day a window resets at.
+export function limClock(resetsAt) {
+  const d = new Date(resetsAt * 1000);
+  return `${limTwo(d.getHours())}:${limTwo(d.getMinutes())}`;
+}
+
+// How long ago, as a person says it.
+export function limAgo(secs) {
+  const s = Math.max(0, Math.round(secs));
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+// One gauge: `which` is "five_hour" or "seven_day", `r` the route's answer or null.
+export function limGauge(r, which, nowSecs) {
+  const w = LIM_WINDOWS[which];
+  if (!r) {
+    return {
+      key: w.key, pct: 0, value: "not read", none: true,
+      hint: `No box has shown Claude's ${w.name} limit yet. It is read from a box's status line while its agent runs.`,
+    };
+  }
+  const from = `read from ${r.from_box}'s status line ${limAgo(nowSecs - r.read_at)}`;
+  const win = r[which];
+  if (!win || typeof win.used_percentage !== "number" || typeof win.resets_at !== "number") {
+    return { key: w.key, pct: 0, value: "not read", none: true, hint: `The newest reading carries no ${w.name} figure (${from}).` };
+  }
+  if (win.resets_at <= nowSecs) {
+    return {
+      key: w.key, pct: 0, value: "reset", none: true,
+      hint: `The ${w.name} limit reset at ${limClock(win.resets_at)}, after the last reading (${from}).`,
+    };
+  }
+  const used = Math.round(win.used_percentage);
+  return {
+    key: w.key,
+    pct: Math.max(0, Math.min(100, win.used_percentage)),
+    value: `${used}% · ${limWhen(win.resets_at, nowSecs)}`,
+    hint: `${used}% of the ${w.name} limit used; it resets at ${limClock(win.resets_at)}`
+      + `${win.resets_at - nowSecs >= 86400 ? ` on ${limWhen(win.resets_at, nowSecs)}` : ""} (${from}).`,
+    none: false,
+  };
+}
