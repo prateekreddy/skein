@@ -456,8 +456,8 @@ breaks, and none of it was in the first draft.
   clone-mode box they are the only durable record.
 - **The repo's shared store**, `repos/<id>/store/data` (`store/.claude` before SKEIN-1330) — and stores adopted from outside the state root via
   the old `--store`, which must **not** be relocated.
-- **`review/<repo-id>/`** — the PR archive, standing module notes and the summary cache. Parity lists
-  all three as capabilities.
+- **`review/<repo-id>/`** — the PR archive, standing module notes (no longer read since SKEIN-1607)
+  and the summary cache.
 - **`connections.json`, `repos.json`, `config.json`** themselves, `places/`, `starts/<name>.err`, and
   local commits or branches in `repos/<id>/work`.
 

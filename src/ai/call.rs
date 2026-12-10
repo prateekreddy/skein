@@ -55,8 +55,9 @@ pub(crate) fn claude_oneshot(prompt: &str) -> Option<String> {
 ///
 /// **This function does not check whether AI is switched on — its caller must.** There are two
 /// switches and they default opposite ways: [`ai_enabled`] gates the background enrichment that
-/// runs whether or not you asked for it, while [`summaries_enabled`] gates a module note you
-/// pressed for. A single gate in here would force one policy on both.
+/// runs whether or not you asked for it, while [`summaries_enabled`] gated a module note you
+/// pressed for (module notes were removed in SKEIN-1607). A single gate in here would force one
+/// policy on both.
 ///
 /// `None` on every failure path: absent binary, non-zero exit, timeout, or empty output. Callers
 /// must treat `None` as "fall back", never as an answer.

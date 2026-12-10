@@ -272,39 +272,24 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:640"]
+["src/bin/skein-server/main.rs:634"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:650"]
+["src/bin/skein-server/main.rs:644"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:741"]
+["src/bin/skein-server/main.rs:735"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:747"]
+["src/bin/skein-server/main.rs:741"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/repos.rs:76"]
+["src/bin/skein-server/review.rs:103"]
 line = "return (StatusCode::NOT_FOUND, \"no such repo\").into_response();"
-window = "let Some(repo) = skein::repos::load_repos().into_iter().find(|r| r.id == id) else {\u000breturn (StatusCode::NOT_FOUND, \"no such repo\").into_response();\u000b};"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/repos.rs:80"]
-line = "Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),"
-window = "Ok(list) => Json(list).into_response(),\u000bErr(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/review.rs:264"]
-line = "// A shape that could not be read is an error with the reason, never an empty list: \"this"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/review.rs:267"]
-line = "Ok(Err(why)) => ("
-window = "// person to different places.\u000bOk(Err(why)) => (\u000bStatusCode::SERVICE_UNAVAILABLE,"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/settings.rs:326"]
@@ -1560,7 +1545,7 @@ cited_by = ["docs/prose-symbols.toml"]
 historical = "`docs/inventory.md` cites `src/lib.rs:35-50` for what the module graph looked like BEFORE SKEIN-576 split it — “was `pub use <mod>::*` over sixteen modules”, past tense, and the point of the paragraph. Lines 61-76 today are `pub mod` declarations, so relocating the citation would move it onto code that does not support the sentence."
 cited_by = ["docs/inventory.md"]
 
-["src/lib.rs:78"]
+["src/lib.rs:74"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
 
@@ -1608,7 +1593,7 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "pub(super) fn wired(base: &str) -> impl Drop {"
 cited_by = ["docs/env-lock.toml"]
 
-["src/prq/mod.rs:13"]
+["src/prq/mod.rs:12"]
 line = "//! **Identity lives on the host.** Every call here runs as *you*, on your own credential for the"
 cited_by = ["docs/decisions/one-identity.md"]
 
@@ -1909,55 +1894,55 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/web/app/board.js:147"]
+["src/web/app/board.js:148"]
 line = "else { foreignRows = []; foreignError = (body && body.error) || `sbx could not be asked (${r.status})`; }"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:270"]
+["src/web/app/board.js:271"]
 line = "else notice(`could not continue ${name}: ${d.error || \"no reason given\"}`);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:398"]
+["src/web/app/board.js:399"]
 line = "if (session) { session.dead = true; reconnectSession(name, \"agent\"); }"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:401"]
+["src/web/app/board.js:402"]
 line = "}).catch(error => notice(`could not restart ${runtimeLabel(runtime)} in ${name}: ${failText(error)}`)).finally(done);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:863"]
+["src/web/app/board.js:864"]
 line = "else if (s.dead) reconnectSession(name, kind); // clicking a disconnected tab reconnects it"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:914"]
+["src/web/app/board.js:915"]
 line = "\"wait-pty\": [\"waiting for a terminal to close\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:918"]
+["src/web/app/board.js:919"]
 line = "\"no-watch\": [\"skein could not open this terminal\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:927"]
+["src/web/app/board.js:928"]
 line = "const RETRY_BACKOFF_MS = [3000, 10000, 30000, 60000, 120000];"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:965"]
+["src/web/app/board.js:966"]
 line = "disco.innerHTML = `<div class=\"disco-card\"><div class=\"disco-t\">session not connected</div><div class=\"disco-b\">click to reconnect</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:966"]
+["src/web/app/board.js:967"]
 line = "disco.addEventListener(\"click\", () => reconnectSession(box, kind));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:1038"]
+["src/web/app/board.js:1039"]
 line = "ws.onclose = e => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:1235"]
+["src/web/app/board.js:1236"]
 line = "retryTries.delete(s.sid); reconnectSession(s.box, s.kind);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/board.js:1267"]
+["src/web/app/board.js:1268"]
 line = "reconnectSession(s.box, s.kind, false);"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2075,27 +2060,27 @@ cited_by = ["docs/recovery-survey.md"]
 line = "<button type=\"button\" class=\"revchip\" onclick=\"openSettings('repos')\">Settings → Repositories</button></div>`),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/review.js:653"]
+["src/web/app/review.js:648"]
 line = "body = `<div class=\"revempty\">asking GitHub…</div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/review.js:660"]
+["src/web/app/review.js:655"]
 line = "body += `<div class=\"revfail\"><b>the queue could not be built</b>"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/review.js:661"]
+["src/web/app/review.js:656"]
 line = "<div>GitHub said: ${esc(revQueue.error)}</div>"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/review.js:662"]
+["src/web/app/review.js:657"]
 line = "${revQueue.remembered"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/review.js:668"]
+["src/web/app/review.js:663"]
 line = "<button type=\"button\" class=\"revchip go\" onclick=\"loadReview(true)\">${revLoading ? \"trying…\" : \"try again\"}</button>"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/review.js:685"]
+["src/web/app/review.js:680"]
 line = "}</b>${failed.map(f => `<div>${esc(f.repo_id)} — ${esc(f.error)}</div>`).join(\"\")}</div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2137,27 +2122,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = ".catch(() => toast(\"send failed\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/v2.html:249"]
+["src/web/v2.html:222"]
 line = "events.onerror = () => { events.close(); setTimeout(follow, 4000); };"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/v2.html:317"]
-line = "changeEl.innerHTML = `<div class=\"csum\">${esc(body.error || \"the change could not be read\")}</div>`;"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/web/v2.html:322"]
-line = "changeEl.innerHTML = `<div class=\"csum\">the change could not be read</div>`;"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/web/v2.html:374"]
+["src/web/v2.html:276"]
 line = "ws.onclose = () => term.write(\"\\r\\n\\x1b[2m— disconnected —\\x1b[0m\\r\\n\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/v2.html:449"]
+["src/web/v2.html:350"]
 line = "said(\"addsaid\", body.error || (await answer.text?.()) || \"it could not be added\", \"warm\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/v2.html:507"]
+["src/web/v2.html:408"]
 line = "said(\"makesaid\", body.error || `it was not accepted (${answer.status})`, \"warm\");"
 cited_by = ["docs/recovery-survey.md"]
 

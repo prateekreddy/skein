@@ -409,12 +409,13 @@ pub fn queue_within(repo: &Repo, max_age: Duration) -> Result<Queue, String> {
 
     // **The mirror is caught up with the queue that was just fetched** (SKEIN-430).
     //
-    // Everything skein reads ABOUT a pull request that is not the diff comes out of the mirror —
-    // CODEOWNERS through `repos::Tree::open_telling`, and whether a module note is still current
-    // through `moduledocs::is_fresh`, which compares a note's recorded sha against the sha the
-    // mirror holds. Nothing on the reading path fetched one: `repos::fetch_mirror` was called by
-    // `skein pull` (since removed) and by starting a box, and by nothing else. So a fleet that reads pull requests
-    // without doing either was answering from whenever it last did.
+    // Everything skein read ABOUT a pull request that is not the diff came out of the mirror —
+    // CODEOWNERS through `repos::Tree::open_telling`, and whether a module note was still current,
+    // which compared a note's recorded sha against the sha the mirror holds. Both went with the
+    // module notes (SKEIN-1607), so today this only keeps the mirror as fresh as the queue. Nothing
+    // on the reading path fetched one: `repos::fetch_mirror` was called by
+    // `skein pull` (since removed) and by starting a box, and by nothing else. So a fleet that
+    // reads pull requests without doing either was answering from whenever it last did.
     //
     // Nothing failed, which is why it survived. A stale mirror does not refuse — it attributes
     // ownership from a CODEOWNERS that has since changed, and reports a note as fresh because the
@@ -785,10 +786,10 @@ mod tests {
     /// **A stale mirror is a wrong answer, not a slow one** (SKEIN-430), and the queue refresh is
     /// what stops it.
     ///
-    /// Everything skein says about a pull request that is not the diff comes out of the mirror:
-    /// CODEOWNERS through `repos::Tree`, and whether a module note is still current through
-    /// `moduledocs::is_fresh`, which compares the note's recorded sha against the sha the mirror
-    /// holds. Nothing on the reading path ever fetched one — `repos::fetch_mirror` was called by
+    /// Everything skein said about a pull request that is not the diff came out of the mirror:
+    /// CODEOWNERS through `repos::Tree`, and whether a module note was still current, by the sha
+    /// the mirror holds for the module (both gone since SKEIN-1607; what is measured here is that
+    /// sha, `repos::Tree::last_commit`). Nothing on the reading path ever fetched one — `repos::fetch_mirror` was called by
     /// `skein pull` (since removed) and by starting a box, and by nothing else.
     ///
     /// The harm is silent and it points the WRONG WAY: a stale mirror does not report a note as
@@ -832,7 +833,13 @@ mod tests {
         crate::repos::ensure_mirror(&repo).expect("the fixture repo is mirrored");
 
         // A note written against the module as it stands. Fresh, correctly.
-        let at_first = crate::moduledocs::current_sha(&repo, "docs/thing.md");
+        // The commit the mirror says last touched the module — what a note's freshness was keyed to.
+        let in_mirror = || {
+            crate::repos::Tree::open(&repo)
+                .map(|tree| tree.last_commit("docs/thing.md"))
+                .unwrap_or_default()
+        };
+        let at_first = in_mirror();
         assert!(!at_first.is_empty(), "the fixture's module has no commit");
 
         // The module changes upstream. The mirror has not been told.
@@ -844,7 +851,7 @@ mod tests {
         git(&["add", "-A"]);
         git(&["commit", "-qm", "two"]);
         assert_eq!(
-            crate::moduledocs::current_sha(&repo, "docs/thing.md"),
+            in_mirror(),
             at_first,
             "the fixture did not actually leave the mirror behind, so this proves nothing"
         );
@@ -852,7 +859,7 @@ mod tests {
         // What the queue refresh does. Afterwards the mirror knows, so a note written against the
         // OLD sha is correctly no longer current.
         super::catch_the_mirror_up(&repo);
-        let now = crate::moduledocs::current_sha(&repo, "docs/thing.md");
+        let now = in_mirror();
         assert_ne!(
             now, at_first,
             "the mirror was not caught up when the queue was fetched, so a note written against \
@@ -867,7 +874,7 @@ mod tests {
         git(&["commit", "-qm", "three"]);
         super::catch_the_mirror_up(&repo);
         assert_eq!(
-            crate::moduledocs::current_sha(&repo, "docs/thing.md"),
+            in_mirror(),
             now,
             "the mirror was fetched twice inside the freshness window — a queue refreshes far more \
              often than a repository changes, and a fetch per poll per tab is the spend that got \

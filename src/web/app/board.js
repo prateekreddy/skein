@@ -34,10 +34,11 @@ const link = (raw, inner, attrs = 'target="_blank" rel="noopener"') => {
 // so `&#39;` arrives at the parser as `'` and closes the string: measured in Chromium, a button
 // built as `onclick="f('${esc(x)}')"` with `x` = `x'+(window.PWNED=1)+'y` runs the payload, and the
 // same button built with `esc(JSON.stringify(x))` receives the text unharmed. Fifty-two arguments
-// on fifty lines were written the first way. `writeModule` took a `moduledocs::Module::path`
-// — a CODEOWNERS pattern or a top-level directory name of the repository under review, which passes
-// no `valid_name` on the way here (`src/moduledocs.rs`) — so landing a directory on a base branch
-// was enough to reach one. `esc` encodes `'` for the single-quoted attributes elsewhere on the page.
+// on fifty lines were written the first way. One took a module path — a CODEOWNERS pattern or a
+// top-level directory name of the repository under review, which passed no `valid_name` on the way
+// here — so landing a directory on a base branch was enough to reach one (the module notes that
+// took it are gone since SKEIN-1607). `esc` encodes `'` for the single-quoted attributes elsewhere
+// on the page.
 // coerce to integers — these land in innerHTML, so never interpolate raw box-reported values
 const diffBadge = d => d && (d.files||d.ins||d.del)
   ? `<span class="pos">+${d.ins|0}</span> <span class="neg">−${d.del|0}</span>${d.files?` · ${d.files|0}f`:""}` : "";

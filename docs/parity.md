@@ -30,9 +30,9 @@ or says which commit the number was true at. A new count that matters goes in th
 its check in `tests/parity_numbers.rs`.
 
 ```sh
-grep -c '\.route('  src/bin/skein-server/main.rs               # 119  (NOT '.route("' — that gives 104, missing every entry whose path is on the line below)
+grep -c '\.route('  src/bin/skein-server/main.rs               # 115  (NOT '.route("' — that gives 100, missing every entry whose path is on the line below)
 grep -oE 'id="[a-zA-Z0-9_-]+"' src/web/index.html | sort -u | wc -l   # 175 unique, 180 occurrences
-grep -c 'function ' src/web/index.html                          # 456
+grep -c 'function ' src/web/index.html                          # 447
 grep -c 'CheckLabel::named(' src/health/report.rs              # 15 checks on the health banner
 sed -n '16,184p' src/bin/skein.rs                               # the dispatch: subcommands and flags
 ```
@@ -137,10 +137,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 - The pull-request queue. **Four actions, not one**: approve, request-changes, comment, **merge**.
   Merge is destructive and must not hide behind a verb. The model-driven ask, draft and reading
   left with the review engine ([`decisions/review-engine-removed.md`](decisions/review-engine-removed.md)).
-- **CODEOWNERS parsing and ownership attribution**, including the gitignore-anchoring rule and the
-  fact that team-requested reviews are not returned by `review-requested:@me`.
-- **Contract signals** — a mechanical diff scanner, capped and deduplicated, drawn on the change
-  view.
 - Review filter chips: all / author / reviewer / mentioned.
 - **An unreadable set-aside file is said, not read as empty** (SKEIN-552). A corrupt `archived.json`
   or `snoozed.json` puts an amber blind-spot line on the queue naming the file, and a `move it aside`
@@ -154,8 +150,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   steps are not in the queue, because a number that claims more than it knows is the defect.
 - **Blind-spot reporting** — the queue states what it could not see rather than under-reporting.
 - Archive; review counts.
-- **Standing module notes**, including the freshness model: each note records the commit its module
-  was at, and a stale note is never used.
 - **The review pane's own interaction rules** (SKEIN-151/154/159/162, SKEIN-288). These were
   argued in a UX review of 23 August 2026 against a fixture of twenty-nine pull requests; the review
   was a dated working note and has left the repository, and what it settled is here, because the
@@ -324,9 +318,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   a capability nothing else provides. Nothing in the cockpit says any of this, which is how the
   owner came to ask how to "enable voice for writing prompts".
 - **Desktop notifications** — permission, per-box tag and renotify, click focuses and opens the box.
-- **Writing a module note from the cockpit**, with a one-at-a-time lock, a fresh/stale/absent chip,
-  per-module owners, and the rule that notes answer questions about a PR and never write its summary.
-  This matters directly to §11.1's change view.
 - **How inline review comments are delivered**: assembled per file and line and **bracketed-pasted
   into the agent's live terminal**, then cleared. That is *why* "commenting is an Act against a box"
   is true rather than aspirational.
@@ -386,6 +377,17 @@ before it clones (`src/fleet/start.rs`, the `fetch_mirror` call in `start_box_in
 pulls from GitHub itself, so nothing is lost but a way to refresh a mirror no box is about to use.
 A mirror that cannot be made now says the next box start tries again, where it named the verb.
 
+**Module notes, CODEOWNERS reading, contract signals and the change view are removed** (the owner's
+product review, 2026-11-24, D5 and I7; rebuild plan 2.10, SKEIN-1607). The review pane's notes chip
+and panel wrote and listed a standing note per module, through `GET /api/repos/:id/modules` and
+`POST /api/repos/:id/modules/write`, each note keyed to the commit its module was at; CODEOWNERS
+was read to name a module's owners; a diff scanner flagged changed interfaces; and `/v2`'s change
+tab joined the two through `GET /api/repos/:id/review/:number/shape` and
+`GET /api/boxes/:name/shape`. The owner did not use them. The cost: no per-module description of a
+repo and no module-by-module reading of a change in skein; a pull request's diff is on GitHub, and
+a box's agent can describe its own change. `/v2`'s pane is the box's terminal. Notes already
+written stay on disk under the repo's review folder, and nothing reads them.
+
 **Repin is removed** (rebuild plan 0.2, SKEIN-1581). `POST /api/boxes/:name/repin` rewrote a
 box's launch spec to another branch without relaunching it, so a reconnect would stop putting the
 agent back on its creation branch. It had no CLI arm and no UI caller, and the reason for it is gone:
@@ -414,9 +416,9 @@ inside the fleet sandbox, where no host checkout is reachable, so a path-registe
 nothing to fetch from, and would differ from a URL repo in nothing a box could observe. Anyone whose
 repo has no server needs a server — a bare repo reachable over `ssh://` is enough.
 
-One consequence the old entry listed as "must be built, not assumed" was in fact built: `diff`,
-`moduledocs` and `codeowners` read the repo's mirror through `repos::Tree` (`src/repos/mirror.rs:278`)
-rather than a working checkout.
+One consequence the old entry listed as "must be built, not assumed" was in fact built: `diff`, and
+the module notes and CODEOWNERS reading while they existed, read the repo's mirror through
+`repos::Tree` (`src/repos/mirror.rs:278`) rather than a working checkout.
 
 **The fleet-wide GitHub secret is no longer seeded, and the control that did it is gone.** Skein
 ran `sbx secret set -g github -t "$(gh auth token)"` once per machine, so a box that had not been
@@ -695,7 +697,7 @@ still seeing every tool installed outside it, and no box deciding what another b
 voice verbs ("show me the diff"), the palette's per-box `Diff:` entries, the refresh and "Send N"
 controls, and the diff tab as an attachment drop target.
 
-**The change view needs machinery that does not exist.** `moduledocs::touched` maps changed files to
+**The change view needs machinery that does not exist.** The module notes mapped changed files to
 modules and contract signals are *file*-scoped — but per-module line counts, the NEW/CHANGED/SHRANK
 classification and "12 call sites" are three new things. "No new machinery" was too strong.
 
@@ -825,15 +827,15 @@ Three verdicts, and the middle one is the load-bearing one:
 | Resize is a root byte copy | not yet asked | `/v2` has no fleet-resize surface yet |
 | The shared toolchain stops being shared | not a surface question | a mount policy |
 | Everything that travels with the diff pane | **holds** | `/v2` has no diff pane, no `d` shortcut, no `Diff:` palette entry, and no attachment target. It was not ported and will not be |
-| The change view needs machinery that does not exist | **holds** | the machinery exists (`shape::of_diff`, and `mentions` beside each contract signal) and `/v2` renders it: a queue row opens the module list, in the server's order, with each module's standing note only when it is fresh |
+| The change view needs machinery that does not exist | **withdrawn** | the machinery was built and `/v2` rendered it, and the owner's product review removed it with the module notes (§7, SKEIN-1607): `/v2`'s pane is the box's terminal only |
 | The diff pane and its comment composer | **holds** | commenting back to an agent is an Act against a box, and the box's terminal at `/v2` is one |
 | The transcript tab | **holds** | not ported, deliberately; kept in §7 so its removal stays a decision |
 | The CLI stays standalone | not a surface question | settled in architecture §14.1 |
 | The `~/.skein` mount split | not a surface question | a mount inversion, per box |
 | Foreign-sandbox *display* goes, the *state* does not | **holds** | `declared = deleted` is fleet state; `/v2` renders no sandbox rows either way |
 
-**What `/v2` is today**: the queue, the three states said in words (`cockpit/src/tone.mjs`), the
-change view (`cockpit/src/change.mjs`, §11.1), a box's terminal, and setting up — add a repository,
+**What `/v2` is today**: the queue, the three states said in words (`cockpit/src/tone.mjs`), a
+box's terminal, and setting up — add a repository,
 make a box (§11's fifth job, *one action, no configuration exercise*). **What it is not**: the fleet
 controls, and a settings screen — deliberately, since rendering every field of `Config` is one
 of the things this board is a reaction to. What is left reads *not yet asked* above,
