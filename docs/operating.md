@@ -487,10 +487,11 @@ surfaced file asked. It is `store/data` now (SKEIN-1330, `docs/decisions/store-i
   `.claude` links only the store's `skein/` and what Claude Code reads there (`skills/`,
   `commands/`, `agents/`, `output-styles/`, `rules/`); a link a box had to its memory or mailbox
   is removed at its next start.
-- **Surfaced files** (`shared-paths.txt`) are bound into the checkout at the box's start, so the
-  agent can edit them; the edit lands in the store's `shared-rw/` copy. A file of the box's own at
-  that path is left alone and the launcher says so. An entry under a hidden directory, such as
-  `.git/hooks`, is refused.
+- **A file a project keeps out of git** (a `.env`, local config) goes in the repo's `~/shared`,
+  and the agent copies it into its checkout. The store's `shared-paths.txt` and `shared-rw/`, which
+  once put such files into every checkout, are no longer read (SKEIN-1619); a store that still
+  holds them keeps them, and what is in `shared-rw/` can be moved to `shared-home/` beside the
+  store by hand.
 
 ## Configuration
 

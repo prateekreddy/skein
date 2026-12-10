@@ -244,12 +244,6 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 [leaks."src/health/sandbox::the_wardens_own_variable_set_on_a_client_is_pointed_out"]
 vars = ["SKEIN_WARDEN", "SKEIN_WARDEN_PORT"]
 
-[leaks."src/kit::a_box_skips_a_recorded_source_path_that_is_not_there"]
-vars = ["SKEIN_HOME"]
-
-[leaks."src/kit::a_box_with_no_clone_mount_still_gets_the_repos_shared_paths"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/kit::ensure_store_and_kit_provision_layout"]
 vars = ["SKEIN_HOME"]
 

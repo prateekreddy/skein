@@ -170,10 +170,6 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
         "memory",
         "skills",
         "hooks",
-        // RW-surfaced shared paths (shared-paths.txt entries marked `rw`) live here — the store is
-        // a genuinely writable host directory, unlike the RO clone-mode source mirror. See
-        // sandbox-bootstrap.sh's surfacing loop.
-        "shared-rw",
     ] {
         let p = store.join(d);
         fs::create_dir_all(&p).map_err(|e| format!("mkdir {}: {e}", p.display()))?;
@@ -598,7 +594,6 @@ mod tests {
             "memory",
             "skills",
             "hooks",
-            "shared-rw",
         ] {
             assert!(store.join(d).is_dir(), "missing {d}");
         }
@@ -1336,378 +1331,46 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_box_with_no_clone_mount_still_gets_the_repos_shared_paths() {
-        use std::os::unix::fs::symlink;
-        let _g = env_lock();
-        let dir = tempdir();
-        // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
-        // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        env::set_var("SKEIN_HOME", &dir);
-        let store = dir.join("store").join(".claude");
-        let work = dir.join("work"); // the host checkout: what /run/sandbox/source used to be
-        let tree = dir.join("tree"); // the box's own clone
-        ensure_store(&store).unwrap();
-        for d in [&work, &tree] {
-            fs::create_dir_all(d).unwrap();
-        }
-        fs::write(work.join(".env"), "SECRET=from-host\n").unwrap();
-        fs::write(work.join("CLAUDE.md"), "# direction\n").unwrap();
-        fs::write(store.join("shared-paths.txt"), ".env\nCLAUDE.md\n").unwrap();
-        fs::write(
-            store.join("skein").join("source"),
-            format!("{}\n", work.display()),
-        )
-        .unwrap();
-        assert!(Command::new("git")
-            .args(["init", "-q"])
-            .arg(&tree)
-            .status()
-            .unwrap()
-            .success());
-        symlink(&store, tree.join(".claude")).unwrap();
-        // The wreckage an earlier migration left: a link into a mount this box does not have.
-        symlink("/run/sandbox/source/.env", tree.join(".env")).unwrap();
-
-        let home = dir.join("home");
-        fs::create_dir_all(&home).unwrap();
-        let out = box_shell(&dir)
-            .arg(store.join("skein/bin/sandbox-bootstrap.sh"))
-            .env("CLAUDE_PROJECT_DIR", &tree)
-            .env("HOME", &home)
-            .env("SKEIN_BOX", "demo-main")
-            // This box may itself be clone-mode, so name the source tree rather than letting the
-            // script find the harness's own /run/sandbox/source.
-            .env("SKEIN_SOURCE", &work)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-
-        for name in [".env", "CLAUDE.md"] {
-            let dst = tree.join(name);
-            let target = fs::read_link(&dst).unwrap_or_else(|e| panic!("{name}: {e}"));
-            // Canonical, because the box reaches its store through a symlink: the same directory
-            // has two spellings and only one of them is the one written here.
-            let target = fs::canonicalize(&target).unwrap();
-            assert!(
-                target.starts_with(fs::canonicalize(store.join("shared-rw")).unwrap()),
-                "{name} must resolve through the store, never straight at the host checkout: {}",
-                target.display()
-            );
-            assert!(
-                fs::read_to_string(&dst).unwrap().contains("from-host") || name == "CLAUDE.md",
-                "{name} must carry the host's content"
-            );
-        }
-        // The point of routing through the store: writing here must not touch the host checkout.
-        fs::write(tree.join(".env"), "SECRET=changed\n").unwrap();
-        assert_eq!(
-            fs::read_to_string(work.join(".env")).unwrap(),
-            "SECRET=from-host\n",
-            "a box must never be able to edit the host's own working copy"
-        );
-        env::remove_var("SKEIN_HOME");
-    }
-
-    /// The box reads the first recorded source path that is **there**, not the first one written.
+    /// **The list of gitignored files a store may still hold puts nothing in a checkout**
+    /// (SKEIN-1619). Each line of a store's `shared-paths.txt` named a file the box's bootstrap
+    /// linked into the checkout out of the store's `shared-rw/`, and a new store was given that
+    /// directory. Both are gone: a file a project keeps out of git goes in the repo's `~/shared`
+    /// and the agent copies it into its checkout. A store that still holds the list and the copies
+    /// keeps them, unread.
     ///
-    /// `skein/mirror` is what `skein/source` was called before a mirror and a checkout were told
-    /// apart, and the box still falls back to it. The fallback was unreachable in the one case it
-    /// exists for: a `skein/source` naming a directory that has gone away is non-empty, so it won
-    /// the `[ -n ]` test and then failed every `-d` test below it, and the box surfaced nothing.
+    /// What would make it fail: the bootstrap reading the list again (`notes.env` is linked into
+    /// the checkout and `/notes.env` is written to the clone's exclude), or `ensure_store` making
+    /// `shared-rw/` again.
     #[test]
-    fn a_box_skips_a_recorded_source_path_that_is_not_there() {
-        let _g = env_lock();
-        let dir = tempdir();
-        // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
-        // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        env::set_var("SKEIN_HOME", &dir);
-        let store = dir.join("store").join(".claude");
-        let work = dir.join("work");
-        let tree = dir.join("tree");
-        ensure_store(&store).unwrap();
-        for d in [&work, &tree] {
-            fs::create_dir_all(d).unwrap();
-        }
-        fs::write(work.join(".env"), "SECRET=from-host\n").unwrap();
-        fs::write(store.join("shared-paths.txt"), ".env\n").unwrap();
-        // Nothing seeded into shared-rw: the store is the box's first choice, and this test is
-        // about the fallback it takes when the store has nothing.
-        assert!(!store.join("shared-rw").join(".env").exists());
-        fs::write(
-            store.join("skein").join("source"),
-            format!("{}\n", dir.join("no-such-checkout").display()),
-        )
-        .unwrap();
-        fs::write(
-            store.join("skein").join("mirror"),
-            format!("{}\n", work.display()),
-        )
-        .unwrap();
-
-        assert!(Command::new("git")
-            .args(["init", "-q"])
-            .arg(&tree)
-            .status()
-            .unwrap()
-            .success());
-        std::os::unix::fs::symlink(&store, tree.join(".claude")).unwrap();
-        let home = dir.join("home");
-        fs::create_dir_all(&home).unwrap();
-        let out = box_shell(&dir)
-            .arg(store.join("skein/bin/sandbox-bootstrap.sh"))
-            .env("CLAUDE_PROJECT_DIR", &tree)
-            .env("HOME", &home)
-            .env("SKEIN_BOX", "demo-main")
-            // Unset on purpose: this test is about the recorded paths, and $SKEIN_SOURCE and the
-            // clone-mode bind both come first.
-            .env_remove("SKEIN_SOURCE")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(
-            fs::read_to_string(tree.join(".env")).unwrap_or_default(),
-            "SECRET=from-host\n",
-            "a dead path recorded under the newer name hid a live one under the older"
-        );
-        env::remove_var("SKEIN_HOME");
-    }
-
-    /// The store is writable by every box of the repo, so `shared-paths.txt` is one box's say over
-    /// where a file lands in another box's checkout (SKEIN-1256). Only an entry of an ordinary shape
-    /// is surfaced — relative, no `..`, no hidden or `.git` directory on the way — and only as a
-    /// regular file that really sits in `shared-rw/`. A link an earlier start made for an entry that
-    /// no longer passes is taken away again.
-    ///
-    /// Fails if `shared_path_shape_ok` accepts every entry (the hook and the dot-directory config
-    /// are linked), or if `file_is_inside` accepts every file (the directory and the link are).
-    #[test]
-    fn a_shared_path_is_surfaced_only_in_an_ordinary_shape_and_only_as_a_regular_file() {
-        use std::os::unix::fs::symlink;
-        let _g = env_lock();
-        let dir = tempdir();
+    fn a_shared_paths_list_left_in_a_store_puts_nothing_in_the_checkout() {
+        let _lock = env_lock();
+        let skein_home = tempdir();
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir);
-        let store = dir.join("store").join(".claude");
-        let tree = dir.join("tree");
-        let empty_source = dir.join("no-source"); // there is no checkout to seed from, as in-fleet
-        ensure_store(&store).unwrap();
-        fs::create_dir_all(&empty_source).unwrap();
-        assert!(Command::new("git")
-            .args(["init", "-q"])
-            .arg(&tree)
-            .status()
-            .unwrap()
-            .success());
-        symlink(&store, tree.join(".claude")).unwrap();
-        let home = dir.join("home");
-        fs::create_dir_all(&home).unwrap();
-        let rw = store.join("shared-rw");
-        let put = |rel: &str, body: &str| {
-            let p = rw.join(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, body).unwrap();
-        };
-        let run = || {
-            box_shell(&dir)
-                .arg(store.join("skein/bin/sandbox-bootstrap.sh"))
-                .env("CLAUDE_PROJECT_DIR", &tree)
-                .env("HOME", &home)
-                .env("SKEIN_BOX", "demo-main")
-                .env("SKEIN_SOURCE", &empty_source)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .unwrap()
-        };
-
-        // First, an ordinary start, to learn the exact spelling this script links through.
-        put("CLAUDE.md", "# direction\n");
-        fs::write(store.join("shared-paths.txt"), "CLAUDE.md\n").unwrap();
-        let out = run();
-        assert!(out.status.success(), "{out:?}");
-        let linked = fs::read_link(tree.join("CLAUDE.md")).expect("an ordinary file is surfaced");
-        let rw_spelled = linked.parent().unwrap().to_path_buf();
-
-        // What an older start would have left behind: a hook linked out of shared-rw/.
-        put(".git/hooks/pre-commit", "#!/bin/sh\n");
-        let hook = tree.join(".git/hooks/pre-commit");
-        symlink(rw_spelled.join(".git/hooks/pre-commit"), &hook).unwrap();
+        env.set("SKEIN_HOME", &skein_home);
+        let kit = KitBox::new("claude", None);
         assert!(
-            fs::symlink_metadata(&hook).is_ok(),
-            "the planted link must exist before the run"
+            !kit.store.join("shared-rw").exists(),
+            "a new store is still given shared-rw/"
         );
+        kit.start();
+        fs::create_dir_all(kit.store.join("shared-rw")).unwrap();
+        fs::write(kit.store.join("shared-rw/notes.env"), "A=1\n").unwrap();
+        fs::write(kit.store.join("shared-paths.txt"), "notes.env rw\n").unwrap();
 
-        put(".cargo/config.toml", "[build]\n");
-        put("backend/.env", "SECRET=skein-test-shared\n");
-        fs::create_dir_all(rw.join("confdir")).unwrap();
-        fs::write(rw.join("confdir/inner"), "x").unwrap();
-        fs::write(dir.join("outside.txt"), "outside\n").unwrap();
-        symlink(dir.join("outside.txt"), rw.join("linked.txt")).unwrap();
-        fs::write(store.join("escape"), "escape\n").unwrap();
-        fs::write(
-            store.join("shared-paths.txt"),
-            "CLAUDE.md\n.git/hooks/pre-commit\n.cargo/config.toml\n../escape\n/etc/hostname\n\
-             confdir\nlinked.txt\nbackend/.env\n",
-        )
-        .unwrap();
-        let out = run();
-        assert!(out.status.success(), "{out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-
-        for refused in [
-            ".git/hooks/pre-commit",
-            ".cargo/config.toml",
-            "confdir",
-            "linked.txt",
-        ] {
-            assert!(
-                fs::symlink_metadata(tree.join(refused)).is_err(),
-                "{refused} must not be surfaced into the checkout; stderr: {stderr}"
-            );
-            assert!(
-                stderr.contains(&format!("not surfacing '{refused}'")),
-                "{refused} must be refused out loud: {stderr}"
-            );
-        }
+        bootstrap(&kit);
         assert!(
-            fs::symlink_metadata(dir.join("escape")).is_err(),
-            "an entry with '..' must not land outside the checkout"
+            fs::symlink_metadata(kit.tree.join("notes.env")).is_err(),
+            "the bootstrap put a file the store's list names into the checkout"
         );
         assert!(
-            stderr.contains("not surfacing '../escape'")
-                && stderr.contains("not surfacing '/etc/hostname'"),
-            "{stderr}"
+            !kit.exclude().iter().any(|l| l == "/notes.env"),
+            "the bootstrap wrote the list's entry into the clone's exclude: {:?}",
+            kit.exclude()
         );
-        let exclude = fs::read_to_string(tree.join(".git/info/exclude")).unwrap_or_default();
-        assert!(!exclude.contains("/.git/hooks"), "{exclude}");
-
-        // And the ordinary entries still arrive, through the store.
         assert_eq!(
-            fs::read_to_string(tree.join("backend/.env")).unwrap(),
-            "SECRET=skein-test-shared\n"
-        );
-        assert_eq!(fs::read_link(tree.join("CLAUDE.md")).unwrap(), linked);
-    }
-
-    /// **There is no exception to the shared-paths shape rule: `.codex/memory` is refused like
-    /// any entry under a hidden directory, and the link an earlier start made for it goes**
-    /// (SKEIN-1330, which took back SKEIN-1256's one named exception). codex-cli keeps its
-    /// memories in its own home; nothing reads `.codex/memory` in a checkout.
-    ///
-    /// **And an entry the launcher has bound is left alone**, while the empty file a bind leaves as
-    /// its mount point, in a start that has none, is replaced by the fallback link. A hard link
-    /// stands in for the bind here: to the bootstrap the question is the same, whether the
-    /// checkout's name and the store's copy are one file (`-ef`).
-    ///
-    /// Fails if the exception comes back (`.codex/memory` is surfaced, or its old link stays), if
-    /// any other hidden entry is surfaced (`.codex/config.toml`, `.git/hooks/x`), if the bootstrap
-    /// replaces a bound entry with a link (Claude could no longer edit it), or if it leaves an
-    /// empty mount point where the shared file should be.
-    #[test]
-    fn nothing_under_a_hidden_directory_is_surfaced_and_a_bound_entry_is_left_alone() {
-        use std::os::unix::fs::symlink;
-        let _g = env_lock();
-        let dir = tempdir();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir);
-        let store = dir.join("store").join("data");
-        let tree = dir.join("tree");
-        let empty_source = dir.join("no-source");
-        ensure_store(&store).unwrap();
-        fs::create_dir_all(&empty_source).unwrap();
-        assert!(Command::new("git")
-            .args(["init", "-q"])
-            .arg(&tree)
-            .status()
-            .unwrap()
-            .success());
-        fs::create_dir_all(tree.join(".claude")).unwrap();
-        symlink(store.join("skein"), tree.join(".claude/skein")).unwrap();
-        let home = dir.join("home");
-        fs::create_dir_all(&home).unwrap();
-        let rw = store.join("shared-rw");
-        for (rel, body) in [
-            (".codex/memory/note.md", "remembered\n"),
-            (".codex/config.toml", "[x]\n"),
-            (".git/hooks/x", "#!/bin/sh\n"),
-            ("notes.env", "shared\n"),
-        ] {
-            let p = rw.join(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, body).unwrap();
-        }
-        fs::write(
-            store.join("shared-paths.txt"),
-            ".codex/memory\n.codex/config.toml\n.git/hooks/x\nnotes.env rw\n",
-        )
-        .unwrap();
-        // What a start under the exception made.
-        fs::create_dir_all(tree.join(".codex")).unwrap();
-        symlink(rw.join(".codex/memory"), tree.join(".codex/memory")).unwrap();
-        // What the launcher's bind makes of `notes.env`: the store's copy, at the checkout's name.
-        fs::hard_link(rw.join("notes.env"), tree.join("notes.env")).unwrap();
-        let run = || {
-            box_shell(&dir)
-                .arg(store.join("skein/bin/sandbox-bootstrap.sh"))
-                .env("CLAUDE_PROJECT_DIR", &tree)
-                .env("HOME", &home)
-                .env("SKEIN_BOX", "demo-main")
-                .env("SKEIN_SOURCE", &empty_source)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .unwrap()
-        };
-        let out = run();
-        assert!(out.status.success(), "{out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            fs::symlink_metadata(tree.join(".codex/memory")).is_err(),
-            ".codex/memory is surfaced, or the old link stayed: {stderr}"
-        );
-        for refused in [".codex/memory", ".codex/config.toml", ".git/hooks/x"] {
-            assert!(
-                stderr.contains(&format!("not surfacing '{refused}'")),
-                "{refused} must be refused out loud: {stderr}"
-            );
-        }
-        assert!(fs::symlink_metadata(tree.join(".codex/config.toml")).is_err());
-        assert!(fs::symlink_metadata(tree.join(".git/hooks/x")).is_err());
-        assert!(
-            !tree.join("notes.env").is_symlink(),
-            "a bound entry was replaced by a link: {stderr}"
-        );
-        fs::write(tree.join("notes.env"), "edited in the box\n").unwrap();
-        assert_eq!(
-            fs::read_to_string(rw.join("notes.env")).unwrap(),
-            "edited in the box\n"
-        );
-        assert!(fs::read_to_string(tree.join(".git/info/exclude"))
-            .unwrap()
-            .lines()
-            .any(|l| l == "/notes.env"));
-
-        // Bound, and the shared copy emptied: still the bind, not mistaken for an empty mount point.
-        fs::write(rw.join("notes.env"), "").unwrap();
-        let out = run();
-        assert!(out.status.success(), "{out:?}");
-        assert!(
-            !tree.join("notes.env").is_symlink() && rw.join("notes.env").is_file(),
-            "an empty bound entry was taken for a leftover mount point: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        // A start with no bind for it: the empty mount point an earlier bind left is not the file.
-        fs::remove_file(tree.join("notes.env")).unwrap();
-        fs::write(tree.join("notes.env"), "").unwrap();
-        let out = run();
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(
-            fs::read_link(tree.join("notes.env")).ok(),
-            Some(rw.join("notes.env")),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
+            fs::read_to_string(kit.store.join("shared-rw/notes.env")).unwrap(),
+            "A=1\n",
+            "what the store already held was changed"
         );
     }
 
@@ -2458,7 +2121,6 @@ mod tests {
             .env("HOME", &kit.home)
             .env("SKEIN_BOX", "web-main")
             .env("SKEIN_FLEET_ROOT", &kit.root)
-            .env_remove("SKEIN_SOURCE")
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();

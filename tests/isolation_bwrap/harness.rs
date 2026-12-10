@@ -105,33 +105,6 @@ pub(super) fn store_record_block() -> String {
     format!("{}\n{}", launcher_helpers(), lines[from..=to].join("\n"))
 }
 
-/// The launcher's binds of the files `shared-paths.txt` surfaces (SKEIN-1330), lifted the same way:
-/// from `surfaced_shape_ok` to the `fi` of the block that uses it, which runs straight after the
-/// store record and before `SKEIN_BOX_STORE` is unset.
-pub(super) fn surfaced_block() -> String {
-    let src = fs::read_to_string(script("box-session.sh")).unwrap();
-    let lines: Vec<&str> = src.lines().collect();
-    let from = lines
-        .iter()
-        .position(|l| l.starts_with("surfaced_shape_ok() {"))
-        .expect("the launcher's surfaced-file binds moved");
-    let block = from
-        + lines[from..]
-            .iter()
-            .position(|l| {
-                l.starts_with(
-                r#"if [ -n "${SKEIN_BOX_STORE-}" ] && [ -f "$SKEIN_BOX_STORE/shared-paths.txt" ]"#,
-            )
-            })
-            .expect("the surfaced-file block has no `if`");
-    let to = block
-        + lines[block..]
-            .iter()
-            .position(|l| *l == "fi")
-            .expect("the surfaced-file block has no end");
-    lines[from..=to].join("\n")
-}
-
 /// The launcher's start-up announcements, lifted the same way.
 ///
 /// One block holding both: the workshop box's banner and the uncovered box's, which is how they
@@ -482,7 +455,6 @@ impl Fleet {
     ) -> Vec<u8> {
         let block = isolation_block();
         let store_record = store_record_block();
-        let surfaced = surfaced_block();
         let quoted: Vec<String> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
         let record_bind = format!(
             "--bind {} {}",
@@ -514,7 +486,6 @@ impl Fleet {
              {block}\n\
              tree=\"$root/tree\"\n\
              {store_record}\n\
-             {surfaced}\n\
              exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- /bin/sh -c {probe} skein-probe {args}\n",
             record = record_bind,
             root = skein::util::sh_quote(self.fleet_root.join("web-main").to_string_lossy().as_ref()),

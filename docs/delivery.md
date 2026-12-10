@@ -101,8 +101,9 @@ that a fleet can be destroyed, recreated and remounted with nothing lost. That n
   (`git show HEAD:<path>`); `diff` had already stopped, when box diffs moved inside the box. The
   trap this bullet does not name, and the one that cost the most to see: **a mirror can never supply
   a gitignored file**, so `shared-paths.txt` — the `.env` and the `CLAUDE.md` a project keeps out of
-  git — is not a mirror question at all. Those come from the repo's *source tree*, which is now
-  copied into the store on the host, and the checkout is no longer mounted into the sandbox. A repo
+  git — is not a mirror question at all. Those came from the repo's *source tree*, copied into
+  the store, and the checkout is no longer mounted into the sandbox. (That list is gone since
+  SKEIN-1619: such a file goes in the repo's `~/shared`.) A repo
   registered from a URL has no source tree at all (`bedc3fe`), so `repos/<id>/` holds a mirror and a
   store and nothing else.
 - **no lock on `config.json`/`repos.json`.** Adding schema versions without a writer discipline

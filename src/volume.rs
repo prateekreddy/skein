@@ -737,11 +737,12 @@ fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
 ///
 /// Nothing skein writes today puts a volume path inside a store — it holds no hook command, and its
 /// default status line names `${SKEIN_FLEET_ROOT:-/boxes}/.skein/…`, resolved inside the box — and
-/// `a_store_holds_no_path_into_the_volume_it_was_written_on` is what keeps that true. But
-/// `sandbox-bootstrap.sh` still *reads* `skein/source` and `skein/mirror`, "for stores seeded before
-/// the two things had separate names", and `skein/mirror` named a path under the volume. A store
-/// that old travels bit-for-bit — correctly, for its contents — and then a box in the new
-/// installation works from a mirror in the **old** one.
+/// `a_store_holds_no_path_into_the_volume_it_was_written_on` is what keeps that true. But a store
+/// old enough holds `skein/source` and `skein/mirror`, and `skein/mirror` named a path under the
+/// volume. The box's bootstrap read both until SKEIN-1619 removed its only use for them, so a
+/// store that old travelled bit-for-bit and a box in the new installation then worked from a mirror
+/// in the **old** one. Nothing reads either file now; the rewrite stays so a moved store names no
+/// path in the installation it left.
 ///
 /// Bounded to the store directories the repo list names, and to a single line whose content is under
 /// the old home. A marker pointing somewhere else is somebody's deliberate choice, exactly as in

@@ -16,11 +16,10 @@ use super::*;
 ///     volume carrying a working tree it never works in.
 ///
 /// Bare, deliberately. A non-bare mirror has a checked-out branch that means nothing and clones
-/// inherit, and it would *look* like it solved the gitignored-shared-paths problem while solving
+/// inherit, and it would *look* like it solved the gitignored-files problem while solving
 /// nothing: a clone of any shape carries tracked files only, so the files that block is for are
-/// absent from a mirror however it is made. Those files reach a box from the repo's store instead,
-/// which is a different thing from this — the box bootstrap surfaces whatever `shared-paths.txt`
-/// names there (`src/store/sandbox-bootstrap.sh`).
+/// absent from a mirror however it is made. Such a file reaches a box through the repo's `~/shared`
+/// instead, where the person or an agent puts it, which is a different thing from this.
 pub fn mirror_path(id: &str) -> PathBuf {
     skein_home().join("repos").join(id).join("mirror")
 }
@@ -518,7 +517,7 @@ mod tests {
     /// Bare is the part worth asserting. A non-bare mirror carries a checked-out branch that every
     /// clone inherits and a working tree that is nobody's — and it would read as the safer choice,
     /// because `$mirror/<path>` would then find tracked files and look like it had solved the
-    /// gitignored-shared-paths problem it has not touched.
+    /// gitignored-files problem it has not touched.
     #[test]
     fn a_repo_is_mirrored_and_the_mirror_is_what_a_box_clones_from() {
         let _g = env_lock();

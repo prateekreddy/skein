@@ -35,9 +35,10 @@ skills, mailbox) and `~/shared`, live; boxes of other repos see none of it.
 ## Shared folders
 
 - `~/shared` is durable and live across this repo's boxes: reference documents, samples, captures,
-  working notes. Never put credentials, agent state, caches, repositories, build outputs, sockets or
-  locks there, and coordinate edits to the same file. If it is missing or not a link, say so rather
-  than assume what you write there is kept.
+  working notes. A file the project keeps out of git, such as a `.env` or local config, goes there
+  too: copy it into your checkout when you need it. Never put your own logins, skein's tokens, agent
+  state, caches, repositories, build outputs, sockets or locks there, and coordinate edits to the
+  same file. If it is missing or not a link, say so rather than assume what you write there is kept.
 - Claude's memory tool writes into this repo's store, shared by this person's boxes on the repo and
   by no team. A settled project decision belongs in the repository (for example `docs/decisions/`).
 - Reach a running box, of this repo or another, with `SendMessage` (`ListAgents` names them). For a

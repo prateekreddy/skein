@@ -801,14 +801,6 @@ mod tests {
         assert!(gate.degraded());
     }
 
-    // `shared-paths.txt` surfaces a repo's gitignored essentials into a box — `.env`, and for some
-    // repos the `CLAUDE.md` the box takes its direction from. It read them from
-    // `/run/sandbox/source`, a mount only `--clone` mode has, so in the fleet the whole mechanism
-    // was inert: not broken links, *nothing*, and nothing said so.
-    //
-    // In the fleet the mirror is the repo's real work tree, mounted read-write — so every entry
-    // takes the `rw` shape there, seeded into the store and linked from there. A box must not be
-    // able to edit the host's own checkout, which the read-only bind used to guarantee for free.
     // Three resolutions that all asked `sbx ls` who a box is. A box in the fleet is not a sandbox
     // and never appears there, so each one quietly failed for the whole fleet: its workspace was
     // unknown.

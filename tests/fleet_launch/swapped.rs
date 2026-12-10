@@ -426,6 +426,66 @@ fn a_dotfile_link_inside_the_home_is_followed_and_a_foreign_git_directory_is_not
     );
 }
 
+/// **The list of gitignored files a store may still hold binds nothing into the checkout**
+/// (SKEIN-1619). The launcher bound each file a store's `shared-paths.txt` named, out of the
+/// store's `shared-rw/`, over its place in the box's checkout. That is gone: a file a project keeps
+/// out of git goes in the repo's `~/shared` and the agent copies it. A store that still holds the
+/// list and the copies starts a box like any other, and both stay as they were.
+///
+/// What would make it fail: the launcher reading the list again. bwrap makes the place a file is
+/// bound over, so `notes.env` appears in the checkout, and the pane reads the store's copy there.
+#[test]
+fn a_shared_paths_list_left_in_a_store_binds_nothing_into_the_checkout() {
+    if !can_host_a_box() {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux/git, so it cannot host a box",
+        );
+    }
+    let swap = Swap::new(scratch_named("sharedlist"), "sharedlist-main");
+    let store = swap.dir.join("store");
+    fs::create_dir_all(store.join("shared-rw")).unwrap();
+    fs::write(store.join("shared-rw/notes.env"), "A=1\n").unwrap();
+    fs::write(store.join("shared-paths.txt"), "notes.env rw\n").unwrap();
+    let tree = swap.root().join("tree");
+    let seen = swap.root().join("home/seen");
+
+    // The pane says what the box finds at the place the list names, then stays up.
+    let pane = format!(
+        "if [ -e {t}/notes.env ]; then echo present; else echo absent; fi > \"$HOME/seen\"; exec sleep 300",
+        t = skein::util::sh_quote(tree.to_string_lossy().as_ref()),
+    );
+    let out = swap
+        .launcher(&pane)
+        .output()
+        .expect("bash to run the launcher");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    // The pane's report is written once tmux has started it; give it a moment.
+    let mut said = String::new();
+    for _ in 0..100 {
+        said = fs::read_to_string(&seen).unwrap_or_default();
+        if !said.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    swap.stop(&out);
+    assert!(out.status.success(), "the box did not start: {stderr}");
+    assert_eq!(
+        said.trim(),
+        "absent",
+        "the box found a file where the store's list names one, or its pane never reported:\n{stderr}"
+    );
+    assert!(
+        fs::symlink_metadata(tree.join("notes.env")).is_err(),
+        "the start left something at the place the store's list names"
+    );
+    assert_eq!(
+        fs::read_to_string(store.join("shared-rw/notes.env")).unwrap(),
+        "A=1\n",
+        "what the store already held was changed"
+    );
+}
+
 /// **A box process that outlives a restart cannot swap a directory between the launcher's check
 /// and its use** (SKEIN-1287).
 ///

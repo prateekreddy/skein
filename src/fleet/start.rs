@@ -1045,7 +1045,8 @@ fn start_box_inner(
     // repos take their direction from — out of the user's checkout and into the store. They went
     // with local-path repos: a repo is a remote now, no checkout is reachable from inside the fleet,
     // and the pair had already been reduced to printing a warning that the files had not arrived.
-    // What a store already holds under `shared-rw/` is still surfaced by the box's own bootstrap.
+    // The box's own half, which put those files in its checkout, is gone too (SKEIN-1619): such a
+    // file goes in the repo's `~/shared` and the agent copies it into its checkout.
 
     // The store is a HOST path used verbatim inside the sandbox, so this is the one precondition
     // worth paying a round-trip for: unreachable, every later step still "succeeds" and the box

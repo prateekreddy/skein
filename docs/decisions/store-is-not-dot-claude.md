@@ -88,7 +88,10 @@ shared home and the store's `mailbox/` to `sandbox_workspace_write.writable_root
 `~/.codex/config.toml`, in a line skein owns and replaces, never over a list the person wrote.
 `.codex/memory` stops being a named exception to the shared-paths shape rule.
 
-**Surfaced files.** A `shared-paths.txt` entry was a FILE link into `shared-rw/`, and Claude refuses
+**Surfaced files.** Removed on 2026-12-10 (SKEIN-1619, `docs/decisions/project-files-go-in-shared.md`):
+nothing reads `shared-paths.txt` or `shared-rw/` any more, so this paragraph, the two table rows
+about a surfaced file and the two rules about one below are history. As it was decided here: a
+`shared-paths.txt` entry was a FILE link into `shared-rw/`, and Claude refuses
 to edit through a file link at all. The launcher now binds each entry's copy over its place in
 the checkout, with the bootstrap's shape and containment rules, and the bootstrap leaves a bound
 entry alone. Where there is no bind yet (a box that has not restarted, a copy that appeared after
@@ -149,11 +152,10 @@ the same calls against the new one, as the kit and launcher now set a box up:
   `the_checkout_links_only_what_claude_code_reads_from_the_store`,
   `the_box_settings_point_memory_at_the_store_and_allow_the_shared_home` and
   a kit test removed with Codex (SKEIN-1511).
-- The launcher's surfaced-file binds and the shared-home bind by either name
-  (`src/box-session.sh`): bwrap test
-  `a_covered_box_writes_its_store_at_data_and_edits_a_surfaced_file_in_place`
-  (`tests/isolation_bwrap/boxself.rs`); the bootstrap's half, test
-  `nothing_under_a_hidden_directory_is_surfaced_and_a_bound_entry_is_left_alone`.
+- The launcher's shared-home bind by either name (`src/box-session.sh`): bwrap test
+  `a_covered_box_writes_its_store_at_data_and_its_shared_home_beside_it`
+  (`tests/isolation_bwrap/boxself.rs`). The surfaced-file binds and the bootstrap's half, with
+  their tests, were removed under SKEIN-1619.
 - The empirical table above is not a gate: Claude Code's guards are its own and change with it.
   The scripts that produced it are the lane's, and re-running them is the check.
 
