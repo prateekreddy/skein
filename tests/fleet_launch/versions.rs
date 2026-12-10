@@ -726,6 +726,7 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
                 .unwrap_or_default();
             skein::fleet::idle::idle(None, &state)
         },
+        |_| Ok(false),
         |name| {
             end(name, anchors[name]);
             let (launched, anchor, report) = start(name, false, &prefix, &agent, "v");
