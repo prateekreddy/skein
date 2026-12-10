@@ -466,6 +466,7 @@ mod tests {
         std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
         std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
         tokens_for(&["acme/web"]);
+        web_main_has_an_identity();
 
         for (id, approve, word) in [
             ("20260924-100000-1", true, "granted"),
@@ -518,6 +519,7 @@ mod tests {
         std::fs::create_dir_all(home.join("boxes/other-box/inbox")).unwrap();
         std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
         tokens_for(&["acme/web", "acme/other"]);
+        web_main_has_an_identity();
 
         for (id, repo, approve) in [
             ("20260924-120000-1", "acme/web", true),
@@ -709,6 +711,7 @@ mod tests {
         // carries the root: the fixture only has to keep the read off somebody's infrastructure.
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
         tokens_for(&["acme/web"]);
+        web_main_has_an_identity();
 
         let rendered = Request {
             id: "20260812-101010-1".into(),
@@ -1050,6 +1053,8 @@ mod tests {
         env.set("SKEIN_HOME", dir.join("home"));
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         tokens_for(&["acme/thing", "acme/other"]);
+        web_main_has_an_identity();
+        repo_has_an_identity("other", "acme/other");
         (lock, dir, env)
     }
 
@@ -1266,6 +1271,7 @@ mod tests {
         env.set("SKEIN_HOME", dir.join("home"));
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         std::fs::create_dir_all(dir.join("home/boxes/web-main/inbox")).unwrap();
+        web_main_has_an_identity();
         (lock, dir, env)
     }
 
@@ -1282,8 +1288,8 @@ mod tests {
         let refused = decide("example-fleet", &asked, true, Some(24));
         assert_eq!(
             refused,
-            Err("No write token can be made for acme/thing: no GitHub App is set up, and no stored \
-                 token covers it. Store a token for acme/thing under Settings → GitHub & keys → \
+            Err("No write token can be made for acme/thing: Personal has no token ticked for it, and \
+                 no GitHub App. Store a token for acme/thing under Settings → GitHub & keys → \
                  Write tokens, then grant this."
                 .to_string())
         );
@@ -1302,12 +1308,25 @@ mod tests {
         assert_eq!(denied.state, "denied");
 
         // A configured App counts as "may work": its id and a key file, and nothing asked of GitHub.
+        // It acts for the identity holding it, which here is the box's own.
         let key = dir.join("home/app.pem");
         std::fs::write(&key, "not read by this check").unwrap();
         std::fs::write(
             dir.join("home/config.json"),
             serde_json::json!({ "github_app_id": "123", "github_app_key": key }).to_string(),
         )
+        .unwrap();
+        crate::gitgate::update_identities(|ids| {
+            ids.identities[0]
+                .credentials
+                .push(crate::gitgate::WriteCredential {
+                    id: crate::gitgate::APP_CREDENTIAL_ID.into(),
+                    label: "GitHub App 123".into(),
+                    kind: crate::gitgate::CredentialKind::App,
+                    ..Default::default()
+                });
+            Ok(())
+        })
         .unwrap();
         decide("example-fleet", &asked, true, Some(24)).expect("an App is configured");
         assert_eq!(grants().len(), 1);
@@ -1326,8 +1345,8 @@ mod tests {
         let shown = with_blocker(asked.clone(), Some(&grants()), now);
         assert_eq!(
             shown.blocked,
-            "No write token can be made for acme/thing: no GitHub App is set up, and no stored \
-             token covers it. Store a token for acme/thing under Settings → GitHub & keys → \
+            "No write token can be made for acme/thing: Personal has no token ticked for it, and \
+             no GitHub App. Store a token for acme/thing under Settings → GitHub & keys → \
              Write tokens, then grant this."
         );
 

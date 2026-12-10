@@ -1336,7 +1336,8 @@ mod tests {
             why.contains("Work") && why.contains("no token ticked"),
             "{why}"
         );
-        let blocked = token_blocker("nobox", "w/two").expect("a grant for w/two would be approved");
+        let blocked =
+            token_blocker("w-two-main", "w/two").expect("a grant for w/two would be approved");
         assert!(blocked.contains("Work"), "{blocked}");
 
         assert!(credential_for("x/gone").is_none());
@@ -1569,7 +1570,10 @@ mod tests {
     #[test]
     fn a_github_repo_with_no_identity_is_asked_about_and_a_local_one_is_not() {
         let (_lock, home, _env) = fresh_home();
-        identities_and_repos(&[("me", "Personal", &[("me-tok", &["p/mine"])], false)], &[]);
+        identities_and_repos(
+            &[("me", "Personal", &[("me-tok", &["p/mine"])], false)],
+            &[],
+        );
         // Registered by path, with no mirror: no remote anywhere, so no GitHub repository.
         let work = (home.as_ref() as &std::path::Path).join("code/local");
         crate::repos::save_repos(&[
@@ -1836,6 +1840,15 @@ mod tests {
         .unwrap();
         set_write_credential("mine", "one repo", &["a/one".into()]).unwrap();
         set_credential_token("mine", "skein-test-pat-ONE").unwrap();
+        // A box of a repository with no identity is given nothing at all (SKEIN-1643); this one's
+        // repository is the identity's the token went to.
+        let mine =
+            crate::gitgate::identity_of_credential("mine").expect("the token has an identity");
+        crate::repos::update_repos(|repos| {
+            repos[0].identity = Some(mine);
+            Ok(())
+        })
+        .unwrap();
         let grant = Request {
             id: "20261113-100505-1".into(),
             box_name: "worker".into(),
@@ -1849,7 +1862,7 @@ mod tests {
         refresh_tokens("worker");
         assert_eq!(
             reason("b/two").as_deref(),
-            Some("no GitHub App is set up, and no stored token covers it\n")
+            Some("GitHub has no token ticked for it, and no GitHub App\n")
         );
         assert!(!token("b/two") && token("a/one"));
         assert_eq!(reason("a/one"), None);

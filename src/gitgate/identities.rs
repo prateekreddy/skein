@@ -722,20 +722,22 @@ pub fn identity_questions() -> Vec<String> {
         .into_iter()
         .filter(|r| r.identity.as_deref().is_none_or(|id| id.trim().is_empty()))
         .filter(|r| r.identity_candidates.len() > 1 || repo_slug(r).is_some())
-        .map(|r| match (r.identity_note.trim(), r.identity_candidates.len() > 1) {
-            ("", true) => format!(
+        .map(
+            |r| match (r.identity_note.trim(), r.identity_candidates.len() > 1) {
+                ("", true) => format!(
                 "{} can be reached by more than one of your GitHub identities ({}); choose which \
                  acts for it",
                 r.id,
                 r.identity_candidates.join(", ")
             ),
-            ("", false) => format!(
+                ("", false) => format!(
                 "{} has no GitHub identity, so its boxes have no GitHub access; choose which of \
                  your identities acts for it",
                 r.id
             ),
-            (note, _) => note.to_string(),
-        })
+                (note, _) => note.to_string(),
+            },
+        )
         .collect()
 }
 

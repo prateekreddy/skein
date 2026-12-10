@@ -30,3 +30,35 @@ pub(super) fn tokens_for(slugs: &[&str]) {
         super::store_repo_token(slug, "skein-test-pat").expect("a stored token");
     }
 }
+
+/// Repository `repo_id` (so its boxes, `<repo_id>-main`), at `slug`, registered under the first
+/// identity, made with no credentials when there is none yet. A box of a repository with no
+/// identity is given nothing (SKEIN-1643), and the tests calling this are about a grant, not
+/// about that.
+pub(super) fn repo_has_an_identity(repo_id: &str, slug: &str) {
+    let id = super::update_identities(|ids| {
+        if ids.identities.is_empty() {
+            ids.identities.push(super::Identity {
+                id: "me".into(),
+                name: "Personal".into(),
+                ..Default::default()
+            });
+        }
+        Ok(ids.identities[0].id.clone())
+    })
+    .expect("an identity");
+    let mut repos = crate::repos::load_repos();
+    repos.retain(|r| r.id != repo_id);
+    repos.push(crate::repos::Repo {
+        id: repo_id.into(),
+        source: format!("https://github.com/{slug}.git"),
+        identity: Some(id),
+        ..Default::default()
+    });
+    crate::repos::save_repos(&repos).expect("register the repository");
+}
+
+/// [`repo_has_an_identity`] for the box these tests ask as: `web-main`, of `acme/web`.
+pub(super) fn web_main_has_an_identity() {
+    repo_has_an_identity("web", "acme/web");
+}

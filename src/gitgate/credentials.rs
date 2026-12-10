@@ -1516,7 +1516,9 @@ mod tests {
             "a box whose repository has no identity is still holding a token: {problems:?}"
         );
         assert!(
-            problems.iter().any(|p| p.contains("has no GitHub identity")),
+            problems
+                .iter()
+                .any(|p| p.contains("has no GitHub identity")),
             "the refusal does not say why: {problems:?}"
         );
     }
