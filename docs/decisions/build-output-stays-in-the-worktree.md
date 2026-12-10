@@ -19,9 +19,16 @@ The first report of it was also wrong, in a way worth keeping: it inferred "the 
 directory's name and printed the inference under a heading that read as a measurement, and three
 tracker items were built on it before it was disproved.
 
+**Amended 2026-12-10, by the owner.** Lanes working under one coordinator share that coordinator's
+own build directory, the `.target` of its checkout, instead of one each. Six lanes each compiling
+the same dependencies held about 15 GB of a 25 GB allowance, and lanes kept stopping for disk. The
+reason above still holds and is why the shared directory is this one: it is inside a checkout, so it
+has an owner and a lifetime, and the coordinator prunes it after every task. What stays ruled out is
+a build directory nothing owns.
+
 **Rules out.**
 
-- A build directory under a shared path.
+- A build directory under a shared path that no checkout owns.
 - Reporting an inference from a naming convention as a measurement.
 
 **Enforced at.** skein reports what it did not make: `src/fleet/disk.rs:226-249` names every entry
