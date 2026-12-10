@@ -179,7 +179,7 @@ const BROWSER_SUITES: [&str; 25] = [
     // the box's words with what led up to it read from its transcript, an answer pressed and in
     // the box's inbox, a key that denies, the item as a panel over the list in a narrow window, and
     // the calm page with what was answered today (SKEIN-1589).
-    "nextinbox",
+    "next-inbox",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts

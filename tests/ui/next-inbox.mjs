@@ -15,7 +15,7 @@
 //
 // See the "What would make this fail" line on each.
 //
-//   node tests/ui/nextinbox.mjs
+//   node tests/ui/next-inbox.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
 import net from "node:net";
