@@ -3406,19 +3406,24 @@ mod tests {
             );
         }
         let q = f.tick(4, machine(8), &[]);
-        let ended: Vec<(&str, &str, Option<u8>)> = q
-            .jobs
-            .iter()
-            .map(|j| (j.id.as_str(), j.state.as_str(), j.exit))
-            .collect();
+        let ended = |id: &str| {
+            let j = find(&q, id);
+            (j.state.as_str(), j.exit)
+        };
         assert_eq!(
-            ended,
-            vec![
-                ("j-pass", "done", Some(0)),
-                ("j-fail", "done", Some(3)),
-                ("j-stop", "stopped", None),
-                ("j-odd", "done", None),
-            ]
+            [
+                ended("j-pass"),
+                ended("j-fail"),
+                ended("j-stop"),
+                ended("j-odd")
+            ],
+            [
+                ("done", Some(0)),
+                ("done", Some(3)),
+                ("stopped", None),
+                ("done", None),
+            ],
+            "{q:#?}"
         );
         let list: FleetView = serde_json::from_str(
             &std::fs::read_to_string(fleet_view_path(&f.places)).expect("no list written"),
