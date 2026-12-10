@@ -1410,6 +1410,14 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
+["src/gitgate/identities.rs:515"]
+line = "pub fn box_reads(box_name: &str) -> BoxReads {"
+cited_by = ["docs/decisions/one-identity.md"]
+
+["src/gitgate/identities.rs:647"]
+line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
+cited_by = ["docs/decisions/one-identity.md"]
+
 ["src/gitgate/mint.rs:89"]
 line = "\"could not sign the App JWT: {}\","
 cited_by = ["docs/recovery-survey.md"]
