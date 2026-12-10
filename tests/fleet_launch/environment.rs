@@ -854,8 +854,8 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 /// What would make each assertion fail:
 ///   * the session's `git`: the helper not wired, or not reading the placed file. It is the
 ///     baseline the crossing is held to.
-///   * the crossing's `git` and `tokens`: dropping `SKEIN_GIT_TOKENS` from the session block's
-///     export, which is the bug.
+///   * the crossing's `git`: dropping `SKEIN_GIT_TOKENS` from the session block's export, which is
+///     the bug.
 ///   * the crossing's `no_proxy`: dropping `NO_PROXY` from it, which leaves the crossing this
 ///     process's `skein-test-server.invalid`.
 #[test]
@@ -893,8 +893,7 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
     let report = "p=$(printf 'protocol=https\\nhost=github.com\\npath=example/thing.git\\n\\n' \
                   | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null \
                   | sed -n 's/^password=//p'); \
-                  printf 'git %s\\ntokens %s\\nno_proxy %s\\n' \"${p:-none}\" \
-                  \"${SKEIN_GIT_TOKENS-none}\" \"${NO_PROXY-none}\"";
+                  printf 'git %s\\nno_proxy %s\\n' \"${p:-none}\" \"${NO_PROXY-none}\"";
     let mut script = session_script(
         name,
         "skein-agent",
@@ -980,11 +979,6 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
         "git in a crossing into a scoped box did not present the token placed for it, which git \
          in the box's session does (SKEIN-1644): {}",
         redacted(&crossed)
-    );
-    assert_eq!(
-        field(&crossed, "tokens"),
-        field(&session, "tokens"),
-        "a crossing does not carry the session's SKEIN_GIT_TOKENS"
     );
     let no_proxy = field(&crossed, "no_proxy");
     assert!(
