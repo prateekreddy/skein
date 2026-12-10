@@ -578,6 +578,38 @@
     .rpdisk, .rprow.rphead > :nth-child(4) { display:none; }
     .rpside, .arside { border-left:0; border-top:1px solid var(--line); max-width:none; }
   }
+/* A repo's memory files (SKEIN-1648): the list on the left, the file open on the right. */
+  .mmpage { flex:1 1 auto; min-height:0; display:flex; flex-wrap:wrap; overflow:auto; }
+  .mmlist { flex:1 1 260px; max-width:360px; min-width:0; border-right:1px solid var(--line); overflow:auto; }
+  .mmrow { display:flex; flex-direction:column; gap:2px; width:100%; padding:8px 16px; border:0; border-bottom:1px solid var(--line);
+    background:transparent; color:var(--text); text-align:left; cursor:pointer; }
+  .mmrow:hover { background:var(--panel); }
+  .mmrow.on { background:var(--accent-bg); }
+  .mmrow.gone .mmn { color:var(--dim); text-decoration:line-through; }
+  .mmn { font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+  .mmm { font-size:11px; }
+  .mmfile { flex:999 1 480px; min-width:0; display:flex; flex-direction:column; }
+  .mmhead { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-height:44px; padding:6px 16px; border-bottom:1px solid var(--line); }
+  .mmhead h2 { margin:0; font-size:13px; font-weight:650; overflow-wrap:anywhere; }
+  .mmsaid { font-size:12px; padding:0 16px; color:var(--text-2); }
+  .mmsaid:not(:empty) { padding:8px 16px; border-bottom:1px solid var(--line); }
+  .mmsaid.ok { color:var(--done); }
+  .mmsaid.bad { color:var(--attn); }
+  .mmwarn { color:var(--waiting); border-bottom:1px solid var(--line); }
+  .mmtext { flex:1 1 auto; min-height:240px; margin:0; padding:12px 16px; box-sizing:border-box; border:0; border-bottom:1px solid var(--line);
+    background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; line-height:1.5; white-space:pre-wrap;
+    overflow:auto; overflow-wrap:anywhere; resize:vertical; }
+  textarea.mmtext:focus { outline:1px solid var(--accent); outline-offset:-1px; }
+  .mmwas { font-size:11px; padding:8px 16px 4px; }
+  .mmdel { display:flex; flex-direction:column; gap:6px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel);
+    color:var(--text-2); font-size:12px; }
+  .mmdelb { display:flex; flex-wrap:wrap; gap:8px; padding-top:4px; }
+  .mmhist { display:flex; flex-direction:column; padding:10px 0 16px; }
+  .mmhist .lab { padding:0 16px 6px; }
+  .mmstep { display:flex; flex-wrap:wrap; align-items:baseline; gap:10px; width:100%; padding:5px 16px; border:0; background:transparent;
+    color:var(--text-2); font-size:12px; text-align:left; cursor:pointer; }
+  .mmstep:hover, .mmstep.on { background:var(--accent-bg); color:var(--text); }
+  .mmhw { flex:1 1 240px; min-width:0; }
 </style>
 </head>
 <body>
@@ -621,6 +653,7 @@
         <div class="pbody" id="fleetlist"></div>
       </section>
       <section class="place" id="place-repo" aria-label="Repo"><div class="rpwrap" id="repopage"></div></section>
+      <section class="place" id="place-memories" aria-label="Memories"><div class="rpwrap" id="mempage"></div></section>
       <section class="place" id="place-settings" aria-label="Settings">
         <div class="setpage">
           <nav class="setnav" aria-label="Settings"><span class="lab">Settings</span>
@@ -703,7 +736,7 @@ function loadView() {
     const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
     if (!v) return;
     if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
-    if (["inbox", "fleet", "settings", "box", "repo"].includes(v.place)) NX.place = v.place;
+    if (["inbox", "fleet", "settings", "box", "repo", "memories"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
     if (typeof v.box === "string") NX.box = v.box;
     if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
@@ -2296,6 +2329,7 @@ function renderRepo() {
   const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
+    + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
     + (rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
     + (RP.said.new ? `<span class="rpsaid bad" id="rpnewsaid">${esc(RP.said.new.text)}</span>` : "") + `</div>`;
   html += `<div class="rppage"><div class="rpmain">`;
@@ -2483,6 +2517,7 @@ if (repoEl) {
     if (box) { openBox(box.dataset.box); return; }
     const restart = e.target.closest("[data-restart]");
     if (restart) { restartFromRepo(restart.dataset.restart, restart); return; }
+    if (e.target.closest("#rpmem")) { openMemories(RP.id); return; }
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
     if (e.target.closest("#rprm")) {
@@ -2785,6 +2820,257 @@ arEl.addEventListener("change", e => {
 document.addEventListener("keydown", e => {
   if (AR.open && e.key === "Escape") { e.preventDefault(); closeAddRepo(); }
 });
+// ---------- a repo's memory files (SKEIN-1648; screen 7's memories) ----------
+//
+// The files in the repo store's `memory/` directory, which every box of the repo reads and writes:
+// the list on the left, the one open on the right with its history under it. skein does not own
+// their format, so a file is shown as its text and nothing in it is parsed. The routes are
+// `GET /api/repos/<id>/memory` for the list, `GET /api/repos/<id>/memory/file?name=` for one file
+// and its history (`&at=<commit>` for how it read at a step), `POST` on the same path for an edit
+// and `DELETE` for a delete (src/memories.rs). Every change is a commit in a history skein keeps
+// outside the store, and a deleted file is put back from it.
+//
+// What is drawn is only ever the answer for the repo and the file on screen (`memoryIsFor`): a late
+// answer for a repo the owner has left is dropped.
+const memEl = document.getElementById("mempage");
+const memFresh = repo => ({
+  repo, list: null, err: "", sel: "", file: null, fileErr: "", past: null, draft: null, theirs: null,
+  said: null, del: false, busy: false,
+});
+let MM = memFresh("");
+let memTicket = 0;
+
+function memoryCommands() {
+  return [...NX.repos].sort().map(id => ({ sec: "Repos", label: `${id} memories`, meta: "what its agents remember", run: () => openMemories(id) }));
+}
+function openMemories(repo) {
+  if (!repo) { go("inbox"); return; }
+  if (MM.repo !== repo) MM = memFresh(repo);
+  NX.repo = repo;
+  go("memories");
+  loadMemories();
+}
+const memUrl = (repo, rest = "") => `/api/repos/${encodeURIComponent(repo)}/memory${rest}`;
+// One request, answered with the body or thrown with the server's own words.
+async function memAsk(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) {
+    const e = new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+    e.status = r.status;
+    throw e;
+  }
+  return r.json();
+}
+const memDirty = () => !!MM.file && memoryChanged(MM.file.text, MM.draft);
+
+async function loadMemories() {
+  const repo = MM.repo;
+  renderMemories();
+  let list = null, err = "";
+  try { list = await memAsk(memUrl(repo)); } catch (e) { err = e.message; }
+  if (MM.repo !== repo) return;
+  if (list && !memoryIsFor(list, repo)) { list = null; err = "skein answered for another repo, so nothing is shown."; }
+  MM.list = list; MM.err = err;
+  renderMemories();
+  if (list && !MM.sel) {
+    const first = memoryRows(list)[0];
+    if (first) pickMemory(first.name);
+  }
+}
+// Open one file. A file with changes not saved is not left without a word.
+function pickMemory(name) {
+  if (name !== MM.sel && memDirty()) {
+    MM.said = { text: `${MM.sel} has changes that are not saved. Save or discard them first.`, tone: "bad" };
+    renderMemories();
+    return;
+  }
+  MM.sel = name; MM.file = null; MM.fileErr = ""; MM.past = null; MM.draft = null; MM.theirs = null; MM.said = null; MM.del = false;
+  loadMemoryFile();
+}
+async function loadMemoryFile() {
+  const repo = MM.repo, name = MM.sel;
+  const ticket = ++memTicket;
+  renderMemories();
+  let file = null, err = "";
+  try { file = await memAsk(memUrl(repo, `/file?name=${encodeURIComponent(name)}`)); } catch (e) { err = e.message; }
+  if (ticket !== memTicket || MM.repo !== repo || MM.sel !== name) return;
+  if (file && !memoryIsFor(file, repo, name)) { file = null; err = "skein answered for another file, so nothing is shown."; }
+  MM.file = file; MM.fileErr = err;
+  if (file && MM.draft == null && typeof file.text === "string") MM.draft = file.text;
+  renderMemories();
+}
+async function showMemoryStep(commit) {
+  const repo = MM.repo, name = MM.sel;
+  const ticket = ++memTicket;
+  let past = null;
+  try { past = await memAsk(memUrl(repo, `/file?name=${encodeURIComponent(name)}&at=${encodeURIComponent(commit)}`)); }
+  catch (e) { MM.said = { text: `That version could not be read: ${e.message}`, tone: "bad" }; }
+  if (ticket !== memTicket || MM.repo !== repo || MM.sel !== name) return;
+  if (past && !memoryIsFor(past, repo, name)) past = null;
+  MM.past = past;
+  if (past) MM.said = null;
+  renderMemories();
+}
+
+// An edit, or a past version put back. `text` goes to the store's file and is one commit, the
+// owner's. A file that moved since it was read is not overwritten: the answer is 409, the text typed
+// stays in the editor, and what the file says now is shown under it.
+async function saveMemory(text, done) {
+  const repo = MM.repo, name = MM.sel;
+  if (!MM.file || MM.busy) return;
+  MM.busy = true; MM.said = { text: "saving…", tone: "" };
+  renderMemories();
+  try {
+    const file = await memAsk(memUrl(repo, "/file"), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, text, base: MM.file.rev }),
+    });
+    if (MM.repo !== repo || MM.sel !== name) { MM.busy = false; return; }
+    if (!memoryIsFor(file, repo, name)) throw new Error("skein answered for another file");
+    MM.file = file; MM.draft = file.text; MM.past = null; MM.theirs = null;
+    MM.said = { text: `${done} Every box of ${repo} reads the new text the next time it opens the file.`, tone: "ok" };
+  } catch (e) {
+    if (MM.repo !== repo || MM.sel !== name) { MM.busy = false; return; }
+    MM.said = { text: `Not saved: ${e.message}`, tone: "bad" };
+    if (e.status === 409) {
+      try {
+        const now = await memAsk(memUrl(repo, `/file?name=${encodeURIComponent(name)}`));
+        if (memoryIsFor(now, repo, name) && MM.repo === repo && MM.sel === name) {
+          MM.file = now; MM.theirs = typeof now.text === "string" ? now.text : "";
+          MM.said = { text: `${name} changed after you opened it, so nothing was written. Your text is still in the editor and what the file says now is under it. Save writes yours over it.`, tone: "bad" };
+        }
+      } catch { /* the refusal already says what happened */ }
+    }
+  }
+  MM.busy = false;
+  renderMemories();
+  refreshMemoryList(repo);
+}
+async function deleteMemory() {
+  const repo = MM.repo, name = MM.sel;
+  if (!MM.file || MM.busy) return;
+  MM.busy = true;
+  renderMemories();
+  try {
+    const list = await memAsk(memUrl(repo, "/file"), {
+      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, base: MM.file.rev }),
+    });
+    if (MM.repo !== repo) { MM.busy = false; return; }
+    if (!memoryIsFor(list, repo)) throw new Error("skein answered for another repo");
+    MM.list = list; MM.del = false; MM.draft = null; MM.theirs = null; MM.past = null; MM.busy = false;
+    MM.said = { text: `${name} is deleted. Its earlier versions are below, and any of them can be put back.`, tone: "ok" };
+    await loadMemoryFile();
+    return;
+  } catch (e) {
+    if (MM.repo !== repo) { MM.busy = false; return; }
+    MM.said = { text: `Not deleted: ${e.message}`, tone: "bad" };
+    MM.del = false;
+  }
+  MM.busy = false;
+  renderMemories();
+  if (MM.sel === name) loadMemoryFile();
+}
+async function refreshMemoryList(repo) {
+  try {
+    const list = await memAsk(memUrl(repo));
+    if (MM.repo === repo && memoryIsFor(list, repo)) { MM.list = list; renderMemoryList(); }
+  } catch { /* the list on screen stays */ }
+}
+
+function memListHtml() {
+  if (MM.err) return `<div class="note" id="memnote">${esc(MM.repo)}'s memory files could not be read: ${esc(MM.err)}</div>`;
+  if (!MM.list) return `<div class="note" id="memnote">reading ${esc(MM.repo)}'s memory files…</div>`;
+  const rows = memoryRows(MM.list, MM.sel);
+  if (!rows.length) return `<div class="note" id="memnote">${esc(MM.repo)}'s agents have not written a memory file yet.</div>`;
+  return rows.map(r => `<button type="button" class="mmrow${r.on ? " on" : ""}${r.deleted ? " gone" : ""}" data-mem="${esc(r.name)}" aria-pressed="${r.on}">`
+    + `<span class="mmn mono">${esc(r.name)}</span><span class="mmm dim">${esc([r.note, r.size, r.modified ? ago((Date.now() - Date.parse(r.modified)) / 1000) : ""].filter(Boolean).join(" · "))}</span></button>`).join("");
+}
+function renderMemoryList() {
+  const el = document.getElementById("memlist");
+  if (el) el.innerHTML = memListHtml();
+}
+function memHistoryHtml(f) {
+  if (!f.history.length) return "";
+  return `<div class="mmhist" id="memhist"><div class="lab">History</div>`
+    + f.history.map(s => `<button type="button" class="mmstep${MM.past && MM.past.at === s.commit ? " on" : ""}" data-at="${esc(s.commit)}" title="Show how it read at this step">`
+      + `<span class="mmhw">${esc(memoryStepSays(s))}</span><span class="mono dim">${esc(localStamp(s.at))}</span></button>`).join("") + `</div>`;
+}
+// The confirmation, in the page: what the delete costs, and the two answers.
+function memDeleteHtml(f, entry) {
+  return `<div class="mmdel" id="memdelbox" role="alertdialog" aria-label="Delete ${esc(f.name)}">`
+    + memoryDeleteSays(MM.repo, entry).map(l => `<div>${esc(l)}</div>`).join("")
+    + `<div class="mmdelb"><button type="button" class="btn" id="memdelkeep">Keep ${esc(f.name)}</button>`
+    + `<button type="button" class="btn danger" id="memdelgo"${MM.busy ? " disabled" : ""}>${MM.busy ? "Deleting…" : `Delete ${esc(f.name)}`}</button></div></div>`;
+}
+function memFileHtml() {
+  if (!MM.sel) return MM.list && MM.list.files.length ? `<div class="note">Choose a file.</div>` : "";
+  const said = MM.said ? `<div class="mmsaid${MM.said.tone ? ` ${MM.said.tone}` : ""}" id="memsaid" role="status">${esc(MM.said.text)}</div>` : `<div class="mmsaid" id="memsaid" role="status"></div>`;
+  let html = `<div class="mmhead"><h2 class="mono" id="memname">${esc(MM.sel)}</h2><span class="pgrow"></span>`;
+  const f = MM.file;
+  if (MM.fileErr) return html + `</div>${said}<div class="note" id="memfilenote">${esc(MM.sel)} could not be read: ${esc(MM.fileErr)}</div>`;
+  if (!f) return html + `</div><div class="note" id="memfilenote">reading ${esc(MM.sel)}…</div>`;
+  const entry = (MM.list && MM.list.files.find(x => x.name === f.name)) || { name: f.name, indexed: false };
+  if (MM.past) {
+    const step = f.history.find(s => s.commit === MM.past.at);
+    html += (typeof MM.past.text === "string" ? `<button type="button" class="btn primary" id="memputback"${MM.busy ? " disabled" : ""}>Put this version back</button>` : "")
+      + `<button type="button" class="btn" id="memnow">${f.exists ? "Back to the file now" : "Close this version"}</button></div>${said}`
+      + `<div class="mmwas dim" id="mempastsays">How it read at ${esc(localStamp(MM.past.at && step ? step.at : ""))}: ${esc(step ? memoryStepSays(step) : "")}.</div>`
+      + (typeof MM.past.text === "string" ? `<pre class="mmtext" id="mempast">${esc(MM.past.text)}</pre>` : `<div class="note" id="mempastnote">${esc(MM.past.note || "No text at this step.")}</div>`);
+    return html + memHistoryHtml(f);
+  }
+  if (typeof f.text === "string") {
+    const dirty = memDirty();
+    html += `<button type="button" class="btn primary" id="memsave"${dirty && !MM.busy ? "" : " disabled"}>Save</button>`
+      + `<button type="button" class="btn quiet" id="memdiscard"${dirty && !MM.busy ? "" : " disabled"}>Discard changes</button>`
+      + `<button type="button" class="btn danger" id="memdel"${MM.busy ? " disabled" : ""}>Delete…</button></div>${said}`;
+    if (MM.del) html += memDeleteHtml(f, entry);
+    html += `<textarea class="mmtext" id="memtext" spellcheck="false" aria-label="${esc(f.name)}">${esc(MM.draft == null ? f.text : MM.draft)}</textarea>`;
+    if (MM.theirs != null) html += `<div class="mmwas dim">What the file says now:</div><pre class="mmtext" id="memtheirs">${esc(MM.theirs)}</pre>`;
+  } else {
+    html += (f.exists ? `<button type="button" class="btn danger" id="memdel"${MM.busy ? " disabled" : ""}>Delete…</button>` : "") + `</div>${said}`;
+    if (MM.del && f.exists) html += memDeleteHtml(f, entry);
+    html += `<div class="note" id="memfilenote">${esc(f.note || "Nothing to show.")}</div>`;
+  }
+  return html + memHistoryHtml(f);
+}
+function renderMemories() {
+  if (!memEl) return;
+  const repo = MM.repo;
+  if (!repo) { memEl.innerHTML = ""; return; }
+  const n = MM.list ? MM.list.files.length : 0;
+  const note = MM.list && MM.list.historyNote ? `<div class="note mmwarn" id="memhistnote">${esc(MM.list.historyNote)}</div>` : "";
+  memEl.innerHTML = `<div class="phead"><h1>Memories</h1><button type="button" class="btn quiet mono" id="memrepo" title="Open ${esc(repo)}'s page">${esc(repo)}</button>`
+    + `<span class="dim" id="memsub">${MM.list ? `${n} file${n === 1 ? "" : "s"} its agents share. Every box of ${esc(repo)} reads and writes them.` : ""}</span>`
+    + `<span class="pgrow"></span><button type="button" class="btn quiet" id="memagain">Check again</button></div>${note}`
+    + `<div class="mmpage"><div class="mmlist" id="memlist">${memListHtml()}</div><div class="mmfile" id="memfile">${memFileHtml()}</div></div>`;
+}
+if (memEl) {
+  memEl.addEventListener("click", e => {
+    const row = e.target.closest("[data-mem]");
+    if (row) { pickMemory(row.dataset.mem); return; }
+    const step = e.target.closest("[data-at]");
+    if (step) { showMemoryStep(step.dataset.at); return; }
+    if (e.target.closest("#memrepo")) { openRepo(MM.repo); return; }
+    if (e.target.closest("#memagain")) { loadMemories(); if (MM.sel && !memDirty()) loadMemoryFile(); return; }
+    if (e.target.closest("#memsave")) { saveMemory(MM.draft, "Saved."); return; }
+    if (e.target.closest("#memdiscard")) { MM.draft = MM.file.text; MM.theirs = null; MM.said = null; renderMemories(); return; }
+    if (e.target.closest("#memdel")) { MM.del = true; renderMemories(); document.getElementById("memdelkeep")?.focus(); return; }
+    if (e.target.closest("#memdelkeep")) { MM.del = false; renderMemories(); return; }
+    if (e.target.closest("#memdelgo")) { deleteMemory(); return; }
+    if (e.target.closest("#memnow")) { MM.past = null; renderMemories(); return; }
+    if (e.target.closest("#memputback") && MM.past && typeof MM.past.text === "string") saveMemory(MM.past.text, "Put back.");
+  });
+  // The text typed is kept as it is typed and the page is not redrawn under the caret: only the two
+  // buttons that depend on it are.
+  memEl.addEventListener("input", e => {
+    if (e.target.id !== "memtext") return;
+    MM.draft = e.target.value;
+    const dirty = memDirty() && !MM.busy;
+    for (const id of ["memsave", "memdiscard"]) { const b = document.getElementById(id); if (b) b.disabled = !dirty; }
+  });
+  memEl.addEventListener("keydown", e => {
+    if (e.key === "Escape" && MM.del) { e.preventDefault(); MM.del = false; renderMemories(); }
+  });
+}
 // ---------- the command palette ----------
 //
 // The current cockpit's palette (src/web/app/panels.js), with its matching moved to
@@ -2804,6 +3090,7 @@ function palCommands() {
     sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),
   }));
   const repos = [...NX.repos].sort().map(id => ({ sec: "Repos", label: id, run: () => openRepo(id) }));
+  repos.push(...memoryCommands());
   const acts = [
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
@@ -2963,6 +3250,7 @@ renderGauges();
 renderAll();
 if (NX.place === "repo" && NX.repo) openRepo(NX.repo);
 else go(NX.place === "box" && !NX.tabs.includes(NX.box) || NX.place === "repo" ? "inbox" : NX.place, NX.box);
+if (NX.place === "memories") openMemories(NX.repo);
 document.getElementById("addrepobtn").addEventListener("click", () => openAddRepo());
 loadBoxes();
 loadQueue();

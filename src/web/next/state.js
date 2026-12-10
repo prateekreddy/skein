@@ -42,7 +42,7 @@ function loadView() {
     const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
     if (!v) return;
     if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
-    if (["inbox", "fleet", "settings", "box", "repo"].includes(v.place)) NX.place = v.place;
+    if (["inbox", "fleet", "settings", "box", "repo", "memories"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
     if (typeof v.box === "string") NX.box = v.box;
     if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
