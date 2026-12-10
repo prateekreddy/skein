@@ -191,11 +191,14 @@ pub fn set_box_disk_limit(name: &str, limit: Option<&str>) -> Result<(), String>
     declared_write(name, "disk", limit.as_bytes())
 }
 
-/// Who a box commits as: its own choice, else the configured default, else this host's git config.
+/// Who a box commits as: its own choice, else its repository's GitHub identity's committer, else
+/// the configured default, else this host's git config.
 ///
-/// Three sources because each answers a different question. A box set at creation is working on
-/// someone else's behalf — a shared machine, a different identity per client. The setting is the
-/// answer for everything else. And falling back to this host's git config means an untouched skein
+/// Four sources because each answers a different question. A box set at creation is working on
+/// someone else's behalf — a shared machine, a different identity per client. A repository's
+/// identity is the account its boxes act as on GitHub, and its commits are that account's too
+/// (SKEIN-1601, `crate::gitgate::identity_committer`). The setting is the answer for everything
+/// else. And falling back to this host's git config means an untouched skein
 /// commits as you without anyone configuring anything.
 ///
 /// "This host's git config" means its **global** one, and the scope is load-bearing rather than
@@ -235,17 +238,29 @@ pub fn box_identity(name: &str) -> (String, String) {
             })
             .unwrap_or_default()
     };
-    let pick = |own: Option<String>, configured: &str, key: &str| -> String {
+    let pick = |own: Option<String>, identity: String, configured: &str, key: &str| -> String {
         own.filter(|v| !v.trim().is_empty())
+            .or(Some(identity).filter(|v| !v.is_empty()))
             .unwrap_or_else(|| match configured.trim() {
                 "" => from_host(key),
                 v => v.to_string(),
             })
     };
     let own = box_identity_override(name);
+    let (identity_name, identity_email) = crate::gitgate::identity_committer(name);
     (
-        pick(own.clone().map(|(n, _)| n), &config.git_name, "user.name"),
-        pick(own.map(|(_, e)| e), &config.git_email, "user.email"),
+        pick(
+            own.clone().map(|(n, _)| n),
+            identity_name,
+            &config.git_name,
+            "user.name",
+        ),
+        pick(
+            own.map(|(_, e)| e),
+            identity_email,
+            &config.git_email,
+            "user.email",
+        ),
     )
 }
 

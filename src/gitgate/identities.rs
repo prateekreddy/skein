@@ -493,6 +493,55 @@ pub fn repo_identity(slug: &str) -> RepoIdentity {
     }
 }
 
+/// What a box may read GitHub with beyond its write tokens, chosen by its own repository's
+/// identity (SKEIN-1601; one-identity.md: "a box acts as one identity only").
+///
+/// The fleet holds two read credentials, and each belongs to one identity: the GitHub App's
+/// installation read tokens to the identity holding [`APP_CREDENTIAL_ID`], the read-only token to
+/// the one holding [`READ_CREDENTIAL_ID`]. A box is given those its identity holds and no other,
+/// so a box of a work repository cannot read the personal account's private repositories through
+/// the personal App. The identity's own write tokens are not placed as read tokens: a token goes
+/// to a box only for a repository ticked on it, and only for the box's own repository or a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoxReads {
+    /// The App's per-owner read tokens (`read/<owner>`).
+    pub app: bool,
+    /// The read-only token (`read/_any`).
+    pub read_token: bool,
+}
+
+/// [`BoxReads`] for `box_name`, read fresh. A box whose repository is in no identity keeps what
+/// every box had before identities, both; one whose identity skein no longer has gets neither.
+pub fn box_reads(box_name: &str) -> BoxReads {
+    match repo_identity(&box_repo_slug(box_name)) {
+        RepoIdentity::Unassigned => BoxReads {
+            app: true,
+            read_token: true,
+        },
+        RepoIdentity::Assigned(i) => BoxReads {
+            app: i.credentials.iter().any(|c| c.id == APP_CREDENTIAL_ID),
+            read_token: i.credentials.iter().any(|c| c.id == READ_CREDENTIAL_ID),
+        },
+        RepoIdentity::Unknown(_) => BoxReads {
+            app: false,
+            read_token: false,
+        },
+    }
+}
+
+/// Who a box commits as by its repository's identity: that identity's commit name and email, each
+/// empty when the identity sets none or the repository has no identity (SKEIN-1601). The box's own
+/// choice outranks it and the fleet's default stands in for an empty one (`fleet::box_identity`).
+pub fn identity_committer(box_name: &str) -> (String, String) {
+    match repo_identity(&box_repo_slug(box_name)) {
+        RepoIdentity::Assigned(i) => (
+            i.commit_name.trim().to_string(),
+            i.commit_email.trim().to_string(),
+        ),
+        _ => (String::new(), String::new()),
+    }
+}
+
 /// The write tokens that may be handed out for `slug`, in order: those ticked for it, with no
 /// problem, **of the repository's own identity** when it has one (SKEIN-1600; one-identity.md:
 /// "a call about a repository of identity A never carries a credential of identity B"), and of
