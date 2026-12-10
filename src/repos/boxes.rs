@@ -29,7 +29,7 @@ pub fn repo_for_box(name: &str) -> Option<Repo> {
 /// Is this box on the fleet's peer network — [`Repo::peer_messaging`] for the repo it belongs to?
 ///
 /// The one question `fleet::session_script` asks to decide `SKEIN_BOX_PEERS`, shaped like
-/// `gitgate::box_is_scoped` so the answer lives beside the field rather than in the launcher's
+/// `fleet::box_is_privileged` so the answer lives beside the field rather than in the launcher's
 /// caller. **The launcher is the enforcement point and this is only the input to it**: a value
 /// read anywhere inside a box is advisory, because a box owns its own `settings.json`.
 ///

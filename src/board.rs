@@ -70,10 +70,6 @@ pub fn load_views() -> Vec<BoxView> {
     // would otherwise appear as a box that is permanently stale with no repo and no branch. skein
     // running *in* the fleet sandbox is the case that reaches this by the other route.
     names.remove(&fleet);
-    // Hoisted: this reads the config and the stored-credential list, and `load_views` runs on every
-    // 2s tick for every box. Asked once per pass rather than once per box per pass.
-    let scopable = crate::gitgate::can_issue_write_tokens();
-
     // One measurement for the whole board, not one per row: it is a single `du` in the sandbox, and
     // asking per box would be one round trip each for a number they all read from the same walk.
     let usage = fleet_disk_usage();
@@ -339,13 +335,10 @@ pub fn load_views() -> Vec<BoxView> {
                     false => "older".to_string(),
                 },
                 stale,
-                scoped: scopable.then(|| {
-                    record
-                        .as_ref()
-                        .filter(|_| live == Some(Liveness::Running))
-                        .and_then(|rec| rec.scoped)
-                        .unwrap_or_else(|| crate::gitgate::box_is_scoped(&name))
-                }),
+                scoped: record
+                    .as_ref()
+                    .filter(|_| live == Some(Liveness::Running))
+                    .and_then(|rec| rec.scoped),
                 disk_mb: usage.get(&name).copied(),
                 disk_limit_mb: usage.get(&name).and(box_disk_limit(&name)),
             }
@@ -557,19 +550,13 @@ pub struct BoxView {
     /// different setting. The reason travels so the row does not have to guess which.
     #[serde(default)]
     pub ceiling: String,
-    /// Whether this box's GitHub credential is scoped to its own repository — `None` when the fleet
-    /// cannot scope at all, so there is no distinction to draw.
+    /// Whether this running box STARTED scoped to its own repository (SKEIN-1331), when its
+    /// launcher said — `None` for a box that is not running or whose launcher did not say.
     ///
-    /// On the row because it is otherwise invisible: a scoped box and an unscoped one look
-    /// identical everywhere in the cockpit, so "did the switch take" had no answer short of trying
-    /// a push inside the box and reading the 403. Three-valued for the same reason `legacy` is
-    /// suppressed on an unadopted host — badging every row before the distinction exists would
-    /// label the normal case as the odd one.
-    ///
-    /// **What a running box STARTED with**, when its launcher said (SKEIN-1331): the scope is built
-    /// at start and a running box keeps it, so a tag that followed the switch would tell somebody a
-    /// box is scoped while it still holds the fleet-wide credential. The switch's new position is
-    /// on the row as a `"scope"` reason in [`Self::stale`].
+    /// Every box starts scoped now (SKEIN-1643), so the one answer worth a badge is `false`: a box
+    /// started at fleet scope before that, still holding the fleet-wide credential until it
+    /// restarts. It badges the exception, as `legacy` does; the restart is on the row as a
+    /// `"scope"` reason in [`Self::stale`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped: Option<bool>,
     /// MiB this box occupies on the fleet's shared disk, and what it is allowed. Absent for a box

@@ -79,28 +79,10 @@ pub(crate) fn repos_json() -> PathBuf {
 /// vars still override these at runtime (env wins) for headless/CI use.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
-    /// Does this fleet intend its boxes to push as the account, rather than with a scoped
-    /// credential?
-    ///
-    /// **The seeding it used to switch on is gone** — that was `sbx secret set -g` on the host, and
-    /// architecture §13a deletes the machine-global store with it. What the field still decides is
-    /// what `gitgate::box_credential` claims: on, a box holds the account token *if* one was seeded
-    /// before that deletion (`repos::gh_secret_seeded` is the evidence, and it travels with the
-    /// volume); off, it holds nothing. The label is what the first-run checklist reads as "boxes can
-    /// push", so claiming it without the marker is how a fleet learns otherwise from a 403.
-    ///
-    /// **Off by default, and that is the correction of an old asymmetry.** There are three ways a box
-    /// can get GitHub credentials — a GitHub App, a per-repo PAT, or this account-wide token — and the
-    /// first two have always had to be configured on purpose. This one was simply *on*, so the
-    /// broadest credential of the three was the one nobody chose. It also made itself felt: `gh`
-    /// keeps its token in the system keyring on a modern Linux, so being on by default meant startup
-    /// unlocked the user's keyring before they had said which path they wanted.
-    ///
-    /// Turning it off changes nothing for a fleet already running on it: the secret lives in sbx's
-    /// own store, so it stays seeded and boxes keep pushing. It changes what a *new* fleet does —
-    /// nothing, until someone picks a path — which is why the first-run checklist asks.
-    #[serde(default)]
-    pub seed_gh_secret: bool,
+    // No `seed_gh_secret` and no `scope_git_to_repo` (SKEIN-1643). The first said boxes pushed as
+    // the account, with the token an unscoped box kept; the second was the switch that let a box be
+    // unscoped. Every box is scoped now, and a config.json that still carries either loads, for
+    // `ssh_key`'s reason below.
     /// The runtime a box runs unless one was picked for it in the New box dialog
     /// ([`crate::runtime::fleet_default_runtime`]). The only default: a repo has no runtime of its own.
     #[serde(default = "default_agent")]
@@ -113,16 +95,6 @@ pub struct Config {
     // agent. A config.json written before still carries the key and still loads, because serde
     // ignores a field this struct does not have:
     // `a_config_that_still_names_an_ssh_key_loads_and_keeps_its_other_settings`.
-    /// Scope every box's GitHub credential to the repository it works on: write there, read
-    /// everywhere, and a cockpit prompt for anything else. See [`crate::gitgate`].
-    ///
-    /// On by default, because the alternative is what this fleet had — one user token with `repo`,
-    /// `admin:public_key` and `gist` reaching 460 repositories, held identically by every box. The
-    /// per-box switch in box settings is the escape from this, not the other way round.
-    ///
-    /// Takes effect at a box's **next start**: the credential is placed as the box comes up.
-    #[serde(default = "default_true")]
-    pub scope_git_to_repo: bool,
     /// The GitHub App that mints per-repository write tokens, by id. Not a credential — the id is
     /// public, and the key it pairs with is a path (below) precisely so this file stays free of one.
     #[serde(default)]
@@ -667,10 +639,8 @@ impl Config {}
 impl Default for Config {
     fn default() -> Self {
         Config {
-            seed_gh_secret: false,
             review_model: String::new(),
             default_agent: default_agent(),
-            scope_git_to_repo: default_true(),
             github_app_id: String::new(),
             github_app_key: String::new(),
             ai_enrichment: false,
@@ -957,7 +927,7 @@ mod tests {
     /// The exact shape that caused this: valid JSON, the setting the user wanted plainly visible,
     /// and one *other* field serde cannot deserialise.
     const ONE_BAD_FIELD: &str = r#"{
-        "scope_git_to_repo": false,
+        "box_plugin": false,
         "review_summaries": "12",
         "ssh_key": "~/.ssh/id_ed25519"
     }"#;
@@ -969,11 +939,11 @@ mod tests {
         env::set_var("SKEIN_HOME", &home);
         fs::write(config_json(), ONE_BAD_FIELD).unwrap();
 
-        // What the old code did, and why it was so hard to see: `scope_git_to_repo` reads back its
-        // default while the file says the opposite, because one unrelated field discarded the whole
-        // object. The setting is written here as the non-default so the discard is visible at all —
-        // a fixture agreeing with the default would pass whether or not the file was read.
-        assert!(load_config().scope_git_to_repo);
+        // What the old code did, and why it was so hard to see: `box_plugin` reads back its default
+        // while the file says the opposite, because one unrelated field discarded the whole object.
+        // The setting is written here as the non-default so the discard is visible at all — a
+        // fixture agreeing with the default would pass whether or not the file was read.
+        assert!(load_config().box_plugin);
         let why = config_error().expect("an unparseable config must be reportable");
         // serde_json names the type and the position rather than the field, so the locator is what
         // makes this fixable — "somewhere in your config" would leave the user no better off than
@@ -1076,11 +1046,11 @@ mod tests {
         // Saved as the non-default, so this proves a round trip rather than agreeing with a default
         // it never had to read.
         let want = Config {
-            scope_git_to_repo: false,
+            box_plugin: false,
             ..Config::default()
         };
         save_config(&want).unwrap();
-        assert!(!load_config().scope_git_to_repo);
+        assert!(!load_config().box_plugin);
         assert!(config_error().is_none());
 
         env::remove_var("SKEIN_HOME");
@@ -1090,7 +1060,7 @@ mod tests {
     ///
     /// `ssh_key` left `Config`, but files written while it was there still carry it. Two ways to
     /// get that wrong, and each fails an assertion here: a `deny_unknown_fields` on `Config`
-    /// fails the whole parse, so `scope_git_to_repo` reads back as its default and `config_error`
+    /// fails the whole parse, so `box_plugin` reads back as its default and `config_error`
     /// reports it. A field that came back under the old name would be read again, and nothing in
     /// the struct says so, which is why the serialised form is checked for the name as well.
     #[test]
@@ -1103,7 +1073,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         fs::write(
             config_json(),
-            r#"{"scope_git_to_repo": false, "ssh_key": "~/.ssh/id_ed25519"}"#,
+            r#"{"box_plugin": false, "ssh_key": "~/.ssh/id_ed25519"}"#,
         )
         .unwrap();
 
@@ -1113,7 +1083,7 @@ mod tests {
             config_error()
         );
         assert!(
-            !load_config().scope_git_to_repo,
+            !load_config().box_plugin,
             "the other settings in an old config were dropped because it names ssh_key"
         );
         let written = serde_json::to_string(&load_config()).unwrap();
@@ -1136,7 +1106,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         fs::write(
             config_json(),
-            r#"{"scope_git_to_repo": false, "confirm_destroy": true, "sync_gateway_url": "https://old.example", "base_branch": "develop"}"#,
+            r#"{"box_plugin": false, "confirm_destroy": true, "scope_git_to_repo": false, "seed_gh_secret": true, "sync_gateway_url": "https://old.example", "base_branch": "develop"}"#,
         )
         .unwrap();
         fs::write(
@@ -1146,10 +1116,7 @@ mod tests {
         .unwrap();
 
         assert!(config_error().is_none(), "{:?}", config_error());
-        assert!(
-            !load_config().scope_git_to_repo,
-            "the config's settings were lost"
-        );
+        assert!(!load_config().box_plugin, "the config's settings were lost");
         let repos = crate::repos::load_repos();
         assert_eq!(repos.len(), 1, "the repo list was read as empty");
         assert_eq!(repos[0].sync_connection, "kept");
@@ -1161,7 +1128,9 @@ mod tests {
             assert!(
                 !text.contains("sync_gateway_url")
                     && !text.contains("develop")
-                    && !text.contains("confirm_destroy"),
+                    && !text.contains("confirm_destroy")
+                    && !text.contains("scope_git_to_repo")
+                    && !text.contains("seed_gh_secret"),
                 "a retired key was written back to {}: {text}",
                 file.display()
             );

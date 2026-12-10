@@ -51,11 +51,9 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
         stale.push("peers");
     }
     // The rest of the start-time decisions a running box still holds (SKEIN-1331), each the same
-    // shape as the peer switch and with its third answer spent the same way.
-    if !record
-        .scoped
-        .is_none_or(|born| born == crate::gitgate::box_is_scoped(name))
-    {
+    // shape as the peer switch and with its third answer spent the same way. Every box is scoped
+    // now (SKEIN-1643), so a box born at fleet scope is one started before that, still running.
+    if !record.scoped.is_none_or(|born| born) {
         stale.push("scope");
     }
     // Two keys for one decision, because two different switches move it and the person is told
@@ -635,8 +633,8 @@ mod tests {
         );
 
         // SKEIN-1331: scope, exposure and telemetry, each against what this fixture's
-        // configuration says now — not scoped (nothing can issue a write token), uncovered (no
-        // repository matches the name), and no telemetry plugin. What would make these fail:
+        // configuration says now — scoped (every box is, SKEIN-1643), uncovered (no repository
+        // matches the name), and no telemetry plugin. What would make these fail:
         // dropping a comparison (its row reads empty), comparing with the wrong decision (its row
         // reads another key), or reading `None` as an answer (the first row is not empty).
         env.set("SKEIN_FLEET_ROOT", home.as_ref() as &std::path::Path);
@@ -658,16 +656,17 @@ mod tests {
             "a launcher too old to say what it decided took a side"
         );
         assert_eq!(
-            decided(Some(false), Some("uncovered"), Some(false)),
+            decided(Some(true), Some("uncovered"), Some(false)),
             Vec::<&str>::new(),
             "a box started with what skein would decide now has a reason to restart"
         );
-        assert_eq!(decided(Some(true), None, None), vec!["scope"]);
+        // Born at fleet scope, before it was removed: restarting is what scopes it.
+        assert_eq!(decided(Some(false), None, None), vec!["scope"]);
         assert_eq!(decided(None, Some("covered"), None), vec!["exposure"]);
         assert_eq!(decided(None, Some("workshop"), None), vec!["workshop"]);
         assert_eq!(decided(None, None, Some(true)), vec!["telemetry"]);
         assert_eq!(
-            decided(Some(true), Some("workshop"), Some(true)),
+            decided(Some(false), Some("workshop"), Some(true)),
             vec!["scope", "workshop", "telemetry"]
         );
 

@@ -114,8 +114,9 @@ pub struct Observed {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     pub declared: Declared,
-    /// Whether this box takes per-repository tokens at all. One on the fleet-wide credential does
-    /// not, so a grant it holds has no effect.
+    /// Whether this box takes per-repository tokens at all. One still running on the fleet-wide
+    /// credential it was started with, before that scope was removed (SKEIN-1643), does not, so a
+    /// grant it holds has no effect until it restarts.
     pub wanted: bool,
     pub observed: Observed,
 }
@@ -211,8 +212,8 @@ pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {
         return shown(
             "not_in_use",
             "not in use",
-            "This box uses the fleet-wide GitHub access, so this grant has no effect. To use it, \
-             set the box's GitHub scope to its repository and restart the box."
+            "This box is still running with the fleet-wide GitHub access it was started with, \
+             so this grant has no effect. Restart the box to use it."
                 .into(),
             true,
         );

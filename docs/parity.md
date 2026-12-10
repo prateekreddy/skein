@@ -30,9 +30,9 @@ or says which commit the number was true at. A new count that matters goes in th
 its check in `tests/parity_numbers.rs`.
 
 ```sh
-grep -c '\.route('  src/bin/skein-server/main.rs               # 117  (NOT '.route("' — that gives 103, missing every entry whose path is on the line below)
-grep -oE 'id="[a-zA-Z0-9_-]+"' src/web/index.html | sort -u | wc -l   # 181 unique, 186 occurrences
-grep -c 'function ' src/web/index.html                          # 459
+grep -c '\.route('  src/bin/skein-server/main.rs               # 116  (NOT '.route("' — that gives 102, missing every entry whose path is on the line below)
+grep -oE 'id="[a-zA-Z0-9_-]+"' src/web/index.html | sort -u | wc -l   # 175 unique, 180 occurrences
+grep -c 'function ' src/web/index.html                          # 457
 grep -c 'CheckLabel::named(' src/health/report.rs              # 15 checks on the health banner
 sed -n '16,184p' src/bin/skein.rs                               # the dispatch: subcommands and flags
 ```
@@ -347,7 +347,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   firewalls"), confirm-before-destroy as a *setting*. The branch a new box starts from was a fleet
   setting and is now each repo's own, on its card (the owner, 2026-09-27).
 - **The inherit/override grammar** in box settings — absent means inherit, empty means explicitly
-  nothing, a value overrides — across tracking, identity, disk and git-scope, each default naming what
+  nothing, a value overrides — across tracking, identity and disk, each default naming what
   inheriting currently means. And **disk is measured, not enforced**, said in the UI.
 
 ## 6. Items listed here that have no UI caller
@@ -420,11 +420,10 @@ happens.
 
 What is lost, stated in the user's terms: **a fleet that has never been seeded can no longer give an
 unscoped box any GitHub credential at all.** Scoping is the path — a GitHub App or a per-repo PAT,
-both skein's own and both configured in Settings → GitHub & keys. What is *not* lost is a fleet that
-was seeded before this: the secret is in `sbx`'s store, which rebuilding the fleet does not touch,
-and `repos::gh_secret_seeded` reads the marker on the volume, so `gitgate::box_credential` still
-answers `Account` for it correctly. The remaining switch says whether boxes are *meant* to push as
-the account; it no longer claims one is there.
+both skein's own and both configured in Settings → GitHub & keys. A fleet seeded before this kept
+its secret in `sbx`'s store, and for a while its unscoped boxes still held it; since the fleet scope
+was removed (SKEIN-1643, the owner's decision of 2026-12-10) there is no unscoped box, so no box
+holds the account token, seeded or not, and the switch that said boxes push as the account went too.
 
 **Moving the volume is reported, never performed** (SKEIN-574). `skein volume move` used to do the
 work: measure, copy the tree whole with its symlinks, re-mint the secrets, repoint the paths, and
@@ -864,9 +863,9 @@ are run by `cargo test` (SKEIN-113). What that pass found is in SKEIN-110 throug
   routes HTTP through a credential-injecting proxy, so a request LEFT ON THE PROXY carrying no
   Authorization header, or a deliberately invalid one, is answered as the account, while the same
   request sent DIRECT is refused. So a box left on the proxy does not need its own credential to
-  reach GitHub — which is exactly why `src/box-session.sh` puts the GitHub hosts in `NO_PROXY` for a
-  scoped box, and `src/github.rs::call` passes `--noproxy` for the host's own calls. With that,
-  `SKEIN_GIT_SCOPE`, the per-repo tokens, `git-credential-skein` and the ssh-agent bind govern a
+  reach GitHub — which is exactly why `src/box-session.sh` puts the GitHub hosts in `NO_PROXY` for
+  every box, and `src/github.rs::call` passes `--noproxy` for the host's own calls. With that, the
+  per-repo tokens, `git-credential-skein` and the ssh-agent bind govern a
   credential the box's normal tools DO use to reach GitHub. The reproduction is unchanged and is the
   reason the routing exists:
 

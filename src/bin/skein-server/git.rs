@@ -71,19 +71,12 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
             .into_iter()
             .map(|(slug, needs)| serde_json::json!({ "slug": slug, "needs": needs }))
             .collect::<Vec<_>>(),
-        // Whether a write token can be issued *at all* — by App or by a stored PAT. This is what
-        // scoping is gated on, so it is the honest "is this switched on" answer; `app_ready` alone
+        // Whether a write token can be issued *at all* — by App or by a stored PAT. `app_ready` alone
         // would read as off for someone using nothing but their own tokens.
         "ready": skein::gitgate::can_issue_write_tokens(),
         // Whether, never what. The optional read PAT is write-only like every token here, so the
         // settings screen can offer "replace" instead of "add" without the token crossing the wire.
         "read_pat_set": skein::gitgate::read_pat().is_some(),
-        // The third credential path, so the status line can tell "boxes hold the account token" from
-        // "boxes hold nothing". Those used to be the same sentence, because the account token was
-        // seeded by default and therefore always the answer; now that it is chosen, a fleet with
-        // nothing configured genuinely has no way to push and the pane has to say so.
-        "account_token": skein::config::load_config().seed_gh_secret,
-        "account_seeded": skein::repos::gh_secret_seeded().is_some(),
         // Descriptions only. The tokens themselves live in 0600 files and are never served — the
         // cockpit learns whether one is set, never what it is.
         "identities": identities.identities.iter().map(|i| serde_json::json!({
@@ -417,24 +410,6 @@ pub(super) async fn api_git_grant_revoke(Path((name, repo)): Path<(String, Strin
             tokio::task::spawn_blocking(move || skein::gitgate::refresh_tokens(&name));
             StatusCode::NO_CONTENT.into_response()
         }
-    }
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct ScopeReq {
-    /// `"repo"`, `"fleet"`, or absent to go back to following the fleet default.
-    #[serde(default)]
-    scope: Option<String>,
-}
-
-/// Flip one box's GitHub scope. Takes effect at the box's next start.
-pub(super) async fn api_set_box_git_scope(
-    Path(name): Path<String>,
-    Json(r): Json<ScopeReq>,
-) -> Response {
-    match skein::gitgate::set_box_scope(&name, r.scope.as_deref()) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
 }
 

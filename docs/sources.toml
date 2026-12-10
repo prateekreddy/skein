@@ -154,8 +154,8 @@ reaches = { doorway = 1, fleet = 3, github = 1, health = 2, place = 1, repos = 1
 # `repos` came off this list with the fleet-wide GitHub secret (architecture §13a). Its reach was
 # `sbx secret set -g github -t <token>`: the machine-global store, which is why two fleets on one
 # host shared one credential — and a token on argv, which is the leak `github`'s `--config -`
-# document exists to close. Nothing replaces it; a box that is not scoped now holds whatever a
-# pre-deletion seeding left, and `repos::gh_secret_seeded` is the only trace.
+# document exists to close. Nothing replaces it, and since SKEIN-1643 every box is scoped, so no
+# box holds what a pre-deletion seeding left; the marker's reader went with that.
 #
 # `bin/skein-server` came off this list when the crossing learned where skein runs (SKEIN-103). The
 # cockpit's terminal used to spawn a literal `CommandBuilder::new("sbx")`; it now takes the program

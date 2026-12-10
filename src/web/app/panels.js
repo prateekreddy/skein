@@ -937,9 +937,8 @@ function gitCredRow(c) {
     </div>`;
 }
 
-// The pane's own status line. No single control can give this answer: the scope switch can be on
-// while nothing is scoped, which is precisely the state worth naming — and the one a switch drawn
-// "on" would otherwise misreport.
+// The pane's own status line: whether anything can issue a box its token. Every box is scoped
+// (SKEIN-1643), so a fleet with nothing set up has boxes that hold no credential at all.
 // **The GitHub App is missing a read it should have** (SKEIN-1344, the owner's decision of
 // 2026-10-26: the App setup requires Checks: read and Actions: read). The server learns it when a
 // token request naming them is refused and one without them is not, so pushing keeps working; this
@@ -969,22 +968,8 @@ function renderGitState(d) {
     // repeating the sentence above it, whereas "the key is not at <path>" is the whole answer to a
     // half-configured fleet, and the state someone is most likely to be stuck in.
     const half = d.app_id && d.app_problem ? ` <b>${esc(d.app_problem)}</b>` : "";
-    // Two different fleets used to read as one sentence. With the account token seeded by default,
-    // "not scoped" always meant "every box holds your whole account" — so that is what this said.
-    // Now that the account token is chosen rather than assumed, an unconfigured fleet has *no* way to
-    // push, and telling someone their boxes hold a credential they never picked would be worse than
-    // saying nothing: they would go looking for the wrong problem when a push fails.
-    el.innerHTML = d.account_token
-      ? `<b>Not scoped.</b> Every box holds this account's <code>gh</code> token — whatever it reaches, read and write. `
-        + `Add a GitHub App, or a write token on a repo's card, to narrow that.${half}`
-      : `<b>No credential chosen.</b> Boxes read public repos anonymously and <b>cannot push anywhere</b>. `
-        + `Pick one of the three below — an App is the one that needs no per-repo upkeep.${half}`;
-    return;
-  }
-  const on = document.getElementById("set-gitscope");
-  if (on && !on.checked) {
-    el.className = "set-state warn";
-    el.innerHTML = `<b>Ready, but switched off.</b> ${esc(how)} can issue tokens; until the switch below is on, boxes keep the fleet-wide credential.${appReadsNote(d)}`;
+    el.innerHTML = `<b>No credential chosen.</b> Boxes hold no GitHub credential and <b>cannot push anywhere</b>. `
+      + `Add a GitHub App or a write token below — an App is the one that needs no per-repo upkeep.${half}`;
     return;
   }
   el.className = appReadsNote(d) ? "set-state warn" : "set-state on";
@@ -996,8 +981,7 @@ function renderGitState(d) {
 // One fetch answers both sections and the repo cards, so it is done once and shared rather than
 // three times from three renderers.
 let gitReadPatSet = false;
-// The last payload, kept so the status line can repaint when the switch moves without spending a
-// round trip to learn what has not changed.
+// The last payload, kept so the repo cards can read it without spending a round trip.
 let gitLast = { credentials: [], ready: false };
 function loadGitCreds() {
   return fetch("/api/fleet/git-grants").then(r => r.json()).then(d => {
@@ -1105,11 +1089,11 @@ function loadGitq() {
     const reqs = d.requests || [], grants = d.grants || [], creds = d.credentials || [];
     gitqCreds = creds;
     let html = "";
-    // Said first and plainly: with no way to issue a write token nothing is scoped, so a reader
-    // seeing an empty panel knows whether that means "nobody asked" or "not switched on yet".
+    // Said first and plainly: with no way to issue a write token no box holds one, so a reader
+    // seeing an empty panel knows whether that means "nobody asked" or "not set up yet".
     // Keyed on `ready` rather than the App alone — someone using only their own tokens is set up.
     if (!d.ready) {
-      html += `<div class="note">nothing is scoped yet — every box keeps the credential it already had. `
+      html += `<div class="note">nothing can issue a write token yet, so no box holds one. `
         + `<a href="#" onclick="closeGitq();openSettings('github');return false">Settings → GitHub &amp; keys</a> is where an App goes, and each repo's write token is on its card under Settings → Repositories.`
         + `${d.app_id && d.app_problem ? ` <b>${esc(d.app_problem)}</b>` : ""}</div>`;
     }

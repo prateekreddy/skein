@@ -434,15 +434,15 @@ function updateRow(el, b, showRepo) {
   mg.title = b.managed
     ? "skein started this box itself to do a job of its own. It is an ordinary box otherwise — you can open it, read it and stop it like any other."
     : "";
-  // Scope tag, and it badges the EXCEPTION for the same reason `legacy` does. `scoped` is absent
-  // entirely when the fleet cannot scope anything, so a host with no GitHub App stays unlabelled
-  // rather than having every row call itself unscoped.
+  // Scope tag, and it badges the EXCEPTION for the same reason `legacy` does. Every box starts
+  // scoped (SKEIN-1643), so `scoped` is false only for a running box started at fleet scope before
+  // that, which holds the fleet-wide credential until it restarts.
   const st = el.querySelector(".scopetag");
   const open = b.scoped === false;
   st.textContent = open ? "open" : "";
   st.style.display = open ? "" : "none";
   st.title = open
-    ? "this box holds the fleet-wide GitHub credential, not one scoped to its own repo — box settings → github access"
+    ? "this box was started holding the fleet-wide GitHub credential, before that was removed — restart it to scope it to its own repo"
     : "";
   diskChip(el.querySelector(".dchip"), b);
   el.querySelector(".branch").textContent = b.branch || "—";

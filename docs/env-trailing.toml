@@ -232,9 +232,6 @@ vars = ["SKEIN_FLEET_ROOT"]
 [leaks."src/gitgate/decide::the_grant_recorded_is_the_one_that_was_shown"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/gitgate/scope::a_box_is_not_told_it_holds_a_token_nothing_ever_seeded"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/health/disk::a_full_disk_names_what_is_stranded_in_the_substrate_rather_than_a_box_called_dot_skein"]
 vars = ["SKEIN_FLEET_ROOT"]
 

@@ -407,19 +407,20 @@ pub(super) fn with_launch_env(script: &str, key: &str, value: &str) -> String {
     format!("{}{key}={value}{}", &script[..at], &script[end..])
 }
 
-/// **A crossing into a scoped box carries no `GH_TOKEN`, never the fleet's; a `fleet`-scoped box's
-/// crossing still carries the fleet's** (SKEIN-1095, SKEIN-1332).
+/// **A crossing into a box carries no `GH_TOKEN`, never the fleet's** (SKEIN-1095, SKEIN-1332,
+/// SKEIN-1643).
 ///
-/// The launcher removes `GH_TOKEN` for a scoped box, whether or not an own-repo token is placed
+/// The launcher removes `GH_TOKEN` for every box, whether or not an own-repo token is placed
 /// (git and `gh` read that file on every call instead), and drops
 /// `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` for a box with a login of its own. A crossing is
 /// spawned by skein-server, whose environment has the fleet's token; this is that crossing, for
 /// real, into three real boxes started from this process's environment:
 ///
-///   * `scoped`: `SKEIN_GIT_SCOPE=repo`, an own-repo token planted where the launcher reads it, and
-///     a Claude login in the box's private home.
-///   * `bare`: scoped, with no own-repo token placed.
-///   * `fleet`: what the fixture's config gives, which is `fleet` (it can issue no write tokens).
+///   * `scoped`: an own-repo token planted where the launcher reads it, and a Claude login in the
+///     box's private home.
+///   * `bare`: with no own-repo token placed.
+///   * `unserved`: what the fixture's config gives — it can issue no write token, and the box has
+///     no repository. Before SKEIN-1643 that gave it the `fleet` scope and the fleet's token.
 ///
 /// What would make each assertion fail:
 ///   * the session's `gh`: the launcher no longer dropping the fleet's token, or exporting the
@@ -430,8 +431,8 @@ pub(super) fn with_launch_env(script: &str, key: &str, value: &str) -> String {
 ///   * the API keys against the session, and `scoped`'s `anthropic` being `none`: `GH_TOKEN`
 ///     alone taken from the session, the API keys left as skein-server's.
 ///   * `openai` kept: the API keys unset unconditionally rather than as the session holds them.
-///   * the crossing's `gh` for `fleet`: the decided names unset and never taken back, or
-///     `GH_TOKEN` dropped for every box, which is the change the owner would notice.
+///   * the session's `gh` for `unserved`: the `fleet` scope coming back for a fleet that can issue
+///     no token, which is what it was given until the owner removed that scope on 2026-12-10.
 ///
 /// Only `skein-test-` values exist in this environment, so the reports carry values.
 #[test]
@@ -465,7 +466,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
     for (case, name) in [
         ("scoped", "ghscope-main"),
         ("bare", "ghbare-main"),
-        ("fleet", "ghfleet-main"),
+        ("unserved", "ghfleet-main"),
     ] {
         let mut script = session_script(
             name,
@@ -475,12 +476,11 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             ),
         );
         assert!(
-            script.contains("SKEIN_GIT_SCOPE='fleet'"),
-            "this fixture was expected to give a box the fleet scope, so `fleet` below would not \
-             be a fleet-scoped box: {script}"
+            !script.contains("SKEIN_GIT_SCOPE"),
+            "skein still tells the launcher a GitHub scope, so a box can be started unscoped: \
+             {script}"
         );
-        if case != "fleet" {
-            script = with_launch_env(&script, "SKEIN_GIT_SCOPE", "repo");
+        if case != "unserved" {
             script = with_launch_env(&script, "SKEIN_BOX_REPO", "example/thing");
         }
         if case == "scoped" {
@@ -499,7 +499,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start the {case} box: {e}"));
         // What the launcher says it decided, which the placement record keeps and the board
-        // compares with the configuration (SKEIN-1331): the scope each case was given, the cover
+        // compares with the configuration (SKEIN-1331): scoped, which every box is, the cover
         // an unmatched name gets, and no telemetry plugin. What would make these fail: the
         // launcher not printing them, or printing the switch's input rather than its decision.
         assert_eq!(
@@ -508,7 +508,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
                 skein::fleet::exposure_from_launch(&launched).as_deref(),
                 skein::fleet::telemetry_from_launch(&launched),
             ),
-            (Some(case != "fleet"), Some("uncovered"), Some(false)),
+            (Some(true), Some("uncovered"), Some(false)),
             "the {case} box's launcher did not report what it decided: {launched:?}"
         );
         let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
@@ -575,11 +575,9 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         let crossed = crossed
             .as_ref()
             .unwrap_or_else(|e| panic!("the crossing into the {case} box did not run: {e}"));
-        // The GitHub token each kind of box is given, pinned: this is the property itself.
-        let gh = match *case {
-            "scoped" | "bare" => "none",
-            _ => "skein-test-fleet-token",
-        };
+        // The GitHub token every box is given, pinned: this is the property itself. None, in
+        // every case — the launcher's environment holds the fleet's token, and no box keeps it.
+        let gh = "none";
         assert_eq!(
             field(session, "gh"),
             gh,
@@ -590,8 +588,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             field(crossed, "gh"),
             gh,
             "a crossing into the {case} box carries a GH_TOKEN other than the one its session \
-             holds: skein-test-fleet-token into a scoped box is SKEIN-1095, and none into the \
-             fleet box is that box losing the token it is meant to keep: {crossed:?}"
+             holds: skein-test-fleet-token into a box is SKEIN-1095: {crossed:?}"
         );
         // The API keys follow the session, whatever it was given. Which boxes have a login is
         // not this test's to pin: the launcher seeds a login from one box's home into another's,
@@ -708,7 +705,6 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
              {{ {report}; }} > /tmp/a.tmp && mv /tmp/a.tmp /tmp/after; exec sleep 300"
         ),
     );
-    script = with_launch_env(&script, "SKEIN_GIT_SCOPE", "repo");
     script = with_launch_env(&script, "SKEIN_BOX_REPO", "example/thing");
     let tokens = PathBuf::from(box_state(name)).join("git-tokens");
     fs::create_dir_all(&tokens).unwrap();
@@ -841,9 +837,9 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 /// **git in a crossing into a scoped box presents the token placed for it, and reaches GitHub the
 /// way the box's session does** (SKEIN-1644).
 ///
-/// The launcher sets `SKEIN_GIT_TOKENS` and adds the GitHub hosts to `NO_PROXY` for a scoped box,
-/// and a crossing takes from the box's session only the names `place::session_exports` and
-/// `place::session_decides` list. Exported outside the session block, the two never reached a
+/// The launcher sets `SKEIN_GIT_TOKENS` and adds the GitHub hosts to `NO_PROXY` for every box,
+/// each of which is scoped since SKEIN-1643, and a crossing takes from the box's session only the
+/// names `place::session_exports` and `place::session_decides` list. Exported outside the session block, the two never reached a
 /// crossing: the credential helper exits with nothing when `SKEIN_GIT_TOKENS` is unset, so git run
 /// through a crossing (`sandbox::resume_box` runs the agent headless that way) had no token, and
 /// with skein-server's `NO_PROXY` it would have gone through the sandbox proxy, which never sees
@@ -899,7 +895,6 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
         "skein-agent",
         &format!("{{ {report}; }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session; exec sleep 300"),
     );
-    script = with_launch_env(&script, "SKEIN_GIT_SCOPE", "repo");
     script = with_launch_env(&script, "SKEIN_BOX_REPO", "example/thing");
     let tokens = PathBuf::from(box_state(name)).join("git-tokens");
     fs::create_dir_all(&tokens).unwrap();

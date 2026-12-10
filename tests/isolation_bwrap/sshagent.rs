@@ -1,56 +1,45 @@
-//! The forwarded ssh-agent is out of reach of a scoped box, and only of a scoped box.
+//! The forwarded ssh-agent is out of reach of every box.
 
 use super::*;
 
-/// The launcher's GitHub block, lifted out of `box-session.sh`: from the `if` that decides a box
-/// is scoped to the first `fi` at column 0 outside a here-document, which is the block's own. The
-/// shims it writes are here-documents with `fi`s of their own at column 0.
+/// The launcher's GitHub block, lifted out of `box-session.sh`: the group from its opening
+/// `{ # the GitHub block` to its closing `} # the GitHub block`, which every box runs.
 fn github_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
     let from = lines
         .iter()
-        .position(|l| *l == r#"if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]; then"#)
+        .position(|l| *l == "{ # the GitHub block")
         .expect("the launcher's GitHub block moved");
-    let mut heredoc: Option<String> = None;
-    let mut to = None;
-    for (i, line) in lines.iter().enumerate().skip(from + 1) {
-        match &heredoc {
-            Some(end) if line.trim() == end => heredoc = None,
-            Some(_) => {}
-            None if *line == "fi" => {
-                to = Some(i);
-                break;
-            }
-            None => {
-                if let Some((_, rest)) = line.split_once("<<'") {
-                    heredoc = rest.split('\'').next().map(str::to_string);
-                }
-            }
-        }
-    }
-    lines[from..=to.expect("the GitHub block has no end")].join("\n")
+    let to = lines
+        .iter()
+        .position(|l| *l == "} # the GitHub block")
+        .expect("the GitHub block has no end");
+    assert!(from < to, "the GitHub block closes before it opens");
+    lines[from..=to].join("\n")
 }
 
-/// **A scoped box cannot reach the forwarded ssh-agent; a `fleet`-scoped one still can** (plan
-/// 2.4, SKEIN-1601).
+/// **No box can reach the forwarded ssh-agent** (plan 2.4, SKEIN-1601, SKEIN-1643).
 ///
 /// The agent forwarded into the sandbox signs for every repository the host's key reaches, so a
 /// box that could connect to it would undo the per-repository tokens. The launcher binds a
-/// regular file over the socket and unsets `SSH_AUTH_SOCK` for a scoped box. This runs the
-/// launcher's whole GitHub block against a listening socket, then bwrap with the binds it made,
-/// and asks the kernel to `connect()` from inside — a read-only bind would not refuse that, so a
-/// `stat` is not the question.
+/// regular file over the socket and unsets `SSH_AUTH_SOCK` for every box: there was a `fleet` scope
+/// that skipped this, and the owner removed it on 2026-12-10. This runs the launcher's whole GitHub
+/// block against a listening socket, then bwrap with the binds it made, and asks the kernel to
+/// `connect()` from inside — a read-only bind would not refuse that, so a `stat` is not the
+/// question. It runs with `SKEIN_GIT_SCOPE=fleet` set, which an older host still passes, so the
+/// opt-out coming back is caught too.
 ///
-/// **The `fleet` box is the control**: it skips the block, so its connect succeeds, which is what
-/// makes the scoped box's refusal a property of the cover rather than of a probe that could not
-/// have connected to anything.
+/// **The control is the same box before the cover is applied**: the same shell, environment and
+/// bwrap with the block left out, whose connect succeeds — which is what makes the covered box's
+/// refusal a property of the cover rather than of a probe that could not have connected to
+/// anything. (It used to be a `fleet` box, which no longer exists.)
 ///
 /// **What would make this fail**: dropping the `--ro-bind-fd` of `no-ssh-agent` over
-/// `$SSH_AUTH_SOCK` (the scoped box then connects), or the `unset SSH_AUTH_SOCK` (its
-/// environment still names the socket).
+/// `$SSH_AUTH_SOCK` (the box then connects), the `unset SSH_AUTH_SOCK` (its environment still
+/// names the socket), or the block becoming conditional on `SKEIN_GIT_SCOPE` again.
 #[test]
-fn a_scoped_box_cannot_reach_the_forwarded_ssh_agent() {
+fn no_box_can_reach_the_forwarded_ssh_agent() {
     if !bwrap_works() || !have_python() {
         return skip(
             "bwrap cannot create a user namespace here, or python3 is missing, so the ssh-agent \
@@ -68,8 +57,8 @@ fn a_scoped_box_cannot_reach_the_forwarded_ssh_agent() {
                  \x20   s.connect(sys.argv[1]); print('connected')\n\
                  except OSError as e:\n\
                  \x20   print('refused', e.__class__.__name__)\n";
-    for scope in ["repo", "fleet"] {
-        let root = dir.join(format!("{scope}-main"));
+    for stage in ["before", "covered"] {
+        let root = dir.join(format!("{stage}-main"));
         for d in ["home", "bin", "state", "fleet/.skein"] {
             fs::create_dir_all(root.join(d)).unwrap();
         }
@@ -77,14 +66,14 @@ fn a_scoped_box_cannot_reach_the_forwarded_ssh_agent() {
         let runner = format!(
             "set -uo pipefail\n\
              binds=()\n\
-             box={scope}-main\n\
+             box=web-main\n\
              root={root}\n\
              state={state}\n\
              home={home}\n\
              {helpers}\n\
              pin_dir home_at \"$home\"\n\
              pin_dir bin_at \"$root/bin\"\n\
-             export SKEIN_FLEET_ROOT={fleet} SKEIN_GIT_SCOPE={scope} SSH_AUTH_SOCK={sock}\n\
+             export SKEIN_FLEET_ROOT={fleet} SKEIN_GIT_SCOPE=fleet SSH_AUTH_SOCK={sock}\n\
              unset SKEIN_BOX_REPO\n\
              {block}\n\
              exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- python3 -c {probe} {sock}\n",
@@ -94,7 +83,10 @@ fn a_scoped_box_cannot_reach_the_forwarded_ssh_agent() {
             fleet = q(&root.join("fleet")),
             sock = q(&sock),
             helpers = launcher_helpers(),
-            block = github_block(),
+            block = match stage {
+                "before" => String::new(),
+                _ => github_block(),
+            },
             probe = skein::util::sh_quote(probe),
         );
         let out = box_runner("bash")
@@ -105,21 +97,22 @@ fn a_scoped_box_cannot_reach_the_forwarded_ssh_agent() {
             .expect("bash");
         assert!(
             out.status.success(),
-            "the {scope} box could not be built: {}",
+            "the {stage} box could not be built: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let sock_shown = sock.to_string_lossy();
-        match scope {
-            "repo" => assert_eq!(
-                said, "env unset\nrefused ConnectionRefusedError",
-                "a scoped box can reach the forwarded ssh-agent, which signs for every repository \
-                 the host's key reaches"
-            ),
-            _ => assert_eq!(
+        match stage {
+            "before" => assert_eq!(
                 said,
                 format!("env {sock_shown}\nconnected"),
-                "the fleet box could not reach the agent, so the scoped box's refusal proves nothing"
+                "the box could not reach the agent before the cover, so the covered box's refusal \
+                 proves nothing"
+            ),
+            _ => assert_eq!(
+                said, "env unset\nrefused ConnectionRefusedError",
+                "a box can reach the forwarded ssh-agent, which signs for every repository the \
+                 host's key reaches"
             ),
         }
     }

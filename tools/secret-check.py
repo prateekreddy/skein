@@ -190,8 +190,6 @@ PLACEMENT = {
     "no token bytes, only a sentence saying why a granted repository has no token",
     ("src/fleet/paths.rs", "{}/.skein/review-github.token"): "the review credential's OLD location, "
     "named so `stale_sandbox_secrets` can delete what fleets from before the move still carry",
-    ("src/repos/add.rs", "gh-secret-seeded"): "a marker that an sbx secret was once seeded, which "
-    "holds no credential itself; read so `skein doctor` can say so",
 }
 
 # ---------------------------------------------------------------------------------------------

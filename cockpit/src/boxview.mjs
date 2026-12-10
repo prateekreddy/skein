@@ -160,7 +160,6 @@ export function filesResolve(base, href) {
 // When each setting is read, which is the whole of what "applies now" or "at the next start"
 // means. From the code that reads each one:
 //   * disk: measured against at every check (`fleet::box_disk_limit`), so at once;
-//   * GitHub access: the credential is placed as the box comes up (`gitgate::set_box_scope`);
 //   * commit as: written into the box's HOME at every start (`fleet::start`'s `identity_script`);
 //   * workshop box: a namespace is built when a box comes up (`fleet::set_box_privileged`);
 //   * work tracking: read when the box's token is minted (`tracking::sync_provision_box`), and a
@@ -169,7 +168,6 @@ export const BOX_SETTING_WHEN = {
   tracking: "When its token is next minted. Changing it revokes the old token at once.",
   identity: "From this box's next start.",
   disk: "Applies at once.",
-  "git-scope": "From this box's next start.",
   privileged: "From this box's next start.",
   agent: "From the agent's next start.",
 };
@@ -189,18 +187,6 @@ export function boxSettingRows(cur, connections = []) {
     value: [c.own_git_name || "", c.own_git_email || ""],
     placeholder: [c.effective_git_name || "name", c.effective_git_email || "email"],
     hint: "Blank uses the fleet's committer.",
-  });
-  const eff = c.effective_git_scope === "repo" ? "its own repo only" : "the whole fleet credential";
-  rows.push({
-    key: "git-scope", label: c.repo ? `May push only to ${c.repo}` : "GitHub access", when: BOX_SETTING_WHEN["git-scope"], kind: "select",
-    value: c.git_scope || "",
-    options: [
-      { value: "", label: `Fleet default: ${eff}` },
-      { value: "repo", label: "Its own repo; it asks for any other" },
-      { value: "fleet", label: "Unscoped: the fleet-wide credential" },
-    ],
-    disabled: c.git_scope_available === false,
-    hint: c.git_scope_available === false ? "Nothing to scope with yet: set up a GitHub App in Settings." : "",
   });
   rows.push({
     key: "disk", label: "Disk share", when: BOX_SETTING_WHEN.disk, kind: "text",
@@ -247,7 +233,6 @@ export function boxSettingWrite(key, value) {
     const v = String(value || "").trim();
     return { path: "disk", body: { limit: v || null } };
   }
-  if (key === "git-scope") return { path: "git-scope", body: { scope: value || null } };
   if (key === "privileged") return { path: "privileged", body: { on: !!value } };
   return null;
 }

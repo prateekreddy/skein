@@ -506,13 +506,13 @@ fn shell_statements(line: &str) -> Vec<Vec<String>> {
 ///
 /// # Why a crossing reads the answer rather than working it out again
 ///
-/// The launcher's decision rests on things a crossing does not have. `SKEIN_GIT_SCOPE` and
-/// `SKEIN_BOX_REPO` ride only on the launcher's own command line (`fleet::session_script`). The
-/// own-repo token is read from `$state/git-tokens` at that moment. The login that drops an API key
-/// is a file in the box's PRIVATE home, which the namespace binds over `$HOME`. Working all that out
-/// again here would be a second copy of the rule, and one that disagrees with the session the first
-/// time the switch is flipped under a running box: `gitgate::set_box_scope` takes effect at the
-/// box's next start, and a running box keeps what it was given.
+/// The launcher's decision rests on things a crossing does not have. `SKEIN_BOX_REPO` rides only on
+/// the launcher's own command line (`fleet::session_script`). The own-repo token is read from
+/// `$state/git-tokens` at that moment. The login that drops an API key is a file in the box's
+/// PRIVATE home, which the namespace binds over `$HOME`. Working all that out again here would be a
+/// second copy of the rule, and one that disagrees with the session the first time something it
+/// rests on changes under a running box: the launcher decides at the box's start, and a running box
+/// keeps what it was given.
 ///
 /// The answer is already written down, in the one process a crossing already trusts: the anchor.
 /// `ns_pid` is the box's tmux server, started by the launcher's last line with the launcher's final
@@ -524,11 +524,10 @@ fn shell_statements(line: &str) -> Vec<Vec<String>> {
 /// # What it does
 ///
 /// Each decided name is unset, then exported again from the anchor's environment if and only if
-/// the anchor has it. So a scoped box's crossing carries no `GH_TOKEN` at all, never the
-/// fleet's; a `fleet`-scoped box's carries the fleet's, which is what its session
-/// holds. An environment that cannot be read leaves every decided name unset. That is the direction
-/// the launcher takes when it is unsure of the scope, and the `nsenter` that follows would fail on
-/// the same permission anyway.
+/// the anchor has it. So a box's crossing carries no `GH_TOKEN` at all, never the fleet's, because
+/// its session holds none. An environment that cannot be read leaves every decided name unset,
+/// which is the safe direction, and the `nsenter` that follows would fail on the same permission
+/// anyway.
 ///
 /// The cache names go the same way: a session the launcher gave a repo cache holds them, so its
 /// crossings get the same paths into that cache; a session it gave none holds none, so its

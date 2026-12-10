@@ -10,7 +10,7 @@
 //! `docs/threat-model.md`'s "GitHub through the sandbox proxy" row and the hourly `proxy_injection`
 //! health check (`src/health/reach.rs`, SKEIN-927) carry which of those is true today; this file
 //! does not. Making the boundary real does not depend on which answer that is: the launcher puts
-//! the GitHub hosts in `NO_PROXY` for a scoped box, so its git and gh reach GitHub DIRECT and are
+//! the GitHub hosts in `NO_PROXY` for every box, so its git and gh reach GitHub DIRECT and are
 //! bounded by the token the box actually holds — and GitHub refuses a private repo it was not
 //! granted, on an injecting day and a non-injecting one alike.
 //!
@@ -19,8 +19,9 @@
 //! granted. It is `#[ignore]` unless `SKEIN_LIVE_FLEET=1`, and it uses only garbage `skein-test-`
 //! credentials — it never sends a real token anywhere.
 //!
-//! **Run un-ignored on a box that is NOT scoped (e.g. `SKEIN_GIT_SCOPE=fleet`), it fails in the
-//! right place only while the proxy is injecting**: such a box then reaches GitHub through the proxy
+//! **Run un-ignored on a box that is NOT scoped — one started at `SKEIN_GIT_SCOPE=fleet` before that
+//! scope was removed (SKEIN-1643) and not restarted since — it fails in the right place only while
+//! the proxy is injecting**: such a box then reaches GitHub through the proxy
 //! and is answered as the account, so the second private repo is readable and the "refused"
 //! assertion fails — which is precisely the hole scoping closes. On a day the proxy is not
 //! injecting, an unscoped box gets the proxy's own `401` for a garbage credential and this sanity

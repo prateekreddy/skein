@@ -847,10 +847,9 @@ fn destroy_box_inner(name: &str) -> Result<Option<String>, String> {
 /// The other half of forgetting a box, and the half that is not about disk (SKEIN-736).
 ///
 /// [`forget_box_files`] drops the box's live files in the store. This drops what skein *decided*
-/// about it — `privileged`, `git-scope`, `disk`, `identity` — and the two request drop-boxes the
-/// launcher makes for it outside its namespace. Neither `destroy_script`'s `rm -rf` nor
-/// `forget_box_files` reaches any of them, so before this every destroyed box left all four
-/// answers on disk under its name, and a box later created with that name read them as its own.
+/// about it — `privileged`, `disk`, `identity` — and the two request drop-boxes the launcher makes
+/// for it outside its namespace. Neither `destroy_script`'s `rm -rf` nor `forget_box_files` reaches
+/// any of them, so before this every destroyed box left all of those answers on disk under its name, and a box later created with that name read them as its own.
 ///
 /// Best-effort and reported, never fatal: the box itself is already gone by the time this runs, so
 /// failing the destroy over a leftover directory would leave a box on the board that no longer
@@ -2370,8 +2369,8 @@ mod tests {
     /// that had it** (SKEIN-736).
     ///
     /// That sentence is the property; removing three directories is only how it is reached, which
-    /// is why the assertion below is on `fleet::box_is_privileged` and not on a path. Four answers
-    /// live in `fleet::box_declared` — `privileged`, `git-scope`, `disk`, `identity` — and every one
+    /// is why the assertion below is on `fleet::box_is_privileged` and not on a path. Three answers
+    /// live in `fleet::box_declared` — `privileged`, `disk`, `identity` — and every one
     /// of them used to survive a destroy under a name anybody may create a box with again.
     /// `privileged` is the one with teeth: `box-session.sh` skips every isolation bind for the
     /// workshop box and leaves the fleet agent's token readable, so a box created through the

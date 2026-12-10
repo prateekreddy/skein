@@ -112,29 +112,27 @@ test("a file is shown as an image, as markdown or as text, by its extension", ()
 // Screen 12: every setting says when it takes effect. The words are the readers' (see the comment
 // on BOX_SETTING_WHEN); disk is the one that applies at once.
 test("each setting says when it takes effect", () => {
-  const rows = boxSettingRows({ repo: "alpha", git_scope_available: true, effective_disk_mb: 12288 }, []);
+  const rows = boxSettingRows({ repo: "alpha", effective_disk_mb: 12288 }, []);
   const when = Object.fromEntries(rows.map(r => [r.key, r.when]));
   assert.equal(when.disk, "Applies at once.");
-  for (const k of ["identity", "git-scope", "privileged"]) assert.equal(when[k], "From this box's next start.", k);
+  for (const k of ["identity", "privileged"]) assert.equal(when[k], "From this box's next start.", k);
   assert.match(when.tracking, /token/);
   assert.equal(when.agent, "From the agent's next start.");
   for (const r of rows) assert.equal(r.when, BOX_SETTING_WHEN[r.key]);
   assert.equal(rows.find(r => r.key === "disk").placeholder, "12 GB");
-  assert.equal(rows.find(r => r.key === "git-scope").label, "May push only to alpha");
+  // The fleet-wide GitHub scope is gone (SKEIN-1643): every box is scoped, so there is no choice.
+  assert.equal(rows.find(r => r.key === "git-scope"), undefined);
 });
 
 test("an inherited choice names what inheriting means, and tracking tells none from inherit", () => {
   const conns = [{ id: "c1", label: "Plane", ready: true }, { id: "c2", label: "Other", ready: false }];
-  const inherit = boxSettingRows({ repo_connection: "Plane", effective_git_scope: "repo", has_tracking_override: false }, conns);
+  const inherit = boxSettingRows({ repo_connection: "Plane", has_tracking_override: false }, conns);
   const track = inherit.find(r => r.key === "tracking");
   assert.equal(track.value, "");
   assert.equal(track.options[0].label, "Repo default: Plane");
   assert.deepEqual(track.options.slice(2).map(o => o.label), ["Plane", "Other (not ready)"]);
-  assert.equal(inherit.find(r => r.key === "git-scope").options[0].label, "Fleet default: its own repo only");
   const none = boxSettingRows({ connection: "", has_tracking_override: true }, conns);
   assert.equal(none.find(r => r.key === "tracking").value, "none");
-  const noApp = boxSettingRows({ git_scope_available: false }, []);
-  assert.equal(noApp.find(r => r.key === "git-scope").disabled, true);
 });
 
 // One write per setting, and the absent/empty grammar each route reads.
@@ -146,8 +144,7 @@ test("saving a setting sends that setting alone, with a cleared field inheriting
   assert.deepEqual(boxSettingWrite("identity", ["", " "]), { path: "identity", body: {} });
   assert.deepEqual(boxSettingWrite("disk", " 10g "), { path: "disk", body: { limit: "10g" } });
   assert.deepEqual(boxSettingWrite("disk", ""), { path: "disk", body: { limit: null } });
-  assert.deepEqual(boxSettingWrite("git-scope", ""), { path: "git-scope", body: { scope: null } });
-  assert.deepEqual(boxSettingWrite("git-scope", "repo"), { path: "git-scope", body: { scope: "repo" } });
+  assert.equal(boxSettingWrite("git-scope", "fleet"), null, "a removed setting has no route");
   assert.deepEqual(boxSettingWrite("privileged", true), { path: "privileged", body: { on: true } });
   assert.equal(boxSettingWrite("agent", "codex"), null, "the agent has no route of its own here");
 });

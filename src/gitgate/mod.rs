@@ -13,7 +13,7 @@
 //!   places under the box's `git-tokens/` — `read/<owner>`, falling back to `read/_any` — which the
 //!   credential helper hands over for a repo with no write token (`git-credential-skein.sh`, and
 //!   `refresh_tokens`/`token_file` here place them). It cannot write anywhere, which is the point.
-//!   It is deliberately NOT delivered as `GH_TOKEN`: a scoped box `unset`s `GH_TOKEN` in
+//!   It is deliberately NOT delivered as `GH_TOKEN`: every box `unset`s `GH_TOKEN` in
 //!   `box-session.sh` so that nothing in the environment carries a credential. Its `gh` shim sets
 //!   `GH_TOKEN` for one call to what the credential helper answers for the repository the call is
 //!   about — that repository's write token, else these read files (SKEIN-1240, SKEIN-1332,
@@ -62,11 +62,12 @@
 //! authenticated as the account, while the same request sent direct is refused. `git` inherited it,
 //! which made the token a placeholder rather than the credential anything authenticated with. The
 //! close is not in this module: the launcher (`src/box-session.sh`) puts the
-//! GitHub hosts in `NO_PROXY` for a scoped box, so git and gh reach GitHub DIRECT and present the
+//! GitHub hosts in `NO_PROXY` for every box, so git and gh reach GitHub DIRECT and present the
 //! token this module places — GitHub then enforces it, and a box's REACH is bounded by its token
 //! after all. What is still not bounded by this module is a process that deliberately re-routes
-//! through the proxy; the substrate's deny-by-default egress (SKEIN-926) is what answers that. A
-//! `fleet`-scoped box keeps the proxy and the account-wide token on purpose — the honest opt-out.
+//! through the proxy; the substrate's deny-by-default egress (SKEIN-926) is what answers that.
+//! There is no opt-out: the `fleet` scope, which kept the proxy and the account-wide token, was
+//! removed on 2026-12-10 (SKEIN-1643).
 //!
 //! It is also no longer only a fleet→GitHub wall. A box's token file used to be readable by every
 //! other box — same uid, and every box's state directory in view — so scoping one box was worth

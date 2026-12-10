@@ -82,7 +82,9 @@ pub struct PlaceRecord {
     #[serde(default)]
     pub peers: Option<bool>,
     /// Whether this box was BORN scoped to its own repository on GitHub — `SKEIN_SCOPE repo` from
-    /// the launcher — or holding the fleet-wide credential (`fleet`). The rest of the start-time
+    /// the launcher — or holding the fleet-wide credential (`fleet`), which a launcher from before
+    /// that scope was removed (SKEIN-1643) could start a box with; every box starts scoped now, so
+    /// `fleet` is a running box that has not restarted since. The rest of the start-time
     /// decisions travel the way [`Self::peers`] does and for its reason: each is a switch in skein's
     /// configuration whose effect the launcher builds once, so a running box keeps what it started
     /// with until it restarts, and the host can only say so if the box said what it got

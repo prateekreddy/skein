@@ -440,8 +440,8 @@ fn app_owner() -> Option<String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RepoIdentity {
     /// No registered repository has this slug, or none of those that do has been given an
-    /// identity. Every credential is a candidate, in the order the file holds them, as before
-    /// identities existed.
+    /// identity. On the host every credential is a candidate, in the order the file holds them, as
+    /// before identities existed; a box of such a repository is given nothing (SKEIN-1643).
     Unassigned,
     /// The identity the owner assigned. Only its credentials are candidates.
     Assigned(Identity),
@@ -510,19 +510,17 @@ pub struct BoxReads {
     pub read_token: bool,
 }
 
-/// [`BoxReads`] for `box_name`, read fresh. A box whose repository is in no identity keeps what
-/// every box had before identities, both; one whose identity skein no longer has gets neither.
+/// [`BoxReads`] for `box_name`, read fresh. A box whose repository is in no identity, or in one
+/// skein no longer has, gets neither: the owner removed the fleet-wide reads such a box used to keep
+/// on 2026-12-10 (SKEIN-1643), and the Inbox asks which identity it belongs to
+/// ([`identity_questions`]).
 pub fn box_reads(box_name: &str) -> BoxReads {
     match repo_identity(&box_repo_slug(box_name)) {
-        RepoIdentity::Unassigned => BoxReads {
-            app: true,
-            read_token: true,
-        },
         RepoIdentity::Assigned(i) => BoxReads {
             app: i.credentials.iter().any(|c| c.id == APP_CREDENTIAL_ID),
             read_token: i.credentials.iter().any(|c| c.id == READ_CREDENTIAL_ID),
         },
-        RepoIdentity::Unknown(_) => BoxReads {
+        RepoIdentity::Unassigned | RepoIdentity::Unknown(_) => BoxReads {
             app: false,
             read_token: false,
         },
@@ -666,7 +664,7 @@ pub(super) fn choose_identity_with(
     if ids.identities.is_empty() {
         return IdentityChoice::Undecided(format!(
             "skein has no GitHub identity yet, so {slug} was added with no identity and its boxes \
-             get no write token. Add a token or the GitHub App under Settings → GitHub & keys"
+             get no GitHub access. Add a token or the GitHub App under Settings → GitHub & keys"
         ));
     }
     let mut reached: Vec<&Identity> = Vec::new();
@@ -702,7 +700,7 @@ pub(super) fn choose_identity_with(
         ([], true) => IdentityChoice::Undecided(format!(
             "none of your GitHub identities ({}) can reach {slug}: no token of theirs is ticked \
              for it or can push to it, and no GitHub App of theirs is installed on it. It was \
-             added with no identity and its boxes get no write token; tick a token for it or \
+             added with no identity and its boxes get no GitHub access; tick a token for it or \
              install the App on it, under Settings → GitHub & keys",
             and_list(
                 &ids.identities
@@ -714,22 +712,32 @@ pub(super) fn choose_identity_with(
     }
 }
 
-/// **Every repository waiting for the owner to say which identity it belongs to**: added with none,
-/// reached by more than one, and not given one since — each as the question to put, for the
-/// Inbox's health row. Reads `repos.json` only; no network.
+/// **Every repository waiting for the owner to say which identity it belongs to**: a GitHub
+/// repository with none, whose boxes therefore get no GitHub access at all (SKEIN-1643) — each as
+/// the question to put, for the Inbox's health row. The note kept at add says why it has none when
+/// there is one; reached by more than one identity, the question names them. Reads `repos.json`
+/// only; no network.
 pub fn identity_questions() -> Vec<String> {
     crate::repos::load_repos()
         .into_iter()
-        .filter(|r| r.identity.is_none() && r.identity_candidates.len() > 1)
-        .map(|r| match r.identity_note.trim() {
-            "" => format!(
+        .filter(|r| r.identity.as_deref().is_none_or(|id| id.trim().is_empty()))
+        .filter(|r| r.identity_candidates.len() > 1 || repo_slug(r).is_some())
+        .map(
+            |r| match (r.identity_note.trim(), r.identity_candidates.len() > 1) {
+                ("", true) => format!(
                 "{} can be reached by more than one of your GitHub identities ({}); choose which \
                  acts for it",
                 r.id,
                 r.identity_candidates.join(", ")
             ),
-            note => note.to_string(),
-        })
+                ("", false) => format!(
+                "{} has no GitHub identity, so its boxes have no GitHub access; choose which of \
+                 your identities acts for it",
+                r.id
+            ),
+                (note, _) => note.to_string(),
+            },
+        )
         .collect()
 }
 

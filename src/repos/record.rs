@@ -63,7 +63,7 @@ pub struct Repo {
     /// registry is shared, and the only things that would stop it are settings that box can edit.
     ///
     /// **The enforcement point is the mount, and it is [`crate::fleet::session_script`] that must
-    /// carry this** — as `SKEIN_BOX_PEERS`, the way `SKEIN_GIT_SCOPE` carries the git switch. A
+    /// carry this** — as `SKEIN_BOX_PEERS`, the way `SKEIN_BOX_REPO` carries its repository. A
     /// value read anywhere else is advisory: a box owns its own `settings.json`.
     ///
     /// **Flipping it does not reach a running box, and nothing here can make it.** The launcher
