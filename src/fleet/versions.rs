@@ -2415,7 +2415,7 @@ mod tests {
             "owner-unread" => Err("the queue cannot be read".to_string()),
             "asks-at-press" => {
                 *owner_reads.borrow_mut() += 1;
-                Ok(*owner_reads.borrow() % 2 == 0)
+                Ok(owner_reads.borrow().is_multiple_of(2))
             }
             _ => Ok(false),
         };
