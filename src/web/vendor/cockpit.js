@@ -2970,14 +2970,9 @@ function ownHtml(own, esc) {
   const e = esc || (s => String(s));
   const o = own || {};
   const lines = [];
-  const r = o.readings || {};
-  if (Number(r.finished) > 0) {
-    lines.push(`${usd(r.per_finished)} per completed pull-request reading · ${fmtTok(r.tokens_per_finished)} tokens`
-      + `   (${plural(r.finished, "reading", "readings")}${
-        Number(r.unfinished) > 0 ? `; ${fmtExact(r.unfinished)} that did not finish are counted in` : ""})`);
-  } else if (Number(r.unfinished) > 0) {
-    lines.push(`no reading finished in this span, so there is nothing to divide by — ${usd(r.cost)} went on ${fmtExact(r.unfinished)} that did not`);
-  }
+  // The dollars per completed pull-request reading were drawn here until the owner retired them
+  // (SKEIN-1652): nothing records a reading since the review engine left, and the report no longer
+  // carries the count. What those sites spent is still in the breakdown below.
   // The dollars per completed tracker item return here, fleet-wide only, once SKEIN-1139 gives skein
   // a record of when a box held and finished an item. Until then the owner's decision (2026-09-24)
   // is that no tracker line of any kind is drawn — not a reason, not a placeholder.
@@ -3229,5 +3224,266 @@ function usageHtml(u, nowMs, esc, note) {
     + section("By month", monthRows, "no month in this reading")
     + section("By week", weekRows + zone, "no week in this reading")
     + section("By day", dayStrip, "no daily series in this reading");
+}
+
+// ── the cost page at /next: one chosen period drives every figure (SKEIN-1623) ───────────────────
+//
+// `usageHtml` above is the current cockpit's panel and stays as it is until the swap. What follows
+// is the new page's logic (src/web/next/cost.js draws it): a period is a day, a calendar week, a
+// month or all time; the page asks `/api/usage?from=&to=` for it and every figure on the page is
+// that answer's. Two figures are not the period's own and say so: the chart of periods around it
+// and the comparison with the period before, both summed from the all-time answer's `daily`.
+//
+// **Which period is "now" is the owner's calendar; what a day holds is UTC.** The reader dates
+// every turn by its UTC day (`utc_day` in src/usage.rs), so `from` and `to` are UTC days and the
+// page says so. The day the picker opens on, and the latest one it can step to, is the owner's own
+// local date (`costLocalDay`), because "this week" is the week on their wall, not Greenwich's.
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August",
+  "September", "October", "November", "December"];
+const DOW_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** The kinds of period the picker offers, in its order, with their words. */
+const COST_KINDS = [
+  { kind: "day", label: "Day", one: "day" },
+  { kind: "week", label: "Week", one: "week" },
+  { kind: "month", label: "Month", one: "month" },
+  { kind: "all", label: "All time", one: "" },
+];
+
+/** The owner's own date, `YYYY-MM-DD`, from the clock and their timezone offset in minutes
+ *  (`Date#getTimezoneOffset`, positive west of Greenwich). */
+function costLocalDay(nowMs, offsetMin) {
+  const ms = Number(nowMs) - (Number(offsetMin) || 0) * 60000;
+  return Number.isFinite(ms) ? dayOf(ms) : null;
+}
+
+/** The period of `kind` that holds `day`: `{ kind, from, to }`, both ends inclusive UTC days, both
+ *  `null` for all time. `null` for a day that does not parse or a kind that is not one. */
+function costPeriod(kind, day) {
+  if (kind === "all") return { kind, from: null, to: null };
+  const ms = dayMs(day);
+  if (Number.isNaN(ms)) return null;
+  const d = dayOf(ms);
+  if (kind === "day") return { kind, from: d, to: d };
+  if (kind === "week") {
+    const from = isoWeekStart(d);
+    return { kind, from, to: dayOf(dayMs(from) + 6 * DAY_MS) };
+  }
+  if (kind === "month") {
+    const x = new Date(ms);
+    const last = new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0));
+    return { kind, from: `${d.slice(0, 7)}-01`, to: dayOf(last.getTime()) };
+  }
+  return null;
+}
+
+/** The period of the same kind just before (`dir < 0`) or just after `p`. All time has none. */
+function costStep(p, dir) {
+  if (!p || p.kind === "all") return p;
+  return costPeriod(p.kind, dir < 0 ? dayOf(dayMs(p.from) - DAY_MS) : dayOf(dayMs(p.to) + DAY_MS));
+}
+
+/** The query string that asks `/api/usage` for `p`: empty for all time, so it is the plain route. */
+function costQuery(p) {
+  if (!p || p.kind === "all") return "";
+  return `?from=${p.from}&to=${p.to}`;
+}
+
+/** `p` in words: "Wed 9 Dec", "7–13 Dec", "December 2026", "All time". The year is added to a day
+ *  or a week only when it is not `year` (the owner's own). */
+function costLabel(p, year) {
+  if (!p) return "";
+  if (p.kind === "all") return "All time";
+  const a = new Date(dayMs(p.from));
+  const y = a.getUTCFullYear();
+  const tail = year !== undefined && year !== null && Number(year) !== y ? ` ${y}` : "";
+  if (p.kind === "day") return `${DOW[a.getUTCDay()]} ${a.getUTCDate()} ${MON[a.getUTCMonth()]}${tail}`;
+  if (p.kind === "week") return weekLabel(p.from, year);
+  return `${MONTH_NAMES[a.getUTCMonth()]} ${y}`;
+}
+
+/** Where `p` stands against `today`: `past`, `running` (it holds today) or `future`, and for a
+ *  running one how many of its days have begun. All time is always running. */
+function costRunning(p, today) {
+  if (!p || p.kind === "all") return { state: "running", daysIn: null, days: null };
+  const days = Math.round((dayMs(p.to) - dayMs(p.from)) / DAY_MS) + 1;
+  if (!today || today > p.to) return { state: "past", daysIn: days, days };
+  if (today < p.from) return { state: "future", daysIn: 0, days };
+  return { state: "running", daysIn: Math.round((dayMs(today) - dayMs(p.from)) / DAY_MS) + 1, days };
+}
+
+// The cost of the days in `daily` from `from` to `to`, inclusive. Every day's `cost` already holds
+// skein's own calls, so this is the whole bill for the span, as `totals.cost` is for a period.
+const spanCost = (daily, from, to) => (Array.isArray(daily) ? daily : [])
+  .filter(d => d && d.day >= from && d.day <= to).reduce((s, d) => s + (Number(d.cost) || 0), 0);
+
+// How many bars the chart draws for each kind.
+const BARS = { day: 14, week: 12, month: 12 };
+
+/** The chart of periods, which is also the picker: the periods of the chosen kind around it, each
+ *  with its cost from the all-time answer's `daily`, oldest first. It ends at the period that holds
+ *  `today` unless the chosen one is further back than the chart reaches, when it ends at that one.
+ *  For all time it is every month from the first with spend to today's, and a click picks a month. */
+function costBars(all, sel, today) {
+  const daily = all && Array.isArray(all.daily) ? all.daily : [];
+  if (!sel || !today) return [];
+  const kind = sel.kind === "all" ? "month" : sel.kind;
+  const now = costPeriod(kind, today);
+  let periods = [];
+  if (sel.kind === "all") {
+    const first = daily.map(d => d.day).filter(Boolean).sort()[0];
+    if (!first) return [];
+    for (let p = costPeriod("month", first); p && p.from <= now.from; p = costStep(p, 1)) periods.push(p);
+  } else {
+    let end = now;
+    let back = 0;
+    for (let p = now; p && p.from > sel.from && back < BARS[kind]; p = costStep(p, -1)) back++;
+    if (back >= BARS[kind]) end = sel;
+    for (let i = 0, p = end; i < BARS[kind] && p; i++, p = costStep(p, -1)) periods.unshift(p);
+  }
+  const short = p => {
+    const a = new Date(dayMs(p.from));
+    return kind === "month" ? MON[a.getUTCMonth()] : `${a.getUTCDate()} ${MON[a.getUTCMonth()]}`;
+  };
+  return periods.map(p => ({
+    kind, from: p.from, to: p.to, label: short(p), long: costLabel(p),
+    cost: spanCost(daily, p.from, p.to),
+    on: sel.kind !== "all" && p.from === sel.from,
+    running: costRunning(p, today).state === "running",
+  }));
+}
+
+/** The chosen period against the one before it, from the all-time answer's `daily`. While the
+ *  chosen period is still running it is set against the same number of days of the one before, so
+ *  a week three days in is not compared with a whole week. `null` for all time. */
+function costCompare(all, sel, today) {
+  if (!sel || sel.kind === "all") return null;
+  const daily = all && Array.isArray(all.daily) ? all.daily : [];
+  const prev = costStep(sel, -1);
+  const run = costRunning(sel, today);
+  const one = COST_KINDS.find(k => k.kind === sel.kind).one;
+  const before = sel.kind === "day" ? "the day before" : `last ${one}`;
+  const Before = before[0].toUpperCase() + before.slice(1);
+  const full = spanCost(daily, prev.from, prev.to);
+  const partial = run.state === "running" && sel.kind !== "day" && run.daysIn < run.days;
+  const cur = spanCost(daily, sel.from, partial ? dayOf(dayMs(sel.from) + (run.daysIn - 1) * DAY_MS) : sel.to);
+  const base = partial ? spanCost(daily, prev.from, dayOf(dayMs(prev.from) + (run.daysIn - 1) * DAY_MS)) : full;
+  const by = !partial ? "" : sel.kind === "week"
+    ? ` by its ${DOW_LONG[new Date(dayMs(today)).getUTCDay()]}`
+    : ` by day ${run.daysIn}`;
+  const title = `Against ${before}`;
+  if (!(base > 0)) {
+    return { title, value: "—", note: `${Before} spent nothing${by}${partial && full > 0 ? `, ${usd(full)} in full` : ""}.` };
+  }
+  const pct = Math.round(((cur - base) / base) * 100);
+  return {
+    title,
+    value: `${pct > 0 ? "+" : pct < 0 ? "−" : ""}${Math.abs(pct)}%`,
+    note: partial ? `${Before} was ${usd(base)}${by}, ${usd(full)} in full.` : `${Before} was ${usd(full)}.`,
+  };
+}
+
+/** The boxes that spent in the period, most expensive first: each with its repo (from the period's
+ *  own cells), cost, share of the top box for the bar, tokens, the days it was active out of the
+ *  period's days so far, and its models' costs in words. `idle` names the boxes the all-time
+ *  answer knows that spent nothing in this period. */
+function costBoxes(cur, all, sel, today) {
+  const boxes = (cur && Array.isArray(cur.boxes) ? cur.boxes : []).slice().sort((a, b) => b.cost - a.cost);
+  const top = Math.max(0, ...boxes.map(b => Number(b.cost) || 0));
+  const repoOf = {};
+  for (const c of cur && Array.isArray(cur.cells) ? cur.cells : []) {
+    if (c && c.box && c.repo && !repoOf[c.box]) repoOf[c.box] = c.repo;
+  }
+  const run = costRunning(sel, today);
+  const rows = boxes.map(b => ({
+    name: b.box,
+    repo: repoOf[b.box] || "",
+    cost: b.cost,
+    pct: top > 0 ? Math.max(1, Math.round((b.cost / top) * 100)) : 0,
+    tokens: b.tokens,
+    active: sel && sel.kind !== "all" && run.daysIn
+      ? `${fmtExact(b.days)} of ${fmtExact(run.daysIn)} day${run.daysIn === 1 ? "" : "s"}`
+      : `${fmtExact(b.days)} day${Number(b.days) === 1 ? "" : "s"}${b.first && b.last ? `, ${b.first} to ${b.last}` : ""}`,
+    mix: Object.entries(b.models || {}).sort((x, y) => y[1] - x[1]).map(([m, c]) => `${m} ${usd(c)}`).join(" · "),
+  }));
+  const here = new Set(rows.map(r => r.name));
+  const idle = sel && sel.kind !== "all"
+    ? (all && Array.isArray(all.boxes) ? all.boxes : []).map(b => b.box).filter(n => n && !here.has(n)).sort()
+    : [];
+  return { rows, idle };
+}
+
+/** The period's cost by repo, from its cells: a box's work is its repo's, skein's own calls are no
+ *  repo's and are left out (they have their own section), and a box no repo claims is "no repo". */
+function costRepos(cur) {
+  const by = new Map();
+  for (const c of cur && Array.isArray(cur.cells) ? cur.cells : []) {
+    if (!c || !c.box) continue;
+    const k = c.repo || "";
+    by.set(k, (by.get(k) || 0) + (Number(c.cost) || 0));
+  }
+  const total = cur && cur.totals ? Number(cur.totals.cost) || 0 : 0;
+  const rows = [...by.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const top = Math.max(0, ...rows.map(r => r[1]));
+  return rows.map(([repo, cost]) => ({
+    repo: repo || "no repo", cost, share: usagePct(cost, total),
+    pct: top > 0 ? Math.max(1, Math.round((cost / top) * 100)) : 0,
+  }));
+}
+
+/** The period's models, most expensive first, each with whether it had a price. */
+function costModels(cur) {
+  const ms = (cur && Array.isArray(cur.models) ? cur.models : []).slice().sort((a, b) => b.cost - a.cost);
+  const top = Math.max(0, ...ms.map(m => Number(m.cost) || 0));
+  return ms.map(m => ({
+    model: m.model, cost: m.cost, tokens: m.tokens, priced: m.priced !== false,
+    pct: top > 0 ? Math.max(m.cost > 0 ? 1 : 0, Math.round((m.cost / top) * 100)) : 0,
+  }));
+}
+
+/** The four kinds of token in the period, as shares of all of them, largest first. */
+function costTokenMix(cur) {
+  const t = cur && cur.totals ? cur.totals : {};
+  const all = Number(t.tokens) || 0;
+  return [
+    { key: "cache_read", label: "cache reads", n: t.cache_read },
+    { key: "cache_write", label: "written to the cache", n: t.cache_write },
+    { key: "output", label: "written by the model", n: t.output },
+    { key: "input", label: "new input", n: t.input },
+  ].map(x => ({ ...x, n: Number(x.n) || 0, share: usagePct(x.n, all), width: all > 0 ? ((Number(x.n) || 0) / all) * 100 : 0 }));
+}
+
+/** skein's own calls in the period: each call site in the owner's words with its cost and calls.
+ *  No per-reading figure: the owner retired it (SKEIN-1652), and the report no longer has one. */
+function costOwn(cur) {
+  const o = cur && cur.own ? cur.own : {};
+  const sites = (Array.isArray(o.sites) ? o.sites : []).slice().sort((a, b) => b.cost - a.cost);
+  const top = Math.max(0, ...sites.map(s => Number(s.cost) || 0));
+  const rows = sites.map(s => ({
+    site: s.site, words: OWN_SITES[s.site] || s.site, cost: s.cost, calls: s.calls, tokens: s.tokens,
+    pct: top > 0 ? Math.max(1, Math.round((s.cost / top) * 100)) : 0,
+  }));
+  const lines = [];
+  if (o.unlabelled_in_boxes) lines.push("Calls made before skein labelled its own are counted under the box they ran in.");
+  return { cost: Number(o.cost) || 0, calls: Number(o.calls) || 0, rows, lines };
+}
+
+/** The days of a week or a month, each with its cost and the boxes that drove it, from the
+ *  period's own `daily`. A day with no spend is listed at $0.00 rather than left out, up to the
+ *  last day that has begun; `ahead` counts the days that have not. Nothing for a day or all time. */
+function costDays(cur, sel, today) {
+  if (!sel || sel.kind === "day" || sel.kind === "all") return { rows: [], ahead: 0 };
+  const run = costRunning(sel, today);
+  const by = new Map((cur && Array.isArray(cur.daily) ? cur.daily : []).map(d => [d.day, d]));
+  const rows = [];
+  for (let i = 0; i < run.daysIn; i++) {
+    const day = dayOf(dayMs(sel.from) + i * DAY_MS);
+    const d = by.get(day) || { day, cost: 0, by_box: {} };
+    rows.push({ day, label: costLabel(costPeriod("day", day)), cost: Number(d.cost) || 0, mix: topBoxes(d.by_box, s => s) });
+  }
+  const top = Math.max(0, ...rows.map(r => r.cost));
+  for (const r of rows) r.pct = top > 0 && r.cost > 0 ? Math.max(1, Math.round((r.cost / top) * 100)) : 0;
+  return { rows, ahead: run.days - run.daysIn };
 }
 

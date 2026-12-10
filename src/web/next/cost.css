@@ -1,0 +1,68 @@
+  /* ---------- Settings → Cost (screen 8, SKEIN-1623): one period drives the page ---------- */
+  .setpage { flex:1 1 auto; min-height:0; display:flex; }
+  .setnav { flex:0 0 180px; display:flex; flex-direction:column; gap:2px; padding:12px 8px; border-right:1px solid var(--line); }
+  .setnav .lab { padding:0 10px 6px; }
+  .setnav .note { padding:10px; font-size:12px; }
+  .setbody { flex:1 1 auto; min-width:0; min-height:0; overflow:auto; display:flex; flex-direction:column; }
+  .cread.stale { color:var(--waiting); }
+  .btn[disabled] { opacity:.6; cursor:default; }
+  .cpick { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:8px 16px; border-bottom:1px solid var(--line); }
+  .cstep { width:26px; height:26px; border-radius:6px; border:1px solid var(--border-2); background:transparent; color:var(--text-2);
+           font-size:14px; line-height:1; cursor:pointer; }
+  .cstep[disabled] { opacity:.35; cursor:default; }
+  .cperiod { font-weight:600; }
+  .crun { color:var(--waiting); font-size:12px; }
+  .cfor { font-size:12px; }
+  .cerr { color:var(--error); }
+  .cbody.pending { opacity:.55; }
+  .cstats { display:flex; flex-wrap:wrap; border-bottom:1px solid var(--line); }
+  .cstat { flex:1 1 170px; padding:11px 16px; display:flex; flex-direction:column; gap:2px; border-right:1px solid var(--line); }
+  .cstat:last-child { border-right:0; }
+  .cstat .dim { font-size:11px; }
+  .cstat .cv { font-size:20px; font-weight:650; font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .cstat .cn { font-size:12px; color:var(--text-2); }
+  .cwrap { display:flex; flex-wrap:wrap; }
+  .cmain { flex:999 1 420px; min-width:0; display:flex; flex-direction:column; padding-bottom:12px; }
+  .cside { flex:1 1 340px; max-width:420px; min-width:0; border-left:1px solid var(--line); display:flex; flex-direction:column; padding-bottom:12px; }
+  @media (max-width: 900px) { .cside { max-width:none; border-left:0; border-top:1px solid var(--line); } .setnav { flex-basis:120px; } }
+  .csub { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; padding:14px 16px 6px; }
+  .csub .dim { font-size:11px; }
+  .cchart { display:flex; align-items:flex-end; gap:6px; height:140px; padding:0 16px 10px; border-bottom:1px solid var(--line); }
+  .cb { flex:1 1 0; min-width:0; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:4px;
+        border:0; background:transparent; padding:0; cursor:pointer; color:var(--dim); font-family:inherit; }
+  .cb .cbv { font-family:var(--mono); font-size:11px; }
+  .cb .cbb { width:100%; max-width:52px; border-radius:3px 3px 0 0; background:var(--border-3); }
+  .cb .cbl { font-size:11px; white-space:nowrap; }
+  .cb:hover .cbb { background:var(--text-2); }
+  .cb.on { color:var(--text); font-weight:600; }
+  .cb.on .cbb { background:var(--accent); }
+  .crow { display:flex; align-items:center; gap:10px; padding:5px 16px; width:100%; border:0; background:transparent; color:var(--text);
+          font-family:inherit; text-align:left; }
+  button.crow { cursor:pointer; }
+  button.crow:hover { background:var(--elevated); }
+  .crow .cnm { flex:0 0 120px; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .cside .crow.own .cnm { flex-basis:176px; }
+  .cbar { flex:1 1 60px; height:6px; border-radius:3px; background:var(--border-2); overflow:hidden; display:block; }
+  .cbar i { display:block; height:100%; background:var(--working); }
+  .cbar.model i { background:var(--accent); }
+  .cbar.own i { background:var(--text-2); }
+  .cnum { flex:0 0 72px; font-family:var(--mono); font-size:12px; text-align:right; white-space:nowrap; }
+  .cnum.cx { flex-basis:52px; font-size:11px; color:var(--dim); }
+  .cnum.ctok { flex-basis:96px; font-size:11px; color:var(--text-2); }
+  .cmix { flex:3 1 200px; min-width:0; font-size:11px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .cbox { display:flex; flex-direction:column; gap:2px; padding:6px 16px; border-bottom:1px solid var(--line); }
+  .cboxl { display:flex; align-items:center; gap:10px; }
+  .cbn { flex:0 0 130px; font-family:var(--mono); font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .cbr { flex:0 0 80px; font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .cbox .cmix { flex:none; padding-left:140px; white-space:normal; }
+  .cfoot { padding:6px 16px; font-size:11px; }
+  .cline { padding:6px 16px 0; font-size:12px; color:var(--text-2); }
+  .cmixbar { display:flex; height:6px; margin:4px 16px 0; border-radius:3px; overflow:hidden; background:var(--border-2); }
+  .cmixbar i { display:block; height:100%; }
+  .cmixbar .cache_read { background:var(--working); }
+  .cmixbar .cache_write { background:var(--waiting); }
+  .cmixbar .output { background:var(--accent); }
+  .cmixbar .input { background:var(--done); }
+  .ccheck { display:flex; gap:8px; align-items:flex-start; padding:12px 16px 0; font-size:12px; color:var(--text-2); }
+  .ccheck.ok > span:first-child { color:var(--done); font-weight:700; }
+  .ccheck.bad > span:first-child { color:var(--attn); font-weight:700; }

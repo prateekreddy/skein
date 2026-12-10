@@ -8,6 +8,7 @@
 <style>
 <!-- include tokens.css -->
 <!-- include next.css -->
+<!-- include cost.css -->
 </style>
 </head>
 <body>
@@ -51,8 +52,12 @@
         <div class="pbody" id="fleetlist"></div>
       </section>
       <section class="place" id="place-settings" aria-label="Settings">
-        <div class="phead"><h1>Settings</h1></div>
-        <div class="pbody"><div class="note">Settings are not in the new cockpit yet. They are on <a href="/">the current cockpit</a>.</div></div>
+        <div class="setpage">
+          <nav class="setnav" aria-label="Settings"><span class="lab">Settings</span>
+            <button type="button" class="navi on" aria-current="page"><span class="t">Cost</span></button>
+            <div class="note">The other settings are on <a href="/">the current cockpit</a>.</div></nav>
+          <div class="setbody" id="cost" aria-label="Cost"></div>
+        </div>
       </section>
       <section class="place" id="place-box" aria-label="Box">
         <div class="phead bhead" id="boxhead"></div>
@@ -89,6 +94,7 @@
 <!-- include tabs.js -->
 <!-- include inbox.js -->
 <!-- include fleet.js -->
+<!-- include cost.js -->
 <!-- include box.js -->
 <!-- include box-files.js -->
 <!-- include box-transcript.js -->

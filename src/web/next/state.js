@@ -52,6 +52,7 @@ function go(place, box) {
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
   for (const el of document.querySelectorAll(".navi[data-place]")) el.classList.toggle("on", el.dataset.place === place);
   if (place === "box") showTerm(box);
+  if (place === "settings") renderCost();
   renderTabs();
   renderRail();
   saveView();
