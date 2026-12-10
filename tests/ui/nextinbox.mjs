@@ -8,7 +8,7 @@
 // One placed box, `alpha-main` of repo `alpha`, with a Claude conversation record where the
 // transcript route reads it (`<home>/boxes/<box>/claude-projects/…`). The box asked a question ten
 // minutes ago (`asks::requests_dir`) and a package seven minutes ago (`substrate::requests_dir`),
-// and had a question answered an hour ago (the host's record under `<home>/asks/<box>/`). Its
+// and had a question answered earlier today (the host's record under `<home>/asks/<box>/`). Its
 // record holds three messages before the question and one after it, which must not be shown.
 //
 // # How each check was made to fail
@@ -33,6 +33,10 @@ const min = 60 * 1000;
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
 const ASKED = iso(now - 10 * min);
+// Earlier today, in the reader's own day: an hour ago, or half the day so far when the run is
+// less than two hours after midnight, so "Answered today" does not depend on the clock.
+const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
+const EARLIER_TODAY = iso(now - Math.min(60 * min, (now - midnight.getTime()) / 2));
 
 const root = freshFixture(fixtureRoot(), "skein-next-inbox");
 const home = path.join(root, "home");
@@ -68,12 +72,12 @@ fs.writeFileSync(path.join(packages, "p-00000001.json"), JSON.stringify({
   id: "p-00000001", box: BOX, kind: "apt", packages: ["libvips-dev"], why: "the thumbnail tests need it",
   asked: iso(now - 7 * min), state: "pending",
 }));
-// Answered an hour ago: the box's file, and the host's record of the answer.
+// Answered earlier today: the box's file, and the host's record of the answer.
 putAsk("q-00000000", { question: "Keep the old endpoint for one release?", options: ["Yes", "No"], asked: iso(now - 2 * 60 * min) });
 fs.mkdirSync(path.join(home, "asks", BOX), { recursive: true });
 fs.writeFileSync(path.join(home, "asks", BOX, "q-00000000.json"), JSON.stringify({
   id: "q-00000000", box: BOX, question: "Keep the old endpoint for one release?", options: ["Yes", "No"],
-  asked: iso(now - 2 * 60 * min), state: "answered", answer: "Yes", decided: iso(now - 60 * min),
+  asked: iso(now - 2 * 60 * min), state: "answered", answer: "Yes", decided: EARLIER_TODAY,
 }));
 // The box's conversation: three steps before the question, one after.
 const records = path.join(home, "boxes", BOX, "claude-projects", "-work");
@@ -177,7 +181,7 @@ await check("leading up to this is the box's last steps before it asked, and not
 });
 // What would make this fail: Answered today not read from the decided questions, or a decision
 // placed by when it was asked rather than when it was answered.
-await check("answered today lists the question answered an hour ago", async () => {
+await check("answered today lists the question answered earlier today", async () => {
   await until(async () => (await page.locator("#inboxtoday .irow").count()) === 1);
   const t = await page.locator("#inboxtoday .irow").innerText();
   if (!/Answered "Yes"/.test(t) || !/old endpoint/.test(t)) throw new Error(`today: ${t}`);
