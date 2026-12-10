@@ -627,8 +627,8 @@ depends_on = ["mailbox", "repos", "sbx", "util"]
 # seeding was host-side on both halves — `gh auth token` read the host's login, `sbx secret set -g`
 # wrote the host's keyring — and the store it wrote to was the *machine's*, so two fleets on one host
 # shared one token. `deployment` was the edge that refused it in-fleet and `gitgate` the one that
-# skipped it for a fleet that can scope; with nothing to refuse or skip, both edges go. What is left
-# is `gh_secret_seeded`, a read of a marker on the volume, which reaches neither.
+# skipped it for a fleet that can scope; with nothing to refuse or skip, both edges go. The read of
+# the marker it left on the volume went too, once no box could be unscoped (SKEIN-1643).
 #
 # `gitgate` came BACK on this list with SKEIN-951, for the opposite reason to the one that took it
 # off. What left was skein WRITING a fleet-wide secret; what returns is skein READING the credential

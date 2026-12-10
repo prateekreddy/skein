@@ -391,21 +391,6 @@ pub fn gh_cli_token() -> Option<String> {
     (!token.is_empty()).then_some(token)
 }
 
-/// Was the fleet-wide GitHub secret ever seeded into this machine's `sbx` store?
-///
-/// **A reader with no writer, deliberately.** The seeding itself is gone — it was `sbx secret set -g`
-/// on the host, and §13a deletes the machine-global store because two fleets on one host shared one
-/// token through it. The marker file it left behind travels with the volume, so a fleet seeded
-/// before that deletion still has a credential in front of its boxes, and this is the only evidence
-/// of it. `gitgate::box_credential` reads it to decide whether to claim `Account`, and `skein
-/// doctor` reports it. Nothing writes it any more, and a fleet that has never had one never will.
-pub fn gh_secret_seeded() -> Option<String> {
-    fs::read_to_string(crate::config::skein_home().join("gh-secret-seeded"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,7 +676,9 @@ mod tests {
     ///
     /// **The scan asserts on itself.** A matcher that read nothing, or that had been pointed at an
     /// empty directory, would pass by having nothing to compare — so the control is a string this
-    /// module really does still contain.
+    /// module really does still contain: `fn gh_cli_token`, the one read of the host's `gh` login
+    /// left here. It was `gh_secret_seeded` until that reader went with the fleet scope
+    /// (SKEIN-1643), having had no caller since.
     #[test]
     fn skein_no_longer_writes_a_secret_that_belongs_to_the_machine_rather_than_the_fleet() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -718,7 +705,7 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("\n");
                 read += 1;
-                if production.contains("gh_secret_seeded") {
+                if production.contains("fn gh_cli_token") {
                     control = true;
                 }
                 // Code, not prose. Both halves matter and the second was learned here: the first
