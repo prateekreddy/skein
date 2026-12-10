@@ -546,6 +546,10 @@ pub struct CredentialLife {
     /// The stored credential's id for a [`GhToken::WritePat`], so the repositories reading with it
     /// can be named ([`refused_repos`]); empty for the other sources, which are one each.
     pub id: String,
+    /// The repositories a stored token is ticked for: the ones whose boxes lose it when it
+    /// expires, which is who the warning names (SKEIN-1669). Empty for the other sources, which
+    /// every repository without a token of its own falls back to.
+    pub repos: Vec<String>,
     pub life: Life,
 }
 
@@ -634,6 +638,7 @@ pub fn credential_lives(now: chrono::DateTime<chrono::Utc>) -> Vec<CredentialLif
                 source,
                 label: source.label().to_string(),
                 id: String::new(),
+                repos: Vec::new(),
                 life: life_of(&token, now),
             });
         }
@@ -664,6 +669,7 @@ pub fn credential_lives(now: chrono::DateTime<chrono::Utc>) -> Vec<CredentialLif
             source: GhToken::WritePat,
             label,
             id: found.id.clone(),
+            repos: found.repos.clone(),
             life: life_of(&token, now),
         });
     }

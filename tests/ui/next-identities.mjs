@@ -52,6 +52,11 @@
 // - `idnUses` naming an identity's first token whatever it is ticked for: "each repo says which
 //   identity it uses and with what".
 // - `idsEndGrant` ending the grant by box alone: "ending a box's access names the box and the repo".
+// - `idnExpiryOf` warning only once the date has passed (`left <= 0` for the week's test): "a
+//   token's own line counts the days to its expiry and warns inside the week".
+// - `idsSend` not reading the `x-skein-sso-url` header: "the address GitHub gives for authorising a
+//   token is a link the owner opens, and the page never asks for it".
+// - `idnSsoUrl` passing any address: "an address that is not on github.com is never a link".
 // - `saveView` forgetting the setting: "a reload comes back to the identities, and a repo's name
 //   there opens its page".
 //
@@ -123,6 +128,9 @@ const held = {
     { id: "lab", name: "lab", login: "", commit_name: "", commit_email: "", credentials: [] },
   ],
   labels: { "work-pat": "work-pat", "infra-pat": "infra" },
+  // More of a credential's entry, by id, as `api_git_grants` serves it: `expires` and
+  // `expiry_asked`, `turned_down`, `sso_url` and `sso_asked`. Set by the check that reads it.
+  more: {},
   grants: [{ box: "alpha-main", repo: "acme/docs", granted: "2026-12-10T12:00:00Z", expires: new Date(Date.now() + 48 * 60e3 + 20e3).toISOString(), access: "granted" }],
 };
 const grantsBody = () => ({
@@ -130,6 +138,7 @@ const grantsBody = () => ({
   app_id: "123",
   credentials: held.identities.flatMap(i => i.credentials).filter(c => c.kind !== "app").map(c => ({
     id: c.id, label: held.labels[c.id] || "", kind: c.kind, repos: c.repos, has_token: true, unchecked: "", turned_down: "", cannot_read: "", reaches_more: [], reaches_all: false, problem: "",
+    expires: "", expiry_asked: "", sso_url: "", sso_asked: "", ...(held.more[c.id] || {}),
   })),
   grants: held.grants,
 });
@@ -143,10 +152,15 @@ await page.route("**/api/fleet/git-grants/**", route => {
 });
 const posts = [];
 let refuse = "";
+let refuseSso = "";     // the address the refusal carries, as the route's `x-skein-sso-url` header
 await page.route("**/api/fleet/git-credentials", route => {
   const body = JSON.parse(route.request().postData() || "null");
   posts.push(body);
-  if (refuse) { const why = refuse; refuse = ""; return route.fulfill({ status: 400, contentType: "text/plain", body: why }); }
+  if (refuse) {
+    const why = refuse, sso = refuseSso;
+    refuse = ""; refuseSso = "";
+    return route.fulfill({ status: 400, contentType: "text/plain", headers: sso ? { "x-skein-sso-url": sso } : {}, body: why });
+  }
   const c = held.identities.flatMap(i => i.credentials).find(x => x.id === body.id);
   if (c && body.repos && body.repos.length) c.repos = body.repos;
   else if (!c) { (held.identities.find(i => i.id === body.identity) || held.identities[1]).credentials.push({ id: body.id, kind: "fine_grained", repos: body.repos }); held.labels[body.id] = body.label; }
@@ -205,6 +219,19 @@ await page.route("**/api/health", route => { healthAsks++; route.fulfill(json({
   token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13", recipe: "regenerate it" },
 })); });
 
+// Every request the page makes to GitHub itself. There must be none: an address GitHub gave is a
+// link the owner opens, and nothing here follows it.
+const toGithub = [];
+page.on("request", r => { if (/^https?:\/\/([^/]*\.)?github\.com\b/.test(r.url())) toGithub.push(r.url()); });
+// GitHub's own spelling of a moment, as its expiry header writes it.
+const githubTime = ms => `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")} UTC`;
+// The identities read again, as the page does whenever its own page is chosen.
+const readAgain = async () => {
+  const before = grantsAsks;
+  await page.locator('.setnav [data-setting="identities"]').click();
+  await until(() => grantsAsks > before);
+};
+
 const base = `http://127.0.0.1:${door.port}`;
 const until = async (f, ms = 8000) => {
   for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await page.waitForTimeout(100); }
@@ -254,6 +281,35 @@ await check("one identity is open at a time, and the filter narrows the list", a
   await page.locator("#idsfilter").fill("");
   await page.locator('#identities [data-identity="work"]').click();
   await until(async () => (await page.locator('#identities .idcred').count()) === 2);
+});
+
+console.log("\nwhen a token expires");
+await check("a token's own line counts the days to its expiry and warns inside the week", async () => {
+  const HOUR = 3600e3, DAY = 24 * HOUR;
+  const asked = new Date().toISOString();
+  // An hour past the whole day, so the count cannot tip over while the check runs.
+  held.more = {
+    "infra-pat": { expires: githubTime(Date.now() + 3 * DAY + HOUR), expiry_asked: asked },
+    "work-pat": { expires: githubTime(Date.now() + 40 * DAY + HOUR), expiry_asked: asked },
+  };
+  await readAgain();
+  const state = id => text(`[data-cred="${id}"] .idstate`);
+  const says = id => text(`[data-cred="${id}"] .idsays`);
+  if (!(await until(async () => (await state("infra-pat")) === "Expires in 3 days"))) throw new Error(`infra-pat reads ${await state("infra-pat")}`);
+  if (!(await says("infra-pat")).includes("After that the boxes of acme/beta cannot push with it. Replace token stores a new one and keeps its ticks.")) throw new Error(`it says ${await says("infra-pat")}`);
+  if (await state("work-pat") !== "Working") throw new Error(`a token 40 days from its date reads ${await state("work-pat")}`);
+  if (!/It expires on \d{1,2} [A-Z][a-z]+ \d{4}, in 40 days\.$/.test(await says("work-pat"))) throw new Error(`work-pat says ${await says("work-pat")}`);
+  const row = (await text('#identities [data-identity="work"] .idstate')).trim();
+  if (row !== "Expires in 3 days") throw new Error(`the identity's own line reads ${row}`);
+
+  // Past its date: said as expired, with what it costs.
+  held.more = { "infra-pat": { expires: githubTime(Date.now() - 2 * DAY - HOUR), expiry_asked: asked } };
+  await readAgain();
+  if (!(await until(async () => (await state("infra-pat")) === "Expired"))) throw new Error(`a token past its date reads ${await state("infra-pat")}`);
+  if (!(await says("infra-pat")).includes(", 2 days ago, so GitHub refuses it and the boxes of acme/beta cannot push with it.")) throw new Error(`it says ${await says("infra-pat")}`);
+  held.more = {};
+  await readAgain();
+  if (!(await until(async () => (await state("infra-pat")) === "Working"))) throw new Error("the line did not go back to Working");
 });
 
 console.log("\na token's repos");
@@ -313,6 +369,52 @@ await check("a token an organisation has not authorised says which organisation"
   if (await page.locator("#idstoken").inputValue() !== TYPED) throw new Error("a refused token has to be typed again");
   if (await tokenOnPage()) throw new Error("what was typed is in the page");
   await page.locator('[data-cred="work-pat"] [data-ids="cancel"]').click();
+});
+const SSO_URL = "https://github.com/orgs/acme/sso?authorization_request=asked-for-in-a-test-1669";
+await check("the address GitHub gives for authorising a token is a link the owner opens, and the page never asks for it", async () => {
+  posts.length = 0;
+  refuse = `This token was not saved: ${SSO}. Paste a fine-grained token with Contents read and write on acme/alpha.`;
+  refuseSso = SSO_URL;
+  await page.locator('[data-cred="work-pat"] [data-ids="replace"]').click();
+  await page.locator("#idstoken").fill(TYPED);
+  await page.locator('[data-ids="replace-go"]').click();
+  const link = page.locator('#identities [data-said="work-pat"] a[data-sso]');
+  if (!(await until(async () => (await link.count()) === 1))) throw new Error(`no link: it says ${await said("work-pat")}`);
+  if (!(await said("work-pat")).startsWith("Authorise this token for acme: GitHub gave the link below for it.")) throw new Error(`it says ${await said("work-pat")}`);
+  const drawn = await link.evaluate(a => ({ href: a.getAttribute("href"), target: a.target, rel: a.rel, text: a.textContent }));
+  if (drawn.href !== SSO_URL) throw new Error(`the link goes to ${drawn.href}`);
+  if (drawn.target !== "_blank" || !/\bnoopener\b/.test(drawn.rel) || !/\bnoreferrer\b/.test(drawn.rel)) throw new Error(`it opens as ${JSON.stringify(drawn)}`);
+  if (drawn.text !== "Authorise it for acme on GitHub") throw new Error(`the link reads ${drawn.text}`);
+  if (await tokenOnPage()) throw new Error("what was typed is in the page");
+  await page.locator('[data-cred="work-pat"] [data-ids="cancel"]').click();
+
+  // One kept from a check skein made on its own: on the token's line, with what to do after.
+  held.more = { "infra-pat": { turned_down: SSO.replace("acme/alpha", "acme/beta"), sso_url: SSO_URL, sso_asked: new Date().toISOString() } };
+  await readAgain();
+  const kept = page.locator('[data-cred="infra-pat"] .idsso a[data-sso]');
+  if (!(await until(async () => (await kept.count()) === 1))) throw new Error("the token's own line has no link");
+  if (await kept.getAttribute("href") !== SSO_URL) throw new Error(`its link goes to ${await kept.getAttribute("href")}`);
+  if (await text('[data-cred="infra-pat"] .idstate') !== "Authorise it for acme") throw new Error(`its state reads ${await text('[data-cred="infra-pat"] .idstate')}`);
+  if (!(await text('[data-cred="infra-pat"] .idsso')).includes("Replace token with the same token has skein ask GitHub again.")) throw new Error(`beside it: ${await text('[data-cred="infra-pat"] .idsso')}`);
+  await page.waitForTimeout(300);
+  if (toGithub.length) throw new Error(`the page asked GitHub itself: ${toGithub.join(", ")}`);
+});
+await check("an address that is not on github.com is never a link", async () => {
+  const elsewhere = "https://github.com.example.net/orgs/acme/sso?authorization_request=x";
+  held.more = { "infra-pat": { turned_down: SSO.replace("acme/alpha", "acme/beta"), sso_url: elsewhere, sso_asked: new Date().toISOString() } };
+  await readAgain();
+  if (!(await until(async () => (await text('[data-cred="infra-pat"] .idsays')).includes("choose Configure SSO beside it")))) throw new Error(`it says ${await text('[data-cred="infra-pat"] .idsays')}`);
+  refuse = `This token was not saved: ${SSO}. Paste a fine-grained token with Contents read and write on acme/alpha.`;
+  refuseSso = elsewhere;
+  await page.locator('[data-cred="work-pat"] [data-ids="replace"]').click();
+  await page.locator("#idstoken").fill(TYPED);
+  await page.locator('[data-ids="replace-go"]').click();
+  if (!(await until(async () => (await said("work-pat")).includes("choose Configure SSO beside it")))) throw new Error(`it says ${await said("work-pat")}`);
+  if (await page.locator("#identities a[data-sso]").count()) throw new Error(`a link was drawn to ${await page.locator("#identities a[data-sso]").first().getAttribute("href")}`);
+  if ((await page.content()).includes("example.net")) throw new Error("the address is in the page");
+  await page.locator('[data-cred="work-pat"] [data-ids="cancel"]').click();
+  held.more = {};
+  await readAgain();
 });
 await check("Remove first lists the boxes that lose push access, and removes only when confirmed", async () => {
   await page.locator('[data-cred="work-pat"] [data-ids="remove"]').click();

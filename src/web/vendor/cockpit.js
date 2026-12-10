@@ -1525,18 +1525,107 @@ function idnOrgToAuthorise(text) {
 }
 
 // What to say for a refusal: GitHub's words, and before them what to do when the refusal is one
-// the owner clears on GitHub rather than by pasting another token.
-function idnRefusal(text) {
+// the owner clears on GitHub rather than by pasting another token. `sso` is the address GitHub
+// gave for doing it, when it gave one (`idnSsoUrl`): the page then draws the link, and this says
+// so instead of saying where to click.
+function idnRefusal(text, sso) {
   const t = String(text || "").trim();
   const org = idnOrgToAuthorise(t);
   if (!org) return t;
+  if (idnSsoUrl(sso)) return `Authorise this token for ${org}: GitHub gave the link below for it. GitHub said: ${t}`;
   return `Authorise this token for ${org}: on GitHub, open your personal access tokens and choose Configure SSO beside it. GitHub said: ${t}`;
+}
+
+// An address GitHub gave for authorising a token, if it may be drawn as a link: a page on
+// https://github.com/ written in plain printable characters, or "". It came out of a response
+// header, so it is whatever the far end wrote; the server holds it to the same rule
+// (`gitgate::sso_url_to_show`), and this is the page's own check of what it is about to link.
+function idnSsoUrl(url) {
+  const u = String(url || "");
+  if (u.length > 600 || !/^https:\/\/github\.com\/[\x21-\x7e]*$/.test(u) || /["'<>\\`]/.test(u)) return "";
+  return u;
+}
+
+// The link for a refusal GitHub gave an address with, or null: only for the refusal the address
+// answers (single sign-on), and only an address `idnSsoUrl` passes. `asked` is when GitHub gave
+// it (RFC 3339), for one read back from the server rather than just received. The page opens it
+// in a new tab when the owner presses it; nothing here or on the server ever fetches it.
+function idnSsoLink(text, sso, asked, now) {
+  const org = idnOrgToAuthorise(text);
+  const href = idnSsoUrl(sso);
+  if (!org || !href) return null;
+  const at = Date.parse(asked || "");
+  const old = Number.isFinite(at) && Number.isFinite(now) && now - at > 3600000;
+  return {
+    href,
+    text: `Authorise it for ${org} on GitHub`,
+    note: (old ? "GitHub gave this link more than an hour ago, and its links for this stop working after about an hour. " : "")
+      + "Once it is authorised, or if the link has stopped working, Replace token with the same token has skein ask GitHub again.",
+  };
+}
+
+// ---------- when a token expires (SKEIN-1669) ----------
+
+// How many days before a token expires its line turns into a warning.
+const IDN_WARN_DAYS = 7;
+const IDN_DAY = 86400000;
+const IDN_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+// GitHub's spelling of an expiry ("2026-10-15 13:19:49 UTC", its
+// `github-authentication-token-expiration` header) as milliseconds, or NaN for anything else,
+// a date that does not exist included.
+function idnExpiryAt(text) {
+  const m = /^\s*(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?: UTC)?\s*$/.exec(String(text || ""));
+  if (!m) return NaN;
+  const [y, mo, d, h, mi, sec] = m.slice(1).map(Number);
+  const at = Date.UTC(y, mo - 1, d, h, mi, sec);
+  const back = new Date(at);
+  if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || back.getUTCHours() !== h || back.getUTCMinutes() !== mi) return NaN;
+  return at;
+}
+const idnDay = at => { const d = new Date(at); return `${d.getUTCDate()} ${IDN_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; };
+const idnClock = at => { const d = new Date(at); return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC`; };
+const idnList = list => list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+
+// What one token's expiry comes to at `now` (milliseconds), from what the server keeps of it:
+// `expires`, GitHub's own spelling of the date, and `expiry_asked`, when skein was told. `repos`
+// are the repos ticked on it, whose boxes are the ones that lose it.
+//
+// `level` is "" when GitHub has not been asked yet (nothing is said), "none" when it named no
+// date, "unread" for a date this cannot read (said in GitHub's words), "far" for one more than
+// `IDN_WARN_DAYS` days off, "soon" inside them and "expired" from the moment it passes. Days are
+// whole days left, rounded down: 7 days exactly is "in 7 days", a second less is "in 6 days".
+function idnExpiryOf(detail, now, repos) {
+  const d = detail || {};
+  if (!d.expiry_asked) return { level: "", state: "", tone: "", says: "" };
+  if (!String(d.expires || "").trim()) return { level: "none", state: "", tone: "", says: "GitHub gives it no expiry date." };
+  const at = idnExpiryAt(d.expires);
+  if (!Number.isFinite(at)) return { level: "unread", state: "", tone: "", says: `GitHub says it expires ${String(d.expires).trim()}.` };
+  const who = (repos || []).length ? `the boxes of ${idnList(repos)}` : "its boxes";
+  const renew = "Replace token stores a new one and keeps its ticks.";
+  const left = at - now;
+  if (left <= 0) {
+    const ago = Math.floor(-left / IDN_DAY);
+    return {
+      level: "expired", state: "Expired", tone: "bad",
+      says: `It expired on ${idnDay(at)}, ${ago ? `${idnPlural(ago, "day")} ago` : "less than a day ago"}, so GitHub refuses it and ${who} cannot push with it. ${renew}`,
+    };
+  }
+  const days = Math.floor(left / IDN_DAY);
+  if (left <= IDN_WARN_DAYS * IDN_DAY) {
+    return {
+      level: "soon", state: days ? `Expires in ${idnPlural(days, "day")}` : "Expires within a day", tone: "wait",
+      says: `It expires on ${idnDay(at)} at ${idnClock(at)}. After that ${who} cannot push with it. ${renew}`,
+    };
+  }
+  return { level: "far", state: "", tone: "", says: `It expires on ${idnDay(at)}, in ${idnPlural(days, "day")}.` };
 }
 
 // One credential of an identity as the screen draws it. `c` is the identity's own entry
 // (`id`, `kind`, `repos`, `reads_only`); `detail` is the same id's entry in `credentials`, which a
-// write token has and the App and the read token do not.
-function idnCredential(c, detail) {
+// write token has and the App and the read token do not. `now` is the time its expiry is counted
+// from, in milliseconds.
+function idnCredential(c, detail, now) {
   const d = detail || {};
   const repos = c.repos || [];
   if (c.kind === "app") {
@@ -1558,31 +1647,41 @@ function idnCredential(c, detail) {
     ? "It reaches every repo the account can push to"
     : (d.reaches_more || []).length ? `GitHub also lets it push to ${idnPlural(d.reaches_more.length, "repo")} not ticked here` : "";
   const may = `skein may use it for the ${ticked === 1 ? "one repo" : `${ticked} repos`} ticked`;
-  let state = "Working", tone = "ok", says = `${kind}. ${reach ? `${reach}; ` : ""}${may}.`;
+  const exp = idnExpiryOf(d, now, repos);
+  const later = ["far", "none", "unread"].includes(exp.level) ? ` ${exp.says}` : "";
+  let state = "Working", tone = "ok", says = `${kind}. ${reach ? `${reach}; ` : ""}${may}.${later}`;
+  let link = null;
   if (d.problem) {
     state = "Cannot be used"; tone = "bad"; says = `This token ${d.problem}.`;
   } else if (d.has_token === false) {
     state = "No token stored"; tone = "bad"; says = `${kind}. Its repos are ticked and no token is stored for them, so their boxes cannot push with it. Replace token stores one.`;
+  } else if (exp.level === "expired") {
+    // Before what GitHub said when it refused it: the date is why.
+    state = exp.state; tone = exp.tone; says = `${kind}. ${exp.says}`;
   } else if (d.turned_down) {
     const org = idnOrgToAuthorise(d.turned_down);
-    state = org ? `Authorise it for ${org}` : "Refused by GitHub"; tone = "bad"; says = idnRefusal(d.turned_down);
+    link = idnSsoLink(d.turned_down, d.sso_url, d.sso_asked, now);
+    state = org ? `Authorise it for ${org}` : "Refused by GitHub"; tone = "bad"; says = idnRefusal(d.turned_down, link ? link.href : "");
   } else if (d.unchecked) {
     state = "Not checked yet"; tone = "wait"; says = `GitHub could not be asked about it when it was saved (${d.unchecked}). skein asks again within twenty minutes.`;
+  } else if (exp.level === "soon") {
+    state = exp.state; tone = exp.tone; says = `${kind}. ${exp.says}`;
   } else if (d.cannot_read) {
     state = "Working, cannot read CI"; tone = "wait"; says = `${says} It pushes, and its boxes cannot see whether CI passed: ${d.cannot_read}.`;
   }
-  return { id: c.id, title, state, tone, says, token: true, ticks: true, kind, label: (d.label || "").trim() };
+  return { id: c.id, title, state, tone, says, link, token: true, ticks: true, kind, label: (d.label || "").trim() };
 }
 
 // The identities, each as one line: who it commits as, what it holds, how many repos use it, and
-// the worst state among its credentials. `filter` narrows by name, login or committer.
-function idnRows(grants, repos, filter) {
+// the worst state among its credentials. `filter` narrows by name, login or committer; `now` is
+// the time each token's expiry is counted from.
+function idnRows(grants, repos, filter, now) {
   const g = grants || {};
   const details = new Map((g.credentials || []).map(c => [c.id, c]));
   const q = String(filter || "").trim().toLowerCase();
   const order = { bad: 0, wait: 1, ok: 2, dim: 3 };
   return (g.identities || []).map(i => {
-    const creds = (i.credentials || []).map(c => idnCredential(c, details.get(c.id)));
+    const creds = (i.credentials || []).map(c => idnCredential(c, details.get(c.id), now));
     const tokens = creds.filter(c => c.token).length;
     const holds = [creds.some(c => c.id === "app") ? "GitHub App" : "", tokens ? idnPlural(tokens, "token") : "",
       !tokens && creds.some(c => c.id === "read") ? "read-only token" : ""].filter(Boolean);

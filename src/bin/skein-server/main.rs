@@ -369,6 +369,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                 for said in skein::gitgate::recheck_reach() {
                     eprintln!("skein: {said}");
                 }
+                // And when it expires, kept on its entry as GitHub said it, so its line on the
+                // identities page counts the days down without asking (SKEIN-1669).
+                for said in skein::gitgate::recheck_expiry() {
+                    eprintln!("skein: {said}");
+                }
             })
             .await;
         }

@@ -85,11 +85,21 @@ pub(crate) fn token_expiry_line(lives: &[crate::prq::CredentialLife], fleet: &st
                 0 => format!("expires TODAY, on {when}"),
                 d => format!("expires in {d} day(s), on {when}"),
             };
+            // A token stored for named repositories strands the boxes of those and no others
+            // (SKEIN-1669); anything else is what every repository without its own falls back to.
+            let loses = match credential.repos.as_slice() {
+                [] => "every box loses GitHub at once".to_string(),
+                [one] => format!("the boxes of {one} can no longer reach GitHub with it"),
+                [rest @ .., last] => format!(
+                    "the boxes of {} and {last} can no longer reach GitHub with it",
+                    rest.join(", ")
+                ),
+            };
             return HealthCheck::unsatisfied(
                 format!(
-                    "{} {clock}. Nothing inside the fleet can renew it, and when it goes every \
-                     box loses GitHub at once — API calls and `git push` alike, which reads as an \
-                     auth bug rather than as a date",
+                    "{} {clock}. Nothing inside the fleet can renew it, and when it goes {loses} \
+                     — API calls and `git push` alike, which reads as an auth bug rather than as \
+                     a date",
                     credential.label
                 ),
                 renew_recipe(credential.source, fleet),
@@ -243,6 +253,7 @@ mod tests {
             source: crate::prq::GhToken::Environment,
             label: label.to_string(),
             id: String::new(),
+            repos: Vec::new(),
             life,
         }
     }
@@ -326,6 +337,58 @@ mod tests {
             gone.detail.contains("expired 3 day(s) ago"),
             "a credential already past its date must say so, not count down to it: {}",
             gone.detail
+        );
+    }
+
+    /// **A stored token's warning names the repositories whose boxes lose it, and no others**
+    /// (SKEIN-1669). The line reaches the owner as an Inbox row, and "every box loses GitHub" was
+    /// said of a token only two repositories use.
+    ///
+    /// What fails it: saying the fleet-wide sentence for every source (the first assertion); a
+    /// stored token's sentence said for `$GH_TOKEN` too (the last).
+    #[test]
+    fn a_stored_tokens_deadline_names_the_repositories_that_lose_it() {
+        let stored = |repos: &[&str]| crate::prq::CredentialLife {
+            source: crate::prq::GhToken::WritePat,
+            label: "work-pat".into(),
+            id: "work-pat".into(),
+            repos: repos.iter().map(|r| r.to_string()).collect(),
+            life: crate::prq::Life::Expires {
+                when: "2026-10-15 13:19:49 UTC".into(),
+                days: 3,
+            },
+        };
+        let two = token_expiry_line(&[stored(&["acme/api", "acme/web"])], "thing-fleet");
+        assert!(two.is_fault(), "{two:?}");
+        assert!(
+            two.detail.contains("work-pat expires in 3 day(s)")
+                && two
+                    .detail
+                    .contains("the boxes of acme/api and acme/web can no longer reach GitHub")
+                && !two.detail.contains("every box"),
+            "{}",
+            two.detail
+        );
+        let three = token_expiry_line(&[stored(&["a/one", "a/two", "a/three"])], "thing-fleet");
+        assert!(
+            three
+                .detail
+                .contains("the boxes of a/one, a/two and a/three can"),
+            "{}",
+            three.detail
+        );
+        let one = token_expiry_line(&[stored(&["a/one"])], "thing-fleet");
+        assert!(
+            one.detail.contains("the boxes of a/one can"),
+            "{}",
+            one.detail
+        );
+        let fleet = token_expiry_line(&[expires("$GH_TOKEN", 3)], "thing-fleet");
+        assert!(
+            fleet.detail.contains("every box loses GitHub at once")
+                && !fleet.detail.contains("the boxes of"),
+            "{}",
+            fleet.detail
         );
     }
 

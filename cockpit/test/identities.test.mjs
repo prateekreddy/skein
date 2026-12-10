@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnOrgToAuthorise, idnProbe,
   idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
+  IDN_WARN_DAYS, idnExpiryAt, idnExpiryOf, idnSsoLink, idnSsoUrl,
 } from "../src/identities.mjs";
 
 // The shapes are `GET /api/fleet/git-grants`'s. No token is in it, and none is in this file.
@@ -255,4 +256,131 @@ test("a repo can be moved to every identity but its own, and one not on GitHub i
   assert.match(idnMove(REPOS[0], GRANTS).says, /commits as before until it restarts/);
   const u = Object.fromEntries(idnUses(REPOS, GRANTS).map(x => [x.repo, x.movable]));
   assert.deepEqual(u, { synapse: true, slate: true, infra: true, skein: true, notes: false, oyster: true });
+});
+
+// ---------- expiry, counted from a pinned "now" (SKEIN-1669) ----------
+
+const DAY = 86400000;
+const EXPIRES = "2026-10-15 13:19:49 UTC";          // GitHub's spelling, as measured
+const AT = Date.UTC(2026, 9, 15, 13, 19, 49);
+const asked = { expires: EXPIRES, expiry_asked: "2026-10-01T00:00:00Z" };
+const TICKED = ["acme/synapse", "acme/slate"];
+
+test("GitHub's spelling of an expiry is read as the UTC moment it names, and nothing else is", () => {
+  assert.equal(idnExpiryAt(EXPIRES), AT);
+  assert.equal(idnExpiryAt("  2026-10-15 13:19:49  "), AT, "the zone is UTC whether or not it is written");
+  for (const bad of ["", "soon", "2026-10-15", "2026-10-15T13:19:49Z", "2026-02-31 00:00:00 UTC", "2026-13-01 00:00:00 UTC", "2026-10-15 25:00:00 UTC", null]) {
+    assert.ok(Number.isNaN(idnExpiryAt(bad)), String(bad));
+  }
+});
+
+test("a token's expiry warns from exactly seven days ahead, and counts whole days left", () => {
+  assert.equal(IDN_WARN_DAYS, 7);
+  const at = left => idnExpiryOf(asked, AT - left, TICKED);
+
+  // One millisecond outside the week it is only said; at seven days exactly it is a warning.
+  const outside = at(7 * DAY + 1);
+  assert.deepEqual([outside.level, outside.state, outside.tone], ["far", "", ""]);
+  assert.equal(outside.says, "It expires on 15 October 2026, in 7 days.");
+  const edge = at(7 * DAY);
+  assert.deepEqual([edge.level, edge.state, edge.tone], ["soon", "Expires in 7 days", "wait"]);
+  assert.equal(edge.says, "It expires on 15 October 2026 at 13:19 UTC. After that the boxes of acme/synapse and acme/slate cannot push with it. Replace token stores a new one and keeps its ticks.");
+
+  // Days are rounded down, so each boundary is a day's own first millisecond.
+  assert.equal(at(7 * DAY - 1).state, "Expires in 6 days");
+  assert.equal(at(3 * DAY + 5 * 3600000).state, "Expires in 3 days");
+  assert.equal(at(2 * DAY).state, "Expires in 2 days");
+  assert.equal(at(DAY).state, "Expires in 1 day");
+  assert.equal(at(DAY - 1).state, "Expires within a day");
+  assert.equal(at(1).state, "Expires within a day");
+  assert.equal(at(40 * DAY + 3).says, "It expires on 15 October 2026, in 40 days.");
+  assert.equal(at(8 * DAY).says, "It expires on 15 October 2026, in 8 days.");
+});
+
+test("a token is expired from the moment GitHub named, and says how long ago", () => {
+  const past = by => idnExpiryOf(asked, AT + by, ["acme/synapse"]);
+  const now = past(0);
+  assert.deepEqual([now.level, now.state, now.tone], ["expired", "Expired", "bad"]);
+  assert.equal(now.says, "It expired on 15 October 2026, less than a day ago, so GitHub refuses it and the boxes of acme/synapse cannot push with it. Replace token stores a new one and keeps its ticks.");
+  assert.match(past(DAY - 1).says, /less than a day ago/);
+  assert.match(past(DAY).says, /, 1 day ago,/);
+  assert.match(past(3 * DAY + 1).says, /, 3 days ago,/);
+  assert.match(idnExpiryOf(asked, AT + 1, []).says, /and its boxes cannot push/);
+  assert.match(idnExpiryOf(asked, AT - DAY, ["a/one", "a/two", "a/three"]).says, /the boxes of a\/one, a\/two and a\/three cannot/);
+});
+
+test("an expiry GitHub was not asked about says nothing, and one it does not have or skein cannot read says so", () => {
+  assert.deepEqual(idnExpiryOf({ expires: EXPIRES }, AT, TICKED), { level: "", state: "", tone: "", says: "" }, "a date with no time it was asked is not a reading");
+  assert.deepEqual(idnExpiryOf(undefined, AT, TICKED).level, "");
+  assert.deepEqual(idnExpiryOf({ expires: "", expiry_asked: "2026-10-01T00:00:00Z" }, AT, TICKED), { level: "none", state: "", tone: "", says: "GitHub gives it no expiry date." });
+  assert.deepEqual(idnExpiryOf({ expires: "next spring", expiry_asked: "2026-10-01T00:00:00Z" }, AT, TICKED), { level: "unread", state: "", tone: "", says: "GitHub says it expires next spring." });
+});
+
+test("a token's line carries its expiry: said while far, a warning inside the week, and Expired before anything GitHub said", () => {
+  const c = { id: "work-pat", kind: "fine_grained", repos: TICKED };
+  const d = { label: "work-pat", has_token: true, ...asked };
+  const far = idnCredential(c, d, AT - 30 * DAY);
+  assert.deepEqual([far.state, far.tone], ["Working", "ok"]);
+  assert.equal(far.says, "Fine-grained. skein may use it for the 2 repos ticked. It expires on 15 October 2026, in 30 days.");
+  const soon = idnCredential(c, d, AT - 3 * DAY);
+  assert.deepEqual([soon.state, soon.tone], ["Expires in 3 days", "wait"]);
+  assert.match(soon.says, /^Fine-grained\. It expires on 15 October 2026 at 13:19 UTC\. After that the boxes of acme\/synapse and acme\/slate cannot push/);
+  const gone = idnCredential(c, { ...d, turned_down: "GitHub rejected it for acme/synapse (401: Bad credentials)" }, AT + 2 * DAY);
+  assert.deepEqual([gone.state, gone.tone], ["Expired", "bad"]);
+  assert.match(gone.says, /It expired on 15 October 2026, 2 days ago/);
+  // Not yet asked: the line is the one it always was.
+  assert.equal(idnCredential(c, { label: "work-pat", has_token: true }, AT).says, "Fine-grained. skein may use it for the 2 repos ticked.");
+  assert.match(idnCredential(c, { ...d, expires: "" }, AT).says, /ticked\. GitHub gives it no expiry date\.$/);
+  // What needs doing first still leads: a token not checked yet, and one with no token stored.
+  assert.equal(idnCredential(c, { ...d, unchecked: "a/one: timed out" }, AT - DAY).state, "Not checked yet");
+  assert.equal(idnCredential(c, { ...d, has_token: false }, AT - DAY).state, "No token stored");
+
+  // The closed identity's line shows the warning, counted from the same now.
+  const grants = { identities: [{ id: "work", name: "work", credentials: [c] }], credentials: [{ id: "work-pat", ...d }] };
+  assert.deepEqual([idnRows(grants, [], "", AT - 3 * DAY)[0].state, idnRows(grants, [], "", AT - 3 * DAY)[0].tone], ["Expires in 3 days", "wait"]);
+  assert.equal(idnRows(grants, [], "", AT - 30 * DAY)[0].state, "Working");
+});
+
+// ---------- the address GitHub gives for single sign-on ----------
+
+const SSO = "https://github.com/orgs/acme/sso?authorization_request=AZSCKtL4U8yX1H3sCQIVnVgm";
+const SAML = "GitHub rejected it for acme/infra (403: Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.)";
+
+test("only a page on github.com is ever a link", () => {
+  assert.equal(idnSsoUrl(SSO), SSO);
+  for (const bad of [
+    "", null, undefined, "https://github.com", "http://github.com/orgs/acme/sso", "https://github.com.example.net/orgs/acme/sso",
+    "https://github.com@example.net/x", "https://example.net/https://github.com/", "javascript:alert(1)", " https://github.com/orgs/acme/sso",
+    "https://github.com/orgs/acme/sso x", "https://github.com/a\"onclick=\"b", "https://github.com/a'b", "https://github.com/<script>", "https://github.com/a\\b",
+    "https://github.com/a\nb", "HTTPS://GITHUB.COM/orgs/acme/sso", `https://github.com/${"a".repeat(600)}`,
+  ]) assert.equal(idnSsoUrl(bad), "", String(bad));
+});
+
+test("a single sign-on refusal with GitHub's address is a link naming the organisation, and no other refusal is", () => {
+  const NOW = Date.parse("2026-12-10T12:00:00Z");
+  const fresh = idnSsoLink(SAML, SSO, "2026-12-10T11:30:00Z", NOW);
+  assert.equal(fresh.href, SSO);
+  assert.equal(fresh.text, "Authorise it for acme on GitHub");
+  assert.equal(fresh.note, "Once it is authorised, or if the link has stopped working, Replace token with the same token has skein ask GitHub again.");
+  // GitHub's links for this run out: one given more than an hour ago says so. The hour is exact.
+  assert.equal(idnSsoLink(SAML, SSO, "2026-12-10T11:00:00Z", NOW).note, fresh.note);
+  assert.match(idnSsoLink(SAML, SSO, "2026-12-10T10:59:59Z", NOW).note, /^GitHub gave this link more than an hour ago/);
+  assert.equal(idnSsoLink(SAML, SSO, "", NOW).note, fresh.note, "one just received has no time to be old by");
+  assert.equal(idnSsoLink("GitHub rejected it for acme/infra (401: Bad credentials)", SSO, "", NOW), null, "an address is only for the refusal it answers");
+  assert.equal(idnSsoLink(SAML, "https://github.com.example.net/orgs/acme/sso", "", NOW), null);
+  assert.equal(idnSsoLink(SAML, "", "", NOW), null);
+
+  assert.equal(idnRefusal(SAML, SSO), `Authorise this token for acme: GitHub gave the link below for it. GitHub said: ${SAML}`);
+  assert.match(idnRefusal(SAML, "https://example.net/"), /choose Configure SSO beside it/, "without an address it says where to click");
+  assert.ok(!idnRefusal(SAML, SSO).includes(SSO), "the address is a link, not words");
+
+  const c = { id: "infra-pat", kind: "fine_grained", repos: ["acme/infra"] };
+  const d = { label: "infra-pat", has_token: true, turned_down: SAML, sso_url: SSO, sso_asked: "2026-12-10T11:30:00Z" };
+  const line = idnCredential(c, d, NOW);
+  assert.deepEqual([line.state, line.tone, line.link.href], ["Authorise it for acme", "bad", SSO]);
+  assert.match(line.says, /GitHub gave the link below/);
+  const bare = idnCredential(c, { ...d, sso_url: "" }, NOW);
+  assert.equal(bare.link, null);
+  assert.match(bare.says, /choose Configure SSO beside it/);
+  assert.equal(idnCredential(c, { ...d, turned_down: "", sso_url: SSO }, NOW).link, null, "no refusal, no link");
 });

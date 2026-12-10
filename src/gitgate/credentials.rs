@@ -86,6 +86,30 @@ pub struct WriteCredential {
     /// repository the account can push to, so nothing narrower can be said about it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reaches_all: bool,
+    /// When GitHub says this token stops working, in GitHub's own spelling
+    /// (`2026-10-15 13:19:49 UTC`, the `github-authentication-token-expiration` header), as of
+    /// [`expiry_asked`]. Empty beside a set `expiry_asked` means GitHub answered and named no
+    /// date: a token made never to expire. Nothing is worked out and stored from it: how many
+    /// days are left is a subtraction the reader does against its own clock (SKEIN-1669).
+    ///
+    /// [`expiry_asked`]: WriteCredential::expiry_asked
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expires: String,
+    /// When skein last had an answer from GitHub about this token's expiry, RFC 3339. Empty until
+    /// it has one, and emptied when the token is replaced, since the answer was about the one
+    /// before. An ask GitHub refused or did not answer leaves both as they were.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expiry_asked: String,
+    /// Where GitHub said this token is authorised for an organisation that enforces single
+    /// sign-on, from the refusal that is in `turned_down`: an address on `https://github.com/` and
+    /// nothing else ([`crate::github::is_github_page`]). Shown as a link; skein never opens it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sso_url: String,
+    /// When GitHub gave [`sso_url`], RFC 3339: the address carries a request that runs out.
+    ///
+    /// [`sso_url`]: WriteCredential::sso_url
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sso_asked: String,
 }
 
 impl WriteCredential {
@@ -379,6 +403,8 @@ fn store_repo_token_marked(slug: &str, token: &str, checked: &Checked) -> Result
             cannot_read: checked.cannot_read.clone(),
             reaches_more: checked.reach.more.clone(),
             reaches_all: checked.reach.all,
+            expires: checked.expires.clone(),
+            expiry_asked: checked.expiry_asked.clone(),
             ..Default::default()
         });
         Ok(id)
@@ -575,22 +601,51 @@ enum Answer {
 /// 403 or 404 — or saying it cannot push refuses the save, while a GitHub out of reach saves it
 /// marked unchecked. A rate limit is GitHub declining to answer rather than an answer, and
 /// [`crate::github`] says it in its own sentence, so it lands with the network.
-fn ask_before_saving(token: &Secret, slug: &str) -> Answer {
+///
+/// Beside the answer, what GitHub put in the headers of the same reply and nowhere else
+/// ([`Heard`]): no request is made for either.
+fn ask_before_saving(token: &Secret, slug: &str) -> (Answer, Heard) {
     let path = crate::github::repo_path(slug);
-    match crate::github::get_json_within(&path, token, std::time::Duration::from_secs(15)) {
-        Ok(v) => match v.pointer("/permissions/push").and_then(|p| p.as_bool()) {
-            Some(true) => Answer::Pushes(missing_reads(
-                token,
-                slug,
-                v.get("default_branch").and_then(|b| b.as_str()),
-            )),
-            _ => Answer::TurnedDown(format!("it can read {slug} but not push to it")),
-        },
-        Err(e) => match rejected(&e) {
-            Some(said) => Answer::TurnedDown(format!("GitHub rejected it for {slug} ({said})")),
-            None => Answer::NotAsked(e),
-        },
+    let within = std::time::Duration::from_secs(15);
+    match crate::github::get_json_or_refusal(&path, token, within) {
+        Ok((v, headers)) => {
+            let heard = Heard {
+                expires: crate::github::expiry_in_headers(&headers).map(str::to_string),
+                sso_url: None,
+            };
+            let answer = match v.pointer("/permissions/push").and_then(|p| p.as_bool()) {
+                Some(true) => Answer::Pushes(missing_reads(
+                    token,
+                    slug,
+                    v.get("default_branch").and_then(|b| b.as_str()),
+                )),
+                _ => Answer::TurnedDown(format!("it can read {slug} but not push to it")),
+            };
+            (answer, heard)
+        }
+        Err(refused) => {
+            let heard = Heard {
+                expires: None,
+                sso_url: refused.sso_url,
+            };
+            let answer = match rejected(&refused.why) {
+                Some(said) => Answer::TurnedDown(format!("GitHub rejected it for {slug} ({said})")),
+                None => Answer::NotAsked(refused.why),
+            };
+            (answer, heard)
+        }
     }
+}
+
+/// What the headers of GitHub's reply about one repository said, beside its [`Answer`].
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Heard {
+    /// The token's expiry, when the reply carried the header. Absent says nothing here: only
+    /// [`crate::github::token_expiry`]'s endpoint is known to send it for every token that has
+    /// one, so "no date" is taken from that one alone ([`recheck_expiry`]).
+    expires: Option<String>,
+    /// Where the token is authorised for single sign-on, when a 403 named an address.
+    sso_url: Option<String>,
 }
 
 /// The read permissions a token that can push to `slug` lacks there, of the two an agent needs to
@@ -648,12 +703,19 @@ struct Answers {
     not_asked: Vec<String>,
     /// "a/one needs Checks: read and Actions: read", for each it can push to and not read.
     cannot_read: Vec<String>,
+    /// The token's expiry as the first reply that carried it spelled it ([`Heard::expires`]).
+    expires: Option<String>,
+    /// The first single sign-on address a refusal named ([`Heard::sso_url`]).
+    sso_url: Option<String>,
 }
 
 fn ask_all(token: &Secret, slugs: &[String]) -> Answers {
     let mut out = Answers::default();
     for slug in slugs {
-        match ask_before_saving(token, slug) {
+        let (answer, heard) = ask_before_saving(token, slug);
+        out.expires = out.expires.or(heard.expires);
+        out.sso_url = out.sso_url.or(heard.sso_url);
+        match answer {
             Answer::Pushes(missing) if missing.is_empty() => {}
             Answer::Pushes(missing) => out
                 .cannot_read
@@ -866,6 +928,68 @@ pub struct Checked {
     /// [`WriteCredential::reaches_more`] and [`WriteCredential::reaches_all`]: what else it can
     /// push to.
     pub reach: Reach,
+    /// [`WriteCredential::expires`]: the date GitHub's reply carried, or empty when it carried
+    /// none, which is not yet "no expiry" ([`Heard::expires`]).
+    pub expires: String,
+    /// [`WriteCredential::expiry_asked`]: when that reply came, and empty with `expires`.
+    pub expiry_asked: String,
+}
+
+impl Checked {
+    fn heard(mut self, expires: Option<String>) -> Checked {
+        if let Some(when) = expires.filter(|w| !w.trim().is_empty()) {
+            self.expires = when;
+            self.expiry_asked = asked_now();
+        }
+        self
+    }
+}
+
+/// The time an answer from GitHub is filed under: now, RFC 3339, to the second.
+fn asked_now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Why a token was not saved, or a tick not added: the sentence, and the address GitHub gave when
+/// the refusal is one the owner clears by authorising the token for an organisation's single
+/// sign-on. Reads as its sentence wherever only the words are wanted (`?` into a `String` error).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Refusal {
+    pub why: String,
+    /// On `https://github.com/` or empty ([`crate::github::sso_url_in_headers`]).
+    pub sso_url: String,
+}
+
+/// `url` if it is an address GitHub's single sign-on may be linked at, and empty if it is not
+/// ([`crate::github::is_github_page`]). Only such an address is ever stored or put in a
+/// [`Refusal`]; this is the check made again where one leaves for a browser, because
+/// `identities.json` is the owner's file to edit and the page draws what it is served as a link.
+pub fn sso_url_to_show(url: &str) -> &str {
+    match crate::github::is_github_page(url) {
+        true => url,
+        false => "",
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(r: Refusal) -> String {
+        r.why
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Refusal {
+        Refusal {
+            why,
+            sso_url: String::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
 }
 
 /// Ask GitHub about `token` for every repository in `slugs`, before it is saved (SKEIN-1239).
@@ -875,10 +999,10 @@ pub struct Checked {
 /// carries why it could not be asked about some repository, for [`WriteCredential::unchecked`], and
 /// what it can push to but not read, for [`WriteCredential::cannot_read`] (SKEIN-1338); both are
 /// empty when GitHub says it can push to and read all of them.
-pub fn check_new_token(token: &str, slugs: &[String], kept: &str) -> Result<Checked, String> {
+pub fn check_new_token(token: &str, slugs: &[String], kept: &str) -> Result<Checked, Refusal> {
     let token = token.trim();
     if token.is_empty() {
-        return Err("no token was given".into());
+        return Err("no token was given".to_string().into());
     }
     let token = Secret::new(token);
     let answers = ask_all(&token, slugs);
@@ -887,7 +1011,9 @@ pub fn check_new_token(token: &str, slugs: &[String], kept: &str) -> Result<Chec
             unchecked: answers.not_asked.join("; "),
             cannot_read: answers.cannot_read.join("; "),
             reach: reach_beyond(&token, slugs),
-        });
+            ..Checked::default()
+        }
+        .heard(answers.expires));
     }
     let whys: Vec<&str> = answers
         .turned_down
@@ -899,12 +1025,15 @@ pub fn check_new_token(token: &str, slugs: &[String], kept: &str) -> Result<Chec
         .iter()
         .map(|(s, _)| s.as_str())
         .collect();
-    Err(format!(
-        "This token was not saved: {}. {kept}Paste a fine-grained token with Contents read and \
-         write on {}.",
-        whys.join("; "),
-        repos_phrase(&failing)
-    ))
+    Err(Refusal {
+        why: format!(
+            "This token was not saved: {}. {kept}Paste a fine-grained token with Contents read \
+             and write on {}.",
+            whys.join("; "),
+            repos_phrase(&failing)
+        ),
+        sso_url: answers.sso_url.unwrap_or_default(),
+    })
 }
 
 /// Ask GitHub whether the token already stored as `id` can push to the repositories in `repos`
@@ -919,7 +1048,7 @@ pub fn check_new_token(token: &str, slugs: &[String], kept: &str) -> Result<Chec
 ///
 /// Nothing is asked, and nothing refused, for a token that is not stored, for a credential with no
 /// token file, or when no repository is new: unticking needs no answer from GitHub.
-pub fn check_new_ticks(id: &str, repos: &[String]) -> Result<Checked, String> {
+pub fn check_new_ticks(id: &str, repos: &[String]) -> Result<Checked, Refusal> {
     let Some(c) = write_credentials().into_iter().find(|c| c.id == id) else {
         return Ok(Checked::default());
     };
@@ -939,8 +1068,9 @@ pub fn check_new_ticks(id: &str, repos: &[String]) -> Result<Checked, String> {
         return Ok(Checked {
             unchecked: answers.not_asked.join("; "),
             cannot_read: answers.cannot_read.join("; "),
-            reach: Reach::default(),
-        });
+            ..Checked::default()
+        }
+        .heard(answers.expires));
     }
     let whys: Vec<&str> = answers
         .turned_down
@@ -952,17 +1082,20 @@ pub fn check_new_ticks(id: &str, repos: &[String]) -> Result<Checked, String> {
         .iter()
         .map(|(s, _)| s.as_str())
         .collect();
-    Err(format!(
-        "{} {} not ticked: {}. The token keeps the repositories it was ticked for. Give it \
-         Contents read and write on {} on GitHub, then tick again.",
-        repos_phrase(&failing),
-        match failing.len() {
-            1 => "was",
-            _ => "were",
-        },
-        whys.join("; "),
-        repos_phrase(&failing)
-    ))
+    Err(Refusal {
+        why: format!(
+            "{} {} not ticked: {}. The token keeps the repositories it was ticked for. Give it \
+             Contents read and write on {} on GitHub, then tick again.",
+            repos_phrase(&failing),
+            match failing.len() {
+                1 => "was",
+                _ => "were",
+            },
+            whys.join("; "),
+            repos_phrase(&failing)
+        ),
+        sso_url: answers.sso_url.unwrap_or_default(),
+    })
 }
 
 /// Record what [`check_new_ticks`] said, after the ticks are saved: added to what the entry
@@ -970,7 +1103,8 @@ pub fn check_new_ticks(id: &str, repos: &[String]) -> Result<Checked, String> {
 /// check still stands for the others. An unchecked mark is asked again on the server's tick
 /// ([`recheck_unchecked`]), about every repository on the token.
 pub fn mark_ticks_checked(id: &str, checked: &Checked) -> Result<(), String> {
-    if checked.unchecked.is_empty() && checked.cannot_read.is_empty() {
+    if checked.unchecked.is_empty() && checked.cannot_read.is_empty() && checked.expires.is_empty()
+    {
         return Ok(());
     }
     let also = |had: &str, new: &str| match (had.is_empty(), new.is_empty()) {
@@ -982,6 +1116,11 @@ pub fn mark_ticks_checked(id: &str, checked: &Checked) -> Result<(), String> {
         if let Some(c) = all.iter_mut().find(|c| c.id == id) {
             c.unchecked = also(&c.unchecked, &checked.unchecked);
             c.cannot_read = also(&c.cannot_read, &checked.cannot_read);
+            // The same token, asked a moment ago: a date it carried is the newer reading.
+            if !checked.expires.is_empty() {
+                c.expires = checked.expires.clone();
+                c.expiry_asked = checked.expiry_asked.clone();
+            }
         }
         Ok(())
     })
@@ -1008,9 +1147,9 @@ pub fn store_repo_token_checked(slug: &str, token: &str) -> Result<String, Strin
 /// card that shares it — once GitHub has said the new one can push to **every** repository on it
 /// (SKEIN-1239). One it cannot push to would leave that repo's boxes with nothing to push with and
 /// the token that could gone, so the refusal names each that fails and the old token stays.
-pub fn replace_token_checked(id: &str, token: &str) -> Result<String, String> {
+pub fn replace_token_checked(id: &str, token: &str) -> Result<String, Refusal> {
     let Some(c) = write_credentials().into_iter().find(|c| c.id == id) else {
-        return Err(format!("there is no stored token called {id:?} any more"));
+        return Err(format!("there is no stored token called {id:?} any more").into());
     };
     let kept = match (credential_has_token(id), c.repos.as_slice()) {
         (false, _) | (_, []) => String::new(),
@@ -1023,7 +1162,8 @@ pub fn replace_token_checked(id: &str, token: &str) -> Result<String, String> {
     };
     let checked = check_new_token(token, &c.repos, &kept)?;
     mark_checked(id, &checked)?;
-    set_credential_token(id, token).map(|()| checked.unchecked)
+    set_credential_token(id, token)?;
+    Ok(checked.unchecked)
 }
 
 /// Record what the check of a token about to be stored under `id` said: why it could not be asked,
@@ -1037,6 +1177,12 @@ pub fn mark_checked(id: &str, checked: &Checked) -> Result<(), String> {
             c.reaches_more = checked.reach.more.clone();
             c.reaches_all = checked.reach.all;
             c.turned_down.clear();
+            // What was known of the token before is not about this one: its date is the one
+            // this check heard, or unknown until the next ask ([`recheck_expiry`]).
+            c.expires = checked.expires.clone();
+            c.expiry_asked = checked.expiry_asked.clone();
+            c.sso_url.clear();
+            c.sso_asked.clear();
         }
         Ok(())
     })
@@ -1083,6 +1229,15 @@ pub fn recheck_unchecked() -> Vec<String> {
         };
         let cannot_read = answers.cannot_read.join("; ");
         let all_answered = answers.turned_down.is_empty() && answers.not_asked.is_empty();
+        // The address is kept with the refusal it came with, and goes when the refusal does.
+        let sso_url = match turned_down.is_empty() {
+            true => String::new(),
+            false => answers.sso_url.clone().unwrap_or_default(),
+        };
+        let sso_asked = match sso_url.is_empty() {
+            true => String::new(),
+            false => asked_now(),
+        };
         let wrote = update_credentials(|all: &mut Vec<WriteCredential>| {
             // Told by when the file was written and what the entry still says, rather than by
             // comparing tokens, so the bytes never leave their type here.
@@ -1098,8 +1253,14 @@ pub fn recheck_unchecked() -> Vec<String> {
                     entry.unchecked = unchecked.clone();
                     entry.turned_down = turned_down.clone();
                     entry.cannot_read = cannot_read.clone();
+                    entry.sso_url = sso_url.clone();
+                    entry.sso_asked = sso_asked.clone();
                 } else if all_answered {
                     entry.cannot_read = cannot_read.clone();
+                }
+                if let Some(when) = answers.expires.as_ref().filter(|w| !w.trim().is_empty()) {
+                    entry.expires = when.clone();
+                    entry.expiry_asked = asked_now();
                 }
             }
             Ok(())
@@ -1111,6 +1272,50 @@ pub fn recheck_unchecked() -> Vec<String> {
                 "the token {} uses: {turned_down}",
                 repos_phrase(&c.repos)
             ));
+        }
+    }
+    said
+}
+
+/// Ask GitHub when every stored token expires, and file each answer on its entry — the server's
+/// twenty-minute tick, beside [`recheck_reach`] (SKEIN-1669). One request per token, to the
+/// endpoint [`crate::github::token_expiry`] measured the header on.
+///
+/// **Only an answer is written.** A date GitHub named, or its saying nothing of one for a token it
+/// accepted, replaces what was there, under the time it was asked. A refusal, a rate limit or a
+/// network out of reach writes nothing: what GitHub said last stays, with the older time beside
+/// it, because a 401 carries no date and is not the news that the token never expires. The date
+/// is kept as GitHub spelled it; whoever reads it does the arithmetic against its own clock.
+///
+/// Written only if the token file is the one asked about, as [`recheck_unchecked`] does. Returns
+/// a sentence for each entry that could not be written.
+pub fn recheck_expiry() -> Vec<String> {
+    let mut said = Vec::new();
+    for c in write_credentials()
+        .into_iter()
+        .filter(|c| c.problem().is_none())
+    {
+        let path = credential_token_path(&c.id);
+        let written = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let asked_about = written(&path);
+        let Some(token) = crate::secret::read(&path).ok().flatten() else {
+            continue;
+        };
+        let Ok(expires) = crate::github::token_expiry(&token) else {
+            continue;
+        };
+        let expires = expires.unwrap_or_default();
+        let asked = asked_now();
+        let wrote = update_credentials(|all: &mut Vec<WriteCredential>| {
+            let same = asked_about.is_some() && written(&path) == asked_about;
+            if let Some(entry) = all.iter_mut().find(|e| e.id == c.id).filter(|_| same) {
+                entry.expires = expires.clone();
+                entry.expiry_asked = asked.clone();
+            }
+            Ok(())
+        });
+        if let Err(why) = wrote {
+            said.push(format!("the token {} uses: {why}", repos_phrase(&c.repos)));
         }
     }
     said
@@ -2264,7 +2469,8 @@ mod tests {
             ]),
         );
         let why = replace_token_checked(&id, "skein-test-new")
-            .expect_err("a token two of the three cannot push with replaced theirs");
+            .expect_err("a token two of the three cannot push with replaced theirs")
+            .why;
         assert!(
             why.contains("it can read a/two but not push to it")
                 && why.contains("GitHub rejected it for a/three (404: Not Found)")
@@ -2898,7 +3104,9 @@ mod tests {
                 r#"{"message":"Resource not accessible by personal access token"}"#,
             )]),
         );
-        let why = check_new_ticks(&id, &both).expect_err("a tick GitHub turned down was saved");
+        let why = check_new_ticks(&id, &both)
+            .expect_err("a tick GitHub turned down was saved")
+            .why;
         assert!(
             why.starts_with("a/two was not ticked: GitHub rejected it for a/two (403")
                 && why.contains("The token keeps the repositories it was ticked for")
@@ -2928,5 +3136,194 @@ mod tests {
         );
         let three = [both[0].clone(), both[1].clone(), "a/three".to_string()];
         assert_eq!(check_new_ticks(&id, &three), Ok(Checked::default()));
+    }
+    // ───────────────────── when a token expires, and where it is authorised ─────────────────────
+
+    const EXPIRY: &str = "github-authentication-token-expiration";
+
+    fn stored(id: &str) -> WriteCredential {
+        write_credentials()
+            .into_iter()
+            .find(|c| c.id == id)
+            .expect("the credential is stored")
+    }
+
+    /// **A token's expiry is kept as GitHub spelled it, under the time skein asked, and only an
+    /// answer replaces it** (SKEIN-1669).
+    ///
+    /// Saved: the date in the reply that said the token can push is filed with it, with no request
+    /// of its own. On the tick: `/user` is asked, a date replaces the date, a reply with no date
+    /// for an accepted token is "no expiry", and a refusal writes nothing. Replaced: what was known
+    /// of the token before goes.
+    ///
+    /// What fails it: `recheck_expiry` writing on an `Err` (the 401 empties the date); reading a
+    /// missing header at save as "no expiry" (`expiry_asked` is set after the replace); the
+    /// save making a request for the date (`/user` is in what the stub was asked).
+    #[test]
+    fn a_tokens_expiry_is_kept_as_github_said_it_and_only_an_answer_replaces_it() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let dated = |path: &str, when: &str| -> Route {
+            (
+                path.into(),
+                200,
+                r#"{"permissions":{"push":true},"default_branch":"main"}"#.into(),
+                format!("{EXPIRY}: {when}\r\n"),
+            )
+        };
+        let github = Github::start(vec![
+            dated("/repos/a/one", "2027-01-05 09:00:00 UTC"),
+            route("/repos/a/one/commits/main/check-runs", 200, "{}"),
+            route("/repos/a/one/actions/runs", 200, "{}"),
+            route("/orgs/a/repos", 200, "[]"),
+        ]);
+        pinned(&mut env, &home, &github.url);
+        let set = |r: Route| {
+            let mut routes = github.routes.lock().unwrap();
+            routes.retain(|(p, ..)| *p != r.0);
+            routes.push(r);
+        };
+
+        store_repo_token_checked("a/one", "skein-test-expiring").unwrap();
+        let id = repo_credential_id("a/one");
+        let saved = stored(&id);
+        assert_eq!(saved.expires, "2027-01-05 09:00:00 UTC");
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&saved.expiry_asked).is_ok(),
+            "{:?}",
+            saved.expiry_asked
+        );
+        assert!(
+            !github.asked().iter().any(|p| p.starts_with("/user")),
+            "the save asked for the date on its own: {:?}",
+            github.asked()
+        );
+
+        // The tick. GitHub names another date: that is the reading now.
+        set(dated("/user", "2027-02-01 00:00:00 UTC"));
+        assert!(recheck_expiry().is_empty());
+        assert_eq!(stored(&id).expires, "2027-02-01 00:00:00 UTC");
+
+        // Refused, and out of reach: nothing is written, so the last answer stands.
+        for status in [401, 503] {
+            set(route("/user", status, r#"{"message":"no"}"#));
+            assert!(recheck_expiry().is_empty());
+            assert_eq!(stored(&id).expires, "2027-02-01 00:00:00 UTC", "{status}");
+        }
+
+        // Accepted, and no date named: a token made never to expire.
+        set(route("/user", 200, "{}"));
+        assert!(recheck_expiry().is_empty());
+        let endless = stored(&id);
+        assert_eq!(endless.expires, "");
+        assert!(
+            !endless.expiry_asked.is_empty(),
+            "asked, and GitHub named none"
+        );
+
+        // Replaced by a token whose check heard no date: nothing is known of the new one yet.
+        set(dated("/user", "2027-03-01 00:00:00 UTC"));
+        recheck_expiry();
+        assert_eq!(stored(&id).expires, "2027-03-01 00:00:00 UTC");
+        set(route(
+            "/repos/a/one",
+            200,
+            r#"{"permissions":{"push":true},"default_branch":"main"}"#,
+        ));
+        replace_token_checked(&id, "skein-test-its-successor").unwrap();
+        let replaced = stored(&id);
+        assert_eq!(
+            (replaced.expires.as_str(), replaced.expiry_asked.as_str()),
+            ("", ""),
+            "the date of the token before was kept for the one after"
+        );
+    }
+
+    /// **The address GitHub gives for single sign-on travels with the refusal, and only when it is
+    /// on github.com** (SKEIN-1669): out of a tick and a new token turned down, and onto the entry
+    /// of a token turned down on the tick; it goes when the token is replaced.
+    ///
+    /// What fails it: the header not read on a 403 (`sso_url` is empty in the first two); an
+    /// address anywhere else passed on (the third); `mark_checked` leaving the address of the
+    /// token before on its successor (the last).
+    #[test]
+    fn the_sso_address_travels_with_the_refusal_and_only_from_github() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        const SAML: &str = r#"{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}"#;
+        const URL: &str =
+            "https://github.com/orgs/acme/sso?authorization_request=skein-test-request";
+        let refusing = |path: &str, url: &str| -> Route {
+            (
+                path.into(),
+                403,
+                SAML.into(),
+                format!("X-GitHub-SSO: required; url={url}\r\n"),
+            )
+        };
+        let id = store_repo_token("a/one", "skein-test-stored").unwrap();
+        let github = Github::start(vec![refusing("/repos/acme/api", URL)]);
+        pinned(&mut env, &home, &github.url);
+        let set = |r: Route| {
+            let mut routes = github.routes.lock().unwrap();
+            routes.retain(|(p, ..)| *p != r.0);
+            routes.push(r);
+        };
+
+        let both = ["a/one".to_string(), "acme/api".to_string()];
+        let tick = check_new_ticks(&id, &both).expect_err("a refused tick was saved");
+        assert!(tick.why.contains("SAML enforcement"), "{}", tick.why);
+        assert_eq!(tick.sso_url, URL);
+        assert!(!tick.why.contains("authorization_request"), "{}", tick.why);
+        let new = check_new_token("skein-test-new", &both[1..], "").expect_err("saved");
+        assert_eq!(new.sso_url, URL);
+
+        set(refusing(
+            "/repos/acme/api",
+            "https://github.com.example.net/orgs/acme/sso?authorization_request=x",
+        ));
+        let elsewhere = check_new_ticks(&id, &both).expect_err("a refused tick was saved");
+        assert!(elsewhere.why.contains("SAML enforcement"));
+        assert_eq!(
+            elsewhere.sso_url, "",
+            "an address off github.com was passed on"
+        );
+
+        // A token saved while GitHub could not be asked, then refused for single sign-on on the
+        // tick: the address is on its entry, with when it was given.
+        set(route(
+            "/repos/acme/api",
+            503,
+            r#"{"message":"Service Unavailable"}"#,
+        ));
+        store_repo_token_checked("acme/api", "skein-test-unasked").unwrap();
+        let api = repo_credential_id("acme/api");
+        assert!(!stored(&api).unchecked.is_empty());
+        set(refusing("/repos/acme/api", URL));
+        recheck_unchecked();
+        let refused = stored(&api);
+        assert!(
+            refused.turned_down.contains("SAML enforcement"),
+            "{refused:?}"
+        );
+        assert_eq!(refused.sso_url, URL);
+        assert!(chrono::DateTime::parse_from_rfc3339(&refused.sso_asked).is_ok());
+
+        set(route(
+            "/repos/acme/api",
+            200,
+            r#"{"permissions":{"push":true}}"#,
+        ));
+        set(route("/orgs/acme/repos", 200, "[]"));
+        replace_token_checked(&api, "skein-test-authorised").unwrap();
+        let after = stored(&api);
+        assert_eq!(
+            (
+                after.turned_down.as_str(),
+                after.sso_url.as_str(),
+                after.sso_asked.as_str()
+            ),
+            ("", "", "")
+        );
     }
 }

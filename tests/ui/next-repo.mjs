@@ -24,6 +24,8 @@
 // - `repoRemoveArmed` arming on any text: "Remove is armed only by the repo's name typed".
 // - repo.js sending `{}` as the DELETE body: "Remove sends the typed name and the server removes the
 //   repo and its box" (the server's 400 is then the page's message).
+// - repo.js saying the removal's warnings in `alert(...)` again: "what a removal left behind is
+//   said in the page, where it stays until it is closed, and not in a browser dialog".
 // - `addRepoRows` forgetting "Already added": "the dialog lists what the identity reaches, marks
 //   what skein has, and filters as you type".
 // - `addRepoBody` sending the App's id: "adding a picked repo sends its identity, and no credential
@@ -142,10 +144,21 @@ await page.route("**/api/boxes/*/restart", route => {
   route.fulfill(json({ ok: true }));
 });
 const deletes = [];
-await page.route("**/api/repos/alpha", route => {
-  if (route.request().method() === "DELETE") deletes.push(route.request().postData());
-  route.continue();
+// The real route removes the repo; its answer is given one more warning, so what the page does
+// with a removal that left something behind is seen whatever this fixture's removal leaves.
+const LEFT = "The test's own warning: something was left behind.";
+await page.route("**/api/repos/alpha", async route => {
+  if (route.request().method() !== "DELETE") return route.continue();
+  deletes.push(route.request().postData());
+  const real = await route.fetch();
+  const body = await real.text();
+  if (!real.ok()) return route.fulfill({ response: real, body });
+  const d = JSON.parse(body);
+  route.fulfill({ response: real, body: JSON.stringify({ ...d, warnings: [...(d.warnings || []), LEFT] }) });
 });
+// A browser dialog the page raised. There must be none: what it has to say is said in the page.
+const dialogs = [];
+page.on("dialog", d => { dialogs.push(`${d.type()}: ${d.message()}`); d.dismiss().catch(() => {}); });
 
 // The add dialog's side of things.
 await page.route("**/api/fleet/git-grants", route => route.fulfill(json({ identities: [
@@ -324,6 +337,15 @@ await check("Remove sends the typed name and the server removes the repo and its
   if (ids.includes("alpha")) throw new Error(`alpha is still registered: ${ids}`);
   if (fs.existsSync(path.join(home, "places", `${BOX}.json`))) throw new Error("its box's placement is still there");
   if (!(await until(() => visible("#place-fleet.on")))) throw new Error("the page stayed on a repo that is gone");
+});
+await check("what a removal left behind is said in the page, where it stays until it is closed, and not in a browser dialog", async () => {
+  const note = page.locator("#notices .notice .ntext");
+  if (!(await until(async () => (await note.count()) === 1))) throw new Error(`no notice; dialogs raised: ${JSON.stringify(dialogs)}`);
+  const says = await note.innerText();
+  if (!says.startsWith("alpha is removed, but: ") || !says.endsWith(LEFT)) throw new Error(`it says ${JSON.stringify(says)}`);
+  if (dialogs.length) throw new Error(`the page raised ${JSON.stringify(dialogs)}`);
+  await page.locator("#notices button[data-notice]").click();
+  if (!(await until(async () => !(await page.locator("#notices").count())))) throw new Error("Close did not close it");
 });
 
 console.log("\nadding a repo");

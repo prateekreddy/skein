@@ -189,7 +189,9 @@ async function removeRepoNow() {
   RP = { id: "", rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
   go("fleet");
   await Promise.all([loadBoxes(), loadRepos()]);
-  if ((d.warnings || []).length) alert(`${id} is removed, but: ${d.warnings.join(" ")}`);
+  // Said in the page, above the fleet it has gone back to, and it stays until it is closed: the
+  // repo's own page is gone, and a browser alert leaves nothing to read afterwards (SKEIN-1670).
+  if ((d.warnings || []).length) notice(`${id} is removed, but: ${d.warnings.join(" ")}`, "warn");
 }
 // The safe step for one box: its Agent tab opened with the request typed and not sent, as a box's
 // own Delete does (`askAgentToPush`). The page leaves the repo for the box, so Remove closes.

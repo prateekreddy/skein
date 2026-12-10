@@ -722,3 +722,200 @@ fn the_token_pass_empties_the_boxes_of_a_repo_that_is_already_archived() {
         "an archived repo's box still holds what was placed before the archive"
     );
 }
+
+/// A GitHub for [`a_tokens_expiry_is_served_as_github_said_it_and_an_sso_refusal_names_githubs_address`]:
+/// `/user` accepts the token and dates its expiry, `/repos/acme/api` refuses it for single
+/// sign-on and names where to authorise it, and anything else is not found. Never the real one.
+fn dating_and_refusing_github(expires: &'static str, sso: &'static str) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let url = head.split_whitespace().nth(1).unwrap_or("");
+            let (status, extra, body) = match url.split('?').next().unwrap_or("") {
+                "/user" => (
+                    200,
+                    format!("github-authentication-token-expiration: {expires}\r\n"),
+                    r#"{"login":"someone"}"#,
+                ),
+                "/repos/acme/api" => (
+                    403,
+                    format!("X-GitHub-SSO: required; url={sso}\r\n"),
+                    r#"{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}"#,
+                ),
+                _ => (404, String::new(), r#"{"message":"Not Found"}"#),
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra}\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// **A token's expiry is served as GitHub said it with when skein asked, and a tick GitHub refuses
+/// for single sign-on answers with GitHub's address beside the reason** (SKEIN-1669).
+///
+/// The server asks at boot (its twenty-minute tick fires at once), so the date appears in
+/// `GET /api/fleet/git-grants` without anything being pressed. No token is in either answer.
+///
+/// What makes this fail: the tick not calling `gitgate::recheck_expiry` (the date never appears
+/// and the wait runs out); the refusal dropping the header (`x-skein-sso-url` is not in the
+/// reply).
+#[test]
+fn a_tokens_expiry_is_served_as_github_said_it_and_an_sso_refusal_names_githubs_address() {
+    use std::os::unix::fs::PermissionsExt;
+    const EXPIRES: &str = "2027-01-05 09:00:00 UTC";
+    const SSO: &str = "https://github.com/orgs/acme/sso?authorization_request=skein-test-request";
+    let home = token_home("token-expiry");
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[
+            {"id":"work","label":"work","repos":["a/one"],"kind":"fine_grained"}]}]}"#,
+    )
+    .unwrap();
+    let pats = home.join("github-pats");
+    std::fs::create_dir_all(&pats).unwrap();
+    let token = pats.join("work");
+    std::fs::write(&token, "skein-test-work-token").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_GITHUB_API", dating_and_refusing_github(EXPIRES, SSO))
+            .env_remove("SKEIN_SHARED")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let credential = |id: &str| -> (serde_json::Value, String) {
+        let (st, raw) = http_get(&addr, "/api/fleet/git-grants");
+        assert_eq!(st, 200, "{raw}");
+        let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        let all: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+        let found = all["credentials"]
+            .as_array()
+            .and_then(|list| list.iter().find(|c| c["id"] == id))
+            .cloned()
+            .unwrap_or_default();
+        (found, body)
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (work, body) = loop {
+        let (work, body) = credential("work");
+        if work["expires"] == EXPIRES || Instant::now() > deadline {
+            break (work, body);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(work["expires"], EXPIRES, "the date GitHub gave: {work}");
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(work["expiry_asked"].as_str().unwrap_or("")).is_ok(),
+        "and when skein asked: {work}"
+    );
+    assert!(
+        !body.contains("skein-test-work-token"),
+        "a token was served"
+    );
+
+    let tick = br#"{"id":"work","label":"work","repos":["a/one","acme/api"]}"#;
+    let (st, raw) = http_post(
+        &addr,
+        "/api/fleet/git-credentials",
+        "Content-Type: application/json\r\n",
+        tick,
+    );
+    assert_eq!(st, 400, "{raw}");
+    let (head, said) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    assert!(
+        said.starts_with("acme/api was not ticked: ") && said.contains("SAML enforcement"),
+        "{said}"
+    );
+    assert!(
+        head.lines()
+            .any(|l| l.eq_ignore_ascii_case(&format!("x-skein-sso-url: {SSO}"))),
+        "the address GitHub gave is beside the reason: {head}"
+    );
+    assert!(!raw.contains("skein-test-work-token"), "a token was served");
+    assert_eq!(
+        credential("work").0["repos"],
+        serde_json::json!(["a/one"]),
+        "and the tick was not saved"
+    );
+}
+
+/// **An address for single sign-on is served only when it is a page on github.com** (SKEIN-1669).
+/// skein stores no other kind, but `identities.json` is the owner's file to edit and the page
+/// draws this field as a link, so the route holds what it serves to the rule again. The one that
+/// is on github.com is served as it is, with when GitHub gave it.
+///
+/// What makes this fail: the route serving `sso_url` as stored (the edited one is served).
+#[test]
+fn an_sso_address_that_is_not_on_github_is_not_served() {
+    let home = token_home("sso-address");
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[
+            {"id":"real","label":"real","repos":["a/one"],"kind":"fine_grained",
+             "turned_down":"GitHub rejected it for a/one (403: Resource protected by organization SAML enforcement.)",
+             "sso_url":"https://github.com/orgs/a/sso?authorization_request=skein-test-request","sso_asked":"2026-12-01T00:00:00Z"},
+            {"id":"edited","label":"edited","repos":["a/two"],"kind":"fine_grained",
+             "turned_down":"GitHub rejected it for a/two (403: Resource protected by organization SAML enforcement.)",
+             "sso_url":"https://github.com.example.net/orgs/a/sso","sso_asked":"2026-12-01T00:00:00Z"}]}]}"#,
+    )
+    .unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_GITHUB_API", "http://127.0.0.1:1")
+            .env_remove("SKEIN_SHARED")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let (st, raw) = http_get(&addr, "/api/fleet/git-grants");
+    assert_eq!(st, 200, "{raw}");
+    let all: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
+    let served: Vec<(&str, &str, &str)> = all["credentials"]
+        .as_array()
+        .expect("credentials")
+        .iter()
+        .map(|c| {
+            (
+                c["id"].as_str().unwrap_or(""),
+                c["sso_url"].as_str().unwrap_or("?"),
+                c["sso_asked"].as_str().unwrap_or("?"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        served,
+        vec![
+            (
+                "real",
+                "https://github.com/orgs/a/sso?authorization_request=skein-test-request",
+                "2026-12-01T00:00:00Z"
+            ),
+            ("edited", "", "2026-12-01T00:00:00Z"),
+        ]
+    );
+}
