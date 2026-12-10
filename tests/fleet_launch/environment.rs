@@ -837,9 +837,9 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 /// **git in a crossing into a scoped box presents the token placed for it, and reaches GitHub the
 /// way the box's session does** (SKEIN-1644).
 ///
-/// The launcher sets `SKEIN_GIT_TOKENS` and adds the GitHub hosts to `NO_PROXY` for a scoped box,
-/// and a crossing takes from the box's session only the names `place::session_exports` and
-/// `place::session_decides` list. Exported outside the session block, the two never reached a
+/// The launcher sets `SKEIN_GIT_TOKENS` and adds the GitHub hosts to `NO_PROXY` for every box,
+/// each of which is scoped since SKEIN-1643, and a crossing takes from the box's session only the
+/// names `place::session_exports` and `place::session_decides` list. Exported outside the session block, the two never reached a
 /// crossing: the credential helper exits with nothing when `SKEIN_GIT_TOKENS` is unset, so git run
 /// through a crossing (`sandbox::resume_box` runs the agent headless that way) had no token, and
 /// with skein-server's `NO_PROXY` it would have gone through the sandbox proxy, which never sees
@@ -895,7 +895,6 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
         "skein-agent",
         &format!("{{ {report}; }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session; exec sleep 300"),
     );
-    script = with_launch_env(&script, "SKEIN_GIT_SCOPE", "repo");
     script = with_launch_env(&script, "SKEIN_BOX_REPO", "example/thing");
     let tokens = PathBuf::from(box_state(name)).join("git-tokens");
     fs::create_dir_all(&tokens).unwrap();

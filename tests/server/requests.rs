@@ -451,7 +451,19 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
         .to_string(),
     )
     .unwrap();
-    std::fs::write(home.join("repos.json"), "[]").unwrap();
+    // `web-main`'s own repository, with an identity that owns the App: a box of a repository with
+    // no identity is given no GitHub access at all (SKEIN-1643), which would answer `no_token`
+    // for every grant below before the placed token was looked at.
+    std::fs::write(
+        home.join("repos.json"),
+        br#"[{"id":"web","source":"https://github.com/acme/web.git","identity":"me"}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[{"id":"app","label":"GitHub App 123","kind":"app"}]}]}"#,
+    )
+    .unwrap();
 
     let now = chrono::Utc::now();
     let later = (now + chrono::Duration::hours(4)).to_rfc3339();
