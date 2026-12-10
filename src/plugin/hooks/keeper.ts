@@ -415,7 +415,7 @@ async function changeRule($: Engine, e: Record<string, unknown>): Promise<string
     text = got
   }
   const rules = found as Rule[]
-  if (change === 'merge' && rules.some(r => r.scope !== rules[0].scope)) return 'nothing changed: a box rule and a repo-wide rule cannot be merged.'
+  if (change === 'merge' && rules.some(r => r.scope !== rules[0]?.scope)) return 'nothing changed: a box rule and a repo-wide rule cannot be merged.'
   const at = await stamp($)
   if (rules.every(r => r.setBy === 'box' && r.scope === 'box')) {
     if (change === 'merge') {

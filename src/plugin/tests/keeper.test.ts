@@ -124,7 +124,7 @@ test('/skein-rule records a rule in the box log, lists it with its id, and the n
 
   const said = await $.command.run({ command: 'skein-rule', ...TYPED, args: '  never push\n to main ' })
   expect(said.text).toContain('set in this box')
-  const [added] = records(w, OWN_RULES)
+  const added = records(w, OWN_RULES)[0] ?? {}
   expect(added).toMatchObject({ op: 'add', text: 'never push to main' })
   expect(String(added.id)).toMatch(/^a-/)
 
