@@ -1097,7 +1097,7 @@ const VERSIONS_WORDS = {
   upstream: v => `Newest on npm: ${v}.`,
   // SKEIN-1617: the committed version is the floor, and anything newer that passes rolls out by itself.
   floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
-  waiting: names => `${names.length === 1 ? "1 running box moves" : `${names.length} running boxes move`} onto it when next idle: ${names.join(", ")}.`,
+  // What holds each running box back is worded in cockpit/src/waiting.mjs (SKEIN-1680).
   rollout: "Roll out",
   remove: "Remove",
   confirmRollout: (c, e) => `Roll out ${e}? Boxes started from now run it. Running boxes keep their version until they are idle, then restart onto it with their conversation reopened.`,
@@ -1130,7 +1130,7 @@ function versionsHtml() {
       + esc(c.current ? VERSIONS_WORDS.current(c.component, c.current) : VERSIONS_WORDS.none(c.component))
       + (c.upstream ? ` ${esc(VERSIONS_WORDS.upstream(c.upstream))}` : "") + `</div>`;
     if (c.floor) html += `<div class="set-note upd-floor">${esc(VERSIONS_WORDS.floor(c.component, c.floor))}</div>`;
-    if (c.waiting_to_restart.length) html += `<div class="set-note behind">${esc(VERSIONS_WORDS.waiting(c.waiting_to_restart))}</div>`;
+    if (c.waiting_to_restart.length) html += `<div class="set-note behind">${esc(waitingCount(c.waiting_to_restart))}${c.waiting_to_restart.map(w => `<div class="behind-why" data-box="${esc(w.name)}">${esc(waitingReason(w))}</div>`).join("")}</div>`;
     for (const e of [...c.entries].reverse()) {
       const can = !c.automatic && !e.current && (c.kind !== "agent-cli" || e.tested?.ok);
       html += `<div class="set-row upd-version" style="${VERSION_ROW}"><code>${esc(e.name)}</code>`
@@ -1313,19 +1313,17 @@ function failText(e) {
 
 // **Where a failure is said** (SKEIN-1265, SKEIN-1245). A failure used to go into the toast, which
 // hides after 3.5 seconds and several callers had cut to its first line — so the part that said why
-// was gone before it could be read, and the agent-CLI update's several-line report read as one
-// run-on line. A notice keeps every line and stays until its ✕ is pressed. `kind` is "error" (said
-// as an alert) or "report" (a result worth reading, said politely). The toast stays for what is
-// fine to miss: "saved", "stopping…".
-function notice(text, kind = "error") {
+// was gone before it could be read. A notice keeps every line and stays until its ✕ is pressed, and
+// is said as an alert. The toast stays for what is fine to miss: "saved", "stopping…".
+function notice(text) {
   let n = document.getElementById("notice");
   if (!n) {
     n = document.createElement("div"); n.id = "notice"; document.body.append(n);
     n.innerHTML = `<div class="nt-text"></div><button type="button" class="x" aria-label="Close">✕</button>`;
     n.querySelector(".x").addEventListener("click", () => n.classList.remove("show"));
   }
-  n.className = kind === "report" ? "report" : "error";
-  n.setAttribute("role", kind === "report" ? "status" : "alert");
+  n.className = "error";
+  n.setAttribute("role", "alert");
   n.querySelector(".nt-text").textContent = String(text == null ? "" : text).trim();
   n.classList.add("show");
 }

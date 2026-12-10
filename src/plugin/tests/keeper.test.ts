@@ -5,7 +5,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 
-import { claimed, IN_BOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
+import { agent, claimed, IN_BOX, OWN_RULES, OWNER_RULES, RULE_ASKS, RULES, STATE, start, WATCH, world } from './world'
 import type { World } from './world'
 
 const CLAIM = 'mcp__plugin_sync_sync__claim'
@@ -48,8 +48,8 @@ test('a compaction ends with the held items, waiting requests, running lanes and
     said: '',
   })
   w.agents = [
-    { id: 'a1', description: 'needs-you lane', type: 'general-purpose', status: 'running', name: 'needs-you' },
-    { id: 'a2', description: 'finished lane', type: 'general-purpose', status: 'completed' },
+    agent('a1', 'needs-you lane', 'running', 'needs-you'),
+    agent('a2', 'finished lane', 'completed'),
   ]
 
   await start($)

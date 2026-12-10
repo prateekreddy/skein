@@ -1389,12 +1389,55 @@ pub struct ComponentView {
     /// offers no "Roll out" for it.
     pub automatic: bool,
     pub entries: Vec<EntryView>,
-    /// Running boxes still on another entry, which move when they are idle.
-    pub waiting_to_restart: Vec<String>,
+    /// Running boxes still on another entry, which move when they are idle, each with what
+    /// holds it back now.
+    pub waiting_to_restart: Vec<Waiting>,
+}
+
+/// One running box that is behind a rollout, and why it has not moved yet (SKEIN-1680): the
+/// reading [`restart_onto_rollouts`] makes of it ([`held_back`]), as the cockpit words it
+/// (`cockpit/src/waiting.mjs`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Waiting {
+    pub name: String,
+    /// `idle`, `turn`, `asking`, `subagents`, `owner`, `processes`, `no-facts`, `not-reporting`,
+    /// `requests-unread` or `processes-unread`.
+    pub why: &'static str,
+    /// What `why` is about: the minutes of idleness a box that did not ask must show (`idle`),
+    /// how many subagents run (`subagents`), the processes by name (`processes`); else empty.
+    pub what: Vec<String>,
+}
+
+/// Why box `name`, which is behind a rollout, has not been restarted onto it: read now, through
+/// the same [`Boxes`] and the same rule as the restart pass.
+pub fn waiting(name: &str, fleet: &impl Boxes) -> Waiting {
+    use super::idle::Held;
+    let (why, what) = match held_back(&fleet.now(name), fleet) {
+        None => ("idle", vec![(IDLE_GRACE.as_secs() / 60).to_string()]),
+        Some(Held::Turn) => ("turn", vec![]),
+        Some(Held::Asking) => ("asking", vec![]),
+        // The engine's word for a person being asked in the session; every other state that is
+        // not `waiting` (`working`, `compacting`) is a turn under way.
+        Some(Held::State(s)) if s == "needs-input" => ("asking", vec![]),
+        Some(Held::State(_)) => ("turn", vec![]),
+        Some(Held::Subagents(n)) => ("subagents", vec![n.to_string()]),
+        Some(Held::Owner) => ("owner", vec![]),
+        Some(Held::Running(found)) => ("processes", found),
+        Some(Held::NoFacts) => ("no-facts", vec![]),
+        Some(Held::NotReporting) => ("not-reporting", vec![]),
+        Some(Held::OwnerUnread) => ("requests-unread", vec![]),
+        Some(Held::ProcessesUnread) => ("processes-unread", vec![]),
+    };
+    Waiting {
+        name: name.to_string(),
+        why,
+        what,
+    }
 }
 
 /// What the depot holds per component, who uses what, and what can be rolled out or removed.
-pub fn view() -> Vec<ComponentView> {
+/// `fleet` is asked why each running box that is behind has not moved ([`waiting`]).
+pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
     let r = rollouts();
     let mut users: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut behind: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1450,7 +1493,12 @@ pub fn view() -> Vec<ComponentView> {
             floor: pinned(component).map(str::to_string),
             automatic: rolls_out_by_itself(component),
             entries,
-            waiting_to_restart: behind.remove(component).unwrap_or_default(),
+            waiting_to_restart: behind
+                .remove(component)
+                .unwrap_or_default()
+                .iter()
+                .map(|name| waiting(name, fleet))
+                .collect(),
         });
     }
     out
@@ -1569,6 +1617,23 @@ pub fn restarted_note(watchers: &[String]) -> Option<String> {
     ))
 }
 
+/// **What holds box `b` back from an unattended restart**, or `None` when it is truly idle
+/// (`fleet::idle::truly_held`). The turn first, so the owner's requests and the process table are
+/// read only for a box at rest. The one reading both [`restart_onto_rollouts`] and the cockpit's
+/// view ([`waiting`]) make, so what the pane says holds a box is what holds it.
+pub fn held_back(b: &BoxNow, fleet: &impl Boxes) -> Option<super::idle::Held> {
+    use super::idle::{truly_held, unattended_held};
+    match unattended_held(b.exact.as_ref(), &b.state) {
+        None => truly_held(
+            b.exact.as_ref(),
+            &b.state,
+            fleet.waits_on_owner(&b.name),
+            fleet.others(&b.name),
+        ),
+        held => held,
+    }
+}
+
 /// **The restart rule** (the owner's decisions 2 and A9): a running box that is behind on a
 /// rolled-out version is restarted onto it when, and only when, it is truly idle
 /// (`fleet::idle::truly`): its turn ended by its engine's own facts with no question open and no
@@ -1594,17 +1659,7 @@ pub fn restart_onto_rollouts(
     memory: &IdleMemory,
     fleet: &impl Boxes,
 ) -> Vec<String> {
-    use super::idle::{truly, unattended, Idle};
-    // The turn first, so the queue and the process table are read only for a box at rest.
-    let read = |b: &BoxNow| match unattended(b.exact.as_ref(), &b.state) {
-        Idle::Idle => truly(
-            b.exact.as_ref(),
-            &b.state,
-            fleet.waits_on_owner(&b.name),
-            fleet.others(&b.name),
-        ),
-        other => other,
-    };
+    let idle = |b: &BoxNow| held_back(b, fleet).is_none();
     let mut said = Vec::new();
     let mut since = memory.0.lock().unwrap_or_else(|e| e.into_inner());
     since.retain(|n, _| boxes.iter().any(|b| &b.name == n));
@@ -1613,7 +1668,7 @@ pub fn restart_onto_rollouts(
             .stale_of(&b.name)
             .into_iter()
             .any(|k| VERSION_KEYS.contains(&k));
-        if !behind || read(b) != Idle::Idle {
+        if !behind || !idle(b) {
             since.remove(&b.name);
             continue;
         }
@@ -1624,7 +1679,7 @@ pub fn restart_onto_rollouts(
         }
         // Read again at the moment of the restart: the reading above is up to a minute old, and a
         // box that started working since is exactly the one this must not cut off.
-        if read(&fleet.now(&b.name)) != Idle::Idle {
+        if !idle(&fleet.now(&b.name)) {
             since.remove(&b.name);
             continue;
         }
@@ -2393,7 +2448,7 @@ mod tests {
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
             .set("SKEIN_HOME", dir.join("home"));
-        let seen: Vec<(String, Option<String>, bool)> = view()
+        let seen: Vec<(String, Option<String>, bool)> = view(&Fake::default())
             .into_iter()
             .map(|c| (c.component, c.floor, c.automatic))
             .collect();
@@ -2521,15 +2576,28 @@ mod tests {
             BoxNow {
                 name: n.into(),
                 state: match n {
-                    "busy-at-press" => "working",
+                    "busy-at-press" | "working" => "working",
+                    "compacting" => "compacting",
+                    "needs-person" => "needs-input",
+                    "unknown" => "",
                     _ => "waiting",
                 }
                 .into(),
                 exact: match n {
-                    "subagent-at-press" => AT_REST.map(|e| super::super::idle::ExactTurn {
-                        running_subagents: 1,
+                    "subagent-at-press" | "subagent" => {
+                        AT_REST.map(|e| super::super::idle::ExactTurn {
+                            running_subagents: 1,
+                            ..e
+                        })
+                    }
+                    "mid-turn" => AT_REST.map(|e| super::super::idle::ExactTurn {
+                        turn_complete: false,
                         ..e
                     }),
+                    "asks-in-session" => {
+                        AT_REST.map(|e| super::super::idle::ExactTurn { open_asks: 1, ..e })
+                    }
+                    "no-facts" => None,
                     _ => AT_REST,
                 },
             }
@@ -2587,6 +2655,68 @@ mod tests {
                 .push((n.to_string(), note.to_string()));
             Ok(())
         }
+    }
+
+    /// **A box that is behind is shown with the reading that holds it back, and an idle one with
+    /// how long it must stay idle** (SKEIN-1680).
+    ///
+    /// What would make it fail: [`waiting`] reading the box some other way than the restart pass
+    /// does (a box with no turn facts shown as idle, which is the box that never moves); two
+    /// readings sharing a word (`no-facts`, which a restart cures, said as `not-reporting`); the
+    /// subagent count or the process names dropped; `needs-input` said as a turn under way; the
+    /// grace written as a number of its own instead of [`IDLE_GRACE`].
+    #[test]
+    fn a_box_behind_a_rollout_is_shown_with_what_holds_it_back() {
+        let fleet = Fake::default();
+        let seen: Vec<(&str, &str, Vec<String>)> = [
+            "idle-asked",
+            "working",
+            "compacting",
+            "mid-turn",
+            "needs-person",
+            "asks-in-session",
+            "subagent",
+            "asks-owner",
+            "other-process",
+            "no-facts",
+            "unknown",
+            "owner-unread",
+            "processes-unread",
+        ]
+        .into_iter()
+        .map(|n| {
+            let w = waiting(n, &fleet);
+            assert_eq!(w.name, n);
+            (n, w.why, w.what)
+        })
+        .collect();
+        let s = |v: &str| vec![v.to_string()];
+        assert_eq!(
+            seen,
+            [
+                (
+                    "idle-asked",
+                    "idle",
+                    s(&(IDLE_GRACE.as_secs() / 60).to_string())
+                ),
+                ("working", "turn", vec![]),
+                ("compacting", "turn", vec![]),
+                ("mid-turn", "turn", vec![]),
+                ("needs-person", "asking", vec![]),
+                ("asks-in-session", "asking", vec![]),
+                ("subagent", "subagents", s("1")),
+                ("asks-owner", "owner", vec![]),
+                ("other-process", "processes", s("node (pid 7)")),
+                ("no-facts", "no-facts", vec![]),
+                ("unknown", "not-reporting", vec![]),
+                ("owner-unread", "requests-unread", vec![]),
+                ("processes-unread", "processes-unread", vec![]),
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(waiting("other-process", &fleet)).unwrap(),
+            serde_json::json!({ "name": "other-process", "why": "processes", "what": ["node (pid 7)"] })
+        );
     }
 
     /// **Only a box that is behind and truly idle is restarted, at the moment it asked or after
