@@ -862,9 +862,7 @@ pub fn merge(
             job.ended = stamp(now);
             job.reason.clear();
             job.exit = match end {
-                "done" => req
-                    .and_then(|r| r.exit)
-                    .and_then(|e| u8::try_from(e).ok()),
+                "done" => req.and_then(|r| r.exit).and_then(|e| u8::try_from(e).ok()),
                 _ => None,
             };
         }
@@ -3379,7 +3377,12 @@ mod tests {
     #[test]
     fn a_finished_job_says_whether_its_command_passed_and_a_stop_is_not_a_failure() {
         let f = Fleet::new(&["web-main"]);
-        let ids = [("j-pass", 101), ("j-fail", 102), ("j-stop", 103), ("j-odd", 104)];
+        let ids = [
+            ("j-pass", 101),
+            ("j-fail", 102),
+            ("j-stop", 103),
+            ("j-odd", 104),
+        ];
         for (id, pid) in ids {
             f.submit("web-main", id, pid, serde_json::json!({"cores": 1}));
         }
@@ -3423,7 +3426,12 @@ mod tests {
         .unwrap();
         let exit = |id: &str| list.finished.iter().find(|j| j.id == id).unwrap().exit;
         assert_eq!(
-            (exit("j-pass"), exit("j-fail"), exit("j-stop"), exit("j-odd")),
+            (
+                exit("j-pass"),
+                exit("j-fail"),
+                exit("j-stop"),
+                exit("j-odd")
+            ),
             (Some(0), Some(3), None, None),
             "{list:#?}"
         );
