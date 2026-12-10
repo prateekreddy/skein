@@ -3,10 +3,9 @@
 //! The rules are a file the box owns, `~/.local/state/skein/standing-rules.md`, one `- rule` per
 //! line: `/skein-rule` and the keeper's rule-recording tool add to it, and the keeper re-reads it
 //! into the conversation after every compaction (`src/plugin/hooks/keeper.ts`). The HOME in that
-//! path is the
-//! box's private one, which nothing on the host can name, so the file is read **inside the box**,
-//! through the same crossing the Files tab uses. A box that cannot be asked is said to be one,
-//! never shown as a box with no rules.
+//! path is the box's private one, which nothing on the host can name, so the file is read **inside
+//! the box**, through the same crossing the Files tab uses. A box that cannot be asked is said to
+//! be one, never shown as a box with no rules.
 
 use crate::place::located;
 use crate::sbx::{box_liveness, Liveness};
