@@ -3,10 +3,24 @@
 
 use super::*;
 
-/// The repo a box belongs to: the registered repo whose id is the box-name prefix (`<id>-<branch>`).
-/// Longest id wins, so `web` and `web-api` are unambiguous.
+/// The repo a box belongs to: the one recorded when it was made ([`crate::fleet::record_repo`]),
+/// else — for a box made before that record existed — the registered repo whose id is the
+/// box-name prefix (`<id>-<name>`), longest id first.
+///
+/// **This one function is the whole compatibility story for short names** (rebuild 0.3). The key
+/// a box is filed under is still `<repo id>-<name>`, so for every box that predates the record the
+/// prefix gives the same answer it always did; the record only decides where the prefix would be
+/// wrong — a box `api-x` of repo `web` is keyed `web-api-x`, which the prefix hands to `web-api`.
+/// A recorded repo that is no longer registered is no repo, never a prefix guess.
 pub fn repo_for_box(name: &str) -> Option<Repo> {
-    load_repos()
+    let repos = load_repos();
+    if repos.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::fleet::recorded_repo(name) {
+        return repos.into_iter().find(|r| r.id == id);
+    }
+    repos
         .into_iter()
         .filter(|r| name == r.id || name.starts_with(&format!("{}-", r.id)))
         .max_by_key(|r| r.id.len())
@@ -65,17 +79,13 @@ pub(crate) fn launch_spec_agent(repo: &Repo, name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The branch *slug* encoded in a box name (`<id>-<branch-slug>` → `<branch-slug>`). This is the
-/// sanitized form (no `/`), used only as a fallback when the real branch isn't otherwise known — the
-/// authoritative branch (which may contain `/`, e.g. `feat/auth`) is carried in the launch spec and
-/// recovered host-side from git. See [`box_name`].
-pub fn branch_from_box(name: &str, repo: &Repo) -> String {
-    name.strip_prefix(&format!("{}-", repo.id))
-        .unwrap_or(name)
-        .to_string()
-}
-
-/// The sbx box name for a repo + branch: `<repo-id>-<branch-slug>`.
+/// The key an OLD page derives for a box from a repo and a branch: `<repo-id>-<branch-slug>`.
+///
+/// **Not how skein names a box any more** (rebuild 0.3): a box has a short name of its own and its
+/// key is [`crate::fleet::box_key`]. This stays only because the pages that still build a name from
+/// a branch (`cockpit/src/naming.mjs`'s `boxNameFor`, held equal to this by a test in
+/// `src/cockpit.rs`) have not moved yet, and nothing on the server reads a branch back out of a
+/// name: the function that did is gone (SKEIN-1649).
 pub fn box_name(repo_id: &str, branch: &str) -> String {
     format!("{}-{}", repo_id, slug(branch))
 }
@@ -102,8 +112,12 @@ pub(crate) fn write_launch_spec_for_agent(
 }
 
 /// The box's current branch from its project registry, with launch branch only as a fallback.
+///
+/// `None` when neither knows. A box is made on its repo's base branch with no branch in its launch
+/// spec, so until its probe has recorded a prompt there is nothing to say — and nothing is read out
+/// of its name, which no longer encodes one.
 pub fn branch_of(name: &str) -> Option<String> {
-    // SAME cascade as the board (load_views): live registry → launch spec → box-name slug → host git.
+    // SAME cascade as the board (load_views): live registry → launch spec → host git.
     // This feeds *write* actions (gh pr create/merge --head), where the old registry-else-host-git
     // shortcut was dangerous: for a clone-mode box, `lookup_dir` is the SHARED host clone (often
     // sitting on master) — a missing registry branch meant creating/merging a PR for master, not
@@ -114,11 +128,11 @@ pub fn branch_of(name: &str) -> Option<String> {
     {
         return Some(branch);
     }
+    // A box of a registered repo stops here, with or without an answer. `lookup_dir` for it is the
+    // shared host clone, whose branch is somebody else's — the reason the comment above exists —
+    // and the name-slug step that used to stand between was a guess shaped like an answer.
     if let Some(rp) = repo_for_box(name) {
-        if let Some(b) = launch_spec_branch(&rp, name) {
-            return Some(b);
-        }
-        return Some(branch_from_box(name, &rp));
+        return launch_spec_branch(&rp, name);
     }
     git_branch_for(&lookup_dir(name)?)
 }
@@ -182,11 +196,107 @@ mod tests {
         // longest matching id wins, so "web-api-feat-x" is web-api/feat-x, not web/api-feat-x.
         let r = repo_for_box("web-api-feat-x").unwrap();
         assert_eq!(r.id, "web-api");
-        assert_eq!(branch_from_box("web-api-feat-x", &r), "feat-x");
         let r2 = repo_for_box("web-login").unwrap();
         assert_eq!(r2.id, "web");
-        assert_eq!(branch_from_box("web-login", &r2), "login");
         assert!(repo_for_box("other-x").is_none());
+    }
+
+    fn repo_with_store(id: &str, home: &std::path::Path) -> Repo {
+        let store = home.join("stores").join(id).join(".claude");
+        fs::create_dir_all(&store).unwrap();
+        Repo {
+            id: id.into(),
+            source: format!("https://example.com/{id}.git"),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        }
+    }
+
+    /// **A box belongs to the repo it was made in, whatever its key's prefix says** (SKEIN-1649).
+    ///
+    /// Repos `web` and `web-api`, and a box `api-x` made in `web`: its key is `web-api-x`, which the
+    /// longest-prefix rule hands to `web-api`. Recorded as `web`, it is `web`'s — the clone, the
+    /// store, the mounts and the git scope all ask this function. A box with no record keeps the
+    /// prefix's answer, which is every box made before the record existed. A record naming a repo
+    /// that is no longer registered is no repo, not the prefix's guess at another one.
+    ///
+    /// What would make it fail: `repo_for_box` ignoring the record (`web-api-x` is then
+    /// `web-api`); dropping the prefix fallback (`web-api-old` is then no repo); or falling back to
+    /// the prefix when the recorded repo is gone (`web-gone-y` is then `web`).
+    #[test]
+    fn a_recorded_repo_outranks_the_name_prefix_and_the_prefix_answers_only_without_one() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        save_repos(&[
+            repo_with_store("web", &home),
+            repo_with_store("web-api", &home),
+        ])
+        .unwrap();
+
+        crate::fleet::record_repo("web-api-x", "web").unwrap();
+        assert_eq!(
+            repo_for_box("web-api-x").map(|r| r.id).as_deref(),
+            Some("web"),
+            "a box recorded as web's was read by its name's prefix"
+        );
+        assert_eq!(
+            repo_for_box("web-api-old").map(|r| r.id).as_deref(),
+            Some("web-api"),
+            "a box with no record must keep the prefix's answer"
+        );
+        crate::fleet::record_repo("web-gone-y", "gone").unwrap();
+        assert_eq!(
+            repo_for_box("web-gone-y").map(|r| r.id),
+            None,
+            "a box recorded in a repo that is no longer registered was handed to another one"
+        );
+    }
+
+    /// **A box made on its repo's base branch has no branch until its probe records one, and none
+    /// is read out of its name** (SKEIN-1584, SKEIN-1649).
+    ///
+    /// The create route writes the launch spec with an empty branch, and a box is called whatever
+    /// it was called, so `web-login` is a box named `login`, not a box on `login`. `branch_of`
+    /// feeds `gh pr create --head`, so an invented branch there is a pull request for a branch
+    /// nobody made.
+    ///
+    /// What would make it fail: the name-slug step coming back (`web-swift-otter` is then on
+    /// `swift-otter`, `web-login` on `login`), or ignoring a spec branch that is there (the
+    /// control).
+    #[test]
+    fn a_box_made_on_the_base_branch_has_no_branch_and_none_is_read_from_its_name() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        // An empty registry of its own, so no other fixture's `sandboxes.json` answers first.
+        let reg = home.join("sandboxes.json");
+        fs::write(&reg, "{}").unwrap();
+        env.set("SKEIN_REGISTRY", &reg);
+        env.unset("SKEIN_SHARED");
+        let web = repo_with_store("web", &home);
+        save_repos(std::slice::from_ref(&web)).unwrap();
+
+        write_launch_spec_for_agent("web-swift-otter", "", &web, "claude").unwrap();
+        assert_eq!(
+            branch_of("web-swift-otter"),
+            None,
+            "a base-branch box was given a branch"
+        );
+        assert_eq!(
+            branch_of("web-login"),
+            None,
+            "a box with no spec was given the branch its name spells"
+        );
+        // The control: a branch the spec does record is the answer.
+        write_launch_spec_for_agent("web-on-feat", "feat/auth", &web, "claude").unwrap();
+        assert_eq!(branch_of("web-on-feat").as_deref(), Some("feat/auth"));
     }
 
     /// **A box nobody picked a runtime for runs the fleet's Default agent, whatever an old repo

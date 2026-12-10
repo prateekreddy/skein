@@ -799,15 +799,21 @@ fn destroy_box_inner(name: &str) -> Result<Option<String>, String> {
         // box, so this is the destructive step, aimed at the right thing.
         own_sandbox(&rec.sandbox).exec(&destroy_script(name, &rec), Duration::from_secs(120))?;
         forget_place(name);
+        // Same reason as `stop_box`, and worse here: the box is not merely stopped, it is gone, and
+        // a sweep serving its last good answer would keep a destroyed box on the board.
+        //
+        // BEFORE the sweep below, because the sweep removes the box's recorded repo and this finds
+        // the store to delist from through `repos::repo_for_box`, which reads that record first.
+        // After it, a box `api-x` of repo `web` (key `web-api-x`) would be delisted from repo
+        // `web-api`'s store by its name's prefix, leaving its status and launch spec in `web`'s
+        // for the next box of that name to inherit (SKEIN-1649).
+        if let Err(e) = delist_box(name) {
+            eprintln!("skein: destroyed {name}, but delisting it failed (harmless): {e}");
+        }
         // AFTER `forget_place`, and the ordering is what makes it safe rather than tidy: the
         // placement record is one of the two registers `fleet::live_box_names` reads, and the sweep
         // refuses a name that still reads as live.
         forget_what_skein_decided(name);
-        // Same reason as `stop_box`, and worse here: the box is not merely stopped, it is gone, and
-        // a sweep serving its last good answer would keep a destroyed box on the board.
-        if let Err(e) = delist_box(name) {
-            eprintln!("skein: destroyed {name}, but delisting it failed (harmless): {e}");
-        }
         return Ok(unrevoked);
     }
     // **A create that failed is removed by forgetting its start record, and only that** (SKEIN-1627).
@@ -1126,8 +1132,9 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
     // Empty is an answer, not a refusal: the base branch. A caller that passes one — the create
     // route's launch passes `--branch ''` for a new box — is taken at its word. Otherwise the branch
     // the box was last recorded on, from its probe or its launch spec, and never one read out of
-    // its name (`repos::branch_of` still has that step, so it is not asked here): a box made on the
-    // base is not named after a branch, and its name read as one is a branch nobody made. A restart
+    // its name: a box made on the base is not named after a branch, and its name read as one is a
+    // branch nobody made. (`repos::branch_of` gives the same answer for a repo box now, SKEIN-1649,
+    // but it falls back to host git for a box of no repo, which this cannot reach.) A restart
     // of a box whose branch nothing recorded keeps its tree — the branch is only read when there is
     // no tree to keep (`clone_script`).
     let branch = match branch {
@@ -2227,6 +2234,61 @@ mod tests {
 
         // name guard runs before any teardown command.
         assert!(destroy_box("../escape").is_err());
+    }
+
+    /// **A destroyed box is delisted from the store of the repo it was made in, not the one its
+    /// name's prefix points at** (SKEIN-1649).
+    ///
+    /// Repos `web` and `web-api`, and a box `api-x` of `web`, keyed `web-api-x`. Its launch spec is
+    /// in `web`'s store. The destroy sweeps the box's recorded repo along with everything else
+    /// skein decided about it, and the delist finds the store through `repos::repo_for_box` — so
+    /// run after the sweep it asks the prefix, gets `web-api`, and leaves the spec in `web`'s store
+    /// for the next box of that name to start from.
+    ///
+    /// What would make it fail: `delist_box` moved back after `forget_what_skein_decided`.
+    #[test]
+    fn a_destroyed_box_is_delisted_from_the_repo_it_was_made_in() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        env.set("SKEIN_REGISTRY", home.join("sandboxes.json"));
+        env.unset("SKEIN_SHARED");
+        fs::write(home.join("sandboxes.json"), "{}").unwrap();
+        let repo = |id: &str| {
+            let store = home.join("stores").join(id).join(".claude");
+            fs::create_dir_all(&store).unwrap();
+            crate::repos::Repo {
+                id: id.into(),
+                source: format!("https://example.com/{id}.git"),
+                store: store.to_string_lossy().into_owned(),
+                ..Default::default()
+            }
+        };
+        let (web, web_api) = (repo("web"), repo("web-api"));
+        crate::repos::save_repos(&[web.clone(), web_api]).unwrap();
+        crate::fleet::record_repo("web-api-x", "web").unwrap();
+        crate::repos::write_launch_spec_for_agent("web-api-x", "", &web, "claude").unwrap();
+        let spec = Path::new(&web.store).join("skein/launch/web-api-x.json");
+        assert!(spec.exists(), "the fixture never wrote the launch spec");
+
+        placed("web-api-x");
+        let (_crossing, _) = crossing_answering(&format!(
+            "rm -rf {}",
+            sh_quote(&fleet.join("web-api-x").display().to_string())
+        ));
+        destroy_box("web-api-x").unwrap();
+        assert!(
+            !spec.exists(),
+            "the destroyed box's launch spec is still in the store of the repo it was made in"
+        );
+        assert!(
+            !crate::fleet::box_declared("web-api-x").exists(),
+            "the sweep did not run, so this test did not exercise the order it is about"
+        );
     }
 
     /// **A box created with a destroyed box's name inherits nothing skein decided about the box

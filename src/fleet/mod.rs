@@ -49,7 +49,7 @@ use crate::place::{
 };
 use crate::repos::agent_for_box;
 use crate::repos::{
-    branch_of, is_ssh_url, launch_spec, load_repos, repo_for_box, repo_origin_url,
+    is_ssh_url, launch_spec, load_repos, repo_for_box, repo_origin_url,
     write_launch_spec_for_agent, Repo,
 };
 use crate::util::valid_name;

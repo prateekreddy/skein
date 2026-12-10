@@ -643,6 +643,11 @@ depends_on = ["mailbox", "repos", "sbx", "util"]
 # would have avoided the edge and reintroduced the defect, which was two rules drifting. `fleet` is
 # already in the eighteen-module component with `repos`, so the knot does not grow.
 #
+# And a second question over the same edge, SKEIN-1649: which repo was this box made in?
+# `repo_for_box` reads `fleet::recorded_repo` before it reads the box's name, because a box `api-x`
+# of repo `web` is keyed `web-api-x` and the name alone hands it to a repo `web-api`. The record is
+# written by `fleet::names` at creation, so the reader is beside the writer; no new edge.
+#
 # `secret` for the type alone, SKEIN-1231. Adding a repo now carries the token the person chose for
 # it — pasted, or shared from another repo — into the clone that adds it, and that token has to be a
 # `Secret` from the moment it is one: it reaches git only through `Command::env`, the sanctioned
