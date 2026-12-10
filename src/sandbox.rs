@@ -653,6 +653,9 @@ fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
 /// to the person who destroyed it, because a bearer token outlives the box and only they can
 /// retire it now (SKEIN-1333). It used to go to the server's stderr, which nobody reads.
 pub fn destroy_box(name: &str) -> Result<Option<String>, String> {
+    // Asked before, because afterwards there is no placement either way, and the log must not say
+    // a checkout went when there never was a placed one to remove (SKEIN-1627).
+    let placed = shared_record(name).is_some();
     // Its disk as well as its liveness: the tree is gone, so the `du` figures now attribute space to
     // a box that is not there and hide the room that just came back.
     let gone = crate::fleet::disturbing(
@@ -671,7 +674,8 @@ pub fn destroy_box(name: &str) -> Result<Option<String>, String> {
         &format!("destroy-box-{name}"),
         "destroyed a box",
         &match &gone {
-            Ok(_) => format!("{name} and its checkout are gone"),
+            Ok(_) if placed => format!("{name} and its checkout are gone"),
+            Ok(_) => format!("{name} was never placed; the record of its failed start is removed"),
             Err(why) => format!("{name} was not destroyed: {why}"),
         },
     );
@@ -709,6 +713,27 @@ fn destroy_box_inner(name: &str) -> Result<Option<String>, String> {
             eprintln!("skein: destroyed {name}, but delisting it failed (harmless): {e}");
         }
         return Ok(unrevoked);
+    }
+    // **A create that failed is removed by forgetting its start record, and only that** (SKEIN-1627).
+    // Its row is on the board because of the record (`fleet::boxes_with_start_records`), and
+    // until this a destroy refused the name and the row stayed until a later start of it worked.
+    // Nothing in the fleet is touched: with no placement there is no checkout skein can address as
+    // this box's, and a start that got past its clone left one that the next start of the name
+    // carries on from — said to the person, since it is disk they may want back.
+    let left = crate::fleet::last_failed_step(name)
+        .is_some_and(|step| step >= crate::fleet::StartStep::Clone);
+    if crate::fleet::forget_failed_start(name)? {
+        let kept = left.then(|| {
+            format!(
+                "{name}'s failed start got as far as cloning, so a checkout of it may still be in the \
+                 fleet. It is not removed, since no placement says it is {name}'s; starting {name} \
+                 again carries on from it"
+            )
+        });
+        return Ok(match (unrevoked, kept) {
+            (Some(a), Some(b)) => Some(format!("{a}. {b}")),
+            (a, b) => a.or(b),
+        });
     }
     // Same as `stop_box`: no placement record means there is no box here to tear down, and the
     // refusal says which of the two reasons it is rather than reporting a teardown that failed.
@@ -1675,6 +1700,92 @@ mod tests {
             Vec::<String>::new(),
             "the restart crossed into the sandbox before finding it could not start the box again"
         );
+    }
+
+    /// **A failed create's row can be removed, and removing it touches nothing in the fleet**
+    /// (SKEIN-1627). The start fails for real, through `fleet::start_box` against a crossing that
+    /// answers every command with `ok` and does nothing, so the record removed is the one a failed
+    /// create leaves, step and all — and the step is the one `start_box` kept.
+    ///
+    /// What would make this fail: a destroy that refuses a name with no placement whatever records
+    /// it has (the row stays); one that forgets the reason but not the start record or the step;
+    /// one that crosses into the fleet for a name nothing placed; one that does not say a clone
+    /// may be left behind.
+    #[test]
+    fn destroying_a_box_whose_create_failed_forgets_its_start_and_touches_nothing_in_the_fleet() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        crate::config::save_config(&crate::config::Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let repo = Repo {
+            id: "thing".into(),
+            // A path that is not there, so refreshing the mirror fails at once rather than reaching
+            // a network; that refresh is best-effort, and the start goes on past it.
+            source: dir.join("no-such-remote").to_string_lossy().into(),
+            store: dir.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        };
+        save_repos(std::slice::from_ref(&repo)).unwrap();
+        // Every command "succeeds" and says `ok`, having read whatever it was sent: enough for the
+        // fleet, the store check, the clone and the credentials, and not for the launch, which has
+        // to report the box's anchor.
+        let (_crossing, seen) = crossing_answering("cat >/dev/null; echo ok");
+        crate::fleet::start_box(
+            "thing-x",
+            &repo,
+            "feat/x",
+            "exec bash -l",
+            crate::place::Purpose::Manual,
+        )
+        .expect_err("the launcher said nothing, so the start cannot have worked");
+        assert!(
+            shared_record("thing-x").is_none(),
+            "the start got as far as placing the box, so this is not a failed create"
+        );
+        assert_eq!(
+            crate::fleet::boxes_with_start_records(),
+            vec!["thing-x".to_string()]
+        );
+        let step = crate::fleet::last_failed_step("thing-x").expect("the failure names no step");
+        assert!(
+            step >= crate::fleet::StartStep::Clone,
+            "the start stopped before its clone ({step:?}), so the warning is not being tested"
+        );
+
+        seen.lock().unwrap().clear();
+        let warning = destroy_box("thing-x").expect("a failed create's record was not removed");
+        assert!(
+            crate::fleet::boxes_with_start_records().is_empty(),
+            "the row is still on the board: {:?}",
+            fs::read_dir(dir.join("starts"))
+                .map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+        );
+        assert!(
+            !dir.join("starts/thing-x.step").exists(),
+            "the failed step was kept"
+        );
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            Vec::<String>::new(),
+            "removing a failed create crossed into the fleet, for a name nothing placed"
+        );
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.contains("a checkout of it may still be in the fleet")),
+            "a start that got past its clone is removed without saying its checkout may be left: \
+             {warning:?}"
+        );
+        // And with the record gone, the name is what it was before: nothing to destroy.
+        let why = destroy_box("thing-x").expect_err("a name with no record was destroyed");
+        assert!(why.contains("box thing-x does not exist"), "{why}");
     }
 
     /// **A restart whose start failed says the box was stopped** (SKEIN-1326), because that is
