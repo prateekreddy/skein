@@ -608,3 +608,10 @@ fn only_a_directory_that_declares_itself_leaves_home_cache() {
     let line = line_of(&said, "checkout-unrecorded");
     assert!(tool_caches_kb(line) < 100, "a link was followed: {line}");
 }
+
+/// Fails if `common::roomy_disk` names a variable skein does not read: every pin in these suites
+/// would then be ignored, and their verdicts would again depend on how full this machine is.
+#[test]
+fn the_pinned_disk_variable_is_the_one_skein_reads() {
+    assert_eq!(common::roomy_disk().0, skein::util::TEST_DISK);
+}

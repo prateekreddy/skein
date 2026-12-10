@@ -384,8 +384,12 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
 /// requirement declares. 1 TB with about half of it free is past every line skein draws — the 85%
 /// disk check and the 10 GB floor alike — so no verdict depends on the machine. A test about a
 /// FULL disk pins its own figures instead.
+///
+/// The name is spelled out rather than read from `skein::util::TEST_DISK` because this module is
+/// also compiled into `skein-warden`'s tests, which do not link `skein`.
+/// `the_pinned_disk_variable_is_the_one_skein_reads` keeps the two spellings equal.
 pub fn roomy_disk() -> (&'static str, &'static str) {
-    (skein::util::TEST_DISK, "1000000 500000 480000")
+    ("SKEIN_TEST_DISK", "1000000 500000 480000")
 }
 
 // ---------------------------------------------------------------------------------------------
