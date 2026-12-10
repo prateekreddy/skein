@@ -527,20 +527,20 @@ mod tests {
         std::fs::write(
             home.join("github-pats.json"),
             r#"[
-              {"id":"me-one","label":"me/one","repos":["me/one","me/two"],"shared":true},
-              {"id":"corp-svc","label":"corp/svc","repos":["corp/svc"],"reaches_more":["corp/other"]},
+              {"id":"me-one","label":"me/one","repos":["me/one","me/two"],"shared":true,"reaches_more":["me/other"]},
+              {"id":"corp-svc","label":"corp/svc","repos":["corp/svc"],"reaches_all":true},
               {"id":"me-old","label":"me/old","repos":["me/old"]}
             ]"#,
         )
         .unwrap();
         for (id, token) in [
-            ("me-one", "github_pat_skein-test-personal"),
-            ("corp-svc", "ghp_skein-test-work"),
+            ("me-one", "skein-test-personal"),
+            ("corp-svc", "skein-test-work"),
             ("me-old", "skein-test-unasked"),
         ] {
             crate::secret::write(&pats.join(id), &Secret::new(token)).unwrap();
         }
-        set_read_pat("github_pat_skein-test-read").unwrap();
+        set_read_pat("skein-test-read").unwrap();
         let mut config = crate::config::load_config();
         config.github_app_id = "12345".into();
         config.git_name = "Pat Person".into();
@@ -572,8 +572,8 @@ mod tests {
         let before: Vec<Vec<u8>> = secrets.iter().map(|p| digest(p)).collect();
 
         let mut login_of = |t: &Secret| match t.expose() {
-            "github_pat_skein-test-personal" | "github_pat_skein-test-read" => Some("Me".into()),
-            "ghp_skein-test-work" => Some("corp-me".into()),
+            "skein-test-personal" | "skein-test-read" => Some("Me".into()),
+            "skein-test-work" => Some("corp-me".into()),
             _ => None,
         };
         let said = migrate_identities_with(&mut login_of, Some("me".into()))
@@ -627,8 +627,12 @@ mod tests {
         };
         assert_eq!(cred("me-one").repos, ["me/one", "me/two"], "lost its ticks");
         assert_eq!(
-            (cred("corp-svc").kind, cred("corp-svc").reaches_more.clone()),
-            (CredentialKind::Classic, vec!["corp/other".to_string()]),
+            (
+                cred("corp-svc").kind,
+                cred("corp-svc").reaches_all,
+                cred("me-one").reaches_more.clone()
+            ),
+            (CredentialKind::Classic, true, vec!["me/other".to_string()]),
             "the kind or the measured reach was lost"
         );
         assert_eq!(cred("me-one").kind, CredentialKind::FineGrained);
@@ -681,7 +685,7 @@ mod tests {
             let (c, _) = credential_for(slug).unwrap_or_else(|| panic!("{slug} lost its token"));
             assert_eq!(c.id, id, "{slug}");
         }
-        assert!(credential_for("corp/other").is_none());
+        assert!(credential_for("me/other").is_none());
         assert!(
             write_credentials().iter().all(|c| is_write_token(c)),
             "the App or the read token is listed as a write token"

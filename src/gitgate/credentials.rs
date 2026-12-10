@@ -695,10 +695,7 @@ pub fn reach_beyond(token: &Secret, claimed: &[String]) -> Reach {
         complete: true,
         ..Reach::default()
     };
-    if ["ghp_", "gho_"]
-        .iter()
-        .any(|p| token.expose().starts_with(p))
-    {
+    if token_kind(token, false) == CredentialKind::Classic {
         reach.all = true;
         return reach;
     }
