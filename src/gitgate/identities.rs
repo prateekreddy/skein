@@ -508,6 +508,182 @@ pub(super) fn tokens_ticked_for(slug: &str, whose: &RepoIdentity) -> Vec<WriteCr
     pool.into_iter().filter(|c| c.covers(slug)).collect()
 }
 
+// ───────────────────────────── choosing one for a repository added with none ─────────────────────────────
+
+/// What [`choose_identity`] found for a repository added with no identity (SKEIN-1638; the owner's
+/// decision D of 2026-12-09: "a repo's identity is picked automatically from which identity can
+/// reach it; asked only when two can").
+#[derive(Debug, Clone, PartialEq)]
+pub enum IdentityChoice {
+    /// Exactly one identity reaches it, and every other was asked and does not: this one, by id.
+    One(String),
+    /// More than one reaches it, by id. skein does not choose; the owner is asked
+    /// ([`identity_questions`]), and `why` is the question.
+    Several { ids: Vec<String>, why: String },
+    /// No choice could be made — none reaches it, or GitHub could not be asked about one that
+    /// might — and why, in a sentence.
+    Undecided(String),
+}
+
+/// How a sentence names an identity: the owner's name for it, else its id.
+fn identity_named(i: &Identity) -> String {
+    match i.name.trim() {
+        "" => i.id.clone(),
+        name => name.to_string(),
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// **Can identity `i` reach `slug`?** — so that it may act for it. `Ok(true)` when one of its
+/// credentials reaches it: a write token ticked for it, or one GitHub was last measured to let push
+/// there ([`WriteCredential::reaches_more`]), asked first because they cost nothing; then the GitHub
+/// App, when `i` holds it, installed on `slug`; then each of its write tokens asked of GitHub's push
+/// endpoint, which is how a classic token, or a fine-grained one granted `slug` but never ticked
+/// for it, is found. `Err` when nothing reached it and some question could not be asked, with why.
+///
+/// Push, not read: every identity can read a public repository, so reading would pick nobody.
+fn identity_reaches(i: &Identity, slug: &str) -> Result<bool, String> {
+    let mut tokens: Vec<WriteCredential> = i
+        .credentials
+        .iter()
+        .filter(|c| is_write_token(c))
+        .cloned()
+        .collect();
+    tokens.iter_mut().for_each(settle);
+    if tokens
+        .iter()
+        .any(|c| c.covers(slug) || c.reaches_more.iter().any(|r| same_repo(r, slug)))
+    {
+        return Ok(true);
+    }
+    let mut unasked: Option<String> = None;
+    if i.credentials.iter().any(|c| c.id == APP_CREDENTIAL_ID) {
+        match app_installed_on(slug) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(why) => unasked = Some(format!("the GitHub App: {why}")),
+        }
+    }
+    for c in &tokens {
+        let Some(token) = crate::secret::read(&credential_token_path(&c.id))
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        match crate::github::can_push_by_git(slug, &token) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(why) => unasked = Some(format!("the token {}: {why}", c.label)),
+        }
+    }
+    match unasked {
+        Some(why) => Err(why),
+        None => Ok(false),
+    }
+}
+
+/// **Which identity a repository added with none belongs to** (SKEIN-1638): each identity's reach
+/// is tried ([`identity_reaches`]); exactly one that reaches it, with every other asked, is the
+/// answer; more than one is a question for the owner; none, or an answer GitHub could not give,
+/// leaves it without one and says why. Makes network calls, and is asked once, at add.
+pub fn choose_identity(slug: &str) -> IdentityChoice {
+    let ids = match load_identities() {
+        Ok(ids) => ids,
+        Err(why) => {
+            return IdentityChoice::Undecided(format!(
+                "skein cannot read your GitHub identities ({why}), so {slug} was added with no \
+                 identity"
+            ))
+        }
+    };
+    choose_identity_with(&ids, slug, &mut identity_reaches)
+}
+
+/// [`choose_identity`] over `ids`, with each identity's reach answered by `reaches`.
+pub(super) fn choose_identity_with(
+    ids: &Identities,
+    slug: &str,
+    reaches: &mut dyn FnMut(&Identity, &str) -> Result<bool, String>,
+) -> IdentityChoice {
+    if ids.identities.is_empty() {
+        return IdentityChoice::Undecided(format!(
+            "skein has no GitHub identity yet, so {slug} was added with no identity and its boxes \
+             get no write token. Add a token or the GitHub App under Settings → GitHub & keys"
+        ));
+    }
+    let mut reached: Vec<&Identity> = Vec::new();
+    let mut unasked: Vec<String> = Vec::new();
+    for i in &ids.identities {
+        match reaches(i, slug) {
+            Ok(true) => reached.push(i),
+            Ok(false) => {}
+            Err(why) => unasked.push(format!("{} ({why})", identity_named(i))),
+        }
+    }
+    let named: Vec<String> = reached.iter().map(|i| identity_named(i)).collect();
+    match (reached.as_slice(), unasked.is_empty()) {
+        ([only], true) => IdentityChoice::One(only.id.clone()),
+        ([_, _, ..], _) => IdentityChoice::Several {
+            ids: reached.iter().map(|i| i.id.clone()).collect(),
+            why: format!(
+                "{} can each reach {slug}, so skein did not choose which of them acts for it. \
+                 Choose on its card under Settings → Repositories, by giving it a token of the \
+                 identity it belongs to",
+                and_list(&named)
+            ),
+        },
+        (_, false) => IdentityChoice::Undecided(format!(
+            "{}skein could not ask GitHub whether {} can reach {slug}, so it was added with no \
+             identity. Choose one on its card under Settings → Repositories",
+            match named.as_slice() {
+                [] => String::new(),
+                some => format!("{} can reach {slug}, but ", and_list(some)),
+            },
+            and_list(&unasked)
+        )),
+        ([], true) => IdentityChoice::Undecided(format!(
+            "none of your GitHub identities ({}) can reach {slug}: no token of theirs is ticked \
+             for it or can push to it, and no GitHub App of theirs is installed on it. It was \
+             added with no identity and its boxes get no write token; tick a token for it or \
+             install the App on it, under Settings → GitHub & keys",
+            and_list(
+                &ids.identities
+                    .iter()
+                    .map(identity_named)
+                    .collect::<Vec<_>>()
+            )
+        )),
+    }
+}
+
+/// **Every repository waiting for the owner to say which identity it belongs to**: added with none,
+/// reached by more than one, and not given one since — each as the question to put, for the
+/// Inbox's health row. Reads `repos.json` only; no network.
+pub fn identity_questions() -> Vec<String> {
+    crate::repos::load_repos()
+        .into_iter()
+        .filter(|r| r.identity.is_none() && r.identity_candidates.len() > 1)
+        .map(|r| match r.identity_note.trim() {
+            "" => format!(
+                "{} can be reached by more than one of your GitHub identities ({}); choose which \
+                 acts for it",
+                r.id,
+                r.identity_candidates.join(", ")
+            ),
+            note => note.to_string(),
+        })
+        .collect()
+}
+
 /// The identity holding stored credential `id`, if one does.
 pub fn identity_of_credential(id: &str) -> Option<String> {
     load_identities().ok()?.holding(id).map(|i| i.id.clone())
@@ -526,6 +702,9 @@ pub(super) fn record_repo_identity(slug: &str, credential: &str) {
             .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
         {
             r.identity = Some(identity.clone());
+            // Chosen now, so whatever skein said at add about not choosing is no longer true.
+            r.identity_candidates.clear();
+            r.identity_note.clear();
         }
         Ok(())
     });

@@ -194,7 +194,7 @@ fn with_blocker(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Request {
     r.blocked = match r.state.as_str() {
-        "pending" => token_blocker(&r.repo).map(|why| cannot_grant(&r.repo, &why)),
+        "pending" => grant_refusal(&r.box_name, &r.repo),
         _ => None,
     }
     .unwrap_or_default();
@@ -358,8 +358,8 @@ pub fn decide(
     // sent, and the refusal says what to store. A configured App counts as "may work" without
     // asking GitHub; whether it is installed there is the refresher's to find out and record.
     if approve {
-        if let Some(why) = token_blocker(&rendered.repo) {
-            return Err(cannot_grant(&rendered.repo, &why));
+        if let Some(why) = grant_refusal(&rendered.box_name, &rendered.repo) {
+            return Err(why);
         }
     }
     let state = if approve { "granted" } else { "denied" };

@@ -180,12 +180,29 @@ pub fn uncovered_boxes() -> Vec<String> {
         .collect()
 }
 
+/// The GitHub scope line, or — when it is not itself a fault — the question of which identity a
+/// repository belongs to, when more than one could reach it at add (SKEIN-1638). A failing check is
+/// how the server puts something to the owner: it is a row in the Inbox
+/// ([`crate::queue::who_needs_you`]) carrying the step that answers it.
+pub(super) fn git_scope_health() -> HealthCheck {
+    let line = scope_line();
+    match crate::gitgate::identity_questions().as_slice() {
+        _ if line.is_fault() => line,
+        [] => line,
+        asked => HealthCheck::unsatisfied(
+            asked.join(" "),
+            "on the repository's card under Settings → Repositories, give it a token of the \
+             identity it belongs to",
+        ),
+    }
+}
+
 /// Render [`crate::gitgate::ScopeStatus`] as a health line.
 ///
 /// Presentation only — the states themselves belong to `gitgate`, which is the module that knows
 /// what they mean. This file used to derive them by reaching into five of its internals, which is
 /// how two callers of the same question end up disagreeing.
-pub(super) fn git_scope_health() -> HealthCheck {
+fn scope_line() -> HealthCheck {
     use crate::gitgate::ScopeStatus::*;
     // What a box holds when scoping is *not* in force is no longer a fixed sentence. It used to be —
     // the account token was seeded by default, so "not scoped" always meant "every box holds your

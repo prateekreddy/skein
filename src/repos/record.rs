@@ -120,12 +120,25 @@ pub struct Repo {
     pub kinds: Option<Vec<String>>,
     /// **Which GitHub identity this repo belongs to**, by id (`gitgate::Identity`, SKEIN-1599):
     /// the account its boxes act as on GitHub. `None` for a repo given none yet. Set by the
-    /// one-time move to identities from the token that served the repo (`gitgate::migrate_identities`),
-    /// and when a repo is added with a token, to that token's identity. Recorded here for what
-    /// chooses a repo's credential by it: `gitgate::mint_token_from` tries this identity's App first,
-    /// then its token ticked for the repo (SKEIN-1600).
+    /// one-time move to identities from the token that served the repo (`gitgate::migrate_identities`);
+    /// when a repo is added with a token, to that token's identity; when one is added with none, to
+    /// the one identity that can reach it, if exactly one can (`gitgate::choose_identity`,
+    /// SKEIN-1638); and when a token is chosen on its card, to that token's identity. Read by what
+    /// chooses a repo's credential: `gitgate::mint_token_from` tries this identity's App first, then
+    /// its token ticked for the repo (SKEIN-1600), and a box of this repo is given write access to
+    /// another repo only within this identity (`gitgate::token_blocker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
+    /// The identities, by id, that could all reach this repo when it was added with none, so skein
+    /// did not choose between them and the owner is asked (`gitgate::identity_questions`). Empty
+    /// once it has an identity, and for a repo that was not asked about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity_candidates: Vec<String>,
+    /// Why this repo has no identity, in a sentence, when skein looked for one at add and did not
+    /// choose: none reached it, GitHub could not be asked, or several reached it. Empty once it has
+    /// an identity.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub identity_note: String,
 }
 
 /// **What a registry entry with nothing but an id, a source and a store parses as** — and

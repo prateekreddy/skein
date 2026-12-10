@@ -48,6 +48,37 @@ identity that has both was given both on purpose, and the App's token is the nar
 shorter-lived of the two. A repository in no identity (registered before identities and never
 assigned, or not registered at all) keeps the old order: a token ticked for it, then the App.
 
+**Which identity a repository added with none belongs to.** Decided 2026-12-09 by the owner
+(decision D: "a repo's identity is picked automatically from which identity can reach it; asked
+only when two can"), SKEIN-1638. A repository added with a token belongs to that token's identity.
+One added with none is given the identity that can reach it (`choose_identity`,
+`src/gitgate/identities.rs`): an identity reaches it when one of its tokens is ticked for it or was
+measured to push there, when the GitHub App it holds is installed on it, or when GitHub's push
+endpoint lets one of its tokens in. Push, not read: every identity can read a public repository.
+
+- Exactly one identity reaches it, and every other was asked and does not: it is that identity's.
+- More than one does: it is given none, and the owner is asked. The question is a row in the Inbox,
+  carried by the GitHub scope check (`identity_questions`), and is answered by choosing a token for
+  the repository on its card, which records that token's identity and clears the question.
+- None does, or GitHub could not be asked about one that might: it is given none, and the
+  repository's record says why (`Repo::identity_note`).
+
+**Write access to another repository stays within the box's identity.** Decided 2026-12-09 by the
+owner (decision D: "write access to another repo (C3) stays within one identity"; "a box acts as one
+identity only"), SKEIN-1638. A box acts as the identity of its own repository, and a grant to
+another repository (`decide`, `src/gitgate/decide.rs`) is refused when that identity cannot reach
+it (`grant_identity`, `token_blocker`, `src/gitgate/mint.rs`), with a sentence naming the box's
+identity and the other:
+
+- the target belongs to another identity: refused, whatever credentials exist for it;
+- the target belongs to no identity: only the box's identity's App, or its token ticked for the
+  target, may serve it, and a token another identity has ticked for it is never placed in the box;
+- the box's own repository belongs to an identity skein no longer has: refused.
+
+The refresher mints a granted repository's token by the same rule, so a grant recorded before it,
+or one whose repositories have changed identity since, is not served by another identity's token.
+A box whose own repository is in no identity keeps the order from before identities.
+
 **Which of your credentials, per repository, on the host.** Decided 2026-09-27 (SKEIN-953). A
 GitHub call skein makes on the host about repository X — never the App, whose installation token is
 not a person — uses, in order: the token you stored for X (since SKEIN-1600, a token of X's own
@@ -61,8 +92,9 @@ from the next call; only the `gh` login is asked once per process.
 
 **Date.** 2026-09-05, while the credentials design was being written. Amended 2026-09-27 with the
 per-repository order and the record of the identity setting that has since gone, 2026-12-09 with
-several identities of the person's own, and 2026-12-10 with the App before the token inside an
-identity.
+several identities of the person's own, 2026-12-10 with the App before the token inside an
+identity, and 2026-12-10 again with the identity chosen for a repository added with none and write
+grants kept within the box's identity.
 
 **Decided by.** The project owner, who rejected a proposal that review sessions post under a GitHub
 App identity with "on behalf of" text, who later settled the per-repository order above, and who
@@ -88,6 +120,8 @@ repo this way", which is why it outranks `$GH_TOKEN`.
 - Handing a GitHub call about one repository a token not ticked for it.
 - Acting for a repository as an identity the person did not assign to it, or carrying one
   identity's credential on a call about another identity's repository.
+- Choosing between two identities that both reach a repository, rather than asking.
+- Giving a box write access to a repository its own identity cannot reach.
 - Using the read token for anything that writes.
 
 This is about acts on pull requests, which run on the host. A box is narrowed differently: by
@@ -102,11 +136,14 @@ since 2026-10-15, SKEIN-1241).
 
 **Enforced at.**
 
-- `src/gitgate/mint.rs:294` — `mint_token_from`, which chooses a box's write token by the
+- `src/gitgate/mint.rs:397` — `mint_token_from`, which chooses a box's write token by the
   repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:210`
-  — `credential_for`, which answers only with a token of the repository's own identity; and
-  `src/gitgate/mint.rs:124` — `token_blocker`, which refuses a grant the same choice could not
-  serve.
+  — `credential_for`, which answers only with a token of the repository's own identity;
+  `src/gitgate/mint.rs:126` — `token_blocker`, which refuses a grant the same choice could not
+  serve; and `src/gitgate/mint.rs:221` — `grant_identity`, which keeps a grant, and the token the
+  refresher places for it, within the box's own identity.
+- `src/gitgate/identities.rs:598` — `choose_identity`, which gives a repository added with no token
+  the one identity that reaches it, and leaves it to the owner when several do.
 - `src/gitgate/credentials.rs:1397` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/prq/credentials.rs:57` — `token_for`, which every repository-scoped call asks. Its refusal
@@ -120,5 +157,9 @@ since 2026-10-15, SKEIN-1241).
   `the_read_token_never_reaches_a_write_and_the_refusal_says_what_to_add`,
   `a_token_replaced_on_disk_is_used_by_the_next_call_without_a_restart`,
   `gh_token_ranks_below_a_repositorys_own_token`,
-  `gitgate::mint::tests::inside_an_identity_the_app_goes_before_its_token_and_the_token_is_the_fallback`
-  and `a_repo_is_served_only_by_its_own_identitys_credentials`.
+  `gitgate::mint::tests::inside_an_identity_the_app_goes_before_its_token_and_the_token_is_the_fallback`,
+  `a_repo_is_served_only_by_its_own_identitys_credentials`,
+  `a_repo_added_with_no_identity_is_given_the_one_that_reaches_it_and_two_are_asked`,
+  `two_identities_reaching_a_repo_ask_the_owner_until_it_is_given_one`,
+  `a_write_grant_is_refused_when_the_boxs_identity_cannot_reach_the_repo`, and
+  `repos::add::tests::a_repo_added_without_a_token_is_given_the_identity_that_reaches_it_or_the_owner_is_asked`.
