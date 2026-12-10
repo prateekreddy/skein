@@ -53,6 +53,9 @@ pub(crate) struct RuntimeAdapter {
     pub(crate) interactive_resume: &'static str,
     /// Headless command run inside an existing box; `{prompt}` is replaced with a shell-quoted value.
     pub(crate) headless_resume: &'static str,
+    /// The first interactive start of a new box given a first task (SKEIN-1675): a fresh
+    /// conversation that opens on that task. `{prompt}` is replaced with a shell-quoted value.
+    pub(crate) interactive_first_task: &'static str,
 }
 
 pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[
@@ -86,6 +89,12 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[
         // its flag "off, from the default"; 2.1.314 loads it either way. Here rather than in the
         // launcher's exports, because this runs through a crossing that does not inherit them.
         headless_resume: "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude --plugin-dir {plugin} --continue --print {prompt} || CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude --plugin-dir {plugin} --print {prompt}",
+        // Claude Code's one positional argument is the prompt its interactive session opens on.
+        // After `--`, so a task that begins with `-` is the prompt and not an option: measured on
+        // 2.1.332, `claude --bogus` is refused as an unknown option and `claude -- --bogus` is not.
+        // No `--continue`: a box given a first task is new, so there is nothing to continue, and a
+        // `|| claude` fallback would have to carry the task twice.
+        interactive_first_task: "claude --name '{box}' --plugin-dir {plugin} -- {prompt}",
     },
 ];
 
@@ -422,6 +431,7 @@ mod tests {
             ("interactive_start", claude.interactive_start),
             ("interactive_resume", claude.interactive_resume),
             ("headless_resume", claude.headless_resume),
+            ("interactive_first_task", claude.interactive_first_task),
         ] {
             let starts: Vec<&str> = command.split("||").map(str::trim).collect();
             for start in starts {

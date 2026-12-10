@@ -36,6 +36,8 @@
 //   is executable in the repo's first commit, and the dialog says which files are".
 // - `addRepoFolderProblem` answering "" for any folder: "a folder larger than skein takes is
 //   refused in the dialog with the limit, and none of it is sent".
+// - repo-add.js not putting `AR.task` in the create's body: "a first task typed for the first box
+//   is sent with its create, as typed".
 // - repo-add.js's `arForgetFolder` sending nothing: both "a folder part-sent and then …" checks;
 //   its call in the `change` handler removed: "… another chosen is removed from the server at
 //   once"; its call in `closeAddRepo` removed: "… the dialog closed is removed from the server at
@@ -416,6 +418,23 @@ await check("adding it empty sends `local` and no identity, the server makes it,
   if (!rec || rec.machine_only !== true || rec.source !== "" || rec.slug !== "") throw new Error(`the server has ${JSON.stringify(rec)}`);
   if (git(["--git-dir", path.join(home, "repos", "notes", "master"), "rev-list", "--count", "main"]) !== "1") throw new Error("its master copy has no first commit");
   if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
+});
+await check("a first task typed for the first box is sent with its create, as typed", async () => {
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  await page.locator("#arlname").fill("tasks");
+  const typed = 'Fix the "$(whoami)" bug,\nthen say what changed.';
+  await page.locator("#artask").fill(`  ${typed}\n`);
+  if (await page.locator("#artask").getAttribute("maxlength") !== "2000") throw new Error("the field does not stop at the server's limit");
+  const creates = boxCreates.length;
+  await page.locator("#argo").click();
+  if (!(await until(() => boxCreates.length === creates + 1, 15000))) throw new Error(`no box was made: ${await text("#addrepo .arside").catch(() => "")}`);
+  if (JSON.stringify(boxCreates.at(-1).body) !== JSON.stringify({ repo: "tasks", task: typed })) throw new Error(`the create sent ${JSON.stringify(boxCreates.at(-1).body)}`);
+  if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
+  // The next dialog starts with the field empty, so the next box is not given this box's task.
+  await page.locator("#addrepobtn").click();
+  if (await page.locator("#artask").inputValue() !== "") throw new Error("the next dialog kept the last first task");
+  await page.keyboard.press("Escape");
 });
 await check("a folder's files go to skein a file at a time, without its .git, and the repo is made from them", async () => {
   const picked = path.join(root, "pick", "site");

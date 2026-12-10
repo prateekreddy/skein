@@ -889,3 +889,86 @@ fn a_folder_given_up_on_is_removed_at_once_but_not_while_a_file_of_it_arrives() 
         "a ticket that is not a name was answered as forgotten"
     );
 }
+
+/// **The add dialog's first box can be given a first task, kept for its agent's first prompt,
+/// and one too long is refused before any box is made** (SKEIN-1675). `POST
+/// /api/boxes/:name/create` with `task`; the launch is a stand-in (`SKEIN_LAUNCH_CMD`), since
+/// what reads the task is the first agent session's shell, run for real by
+/// `sandbox::tests::a_first_task_is_the_first_sessions_prompt_as_typed_and_no_later_ones`.
+///
+/// Planted and watched to fail it, one at a time: the handler without its `give_first_task` call
+/// (the kept task), `first_task_fits` without its length check (the refusal), and
+/// `give_first_task` keeping nothing when the task is empty (the stale task forgotten).
+#[test]
+fn a_first_box_can_be_given_a_first_task_and_one_too_long_makes_no_box() {
+    let home = token_home("firsttask");
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
+            .env("SKEIN_LAUNCH_CMD", "true")
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let json = "Content-Type: application/json\r\n";
+    let tasks = home.to_path_buf().join("first-tasks");
+    let (code, said) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"notes","start":"empty"}}"#,
+    );
+    assert_eq!(code, 200, "{said}");
+
+    let typed = "Fix the \"$(whoami)\" bug in `src/main.rs`,\nthen say what you changed.";
+    let body = serde_json::json!({ "repo": "notes", "task": format!("  {typed}\n") }).to_string();
+    let (code, said) = http_post(
+        &addr,
+        "/api/boxes/notes-first/create",
+        json,
+        body.as_bytes(),
+    );
+    assert_eq!(code, 202, "the box was not made: {said}");
+    assert_eq!(
+        std::fs::read_to_string(tasks.join("notes-first"))
+            .ok()
+            .as_deref(),
+        Some(typed),
+        "the first task was not kept, as typed, for the box's first prompt"
+    );
+
+    let long = "x".repeat(skein::sandbox::FIRST_TASK_MAX_CHARS + 1);
+    let body = serde_json::json!({ "repo": "notes", "task": long }).to_string();
+    let (code, why) = http_post(&addr, "/api/boxes/notes-long/create", json, body.as_bytes());
+    assert_eq!(code, 400, "a first task too long was taken: {why}");
+    assert!(
+        why.contains("2001 characters")
+            && why.contains("at most 2000")
+            && why.contains("No box was made"),
+        "{why}"
+    );
+    assert!(!tasks.join("notes-long").exists());
+    let (code, _) = http_get(&addr, "/api/acts/create-notes-long");
+    assert_eq!(
+        code, 404,
+        "a box refused for its task started a create anyway"
+    );
+
+    // A task left by an earlier box of a name is forgotten by a create that gives none.
+    std::fs::write(tasks.join("notes-again"), "an old box's task").unwrap();
+    let (code, said) = http_post(
+        &addr,
+        "/api/boxes/notes-again/create",
+        json,
+        br#"{"repo":"notes"}"#,
+    );
+    assert_eq!(code, 202, "{said}");
+    assert!(
+        !tasks.join("notes-again").exists(),
+        "a box made with no task would open on an earlier box's"
+    );
+}

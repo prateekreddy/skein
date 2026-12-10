@@ -15,7 +15,7 @@
 const AR = {
   open: false, mode: "github", ids: [], identity: "", listing: null, listingFor: "", listErr: "",
   query: "", pick: null, paste: "", create: { owner: "", name: "", private: true },
-  box: "", branch: "", at: "", done: [], failed: "", notes: [], busy: false,
+  box: "", branch: "", task: "", at: "", done: [], failed: "", notes: [], busy: false,
   made: null, added: null, boxKey: "", act: "",
   local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
 };
@@ -28,7 +28,7 @@ document.body.appendChild(arEl);
 
 async function openAddRepo(mode = "github") {
   Object.assign(AR, {
-    open: true, mode, query: "", pick: null, paste: "", box: "", branch: "", at: "", done: [], failed: "",
+    open: true, mode, query: "", pick: null, paste: "", box: "", branch: "", task: "", at: "", done: [], failed: "",
     notes: [], busy: false, made: null, added: null, boxKey: "", act: "", create: { owner: "", name: "", private: true },
     local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
   });
@@ -166,7 +166,9 @@ function renderAddRepo() {
   const t = arTarget();
   body += `<div class="arbox"><span class="lab">First box</span><div class="arfields">`
     + `<label>Name<input type="text" id="arboxname" value="${esc(AR.box)}" placeholder="chosen for you" spellcheck="false"></label>`
-    + `<label>Branches from<input type="text" id="arbranch" value="${esc(AR.branch)}" placeholder="its default branch" spellcheck="false"></label></div></div>`;
+    + `<label>Branches from<input type="text" id="arbranch" value="${esc(AR.branch)}" placeholder="its default branch" spellcheck="false"></label>`
+    // The owner's words, sent as they are: the server makes them the agent's first prompt (SKEIN-1675).
+    + `<label class="arwide">First task<textarea id="artask" rows="2" maxlength="${ADD_REPO_FIRST_TASK_MAX}" placeholder="What the agent starts on. Leave empty to start it idle." spellcheck="true">${esc(AR.task)}</textarea></label></div></div>`;
   const local = AR.mode === "local";
   const sending = local && AR.local.picked && AR.at === "upload" ? `${AR.local.sent} of ${AR.local.picked.files.length} files sent` : "";
   const steps = addRepoSteps({
@@ -256,6 +258,7 @@ async function runAddRepo() {
         AR.boxKey = key;
         const body = { repo: id };
         if (AR.branch.trim()) body.branch = AR.branch.trim();
+        if (AR.task.trim()) body.task = AR.task.trim();
         AR.act = (await arJson(`/api/boxes/${encodeURIComponent(key)}/create`, { method: "POST", ...json(body) })).v.id;
       } catch (e) { arFail("box", `${e.message}. The repo is added; name the box differently and carry on, or close and make one from the repo's page.`); return; }
       AR.done.push("box");
@@ -316,6 +319,7 @@ arEl.addEventListener("input", e => {
   else if (el.id === "arcopy") AR.local.from = el.value;
   else if (el.id === "arboxname") AR.box = el.value;
   else if (el.id === "arbranch") AR.branch = el.value;
+  else if (el.id === "artask") AR.task = el.value;
   else return;
   redrawArKeeping(el);
 });
