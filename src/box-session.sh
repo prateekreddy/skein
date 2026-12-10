@@ -807,6 +807,8 @@ inherited_env=(
   # the ones a box has no use for as it reads them.
   SKEIN_FLEET_LIMITS SKEIN_FLEET_GUARANTEES SKEIN_GIT_SCOPE SKEIN_BOX_REPO SKEIN_BOX_PRIVILEGED
   SKEIN_MODEL_SCRATCH SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE SKEIN_BOX_PEERS SKEIN_FLEET_NAME
+  # The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
+  SKEIN_BOX_MASTER
   SKEIN_BOX_TELEMETRY SKEIN_BOX_VERSIONS SKEIN_BOX_KINDS
   # Where the agent CLIs' npm prefix is, for the fleet tests, which cannot write the real one.
   # Unset in production, where it is /usr/local/share/npm-global (SKEIN-1372).
@@ -2504,6 +2506,20 @@ SKEIN_MOUNTS
           [ -d "$box_shared_home" ] && [ ! -L "$box_shared_home" ] &&
           binds+=(--bind "$box_shared_home" "$box_shared_home")
         unset box_shared_home
+        ;;
+    esac
+    # And, for a box of a repo that lives only on this machine, the repo's master copy
+    # (SKEIN-1660): the bare repository that is `origin` in its checkout, where a GitHub repo's
+    # box has a URL, so a push from inside the box has somewhere to land. skein names it only for
+    # such a box (`repos::box_master_copy`). It is not the repo's mirror, which stays under the
+    # cover for every box: skein runs git in a mirror, and only ever fetches from a master copy,
+    # because the boxes bound it can write its config. Only the shape skein makes,
+    # `repos/<id>/master`, and never a link.
+    case "${SKEIN_BOX_MASTER-}" in
+      */./* | */../* | *//*) ;;
+      /*/repos/*/master)
+        [ -d "$SKEIN_BOX_MASTER" ] && [ ! -L "$SKEIN_BOX_MASTER" ] &&
+          binds+=(--bind "$SKEIN_BOX_MASTER" "$SKEIN_BOX_MASTER")
         ;;
     esac
   fi

@@ -43,6 +43,7 @@ mod dropbox;
 mod harness;
 mod homes;
 mod hookscripts;
+mod mastercopy;
 mod network;
 mod path;
 mod private;

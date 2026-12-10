@@ -44,7 +44,7 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
         "SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
          SKEIN_GIT_SCOPE={scope_q} SKEIN_BOX_REPO={repo_q} \
          SKEIN_BOX_PRIVILEGED={priv_q} SKEIN_MODEL_SCRATCH={scratch_q} \
-         SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} \
+         SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
          SKEIN_BOX_PEERS={peers_q} SKEIN_BOX_TELEMETRY={telemetry_q} \
          SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
          {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
@@ -69,6 +69,11 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
         // covered view with nothing bound back rather than an uncovered one.
         mounts_q = sh_quote(&mount_manifest(name)),
         store_q = sh_quote(&repo_for_box(name).map(|r| r.store).unwrap_or_default()),
+        // The third path a box may be entitled to, and only a box of a repo that lives only on
+        // this machine is (SKEIN-1660): its repo's master copy, which is `origin` in its checkout,
+        // bound back read-write through the same cover. Empty for every other box. No box is
+        // given a mirror, its own repo's included: skein runs git in those.
+        master_q = sh_quote(&crate::repos::box_master_copy(name)),
         // Whether this box joins the fleet's peer network. In the environment for the same reason
         // as everything above it, and read back out of the launcher's own report by
         // [`peers_from_launch`] so the record says what the box was BORN with rather than what the
@@ -1111,6 +1116,12 @@ fn start_box_inner(
     // What the remote has *now*, not what it had when this mirror was last touched. Best-effort:
     // a box created while the network is down is still worth creating, from a mirror that is a day
     // old, and the alternative is a fleet that cannot start a box because GitHub is unreachable.
+    // A repo that lives only on this machine is refreshed from its master copy, which is all the
+    // upstream it has: one that is gone stops the start here, with the reason, since a box made
+    // without it would have an `origin` that is not there.
+    if repo.machine_only {
+        crate::repos::master_copy(repo)?;
+    }
     if let Err(why) = crate::repos::fetch_mirror(repo) {
         eprintln!("skein: {name} is cloning from a mirror that could not be refreshed: {why}");
     }

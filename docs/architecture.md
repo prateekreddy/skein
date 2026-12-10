@@ -997,6 +997,12 @@ path in it (`src/box-session.sh:2485`) and binds back only the one store this bo
   could write that mirror's `config` would still get execution as the host user at the next fetch.
   The cover above is what stops it, which means the cover is load-bearing for more than file
   confidentiality and must not be weakened on the grounds that only stores are mounted now.
+- **a repo that lives only on this machine is bound one more path, and it is not its mirror.** Its
+  boxes have nowhere else to push, so the launcher binds back the repo's master copy
+  (`repos::master_path`, `SKEIN_BOX_MASTER`), a bare repository beside the mirror. Those boxes can
+  write its `config`, so skein never runs git *in* it once it is made: the mirror is fetched from
+  it over git's transport, as from any remote, and the mirror stays covered for every box. Making
+  the mirror path itself the box-writable copy was the first design and is the one this rules out.
 
 **That cover list is an enumeration, and it must grow with every new shared path.** It covers exactly
 two parents today. It did not cover `/run` at all when this was written, and the launcher itself
