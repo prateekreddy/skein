@@ -9,6 +9,10 @@ import type { AgentInfo, On } from 'claude-code'
 export const HOME = '/home/agent'
 export const SESSION = 'sess-1'
 export const RULES = `${HOME}/.local/state/skein/standing-rules.md`
+/** The box's own rules log, and the owner's, which the host writes under `$SKEIN_STATE` (SKEIN-1614). */
+export const OWN_RULES = `${HOME}/.local/state/skein/rules.jsonl`
+export const STATE = '/var/skein/boxes/web-main'
+export const OWNER_RULES = `${STATE}/rules.jsonl`
 export const WATCH = `${HOME}/.claude/sync/${SESSION}.watch`
 
 export type World = {
@@ -29,6 +33,8 @@ export type World = {
   ran: string[][]
   /** Every command and tool the plugin registered. */
   registered: string[]
+  /** Every prompt the plugin submitted. */
+  prompts: string[]
 }
 
 export function world(on: On, env: Record<string, string> = {}): World {
@@ -42,6 +48,7 @@ export function world(on: On, env: Record<string, string> = {}): World {
     tools: [],
     ran: [],
     registered: [],
+    prompts: [],
   }
   const find = (path: string): string | undefined => {
     if (w.files.has(path)) return w.files.get(path)
@@ -96,6 +103,11 @@ export function world(on: On, env: Record<string, string> = {}): World {
     }
   })
   on('agent.list', () => ({ value: w.agents }))
+  on('prompt.submit', (_, e) => {
+    w.prompts.push(e.text)
+
+    return { text: e.text }
+  })
   on('ui.status', (_, e) => {
     w.status.push(e.text)
 

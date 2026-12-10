@@ -256,3 +256,74 @@ export function boxSettingWrite(key, value) {
 export function rulesCount(read) {
   return read && Array.isArray(read.rules) ? String(read.rules.length) : "";
 }
+
+// ---------- Stop and Delete (plan 1.10, SKEIN-1596) ----------
+//
+// Inform and offer, never perform: Delete says what goes with the box before it asks for the
+// box's name, offers the safe step (pushing first) as a control of its own, and the delete is
+// still one typed name away for someone who knows their state.
+
+// Whether a box can be stopped: up, in the rail's terms. A stopped box (`stale`) and a start that
+// failed have nothing running to stop.
+export function boxCanStop(box, groupOf) {
+  const state = (box && box.state) || "";
+  return !!box && state !== "failed" && groupOf(state) !== "stale";
+}
+
+// What Stop costs, which is nothing, said before it is pressed.
+export const BOX_STOP_SAYS = "Stop ends everything running in it and frees its compute. Its checkout, and everything in it, stays; starting it again carries on.";
+
+const boxCount = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+const boxAnd = parts => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`);
+
+// What deleting a box would lose, from `/api/boxes/<name>/unpushed` (`u`: `{known, commits,
+// changes, stashes, from}` or `{known: false, why}`; null when the route itself did not answer).
+// Each answer is
+//   tone    "loss" | "none" | "unknown";   says    the sentence shown before the name is asked for;
+//   from    where it was read, in words;   button  the delete button's label;
+//   push    whether pushing first would keep anything (a reason to show the offer).
+// Unknown is never folded into nothing to lose: a wrong zero in front of a delete is the one
+// answer that cannot be taken back.
+export function destroyLoss(name, u) {
+  if (!u || u.known !== true) {
+    const why = String((u && u.why) || "").trim().replace(/\.$/, "") || "it did not answer";
+    return {
+      tone: "unknown", push: true, from: "",
+      says: `skein could not tell what deleting ${name} would lose: ${why}. Anything in it that no remote has goes with it.`,
+      button: `Delete ${name} anyway`,
+    };
+  }
+  const lost = [
+    u.commits ? boxCount(u.commits, "commit no remote has", "commits no remote has") : "",
+    u.changes ? boxCount(u.changes, "uncommitted change", "uncommitted changes") : "",
+    u.stashes ? boxCount(u.stashes, "stash", "stashes") : "",
+  ].filter(Boolean);
+  const from = u.from === "checkout" ? "Read from its checkout, since it is stopped." : "Asked of the box itself.";
+  if (!lost.length) {
+    return {
+      tone: "none", push: false, from,
+      says: `Every commit in ${name} is on a remote, and nothing is uncommitted or stashed: deleting it loses only the box.`,
+      button: `Delete ${name}`,
+    };
+  }
+  const short = [
+    u.commits ? boxCount(u.commits, "commit", "commits") : "",
+    u.changes ? boxCount(u.changes, "uncommitted change", "uncommitted changes") : "",
+    u.stashes ? boxCount(u.stashes, "stash", "stashes") : "",
+  ].filter(Boolean);
+  return {
+    tone: "loss", push: true, from,
+    says: `Deleting ${name} loses work no remote has: ${boxAnd(lost)}. It cannot be undone.`,
+    button: `Delete and lose ${boxAnd(short)}`,
+  };
+}
+
+// Whether what was typed is the box's name: the delete is armed by that and nothing else. Spaces
+// around it are forgiven, as the server forgives them (`sandbox::destroy_typed_name`).
+export function destroyArmed(name, typed) {
+  return !!name && String(typed || "").trim() === name;
+}
+
+// What the agent is asked, typed into its session and not sent, when the person takes the safe
+// step: they read it and press Enter themselves.
+export const DESTROY_PUSH_ASK = "Before this box is deleted: commit what is worth keeping, push every branch that has commits no remote has, and tell me what you pushed and what you left.";

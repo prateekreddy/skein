@@ -838,6 +838,235 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     );
 }
 
+/// **`gh` chooses its token by the same lookup as git, for the repository the call is about**
+/// (SKEIN-1601).
+///
+/// The shim the launcher binds over `gh`, lifted out of `box-session.sh` (so a change there is a
+/// change here) and run over the real credential helper and a token directory laid out as
+/// `gitgate::refresh_tokens` lays it out: a write token for the box's own repository and for one
+/// grant, a read token for one owner, and later the read-only token. A stand-in for the real `gh`
+/// prints the `GH_TOKEN` it was handed. Only `skein-test-` values are placed.
+///
+/// What would make each assertion fail:
+///   * the own-repo rows: a shim that no longer falls back to the box's own repository.
+///   * the grant and read rows: the shim's old shape, the own-repo token for every call, or a
+///     shim with a lookup of its own that skips `read/<owner>` or the grant's write file.
+///   * each spelling (`-R x`, `-Rx`, `--repo=x`, `GH_REPO`, a `gh api` path, `origin`): dropping
+///     that branch of the shim, which then answers with the box's own token.
+///   * `{owner}/{repo}`: taking gh's placeholder for a repository, which no file matches.
+///   * the stranger and the other host: handing out the box's own token, or the read token of
+///     another owner, for a repository nothing was placed for.
+///   * `_any`: a shim that does not reach the read-only token after the owner's read file.
+///   * the chosen token: a shim that replaces a `GH_TOKEN` set on purpose.
+#[test]
+fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
+    use std::os::unix::fs::PermissionsExt;
+    let launcher =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/box-session.sh"))
+            .unwrap();
+    let shim_body: String = {
+        let lines: Vec<&str> = launcher.lines().collect();
+        let from = lines
+            .iter()
+            .position(|l| l.trim() == "cat <<'GHSHIM'")
+            .expect("the launcher's gh shim moved");
+        let to = from
+            + lines[from..]
+                .iter()
+                .position(|l| *l == "GHSHIM")
+                .expect("the gh shim has no end");
+        lines[from + 1..to].join("\n")
+    };
+    let root = Scratch::temp("skein-ghshim");
+    let tokens = root.join("git-tokens");
+    fs::create_dir_all(tokens.join("read")).unwrap();
+    fs::write(tokens.join("example%2Fthing"), "skein-test-pat-own").unwrap();
+    fs::write(tokens.join("other%2Fwrite"), "skein-test-pat-grant").unwrap();
+    fs::write(tokens.join("read/other"), "skein-test-pat-read-other").unwrap();
+    let helper = root.join("git-credential-skein");
+    fs::write(
+        &helper,
+        fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/git-credential-skein.sh"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let real = root.join("gh.real");
+    fs::write(&real, "#!/bin/sh\nprintf '%s\\n' \"${GH_TOKEN-none}\"\n").unwrap();
+    let shim = root.join("gh");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nskein_gh={}\nskein_gh_helper={}\nskein_gh_own=example/thing\n\
+             skein_gh_tokens={}\n{shim_body}\n",
+            skein::util::sh_quote(&real.to_string_lossy()),
+            skein::util::sh_quote(&helper.to_string_lossy()),
+            skein::util::sh_quote(&tokens.to_string_lossy()),
+        ),
+    )
+    .unwrap();
+    for f in [&helper, &real, &shim] {
+        fs::set_permissions(f, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let plain = root.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    let checkout = |name: &str, origin: &str| {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let ok = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "git init -q && git remote add origin {}",
+                skein::util::sh_quote(origin)
+            ))
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "git init in {}", dir.display());
+        dir
+    };
+    let lib = checkout("lib", "git@github.com:other/lib.git");
+    let granted = checkout("granted", "https://github.com/other/write.git");
+    let gh = |dir: &Path, env: &[(&str, &str)], args: &[&str]| -> String {
+        let mut cmd = Command::new(&shim);
+        cmd.args(args)
+            .current_dir(dir)
+            .env_remove("SKEIN_GIT_TOKENS")
+            .env("GIT_CEILING_DIRECTORIES", root.as_ref() as &Path)
+            .env_remove("GH_TOKEN")
+            .env_remove("GH_REPO");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // (what the call is, where it runs, its environment, its arguments, the token it should get)
+    type Case<'a> = (
+        &'a str,
+        &'a Path,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        &'a str,
+    );
+    let cases: &[Case] = &[
+        (
+            "no repository named",
+            &plain,
+            &[],
+            &["auth", "status"],
+            "skein-test-pat-own",
+        ),
+        (
+            "its own by -R",
+            &plain,
+            &[],
+            &["pr", "view", "-R", "example/thing"],
+            "skein-test-pat-own",
+        ),
+        (
+            "a grant by -R",
+            &plain,
+            &[],
+            &["pr", "view", "-R", "other/write"],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a read by -Rx",
+            &plain,
+            &[],
+            &["pr", "list", "-Rother/lib"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "a read by --repo=",
+            &plain,
+            &[],
+            &["pr", "view", "--repo=other/lib"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "a read by a URL",
+            &plain,
+            &[],
+            &["pr", "view", "-R", "https://github.com/other/lib"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "a read by GH_REPO",
+            &plain,
+            &[("GH_REPO", "other/lib")],
+            &["issue", "list"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "a read by gh api",
+            &plain,
+            &[],
+            &["api", "repos/other/lib/pulls?state=all"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "a grant by gh api",
+            &plain,
+            &[],
+            &["api", "/repos/other/write"],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a read by origin",
+            &lib,
+            &[],
+            &["pr", "list"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "{owner}/{repo} by origin",
+            &granted,
+            &[],
+            &["api", "repos/{owner}/{repo}/pulls"],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a stranger",
+            &plain,
+            &[],
+            &["api", "repos/stranger/x"],
+            "none",
+        ),
+        (
+            "another host",
+            &plain,
+            &[],
+            &["pr", "view", "-R", "ghe.example/other/lib"],
+            "none",
+        ),
+        (
+            "a token set on purpose",
+            &plain,
+            &[("GH_TOKEN", "skein-test-chosen")],
+            &["pr", "view", "-R", "stranger/x"],
+            "skein-test-chosen",
+        ),
+    ];
+    for (what, dir, env, args, want) in cases {
+        let got = gh(dir, env, args);
+        assert!(
+            got == *want,
+            "gh for {what} ({args:?}) was handed {}, not {want}",
+            redacted(&format!("token {got}"))
+        );
+    }
+    fs::write(tokens.join("read/_any"), "skein-test-pat-read-any").unwrap();
+    let got = gh(&plain, &[], &["api", "repos/stranger/x"]);
+    assert!(
+        got == "skein-test-pat-read-any",
+        "gh for a stranger did not reach the read-only token: {}",
+        redacted(&format!("token {got}"))
+    );
+}
+
 /// **Every box finds the fleet's shared Rust toolchain on its PATH, and no box can change it**
 /// (SKEIN-1337).
 ///

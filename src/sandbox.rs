@@ -640,6 +640,107 @@ fn delist_from_registry(store: &Path, name: &str) -> Result<(), String> {
     result
 }
 
+/// What destroying a box would take with it (SKEIN-1596), read before the person is asked to type
+/// its name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Loss {
+    /// Counted: by the box itself when it is running, or from its checkout when it is stopped.
+    Known {
+        unpushed: crate::diff::Unpushed,
+        from: LossFrom,
+    },
+    /// skein could not read it, and why. Never folded into "nothing to lose": a destroy in front
+    /// of a wrong zero is the one answer that cannot be taken back.
+    Unknown { why: String },
+}
+
+/// Where a [`Loss`] was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LossFrom {
+    /// Asked of the running box, in its own namespace ([`crate::diff::box_unpushed`]).
+    Box,
+    /// Read from the stopped box's checkout on the fleet's side, without its git config
+    /// ([`crate::diff::checkout_unpushed_script`]).
+    Checkout,
+}
+
+impl LossFrom {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LossFrom::Box => "box",
+            LossFrom::Checkout => "checkout",
+        }
+    }
+}
+
+/// [`Loss`] for `name`, running or stopped.
+///
+/// A running box is asked itself. A stopped one cannot be, so its checkout, which a destroy
+/// removes (`destroy_script`'s `rm -rf` of the box's root), is read from the sandbox it is placed
+/// in. Only a box that the sweep calls stopped is read that way: a box that may be running is one
+/// whose files could change under the copy, and "could not tell whether it is running" is said as
+/// that.
+pub fn destroy_loss(name: &str) -> Loss {
+    let unknown = |why: String| Loss::Unknown { why };
+    if !valid_name(name) {
+        return unknown(crate::place::unplaced(name));
+    }
+    match box_liveness(name) {
+        Some(Liveness::Running) => match crate::diff::box_unpushed(name) {
+            Some(unpushed) => Loss::Known {
+                unpushed,
+                from: LossFrom::Box,
+            },
+            None => unknown(format!("{name} is running, but git in it did not answer")),
+        },
+        Some(Liveness::Stopped) => match shared_record(name).filter(|r| !r.tree.is_empty()) {
+            Some(rec) => match own_sandbox(&rec.sandbox)
+                .exec(
+                    &crate::diff::checkout_unpushed_script(&rec.tree),
+                    Duration::from_secs(30),
+                )
+                .and_then(|out| {
+                    let lines: Vec<String> = out
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    crate::diff::parse_unpushed(&lines)
+                        .ok_or_else(|| "git did not answer with three counts".to_string())
+                }) {
+                Ok(unpushed) => Loss::Known {
+                    unpushed,
+                    from: LossFrom::Checkout,
+                },
+                Err(why) => unknown(format!(
+                    "skein could not read {name}'s checkout: {}",
+                    why.trim()
+                )),
+            },
+            None => unknown(format!("skein has no record of where {name}'s checkout is")),
+        },
+        None if shared_record(name).is_none() => unknown(format!(
+            "skein has not placed {name}, so it holds no checkout skein can read. Destroying it \
+             forgets the record of its start and touches nothing in the fleet"
+        )),
+        None => unknown(format!(
+            "skein could not tell whether {name} is running, so it did not read its work"
+        )),
+    }
+}
+
+/// The destroy route's guard: the person typed the box's own name (SKEIN-1596). Surrounding
+/// whitespace is forgiven, case and every other character are not.
+pub fn destroy_typed_name(name: &str, typed: Option<&str>) -> Result<(), String> {
+    match typed.map(str::trim) {
+        Some(t) if t == name => Ok(()),
+        None | Some("") => Err(format!("type the box's name, {name}, to destroy it")),
+        Some(t) => Err(format!(
+            "{t:?} is not {name}: type the box's name exactly to destroy it"
+        )),
+    }
+}
+
 /// Destroy a box: end it, then delist it. The teardown must succeed before we delist, so a failed
 /// teardown leaves the box on the board to retry rather than orphaning a box you can no longer see.
 /// Destructive — the box's tree goes with it.
@@ -1925,6 +2026,144 @@ mod tests {
 
         env::remove_var("SKEIN_LS_CMD");
         env::remove_var("SKEIN_HOME");
+    }
+
+    /// **The destroy route's guard takes the box's own name and nothing else** (SKEIN-1596). What
+    /// would make this fail: a guard that passes an empty or missing name (the old confirm-free
+    /// path), one that compares without case, or one that refuses a name typed with a trailing
+    /// space, which a person cannot see.
+    #[test]
+    fn destroying_takes_the_box_s_own_name_typed() {
+        assert_eq!(destroy_typed_name("web-main", Some("web-main")), Ok(()));
+        assert_eq!(destroy_typed_name("web-main", Some(" web-main\n")), Ok(()));
+        for typed in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                destroy_typed_name("web-main", typed),
+                Err("type the box's name, web-main, to destroy it".into()),
+                "{typed:?}"
+            );
+        }
+        for typed in ["Web-Main", "web-mai", "web-main2", "web"] {
+            let refused = destroy_typed_name("web-main", Some(typed)).unwrap_err();
+            assert!(refused.contains("is not web-main"), "{typed}: {refused}");
+        }
+    }
+
+    /// **What a destroy would lose is read for a stopped box too, from its checkout, and an
+    /// unreadable one is "could not tell", never zero** (SKEIN-1596).
+    ///
+    /// The box is placed, and stopped by the sweep's own reading: its directory is there with no
+    /// server on its socket. What would make this fail: a stopped box answered `Unknown` because it
+    /// cannot be asked (the old `box_unpushed`); its checkout read with the in-box script, which runs
+    /// the box's git config (the argv is checked for the scratch repository's isolation); a
+    /// crossing that failed or answered nonsense read as nothing to lose; a running box read from
+    /// its checkout rather than asked; a box with no placement said to be unreadable rather than
+    /// that a destroy of it touches nothing.
+    #[test]
+    fn what_a_destroy_would_lose_is_read_for_a_stopped_box_from_its_checkout() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        save_config(&Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        placed("thing-x");
+        fs::create_dir_all(fleet.join("thing-x")).unwrap();
+        assert_eq!(box_liveness("thing-x"), Some(Liveness::Stopped));
+
+        {
+            let (_crossing, seen) = crossing_answering("printf '3\\n2\\n1\\n'");
+            assert_eq!(
+                destroy_loss("thing-x"),
+                Loss::Known {
+                    unpushed: crate::diff::Unpushed {
+                        commits: 3,
+                        changes: 2,
+                        stashes: 1
+                    },
+                    from: LossFrom::Checkout
+                }
+            );
+            let seen = seen.lock().unwrap();
+            assert!(
+                seen.iter().any(|argv| argv.contains("/boxes/thing-x/tree")
+                    && argv.contains("GIT_CONFIG_NOSYSTEM=1")
+                    && argv.contains("alternates")),
+                "what crossed was not the checkout read from outside the box: {seen:?}"
+            );
+        }
+        for answer in [
+            "echo 'its HEAD names no commit skein can read' >&2; exit 1",
+            "echo 0",
+        ] {
+            let (_crossing, _) = crossing_answering(answer);
+            match destroy_loss("thing-x") {
+                Loss::Unknown { why } => assert!(
+                    why.starts_with("skein could not read thing-x's checkout: "),
+                    "{answer}: {why}"
+                ),
+                known => panic!("{answer} was read as {known:?}"),
+            }
+        }
+        {
+            let (_crossing, _) =
+                crossing_answering("echo 'its HEAD names no commit skein can read' >&2; exit 1");
+            assert_eq!(
+                destroy_loss("thing-x"),
+                Loss::Unknown {
+                    why: "skein could not read thing-x's checkout: its HEAD names no commit skein \
+                          can read"
+                        .into()
+                },
+                "the reason the checkout could not be read is not passed on whole"
+            );
+        }
+
+        // Running: asked of the box itself, never read from outside it.
+        let sock = fleet.join("thing-x/session.sock");
+        let _server = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert_eq!(box_liveness("thing-x"), Some(Liveness::Running));
+        {
+            let (_crossing, seen) = crossing_answering("printf '0\\n0\\n0\\n'");
+            assert_eq!(
+                destroy_loss("thing-x"),
+                Loss::Known {
+                    unpushed: crate::diff::Unpushed {
+                        commits: 0,
+                        changes: 0,
+                        stashes: 0
+                    },
+                    from: LossFrom::Box
+                }
+            );
+            assert!(
+                !seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a.contains("GIT_CONFIG_NOSYSTEM")),
+                "a running box's checkout was read from outside it"
+            );
+        }
+
+        let (_crossing, seen) = crossing_answering("printf '0\\n0\\n0\\n'");
+        match destroy_loss("thing-never") {
+            Loss::Unknown { why } => assert!(
+                why.contains("skein has not placed thing-never")
+                    && why.contains("touches nothing in the fleet"),
+                "{why}"
+            ),
+            known => panic!("a box nothing placed was read as {known:?}"),
+        }
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "a box nothing placed was crossed into"
+        );
+        assert!(matches!(destroy_loss("../x"), Loss::Unknown { .. }));
     }
 
     #[test]

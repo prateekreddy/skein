@@ -1139,7 +1139,8 @@ mod tests {
         // publish, so an unpinned run reads the owner's live `~/.skein/repos.json` (SKEIN-626/646).
         let _g = env_lock();
         let skein_home = tempdir();
-        env::set_var("SKEIN_HOME", &skein_home);
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &skein_home);
         let store_tmp = tempdir();
         let store = store_tmp.join("store/.claude");
         let home_tmp = tempdir();
@@ -1208,7 +1209,6 @@ mod tests {
             .unwrap();
         assert!(handoff.status.success());
         assert!(handoff.stdout.is_empty());
-        env::remove_var("SKEIN_HOME");
     }
 
     #[test]

@@ -58,7 +58,8 @@ exits with its status.
 - Its last stderr line says what the job used. A job the owner stops from the cockpit exits 137: do
   not just run it again.
 - When skein needs this box to use less disk, memory or processes, it says so beside your prompt and
-  may hold one command to tell you; `skein_resources` shows what it asks now.
+  may hold one command to tell you; `skein_resources` shows what it asks now, and with
+  `by: "memory"`, `"cpu"` or `"disk"` what in this box is using it.
 
 ## Asking the owner
 

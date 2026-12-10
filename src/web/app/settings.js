@@ -166,7 +166,6 @@ function openSettings(pane = "repos") {
     // rule as the stored-token fold: hide a second path, never a path in use.
     const ghalt = document.getElementById("set-ghalt");
     if (ghalt && settings.seed_gh_secret === true) ghalt.open = true;
-    document.getElementById("set-confirmdestroy").checked = settings.confirm_destroy !== false;
     document.getElementById("set-agent").value = settings.default_agent || "";
     document.getElementById("set-fleetmem").value = settings.fleet_memory || "";
     document.getElementById("set-fleetcpus").value = settings.fleet_cpus || "";
@@ -885,7 +884,6 @@ function settingsPayload() {
   return {
     ...settings,
     seed_gh_secret: document.getElementById("set-seedgh").checked,
-    confirm_destroy: document.getElementById("set-confirmdestroy").checked,
     default_agent: document.getElementById("set-agent").value,
     fleet_memory: document.getElementById("set-fleetmem").value.trim(),
     fleet_cpus: document.getElementById("set-fleetcpus").value.trim(),

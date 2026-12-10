@@ -176,9 +176,13 @@ await check("every box is listed with its CPU, memory and disk", async () => {
   }
   if (!(await until(async () => (await rowText("alpha-main")).includes("3.9")))) throw new Error(`alpha-main: ${await rowText("alpha-main")}`);
   const main = await rowText("alpha-main");
-  for (const want of ["alpha · main", "3.9", "6 GB", "11 / 12 GB"]) {
+  for (const want of ["3.9", "6 GB", "11 / 12 GB"]) {
     if (!main.includes(want)) throw new Error(`alpha-main's row has no ${JSON.stringify(want)}: ${JSON.stringify(main)}`);
   }
+  // No branch is read out of a box's name (SKEIN-1584), and none is recorded here, so the row
+  // names the repo alone: on its base branch, a box has no branch to show.
+  const where = await page.locator('#fleetlist .frow[data-row="alpha-main"] .fw').innerText();
+  if (where !== "alpha") throw new Error(`alpha-main's row reads where ${JSON.stringify(where)}, want "alpha"`);
   const old = await rowText("beta-old");
   if (!old.includes("stopped")) throw new Error(`beta-old: ${JSON.stringify(old)}`);
   if (/\d\.\d|GB/.test(old)) throw new Error(`a stopped box is drawn with figures: ${JSON.stringify(old)}`);

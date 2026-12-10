@@ -3400,8 +3400,8 @@ unset browsers
 # GitHub DIRECT, the proxy never sees them, and each presents THIS box's own token and is bounded by
 # it server-side — which is the boundary that was missing. That closes the reach for the tools an
 # agent actually uses: a push to a repo this box was not granted is refused by GitHub against this
-# box's own token; `gh` is authenticated only for this box's own repo and unauthenticated elsewhere;
-# and the ssh-agent that would have signed for the whole account has a regular file bound over its
+# box's own token; `gh` is handed, per call, the token git would use for the repository it acts on,
+# and none where git has none; and the ssh-agent that would have signed for the whole account has a regular file bound over its
 # socket.
 #
 # **What it is still not.** It is not a hard isolation boundary. A process that deliberately routes
@@ -3476,53 +3476,100 @@ if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]; then
   # git reads the placed file through the credential helper on every call, and `gh` through the
   # shim below; anything else that wants the GitHub API uses `gh api`, which the box's guide says.
   unset GH_TOKEN
-  if [ -n "${SKEIN_BOX_REPO-}" ]; then
-    own_token="$SKEIN_GIT_TOKENS/$(printf '%s' "$SKEIN_BOX_REPO" | sed 's#/#%2F#')"
-
-    # **`gh` reads the placed token on every call** (SKEIN-1240).
-    #
-    # The host rewrites `$own_token` the moment a key is replaced in Settings
-    # (`gitgate::refresh_tokens`) and removes it when one is forgotten. The owner's decision on
-    # SKEIN-1240: `gh` uses a replaced key straight away, without reopening anything. So this shim,
-    # bound over the real `gh` exactly as the git shim below is bound over git, sets `GH_TOKEN` from
-    # the placed file for each invocation and execs the real one. With no file placed it unsets
-    # `GH_TOKEN`, so `gh` has no credential: the sandbox-wide token dropped above is gone from this
-    # namespace and nothing here brings it back. `gh pr create` and `gh pr comment` against this
-    # box's own repo work with it; against any other repo `gh` is unauthenticated, while git keeps
-    # reading through the helper.
-    #
-    # **A `GH_TOKEN` somebody set on purpose still wins.** A review crossing exports the owner's own
-    # token for one call (`fleet::credentials`) so that `gh` acts as the reviewer, and a person may
-    # export one by hand; overriding either would be skein quietly replacing a credential somebody
-    # chose. Nothing in this box is given a `GH_TOKEN` by skein any more, so any value present was
-    # set on purpose.
-    gh_real=$(command -v gh 2>/dev/null || true)
-    [ -n "$gh_real" ] && gh_real=$(readlink -e "$gh_real" 2>/dev/null || true)
-    # A box started from inside another box (a test run on a fleet box) finds that box's own shim
-    # here, and execing it would hand this box the outer box's token whenever this one has none.
-    # So the shim still goes over that path, and the binary behind it is what it execs (SKEIN-1342).
-    gh_exec="$gh_real"
-    if [ -n "$gh_real" ] && [ -f "$gh_real" ]; then
-      gh_inner=$(head -n 2 "$gh_real" 2>/dev/null | tr -d '\0' | sed -n 's/^skein_gh=//p')
-      [ -n "$gh_inner" ] && [ -f "$gh_inner" ] && gh_exec="$gh_inner"
-      unset gh_inner
-    fi
-    if [ -n "$gh_real" ] && [ -f "$gh_real" ]; then
-      # Same overlap trick as git's: the real binary is bound to a second path FIRST, because
-      # binding the shim over it shadows the very thing the shim has to exec.
-      # Both written beside their targets and renamed over them (SKEIN-1255).
-      open_new "$bin_at" gh.real && land_new =rw 2>/dev/null
-      open_new "$bin_at" gh || exit 1
-      {
-        printf '#!/bin/sh\n'
-        printf 'skein_gh=%q\n' "$root/bin/gh.real"
-        printf 'skein_gh_token=%q\n' "$own_token"
-        cat <<'GHSHIM'
+  # **`gh` reads the placed tokens on every call, by the same lookup as git** (SKEIN-1240,
+  # SKEIN-1601).
+  #
+  # The host rewrites the box's token files the moment a key is replaced in Settings
+  # (`gitgate::refresh_tokens`) and removes them when one is forgotten. The owner's decision on
+  # SKEIN-1240: `gh` uses a replaced key straight away, without reopening anything. So this shim,
+  # bound over the real `gh` exactly as the git shim below is bound over git, sets `GH_TOKEN` for
+  # each invocation and execs the real one. Which token is the credential helper's answer for the
+  # repository the call is about — the write token placed for it, else the read token of its
+  # owner, else the read-only token — so `gh` reads what this box's identity can read and writes
+  # where git can write, and the two never disagree about which file means what. The repository is
+  # the one `gh` itself would act on: `GH_REPO`, then `-R`/`--repo`, then a `gh api` path under
+  # `repos/<owner>/<name>`, then this directory's `origin`; else this box's own. With no answer
+  # it unsets `GH_TOKEN`, so `gh` has no credential: the sandbox-wide token dropped above is gone
+  # from this namespace and nothing here brings it back.
+  #
+  # **A `GH_TOKEN` somebody set on purpose still wins.** A review crossing exports the owner's own
+  # token for one call (`fleet::credentials`) so that `gh` acts as the reviewer, and a person may
+  # export one by hand; overriding either would be skein quietly replacing a credential somebody
+  # chose. Nothing in this box is given a `GH_TOKEN` by skein any more, so any value present was
+  # set on purpose.
+  gh_real=$(command -v gh 2>/dev/null || true)
+  [ -n "$gh_real" ] && gh_real=$(readlink -e "$gh_real" 2>/dev/null || true)
+  # A box started from inside another box (a test run on a fleet box) finds that box's own shim
+  # here, and execing it would hand this box the outer box's token whenever this one has none.
+  # So the shim still goes over that path, and the binary behind it is what it execs (SKEIN-1342).
+  gh_exec="$gh_real"
+  if [ -n "$gh_real" ] && [ -f "$gh_real" ]; then
+    gh_inner=$(head -n 2 "$gh_real" 2>/dev/null | tr -d '\0' | sed -n 's/^skein_gh=//p')
+    [ -n "$gh_inner" ] && [ -f "$gh_inner" ] && gh_exec="$gh_inner"
+    unset gh_inner
+  fi
+  if [ -n "$gh_real" ] && [ -f "$gh_real" ]; then
+    # Same overlap trick as git's: the real binary is bound to a second path FIRST, because
+    # binding the shim over it shadows the very thing the shim has to exec.
+    # Both written beside their targets and renamed over them (SKEIN-1255).
+    open_new "$bin_at" gh.real && land_new =rw 2>/dev/null
+    open_new "$bin_at" gh || exit 1
+    {
+      printf '#!/bin/sh\n'
+      printf 'skein_gh=%q\n' "$root/bin/gh.real"
+      printf 'skein_gh_helper=%q\n' "${SKEIN_FLEET_ROOT:-/boxes}/.skein/git-credential-skein"
+      printf 'skein_gh_own=%q\n' "${SKEIN_BOX_REPO-}"
+      # The directory itself, not `$SKEIN_GIT_TOKENS` at call time: a crossing does not carry that
+      # variable, and `gh` in a crossing must answer as it does in the session.
+      printf 'skein_gh_tokens=%q\n' "$SKEIN_GIT_TOKENS"
+      cat <<'GHSHIM'
 # A GH_TOKEN set on purpose (skein exports none in a scoped box): use it unchanged.
 [ -n "${GH_TOKEN-}" ] && exec "$skein_gh" "$@"
-# Otherwise the token the host has placed for this box's repository now, or none at all.
+# The repository this call is about, as gh would choose it; the box's own when nothing says.
+skein_gh_repo="${GH_REPO-}"
+if [ -z "$skein_gh_repo" ]; then
+  skein_gh_prev=''
+  for skein_gh_arg in "$@"; do
+    case "$skein_gh_prev" in -R | --repo) skein_gh_repo="$skein_gh_arg"; break ;; esac
+    case "$skein_gh_arg" in
+      --) break ;;
+      --repo=*) skein_gh_repo="${skein_gh_arg#--repo=}"; break ;;
+      -R?*) skein_gh_repo="${skein_gh_arg#-R}"; break ;;
+    esac
+    skein_gh_prev="$skein_gh_arg"
+  done
+fi
+if [ -z "$skein_gh_repo" ] && [ "${1-}" = api ]; then
+  for skein_gh_arg in "$@"; do
+    case "$skein_gh_arg" in
+      # `{owner}/{repo}` is gh's own placeholder for the current directory's repository.
+      repos/\{* | /repos/\{*) break ;;
+      repos/*/* | /repos/*/*)
+        skein_gh_arg="${skein_gh_arg#/}"; skein_gh_arg="${skein_gh_arg#repos/}"
+        skein_gh_repo="${skein_gh_arg%%[/?#]*}/$(printf '%s' "${skein_gh_arg#*/}" | sed 's#[/?#].*##')"
+        break ;;
+    esac
+  done
+fi
+[ -z "$skein_gh_repo" ] && skein_gh_repo=$(git remote get-url origin 2>/dev/null)
+[ -z "$skein_gh_repo" ] && skein_gh_repo="$skein_gh_own"
+# Down to owner/name: a URL, an scp-style remote, or HOST/OWNER/REPO. Another host has no token.
+case "$skein_gh_repo" in
+  https://github.com/* | http://github.com/*) skein_gh_repo="${skein_gh_repo#*://github.com/}" ;;
+  ssh://git@github.com/*) skein_gh_repo="${skein_gh_repo#ssh://git@github.com/}" ;;
+  git@github.com:*) skein_gh_repo="${skein_gh_repo#git@github.com:}" ;;
+  github.com/*) skein_gh_repo="${skein_gh_repo#github.com/}" ;;
+  *://* | *@*:* | */*/*) skein_gh_repo='' ;;
+esac
+skein_gh_repo="${skein_gh_repo%.git}"
 GH_TOKEN=''
-[ -r "$skein_gh_token" ] && GH_TOKEN=$(cat "$skein_gh_token" 2>/dev/null)
+case "$skein_gh_repo" in
+  */*)
+    [ -x "$skein_gh_helper" ] && GH_TOKEN=$(printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' \
+      "$skein_gh_repo" | SKEIN_GIT_TOKENS="$skein_gh_tokens" "$skein_gh_helper" get 2>/dev/null \
+      | sed -n 's/^password=//p') ;;
+esac
+unset skein_gh_repo skein_gh_prev skein_gh_arg
 if [ -n "$GH_TOKEN" ]; then
   export GH_TOKEN
 else
@@ -3530,12 +3577,11 @@ else
 fi
 exec "$skein_gh" "$@"
 GHSHIM
-      } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
-      binds+=(--ro-bind "$gh_exec" "$root/bin/gh.real")
-      binds+=(--ro-bind-fd "$new_fd" "$gh_real")
-    fi
-    unset own_token gh_real gh_exec
+    } >&"$new_fd" && land_new 755 keep || { drop_new; exit 1; }
+    binds+=(--ro-bind "$gh_exec" "$root/bin/gh.real")
+    binds+=(--ro-bind-fd "$new_fd" "$gh_real")
   fi
+  unset gh_real gh_exec
 
   # The forwarded agent is account-wide, so leaving it reachable would undo all of the above: any
   # box could sign for any repository the host's key reaches. Unsetting the variable is not enough —

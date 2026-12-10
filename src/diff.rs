@@ -157,22 +157,78 @@ pub struct Unpushed {
     pub commits: u64,
     /// Paths `git status` lists — staged, unstaged or untracked.
     pub changes: u64,
+    /// Entries in `git stash list`: work set aside that no branch holds, and no remote either.
+    pub stashes: u64,
 }
 
-/// Shell that prints [`Unpushed`]'s two numbers, one a line, and nothing at all when git cannot
+/// Shell that prints [`Unpushed`]'s three numbers, one a line, and nothing at all when git cannot
 /// answer — so a checkout git cannot read is "could not ask", never "nothing to lose".
 pub(crate) const UNPUSHED_SCRIPT: &str =
     "cd \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\" || exit 1; \
      c=\"$(git rev-list --count --branches --not --remotes 2>/dev/null)\" || exit 1; \
      s=\"$(git status --porcelain 2>/dev/null)\" || exit 1; \
-     printf '%s\\n%s\\n' \"$c\" \"$(printf '%s' \"$s\" | grep -c .)\"";
+     k=\"$(git stash list 2>/dev/null)\" || exit 1; \
+     printf '%s\\n%s\\n%s\\n' \"$c\" \"$(printf '%s' \"$s\" | grep -c .)\" \"$(printf '%s' \"$k\" | grep -c .)\"";
 
-/// [`UNPUSHED_SCRIPT`]'s answer, or `None` when it is not two numbers.
+/// [`Unpushed`] for a checkout read from OUTSIDE its box — a stopped box's tree, from the fleet's
+/// side (SKEIN-1596) — without running a byte of the box's own git config.
+///
+/// [`in_box_lines`] says why git is never pointed at a box's tree from here: the tree's `.git/config`
+/// is the box's to write, and `git status` there runs its `core.fsmonitor` and the
+/// `filter.<x>.clean` its `.gitattributes` names, with skein's reach. So git is not pointed at that
+/// `.git` at all. It runs on a scratch repository of skein's own: its config is `git init`'s, with
+/// no system or global file, and the box's repository reaches it only as data — the refs, their
+/// logs, `HEAD`, the index and `info/exclude` copied in as plain files (regular files only, so a
+/// link the box planted is not followed), and the box's objects as an alternate. A filter the
+/// box's `.gitattributes` names then has no definition, and an undefined driver runs nothing.
+/// Submodules are not entered, since each has a config of its own.
+///
+/// Anything it cannot read the box's way says so on stderr and prints nothing: a reftable, a `.git`
+/// that is a file or a link, a `HEAD` that names no commit. Never "0 and 0" for a checkout it
+/// could not see.
+pub(crate) fn checkout_unpushed_script(tree: &str) -> String {
+    format!(
+        r#"t={tree}; g="$t/.git"
+plain() {{ [ -f "$1" ] && [ ! -L "$1" ]; }}
+{{ [ -d "$g" ] && [ ! -L "$g" ]; }} || {{ echo "$t has no .git directory skein can read" >&2; exit 1; }}
+[ ! -e "$g/reftable" ] || {{ echo "its refs are kept as a reftable, which skein does not read from outside the box" >&2; exit 1; }}
+{{ plain "$g/HEAD" && plain "$g/index"; }} || {{ echo "$g has no HEAD or index skein can read" >&2; exit 1; }}
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_NAMESPACE
+s="$(mktemp -d)" || exit 1
+trap 'rm -rf "$s"' EXIT
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME="$s"
+git init -q --template= "$s/w" || exit 1
+d="$s/w/.git"
+cd "$g" || exit 1
+find refs logs/refs -type f 2>/dev/null | while IFS= read -r f; do mkdir -p "$d/${{f%/*}}" && cat "$f" > "$d/$f" || exit 1; done || exit 1
+mkdir -p "$d/info" || exit 1
+for f in HEAD packed-refs index info/exclude; do if plain "$f"; then cat "$f" > "$d/$f" || exit 1; fi; done
+mkdir -p "$d/objects/info" && printf '%s
+' "$g/objects" > "$d/objects/info/alternates" || exit 1
+export GIT_DIR="$d" GIT_WORK_TREE="$t"
+cd "$t" || exit 1
+git rev-parse -q --verify HEAD >/dev/null || {{ echo "its HEAD names no commit skein can read" >&2; exit 1; }}
+c="$(git rev-list --count --branches --not --remotes)" || exit 1
+w="$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null --no-optional-locks status --porcelain --ignore-submodules=all)" || exit 1
+k=0
+if git rev-parse -q --verify refs/stash >/dev/null; then k="$(git rev-list --walk-reflogs --count refs/stash)" || exit 1; fi
+printf '%s
+%s
+%s
+' "$c" "$(printf '%s' "$w" | grep -c .)" "$k"
+"#,
+        tree = sh_quote(tree),
+    )
+}
+
+/// [`UNPUSHED_SCRIPT`]'s and [`checkout_unpushed_script`]'s answer, or `None` when it is not three
+/// numbers.
 pub(crate) fn parse_unpushed(lines: &[String]) -> Option<Unpushed> {
     match lines {
-        [c, s] => Some(Unpushed {
+        [c, s, k] => Some(Unpushed {
             commits: c.parse().ok()?,
             changes: s.parse().ok()?,
+            stashes: k.parse().ok()?,
         }),
         _ => None,
     }
@@ -423,21 +479,120 @@ mod tests {
         git(&["commit", "-q", "-m", "tracked"]);
         git(&["update-ref", "refs/remotes/origin/other", "HEAD"]);
         git(&["commit", "-q", "--allow-empty", "-m", "three"]);
+        fs::write(dir.join("stashed.txt"), "set aside\n").unwrap();
+        git(&["stash", "push", "-q", "--include-untracked"]);
         fs::write(dir.join("tracked.txt"), "edited\n").unwrap();
         fs::write(dir.join("new.txt"), "new\n").unwrap();
 
-        assert_eq!(
-            parse_unpushed(&run(&dir)),
-            Some(Unpushed {
-                commits: 3,
-                changes: 2
-            })
-        );
+        let want = Some(Unpushed {
+            commits: 3,
+            changes: 2,
+            stashes: 1,
+        });
+        assert_eq!(parse_unpushed(&run(&dir)), want);
+        // The same checkout read from outside it, the way a stopped box's is (SKEIN-1596): the
+        // same three numbers, or the person is told different things about one tree depending on
+        // whether the box happens to be running.
+        assert_eq!(parse_unpushed(&from_outside(&dir)), want);
 
         let not_git = tempdir();
         assert_eq!(run(&not_git), Vec::<String>::new());
+        assert_eq!(from_outside(&not_git), Vec::<String>::new());
         assert_eq!(parse_unpushed(&[]), None);
         assert_eq!(parse_unpushed(&["x".into(), "1".into()]), None);
+        assert_eq!(parse_unpushed(&["1".into(), "1".into()]), None);
+    }
+
+    /// [`checkout_unpushed_script`] run with `sh`, as the fleet side runs it, its stdout's lines.
+    fn from_outside(tree: &std::path::Path) -> Vec<String> {
+        let out = std::process::Command::new("sh")
+            .args(["-c", &checkout_unpushed_script(&tree.display().to_string())])
+            .output()
+            .expect("sh runs");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// **Reading a stopped box's checkout from outside runs none of the box's git config**
+    /// (SKEIN-1596, under SKEIN-1252's rule). The box wrote a `core.fsmonitor` and a clean filter
+    /// that `.gitattributes` names on every file, and edited a tracked file without changing its
+    /// size, so `git status` has to hash it — through the filter, if the box's config is read.
+    ///
+    /// What would make this fail: the script pointing git at the box's own `.git` (each program
+    /// then leaves its marker — checked below, by running the in-box script on the same tree,
+    /// which is the proof the fixture would catch it), or a stash, a branch or the edit read as
+    /// nothing because the scratch repository did not get the refs or the index.
+    #[test]
+    fn a_checkout_read_from_outside_its_box_runs_none_of_the_box_s_git_config() {
+        use std::process::Command;
+        let dir = tempdir();
+        let marks = tempdir();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&*dir)
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@t"]);
+        git(&["config", "user.name", "t"]);
+        fs::write(dir.join("tracked.txt"), "aaa\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let mark = |what: &str| {
+            format!(
+                "touch {}",
+                sh_quote(&marks.join(what).display().to_string())
+            )
+        };
+        git(&["config", "core.fsmonitor", &mark("fsmonitor")]);
+        git(&[
+            "config",
+            "filter.box.clean",
+            &format!("{}; cat", mark("filter")),
+        ]);
+        git(&["config", "filter.box.process", &mark("process")]);
+        fs::write(dir.join(".gitattributes"), "* filter=box\n").unwrap();
+        // Same size, later mtime: only hashing the file can tell it changed.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(dir.join("tracked.txt"), "bbb\n").unwrap();
+
+        let said = from_outside(&dir);
+        let ran: Vec<_> = fs::read_dir(&*marks)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert!(
+            ran.is_empty(),
+            "the box's own git config ran from outside it: {ran:?}"
+        );
+
+        assert_eq!(
+            parse_unpushed(&said),
+            Some(Unpushed {
+                commits: 1,
+                changes: 2,
+                stashes: 0,
+            }),
+            "the edit and .gitattributes are the two changes, and `main` the one commit no remote has"
+        );
+        // Non-vacuity: the same tree read the box's way runs its config, so the fixture above
+        // would catch a script that read it.
+        Command::new("sh")
+            .args(["-c", UNPUSHED_SCRIPT])
+            .current_dir(&*dir)
+            .output()
+            .expect("sh runs");
+        assert!(
+            fs::read_dir(&*marks).unwrap().flatten().next().is_some(),
+            "the box's config never runs even in the box, so this test proves nothing"
+        );
     }
 
     // The scripts the box runs for the takeover brief, run here with real git in a scratch repo:
