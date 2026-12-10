@@ -596,10 +596,6 @@ impl Period {
     fn holds(&self, day: &str) -> bool {
         self.from.as_deref().is_none_or(|f| day >= f) && self.to.as_deref().is_none_or(|t| day <= t)
     }
-
-    fn is_all(&self) -> bool {
-        self.from.is_none() && self.to.is_none()
-    }
 }
 
 /// The repo a box belongs to, by id.
