@@ -488,7 +488,7 @@ opposite of that first sentence — *"a local filesystem path is a valid remote,
 server anywhere still works: skein fetches from your path"* — which is a fact about git and not one
 about skein. `registrable_source` (`src/repos/source.rs:28`) requires a scheme and accepts `https://`,
 `http://`, `ssh://` and `git@host:` only; `add_repo` refuses everything else before it clones
-anything (`src/repos/add.rs:108`).
+anything (`src/repos/add.rs:106`).
 
 What is lost, precisely: **a repo with no server anywhere cannot be registered at all**, and with it
 goes the visibility of uncommitted work that adopting a checkout in place used to give. You commit
@@ -1458,8 +1458,8 @@ other way and a still earlier one claimed the rest waited on the split; neither 
 
 
 2. **The cover is an inversion, derived from the fleet's mount set.** Not from one root: a repo's
-   `store` is an **arbitrary host path chosen at repo-add time** — `--store` takes one and keeps it
-   (`src/repos/add.rs:90`) — so a rule written over the state root alone never reaches
+   `store` is an **arbitrary host path chosen at repo-add time** — the old `--store` took one, and
+   a repo added with it keeps it (`Repo::store`; SKEIN-1607 took the flag) — so a rule written over the state root alone never reaches
    `/home/you/code/thing`. This used to name a second such path, `repo.work`, the host checkout of a
    repo adopted in place; there is no `work` field on `Repo` and no adopted repo to have one (§6),
    and the argument survives its loss intact, because one arbitrary path is enough to defeat a rule

@@ -73,8 +73,8 @@ What you *optionally* add is your own project content:
                    here is.
     hooks/         your own hook scripts, if you reference them from settings.json.
     ../shared-home/  durable project working files, exposed as $HOME/shared in every
-                   box. BESIDE this folder, not in it. (A store kept elsewhere with --store keeps it here, as
-                   shared-home/.) Real $HOME remains box-private. Writes are live across the
+                   box. BESIDE this folder, not in it. (A store kept elsewhere with the
+                   old --store keeps it here, as shared-home/.) Real $HOME remains box-private. Writes are live across the
                    repo's boxes; coordinate concurrent edits (last-writer-wins).
     shared-paths.txt   one repo-relative path per line of GITIGNORED files the box
                    needs (CLAUDE.md, .env, local config, …). A --clone carries only

@@ -1037,13 +1037,6 @@
   .ar-derived { font-family:var(--mono); font-size:11px; color:var(--faint); min-height:14px; }
   .bs-actions { display:flex; gap:8px; flex-wrap:wrap; }
   .ar-derived b { color:var(--accent); font-weight:600; }
-  /* The one command this dialog names, for the capability it no longer offers as a field
-     (SKEIN-535). Built from `.noauth-c`, the page's existing "run this instead" block, and pitched
-     a step quieter: 11px and `--text-2` rather than 12px and `--text`, so it reads as a command
-     without outranking the field labels it sits under. */
-  .ar-cmd { font-family:var(--mono); font-size:11px; color:var(--text-2); background:var(--bg);
-            border:1px solid var(--line); border-radius:4px; padding:6px 8px; margin:5px 0 0;
-            overflow-x:auto; white-space:pre; }
   /* The dialog grew past "paste a URL", so it needs a seam: everything above is how the repo is
      fetched, everything below is what it carries once it exists. */
   .ar-sec { margin-top:8px; padding-top:11px; border-top:1px solid var(--line); font-size:11px;

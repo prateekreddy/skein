@@ -18,7 +18,7 @@ pub struct Repo {
     /// so the field and its machinery are gone rather than left as a thing that only ever
     /// apologised.
     pub source: String,
-    pub store: String, // host shared store, `repos/<id>/store/data` unless `--store` chose one
+    pub store: String, // host shared store, `repos/<id>/store/data` unless the old `--store` chose one
     /// The branch a new box of this repo starts from. Empty ⇒ whatever the remote calls its own
     /// default.
     ///

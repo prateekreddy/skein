@@ -1045,13 +1045,6 @@
   .ar-derived { font-family:var(--mono); font-size:11px; color:var(--faint); min-height:14px; }
   .bs-actions { display:flex; gap:8px; flex-wrap:wrap; }
   .ar-derived b { color:var(--accent); font-weight:600; }
-  /* The one command this dialog names, for the capability it no longer offers as a field
-     (SKEIN-535). Built from `.noauth-c`, the page's existing "run this instead" block, and pitched
-     a step quieter: 11px and `--text-2` rather than 12px and `--text`, so it reads as a command
-     without outranking the field labels it sits under. */
-  .ar-cmd { font-family:var(--mono); font-size:11px; color:var(--text-2); background:var(--bg);
-            border:1px solid var(--line); border-radius:4px; padding:6px 8px; margin:5px 0 0;
-            overflow-x:auto; white-space:pre; }
   /* The dialog grew past "paste a URL", so it needs a seam: everything above is how the repo is
      fetched, everything below is what it carries once it exists. */
   .ar-sec { margin-top:8px; padding-top:11px; border-top:1px solid var(--line); font-size:11px;
@@ -1786,20 +1779,10 @@
            nothing for any repo already added. The runtime is one fleet default plus a pick per box,
            in the New box dialog. -->
       <!-- **No shared-data folder field here** (SKEIN-535). It took an absolute host path and sent
-           it as `store`, and the server scaffolded a whole `.claude` tree wherever it pointed —
-           anywhere on the host, for anyone holding the API token that is printed into every cockpit
-           URL. `POST /api/repos` refuses `store` outright now, so a field offering one would be the
-           SKEIN-588/806 shape again: the dialog offering what the server refuses. Adopting a store
-           you already have is CLI-only and deliberate — `skein add <git-url> --store <path>` runs as
-           the person, on the host, rather than as a request carrying a token that is on screen.
-
-           **The command is printed rather than merely not offered.** Deleting the field removed the
-           only place a person could learn that adopting a store is still possible at all, and a
-           capability that is withdrawn in silence reads as a capability that is gone. The 400 says
-           the same sentence, but only to somebody who has already found a way to send `store`;
-           this says it to the person who was about to look for the field. -->
-      <div class="ar-derived">the repo's store — memory + mailbox shared live across this repo's boxes. skein scaffolds one under <code>~/.skein/repos</code>. To adopt a store you already have, from the host:</div>
-      <pre class="ar-cmd">skein add &lt;git-url&gt; --store &lt;path&gt;</pre>
+           it as `store`, and the server scaffolded a whole `.claude` tree wherever it pointed.
+           `POST /api/repos` refuses `store`, and adopting a store you already have is gone from
+           the CLI too (`--store`, SKEIN-1607): a repo's store is always skein's own. -->
+      <div class="ar-derived">the repo's store — memory + mailbox shared live across this repo's boxes. skein scaffolds one under <code>~/.skein/repos</code>.</div>
 
       <!-- Everything else a repo carries, set here rather than found later on its card. All but the
            token are applied *after* the clone lands, because they key on the repo's id and there
@@ -10249,8 +10232,8 @@ function submitAddRepo() {
     if (secs === 240) arSetMsg("still cloning — this gives up at 5 minutes.", "warn");
   }, 1000);
   const settle = () => { clearInterval(tick); go.disabled = false; };
-  // No `store`: the route refuses one outright (SKEIN-535), and adopting an existing store is a
-  // CLI-only affordance now — `skein add <git-url> --store <path>`.
+  // No `store`: the route refuses one outright (SKEIN-535), and no add takes a store any more
+  // (SKEIN-1607): a repo's store is always skein's own.
   //
   // **The token goes with the clone, not after it** (SKEIN-1231). It used to be stored by
   // `arApplySettings` once the add had returned, so a private repo's clone ran with no credential,

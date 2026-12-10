@@ -656,8 +656,9 @@ depends_on = ["mailbox", "repos", "sbx", "util"]
 #
 # `fleet` for one question, SKEIN-943: would the fleet mount this store? `add_repo` asks
 # `fleet::volume_exposure` — the very predicate `fleet_mounts` filters with — before it writes a
-# store, so `skein add --store ~/.skein/thing` is refused while a person can still act on it instead
-# of registering a repo whose boxes silently come up with no store. A copy of the rule in `repos`
+# store, so a store the fleet would not mount (once `skein add --store ~/.skein/thing`, before
+# SKEIN-1607 took the flag) is refused while a person can still act on it instead of registering a
+# repo whose boxes silently come up with no store. A copy of the rule in `repos`
 # would have avoided the edge and reintroduced the defect, which was two rules drifting. `fleet` is
 # already in the eighteen-module component with `repos`, so the knot does not grow.
 #

@@ -1020,7 +1020,7 @@ mod tests {
         assert!(
             !body.contains("store"),
             "the add-a-repo form sends `store` again, and POST /api/repos refuses it (SKEIN-535) — \
-             adopting an existing store is `skein add --store <path>` from the CLI now: {{{body}}}"
+             a repo's store is always skein's own: {{{body}}}"
         );
         // **The exact shape, because a key is not a value.** `body.contains("source")` cannot tell
         // `{ source }` from `{ src: source }` — the second sends the field under a name the server

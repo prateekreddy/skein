@@ -2670,7 +2670,7 @@ unset repo_cache_at repo_cache
 # path into what it installs (a rustup link, a uv tool's venv, an npm bin's shebang) needs.
 #
 # The repo is the store's: `repos/<id>/store/data`, the shape `store/shared-home` is read from
-# above. A store kept elsewhere by `skein add --store` names no repo id any box shares, so its boxes
+# above. A store kept elsewhere by the old `skein add --store` names no repo id any box shares, so its boxes
 # get no area and keep their own tools and caches. Both directories are made here, at fleet scope,
 # and the area is then held open and checked through the descriptor, as the box's own directories
 # are (SKEIN-1287): a real directory owned by this uid, at exactly the path it is named by. Anything

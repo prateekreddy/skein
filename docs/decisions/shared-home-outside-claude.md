@@ -4,7 +4,7 @@
 box links `$HOME/shared` to is `$SKEIN_HOME/repos/<id>/store/shared-home`: a sibling of `.claude`,
 not `store/.claude/shared-home`. skein moves an existing one across once, when it next prepares the
 store. It refuses rather than merges when both places hold files, and it never follows a link at
-either place. A store of any other shape, which only `skein add --store` makes, keeps its shared
+either place. A store of any other shape, which only the old `skein add --store` made (gone since SKEIN-1607), keeps its shared
 files inside itself, as before.
 
 **Since SKEIN-1330** the store itself is no longer named `.claude`: it is `store/data`, beside

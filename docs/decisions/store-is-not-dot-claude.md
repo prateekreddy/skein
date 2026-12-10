@@ -59,7 +59,7 @@ rename the directory to `store/data` and rewrite the `store` value, both or neit
 as SKEIN-1324's move: only the old one there → `rename`; only the new one → already done; both and
 the old one empty → remove the empty one; both with files → refused, naming both, nothing moves and
 the record keeps the old path; a link or a non-directory at either place → refused and never
-followed. A rename, never a copy. A store of any other shape (`skein add --store`) is the person's
+followed. A rename, never a copy. A store of any other shape (the old `skein add --store`, gone since SKEIN-1607) is the person's
 own directory and is not renamed — it is an open question below.
 
 **A box that has not restarted.** A covered box keeps working and loses nothing: its store is a

@@ -66,7 +66,7 @@ fn main() {
         "ls" | "status" => cmd_ls(),
         "add" => match rest.first() {
             Some(src) => cmd_add(src, &rest[1..]),
-            None => Err("usage: skein add <git-url> [--id <id>] [--store <path>]".into()),
+            None => Err("usage: skein add <git-url> [--id <id>]".into()),
         },
         "repos" => cmd_repos(),
         "remove" | "rm" => match rest.first() {
@@ -246,10 +246,8 @@ $SKEIN_SHARED/sandboxes.json\n  \
     );
 }
 
-/// `skein add <git-url> [--id <id>] [--store <shared-data-folder>]` — register
-/// a repo so skein can launch + observe boxes for it with zero repo-side setup. `--store` points the
-/// repo at an existing shared `.claude` folder (e.g. thing's `skein-shared/.claude`) so its
-/// memory/skills/mailbox/statusline are live across the repo's boxes; omit it to let skein manage one.
+/// `skein add <git-url> [--id <id>]` — register a repo so skein can launch + observe boxes for it
+/// with zero repo-side setup. skein makes and manages the repo's store, under its own home.
 fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
     let id = flag(opts, "--id");
     // Refused rather than ignored: a flag that is accepted and then does nothing tells the person
@@ -262,8 +260,17 @@ fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
                 .into(),
         );
     }
-    let store = flag(opts, "--store");
-    let repo = skein::repos::add_repo(source, id.as_deref(), store.as_deref())?;
+    // `--store` pointed a new repo at a store kept elsewhere, and went with the owner's product
+    // review (SKEIN-1607). Refused for `--agent`'s reason: ignored, the person would believe their
+    // store was adopted.
+    if opts.iter().any(|a| a == "--store") {
+        return Err(
+            "a repo's store is always skein's own now, under its home: leave out --store and \
+             skein makes one. A repo added with --store before keeps the store it has."
+                .into(),
+        );
+    }
+    let repo = skein::repos::add_repo(source, id.as_deref())?;
     println!("{BOLD}added{RESET} {CYAN}{}{RESET}", repo.id);
     println!("  {DIM}source{RESET}  {}", repo.source);
     println!(
@@ -1130,9 +1137,9 @@ fn cmd_doctor() -> Result<(), String> {
         //
         // **Mounts are fixed at create**, and no verb adds one to a sandbox that already exists
         // (`sbx --help`). So a fleet made with a shorter line than this
-        // cannot be repaired, and a repo whose store is outside `~/.skein` — `skein add <git-url>
-        // --store …` — is invisible to every box until the sandbox is destroyed and remade. That
-        // failure reads as a broken box rather than a missing mount, which is why the line is
+        // cannot be repaired, and a repo whose store is outside `~/.skein` — which the old
+        // `skein add --store` could make — is invisible to every box until the sandbox is
+        // destroyed and remade. That failure reads as a broken box rather than a missing mount, which is why the line is
         // printed rather than described (SKEIN-462).
         //
         // Rendered by `Act::Create::command`, the same function the warden prompt uses, so what is

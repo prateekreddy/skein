@@ -740,7 +740,7 @@ mod tests {
             why.contains("already a repo that lives only on this machine"),
             "{why}"
         );
-        let why = add_repo("https://github.com/acme/notes.git", Some("notes"), None)
+        let why = add_repo("https://github.com/acme/notes.git", Some("notes"))
             .expect_err("a remote was added over a machine-only repo");
         assert!(why.contains("lives only on this machine"), "{why}");
         assert_eq!(in_bare(&master, &["rev-parse", "main"]), first);

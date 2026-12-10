@@ -62,7 +62,7 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
         // The mount set the launcher cannot learn for itself, and the two paths out of it this box
         // is entitled to. The launcher covers every mount and binds these back — an inversion, not
         // a list of things to hide, because a repo's `store` is an arbitrary host path chosen at
-        // repo-add time (`--store` takes one) and no rule written over one root reaches
+        // repo-add time (the old `--store` took one, and such a store still mounts) and no rule written over one root reaches
         // `/home/you/code/thing`.
         //
         // Empty when there is no repo for this box, and that is the safe direction: the box gets a

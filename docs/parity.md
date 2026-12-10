@@ -300,7 +300,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   **The forward survives the move; only the key file does not.** See §7.
 - CLI: `ls`/`status` (**the default command**), `add`, `repos`, `remove`/`rm`, `doctor`, `shared`
   (including `shared import <box> [--include] [--apply]`), `start`, `login`, `resize`, `attach`,
-  `version`, `help`; flags `--branch --agent --attach --handoff --id --store --include --apply
+  `version`, `help`; flags `--branch --agent --attach --handoff --id --include --apply
   --disk --drop-docker --version/-v --help/-h`.
 - **`--drop-docker`**: resize *refuses* rather than warns when Docker holds unpushed images, and
   refuses on "could not ask" too.
@@ -404,7 +404,7 @@ describe a replacement — "a local filesystem path is a valid git remote, so a 
 still works: skein clones it into the mirror and fetches from your path" — and that replacement was
 never built. It is true of git and false of skein. `registrable_source` (`src/repos/source.rs:28`) requires
 a scheme, accepting only `https://`, `http://`, `ssh://` and `git@host:`, and `add_repo` refuses
-everything else before it clones anything (`src/repos/add.rs:108`), in the words *"is a path, and skein
+everything else before it clones anything (`src/repos/add.rs:106`), in the words *"is a path, and skein
 registers repos by remote"*.
 
 So the cost is larger than the old entry admitted, and it is stated here rather than in the future
@@ -763,17 +763,18 @@ every cockpit URL, which makes it a privilege question rather than an open door.
 The route refuses `store` outright rather than bounding it, and `$SKEIN_HOME` is the wrong bound:
 `fleet::volume_exposure` already declines to *mount* a store under `$SKEIN_HOME` unless it is
 under `repos/` or `boxes/`, so a bounded route would have registered repos whose boxes silently come
-up with no store (SKEIN-943). The CLI asks that same predicate now: `add_repo` refuses a `--store`
-the fleet would not mount, before it writes anything (`src/repos/add.rs`, `store_refusal`). Refused rather than ignored, too — serde drops an unknown field, so
+up with no store (SKEIN-943). `add_repo` asks that same predicate of the store it makes, before it
+writes anything (`src/repos/add.rs`, `store_refusal`). Refused rather than ignored, too — serde drops an unknown field, so
 deleting it from `AddRepoReq` would have let a request naming a store succeed while quietly getting
 skein's own.
 
 What is lost, in the user's terms: **adopting an existing store is no longer something you can do
-from a browser.** It is not lost outright — `skein add <git-url> --store <path>` still does it, and
-runs as the person on their own host rather than as a request carrying a token that is on screen.
-Both dialogs now print that command where the field used to be, because the field was the only place
-anybody could learn the capability exists, and a capability withdrawn in silence reads as one that
-is gone.
+from a browser.** For a while the CLI kept it, as `skein add <git-url> --store <path>`, and both
+dialogs printed that command where the field used to be. The owner's product review then dropped
+`--store` too (2026-11-24, A1; rebuild plan 2.10, SKEIN-1607): `skein add --store` is refused with
+the reason, both dialogs say only that skein scaffolds the store, and **a repo's store is always
+skein's own**. A repo registered with a store elsewhere before that keeps it: everything that
+mounts a store reads `Repo::store`, so only the way to make a new one went.
 
 **Two smaller things go with it, listed so neither is read as an oversight.** `/v2` no longer probes
 a typed path at all: `GET /api/path` answered the shared-data folder field and only that one there —
@@ -815,7 +816,7 @@ Three verdicts, and the middle one is the load-bearing one:
 | §7 entry | at `/v2` | how it is known |
 |---|---|---|
 | Adopt-in-place is removed, and nothing replaced it | **holds** | it was a surface question after all, and this row said it was not: both boards invited a path and both have stopped. `/v2`'s setup hint asserted "a local path is a valid git remote, so it works" and its source field was wired to the path resolver, which answered a typed directory with a green `found: folder` while the server refused that same source on submit. The hint now reads "The repo's git URL"; the probe is gone from the source field (SKEIN-588, SKEIN-806) — and gone from `/v2` altogether, since the store field it was kept for went with SKEIN-535 |
-| Pointing a repo at a store you already have is CLI-only | **holds** | the field is gone from both boards and neither sends `store`; `src/cockpit.rs`'s setup test asserts `/v2` does not, and `tests/ui/onboarding.mjs` asserts `/` has no `#ar-store` and still names `skein add --store` so the capability is discoverable. The route refuses the field for either of them |
+| Pointing a repo at a store you already have is gone | **holds** | the field is gone from both boards and neither sends `store`; `src/cockpit.rs`'s setup test asserts `/v2` does not, and `tests/ui/onboarding.mjs` asserts `/` has no `#ar-store` and no `skein add --store`. The route refuses the field, and the CLI refuses the flag (`tests/server/requests.rs`, `a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written`) |
 | Foreign sandbox display | **holds** | `/v2` reads `/api/queue`, whose rows are boxes, pull requests and setup faults (`queue::Source`). There is no sandbox row and no `foreign:` term in the page |
 | `/api/pick-path` and Browse | **holds, and gone from `/` too** | no path is picked, and none is probed any more. `GET /api/path` is deleted (SKEIN-947): it answered for the sandbox's filesystem, and the last field it served, the SSH key path, named a file on the host. `/v2` lost its path field with SKEIN-535 and `/` lost its own with SKEIN-947, and one test asserts that neither board asks. `pick-path` is not referenced by either page, and one test asserts that of both. SKEIN-106 moved `/`'s three Browse buttons to the same typed path and deleted the route, the handler and `health::pick_path` — it popped the *host's* native dialog, which needs a display the in-fleet skein does not have, and it was already unusable over Tailscale where the advice was "keep typing" |
 | The host ssh-agent path | not a surface question | a credential path, not a screen |

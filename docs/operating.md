@@ -437,7 +437,7 @@ the box's **next start**, because a credential is placed as the box comes up.
 Every managed box exposes the repo's durable working-data directory at
 `/home/agent/shared` (`$HOME/shared`). Its canonical host location is
 `~/.skein/repos/<id>/store/shared-home/`, beside the store (`store/data`) rather than inside it. A
-store kept elsewhere with `--store` keeps it at `<store>/shared-home/`. Writes are visible live in
+store kept elsewhere with the old `--store` (gone since SKEIN-1607) keeps it at `<store>/shared-home/`. Writes are visible live in
 every box for that repo; concurrent edits use ordinary filesystem/last-writer-wins semantics. A box
 writes it without a prompt: it is in the box's `permissions.additionalDirectories`.
 
@@ -474,7 +474,7 @@ written and where it leads, in auto mode and with `--add-dir` alike. Each repo's
 surfaced file asked. It is `store/data` now (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`).
 
 - **When it moves.** At the next start of `skein-server`, by a rename, and `repos.json`'s `store`
-  with it. A store kept elsewhere with `--store` is yours and is not renamed.
+  with it. A store kept elsewhere with the old `--store` is yours and is not renamed.
 - **If it refuses.** Both `store/.claude` and `store/data` holding files, or a link at either name,
   is refused, the server log names both paths, and the repo keeps `store/.claude` and works as it
   did. Move what you want to keep into `store/data`, remove `store/.claude`, and restart the server.

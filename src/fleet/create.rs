@@ -8,7 +8,7 @@ use super::*;
 /// `shell` rather than an agent: nothing runs in the sandbox itself — every agent runs inside a box's
 /// namespace, started by `box-session.sh`. The mounts are [`fleet_mounts`]: `~/.skein/repos`, the
 /// *parent* of every managed repo's store, so adding one later needs no recreate — plus any store
-/// `--store` put outside it. A box's checkout is not mounted at all, because boxes clone from the
+/// the old `--store` put outside it. A box's checkout is not mounted at all, because boxes clone from the
 /// remote onto VM-local disk (measured ~5× faster to write and ~14× faster to read than a virtiofs
 /// mount, which matters for a build).
 ///
@@ -256,9 +256,9 @@ pub fn create_env() -> Vec<(String, String)> {
 /// Every host directory the fleet sandbox must be able to see.
 ///
 /// [`fleet_workspace`] covers repos skein manages, whose mirror and store both live under it. It
-/// does **not** cover a store kept somewhere else — `skein add <git-url> --store …` still takes any
-/// path for the store, even though the repo itself must now be a remote (`registrable_source`).
-/// Such a store sits anywhere on the host, so it is mounted explicitly or the box cannot read it,
+/// does **not** cover a store kept somewhere else — the old `skein add <git-url> --store …` took any
+/// path for the store, and a repo added that way keeps it (SKEIN-1607). Such a store sits anywhere
+/// on the host, so it is mounted explicitly or the box cannot read it,
 /// and provisioning fails for a reason that reads as a skein bug rather than a missing mount.
 ///
 /// Deduped against the workspace, and against each other: mounting a path twice is not obviously
@@ -315,8 +315,9 @@ pub fn fleet_mounts() -> Vec<String> {
 /// and this asks the allow-list question rather than the deny-list one, so a secret written
 /// tomorrow at a path nobody thought to add here is private without anybody adding it.
 ///
-/// Three shapes are refused, and all three are reachable with `skein add`, whose `--store` and
-/// local-path arguments are host paths a person types:
+/// Three shapes are refused, and all three were reachable with `skein add`, whose old `--store`
+/// and local-path arguments were host paths a person typed, and are still in a `repos.json` written
+/// then:
 ///
 ///   * the volume root itself — `--store ~/.skein`;
 ///   * anything *containing* it — `--store ~`, or `/`, which mounts the volume as a side effect of
@@ -327,9 +328,10 @@ pub fn fleet_mounts() -> Vec<String> {
 /// Refusing costs that repo's boxes their store, loudly, at provisioning. Mounting it costs the
 /// fleet every credential it has, silently.
 ///
-/// **And `skein add --store` asks this same question, at the moment a person can still act on the
-/// answer** (SKEIN-943). It used to accept any absolute path and scaffold a store there, so `--store
-/// ~/.skein/thing` succeeded and every box of that repo then came up with no store, looking healthy.
+/// **And `skein add` asks this same question of the store it makes** (SKEIN-943, from when
+/// `--store` could name any path). It used to accept any absolute path and scaffold a store
+/// there, so `--store ~/.skein/thing` succeeded and every box of that repo then came up with no
+/// store, looking healthy.
 /// Two copies of this rule would drift, which is the defect's whole shape, so there is one and both
 /// sides call it; `None` means mountable.
 ///
@@ -1384,7 +1386,7 @@ mod tests {
 
     // A repo skein manages keeps its mirror and its store under the one mounted workspace, and that
     // is the case the design was built around. A repo pointed at a store the user already had —
-    // `--store`, which still takes any path — keeps that store anywhere on the host instead.
+    // the old `--store`, which took any path — keeps that store anywhere on the host instead.
     // Missing that mount does not fail loudly: the clone succeeds, the session starts, and the box
     // comes up with no store to link, no hooks, and no probe, looking entirely healthy.
     #[test]
@@ -1578,7 +1580,7 @@ mod tests {
 
     /// A repo pointed at the volume does not mount the volume.
     ///
-    /// `skein add <path>` and `--store <path>` take host paths a person types, and three of them
+    /// `skein add <path>` and the old `--store <path>` took host paths a person typed, and three of them
     /// hand a box everything: the volume itself, a parent of it, and a directory of credentials
     /// inside it. Refusing costs that repo's boxes their store, at provisioning, out loud. Mounting
     /// it costs the fleet every credential it holds, silently — so the refusal is not a judgement

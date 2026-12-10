@@ -210,20 +210,10 @@
            nothing for any repo already added. The runtime is one fleet default plus a pick per box,
            in the New box dialog. -->
       <!-- **No shared-data folder field here** (SKEIN-535). It took an absolute host path and sent
-           it as `store`, and the server scaffolded a whole `.claude` tree wherever it pointed —
-           anywhere on the host, for anyone holding the API token that is printed into every cockpit
-           URL. `POST /api/repos` refuses `store` outright now, so a field offering one would be the
-           SKEIN-588/806 shape again: the dialog offering what the server refuses. Adopting a store
-           you already have is CLI-only and deliberate — `skein add <git-url> --store <path>` runs as
-           the person, on the host, rather than as a request carrying a token that is on screen.
-
-           **The command is printed rather than merely not offered.** Deleting the field removed the
-           only place a person could learn that adopting a store is still possible at all, and a
-           capability that is withdrawn in silence reads as a capability that is gone. The 400 says
-           the same sentence, but only to somebody who has already found a way to send `store`;
-           this says it to the person who was about to look for the field. -->
-      <div class="ar-derived">the repo's store — memory + mailbox shared live across this repo's boxes. skein scaffolds one under <code>~/.skein/repos</code>. To adopt a store you already have, from the host:</div>
-      <pre class="ar-cmd">skein add &lt;git-url&gt; --store &lt;path&gt;</pre>
+           it as `store`, and the server scaffolded a whole `.claude` tree wherever it pointed.
+           `POST /api/repos` refuses `store`, and adopting a store you already have is gone from
+           the CLI too (`--store`, SKEIN-1607): a repo's store is always skein's own. -->
+      <div class="ar-derived">the repo's store — memory + mailbox shared live across this repo's boxes. skein scaffolds one under <code>~/.skein/repos</code>.</div>
 
       <!-- Everything else a repo carries, set here rather than found later on its card. All but the
            token are applied *after* the clone lands, because they key on the repo's id and there

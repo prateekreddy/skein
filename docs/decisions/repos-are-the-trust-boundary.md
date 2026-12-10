@@ -57,7 +57,7 @@ puts it.
   runs into a box by a crossing, rather than in its session, takes the same values from the box's
   session (SKEIN-1354), so a crossing's cargo and npm use the area too, and a box the launcher gave
   no area keeps its own in its crossings as well. A box of another repo cannot see it. A repo whose
-  store is kept elsewhere by `skein add --store` has none, because such a store names no repo the
+  store is kept elsewhere by the old `skein add --store` has none, because such a store names no repo the
   launcher can tell its boxes by. Its boxes keep their own tools and caches.
 - The area is outside `.skein`, which is skein's own and read-only in every box. The caches were at
   `repos/<id>/store/cache` beside the store on the host from 2026-10-29 (SKEIN-1350); the host's
