@@ -190,14 +190,15 @@ await page.route("**/api/repos", async route => {
   route.fulfill(json({ repo: { id, source: body.source }, warning: "", slug: "", token_note: "" }));
 });
 // A folder's files, on their way to the real server: which went, and under which ticket.
-// `refuseFolderFile` names one file the server is made to refuse, so an upload stops part-way.
+// `refuseFolderSend` is the count of sends at which one file is refused, so an upload stops
+// part-way after the files before it arrived (the browser's order of a folder's files is its own).
 const folderSends = [];
-let refuseFolderFile = "";
+let refuseFolderSend = 0;
 await page.route("**/api/repo-folders/*", route => {
   const req = route.request();
   const sent = { ticket: decodeURIComponent(new URL(req.url()).pathname.split("/")[3]), name: decodeURIComponent(req.headers()["x-skein-name"] || ""), method: req.method() };
   folderSends.push(sent);
-  if (sent.method === "POST" && sent.name === refuseFolderFile) return route.fulfill({ status: 400, contentType: "text/plain", body: "refused here, to stop the upload part-way" });
+  if (sent.method === "POST" && folderSends.length === refuseFolderSend) return route.fulfill({ status: 400, contentType: "text/plain", body: "refused here, to stop the upload part-way" });
   route.continue();
 });
 await page.route("**/api/repos/*/box-name", route => {
@@ -519,18 +520,18 @@ const partSent = async name => {
   const picked = path.join(root, "pick", name);
   fs.mkdirSync(picked, { recursive: true });
   for (const f of ["a.txt", "b.txt", "c.txt"]) fs.writeFileSync(path.join(picked, f), `${f}\n`);
-  refuseFolderFile = "b.txt";
   const from = folderSends.length;
+  refuseFolderSend = from + 2;
   await page.locator("#arfolder").setInputFiles(picked);
   if (!(await until(async () => (await text("#arfoldersays")).startsWith("3 files")))) throw new Error(`the folder reads ${JSON.stringify(await text("#arfoldersays"))}`);
   await page.locator("#argo").click();
   // Waited for past the refused file, since a failure drawn before this one would read the same.
-  const stopped = async () => folderSends.slice(from).some(f => f.name === "b.txt") && !(await page.locator("#argo").isDisabled())
+  const stopped = async () => folderSends.length >= from + 2 && !(await page.locator("#argo").isDisabled())
     && (await page.locator('#addrepo .arstep.failed[data-step="upload"]').count()) === 1;
   if (!(await until(stopped))) throw new Error(`the upload did not stop: ${await text("#addrepo .arside").catch(() => "")}`);
-  refuseFolderFile = "";
-  const ticket = folderSends[from].ticket;
-  if (!fs.existsSync(path.join(home, "repo-folders", ticket, "a.txt"))) throw new Error("the file sent before the refusal is not on the server, so nothing here tests its removal");
+  refuseFolderSend = 0;
+  const { ticket, name: first } = folderSends[from];
+  if (!fs.existsSync(path.join(home, "repo-folders", ticket, first))) throw new Error("the file sent before the refusal is not on the server, so nothing here tests its removal");
   return { ticket, from };
 };
 const forgotten = async ({ ticket, from }) => {

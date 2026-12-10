@@ -748,7 +748,7 @@ mod tests {
         // A file cut short by a server stopped under it is left in `.parts-`, with no hold.
         take("cut", "whole.txt", b"x").unwrap();
         fs::write(root.join(".parts-cut/7-0"), b"half").unwrap();
-        for ticket in ["reading", "arriving", "cut"] {
+        for ticket in ["given-up", "reading", "arriving", "cut"] {
             assert_eq!(forget_folder_upload(ticket), Ok(()), "{ticket}");
         }
         assert_eq!(
