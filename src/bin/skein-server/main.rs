@@ -411,6 +411,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos/:id/pull", post(api_pull_repo))
         .route("/api/repos/:id/settings", post(api_set_repo_settings))
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
+        .route("/api/repos/:id/box-name", get(api_suggest_box_name))
         .route(
             "/api/repos/:id/cache",
             get(api_repo_cache).post(api_repo_cache_clean),
@@ -1614,6 +1615,13 @@ mod cockpit_routes {
                 "/api/boxes/:name/terminal",
                 "GET",
                 "a WebSocket upgrade — xterm opens it, no fetch is involved",
+            ),
+            (
+                "/api/repos/:id/box-name",
+                "GET",
+                "the server half of short box names (SKEIN-1584) landed before the page half: the \
+                 create dialog is to ask this for the name it fills in. Remove this entry when it \
+                 does",
             ),
             (
                 "/api/fleet/resize",

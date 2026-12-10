@@ -1617,7 +1617,11 @@ fn bring_up(name: &str, opts: &[String], bring: Bring) -> Result<String, String>
         )?,
         Bring::Restart => skein::sandbox::restart_box(name, Some(&branch))?,
     }
-    eprintln!("{DIM}skein:{RESET} {name} is up on {branch}");
+    if branch.is_empty() {
+        eprintln!("{DIM}skein:{RESET} {name} is up on its repo's base branch");
+    } else {
+        eprintln!("{DIM}skein:{RESET} {name} is up on {branch}");
+    }
     Ok(agent)
 }
 
