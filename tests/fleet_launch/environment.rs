@@ -834,6 +834,157 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     );
 }
 
+/// **git in a crossing into a scoped box presents the token placed for it, and reaches GitHub the
+/// way the box's session does** (SKEIN-1644).
+///
+/// The launcher sets `SKEIN_GIT_TOKENS` and adds the GitHub hosts to `NO_PROXY` for a scoped box,
+/// and a crossing takes from the box's session only the names `place::session_exports` and
+/// `place::session_decides` list. Exported outside the session block, the two never reached a
+/// crossing: the credential helper exits with nothing when `SKEIN_GIT_TOKENS` is unset, so git run
+/// through a crossing (`sandbox::resume_box` runs the agent headless that way) had no token, and
+/// with skein-server's `NO_PROXY` it would have gone through the sandbox proxy, which never sees
+/// this box's token, even if it had one. Driven for real: a real box, and `git credential fill`,
+/// which runs the helper the launcher wired into the box's gitconfig without reaching GitHub. Only
+/// `skein-test-` values are placed.
+///
+/// What would make each assertion fail:
+///   * the session's `git`: the helper not wired, or not reading the placed file. It is the
+///     baseline the crossing is held to.
+///   * the crossing's `git`: dropping `SKEIN_GIT_TOKENS` from the session block's export, which is
+///     the bug.
+///   * the crossing's `no_proxy`: dropping `NO_PROXY` from it, which leaves the crossing this
+///     process's `skein-test-server.invalid`.
+#[test]
+fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") || !have("git") {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux or git, so it cannot host a \
+             box with git in it",
+        );
+    }
+    let name = "gitcross-main";
+    let root = scratch_named("gitcross");
+    let sandbox_home = sandbox_home_with_agent(&root);
+    let mut pins = env_pins();
+    // skein-server's own route, which a crossing must not keep: no GitHub host in it.
+    pins.set("HOME", &sandbox_home)
+        .set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("GH_TOKEN", "skein-test-fleet-token")
+        .set("NO_PROXY", "skein-test-server.invalid")
+        .set("no_proxy", "skein-test-server.invalid")
+        .unset("GIT_ASKPASS")
+        .unset("SSH_ASKPASS");
+    save_config(&Config {
+        fleet_sandbox: FLEET.into(),
+        ..Config::default()
+    })
+    .expect("configure the fleet this test is standing in");
+    install_launcher(FLEET).expect("install box-session.sh");
+
+    // `git credential fill` exits non-zero with nothing on stdout when no helper answers and it
+    // may not prompt.
+    let report = "p=$(printf 'protocol=https\\nhost=github.com\\npath=example/thing.git\\n\\n' \
+                  | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null \
+                  | sed -n 's/^password=//p'); \
+                  printf 'git %s\\nno_proxy %s\\n' \"${p:-none}\" \"${NO_PROXY-none}\"";
+    let mut script = session_script(
+        name,
+        "skein-agent",
+        &format!("{{ {report}; }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session; exec sleep 300"),
+    );
+    script = with_launch_env(&script, "SKEIN_GIT_SCOPE", "repo");
+    script = with_launch_env(&script, "SKEIN_BOX_REPO", "example/thing");
+    let tokens = PathBuf::from(box_state(name)).join("git-tokens");
+    fs::create_dir_all(&tokens).unwrap();
+    fs::write(tokens.join("example%2Fthing"), "skein-test-box-token").unwrap();
+
+    let launched = own_sandbox(FLEET)
+        .exec(&script, Duration::from_secs(60))
+        .unwrap_or_else(|e| panic!("start the box: {e}"));
+    let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
+    let ns_start = sh(&format!(
+        "sed -n 's/.*) //p' /proc/{anchor}/stat | cut -d' ' -f20"
+    ))
+    .parse::<u64>()
+    .expect("the anchor's start time");
+    record_place(
+        name,
+        &PlaceRecord {
+            sandbox: FLEET.into(),
+            ns_pid: anchor,
+            home: sandbox_home.display().to_string(),
+            tree: "/".into(),
+            sock: box_sock(name),
+            generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .expect("a boot id")
+                .trim()
+                .to_string(),
+            ns_start,
+            ..Default::default()
+        },
+    )
+    .expect("place the box");
+
+    let session_path = PathBuf::from(format!("{}/tmp/session", box_root(name)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !session_path.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let session = fs::read_to_string(&session_path).unwrap_or_default();
+    let crossed = place_of(name)
+        .expect("placed")
+        .exec(report, Duration::from_secs(30));
+
+    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    forget_place(name);
+    let _ = Command::new("tmux")
+        .args(["-S", &box_sock(name), "kill-server"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    anchor_gone(anchor);
+    if limits.starts_with("capped ") {
+        let _ = Command::new("sudo")
+            .args([
+                "-n",
+                "rmdir",
+                &format!("/sys/fs/cgroup/skein/{name}/box"),
+                &format!("/sys/fs/cgroup/skein/{name}"),
+            ])
+            .status();
+    }
+
+    let field = |text: &str, key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{key} ")))
+            .unwrap_or("")
+            .to_string()
+    };
+    let crossed = crossed.unwrap_or_else(|e| panic!("the crossing did not run: {e}"));
+    assert!(
+        field(&session, "git") == "skein-test-box-token",
+        "git in the box's own session did not present its placed token, so nothing below has a \
+         baseline: {}",
+        redacted(&session)
+    );
+    assert!(
+        field(&crossed, "git") == "skein-test-box-token",
+        "git in a crossing into a scoped box did not present the token placed for it, which git \
+         in the box's session does (SKEIN-1644): {}",
+        redacted(&crossed)
+    );
+    let no_proxy = field(&crossed, "no_proxy");
+    assert!(
+        no_proxy == field(&session, "no_proxy") && no_proxy.split(',').any(|h| h == "github.com"),
+        "a crossing into a scoped box does not reach GitHub direct as its session does: crossing \
+         NO_PROXY {no_proxy:?}, session {:?}",
+        field(&session, "no_proxy")
+    );
+}
+
 /// **`gh` chooses its token by the same lookup as git, for the repository the call is about**
 /// (SKEIN-1601).
 ///
@@ -849,6 +1000,9 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 ///     shim with a lookup of its own that skips `read/<owner>` or the grant's write file.
 ///   * each spelling (`-R x`, `-Rx`, `--repo=x`, `GH_REPO`, a `gh api` path, `origin`): dropping
 ///     that branch of the shim, which then answers with the box's own token.
+///   * `upstream` over `origin`, and `gh repo set-default` over `upstream`: a shim that reads only
+///     `origin`, or skips the remote `gh-resolved` marks; either hands gh the read token of the
+///     remote gh itself would not choose.
 ///   * `{owner}/{repo}`: taking gh's placeholder for a repository, which no file matches.
 ///   * the stranger and the other host: handing out the box's own token, or the read token of
 ///     another owner, for a repository nothing was placed for.
@@ -894,11 +1048,9 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     fs::write(
         &shim,
         format!(
-            "#!/bin/sh\nskein_gh={}\nskein_gh_helper={}\nskein_gh_own=example/thing\n\
-             skein_gh_tokens={}\n{shim_body}\n",
+            "#!/bin/sh\nskein_gh={}\nskein_gh_helper={}\nskein_gh_own=example/thing\n{shim_body}\n",
             skein::util::sh_quote(&real.to_string_lossy()),
             skein::util::sh_quote(&helper.to_string_lossy()),
-            skein::util::sh_quote(&tokens.to_string_lossy()),
         ),
     )
     .unwrap();
@@ -924,11 +1076,34 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     };
     let lib = checkout("lib", "git@github.com:other/lib.git");
     let granted = checkout("granted", "https://github.com/other/write.git");
+    // More than one remote: gh's own order is the remote `gh repo set-default` marked, then
+    // `upstream`, then `origin`, and each of these is set up so the next one in that order would
+    // hand gh a different token.
+    let more = |dir: &Path, script: &str| {
+        let ok = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "{script} in {}", dir.display());
+    };
+    let upstreamed = checkout("upstreamed", "git@github.com:other/lib.git");
+    more(
+        &upstreamed,
+        "git remote add upstream https://github.com/other/write.git",
+    );
+    let defaulted = checkout("defaulted", "https://github.com/other/write.git");
+    more(
+        &defaulted,
+        "git remote add upstream git@github.com:other/lib.git && \
+         git config remote.origin.gh-resolved base",
+    );
     let gh = |dir: &Path, env: &[(&str, &str)], args: &[&str]| -> String {
         let mut cmd = Command::new(&shim);
         cmd.args(args)
             .current_dir(dir)
-            .env_remove("SKEIN_GIT_TOKENS")
+            .env("SKEIN_GIT_TOKENS", &tokens)
             .env("GIT_CEILING_DIRECTORIES", root.as_ref() as &Path)
             .env_remove("GH_TOKEN")
             .env_remove("GH_REPO");
@@ -938,7 +1113,8 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
         let out = cmd.output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
-    // (what the call is, where it runs, its environment, its arguments, the token it should get)
+    // What each row is: a label, where gh runs, its extra environment, its arguments, and the
+    // token it must be handed.
     type Case<'a> = (
         &'a str,
         &'a Path,
@@ -1016,6 +1192,20 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
             &[],
             &["pr", "list"],
             "skein-test-pat-read-other",
+        ),
+        (
+            "a grant by upstream, over origin",
+            &upstreamed,
+            &[],
+            &["pr", "list"],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a grant by set-default, over upstream",
+            &defaulted,
+            &[],
+            &["pr", "list"],
+            "skein-test-pat-grant",
         ),
         (
             "{owner}/{repo} by origin",

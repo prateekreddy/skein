@@ -195,7 +195,7 @@ do about any of them.** `src/bin/skein.rs:1142` prints *"{tool} missing in the s
 runaway build can kill every other box"*. Both are diagnoses of a fleet that cannot work, printed
 by the command a person runs precisely because nothing else is working, with no next line. Note
 that `skein doctor` prints `HealthCheck::unsatisfied`'s `fix` field wherever it has one
-(`src/bin/skein.rs:624`) — these four faults are the ones that bypass that machinery by being
+(`src/bin/skein.rs:702`) — these four faults are the ones that bypass that machinery by being
 hand-rolled `println!`s.
 
 ### Which to fix first
@@ -215,7 +215,7 @@ Three, noted for a decision rather than fixed here:
 - `src/bin/skein.rs:1562` and `src/bin/skein.rs:1785` say *"unsupported runtime {x}"*. `src/bin/skein.rs:1810`, in
   the same file, says *"unsupported runtime {x}; available: {list}"*. Two of the three ways to name
   a runtime withhold the list the third one prints, from the same `supported_runtimes`.
-- `src/bin/skein.rs:605` prints *"{prog} not on PATH — {why} unavailable"* and stops, while
+- `src/bin/skein.rs:683` prints *"{prog} not on PATH — {why} unavailable"* and stops, while
   `src/health/report.rs:625` answers the identical condition with *"install {name}, or start the server
   from a shell whose PATH has it"*. The fix exists; this line does not reach for it.
 - `src/bin/skein-server/boxes.rs:82` and twelve sibling sites return *"invalid box name"* with no
@@ -251,7 +251,7 @@ that `src/fleet.rs` is `src/fleet/` (SKEIN-934) — one cut per file rather than
 
 191 of those 200 are outside `#[cfg(test)]`. They are not all rows: the test applied was *the
 function is `pub`, and its `Err` is either returned to `main` in `src/bin/skein.rs`, which prints
-it at `src/bin/skein.rs:191`, or returned from an axum handler as a body the cockpit renders.*
+it at `src/bin/skein.rs:199`, or returned from an axum handler as a body the cockpit renders.*
 Where neither could be traced, the row says **not established** rather than guessing. The pure
 input-validation guards behind `pub(crate)` writers are named in [§10](#10-the-rest-of-src) as
 excluded, with the reason.
@@ -463,7 +463,7 @@ twelve carry a real fix**.
 
 They are also the only family in this survey that satisfies requirement 3 by construction:
 `src/web/app/boot.js:1672` re-polls `/api/health` every 15 seconds, `loadHealth` removes the banner
-when `health.ok`, and `skein doctor` prints the same `fix` at `src/bin/skein.rs:624`. Recovery is
+when `health.ok`, and `skein doctor` prints the same `fix` at `src/bin/skein.rs:702`. Recovery is
 detected and the surface clears with nobody pressing anything.
 
 | where | what a person sees | reach | reachable how | to do? | watchable? | v |
@@ -532,19 +532,19 @@ grep -rn "sandbox.is_empty()\|sandbox\.trim()\.is_empty()\|fleet\.is_empty()" sr
 
 `cmd_doctor` is a one-shot report, so requirement 3 reads differently: re-running the command *is*
 the poll. Where a doctor line reproduces a `HealthCheck`, it prints that check's `fix`
-(`src/bin/skein.rs:624`, `src/bin/skein.rs:692`, `src/bin/skein.rs:814`, `src/bin/skein.rs:839`,
-`src/bin/skein.rs:902`, `src/bin/skein.rs:883`) and the row conforms by inheritance. The
+(`src/bin/skein.rs:702`, `src/bin/skein.rs:770`, `src/bin/skein.rs:892`, `src/bin/skein.rs:917`,
+`src/bin/skein.rs:980`, `src/bin/skein.rs:961`) and the row conforms by inheritance. The
 rows below are doctor's own hand-rolled lines.
 
 | where | what a person sees | reach | reachable how | to do? | watchable? | v |
 |---|---|---|---|---|---|---|
-| `src/bin/skein.rs:547` | ✗ registry {error} | **R** — `skein doctor` with `$SKEIN_REGISTRY` unreadable — the same read as row 205's neighbour above | `skein doctor` with an unreadable registry | partly — the next line prints `registry_origin`, which is where, not what to do | yes — the file becoming readable | N |
-| `src/bin/skein.rs:605` | ✗ {prog} not on PATH — {why} unavailable | **R** — `skein doctor` from a shell without `git` or `curl` | `skein doctor` without `git` or `curl` | **n** — and `src/health/report.rs:625` answers the same condition with a fix | yes | N |
-| `src/bin/skein.rs:652` | ✗ model {runtimes} on, and {reason} | **R** — a model configured whose test call does not answer | `skein doctor` with a model configured that will not answer | partly — `src/bin/skein.rs:665` prints the transport's own detail, including the whole PATH, where there is room | yes — a test call answering | W |
-| `src/bin/skein.rs:719` | ! github token none — the review queue reads PRs as you, and nothing here names a user | **R** — no GitHub credential anywhere — the fresh-fleet default | `skein doctor` with no GitHub credential | y — "`gh auth login` on this host, export GH_TOKEN, or add a read token in Settings → GitHub & keys" | yes | C |
-| `src/bin/skein.rs:779` | ✗ logins {runtime} expired {date} | **R** — a runtime credential that has expired | `skein doctor` after a fleet-wide logout | y (`src/bin/skein.rs:779`) — "every box holds the same dead token … one `skein login {runtime}` heals the whole fleet" | yes — and the cockpit already watches it, see §7 | C |
-| `src/bin/skein.rs:789` | ! logins none — `skein login <runtime>` signs the fleet in once | **R** — `skein doctor` on a fleet nobody has logged in on | `skein doctor` on a fleet with no login | y — the command is the message | yes | C |
-| `src/bin/skein.rs:866` | ✗ box ceilings N running outside the fleet's ceiling: {boxes} | **R** — `uncapped_boxes()` non-empty — real per-box cgroup state | `skein doctor` | y (`src/bin/skein.rs:857`) — "a runaway build in one of these reaches the whole sandbox; `skein restart <box>` puts it under the current plan" | yes — `uncapped_boxes` | C |
+| `src/bin/skein.rs:625` | ✗ registry {error} | **R** — `skein doctor` with `$SKEIN_REGISTRY` unreadable — the same read as row 205's neighbour above | `skein doctor` with an unreadable registry | partly — the next line prints `registry_origin`, which is where, not what to do | yes — the file becoming readable | N |
+| `src/bin/skein.rs:683` | ✗ {prog} not on PATH — {why} unavailable | **R** — `skein doctor` from a shell without `git` or `curl` | `skein doctor` without `git` or `curl` | **n** — and `src/health/report.rs:625` answers the same condition with a fix | yes | N |
+| `src/bin/skein.rs:730` | ✗ model {runtimes} on, and {reason} | **R** — a model configured whose test call does not answer | `skein doctor` with a model configured that will not answer | partly — `src/bin/skein.rs:743` prints the transport's own detail, including the whole PATH, where there is room | yes — a test call answering | W |
+| `src/bin/skein.rs:797` | ! github token none — the review queue reads PRs as you, and nothing here names a user | **R** — no GitHub credential anywhere — the fresh-fleet default | `skein doctor` with no GitHub credential | y — "`gh auth login` on this host, export GH_TOKEN, or add a read token in Settings → GitHub & keys" | yes | C |
+| `src/bin/skein.rs:857` | ✗ logins {runtime} expired {date} | **R** — a runtime credential that has expired | `skein doctor` after a fleet-wide logout | y (`src/bin/skein.rs:857`) — "every box holds the same dead token … one `skein login {runtime}` heals the whole fleet" | yes — and the cockpit already watches it, see §7 | C |
+| `src/bin/skein.rs:867` | ! logins none — `skein login <runtime>` signs the fleet in once | **R** — `skein doctor` on a fleet nobody has logged in on | `skein doctor` on a fleet with no login | y — the command is the message | yes | C |
+| `src/bin/skein.rs:944` | ✗ box ceilings N running outside the fleet's ceiling: {boxes} | **R** — `uncapped_boxes()` non-empty — real per-box cgroup state | `skein doctor` | y (`src/bin/skein.rs:935`) — "a runaway build in one of these reaches the whole sandbox; `skein restart <box>` puts it under the current plan" | yes — `uncapped_boxes` | C |
 | `src/bin/skein.rs:943` | ✗ review {repos}: {why} | **R** — a repo whose review queue will not build | `skein doctor` with a repo whose queue will not build | **n** | yes — the next queue build; the cockpit's own copy of this at `src/web/app/review.js:287` does add "try again" | N |
 | `src/bin/skein.rs:955` | ! kit not written yet (server startup / `skein add` installs it) | **R** — `skein doctor` before the first server start writes the kit | `skein doctor` before first start | y — names both things that install it | yes — the file appearing | C |
 | `src/bin/skein.rs:962` | ✗ settings unreadable — {why} | **R** — a malformed `config.json` — `config_error()` is `Some` | `skein doctor` with a malformed config | partly (`src/bin/skein.rs:962`) — "every setting below is a fallback default, not your choice; skein has not overwritten the file". Says what is true, not what to do | yes — the file parsing | N |
@@ -564,7 +564,7 @@ rows below are doctor's own hand-rolled lines.
 
 ## 4. The CLI funnel
 
-Every subcommand's `Err(String)` lands at `src/bin/skein.rs:191`, printed as `skein: {e}` before
+Every subcommand's `Err(String)` lands at `src/bin/skein.rs:199`, printed as `skein: {e}` before
 `exit(1)`. Twenty-one literal sites; the eight `usage:` strings are one row because they are the
 same shape and all of them conform.
 
@@ -861,7 +861,7 @@ their `where` column instead, which is exactly what blinded the misanchor gate t
 | `src/fleet/start.rs:1407` | skein: could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever copy is already there | **R** — `install_launcher`'s write into the sandbox failing | box start | n | yes | N |
 | `src/fleet/start.rs:1371`, `src/fleet/start.rs:1444` | {name} has a session nothing can enter — {why} — so it is being ended and {name} started again · {name} had no live session, so it was restarted (its work is untouched) | **R** — the sandbox's tmux server cycling under a running session — the code names it "the common cause" | box reattach | y — **these narrate a recovery that already happened.** The pattern the rest of the module should copy | already recovered | C |
 | `src/fleet/resize.rs:502` | box {name} belongs to no registered repo, so nothing could say where its work came from or put it back — resize aborted with the sandbox untouched | **X** — inside `resize_fleet_inner`, whose body is production-dead: BOTH callers of `resize_fleet` gate on `fleet_lifecycle_refusal` and return first — `src/bin/skein.rs:1754` (`cmd_resize`, whose `?` always fires) and `src/bin/skein-server/fleet.rs:360` (`api_fleet_resize`, whose `if let Some(why) … return` always fires). `tests/resize_rules.rs:279` asserts `cmd_resize` no longer contains `resize_fleet(` at all. **Dequeued by SKEIN-777 — code KEPT**: re-verified 2026-09-11, the body is still production-dead. Deleting it is SKEIN-575's, not this item's | not reachable today | **n** — names no verb; `skein add` is never mentioned | yes — the box gaining a repo | N |
-| `src/fleet/resize.rs:508` | box {name} has no recorded branch to come back on — resize aborted with the sandbox untouched | **X** — same dead body. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575) | not reachable today | **n** | yes — a branch being recorded | N |
+| `src/fleet/resize.rs:508` | box {name} has no recorded branch to come back on — resize aborted with the sandbox untouched | **X** — same dead body. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575). **Removed by SKEIN-1649**: the archive carries the box's checkout, so no branch is needed to bring it back, and with no branch read out of a box's name the refusal would have stopped every box still on its base branch | not reachable today | **n** | yes — a branch being recorded | N |
 | `src/fleet/resize.rs:721` | could not tell whether {sandbox} was destroyed: {detail} — every box's work is copied out to its own state directory as {run}.tar, and those copies are the only thing that survives the sandbox either way | **X** — same dead body. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575) | not reachable today | partly, deliberately — the comment at `src/fleet/resize.rs:716` argues "a destroy that may have happened is the one answer no command can be offered for" | yes — `fleet_exists` answering definitively; the uncertainty is exactly a re-askable question | N |
 | `src/fleet/resize.rs:499` | {root} holds N checkout(s) that {dir} has no placement record for, so nothing could carry {them} out: {names} | **R** — **not** dead, and this is why reachability is per call site rather than per function: `census_placed_boxes` has two other live callers, `destroy_costs` (row 146's always-run path) and `save_boxes`. Trigger: an untracked checkout under the fleet root, then `skein save` | gated on the resize path, but `census_placed_boxes` also runs under `destroy_costs` and `save_boxes`, where a person does see it | **n** | yes — a placement record appearing for each named checkout | N |
 | `src/fleet/resize.rs:623` | could not check what Docker is holding ({why}), and a resize destroys /var/lib/docker — resize aborted with the sandbox untouched. | **X** — same dead body as row 174. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575) | not reachable today | y — "Restart the daemon and try again, or pass --drop-docker to resize anyway and lose whatever is in there." | yes — dockerd answering | W |
@@ -907,11 +907,11 @@ recovered; naming every guard of the kind replaces the guess.
 | `src/sandbox.rs:460` | resume exited {code}{detail}; see {path} | **R** — a resume whose child exits non-zero within 500ms | cockpit Continue | partly — points at a file | yes | W |
 | `src/sandbox.rs:575` | stop failed (exit {code}): {stderr} | **R** — the stop shell exiting non-zero | cockpit Stop, `skein stop` | **n** | yes — `box_liveness` returning stopped | N |
 | `src/sandbox.rs:781` | teardown failed (exit {code}): {stderr} | **R** — the same, for destroy | cockpit Destroy, `skein destroy` | **n** | yes — the sandbox no longer being listed | N |
-| `src/tracking.rs:1177` | the gateway could not be reached ({status}) | **R** — Settings → Work tracking → revoke with the gateway unreachable | Settings → Work tracking | **n** | yes — an HTTP GET to the gateway URL returning 2xx. The most literally pollable condition in this survey | N |
+| `src/tracking.rs:1184` | the gateway could not be reached ({status}) | **R** — Settings → Work tracking → revoke with the gateway unreachable | Settings → Work tracking | **n** | yes — an HTTP GET to the gateway URL returning 2xx. The most literally pollable condition in this survey | N |
 | `src/tracking.rs:838`, `src/tracking.rs:927` | the {label} connection has no gateway URL yet | **R** — save a connection with a token and no gateway — the cockpit's own label calls that a supported state — then press Track work | cockpit work-tracking panes | **n** — and `src/tracking.rs:933` answers the sibling condition with "add it in Settings → Work tracking" | yes — the config gaining a URL | N |
 | `src/tracking.rs:933` | no Plane token stored for {label} — add it in Settings → Work tracking | **R** — the same with the halves swapped: a gateway and no token | the same panes | y — the model its two siblings should follow | yes | W |
-| `src/tracking.rs:939`, `src/tracking.rs:1067` | {name} is not running | **R** — press Track work against a box that is not running | cockpit box registration, docs apply | **n** | yes — `box_liveness` | N |
-| `src/tracking.rs:994` | token written, but registration did not confirm{detail} — the box can still be registered by hand against {url} | **R** — Track work on a box whose `.claude` store predates the sync installer | box registration, partial success | y — names the fallback | yes — a confirming re-registration | W |
+| `src/tracking.rs:939`, `src/tracking.rs:1074` | {name} is not running | **R** — press Track work against a box that is not running | cockpit box registration, docs apply | **n** | yes — `box_liveness` | N |
+| `src/tracking.rs:990` | token written, but registration did not confirm{detail} — the box can still be registered by hand against {url} | **R** — Track work on a box whose `.claude` store predates the sync installer | box registration, partial success | y — names the fallback | yes — a confirming re-registration | W |
 | `src/tracking.rs:322` | {users} still {uses} it — point {them} at another connection first | **R** — Settings → Work tracking → Remove on a connection a repo still selects | removing a connection in use | y | no — a keystroke | C |
 | `src/tracking.rs:145` (+ `src/repos/list.rs:78`) | reading {path}: {e} | **R** — truncate or hand-edit `connections.json` or `repos.json` into unparseable JSON | nearly every command, on an unparseable `repos.json` or `connections.json` | **n** — a raw error on a file almost everything reads | yes — the file parsing | N |
 | `src/gitgate/mint.rs:352`, `src/gitgate/mint.rs:361` | no GitHub App configured: Settings → GitHub & keys → GitHub App ID · the GitHub App ID must be the numeric id, not {id} — Settings → GitHub & keys → GitHub App ID | **R** — leave the GitHub App ID blank (the default), or type non-digits into it — the field has no validation | Settings → GitHub App | y | yes — the setting arriving | W |

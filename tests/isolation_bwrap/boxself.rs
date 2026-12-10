@@ -188,13 +188,13 @@ fn run_hops(fleet: &Fleet, born: Born, workspace: bool, kit: bool) -> Option<Str
     let tree = fleet.fleet_root.join("web-main/tree");
     let home = fleet.dir.join("home");
     fs::create_dir_all(&home).unwrap();
-    let guide = skein::probes::start_invocations()
+    let guide = skein::probes::start_invocations_under(&fleet.fleet_root.to_string_lossy())
         .into_iter()
         .find(|(what, _)| *what == "the attach shell's guide refresh")
         .expect("the attach shell no longer refreshes the guide")
         .1;
     let import = skein::sharedhome::import_script(&["imported-thing.md".to_string()]);
-    let refresh = skein::probes::start_invocations()
+    let refresh = skein::probes::start_invocations_under(&fleet.fleet_root.to_string_lossy())
         .into_iter()
         .find(|(what, _)| *what == "the tracker's refresh")
         .expect("the tracker no longer refreshes from a box")

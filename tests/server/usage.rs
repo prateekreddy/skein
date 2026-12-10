@@ -370,20 +370,20 @@ fn add_own_call_on(home: &Path, site: skein::ai::Site, msg: &str, day: &str) {
     .unwrap();
 }
 
-/// **An abandoned reading's spend is charged to the one that finished, not dropped** (SKEIN-1076).
+/// **skein's own calls are their call site's spend and no box's, and no per-reading figure is
+/// given** (SKEIN-1076, SKEIN-1652).
 ///
-/// Two readings, one dollar of S1 each; one finished and one did not. The figure is dollars per
-/// **completed** reading, so it must be two dollars: the reading that did not finish still cost
-/// money, and a technique that makes readings fail more often must not look cheaper for it.
+/// Two calls of S1, one dollar each, and the two `reading` lines the review engine used to write.
+/// Nothing records a reading any more, so the report says what S1 cost and divides it by nothing.
 ///
 /// | assertion | what breaks it |
 /// |---|---|
-/// | `per_finished` is 2.00 | dividing by attempts (finished + unfinished) instead of completions — it reads 1.00 |
-/// | `readings.cost` is 2.00 | dropping the abandoned reading's spend |
+/// | S1 is 2.00 over 2 calls | dropping a call, or counting one twice |
+/// | no `readings`, no `reading_days` | the retired per-reading figure served again |
 /// | no box carries it | charging skein's own calls to a box |
 #[test]
-fn an_abandoned_readings_spend_is_charged_to_the_reading_that_finished() {
-    let home = usage_home("usage-per-reading");
+fn own_calls_are_their_sites_spend_and_no_per_reading_figure_is_given() {
+    let home = usage_home("usage-own-sites");
     add_own_call(&home, skein::ai::Site::Summary, "finished");
     add_own_call(&home, skein::ai::Site::Summary, "abandoned");
     std::fs::write(
@@ -395,23 +395,18 @@ fn an_abandoned_readings_spend_is_charged_to_the_reading_that_finished() {
     let _kid = Kid(child);
 
     let got = usage_json(&addr, "/api/usage?refresh=1");
-    let readings = &got["own"]["readings"];
+    let sites = &got["own"]["sites"];
+    assert_eq!(sites[0]["site"], "S1", "no S1 row: {got}");
     assert_eq!(
-        (&readings["finished"], &readings["unfinished"]),
-        (&serde_json::json!(1), &serde_json::json!(1)),
-        "the ledger's two readings did not reach the payload: {got}"
-    );
-    assert_eq!(
-        readings["cost"].as_f64(),
+        sites[0]["cost"].as_f64(),
         Some(2.0),
-        "the abandoned reading's spend was dropped: {got}"
+        "S1's two dollars: {got}"
     );
-    assert_eq!(
-        readings["per_finished"].as_f64(),
-        Some(2.0),
-        "the figure divided by attempts rather than by completed readings: {got}"
+    assert_eq!(sites[0]["calls"], 2, "S1's two calls: {got}");
+    assert!(
+        got["own"].get("readings").is_none() && got.get("reading_days").is_none(),
+        "the retired per-reading figure is served: {got}"
     );
-    assert_eq!(readings["tokens_per_finished"], 2_000_000);
     assert_eq!(
         got["boxes"].as_array().map(|b| b.len()),
         Some(1),
@@ -421,68 +416,30 @@ fn an_abandoned_readings_spend_is_charged_to_the_reading_that_finished() {
     assert_eq!(got["totals"]["tokens"], USAGE_TOKENS_1 + 2_000_000);
 }
 
-/// **A period's dollars per reading are the period's spend over the period's readings**
-/// (SKEIN-1630).
+/// **A period's own calls are the ones in it** (SKEIN-1622).
 ///
-/// One dollar of S1 on the 3rd and one on the 5th. One reading finished on the 3rd; on the 5th one
-/// finished and one did not. Each day asked alone is one dollar over one completed reading.
+/// One dollar of S1 on the 3rd and one on the 5th; each day asked alone is its own dollar.
 ///
 /// | assertion | what breaks it |
 /// |---|---|
-/// | the 3rd counts (1, 0) readings | counting every reading the ledger holds under any period |
-/// | the 3rd's `per_finished` is 1.00 | dividing the period's dollar by all time's two readings — 0.50 — or giving none |
-/// | the 5th counts (1, 1) | dropping a reading on the period's own bound day |
+/// | each day's S1 is 1.00, 1 call | the period ignored for skein's own cells |
 #[test]
-fn a_periods_readings_are_the_ones_that_ended_in_it() {
-    let home = usage_home("usage-period-readings");
+fn a_periods_own_calls_are_the_ones_in_it() {
+    let home = usage_home("usage-period-own");
     add_own_call_on(&home, skein::ai::Site::Summary, "third", "2026-09-03");
     add_own_call_on(&home, skein::ai::Site::Summary, "fifth", "2026-09-05");
-    let at = |ts: &str| {
-        chrono::DateTime::parse_from_rfc3339(ts)
-            .unwrap()
-            .timestamp_millis()
-    };
-    let ledger: String = [
-        ("finished", "2026-09-03T10:05:00Z"),
-        ("finished", "2026-09-05T00:00:00Z"),
-        ("unfinished", "2026-09-05T23:59:59Z"),
-    ]
-    .iter()
-    .map(|(how, ts)| format!("{}\n", serde_json::json!({"reading": how, "at": at(ts)})))
-    .collect();
-    std::fs::write(home.join("usage-own.jsonl"), ledger).unwrap();
     let (child, addr) = usage_server(&home);
     let _kid = Kid(child);
 
     let all = usage_json(&addr, "/api/usage?refresh=1");
-    assert_eq!(
-        (
-            &all["own"]["readings"]["finished"],
-            &all["own"]["readings"]["unfinished"]
-        ),
-        (&serde_json::json!(2), &serde_json::json!(1)),
-        "all time holds every reading: {all}"
-    );
-    for (from, to, finished, unfinished) in [
-        ("2026-09-03", "2026-09-03", 1, 0),
-        ("2026-09-05", "2026-09-05", 1, 1),
-    ] {
-        let got = usage_json(&addr, &format!("/api/usage?from={from}&to={to}"));
-        let readings = &got["own"]["readings"];
+    assert_eq!(all["own"]["sites"][0]["cost"].as_f64(), Some(2.0), "{all}");
+    for day in ["2026-09-03", "2026-09-05"] {
+        let got = usage_json(&addr, &format!("/api/usage?from={day}&to={day}"));
+        let s1 = &got["own"]["sites"][0];
         assert_eq!(
-            (&readings["finished"], &readings["unfinished"]),
-            (&serde_json::json!(finished), &serde_json::json!(unfinished)),
-            "{from}..{to} counted readings that ended outside it: {got}"
-        );
-        assert_eq!(
-            readings["cost"].as_f64(),
-            Some(1.0),
-            "{from}..{to} has one dollar of reading: {got}"
-        );
-        assert_eq!(
-            readings["per_finished"].as_f64(),
-            Some(1.0),
-            "{from}..{to}'s dollar was not divided by its own one completed reading: {got}"
+            (s1["cost"].as_f64(), &s1["calls"]),
+            (Some(1.0), &serde_json::json!(1)),
+            "{day} has one dollar and one call of S1: {got}"
         );
     }
 }

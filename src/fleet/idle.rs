@@ -55,9 +55,48 @@ pub fn idle(exact: Option<&ExactTurn>, state: &str) -> Idle {
     }
 }
 
+/// **Idle, and nothing of the box's waits on the owner**: what an unattended act on the box reads
+/// (SKEIN-1617). [`idle`] sees what the engine sees: a permission prompt or a question tool holds
+/// the turn open. A question a box put to the owner through skein (`skein_ask_person`), a package,
+/// a GitHub write or more disk it asked for, does not: the agent asks and ends its turn, and the
+/// engine then says `waiting`. `owner` is `queue::waits_on_owner`'s answer for the box, and a box whose
+/// requests cannot be read is not known to be idle.
+pub fn truly(exact: Option<&ExactTurn>, state: &str, owner: Result<bool, String>) -> Idle {
+    match idle(exact, state) {
+        Idle::Idle => match owner {
+            Ok(false) => Idle::Idle,
+            Ok(true) => Idle::Busy("waiting on the owner".into()),
+            Err(_) => Idle::Unknown,
+        },
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A box that waits on the owner, or whose requests cannot be read, is not idle, however
+    /// idle its turn reads.**
+    ///
+    /// What would make it fail: [`truly`] ignoring `owner` (the asking box reads idle), reading an
+    /// unreadable queue as nothing waiting, or letting `owner` turn a busy box idle.
+    #[test]
+    fn a_box_waiting_on_the_owner_is_not_idle() {
+        assert_eq!(truly(None, "waiting", Ok(false)), Idle::Idle);
+        assert_eq!(
+            truly(None, "waiting", Ok(true)),
+            Idle::Busy("waiting on the owner".into())
+        );
+        assert_eq!(
+            truly(None, "waiting", Err("unreachable".into())),
+            Idle::Unknown
+        );
+        assert_eq!(
+            truly(None, "working", Ok(false)),
+            Idle::Busy("working".into())
+        );
+    }
 
     /// **Only `waiting` is idle by the fallback, and the exact reading wins when it is given.**
     ///

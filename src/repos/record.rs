@@ -139,6 +139,17 @@ pub struct Repo {
     /// an identity.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub identity_note: String,
+    /// **Put away by the owner, and kept** (SKEIN-1657, plan 2.7): the safe step beside Remove.
+    /// Everything stays — the registration, the mirror, the store, every box's checkout, branch
+    /// and conversation — and nothing of the repo runs: archiving stops its boxes
+    /// ([`archive_repo`]), no box of it starts while this is set ([`refuse_if_archived`]), the
+    /// /next rail leaves it out, and the server's token tick places no token in its boxes.
+    ///
+    /// **It is still the boxes' repo.** [`repo_for_box`] answers with it as before, so an archived
+    /// repo's box keeps its cover, its store and its name; what changes is only whether it may run.
+    /// Absent is not archived, which is every repo registered before the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
 }
 
 /// **What a registry entry with nothing but an id, a source and a store parses as** — and
@@ -192,6 +203,28 @@ mod tests {
         }))
         .unwrap();
         assert!(!explicit.review_queue, "a deliberate off was not honoured");
+    }
+
+    /// **A repo registered before archiving existed is not archived, and an unarchived repo writes
+    /// nothing for it** (SKEIN-1657). What fails it: the serde default flipped (every old repo
+    /// refuses to start its boxes), or `skip_serializing_if` dropped (every repos.json grows a line).
+    #[test]
+    fn a_repo_is_archived_only_when_it_says_so() {
+        let old: Repo = serde_json::from_value(serde_json::json!({
+            "id": "old", "source": "https://github.com/acme/thing.git", "store": "",
+        }))
+        .unwrap();
+        assert!(!old.archived);
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("archived")
+            .is_none());
+        let put_away = Repo {
+            archived: true,
+            ..old
+        };
+        let back: Repo = serde_json::from_value(serde_json::to_value(&put_away).unwrap()).unwrap();
+        assert!(back.archived);
     }
 
     /// **A `repos.json` written before the switch existed keeps its boxes on the peer network.**

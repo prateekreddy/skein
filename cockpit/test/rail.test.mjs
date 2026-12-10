@@ -123,3 +123,17 @@ test("the dots are the sketch's four colours and the hollow stopped one", () => 
 test("the walk order is the open lines only", () => {
   assert.deepEqual(railOrder(tree()), ["calm-heron", "quiet-wren", "main", "amber-fox", "master", "swift-otter"]);
 });
+
+// SKEIN-1657. Fails on: an archived repo keeping its line (`byRepo` seeded from every id), its
+// boxes still drawn under it or in "Stopped boxes" (the box loop not skipping them), a filter
+// bringing them back, or the archived ids not handed back for the line that reaches their pages.
+test("an archived repo and its boxes leave the rail, and only its name is handed back", () => {
+  const t = tree({ archived: ["slate", "notes"] });
+  assert.equal(line(t, "slate"), undefined, "an archived repo still has its line");
+  assert.equal(line(t, "notes"), undefined);
+  assert.deepEqual(t.stopped.boxes.map(b => b.name), [], "an archived repo's stopped box is still listed");
+  assert.deepEqual(t.archived, ["notes", "slate"]);
+  const f = tree({ archived: ["slate"], filter: "main" });
+  assert.equal(line(f, "slate"), undefined, "a filter brought an archived repo's box back");
+  assert.deepEqual(tree().archived, [], "nothing archived is nothing handed back");
+});

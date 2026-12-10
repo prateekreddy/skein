@@ -516,6 +516,10 @@ fn read_owner(name: &str) -> Vec<Record> {
 
 /// The box's own record, read inside it, or why it could not be.
 fn read_own(name: &str) -> Result<(Vec<Record>, String, bool), String> {
+    read_own_within(name, Duration::from_secs(15))
+}
+
+fn read_own_within(name: &str, timeout: Duration) -> Result<(Vec<Record>, String, bool), String> {
     if box_liveness(name) != Some(Liveness::Running) {
         return Err(
             "this box is not running, and the rules it set itself are read from inside it — start \
@@ -523,7 +527,7 @@ fn read_own(name: &str) -> Result<(Vec<Record>, String, bool), String> {
                 .into(),
         );
     }
-    let raw = located(name)?.exec(RULES_SCRIPT, Duration::from_secs(15))?;
+    let raw = located(name)?.exec(RULES_SCRIPT, timeout)?;
     parse_own(&raw)
 }
 
@@ -546,6 +550,73 @@ pub fn read_box_rules(name: &str) -> Result<BoxRules, String> {
         Ok(own) => view(Some(own), &owner, ""),
         Err(why) => view(None, &owner, &why),
     })
+}
+
+/// A box's ask the owner has not answered, for the Inbox (SKEIN-1646): the ask, and the text each
+/// rule it is about has now, in the order the ask names them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitingAsk {
+    pub box_name: String,
+    pub proposal: Proposal,
+    /// The texts the rules in `proposal.ids` have now. A rule the box no longer has is left out,
+    /// so an edit of one reads as having nothing before it rather than a made-up text.
+    pub before: Vec<String>,
+}
+
+/// The waiting asks among one box's, with what each would change. Pure.
+pub(crate) fn waiting_asks(
+    box_name: &str,
+    entries: &[Rule],
+    proposals: Vec<Proposal>,
+) -> Vec<WaitingAsk> {
+    proposals
+        .into_iter()
+        .filter(|p| p.state == "waiting")
+        .map(|p| WaitingAsk {
+            box_name: box_name.to_string(),
+            before: p
+                .ids
+                .iter()
+                .filter_map(|id| entries.iter().find(|r| &r.id == id))
+                .map(|r| r.text.clone())
+                .collect(),
+            proposal: p,
+        })
+        .collect()
+}
+
+/// How long one box gets to answer the Inbox's read of its asks. Shorter than the Rules tab's 15
+/// seconds: the read is for a list every surface waits on, and a box that is this slow is read
+/// again on the next pass.
+const FLEET_READ: Duration = Duration::from_secs(5);
+
+/// Every waiting ask of every box in `names` that is running, in the order of `names`.
+///
+/// **Only a running box is read**, because its own record is in its private HOME and is read
+/// inside it (`read_own`); a stopped box's asks reappear when it starts. One read per running box,
+/// all at once, so the list costs the slowest box's answer and not the sum. Nothing is written:
+/// the Rules tab's read catches a box up with its repo's rules, and this one leaves that to it.
+pub fn fleet_waiting_asks(names: &[String]) -> Vec<WaitingAsk> {
+    let read: Vec<Vec<WaitingAsk>> = std::thread::scope(|scope| {
+        let reads: Vec<_> = names
+            .iter()
+            .filter(|n| valid_name(n))
+            .map(|name| {
+                scope.spawn(move || {
+                    let Ok((own, _, _)) = read_own_within(name, FLEET_READ) else {
+                        return Vec::new();
+                    };
+                    let (entries, proposals) = fold(&own, &read_owner(name));
+                    waiting_asks(name, &entries, proposals)
+                })
+            })
+            .collect();
+        reads
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    read.into_iter().flatten().collect()
 }
 
 /// What the owner asks for, as `POST /api/boxes/:name/rules` takes it.
@@ -1000,6 +1071,62 @@ mod tests {
     /// on its first read. The box is not running, so its own record is said to be unread rather
     /// than shown as empty. Fails on a repo-wide rule reaching only the box it was set from, or on a
     /// box created later not being caught up.
+    /// **The Inbox gets only the asks still waiting, each with the text its rules have now**
+    /// (SKEIN-1646), whatever the box's record says of them.
+    ///
+    /// What would make it fail: an accepted or declined ask kept, `before` read from the ask
+    /// rather than from the rules as they stand (an edit's before is the owner's text, not the
+    /// box's), or a rule the ask names and the box no longer has given a text.
+    #[test]
+    fn the_inbox_reads_the_waiting_asks_with_the_rules_as_they_stand() {
+        let mut owner = vec![
+            rec("add", "o-1", "branch from main", "2026-12-01T00:00:00Z"),
+            rec("add", "o-2", "never push", "2026-12-01T00:00:01Z"),
+            rec("edit", "o-1", "branch from master", "2026-12-02T00:00:00Z"),
+        ];
+        let ask = |id: &str, change: &str, ids: &[&str], text: &str| Record {
+            op: "propose".into(),
+            id: id.into(),
+            change: change.into(),
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+            text: text.into(),
+            reason: "because".into(),
+            at: "2026-12-03T00:00:00Z".into(),
+            ..Default::default()
+        };
+        let own = vec![
+            ask("p-1", "edit", &["o-1"], "branch from trunk"),
+            ask("p-2", "retract", &["o-2"], ""),
+            ask("p-3", "merge", &["o-1", "o-9"], "one rule"),
+        ];
+        owner.push(Record {
+            op: "decline".into(),
+            proposal: "p-2".into(),
+            at: "2026-12-04T00:00:00Z".into(),
+            ..Default::default()
+        });
+        let (entries, proposals) = fold(&own, &owner);
+        let got = waiting_asks("web-main", &entries, proposals);
+        let seen: Vec<(&str, &str, Vec<&str>)> = got
+            .iter()
+            .map(|w| {
+                (
+                    w.box_name.as_str(),
+                    w.proposal.id.as_str(),
+                    w.before.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("web-main", "p-1", vec!["branch from master"]),
+                ("web-main", "p-3", vec!["branch from master"]),
+            ]
+        );
+        assert_eq!(got[0].proposal.text, "branch from trunk");
+    }
+
     #[test]
     fn a_repo_wide_rule_reaches_every_box_of_the_repo() {
         let _lock = crate::testutil::env_lock();

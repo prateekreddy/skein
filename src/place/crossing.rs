@@ -337,6 +337,11 @@ fn parse_session_cache_names(script: &str) -> Vec<String> {
 /// session's, taken from the anchor by [`as_the_session_holds`], so an export the block makes only
 /// on a condition (the toolchain, the cache) reaches a crossing exactly when the session has it.
 ///
+/// **A name the launcher sets outside the block is carried only if the block exports it again.**
+/// `SKEIN_GIT_TOKENS`, `NO_PROXY` and `no_proxy` are set in the launcher's GitHub block, and the
+/// session block re-exports them by name for this parse (SKEIN-1644): without that, git in a
+/// crossing into a scoped box had no token and went through the sandbox proxy.
+///
 /// **`PATH` is read and not carried.** The block exports `PATH="$box_path"`, and `Place::wrap`
 /// already gives a crossing `box_path(home)` past the hop, the same string the launcher builds
 /// (`tests/isolation_bwrap/path.rs` measures the two agree). Taking the session's would put the
@@ -690,6 +695,7 @@ mod tests {
                 "GOBIN",
                 "GOPATH",
                 "MISE_DATA_DIR",
+                "NO_PROXY",
                 "NPM_CONFIG_PREFIX",
                 "NVM_DIR",
                 "PIPX_BIN_DIR",
@@ -701,6 +707,7 @@ mod tests {
                 "PYENV_ROOT",
                 "RUSTUP_AUTO_INSTALL",
                 "RUSTUP_HOME",
+                "SKEIN_GIT_TOKENS",
                 "SKEIN_REPO_TOOLS",
                 "UV_CACHE_DIR",
                 "UV_LINK_MODE",
@@ -708,6 +715,7 @@ mod tests {
                 "UV_TOOL_BIN_DIR",
                 "UV_TOOL_DIR",
                 "VOLTA_HOME",
+                "no_proxy",
                 "npm_config_cache",
                 "npm_config_store_dir",
                 "pnpm_config_global_bin_dir",

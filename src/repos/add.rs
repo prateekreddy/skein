@@ -193,6 +193,8 @@ pub fn add_repo_with_token(
         identity: None,
         identity_candidates: Vec::new(),
         identity_note: String::new(),
+        // A repo just added is in use: archiving is something the owner does to it later.
+        archived: false,
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one

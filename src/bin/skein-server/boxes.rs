@@ -820,7 +820,11 @@ pub(super) async fn api_change_box_rules(
         tokio::task::spawn_blocking(move || skein::box_rules::change_box_rules(&name, &change))
             .await;
     match done {
-        Ok(Ok(rules)) => Json(rules).into_response(),
+        Ok(Ok(rules)) => {
+            // An answered ask leaves the Inbox now, not when its cached read runs out.
+            skein::queue::forget_decisions();
+            Json(rules).into_response()
+        }
         Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }

@@ -192,10 +192,20 @@ pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response
 /// here. Four copies of it each threw the answer away, so "Forget" said done while a box's copy of
 /// the token could still be on disk and nobody would be told. Skein's boxes only — a sandbox skein
 /// did not place has none of this mounted.
+///
+/// **Not an archived repo's boxes** (SKEIN-1657): they are stopped and may not start, so nothing
+/// is placed in them; a box started again after its repo is unarchived is given its tokens by its
+/// start, as every box is.
 pub(super) fn refresh_every_box() -> Vec<String> {
+    let archived: Vec<String> = skein::repos::load_repos()
+        .into_iter()
+        .filter(|r| r.archived)
+        .map(|r| r.id)
+        .collect();
     load_views()
         .iter()
         .filter(|v| !v.foreign)
+        .filter(|v| !archived.contains(&v.repo))
         .flat_map(|view| {
             skein::gitgate::refresh_tokens(&view.name)
                 .into_iter()

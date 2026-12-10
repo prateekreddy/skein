@@ -12,8 +12,9 @@
 #   - the kit's startup hook, on every box start (silently does nothing until credentials exist);
 #   - `skein::sync_provision_box`, right after it writes those credentials.
 #
-# The `sync` MCP server comes from upstream's PLUGIN now, not from a registration of skein's — see
-# the block below for why the two cannot both be present.
+# The `sync` MCP server is upstream's PLUGIN's, signed in over OAuth — unless skein placed a token
+# in this box, and then it is a user-scope entry that reads that token (SKEIN-1650). Never both: see
+# "the box's own token" below for how the plugin's is skipped.
 #
 # Installs three things, and only AFTER the tools exist:
 #   - a "Work tracking" section in CLAUDE.md (and so in AGENTS.md) — always in context, because
@@ -98,8 +99,8 @@ cred="$HOME/.config/sync/env"
 [ -r "$cred" ] && . "$cred" 2>/dev/null
 url="${SYNC_GATEWAY_URL:-}"
 
-# The URL is what makes a box wired. Claude reaches the gateway through the plugin's OAuth, so
-# nothing here reads a minted token.
+# The URL is what makes a box wired. A placed token, read further down, decides only how the box
+# signs in: with it, or over the plugin's OAuth.
 #
 # The URL can arrive three ways, in order of how specific they are: the box's own credential file,
 # an environment override, then the repo-wide gateway the host publishes into the store. The last is
@@ -307,6 +308,89 @@ PY
 url_set="no"
 command -v claude >/dev/null 2>&1 && set_sync_url "$url" && url_set="yes"
 
+# --- the box's own token, as the `sync` server's credential (SKEIN-1650) ---------------------------
+#
+# The plugin's server signs in over OAuth, and finishing that needs a browser a box does not have:
+# a box wired after it started came up with the plugin and no tools. The owner chose (2026-12-10)
+# that a box signs in with the token `sync_provision_box` mints into `~/.config/sync/env` instead.
+#
+# So this registers a user-scope `sync` server whose `headersHelper` reads that file each time
+# Claude Code connects. The token stays in the 0600 file and never enters any config: the entry
+# carries the COMMAND, and the command prints the header to Claude Code alone. A rotated token is
+# picked up at the next connect, with nothing here rewritten.
+#
+# **Exactly one server, not two.** Claude Code skips a plugin's server whose URL matches a server
+# configured by hand ("skipped — same command/URL as"), and it matches on the URL, not the name.
+# Both URLs are written from `$url` in this one run — the plugin's through `SYNC_MCP_URL` above —
+# which is why this is written only when that write succeeded. Measured with the pinned build: with
+# the two equal `claude mcp list` shows the one `sync`; with them different it shows both. The
+# plugin's hooks still fire, because they match `mcp__.*sync__claim`, and its lease monitor reads
+# the watch URL a claim returns, not the credential.
+#
+# Ahead of the stamp gate, as the URL is: a box stamped before this existed is exactly the box this
+# is for. Rewritten only when the entry differs from what it should be, so a start costs one file
+# read. Only where the file holds a token: without one the plugin's own entry, and its OAuth, is
+# what a box has, as before.
+#
+# `X-Sync-Session` comes from the same place the plugin's own entry takes it, a static header from
+# the session's id, and from the helper as well when the helper can see that id.
+SYNC_HEADERS_HELPER='f="$HOME/.config/sync/env"; [ -r "$f" ] || exit 1; SYNC_AGENT_TOKEN=; . "$f" >/dev/null 2>&1 || exit 1; case "$SYNC_AGENT_TOKEN" in ""|*[!A-Za-z0-9_.-]*) exit 1 ;; esac; s="${CLAUDE_CODE_SESSION_ID:-}"; case "$s" in *[!A-Za-z0-9_.-]*) s= ;; esac; if [ -n "$s" ]; then printf "{\"Authorization\":\"Bearer %s\",\"X-Sync-Session\":\"%s\"}" "$SYNC_AGENT_TOKEN" "$s"; else printf "{\"Authorization\":\"Bearer %s\"}" "$SYNC_AGENT_TOKEN"; fi'
+
+# Does the box-private file hold a token? Asked of the file, not of `$SYNC_AGENT_TOKEN`, because the
+# file is what the helper reads: a token only in this script's environment is one no session sees.
+has_placed_token() {
+  [ -r "$cred" ] && ( SYNC_AGENT_TOKEN=; . "$cred" >/dev/null 2>&1; [ -n "${SYNC_AGENT_TOKEN:-}" ] )
+}
+
+# The entry this box should have, as JSON.
+sync_entry_json() {
+  python3 - "$1" "$SYNC_HEADERS_HELPER" <<'PY' 2>/dev/null
+import json, sys
+print(json.dumps({
+    "type": "http",
+    "url": sys.argv[1],
+    "headers": {"X-Sync-Session": "${CLAUDE_CODE_SESSION_ID:-}"},
+    "headersHelper": sys.argv[2],
+}))
+PY
+}
+
+# Is that what `~/.claude.json` already holds at user scope? Read, never written: that file is
+# Claude Code's live state and a running session rewrites it, so only `claude mcp` changes it.
+sync_entry_current() {
+  python3 - "$HOME/.claude.json" "$1" <<'PY' 2>/dev/null
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        data = json.load(f)
+    have = data.get("mcpServers", {}).get("sync")
+except Exception:
+    sys.exit(1)
+sys.exit(0 if have == json.loads(sys.argv[2]) else 1)
+PY
+}
+
+token_entry="no"
+if [ "$url_set" = "yes" ] && has_placed_token; then
+  want="$(sync_entry_json "$url")"
+  if [ -z "$want" ]; then
+    echo "[sync] could not build the sync server entry, so this box's token is not used" >&2
+  elif sync_entry_current "$want"; then
+    token_entry="yes"
+  else
+    # Removed first because `add-json` refuses a name that exists, and at local scope too because a
+    # local entry outranks a user one — every box skein wired before the plugin carries one.
+    claude_bounded mcp remove sync -s local >/dev/null 2>&1 || true
+    claude_bounded mcp remove sync -s user >/dev/null 2>&1 || true
+    if claude_bounded mcp add-json -s user sync "$want" >/dev/null 2>&1; then
+      token_entry="yes"
+      echo "[sync] the sync server signs in with this box's own token" >&2
+    else
+      echo "[sync] could not register the sync server with this box's token; the plugin's sign-in is all it has" >&2
+    fi
+  fi
+fi
+
 if [ -e "$stamp" ] && [ -z "${SKEIN_SYNC_FORCE:-}" ]; then
   echo "[sync] already set up — this box owns its tracker config now (SKEIN_SYNC_FORCE=1 to re-apply)" >&2
   exit 0
@@ -314,25 +398,19 @@ fi
 
 registered="no"
 
-# Claude Code gets the `sync` server from the PLUGIN now, not from a registration of skein's.
+# Without a placed token, Claude Code gets the `sync` server from the PLUGIN, over its OAuth.
 #
-# The two cannot coexist by design: a hand-added `sync` entry WINS and the plugin's is skipped with
-# a note. skein added one on every box it wired, so leaving it in place would shadow the plugin we
-# just installed — the tools would still work, over a long-lived token, and the monitor and hooks
-# would be dead weight beside them.
-#
-# The trade is real and worth naming: the plugin authenticates over OAuth, so a box signs in once in
-# a browser instead of carrying a minted token. That is upstream's primary path, and the sync repo's
-# own box already runs this way.
+# A hand-added entry at the same URL wins and the plugin's is skipped. Every box skein wired before
+# the plugin carries one, with a long-lived token written into the config itself, so on a box with
+# no token of its own that entry is taken away and the plugin's sign-in is what is left. On a box
+# with one, the entry above IS the server, and removing it here would undo it.
 if command -v claude >/dev/null 2>&1; then
-  # Removed, not merely no longer written: every box skein wired before today carries one, and a
-  # hand-added entry WINS over a plugin's — so leaving it would shadow the plugin's own server and
-  # the monitor and hooks would sit dead beside a set of tools that still worked. There is no
-  # fallback registration here on purpose. The plugin is the only source of this server now.
-  claude_bounded mcp remove sync -s user >/dev/null 2>&1 \
-    || claude_bounded mcp remove sync >/dev/null 2>&1 || true
+  if [ "$token_entry" != "yes" ]; then
+    claude_bounded mcp remove sync -s user >/dev/null 2>&1 \
+      || claude_bounded mcp remove sync >/dev/null 2>&1 || true
+  fi
   if [ "$url_set" = "yes" ]; then
-    [ "$plugin" = "yes" ] && registered="yes"
+    { [ "$plugin" = "yes" ] || [ "$token_entry" = "yes" ]; } && registered="yes"
   else
     echo "[sync] could not write SYNC_MCP_URL into ~/.claude/settings.json — the plugin would reach its built-in default gateway, not yours" >&2
   fi
