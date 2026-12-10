@@ -38,6 +38,7 @@ import {
   register as permask,
   onStart as permaskStart,
   onToolCall as permaskToolCall,
+  onPermissionRequest as permaskPermissionRequest,
   onTurnComplete as permaskTurnComplete,
 } from './permask'
 import { register as tracker, onStart as trackerStart, onTurnComplete as trackerTurnComplete } from './tracker'
@@ -51,6 +52,8 @@ export const register: Register = on => {
   permask(on)
   guide(on)
   tracker(on)
+
+  on('classic.PermissionRequest', ($, e, next) => permaskPermissionRequest($, e, next))
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)

@@ -1026,6 +1026,13 @@ fn start_box_inner(
     // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
     // already knows about its NAME, so the refusal costs nothing and leaves nothing half-made.
     refuse_if_uncovered(name)?;
+    // The repo this box is started from, frozen the first time it is started (rebuild 0.3). A box
+    // the create route admitted already has it; one made with `skein start` alone, or made before
+    // the record existed, gets the answer it is starting under — the prefix rule's — so a repo with
+    // a longer matching id registered later cannot take it over.
+    if super::names::recorded_repo(name).is_none() {
+        super::names::record_repo(name, &repo.id)?;
+    }
     starting.reached(name, StartStep::Fleet);
     let sandbox = fleet_sandbox();
     // The fleet first: this refreshes the launcher, the in-sandbox agent and the docker config
@@ -1204,9 +1211,9 @@ fn start_box_inner(
         },
     )?;
 
-    // The launch spec is how the provisioning script learns the box's branch and runtime — without
-    // it the box stays on the clone's default branch, which is a silently wrong box rather than a
-    // failed one. The legacy path writes it while building the `sbx create` line; this path had no
+    // The launch spec is how the provisioning script learns the box's runtime, and its branch when
+    // it was started on one; an empty branch is a box made on the base, which the kit leaves where
+    // the clone put it. The legacy path writes it while building the `sbx create` line; this path had no
     // equivalent. Never overwrite a restore's spec: that one also carries the handoff snapshot.
     starting.reached(name, StartStep::Provision);
     if launch_spec(repo, name).is_none() {
@@ -1301,7 +1308,7 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     Some(format!(
         "box {name} does not exist: skein has no placement for it{}.\r\n\
          {}\r\n\
-         Run `skein start {name} --branch <branch>` on the host to try again.\r\n\
+         Run `skein start {name}` on the host to try again.\r\n\
          Do not run `sbx create` — sbx suggests it, and it would build the per-VM box skein no longer \
          supports, reserving a whole VM's memory whether or not the box is working.\r\n",
         // Not "and sbx has no sandbox by that name": skein never asked sbx — it cannot, from

@@ -399,7 +399,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/assets/*path", get(any_asset))
         .route("/api/boxes/:name/files", get(api_files))
         .route("/api/boxes/:name/file", get(api_file))
-        .route("/api/boxes/:name/rules", get(api_box_rules))
+        .route(
+            "/api/boxes/:name/rules",
+            get(api_box_rules).post(api_change_box_rules),
+        )
         .route("/api/boxes", get(api_boxes))
         .route("/api/health", get(api_health))
         // What the fleet has spent. Beside the health report rather than under `/api/boxes`
@@ -411,6 +414,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos/:id/pull", post(api_pull_repo))
         .route("/api/repos/:id/settings", post(api_set_repo_settings))
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
+        .route("/api/repos/:id/box-name", get(api_suggest_box_name))
         .route(
             "/api/repos/:id/cache",
             get(api_repo_cache).post(api_repo_cache_clean),
@@ -1582,12 +1586,6 @@ mod cockpit_routes {
                  owner's keep-or-delete call, and SKEIN-252 no longer depends on the answer",
             ),
             (
-                "/api/fleet/permissions/:id",
-                "POST",
-                "the Inbox's answer to a permission prompt (SKEIN-1592); the server half landed \
-                 first, and the Inbox row's three buttons are wired by the lane that owns the page",
-            ),
-            (
                 "/api/machine/doorstep",
                 "GET",
                 "asked by `skein doctor` and by the host, not by a page",
@@ -1614,6 +1612,13 @@ mod cockpit_routes {
                 "/api/boxes/:name/terminal",
                 "GET",
                 "a WebSocket upgrade — xterm opens it, no fetch is involved",
+            ),
+            (
+                "/api/repos/:id/box-name",
+                "GET",
+                "the server half of short box names (SKEIN-1584) landed before the page half: the \
+                 create dialog is to ask this for the name it fills in. Remove this entry when it \
+                 does",
             ),
             (
                 "/api/fleet/resize",

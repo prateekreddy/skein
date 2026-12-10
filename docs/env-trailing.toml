@@ -253,9 +253,6 @@ vars = ["SKEIN_HOME"]
 [leaks."src/kit::a_box_with_no_clone_mount_still_gets_the_repos_shared_paths"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/kit::agent_guide_uses_native_instruction_files_without_prompt_hook_bloat"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/kit::ensure_store_and_kit_provision_layout"]
 vars = ["SKEIN_HOME"]
 

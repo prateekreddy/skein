@@ -298,20 +298,19 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
         "hooks/attention.ts",
         include_str!("plugin/hooks/attention.ts"),
     ),
+    ("hooks/permask.ts", include_str!("plugin/hooks/permask.ts")),
     ("hooks/band.tsx", include_str!("plugin/hooks/band.tsx")),
     ("hooks/keeper.ts", include_str!("plugin/hooks/keeper.ts")),
     ("hooks/guide.ts", include_str!("plugin/hooks/guide.ts")),
     ("hooks/tracker.ts", include_str!("plugin/hooks/tracker.ts")),
     // An idle agent woken with the owner's answer to its question (SKEIN-1467).
     ("hooks/wake.ts", include_str!("plugin/hooks/wake.ts")),
-    // What `hooks/guide.ts` puts in the system prompt (SKEIN-1365), as the bytes of each one source:
-    // the kit's box guide, the trust levels, and the shared-home rules the kit's guide writer holds.
-    ("guide/kit-spec.yaml", include_str!("kit/spec.yaml")),
+    // What `hooks/guide.ts` puts in the system prompt (SKEIN-1365): the box guide, whose one
+    // source this is (SKEIN-1615).
     (
-        "guide/repos-are-the-trust-boundary.md",
-        include_str!("../docs/decisions/repos-are-the-trust-boundary.md"),
+        "guide/box-guide.md",
+        include_str!("plugin/guide/box-guide.md"),
     ),
-    ("guide/agent-guide.sh", include_str!("store/agent-guide.sh")),
 ];
 
 pub(crate) fn agent_session_name(name: &str, runtime: &str) -> String {
@@ -575,88 +574,59 @@ mod tests {
         assert!(file("bin/skein-mcp").starts_with("#!/usr/bin/env python3"));
     }
 
-    /// **The guide's three sources keep the shapes `hooks/guide.ts` reads them by** (SKEIN-1365):
-    /// the kit spec's `memory: |` block, the trust decision's `**Decision.**` … `**Date.**`, and
-    /// the shared-home block between its markers in the guide writer, the heading it opens with
-    /// being what says an instruction file already carries it. guide.ts reads each from the
-    /// shipped copy and adds nothing where a shape is gone, so a source reworded out of shape
-    /// would drop out of every Claude box's prompt without a word; this says so instead.
+    /// **The box guide has one source, and it tells a box's agent what it cannot find out for
+    /// itself** (SKEIN-1365, SKEIN-1458, SKEIN-1615). `hooks/guide.ts` puts the shipped
+    /// `guide/box-guide.md` in the prompt whole, so this reads that copy: it is the only `guide/`
+    /// file the plugin ships, it opens with its heading, and it names the wrapper for heavy work,
+    /// the question tool, the shared folder and the rule tool. Until SKEIN-1458 named the first
+    /// two, no box used either: the question tool is deferred, so an agent saw only its name.
     ///
-    /// What would make it fail: `memory:` written as another kind of YAML scalar, its block empty,
-    /// the decision's `**Decision.**` or `**Date.**` renamed, or the shared-home markers or the
-    /// heading under them gone; a `guide/` file not shipped.
-    #[test]
-    fn the_guide_sources_keep_the_shapes_the_mod_reads() {
-        let shipped = |rel: &str| {
-            PLUGIN_FILES
-                .iter()
-                .find(|(r, _)| *r == rel)
-                .map(|(_, b)| *b)
-                .unwrap_or_else(|| panic!("the plugin ships no {rel}"))
-        };
-        let spec = shipped("guide/kit-spec.yaml");
-        let mut lines = spec.lines().skip_while(|l| *l != "memory: |").skip(1);
-        let first = lines.find(|l| !l.trim().is_empty()).unwrap_or_default();
-        assert!(
-            first.starts_with("  ## "),
-            "the kit's guide is no `memory: |` block opening with a heading: {first:?}"
-        );
-
-        let trust = shipped("guide/repos-are-the-trust-boundary.md");
-        let from = trust.find("**Decision.**").expect("no **Decision.**");
-        let to = trust.find("**Date.**").expect("no **Date.**");
-        assert!(
-            trust[from..to].contains("\n1. ") && trust[from..to].contains("\n3. "),
-            "the three levels are not between **Decision.** and **Date.**"
-        );
-
-        let writer = shipped("guide/agent-guide.sh");
-        let start = writer
-            .rfind("<!-- skein:shared-home:start -->")
-            .expect("no start marker");
-        let end = writer
-            .rfind("<!-- skein:shared-home:end -->")
-            .expect("no end marker");
-        assert!(start < end);
-        assert!(
-            writer[start..end]
-                .lines()
-                .nth(1)
-                .is_some_and(|l| l.starts_with("## ")),
-            "the shared-home block does not open with its heading"
-        );
-    }
-
-    /// **The shipped guide tells a box's agent to run heavy work through `skein-job` and to ask
-    /// the owner with `skein_ask_person`** (SKEIN-1458). Until it did, no box used either: the
-    /// question tool is deferred, so an agent saw only its name, and nothing named the wrapper.
-    /// Read from the `memory: |` block of the shipped copy, the text `hooks/guide.ts` puts in the
-    /// prompt, so a mention elsewhere in the spec does not count.
+    /// And the kit no longer writes a copy: `agent-guide.sh` carries no guide text of its own, and
+    /// the kit spec has no `memory:` block, the two places the guide was said again.
     ///
-    /// What would make it fail: the "Heavy work" or "Asking the owner" section deleted from
-    /// `src/kit/spec.yaml`, or either name reworded out of it. Watched: with both sections
-    /// deleted it failed on `skein-job run --`, and with "Asking the owner" alone deleted on
-    /// `skein_ask_person`; restored from a scratchpad copy each time, md5 checked.
+    /// What would make it fail: a section deleted or a name reworded out of the guide; a second
+    /// `guide/` file shipped, or the guide not shipped; a block of text put back into the kit's
+    /// guide writer, or a `memory:` block back in the kit spec.
     #[test]
-    fn the_shipped_guide_names_skein_job_and_skein_ask_person() {
-        let spec = PLUGIN_FILES
+    fn the_box_guide_has_one_source_and_names_what_a_box_cannot_find_out() {
+        let guides: Vec<_> = PLUGIN_FILES
             .iter()
-            .find(|(r, _)| *r == "guide/kit-spec.yaml")
-            .map(|(_, b)| *b)
-            .expect("the plugin ships no guide/kit-spec.yaml");
-        let guide: String = spec
-            .lines()
-            .skip_while(|l| *l != "memory: |")
-            .skip(1)
-            .take_while(|l| l.trim().is_empty() || l.starts_with("  "))
-            .collect::<Vec<_>>()
-            .join("\n");
-        for name in ["skein-job run --", "skein_ask_person"] {
+            .filter(|(r, _)| r.starts_with("guide/"))
+            .collect();
+        assert_eq!(
+            guides.iter().map(|(r, _)| *r).collect::<Vec<_>>(),
+            ["guide/box-guide.md"],
+            "the plugin ships the guide from more than one file, or not at all"
+        );
+        let guide = guides[0].1;
+        assert!(
+            guide.starts_with("# skein box guide\n"),
+            "the guide does not open with its heading"
+        );
+        for name in [
+            "skein-job run --",
+            "skein_ask_person",
+            "`~/shared`",
+            "remember_rule",
+            "skein_request_package",
+        ] {
             assert!(
                 guide.contains(name),
                 "the box guide does not name `{name}`, so no agent learns of it"
             );
         }
+
+        let writer = include_str!("store/agent-guide.sh");
+        assert!(
+            !writer.contains("<<"),
+            "the kit's guide writer writes a text of its own again"
+        );
+        assert!(
+            !include_str!("kit/spec.yaml")
+                .lines()
+                .any(|l| l.starts_with("memory:")),
+            "the kit spec carries a `memory:` block, a second copy of the guide"
+        );
     }
 
     /// **The hooks module a box loads is the whole of it** (SKEIN-1359): `hooks/hooks.json` names

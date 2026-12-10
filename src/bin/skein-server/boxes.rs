@@ -81,9 +81,41 @@ pub(super) async fn api_create_box(
     if !skein::util::valid_name(&name) {
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
     }
+    // **A box is not a branch** (rebuild 0.3, SKEIN-1584). `name` is the box's key, `<repo>-<short
+    // name>`; `repo` says which repo it is made in, so a key the prefix rule would hand to another
+    // repo is still made where the person asked; `branch` is optional and empty means the repo's
+    // base. A page from before short names sends only `branch`, and is still served: its key is a
+    // branch slug, its repo the prefix's answer. Admitting records the repo and refuses a key a box
+    // already has — which is what replaces one box per branch.
     let branch = body.branch.trim().to_string();
-    if branch.is_empty() {
-        return (StatusCode::BAD_REQUEST, "a box is created on a branch").into_response();
+    let admitted = {
+        let (name, repo) = (name.clone(), body.repo.clone());
+        tokio::task::spawn_blocking(move || skein::fleet::admit_new_box(&name, repo.as_deref()))
+            .await
+    };
+    match admitted {
+        Ok(Ok(_)) => {}
+        Ok(Err(skein::fleet::Refused::Bad(why))) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": why })),
+            )
+                .into_response()
+        }
+        Ok(Err(skein::fleet::Refused::Taken(why))) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": why })),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
     }
     let agent = body.agent.filter(|a| skein::runtime::valid_runtime(a));
     let id = skein::act::creating(&name);
@@ -159,9 +191,49 @@ fn keep_a_launch_that_never_ran(id: String, name: String) {
 
 #[derive(serde::Deserialize)]
 pub(super) struct CreateBox {
+    /// The repo id the box is made in. Absent only from a page older than short names.
+    #[serde(default)]
+    repo: Option<String>,
+    /// A branch to start on; absent or empty is the repo's base branch.
+    #[serde(default)]
     branch: String,
     #[serde(default)]
     agent: Option<String>,
+}
+
+/// A short name for a new box of this repo that no box of it has — what the create dialog fills
+/// in, two words, for the person to keep or type over.
+///
+/// `name` is the short name and `box` the key the create route takes, so a page has no join to
+/// get wrong. A suggestion reserves nothing: two dialogs offered the same name meet the create's
+/// 409 rather than one box.
+pub(super) async fn api_suggest_box_name(Path(id): Path<String>) -> Response {
+    let answer = tokio::task::spawn_blocking(move || {
+        skein::repos::load_repos()
+            .iter()
+            .any(|r| r.id == id)
+            .then(|| {
+                let short = skein::fleet::suggest_short_name(&id);
+                let key = skein::fleet::box_key(&id, &short);
+                (short, key)
+            })
+    })
+    .await;
+    match answer {
+        Ok(Some((short, key))) => {
+            Json(serde_json::json!({ "name": short, "box": key })).into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "no registered repo by that id" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 /// What an act is doing, and everything it has said. Readable after it has ended, which is the
@@ -705,8 +777,8 @@ pub(super) async fn api_clean(Path(name): Path<String>, Json(r): Json<CleanReq>)
     }
 }
 
-/// The box's own standing rules (SKEIN-1593): the file the keeper re-reads into every compaction,
-/// read inside the box. Read-only until phase 4.
+/// A box's standing rules (SKEIN-1614): every rule with who set it, its state and its history,
+/// and the box's asks to change the owner's — `box_rules::BoxRules`.
 pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
@@ -714,6 +786,25 @@ pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
     match tokio::task::spawn_blocking(move || skein::box_rules::read_box_rules(&name)).await {
         Ok(Ok(rules)) => Json(rules).into_response(),
         Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// The owner's change to a box's rules — add, edit, retract, merge, or an answer to the box's ask
+/// (`box_rules::Change`) — answered with the rules after it, or the reason it was refused.
+pub(super) async fn api_change_box_rules(
+    Path(name): Path<String>,
+    Json(change): Json<skein::box_rules::Change>,
+) -> Response {
+    if !skein::util::valid_name(&name) {
+        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+    }
+    let done =
+        tokio::task::spawn_blocking(move || skein::box_rules::change_box_rules(&name, &change))
+            .await;
+    match done {
+        Ok(Ok(rules)) => Json(rules).into_response(),
+        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

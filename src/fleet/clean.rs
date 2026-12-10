@@ -37,11 +37,30 @@ pub struct Cleanable {
     /// What removing it frees: allocated bytes, by the walk every other disk figure in skein comes
     /// from, less every file that is also linked from outside it (`freed_bytes`).
     pub bytes: u64,
+    /// For [`OLD_BUILD_COPIES_KIND`] only: the files and directories under `path` that a clean of
+    /// it removes, absolute, and nothing else under `path` (SKEIN-1609). Empty for every other
+    /// kind, whose clean removes `path` whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
 }
+
+/// The kind of an item that is part of a cargo build directory, not all of it (SKEIN-1609): the
+/// old copies of the workspace's own crates that cargo leaves in `deps/` and `incremental/` and
+/// never deletes, and every incremental session but the newest. The item's `path` is the profile
+/// directory (`<target>/debug`); its `parts` are what a clean removes. The newest build is kept,
+/// so the next one stays fast, which is why this may be the right thing to clear while a job is
+/// queued in the checkout.
+pub const OLD_BUILD_COPIES_KIND: &str = "old build copies";
+
+/// How far behind the newest copy of a workspace crate an older one must be to count as old: one
+/// build writes all of its variants (lib, bins, unit tests) within this of each other. The
+/// coordinator's own prune (`clean.sh`, owner 2026-12-10) uses the same window.
+const OLD_COPY_WINDOW: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
 
 /// Download caches under a box's home, and what each one is. A fixed list on purpose: a box's
 /// `~/.cache` also holds whatever its agent chose to put there — logs, patches, backups of files it
 /// was editing — measured on a live fleet, so "everything under `~/.cache`" is not regenerable.
+/// `volume::plan` counts these as a box's tool caches; a clean offers them less [`NEVER_OFFERED`].
 pub(crate) const DOWNLOAD_CACHES: &[&str] = &[
     ".cache/ms-playwright",
     ".cache/pip",
@@ -51,6 +70,12 @@ pub(crate) const DOWNLOAD_CACHES: &[&str] = &[
     ".cargo/registry",
     ".cargo/git",
 ];
+
+/// Download caches a clean never offers, even when the box filled them itself (SKEIN-1609):
+/// `~/.cache/ms-playwright` is the browsers a test run drives, and nothing a build or a test does
+/// fetches them again, so removing them broke the box's e2e run until someone ran
+/// `playwright install` by hand. The toolchain is not a cache.
+const NEVER_OFFERED: &[&str] = &[".cache/ms-playwright"];
 
 /// How deep the build-output walk goes below each of a box's top directories. A checkout's
 /// `target` is two levels down (`tree/target`), a worktree's under the box's `/var/tmp` three.
@@ -81,7 +106,10 @@ pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
     let home = box_dir.join("home");
     let mut found: Vec<(std::path::PathBuf, &'static str)> = Vec::new();
 
-    for rel in DOWNLOAD_CACHES {
+    for rel in DOWNLOAD_CACHES
+        .iter()
+        .filter(|r| !NEVER_OFFERED.contains(r))
+    {
         let path = home.join(rel);
         if real_all_the_way(&box_dir, &path, dev) && !holds_skeins_links(&path) {
             found.push((path, "download cache"));
@@ -103,6 +131,7 @@ pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
     );
     let mut skip: Vec<std::path::PathBuf> = found.iter().map(|(p, _)| p.clone()).collect();
     skip.push(home.join(INSTALLED_TOOLS));
+    skip.extend(NEVER_OFFERED.iter().map(|rel| home.join(rel)));
     let mut builds = Vec::new();
     for top in ["home", "tree", "vartmp"] {
         build_dirs(&box_dir.join(top), dev, BUILD_DEPTH, &skip, &mut builds);
@@ -120,6 +149,7 @@ pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
             bytes: freed_bytes(&path, Some(dev)),
             path: path.display().to_string(),
             kind,
+            parts: Vec::new(),
         })
         .filter(|c| c.bytes > 0 && real_all_the_way(&box_dir, Path::new(&c.path), dev))
         .collect();
@@ -240,11 +270,15 @@ pub struct BoxProcesses {
     proc_root: std::path::PathBuf,
     /// Each box's pids.
     by_box: std::collections::HashMap<String, Vec<String>>,
+    /// The skein-jobs waiting or running, from the queue: what [`Self::holders`] holds an item
+    /// for when it contains the job's working directory (SKEIN-1609).
+    jobs: Vec<crate::jobs::Job>,
 }
 
-/// [`BoxProcesses`] read from this machine's `/proc`.
+/// [`BoxProcesses`] read from this machine's `/proc`, with the job queue.
 pub fn box_processes() -> BoxProcesses {
     box_processes_under(Path::new("/proc"))
+        .with_jobs(crate::jobs::read_queue(&crate::jobs::queue_path()).jobs)
 }
 
 /// [`BoxProcesses`] over the process table at `proc_root`.
@@ -270,6 +304,7 @@ pub(crate) fn box_processes_under(proc_root: &Path) -> BoxProcesses {
     BoxProcesses {
         proc_root: proc_root.to_path_buf(),
         by_box,
+        jobs: Vec::new(),
     }
 }
 
@@ -301,6 +336,59 @@ fn box_of_cgroup(text: &str) -> Option<String> {
 type ByLastName<'a> = std::collections::HashMap<std::ffi::OsString, Vec<((u64, u64), &'a str)>>;
 
 impl BoxProcesses {
+    /// The same table, with `jobs` as the queue's jobs.
+    pub(crate) fn with_jobs(mut self, jobs: Vec<crate::jobs::Job>) -> BoxProcesses {
+        self.jobs = jobs;
+        self
+    }
+
+    /// Which of `wanted` contain the working directory of one of box `name`'s skein-jobs that is
+    /// waiting or running, with words for the job: removing it would pull the directory out from
+    /// under a command the box has queued, which then fails where it stands (SKEIN-1609). The
+    /// directory is spelled as the box spells it, so it is looked up through the root of the job's
+    /// own wrapper, which must be one of the box's processes; a job whose wrapper has gone holds
+    /// nothing, as the queue itself says.
+    fn job_holders(
+        &self,
+        name: &str,
+        wanted: &ByLastName,
+    ) -> std::collections::BTreeMap<String, String> {
+        use std::os::unix::fs::MetadataExt;
+        let mut out = std::collections::BTreeMap::new();
+        let pids = self.by_box.get(name).map(Vec::as_slice).unwrap_or_default();
+        for job in &self.jobs {
+            let active = job.state == "waiting" || job.state == "granted";
+            if job.box_name != name || !active || !pids.contains(&job.pid.to_string()) {
+                continue;
+            }
+            let root = self.proc_root.join(job.pid.to_string()).join("root");
+            let words = match job.state.as_str() {
+                "waiting" => "a skein-job waiting to run in it",
+                _ => "a skein-job running in it",
+            };
+            let command: String = job
+                .command
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect();
+            for dir in Path::new(&job.cwd).ancestors() {
+                let Some(candidates) = dir.file_name().and_then(|n| wanted.get(n)) else {
+                    continue;
+                };
+                let rel = dir.strip_prefix("/").unwrap_or(dir);
+                let Ok(m) = std::fs::metadata(root.join(rel)) else {
+                    continue;
+                };
+                if let Some((_, item)) = candidates.iter().find(|(k, _)| *k == (m.dev(), m.ino())) {
+                    out.entry(item.to_string())
+                        .or_insert_with(|| format!("{words} ({command})"));
+                }
+            }
+        }
+        out
+    }
+
     /// Which of `items`, directories in box `name` as the fleet sees them, one of that box's own
     /// processes runs from, works in, holds open or has mapped now.
     ///
@@ -349,6 +437,7 @@ impl BoxProcesses {
         if wanted.is_empty() {
             return out;
         }
+        out = self.job_holders(name, &wanted);
         let mut seen: std::collections::HashMap<(String, String), (u64, u64)> = Default::default();
         for pid in pids {
             let at = self.proc_root.join(pid);
@@ -404,12 +493,56 @@ impl BoxProcesses {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Cleaned {
     pub removed: Vec<String>,
+    /// What the clean freed, measured (SKEIN-1609): the filesystem's free space after the removals
+    /// less before, by `statvfs`, and never more than the removed items held. Not the sizes the
+    /// list gave them, which a box saw as "0.1G" for a `node_modules` whose removal freed 1M. Other
+    /// work writing to the same disk meanwhile makes it read low, never high. 0 when free space
+    /// could not be read.
     pub freed: u64,
+    /// What the list said the removed items would free, the figure `freed` used to be.
+    pub listed: u64,
     pub failed: Vec<(String, String)>,
 }
 
+/// The free bytes on the filesystem holding `dir`, read after `syncfs` so that a filesystem which
+/// frees a removed file's blocks in the background (XFS, btrfs) has counted them.
+pub(crate) fn free_bytes_at(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a NUL-terminated path and flags; the descriptor is closed below.
+    let fd = unsafe {
+        libc::open(
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd >= 0 {
+        // SAFETY: a live descriptor this function opened, closed once.
+        unsafe {
+            libc::syncfs(fd);
+            libc::close(fd);
+        }
+    }
+    // SAFETY: an all-zero `statvfs` is a valid value to be overwritten.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path and a buffer of the right type.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    Some((st.f_bfree as u64).saturating_mul(st.f_frsize as u64))
+}
+
+/// What a clean freed, from the free space `before` and `after` it and the most it could have
+/// freed (`held`, every removed item's allocated bytes before it went): see [`Cleaned::freed`].
+fn measured(before: Option<u64>, after: Option<u64>, held: u64) -> u64 {
+    match (before, after) {
+        (Some(b), Some(a)) => a.saturating_sub(b).min(held),
+        _ => 0,
+    }
+}
+
 /// Remove `paths` from box `name`, when the box is stopped and every one of them is still on
-/// [`box_cleanables`]' list.
+/// [`box_cleanables_with_parts`]' list.
 pub fn clean_box(name: &str, paths: &[String]) -> Result<Cleaned, String> {
     let running = crate::fleet::fleet_liveness().get(name).copied();
     clean_box_given(name, paths, running)
@@ -422,22 +555,27 @@ pub(crate) fn clean_box_given(
     paths: &[String],
     running: Option<bool>,
 ) -> Result<Cleaned, String> {
-    clean_box_between(name, paths, running, &|| {})
+    let box_dir = Path::new(&fleet_root()).join(name);
+    clean_box_between(name, paths, running, &|| {}, &|| free_bytes_at(&box_dir))
 }
 
 /// [`clean_box_given`] with `between` run after the last check and before each removal: the
 /// window a running box could use to swap a directory in the path for a link. Tests put a swap
 /// there; production passes nothing.
+///
+/// `free` reads the free space on the box's filesystem, before the first removal and after the
+/// last, which is what [`Cleaned::freed`] is measured from; tests pass their own.
 fn clean_box_between(
     name: &str,
     paths: &[String],
     running: Option<bool>,
     between: &dyn Fn(),
+    free: &dyn Fn() -> Option<u64>,
 ) -> Result<Cleaned, String> {
     if paths.is_empty() {
         return Err("nothing was chosen to remove".to_string());
     }
-    let now = box_cleanables(name)?;
+    let now = box_cleanables_with_parts(name)?;
     let stale: Vec<&String> = paths
         .iter()
         .filter(|p| !now.iter().any(|c| &c.path == *p))
@@ -486,7 +624,17 @@ fn clean_box_between(
             .map_err(|e| format!("{name} has no directory in this fleet ({e})"))?
     };
     let mut done = Cleaned::default();
+    let mut held = 0u64;
+    let before = free();
     for c in now.iter().filter(|c| paths.contains(&c.path)) {
+        // Part of a build directory chosen whole as well: the whole one, bigger, went first.
+        if done
+            .removed
+            .iter()
+            .any(|r| Path::new(&c.path).starts_with(r))
+        {
+            continue;
+        }
         // Again, at the moment of removal: a link put into the chain since the list was made
         // must not lead the removal out of this box.
         if !real_all_the_way(&box_dir, Path::new(&c.path), dev) {
@@ -497,14 +645,26 @@ fn clean_box_between(
             continue;
         }
         between();
-        match remove_without_following(&box_dir, Path::new(&c.path), dev) {
+        let removed = match c.kind {
+            OLD_BUILD_COPIES_KIND => c.parts.iter().try_for_each(|part| {
+                let part = Path::new(part);
+                held += tree_bytes(part, Some(dev));
+                remove_part_without_following(&box_dir, part, dev)
+            }),
+            _ => {
+                held += tree_bytes(Path::new(&c.path), Some(dev));
+                remove_without_following(&box_dir, Path::new(&c.path), dev)
+            }
+        };
+        match removed {
             Ok(()) => {
                 done.removed.push(c.path.clone());
-                done.freed += c.bytes;
+                done.listed += c.bytes;
             }
             Err(e) => done.failed.push((c.path.clone(), e.to_string())),
         }
     }
+    done.freed = measured(before, free(), held);
     Ok(done)
 }
 
@@ -575,6 +735,7 @@ fn repo_cache_given(
                         shown: rel.to_string(),
                         kind: "download cache",
                         bytes,
+                        parts: Vec::new(),
                     });
                 }
             }
@@ -676,6 +837,8 @@ pub(crate) fn clean_repo_cache_given(
             .map_err(|e| format!("{id}'s download cache is gone ({e})"))?
     };
     let mut done = Cleaned::default();
+    let mut held = 0u64;
+    let before = free_bytes_at(dir);
     for c in now.items.iter().filter(|c| paths.contains(&c.path)) {
         if !real_all_the_way(dir, Path::new(&c.path), dev) {
             done.failed.push((
@@ -684,14 +847,16 @@ pub(crate) fn clean_repo_cache_given(
             ));
             continue;
         }
+        held += tree_bytes(Path::new(&c.path), Some(dev));
         match remove_without_following(dir, Path::new(&c.path), dev) {
             Ok(()) => {
                 done.removed.push(c.path.clone());
-                done.freed += c.bytes;
+                done.listed += c.bytes;
             }
             Err(e) => done.failed.push((c.path.clone(), e.to_string())),
         }
     }
+    done.freed = measured(before, free_bytes_at(dir), held);
     Ok(done)
 }
 
@@ -758,6 +923,25 @@ pub fn others_of_box(
 /// leaf is removed through the held parent descriptor by [`remove_tree_at`], which never follows a
 /// link either.
 fn remove_without_following(box_dir: &Path, path: &Path, dev: u64) -> std::io::Result<()> {
+    remove_leaf_without_following(box_dir, path, dev, false)
+}
+
+/// [`remove_without_following`] for one part of an [`OLD_BUILD_COPIES_KIND`] item, which may be a
+/// plain file (`deps/libx-<hash>.rlib`) as well as a directory. Never a link, and already gone is
+/// done.
+fn remove_part_without_following(box_dir: &Path, path: &Path, dev: u64) -> std::io::Result<()> {
+    match remove_leaf_without_following(box_dir, path, dev, true) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+fn remove_leaf_without_following(
+    box_dir: &Path,
+    path: &Path,
+    dev: u64,
+    files_too: bool,
+) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let refused = |why: &str| std::io::Error::other(why.to_string());
     let rel = path
@@ -790,7 +974,8 @@ fn remove_without_following(box_dir: &Path, path: &Path, dev: u64) -> std::io::R
         on_device(&at, dev)?;
     }
     let st = stat_at(&at, leaf)?;
-    if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+    let file = files_too && st.st_mode & libc::S_IFMT == libc::S_IFREG;
+    if st.st_mode & libc::S_IFMT != libc::S_IFDIR && !file {
         return Err(refused("this is now a link, so skein left it alone"));
     }
     remove_tree_at(&at, leaf, dev)
@@ -1065,6 +1250,9 @@ fn build_dirs(
         if skip.iter().any(|s| path.starts_with(s)) {
             continue;
         }
+        if is_node_install(&path, dev) {
+            continue;
+        }
         let is_build = path.file_name().is_some_and(|n| n == "node_modules")
             || std::fs::symlink_metadata(path.join(CARGO_TARGET_MARKER)).is_ok_and(|m| m.is_file());
         match is_build {
@@ -1072,6 +1260,220 @@ fn build_dirs(
             false => build_dirs(&path, dev, depth - 1, skip, found),
         }
     }
+}
+
+/// Whether `dir` is the packages of a Node install, `<prefix>/lib/node_modules` beside a
+/// `<prefix>/bin` (SKEIN-1609): Node's own, wherever it was unpacked (`~/opt/node-*`,
+/// `~/.nvm/versions/node/*`, `~/.local`), and npm's global prefix, where `npm install -g` puts the
+/// tools the box runs. They are the toolchain, not a build's output, whatever PATH the box has
+/// now: removing one broke the box's local CI with exit 127. A project's `node_modules` sits
+/// beside its `package.json`, never in a `lib` beside a `bin`.
+fn is_node_install(dir: &Path, dev: u64) -> bool {
+    if dir.file_name().is_none_or(|n| n != "node_modules") {
+        return false;
+    }
+    let Some(lib) = dir
+        .parent()
+        .filter(|l| l.file_name().is_some_and(|n| n == "lib"))
+    else {
+        return false;
+    };
+    lib.parent()
+        .is_some_and(|prefix| is_real_dir(&prefix.join("bin"), dev))
+}
+
+/// Box `name`'s [`box_cleanables`] and, for each cargo build directory on it, its
+/// [`OLD_BUILD_COPIES_KIND`] items: what a box is told it may clean, and what [`clean_box`] checks a
+/// chosen path against. The box's settings list only [`box_cleanables`], so a person choosing
+/// everything is not shown one build directory twice.
+pub fn box_cleanables_with_parts(name: &str) -> Result<Vec<Cleanable>, String> {
+    let mut out = box_cleanables(name)?;
+    let box_dir = Path::new(&fleet_root()).join(name);
+    let dev = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(&box_dir)
+            .map(|m| m.dev())
+            .map_err(|e| format!("{name} has no directory in this fleet ({e})"))?
+    };
+    let targets: Vec<std::path::PathBuf> = out
+        .iter()
+        .filter(|c| c.kind == "build output")
+        .map(|c| std::path::PathBuf::from(&c.path))
+        .filter(|p| {
+            std::fs::symlink_metadata(p.join(CARGO_TARGET_MARKER)).is_ok_and(|m| m.is_file())
+        })
+        .collect();
+    for target in targets {
+        for profile in real_subdirs(&target, dev) {
+            let parts = old_build_copies(&profile, dev);
+            let bytes: u64 = parts.iter().map(|p| part_bytes(p, dev)).sum();
+            if bytes == 0 || !real_all_the_way(&box_dir, &profile, dev) {
+                continue;
+            }
+            out.push(Cleanable {
+                shown: shown(&box_dir, &profile),
+                path: profile.display().to_string(),
+                kind: OLD_BUILD_COPIES_KIND,
+                bytes,
+                parts: parts.iter().map(|p| p.display().to_string()).collect(),
+            });
+        }
+    }
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
+    Ok(out)
+}
+
+/// What removing `part` frees: [`freed_bytes`] for a directory; a file's blocks, or nothing when
+/// it has another link (cargo links the newest binary up into the profile directory).
+fn part_bytes(part: &Path, dev: u64) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(part) {
+        Ok(m) if m.is_dir() => freed_bytes(part, Some(dev)),
+        Ok(m) if m.is_file() && m.nlink() <= 1 && m.dev() == dev => m.blocks() * 512,
+        _ => 0,
+    }
+}
+
+/// The old copies in the cargo profile directory `profile` (`<target>/debug`), absolute: in
+/// `deps/`, every file of a workspace crate's build hash written more than [`OLD_COPY_WINDOW`]
+/// before that crate's newest; in `incremental/`, every crate directory as old as that, and in each
+/// one kept, every session but the newest, with its lock file.
+///
+/// **Only the workspace's own crates.** cargo writes a crate under a new hash whenever its flags,
+/// features or dependencies change and never deletes the old one, and for a workspace crate that
+/// happens with every change of how it is built. A third-party crate's copies differ by features,
+/// each still used, so they are left alone. The workspace's crates are named two ways, since a
+/// release build keeps no incremental state: the crates `incremental/` holds (cargo keeps it for
+/// path crates only), and the crates whose dep-info (`deps/<name>-<hash>.d`) names no source
+/// under a registry or a git checkout.
+///
+/// Nothing is read through a link or off `dev`, and a session still being written
+/// (`s-…-working`) is never listed.
+fn old_build_copies(profile: &Path, dev: u64) -> Vec<std::path::PathBuf> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mtime = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
+    let deps = profile.join("deps");
+    let incremental = profile.join("incremental");
+    let mut out = Vec::new();
+
+    // incremental/<crate>-<hash>/
+    let mut inc: BTreeMap<String, Vec<std::path::PathBuf>> = BTreeMap::new();
+    if is_real_dir(&incremental, dev) {
+        for dir in real_subdirs(&incremental, dev) {
+            let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some((krate, hash)) = name.rsplit_once('-') {
+                if !krate.is_empty()
+                    && !hash.is_empty()
+                    && hash.bytes().all(|b| b.is_ascii_alphanumeric())
+                {
+                    inc.entry(krate.to_string()).or_default().push(dir.clone());
+                }
+            }
+        }
+    }
+    let mut ours: BTreeSet<String> = inc.keys().cloned().collect();
+
+    // deps/: (crate, hash) -> files
+    let mut copies: BTreeMap<String, BTreeMap<String, Vec<std::path::PathBuf>>> = BTreeMap::new();
+    let mut foreign: BTreeSet<String> = BTreeSet::new();
+    let mut local: BTreeSet<String> = BTreeSet::new();
+    if is_real_dir(&deps, dev) {
+        for entry in std::fs::read_dir(&deps).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let (stem, ext) = file.split_once('.').unwrap_or((file, ""));
+            let Some((mut krate, hash)) = stem.rsplit_once('-') else {
+                continue;
+            };
+            if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if matches!(ext, "rlib" | "rmeta" | "so" | "a" | "dylib") {
+                krate = krate.strip_prefix("lib").unwrap_or(krate);
+            }
+            if krate.is_empty() {
+                continue;
+            }
+            if ext == "d" {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                if text.contains("/registry/src/") || text.contains("/git/checkouts/") {
+                    foreign.insert(krate.to_string());
+                } else if !text.is_empty() {
+                    local.insert(krate.to_string());
+                }
+            }
+            copies
+                .entry(krate.to_string())
+                .or_default()
+                .entry(hash.to_string())
+                .or_default()
+                .push(path);
+        }
+    }
+    ours.extend(local.difference(&foreign).cloned());
+
+    let old = |newest: std::time::SystemTime, at: Option<std::time::SystemTime>| {
+        at.is_some_and(|at| newest.duration_since(at).is_ok_and(|d| d > OLD_COPY_WINDOW))
+    };
+    for (krate, hashes) in &copies {
+        if !ours.contains(krate) {
+            continue;
+        }
+        let when: Vec<(Option<std::time::SystemTime>, &Vec<std::path::PathBuf>)> = hashes
+            .values()
+            .map(|files| (files.iter().filter_map(|f| mtime(f)).max(), files))
+            .collect();
+        let Some(newest) = when.iter().filter_map(|(t, _)| *t).max() else {
+            continue;
+        };
+        for (at, files) in when {
+            if old(newest, at) {
+                out.extend(files.iter().cloned());
+            }
+        }
+    }
+    for dirs in inc.values() {
+        let Some(newest) = dirs.iter().filter_map(|d| mtime(d)).max() else {
+            continue;
+        };
+        for dir in dirs {
+            if old(newest, mtime(dir)) {
+                out.push(dir.clone());
+                continue;
+            }
+            let mut sessions: Vec<(std::time::SystemTime, std::path::PathBuf)> =
+                real_subdirs(dir, dev)
+                    .into_iter()
+                    .filter(|s| {
+                        s.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("s-") && !n.ends_with("-working"))
+                    })
+                    .filter_map(|s| Some((mtime(&s)?, s)))
+                    .collect();
+            sessions.sort();
+            sessions.pop();
+            for (_, s) in sessions {
+                let lock = s.with_extension("lock");
+                out.push(s);
+                if std::fs::symlink_metadata(&lock).is_ok_and(|m| m.is_file()) {
+                    out.push(lock);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Whether `build` sits inside a git checkout that would keep it: true unless git says the path
@@ -1377,7 +1779,7 @@ mod tests {
         let home = b.join("home");
         // offered: a download cache, an ignored build directory in the checkout, a build
         // directory outside every checkout, and the scratchpad of an ended session
-        put(&home.join(".cache/ms-playwright/chromium-1/chrome"));
+        put(&home.join(".cache/pip/wheels/w.whl"));
         put(&b.join("tree/target/.rustc_info.json"));
         put(&b.join("tree/target/debug/big"));
         put(&b.join("vartmp/lane/target/.rustc_info.json"));
@@ -1431,7 +1833,7 @@ mod tests {
             vec![
                 ("build output", "web-main/tree/target"),
                 ("build output", "web-main/vartmp/lane/target"),
-                ("download cache", "~/.cache/ms-playwright"),
+                ("download cache", "~/.cache/pip"),
                 (
                     "scratchpad",
                     "~/.cache/skein/claude/claude-1000/-proj/old-session"
@@ -1692,7 +2094,7 @@ mod tests {
             std::fs::rename(home.join(".cache"), home.join(".cache-moved")).unwrap();
             std::os::unix::fs::symlink(&other, home.join(".cache")).unwrap();
         };
-        let done = clean_box_between("web-main", &asked, Some(true), &swap)
+        let done = clean_box_between("web-main", &asked, Some(true), &swap, &|| None)
             .expect("a download cache may be cleaned from a running box");
         assert!(
             other.join("pip/wheel").exists(),
@@ -1750,7 +2152,7 @@ mod tests {
         for p in &paths {
             assert!(Path::new(p).exists(), "a refused clean removed {p}");
         }
-        let cache = b.join("home/.cache/ms-playwright").display().to_string();
+        let cache = b.join("home/.cache/pip").display().to_string();
         let done = clean_box_given("web-main", std::slice::from_ref(&cache), Some(true))
             .expect("a download cache is cleaned from a running box");
         assert_eq!(done.removed, vec![cache.clone()], "{done:?}");
@@ -2069,5 +2471,319 @@ mod tests {
         );
         let this = format!("1: FLOCK  ADVISORY  WRITE 4242 {major:02x}:{minor:02x}:{ino} 0 EOF\n");
         assert_eq!(live_builds_in(&this, &dirs).len(), 1, "{this}");
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // SKEIN-1609: part of a build directory, a measured figure, the toolchain, a queued job.
+    // --------------------------------------------------------------------------------------------
+
+    fn aged(path: &Path, secs: u64) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    /// A stopped box with one cargo build directory, `tree/target`, holding two builds of the
+    /// workspace crate `app` five hours apart and two of the registry crate `serde`. Returns (box
+    /// dir, profile dir, what must go, what must stay, pins).
+    fn two_builds(dir: &TempDir) -> (PathBuf, PathBuf, Vec<PathBuf>, Vec<PathBuf>, EnvPins) {
+        let base: &Path = dir.as_ref();
+        let root = base.join("fleet");
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &root);
+        pins.set("SKEIN_HOME", base.join("skein"));
+        let b = root.join("web-main");
+        let target = b.join("tree/target");
+        put(&target.join(".rustc_info.json"));
+        let debug = target.join("debug");
+        let deps = debug.join("deps");
+        let inc = debug.join("incremental");
+        let local = "/w/tree/target/debug/deps/x: /w/tree/src/lib.rs\n";
+        let foreign =
+            "/w/x: /home/agent/.cargo/registry/src/index.crates.io-1/serde-1.0.0/src/lib.rs\n";
+        let file = |rel: &str, text: &str| {
+            let p = deps.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, format!("{text}{}", "x".repeat(8192))).unwrap();
+            p
+        };
+        let old_app = vec![
+            file("libapp-00000000000000aa.rlib", ""),
+            file("libapp-00000000000000aa.rmeta", ""),
+            file("app-00000000000000aa.d", local),
+            file("app-00000000000000ab", ""),
+        ];
+        let new_app = vec![
+            file("libapp-00000000000000bb.rlib", ""),
+            file("app-00000000000000bb.d", local),
+        ];
+        let old_serde = vec![
+            file("libserde-00000000000000cc.rlib", ""),
+            file("serde-00000000000000cc.d", foreign),
+        ];
+        let new_serde = vec![
+            file("libserde-00000000000000dd.rlib", ""),
+            file("serde-00000000000000dd.d", foreign),
+        ];
+        put(&inc.join("app-1old/s-a1-x/dep-graph.bin"));
+        put(&inc.join("app-2new/s-b1-x/dep-graph.bin"));
+        put(&inc.join("app-2new/s-b2-x/dep-graph.bin"));
+        put(&inc.join("app-2new/s-b3-x-working/dep-graph.bin"));
+        std::fs::write(inc.join("app-2new/s-b1-x.lock"), "").unwrap();
+        std::fs::write(inc.join("app-2new/s-b2-x.lock"), "").unwrap();
+        let hour = 3600;
+        // `app-00000000000000ab`, a test binary of the old build, is the old build's too.
+        for f in old_app.iter().chain(&old_serde) {
+            aged(f, 5 * hour);
+        }
+        aged(&inc.join("app-2new/s-b1-x"), 2 * hour);
+        aged(&inc.join("app-1old"), 5 * hour);
+        let mut gone = old_app;
+        gone.push(inc.join("app-1old"));
+        gone.push(inc.join("app-2new/s-b1-x"));
+        gone.push(inc.join("app-2new/s-b1-x.lock"));
+        gone.sort();
+        let mut kept = new_app;
+        kept.extend(old_serde);
+        kept.extend(new_serde);
+        kept.push(inc.join("app-2new/s-b2-x/dep-graph.bin"));
+        kept.push(inc.join("app-2new/s-b2-x.lock"));
+        kept.push(inc.join("app-2new/s-b3-x-working/dep-graph.bin"));
+        (b, debug, gone, kept, pins)
+    }
+
+    /// **Part of a build directory is offered: the workspace's old copies, and nothing of the
+    /// newest build** (SKEIN-1609). cargo writes a workspace crate under a new hash whenever it is
+    /// built another way and never deletes the old one, so `deps/` and `incremental/` grow with
+    /// every build. The item is `target/debug`, kind `old build copies`, its `parts` the old
+    /// hash's files, the old incremental directory and the older session of the newer one with its
+    /// lock; the clean removes those and nothing else. A registry crate's older copy stays (its
+    /// copies differ by features, each still used), as do the newest session, the session being
+    /// written and the newest build. The box's settings are not shown it.
+    ///
+    /// What would make it fail: old copies of every crate (serde's goes); the newest session not
+    /// kept, or a working one listed; the clean removing `path` whole (the new build goes); the
+    /// item on the settings' list too. Watched: with the workspace filter dropped, the newest session not kept, the `-working` filter dropped or the parts' arm skipped (the whole directory removed), each in turn, this failed.
+    #[test]
+    fn a_builds_old_copies_are_offered_and_cleaned_without_its_newest_build() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let (b, debug, gone, kept, _pins) = two_builds(&dir);
+        let offered = box_cleanables_with_parts("web-main").unwrap();
+        let part = offered
+            .iter()
+            .find(|c| c.kind == OLD_BUILD_COPIES_KIND)
+            .unwrap_or_else(|| panic!("no old build copies offered: {offered:?}"));
+        assert_eq!(part.path, debug.display().to_string());
+        assert_eq!(part.shown, "web-main/tree/target/debug");
+        let want: Vec<String> = gone.iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(part.parts, want, "the wrong parts");
+        assert!(part.bytes >= 4 * 8192, "{part:?}");
+        assert!(
+            box_cleanables("web-main")
+                .unwrap()
+                .iter()
+                .all(|c| c.kind != OLD_BUILD_COPIES_KIND),
+            "the box's settings list old build copies beside the whole directory"
+        );
+
+        let done = clean_box_given("web-main", std::slice::from_ref(&part.path), Some(false))
+            .expect("a stopped box cleans");
+        assert_eq!(done.removed, vec![part.path.clone()], "{done:?}");
+        assert!(done.failed.is_empty(), "{done:?}");
+        for p in &gone {
+            assert!(
+                std::fs::symlink_metadata(p).is_err(),
+                "{} is still there",
+                p.display()
+            );
+        }
+        for p in &kept {
+            assert!(p.exists(), "the clean removed {}", p.display());
+        }
+        assert!(b.join("tree/target/.rustc_info.json").exists());
+    }
+
+    /// **A clean reports what it measured freeing, not what the list said** (SKEIN-1609): a box
+    /// was told "0.1G" for a `node_modules` whose removal freed 1M. `freed` is the free space
+    /// after less before; it is never more than the removed items held, since other work on the
+    /// disk can free space meanwhile; and it is 0 when free space cannot be read. `listed` keeps
+    /// the list's figure.
+    ///
+    /// What would make it fail: `freed` summed from the list (the first assertion reads 16K, not
+    /// 4K); no cap (the second reads 10G). Watched: with `freed` set to `listed`, the first assertion read 24576; with the cap dropped, the second read 10G.
+    #[test]
+    fn a_clean_reports_what_it_measured_freeing() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let (_root, b, _pins) = planted(&dir);
+        let pip = b.join("home/.cache/pip").display().to_string();
+        let free_after = |after: Option<u64>| {
+            let reads = std::cell::Cell::new(0);
+            move || {
+                reads.set(reads.get() + 1);
+                match reads.get() {
+                    1 => Some(1 << 30),
+                    _ => after,
+                }
+            }
+        };
+        let listed = box_cleanables("web-main")
+            .unwrap()
+            .into_iter()
+            .find(|c| c.path == pip)
+            .unwrap()
+            .bytes;
+        assert!(listed >= 16 * 1024, "{listed}");
+        let done = clean_box_between(
+            "web-main",
+            std::slice::from_ref(&pip),
+            Some(true),
+            &|| {},
+            &free_after(Some((1 << 30) + 4096)),
+        )
+        .unwrap();
+        assert_eq!((done.freed, done.listed), (4096, listed), "{done:?}");
+
+        let wheels = b.join("home/.cache/pip/wheels/w.whl");
+        put(&wheels);
+        let held = tree_bytes(&b.join("home/.cache/pip"), None);
+        let done = clean_box_between(
+            "web-main",
+            std::slice::from_ref(&pip),
+            Some(true),
+            &|| {},
+            &free_after(Some((1 << 30) + (10 << 30))),
+        )
+        .unwrap();
+        assert_eq!(done.freed, held, "more than the item held: {done:?}");
+
+        put(&wheels);
+        let done = clean_box_between(
+            "web-main",
+            std::slice::from_ref(&pip),
+            Some(true),
+            &|| {},
+            &|| None,
+        )
+        .unwrap();
+        assert_eq!(done.freed, 0, "{done:?}");
+        assert_eq!(done.removed, vec![pip.clone()]);
+    }
+
+    /// **The real reading moves with a removal**: the free space `free_bytes_at` reads on a
+    /// fixture's own filesystem goes up after a 64 MiB file is removed, and the measured figure is
+    /// within reach of it. Loose on purpose: other work writes to this disk too.
+    #[test]
+    fn free_space_is_read_from_the_filesystem() {
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let f = base.join("big");
+        std::fs::write(&f, vec![1u8; 64 << 20]).unwrap();
+        let before = free_bytes_at(base).expect("statvfs reads a real directory");
+        std::fs::remove_file(&f).unwrap();
+        let after = free_bytes_at(base).unwrap();
+        let got = measured(Some(before), Some(after), 64 << 20);
+        assert!(
+            got > 0,
+            "removing 64 MiB freed nothing: {before} -> {after}"
+        );
+        assert_eq!(free_bytes_at(&base.join("missing")), None);
+    }
+
+    /// **No Node install is offered, wherever it is, and no browsers, even the box's own**
+    /// (SKEIN-1609). Node unpacked by nvm and npm's global prefix (where `npm install -g` puts the
+    /// tools a box runs) are each a `lib/node_modules` beside a `bin`; removing one broke a box's
+    /// CI with exit 127. `~/.cache/ms-playwright` holding only the box's own download is not
+    /// fetched again by any build or test. A project's `node_modules` is still offered, so the
+    /// walk ran.
+    ///
+    /// What would make it fail: `is_node_install` dropped (both installs are offered), or
+    /// ms-playwright off [`NEVER_OFFERED`]. Watched: with `is_node_install` always false, and with [`NEVER_OFFERED`] emptied, each in turn, this failed.
+    #[test]
+    fn no_node_install_and_no_browsers_are_offered() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let root = base.join("fleet");
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &root);
+        pins.set("SKEIN_HOME", base.join("skein"));
+        let home = root.join("web-main/home");
+        put(&home.join(".nvm/versions/node/v22.11.0/bin/node"));
+        put(&home.join(".nvm/versions/node/v22.11.0/lib/node_modules/npm/index.js"));
+        put(&home.join(".npm-global/bin/claude"));
+        put(&home.join(".npm-global/lib/node_modules/@anthropic-ai/claude-code/cli.js"));
+        put(&home.join(".cache/ms-playwright/chromium-1140/chrome-linux/chrome"));
+        put(&root.join("web-main/tree/web/lib/node_modules/left-pad/index.js"));
+        put(&root.join("web-main/vartmp/lane/node_modules/left-pad/index.js"));
+        let offered: Vec<String> = box_cleanables("web-main")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.shown)
+            .collect();
+        assert_eq!(
+            offered,
+            vec![
+                "web-main/tree/web/lib/node_modules".to_string(),
+                "web-main/vartmp/lane/node_modules".to_string(),
+            ],
+            "a Node install or the browsers were offered"
+        );
+    }
+
+    /// **An item holding a queued or running skein-job's working directory is in use**, named as
+    /// the job (SKEIN-1609): removing it pulls the directory out from under a command the box has
+    /// queued. The job's directory is spelled as the box spells it and looked up through its
+    /// wrapper's root. A finished job, and a job whose pid is not one of this box's processes,
+    /// hold nothing.
+    ///
+    /// What would make it fail: the queue not read (`tree/app` is not held), a finished job or
+    /// another box's pid counted. Watched: with `job_holders` not called, with every state counted, and with the pid check dropped, each in turn, this failed.
+    #[test]
+    fn an_item_holding_a_queued_jobs_directory_is_in_use() {
+        let f = FakeProc::new();
+        let app = f.item("tree/app");
+        let lane = f.item("vartmp/lane");
+        let done = f.item("vartmp/done");
+        let elsewhere = f.item("vartmp/elsewhere");
+        f.process(4242, IN_BOX, "/usr/bin/python3", "/home/agent", &[]);
+        f.process(5151, "/skein/other-main/box", "/usr/bin/python3", "/", &[]);
+        let job = |pid: u32, cwd: &str, state: &str| crate::jobs::Job {
+            id: format!("j-{pid}-{state}"),
+            box_name: "web-main".into(),
+            command: "cargo test".into(),
+            cwd: cwd.into(),
+            pid,
+            state: state.into(),
+            ..Default::default()
+        };
+        let jobs = vec![
+            job(
+                4242,
+                &format!("{}/tree/app/crates/x", f.box_dir.display()),
+                "waiting",
+            ),
+            job(4242, "/var/tmp/lane", "granted"),
+            job(4242, "/var/tmp/done", "done"),
+            job(5151, "/var/tmp/elsewhere", "waiting"),
+        ];
+        let held = box_processes_under(&f.proc)
+            .with_jobs(jobs)
+            .holders("web-main", &[&app, &lane, &done, &elsewhere]);
+        assert_eq!(
+            held.into_iter().collect::<Vec<_>>(),
+            vec![
+                (
+                    app.clone(),
+                    "a skein-job waiting to run in it (cargo test)".to_string()
+                ),
+                (
+                    lane.clone(),
+                    "a skein-job running in it (cargo test)".to_string()
+                ),
+            ]
+        );
     }
 }

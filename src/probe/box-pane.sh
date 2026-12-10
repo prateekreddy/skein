@@ -76,7 +76,7 @@ mkdir -p "$dir" 2>/dev/null || exit 0
 out="$dir/$vmid.pane.json"
 
 # Single instance per box. The lock lives in the box's own /tmp, never the shared store — locks and
-# runtime state must not go there (see .claude/skein/SHARED-HOME.md).
+# runtime state must not go there (the box guide, src/plugin/guide/box-guide.md).
 exec 9>"/tmp/skein-pane.$vmid.lock" 2>/dev/null || exit 0
 flock -n 9 2>/dev/null || exit 0
 

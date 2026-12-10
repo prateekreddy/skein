@@ -21,8 +21,15 @@
 // legal repo id (repo ids are slugs), so it cannot collide with one.
 export const RAIL_STOPPED = " stopped";
 
-// Which coloured dot a state is drawn with, in the sketch's four colours plus the hollow stopped one.
+// The engine's states the groups do not know (SKEIN-1629), each with the dot it means: a start under
+// way is work, a failed start needs you, and a box whose engine went quiet is up but unread, which
+// is its own dim dot and never the hollow stopped one (a stopped box is filed under "Stopped boxes").
+const RAIL_ENGINE_DOTS = { starting: "work", failed: "attn", "not-reporting": "quiet" };
+
+// Which coloured dot a state is drawn with, in the sketch's four colours plus the hollow stopped one
+// and the dim quiet one.
 export function railDot(state, groupOf) {
+  if (Object.prototype.hasOwnProperty.call(RAIL_ENGINE_DOTS, state)) return RAIL_ENGINE_DOTS[state];
   const g = groupOf(state);
   if (g === "error") return "attn";
   if (g === "attn") return "wait";
@@ -32,7 +39,7 @@ export function railDot(state, groupOf) {
 }
 
 // Most urgent first, for the one dot a folded repo shows.
-const RAIL_URGENCY = ["attn", "wait", "work", "done"];
+const RAIL_URGENCY = ["attn", "wait", "work", "done", "quiet"];
 
 // The short note on a box's row. Only what the dot cannot say.
 export function railNote(box, groupOf) {
@@ -55,13 +62,16 @@ export function railMatches(box, filter) {
 
 // The rail as data. `boxes` is `/api/boxes`'s rows; `repos` the registered repo ids, so a repo with
 // no box at all still has its line. `open` is the names open in a tab; `folds` is what the person
-// clicked, `{ [repo or RAIL_STOPPED]: true (folded) | false (unfolded) }`.
+// clicked, `{ [repo or RAIL_STOPPED]: true (folded) | false (unfolded) }`. `engineState` is
+// boxview.mjs's `boxEngineState`, the caller's to pass like `groupOf`, and gives a starting, failed
+// or quiet box its note ("step 3 of 7", "failed", "quiet 4 min"); `now` is what the quiet one is aged
+// against, in milliseconds since the epoch.
 //
 // Returns `{ repos, stopped }`:
 //   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
 //            the open ones first and the folded ones after, each part in repo-name order;
 //   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
-export function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", groupOf } = {}) {
+export function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
   const tabbed = new Set(open);
   const filtering = !!String(filter || "").trim();
   const byRepo = new Map();
@@ -69,9 +79,10 @@ export function railTree(boxes, { repos = [], open = [], folds = {}, filter = ""
   const stopped = [];
   for (const b of boxes || []) {
     if (!railMatches(b, filter)) continue;
+    const e = engineState ? engineState(b, now) : null;
     const row = {
       name: b.name, state: b.state, branch: b.branch || "", repo: b.repo || "",
-      dot: railDot(b.state, groupOf), note: railNote(b, groupOf), open: tabbed.has(b.name),
+      dot: railDot(b.state, groupOf), note: e ? e.note : railNote(b, groupOf), open: tabbed.has(b.name),
     };
     // A repo whose boxes are all stopped still has its line ("none running"); the boxes go below.
     if (!byRepo.has(row.repo)) byRepo.set(row.repo, []);

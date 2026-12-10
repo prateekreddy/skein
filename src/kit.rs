@@ -614,7 +614,6 @@ mod tests {
             "skein/bin/sandbox-bootstrap.sh",
             "skein/bin/shared-home.sh",
             "skein/bin/agent-guide.sh",
-            "skein/SHARED-HOME.md",
             "skein/bin/mailbox.sh",
             "skein/bin/statusline-command.sh",
             // Work tracking rides the store, not the kit — that is what lets a box created before
@@ -1124,15 +1123,24 @@ mod tests {
         env::remove_var("SKEIN_HOME");
     }
 
+    /// **The kit's guide writer takes skein's old block out of a box's instruction files and leaves
+    /// the owner's own lines** (SKEIN-1615). The box guide has one source, which the plugin puts in
+    /// the system prompt; the block this helper used to write into `~/.claude/CLAUDE.md` was a
+    /// second copy, and a box that has it still carries it until the helper takes it out. Whatever
+    /// the owner wrote there is a rule the box must still read.
+    ///
+    /// What would make it fail: the helper writing a block again (the fresh file grows one), its
+    /// cut taking the owner's lines around the block, or leaving the block in the override file.
     #[test]
-    fn agent_guide_uses_native_instruction_files_without_prompt_hook_bloat() {
+    fn agent_guide_takes_the_old_block_out_and_keeps_the_owners_lines() {
         use std::os::unix::fs::symlink;
 
         // Same as its sibling above: `ensure_store` reads `repos.json` through the sync-gateway
         // publish, so an unpinned run reads the owner's live `~/.skein/repos.json` (SKEIN-626/646).
         let _g = env_lock();
         let skein_home = tempdir();
-        env::set_var("SKEIN_HOME", &skein_home);
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &skein_home);
         let store_tmp = tempdir();
         let store = store_tmp.join("store/.claude");
         let home_tmp = tempdir();
@@ -1143,7 +1151,6 @@ mod tests {
         fs::create_dir_all(home.join(".claude")).unwrap();
         fs::create_dir_all(&work).unwrap();
         symlink(&store, work.join(".claude")).unwrap();
-        fs::write(home.join(".claude/CLAUDE.md"), "# My existing guidance\n").unwrap();
         let helper = store.join("skein/bin/agent-guide.sh");
         let run = |normal: &str, override_: &str| {
             box_shell(&work_tmp)
@@ -1156,33 +1163,41 @@ mod tests {
                 .unwrap()
         };
 
+        let fresh = "# My existing guidance\n";
+        fs::write(home.join(".claude/CLAUDE.md"), fresh).unwrap();
         assert!(run(".claude/CLAUDE.md", ".claude/CLAUDE.override.md")
             .status
             .success());
-        assert!(run(".claude/CLAUDE.md", ".claude/CLAUDE.override.md")
-            .status
-            .success());
-        let agents = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
-        assert!(agents.contains("My existing guidance"));
-        assert_eq!(agents.matches("skein:shared-home:start").count(), 1);
+        assert_eq!(
+            fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+            fresh,
+            "the helper wrote into a file that carried no block of skein's"
+        );
 
+        let old = "\n<!-- skein:shared-home:start -->\n## Skein shared working files\n\n- `$HOME/shared` is durable.\n<!-- skein:shared-home:end -->\n";
         fs::write(
-            home.join(".claude/CLAUDE.override.md"),
-            "# My temporary override\n",
+            home.join(".claude/CLAUDE.md"),
+            format!("# My existing guidance\n{old}\n- my rule, after it\n"),
         )
         .unwrap();
-        assert!(run(".claude/CLAUDE.md", ".claude/CLAUDE.override.md")
-            .status
-            .success());
-        let override_ = fs::read_to_string(home.join(".claude/CLAUDE.override.md")).unwrap();
-        assert!(override_.contains("My temporary override"));
-        assert_eq!(override_.matches("skein:shared-home:start").count(), 1);
-
-        fs::remove_file(home.join(".claude/CLAUDE.override.md")).unwrap();
-        assert!(run(".claude/CLAUDE.md", "").status.success());
-        assert!(fs::read_to_string(home.join(".claude/CLAUDE.md"))
-            .unwrap()
-            .contains("$HOME/shared"));
+        fs::write(
+            home.join(".claude/CLAUDE.override.md"),
+            format!("# My temporary override\n{old}"),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert!(run(".claude/CLAUDE.md", ".claude/CLAUDE.override.md")
+                .status
+                .success());
+        }
+        assert_eq!(
+            fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+            "# My existing guidance\n\n- my rule, after it\n"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".claude/CLAUDE.override.md")).unwrap(),
+            "# My temporary override\n"
+        );
 
         // Without a real takeover, the turn-scoped handoff hook must emit no context at all.
         let handoff = box_shell(&work_tmp)
@@ -1194,7 +1209,6 @@ mod tests {
             .unwrap();
         assert!(handoff.status.success());
         assert!(handoff.stdout.is_empty());
-        env::remove_var("SKEIN_HOME");
     }
 
     #[test]
@@ -2354,8 +2368,11 @@ mod tests {
     /// agent guide tells it to put one there** (SKEIN-1336). A worktree beside the checkout is
     /// outside the directory Claude trusts, so every `cd` into it was reset.
     ///
+    /// The guide is the plugin's (`src/plugin/guide/box-guide.md`, SKEIN-1615), so its bullet is
+    /// read there.
+    ///
     /// What would make it fail: the kit not excluding `/.worktrees/` (`git status` lists the
-    /// worktree), or the guide's bullet dropped (the person's CLAUDE.md does not name the place).
+    /// worktree), or the guide's bullet dropped (the guide does not name the place).
     #[test]
     fn agents_worktrees_inside_the_checkout_stay_out_of_git_status() {
         if !have_jq() {
@@ -2382,7 +2399,7 @@ mod tests {
             "",
             "an agent's worktree is listed as a change to the checkout"
         );
-        let guide = fs::read_to_string(kit.home.join(".claude/CLAUDE.md")).unwrap();
+        let guide = include_str!("plugin/guide/box-guide.md");
         assert!(guide.contains("under `.worktrees/<name>`"), "{guide}");
     }
 
@@ -2838,11 +2855,11 @@ mod tests {
         }
     }
 
-    /// **Every `.claude` or `$HOME` path the guide skein writes into a box names is there, in both
-    /// layouts** (SKEIN-1050).
+    /// **Every `.claude` or `$HOME` path the box guide names is there, in both layouts**
+    /// (SKEIN-1050).
     ///
-    /// The guide is the kit's own output, read back from the runtime's instruction file after the
-    /// kit ran. A path is every backticked token starting `.claude`, `$HOME/` or the fleet root
+    /// The guide is the plugin's one source (`src/plugin/guide/box-guide.md`, SKEIN-1615), checked
+    /// against a box the kit has started. A path is every backticked token starting `.claude`, `$HOME/` or the fleet root
     /// every box is passed (`${SKEIN_FLEET_ROOT:-/boxes}/`, read as this fixture's); a bare `name/`
     /// after a backticked directory on the same line is read inside it, which is how the guide
     /// named the store's folders until SKEIN-1050 ("under `.claude`: `memory/` …"). Other paths,
@@ -2854,7 +2871,7 @@ mod tests {
     ///
     /// What would make it fail: the guide naming `.claude/mailbox/` or `.claude/memory/` again,
     /// which a repo that ships its own `.claude/` does not have (case 2); a path misspelt, in
-    /// either case; the guide not written at all ("names no path").
+    /// either case; the guide naming none of them ("names no path").
     #[test]
     fn every_path_the_agent_guide_names_exists_in_both_layouts() {
         if !have_jq() {
@@ -2865,12 +2882,11 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
         env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
-        for (agent, file) in [("claude", ".claude/CLAUDE.md")] {
+        let guide = include_str!("plugin/guide/box-guide.md");
+        for agent in ["claude"] {
             for ships in [None, Some("{}\n")] {
                 let kit = KitBox::new(agent, ships);
                 kit.start();
-                let guide = fs::read_to_string(kit.home.join(file))
-                    .unwrap_or_else(|e| panic!("{agent} got no guide: {e}"));
                 let mut named = Vec::new();
                 for line in guide.lines() {
                     let mut dir: Option<&str> = None;

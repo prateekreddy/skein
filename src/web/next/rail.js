@@ -6,10 +6,10 @@ function railBoxRow(b) {
   const on = NX.place === "box" && NX.box === b.name;
   return `<button type="button" class="rbox${b.open ? " open" : ""}${on ? " on" : ""}" data-box="${esc(b.name)}" title="${esc(b.branch ? `${b.name} · ${b.branch}` : b.name)}">`
     + `<span class="dot ${b.dot}"></span><span class="bn">${esc(b.name)}</span>`
-    + `<span class="bnote${b.dot === "wait" || b.dot === "attn" ? " wait" : ""}">${esc(b.note)}</span></button>`;
+    + `<span class="bnote${b.dot === "attn" ? " bad" : b.dot === "wait" ? " wait" : ""}">${esc(b.note)}</span></button>`;
 }
 function renderRail() {
-  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf });
+  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
   const open = tree.repos.filter(l => !l.folded);
   const folded = tree.repos.filter(l => l.folded);
   let html = "";
@@ -46,7 +46,7 @@ function renderRail() {
 railBody.addEventListener("click", e => {
   const box = e.target.closest("[data-box]");
   if (box) { openBox(box.dataset.box); return; }
-  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf });
+  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
   if (e.target.closest("[data-stopped]")) {
     NX.folds[RAIL_STOPPED] = !tree.stopped.folded;
   } else {
@@ -64,7 +64,7 @@ railFilter.addEventListener("input", () => { NX.filter = railFilter.value; rende
 railFilter.addEventListener("keydown", e => {
   if (e.key === "Escape") { railFilter.value = ""; NX.filter = ""; renderRail(); railFilter.blur(); }
   if (e.key === "Enter") {
-    const first = railOrder(railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf }))[0];
+    const first = railOrder(railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() }))[0];
     if (first) openBox(first);
   }
 });

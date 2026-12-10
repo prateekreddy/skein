@@ -98,8 +98,8 @@ puts it.
   can still see it; nothing uses it, so all of it is listed as removable.
 - The area does not grow for ever, and skein removes nothing in it on its own (SKEIN-1432, the
   owner's decision on SKEIN-1426). Its size is shown per repo, on the repo's card and in each box's
-  `skein_top`, with no budget. The tool versions in it nobody has run for `unused_tool_days` (a
-  setting, 0 turns it off) are listed, by the newest access time of their executables, in each
+  `skein_resources` by disk, with no budget. The tool versions in it nobody has run for
+  `unused_tool_days` (a setting, 0 turns it off) are listed, by the newest access time of their executables, in each
   box's `skein_clean`, its resource signal and the repo's card, and a box's agent may remove one,
   only while no process on the machine has a file in it open. That is checked, not locked: a box
   that starts the version in the seconds between the last check and the removal loses it mid-run,

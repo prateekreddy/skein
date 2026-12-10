@@ -26,6 +26,9 @@ struct Box_ {
     /// `$SKEIN_GIT_TOKENS`, when a test gives the box a token directory. Never the ambient one:
     /// these tests run inside a real box, whose own tokens are none of their business.
     git_tokens: std::cell::RefCell<Option<std::path::PathBuf>>,
+    /// The free space the server reads for its filesystem, one reading per call to `statvfs`
+    /// (`SKEIN_TOOLS_FAKE_FREE`), when a test needs a clean's measured figure to hold still.
+    free: std::cell::RefCell<Option<String>>,
 }
 
 impl Box_ {
@@ -46,6 +49,7 @@ impl Box_ {
             dir,
             home: std::cell::RefCell::new(None),
             git_tokens: std::cell::RefCell::new(None),
+            free: std::cell::RefCell::new(None),
         }
     }
 
@@ -93,6 +97,10 @@ impl Box_ {
             cmd.env("HOME", home);
         }
         cmd.env_remove("SKEIN_GIT_TOKENS");
+        cmd.env_remove("SKEIN_TOOLS_FAKE_FREE");
+        if let Some(free) = self.free.borrow().as_ref() {
+            cmd.env("SKEIN_TOOLS_FAKE_FREE", free);
+        }
         if let Some(tokens) = self.git_tokens.borrow().as_ref() {
             cmd.env("SKEIN_GIT_TOKENS", tokens);
         }
@@ -169,6 +177,14 @@ impl Box_ {
             .unwrap_or_else(|| panic!("no text in {}", replies[0]));
         serde_json::from_str(text).unwrap()
     }
+
+    /// `skein_resources` with `by` (and `n`): the listing it gives under `top` (SKEIN-1611).
+    fn top(&self, box_name: &str, args: Value) -> Value {
+        let got = self.call(box_name, "skein_resources", args);
+        got.get("top")
+            .cloned()
+            .unwrap_or_else(|| panic!("no top in {got}"))
+    }
 }
 
 fn pids(top: &Value) -> Vec<u64> {
@@ -182,8 +198,8 @@ fn pids(top: &Value) -> Vec<u64> {
     v
 }
 
-/// **`skein_top` never names a pid outside the box's own cgroup**, however much larger the
-/// processes outside it are.
+/// **`skein_resources` by memory or CPU never names a pid outside the box's own cgroup**, however
+/// much larger the processes outside it are.
 ///
 /// Four processes are in the fake `/proc`, and the two outside the cgroup are the largest by both
 /// memory and CPU, so a list drawn from all of `/proc` puts them first. The PID namespace is shared
@@ -214,7 +230,7 @@ fn top_never_names_a_pid_outside_the_boxs_cgroup() {
     }
 
     for by in ["memory", "cpu"] {
-        let top = b.call("example", "skein_top", json!({"by": by, "n": 50}));
+        let top = b.top("example", json!({"by": by, "n": 50}));
         assert_eq!(pids(&top), vec![100, 101], "by {by}: {top}");
         assert_eq!(top["processes_in_box"], 2, "{top}");
         // Largest first, within the box.
@@ -222,11 +238,11 @@ fn top_never_names_a_pid_outside_the_boxs_cgroup() {
     }
 
     // SKEIN_BOX is a variable a box sets; it does not choose the cgroup.
-    let top = b.call("neighbour", "skein_top", json!({"by": "memory"}));
+    let top = b.top("neighbour", json!({"by": "memory"}));
     assert_eq!(pids(&top), vec![100, 101], "{top}");
 }
 
-/// **A box whose processes are in its leaf and its jobs' cgroups is still one box to `skein_top`**
+/// **A box whose processes are in its leaf and its jobs' cgroups is still one box to `top`**
 /// (SKEIN-1419): the server runs in the leaf, `skein/<box>/box`, a heavy job's processes in
 /// `skein/<box>/job-<id>`, and the box's own `cgroup.procs` is empty.
 ///
@@ -250,7 +266,7 @@ fn top_counts_a_boxs_leaf_and_its_jobs_as_the_box() {
     b.process(100, 101, 2_000, 50, "cargo build");
     b.process(101, 1, 1_000, 10, "node server.js");
     b.process(200, 1, 900_000, 90_000, "the neighbour's build");
-    let top = b.call("example", "skein_top", json!({"by": "memory", "n": 50}));
+    let top = b.top("example", json!({"by": "memory", "n": 50}));
     assert_eq!(pids(&top), vec![100, 101], "{top}");
     assert_eq!(top["processes_in_box"], 2, "{top}");
 }
@@ -275,14 +291,14 @@ fn outside_a_box_cgroup_top_lists_nothing() {
     b.process(200, 1, 900_000, 90_000, "the neighbour's build");
     for cg in ["/user.slice", "/skein/containers", "/skein"] {
         b.in_cgroup(cg);
-        let top = b.call("example", "skein_top", json!({"by": "memory"}));
+        let top = b.top("example", json!({"by": "memory"}));
         assert!(top.get("processes").is_none(), "in {cg}: {top}");
         assert_eq!(top["error"], "not-in-a-box-cgroup", "in {cg}: {top}");
     }
 }
 
 /// **Each process says how old it is and whether it has a parent**, which is what (3) points the
-/// agent at: "`skein_top` lists the ones with no parent."
+/// agent at: "`skein_resources` with `by: "memory"` lists the ones with no parent."
 ///
 /// What would make it fail: `parentless` computed from anything but the ppid in `stat`, the
 /// age read from the wrong field (start time is field 22, in clock ticks since boot), or the
@@ -298,11 +314,11 @@ fn top_says_which_processes_have_no_parent_and_how_old_they_are() {
     b.process(100, 101, 3_000, 5, "child");
     b.process(101, 555, 2_000, 5, "parent");
     b.process(102, 1, 1_000, 5, "orphan");
-    let top = b.call("example", "skein_top", json!({"by": "memory", "n": 1}));
+    let top = b.top("example", json!({"by": "memory", "n": 1}));
     assert_eq!(top["processes_in_box"], 3, "{top}");
     assert_eq!(top["parentless_in_box"], 1, "{top}");
     assert_eq!(top["processes"].as_array().unwrap().len(), 1, "{top}");
-    let all = b.call("example", "skein_top", json!({"by": "memory"}));
+    let all = b.top("example", json!({"by": "memory"}));
     let orphan = all["processes"]
         .as_array()
         .unwrap()
@@ -736,6 +752,65 @@ fn resources_returns_the_signal_file() {
     fs::remove_file(b.at("state/signals/resources.json")).unwrap();
     let got = b.call("example", "skein_resources", json!({}));
     assert_eq!(got["error"], "no-signal-file", "{got}");
+}
+
+/// **`skein_resources` with `by` is the signal file and, under `top`, the box's largest users of
+/// it** (SKEIN-1611): one tool says what the box is using and what it is asked to give back.
+///
+/// What would make it fail: `by` answered with the listing alone (the asks are gone), the signal
+/// file rewritten around it, `n` not reaching the listing, or a `by` it does not know answered
+/// with a listing instead of refused.
+#[test]
+fn resources_by_adds_the_listing_beside_the_signal_file() {
+    let b = Box_::new("skein-tools-it-resources-by");
+    let file = json!({"at":"2026-09-24T10:00:00Z","asks":[{"kind":"memory","crossing_id":"c-2"}],
+                      "pids":7000});
+    b.put("state/signals/resources.json", &file.to_string());
+    b.in_cgroup("/skein/example");
+    b.put(
+        "root/sys/fs/cgroup/skein/example/cgroup.procs",
+        "100\n101\n",
+    );
+    b.process(100, 1, 2_000, 50, "cargo build");
+    b.process(101, 1, 1_000, 10, "node server.js");
+
+    let mut got = b.call(
+        "example",
+        "skein_resources",
+        json!({"by": "memory", "n": 1}),
+    );
+    let top = got.as_object_mut().unwrap().remove("top").expect("no top");
+    assert_eq!(got, file, "the signal file beside the listing");
+    assert_eq!(top["by"], "memory", "{top}");
+    assert_eq!(top["processes_in_box"], 2, "{top}");
+    assert_eq!(pids(&top), vec![100], "n reaches the listing: {top}");
+
+    let got = b.call("example", "skein_resources", json!({"by": "size"}));
+    assert_eq!(got["error"], "by-must-be-memory-cpu-or-disk", "{got}");
+    assert!(
+        got.get("top").is_none() && got.get("asks").is_none(),
+        "{got}"
+    );
+}
+
+/// **`skein_top` still answers, for one release, with the same listing and a line naming
+/// `skein_resources`** (SKEIN-1611): an agent with the old name in its context is not stranded.
+///
+/// What would make it fail: the old name removed (`unknown-tool`), answering with something other
+/// than the listing `skein_resources` gives under `top`, or saying nothing about the new name.
+#[test]
+fn the_old_skein_top_answers_and_points_at_skein_resources() {
+    let b = Box_::new("skein-tools-it-old-top");
+    b.in_cgroup("/skein/example");
+    b.put("root/sys/fs/cgroup/skein/example/cgroup.procs", "100\n");
+    b.process(100, 1, 2_000, 50, "cargo build");
+    let (old, said) = b.call_said("example", "skein_top", json!({"by": "cpu"}));
+    assert_eq!(old, b.top("example", json!({"by": "cpu"})), "{old}");
+    assert_eq!(pids(&old), vec![100], "{old}");
+    assert!(
+        said.contains("skein_resources with by") && said.contains("next release"),
+        "{said:?}"
+    );
 }
 
 /// **The server speaks MCP over stdio**: it answers `initialize`, is silent on a notification,
@@ -1193,7 +1268,30 @@ impl Cleanable {
         quiet: Option<String>,
         ago: i64,
     ) {
+        self.listed_with(b, box_root, others, quiet, ago, Vec::new())
+    }
+
+    /// [`Cleanable::listed_ago`], with `extra` items on the box's list after the planted three.
+    fn listed_with(
+        &self,
+        b: &Box_,
+        box_root: &std::path::Path,
+        others: (u64, u64),
+        quiet: Option<String>,
+        ago: i64,
+        extra: Vec<Value>,
+    ) {
         let item = |path: std::path::PathBuf, kind: &str| json!({"path": path.display().to_string(), "shown": "x", "kind": kind, "bytes": 4096});
+        let mut items = vec![
+            item(self.root.join("home/.cache/pip"), "download cache"),
+            item(self.root.join("tree/target"), "build output"),
+            item(
+                self.root
+                    .join("home/.cache/skein/claude/claude-1000/-p/old"),
+                "scratchpad",
+            ),
+        ];
+        items.extend(extra);
         let file = json!({
             "at": stamp_ago(5),
             "disk": {"mb": 2048, "limit_mb": 10240, "fleet": "under", "fleet_over_by_mb": 0},
@@ -1201,11 +1299,7 @@ impl Cleanable {
             "clean": {
                 "at": stamp_ago(ago),
                 "box_root": box_root.display().to_string(),
-                "items": [
-                    item(self.root.join("home/.cache/pip"), "download cache"),
-                    item(self.root.join("tree/target"), "build output"),
-                    item(self.root.join("home/.cache/skein/claude/claude-1000/-p/old"), "scratchpad"),
-                ],
+                "items": items,
                 "repo_cache": {
                     "path": self.cache.display().to_string(),
                     "bytes": 8192,
@@ -1225,6 +1319,120 @@ impl Cleanable {
 
 fn clean_said(b: &Box_, paths: &[String]) -> (Value, String) {
     b.call_said("web-main", "skein_clean", json!({ "paths": paths }))
+}
+
+/// Set `path`'s modification time an hour back: written well before skein listed it.
+fn written_an_hour_ago(path: &std::path::Path) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::open(path).unwrap().set_modified(then).unwrap();
+}
+
+/// A pnpm `node_modules` and a build's old copies, planted beside [`Cleanable::plant`]'s fixture,
+/// and the two items skein lists for them (SKEIN-1609).
+///
+/// The `node_modules` is listed at 100M, as skein's walk of it sizes it, and holds one package
+/// whose file is a hard link into pnpm's store, which stays, and 1M of its own. The old copies
+/// item is `tree/target/debug`, whose parts are an old hash's `.rlib` (a file) and an old
+/// incremental directory, both written an hour before the list; the newest build's `.rlib` and
+/// incremental directory are not parts.
+struct Extras {
+    modules: std::path::PathBuf,
+    store_file: std::path::PathBuf,
+    debug: std::path::PathBuf,
+    old_rlib: std::path::PathBuf,
+    old_incr: std::path::PathBuf,
+    new_rlib: std::path::PathBuf,
+    new_incr: std::path::PathBuf,
+}
+
+impl Extras {
+    fn plant(b: &Box_, c: &Cleanable) -> Extras {
+        let modules = c.root.join("tree/web/node_modules");
+        let store_file = c
+            .root
+            .join("home/.local/share/pnpm/store/v3/files/ab/left-pad");
+        b.put(
+            "fleet/web-main/home/.local/share/pnpm/store/v3/files/ab/left-pad",
+            "module.exports = pad",
+        );
+        fs::create_dir_all(modules.join(".pnpm/left-pad/node_modules/left-pad")).unwrap();
+        fs::hard_link(
+            &store_file,
+            modules.join(".pnpm/left-pad/node_modules/left-pad/index.js"),
+        )
+        .unwrap();
+        // 1M of its own, and not a run of one byte a compressing filesystem could fold away.
+        let mut x: u32 = 2463534242;
+        let own: Vec<u8> = (0..1024 * 1024)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect();
+        fs::write(modules.join(".modules.yaml"), own).unwrap();
+
+        let debug = c.root.join("tree/target/debug");
+        let old_rlib = debug.join("deps/libweb-0123456789abcdef.rlib");
+        let new_rlib = debug.join("deps/libweb-fedcba9876543210.rlib");
+        let old_incr = debug.join("incremental/web-old");
+        let new_incr = debug.join("incremental/web-new");
+        for f in [&old_rlib, &new_rlib] {
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "rlib").unwrap();
+        }
+        for d in [&old_incr, &new_incr] {
+            fs::create_dir_all(d.join("s-1")).unwrap();
+            fs::write(d.join("s-1/dep-graph.bin"), "graph").unwrap();
+        }
+        for p in [
+            old_incr.join("s-1/dep-graph.bin"),
+            old_incr.join("s-1"),
+            old_incr.clone(),
+            old_rlib.clone(),
+        ] {
+            written_an_hour_ago(&p);
+        }
+        Extras {
+            modules,
+            store_file,
+            debug,
+            old_rlib,
+            old_incr,
+            new_rlib,
+            new_incr,
+        }
+    }
+
+    fn items(&self) -> Vec<Value> {
+        vec![
+            json!({"path": self.modules.display().to_string(), "shown": "x",
+                   "kind": "build output", "bytes": 104857600}),
+            json!({"path": self.debug.display().to_string(), "shown": "x",
+                   "kind": "old build copies", "bytes": 8192,
+                   "parts": [self.old_rlib.display().to_string(), self.old_incr.display().to_string()]}),
+        ]
+    }
+}
+
+/// What `path` and everything under it hold on disk, each inode once, links not followed: `du`'s
+/// figure, which a clean's measured freed may never exceed.
+fn allocated(path: &std::path::Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        let m = fs::symlink_metadata(&p).unwrap();
+        if seen.insert(m.ino()) {
+            total += m.blocks() * 512;
+        }
+        if m.is_dir() {
+            stack.extend(fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
+        }
+    }
+    total
 }
 
 /// **A link planted inside a listed cache is removed as a link, and what it leads to is kept**
@@ -1730,8 +1938,8 @@ fn paths_are_mapped_to_the_boxs_view_and_a_foreign_list_is_refused() {
     assert!(!c.root.join("home/.cache/pip").exists());
 }
 
-/// **`skein_top` by disk shows what the box is charged for, by kind, and the repo's shared cache on
-/// a line of its own that is not counted against the box** (SKEIN-1356).
+/// **`skein_resources` by disk shows what the box is charged for, by kind, and the repo's shared
+/// cache on a line of its own that is not counted against the box** (SKEIN-1356).
 ///
 /// What would make it fail: by-disk reading only the checkout (no `cleanable`), the shared cache
 /// folded into the box's kinds, or its line claiming it counts against the box.
@@ -1740,7 +1948,7 @@ fn top_by_disk_shows_the_box_and_the_shared_cache_apart() {
     let b = Box_::new("skein-tools-it-clean-top");
     let c = Cleanable::plant(&b);
     c.listed(&b, &c.root, (1, 0), Some(stamp_ago(600)));
-    let top = b.call("web-main", "skein_top", json!({"by": "disk"}));
+    let top = b.top("web-main", json!({"by": "disk"}));
     assert_eq!(top["charged_mb"], 2048, "{top}");
     let kinds = &top["cleanable"]["bytes_by_kind"];
     assert_eq!(kinds["download cache"], 4096, "{top}");
@@ -1757,7 +1965,7 @@ fn top_by_disk_shows_the_box_and_the_shared_cache_apart() {
     );
 }
 
-/// **The repo's CI build output is listed as the repo's, on its own line in `skein_top`, and is
+/// **The repo's CI build output is listed as the repo's, on its own line in `top`, and is
 /// never safe to remove while a skein-job runs or waits in the box** (SKEIN-1476). skein lists it
 /// under `repo CI output`; the box's charged kinds leave it out. Three ways a job is seen: skein's
 /// view says one is `granted` (running) or `waiting` (queued), or the box's job lock is in
@@ -1765,7 +1973,7 @@ fn top_by_disk_shows_the_box_and_the_shared_cache_apart() {
 ///
 /// What would make it fail: the listing treating the kind as build output (it is then safe while
 /// a job runs), reading only the lock or only the view (the case the other source covers comes back
-/// safe), or `skein_top` folding it into the box's kinds. Watched, in `bin/skein-mcp`: with the
+/// safe), or `top` folding it into the box's kinds. Watched, in `bin/skein-mcp`: with the
 /// listing's busy-job branch removed, the granted case read safe_now true; with the job check's
 /// loop over the view skipped, so did the granted case (the lock was free); with its lock check
 /// answering no, the lock case did; with the box's own rows keeping the CI rows, `bytes_by_kind`
@@ -1835,8 +2043,8 @@ fn ci_output_is_the_repos_and_never_safe_while_a_job_runs() {
     let r = row(&b.call("web-main", "skein_clean", json!({})));
     assert_eq!(r["safe_now"], false, "lock held: {r}");
 
-    // skein_top: its own line, out of the box's charged kinds.
-    let top = b.call("web-main", "skein_top", json!({"by": "disk"}));
+    // skein_resources by disk: its own line, out of the box's charged kinds.
+    let top = b.top("web-main", json!({"by": "disk"}));
     assert!(
         top["cleanable"]["bytes_by_kind"]
             .get("repo CI output")
@@ -1916,13 +2124,13 @@ fn tools_listed(b: &Box_, c: &Cleanable, checked_ago: i64) -> std::path::PathBuf
 ///
 /// skein looks at every process on the machine and says which versions are open; this box also
 /// looks at its own processes, for the minutes since skein last did. The area's size is on
-/// `skein_top`'s disk line, counted against no box.
+/// `skein_resources`' disk line, counted against no box.
 ///
 /// What would make it fail: ignoring skein's `open` (Python is removed); not looking at this box's
 /// own processes (Node is removed); trusting an old look (the first Rust removal goes through);
 /// a read-only directory not made writable before it is emptied (Go is reported not removed); a
 /// version's `rel` with `..` in it taken as given (the escape is listed); or the area missing from
-/// `skein_top`.
+/// `skein_resources` by disk.
 #[test]
 fn an_unused_tool_version_is_removed_only_while_nothing_has_it_open() {
     let b = Box_::new("skein-tools-it-clean-tools");
@@ -1995,7 +2203,7 @@ fn an_unused_tool_version_is_removed_only_while_nothing_has_it_open() {
     assert!(area.join("go/pkg/mod/golang.org").exists());
     assert!(b.at("outside/keep/precious").exists());
 
-    let top = b.call("web-main", "skein_top", json!({"by": "disk"}));
+    let top = b.top("web-main", json!({"by": "disk"}));
     let tools = &top["repo_tools"];
     assert_eq!(tools["bytes"], 5 * 1024 * 1024 * 1024u64, "{top}");
     assert_eq!(tools["counted_against_this_box"], false, "{top}");
@@ -2107,6 +2315,214 @@ fn a_list_skein_wrote_long_ago_is_refused_for_everything() {
 
 // ------------------------------------------------------------------------------------------------
 // The two doors of skein's clean, and of skein's requests (SKEIN-1362)
+/// **A build's old copies are removed part by part, and the newest build stays** (SKEIN-1609).
+/// skein lists `tree/target/debug` as `old build copies` with the parts its clean removes: an old
+/// hash's `.rlib`, a file, and an old incremental directory. The clean removes exactly those; the
+/// profile directory, the newest `.rlib` and the newest incremental directory stay. The listing
+/// counts the old copies once, inside the build directory they are part of. A part that has
+/// become a link is refused and what it leads to is kept, and a part written since skein listed
+/// it belongs to a newer build and is kept.
+///
+/// What would make it fail: the kind refused as a scratchpad (it is not safe now), `remove_listed`
+/// refusing a file (the `.rlib` is left and the item fails), the item's own path removed (the
+/// newest build goes), `removable_now_bytes` summing every safe item (8192 more), a link part
+/// followed (`outside/keep` emptied), or the mtime recheck dropped (the rewritten part goes).
+/// Watched, each in turn: with the kind left out of `ANY_TIME`, files refused, the item removed
+/// whole, the plain sum, a link part unlinked and the mtime recheck dropped, this failed.
+#[test]
+fn old_build_copies_are_removed_part_by_part_and_the_newest_build_stays() {
+    let b = Box_::new("skein-tools-it-clean-oldcopies");
+    let c = Cleanable::plant(&b);
+    let e = Extras::plant(&b, &c);
+    c.listed_with(&b, &c.root, (0, 0), Some(stamp_ago(10)), 30, e.items());
+    b.put("root/proc/locks", "");
+
+    let listing = b.call("web-main", "skein_clean", json!({}));
+    let items = listing["items"].as_array().unwrap();
+    let row = items
+        .iter()
+        .find(|r| r["kind"] == "old build copies")
+        .unwrap_or_else(|| panic!("no old build copies listed: {listing}"));
+    assert_eq!(row["safe_now"], true, "{row}");
+    assert_eq!(row["old_copies"], 2, "{row}");
+    assert!(
+        row.get("parts").is_none(),
+        "the parts are skein's, not the agent's: {row}"
+    );
+    let safe: u64 = items
+        .iter()
+        .filter(|r| r["safe_now"] == true && r["kind"] != "old build copies")
+        .map(|r| r["bytes"].as_u64().unwrap())
+        .sum();
+    assert_eq!(
+        listing["removable_now_bytes"], safe,
+        "the old copies were counted beside the build directory they are in: {listing}"
+    );
+
+    let (got, said) = clean_said(&b, &[e.debug.display().to_string()]);
+    assert_eq!(
+        got["removed"],
+        json!([e.debug.display().to_string()]),
+        "{got} {said}"
+    );
+    assert_eq!(got["failed"], json!([]), "{got}");
+    assert!(
+        !e.old_rlib.exists() && !e.old_incr.exists(),
+        "an old copy is left: {got}"
+    );
+    assert!(e.debug.is_dir(), "the profile directory itself was removed");
+    assert!(
+        e.new_rlib.exists() && e.new_incr.join("s-1/dep-graph.bin").exists(),
+        "the newest build went"
+    );
+    assert!(
+        c.root.join("tree/target/debug/big").exists(),
+        "more than the parts went"
+    );
+
+    // A part that is now a link, and one a newer build has written since the list.
+    let link = e.debug.join("deps/libweb-link.rlib");
+    std::os::unix::fs::symlink(c.outside.join("precious"), &link).unwrap();
+    // Old enough to be removed, so only its being a link keeps it.
+    let touched = Command::new("touch")
+        .args(["-h", "-d", "1 hour ago"])
+        .arg(&link)
+        .status()
+        .unwrap();
+    assert!(touched.success());
+    fs::create_dir_all(&e.old_incr).unwrap();
+    fs::write(e.old_incr.join("fresh"), "new").unwrap();
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(b.at("state/signals/resources.json")).unwrap())
+            .unwrap();
+    for it in file["clean"]["items"].as_array_mut().unwrap() {
+        if it["kind"] == "old build copies" {
+            it["parts"] = json!([e.old_incr.display().to_string(), link.display().to_string()]);
+        }
+    }
+    b.put("state/signals/resources.json", &file.to_string());
+    let (got, _) = clean_said(&b, &[e.debug.display().to_string()]);
+    assert_eq!(got["failed"].as_array().map(Vec::len), Some(1), "{got}");
+    assert!(
+        c.outside.join("precious").exists(),
+        "a link part was followed: {got}"
+    );
+    assert!(
+        fs::symlink_metadata(&link).is_ok(),
+        "the link was removed: {got}"
+    );
+    assert!(
+        e.old_incr.join("fresh").exists(),
+        "a part written since the list was removed: {got}"
+    );
+}
+
+/// **A build's old copies are refused while a build runs in the build directory above them, and
+/// while skein says a skein-job is waiting to run in it, which is named** (SKEIN-1609). The item
+/// is a profile directory; cargo's lock is read from every profile of the build directory above
+/// it, as skein reads it. A queued job holds no file yet, so skein's `held_by` is the only word
+/// for it, and the agent is told that word.
+///
+/// What would make it fail: the lock read under the item itself (a `release` build is missed and
+/// the parts go), or `held_by` ignored (the generic "a process in this box" words). Watched: with
+/// the lock read under the item, the parts were removed; with the skein-job branch removed, the
+/// refusal read "… in this box is using it now"; each failed this.
+#[test]
+fn old_build_copies_wait_for_a_build_or_a_queued_job_above_them() {
+    let b = Box_::new("skein-tools-it-clean-oldlive");
+    let c = Cleanable::plant(&b);
+    let e = Extras::plant(&b, &c);
+    c.listed_with(&b, &c.root, (0, 0), Some(stamp_ago(10)), 30, e.items());
+    let lock = c.root.join("tree/target/release/.cargo-lock");
+    b.put("fleet/web-main/tree/target/release/.cargo-lock", "");
+    let name = proc_locks_name(&lock);
+    let mut holder = Holder(
+        Command::new("python3")
+            .arg("-c")
+            .arg(HOLD_A_LOCK)
+            .arg(&lock)
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("python3"),
+    );
+    b.put("root/proc/locks", &proc_locks_when(&name, true));
+    let (got, said) = clean_said(&b, &[e.debug.display().to_string()]);
+    assert_eq!(got["error"], "not-safe-now", "{got}");
+    assert!(said.contains("a build is running in it now"), "{said}");
+    assert!(
+        e.old_rlib.exists(),
+        "an old copy went under a running build"
+    );
+    let _ = holder.0.kill();
+    let _ = holder.0.wait();
+    b.put("root/proc/locks", &proc_locks_when(&name, false));
+
+    let mut file: Value =
+        serde_json::from_str(&fs::read_to_string(b.at("state/signals/resources.json")).unwrap())
+            .unwrap();
+    for it in file["clean"]["items"].as_array_mut().unwrap() {
+        if it["kind"] == "old build copies" {
+            it["live"] = json!(true);
+            it["held_by"] = json!("a skein-job waiting to run in it (cargo test)");
+        }
+    }
+    b.put("state/signals/resources.json", &file.to_string());
+    let (got, said) = clean_said(&b, &[e.debug.display().to_string()]);
+    assert_eq!(
+        got["paths"][0]["why"],
+        "a skein-job waiting to run in it (cargo test), and it stays until that job has run",
+        "{got}"
+    );
+    assert!(
+        said.contains("a skein-job waiting to run in it (cargo test)"),
+        "{said}"
+    );
+    assert!(e.old_rlib.exists(), "an old copy went under a queued job");
+}
+
+/// **A clean reports what it measured freeing, never more than the removed items held, and keeps
+/// the list's figure beside it** (SKEIN-1609). A box was told "about 0.1G" for a pnpm
+/// `node_modules` whose removal freed 1M: its packages are links into the store, which stays.
+///
+/// Three readings of the filesystem's free space: one that rose by 10G while the clean ran (other
+/// work freed space meanwhile), where the figure is what the removed tree held as `du` counts it;
+/// one that fell (other work wrote), where it is 0; and the real `statvfs` of this machine, where
+/// it is at most what the tree held. The store's file is kept.
+///
+/// What would make it fail: `freed_bytes` summed from the list (100M in every case), no cap (10G),
+/// or a fall read as a negative figure. Watched, each in turn: with freed set to the listed sum it
+/// read 104857600, with the cap dropped 10737418240, and with the clamp dropped a negative figure.
+#[test]
+fn a_clean_reports_what_it_measured_freeing() {
+    for (free, want) in [
+        (Some("1073741824,11811160064"), Some(None)),
+        (Some("11811160064,1073741824"), Some(Some(0))),
+        (None, None),
+    ] {
+        let b = Box_::new("skein-tools-it-clean-freed");
+        let c = Cleanable::plant(&b);
+        let e = Extras::plant(&b, &c);
+        c.listed_with(&b, &c.root, (0, 0), Some(stamp_ago(10)), 30, e.items());
+        *b.free.borrow_mut() = free.map(str::to_string);
+        let held = allocated(&e.modules);
+        let (got, said) = clean_said(&b, &[e.modules.display().to_string()]);
+        assert_eq!(got["removed"].as_array().map(Vec::len), Some(1), "{got}");
+        assert_eq!(got["listed_bytes"], 104857600, "{got}");
+        let freed = got["freed_bytes"].as_u64().unwrap();
+        match want {
+            Some(None) => assert_eq!(freed, held, "{free:?}: not what the tree held: {got}"),
+            Some(Some(n)) => assert_eq!(freed, n, "{free:?}: {got}"),
+            None => assert!(
+                freed <= held,
+                "freed more than the tree held ({held}): {got}"
+            ),
+        }
+        assert!(e.store_file.exists(), "the store's file went with its link");
+        // Held is about 1M, so the agent is told both figures.
+        assert!(said.contains("of the 100M listed"), "{said}");
+    }
+}
+
 // ------------------------------------------------------------------------------------------------
 
 /// The answers both doors of skein's clean are held to, shared with the hooks module's own test.
@@ -2121,6 +2537,17 @@ fn contract_cases() -> Vec<Value> {
     cases.as_array().expect("CLEAN_CONTRACT is a list").clone()
 }
 
+/// The case's `free`, as `SKEIN_TOOLS_FAKE_FREE` takes it.
+fn free_readings(case: &Value) -> String {
+    let free: Vec<String> = case["free"]
+        .as_array()
+        .expect("every contract case says what free space reads")
+        .iter()
+        .map(|n| n.as_u64().unwrap().to_string())
+        .collect();
+    free.join(",")
+}
+
 /// A value with the fixture's directory written as `/fixture`, as the contract writes it.
 fn as_contract(v: &Value, fixture: &str) -> Value {
     serde_json::from_str(&v.to_string().replace(fixture, "/fixture")).unwrap()
@@ -2130,7 +2557,9 @@ fn as_contract(v: &Value, fixture: &str) -> Value {
 fn contract_box(case: &Value) -> (Box_, Vec<String>, String) {
     let b = Box_::new("skein-tools-it-clean-contract");
     let c = Cleanable::plant(&b);
-    c.listed(&b, &c.root, (0, 0), Some(stamp_ago(10)));
+    let e = Extras::plant(&b, &c);
+    c.listed_with(&b, &c.root, (0, 0), Some(stamp_ago(10)), 30, e.items());
+    *b.free.borrow_mut() = Some(free_readings(case));
     let fixture = b.dir.path().display().to_string();
     let paths = case["paths"]
         .as_array()
@@ -2145,7 +2574,11 @@ fn contract_box(case: &Value) -> (Box_, Vec<String>, String) {
 /// `skein-mcp clean` on the command line, which `/skein clean PATH` runs
 /// (docs/decisions/skein-is-a-mod.md, SKEIN-1362). Each is held to the answer
 /// `src/plugin/tests/clean-contract.ts` writes down, and `band.test.tsx` holds `/skein clean PATH`
-/// to the same sentence given the command line's output, so the three cannot drift apart.
+/// to the same sentence given the command line's output, so the three cannot drift apart. The
+/// free space each door reads is the case's `free`, so the measured figure the contract writes down
+/// is the one both doors report (SKEIN-1609). Watched: with freed set to the listed sum, the
+/// `node_modules` case read 104857600; with old build copies refused or a file part refused, the
+/// old copies case failed.
 ///
 /// What would make it fail: a removal, a refusal or its sentence changed at one door and not the
 /// other (the command line building its own answer rather than calling `clean`), a refusal that
@@ -2155,7 +2588,7 @@ fn contract_box(case: &Value) -> (Box_, Vec<String>, String) {
 #[test]
 fn both_doors_of_clean_give_the_contracts_answer() {
     let cases = contract_cases();
-    assert_eq!(cases.len(), 3, "the contract lost a case");
+    assert_eq!(cases.len(), 5, "the contract lost a case");
     for case in &cases {
         let wanted_error = case["result"].get("error").is_some();
 
@@ -2187,6 +2620,7 @@ fn both_doors_of_clean_give_the_contracts_answer() {
             .args(&paths)
             .env("SKEIN_STATE", b.at("state"))
             .env("HOME", b.at("fleet/web-main/home"))
+            .env("SKEIN_TOOLS_FAKE_FREE", free_readings(case))
             .output()
             .expect("python3");
         let line: Value = serde_json::from_slice(&out.stdout)
