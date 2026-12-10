@@ -1108,8 +1108,10 @@ fn start_box_inner(
     // A repo that lives only on this machine is refreshed from its master copy, which is all the
     // upstream it has: one that is gone stops the start here, with the reason, since a box made
     // without it would have an `origin` that is not there.
+    // And guarded again, before the launcher binds its `config` read-only into the box
+    // (`repos::guard_master_copy`, SKEIN-1674).
     if repo.machine_only {
-        crate::repos::master_copy(repo)?;
+        crate::repos::guard_master_copy(&crate::repos::master_copy(repo)?)?;
     }
     if let Err(why) = crate::repos::fetch_mirror(repo) {
         eprintln!("skein: {name} is cloning from a mirror that could not be refreshed: {why}");

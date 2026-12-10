@@ -2515,11 +2515,20 @@ SKEIN_MOUNTS
     # cover for every box: skein runs git in a mirror, and only ever fetches from a master copy,
     # because the boxes bound it can write its config. Only the shape skein makes,
     # `repos/<id>/master`, and never a link.
+    #
+    # Its `config` is bound again over that, read-only (SKEIN-1674). skein has just set
+    # `receive.denyNonFastForwards` and `receive.denyDeletes` in it (`repos::guard_master_copy`),
+    # and a push to a path is received by git run in this box, which obeys that file; read-only, the
+    # box cannot unset them, and as a mount point it cannot be renamed over or removed. A master
+    # copy whose `config` is not a plain file is not bound at all: no push lands rather than an
+    # unrefused one.
     case "${SKEIN_BOX_MASTER-}" in
       */./* | */../* | *//*) ;;
       /*/repos/*/master)
         [ -d "$SKEIN_BOX_MASTER" ] && [ ! -L "$SKEIN_BOX_MASTER" ] &&
-          binds+=(--bind "$SKEIN_BOX_MASTER" "$SKEIN_BOX_MASTER")
+          [ -f "$SKEIN_BOX_MASTER/config" ] && [ ! -L "$SKEIN_BOX_MASTER/config" ] &&
+          binds+=(--bind "$SKEIN_BOX_MASTER" "$SKEIN_BOX_MASTER"
+            --ro-bind "$SKEIN_BOX_MASTER/config" "$SKEIN_BOX_MASTER/config")
         ;;
     esac
   fi

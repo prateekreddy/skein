@@ -1003,6 +1003,12 @@ path in it (`src/box-session.sh:2487`) and binds back only the one store this bo
   write its `config`, so skein never runs git *in* it once it is made: the mirror is fetched from
   it over git's transport, as from any remote, and the mirror stays covered for every box. Making
   the mirror path itself the box-writable copy was the first design and is the one this rules out.
+  A current launcher then binds its `config` alone read-only over that, holding
+  `receive.denyNonFastForwards` and `receive.denyDeletes` (`repos::guard_master_copy`), so an
+  ordinary forced push or branch deletion from a box is refused and the box cannot unset either.
+  That is a guard against a mistake, not a boundary: the push is received by git run in the box,
+  over files the box can write, so a box that means to rewrite a branch still can. Only a push
+  received outside the box would stop that.
 
 **That cover list is an enumeration, and it must grow with every new shared path.** It covers exactly
 two parents today. It did not cover `/run` at all when this was written, and the launcher itself

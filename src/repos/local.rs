@@ -65,6 +65,68 @@ pub fn master_copy(repo: &Repo) -> Result<PathBuf, String> {
     }
 }
 
+/// **Refuse a forced push and a branch deletion into the master copy at `at`** (SKEIN-1674):
+/// `receive.denyNonFastForwards` and `receive.denyDeletes`, set in its own `config`. Written when
+/// the master copy is made and again at every start of one of its boxes, so a master copy made
+/// before this existed is guarded from its next box start, and the file the launcher binds
+/// read-only over the box's read-write bind (`SKEIN_BOX_MASTER` in `box-session.sh`) is one skein
+/// has just written, under a name no other link shares: `git config` writes a lock file and
+/// renames it over `config`.
+///
+/// Why a box cannot undo it from inside. A push to a path is received by `git receive-pack` run
+/// in the box, as the box, so it reads this file as the repository's own config, which outranks
+/// the box's `~/.gitconfig`; the `-c` and `GIT_CONFIG_*` of the push itself are not passed to a
+/// local receive-pack. And the box cannot change this file: inside its namespace it is a
+/// read-only bind, so writing it is `EROFS`, and renaming over it or removing it is `EBUSY`,
+/// because it is a mount point; bwrap leaves the box no capability to unmount it.
+///
+/// What it does not stop, said plainly: the rest of the master copy is still the box's to
+/// write, so a box that sets out to (`--receive-pack` naming its own command, or writing
+/// `refs/` and `packed-refs` by hand) can still rewrite or delete a branch. This refuses the
+/// forced push an agent makes by mistake, not one made on purpose; that needs the push received
+/// outside the box. It covers every branch, not only the default one: config cannot name a
+/// branch, and a box that rebased its own branch pushes it under a new name.
+///
+/// Run as a file edit and never as git in the repository (the reason is on [`master_path`]): `git
+/// config --file` reads and writes that one file, from `/`, with no repository found around it.
+/// Refused when `config` is not a plain file, which only a box from before this could have made
+/// it: the box start stops there, with the reason, rather than start a box on an unguarded copy.
+/// The launcher makes the same check and binds no master copy whose `config` is not a plain file.
+pub fn guard_master_copy(at: &Path) -> Result<(), String> {
+    let config = at.join("config");
+    match fs::symlink_metadata(&config) {
+        Ok(m) if m.file_type().is_file() => {}
+        _ => {
+            return Err(format!(
+                "{} is not a plain file, so skein cannot refuse a forced push into this master \
+                 copy, and no box of it starts. Nothing was changed.\n  On the fleet, look at \
+                 what is there and put the repository's config back as a file.",
+                config.display()
+            ))
+        }
+    }
+    for key in ["receive.denyNonFastForwards", "receive.denyDeletes"] {
+        let mut command = Command::new("git");
+        isolated(&mut command);
+        command
+            .current_dir("/")
+            .env("GIT_CEILING_DIRECTORIES", "/")
+            .arg("config")
+            .arg("--file")
+            .arg(&config)
+            .args([key, "true"]);
+        let out = bounded_output(&mut command, "git config", Duration::from_secs(20))?;
+        if !out.status.success() {
+            return Err(format!(
+                "setting {key} in {}: {}",
+                config.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Where the launcher binds a box's master copy, read-write, or empty for a box whose repo has a
 /// remote (`fleet::session_script`, `SKEIN_BOX_MASTER`). No box is given a mirror, its own
 /// repo's included.
@@ -257,6 +319,7 @@ fn make_master_copy(id: &str, master: &Path, start: LocalStart) -> Result<Option
     .and_then(|()| {
         // Packed once, before anything clones from it, as a mirror is (SKEIN-406). Best effort.
         let _ = git_do(&making, &["gc", "--quiet"], 300);
+        guard_master_copy(&making)?;
         fs::rename(&making, master).map_err(|e| format!("moving the master copy into place: {e}"))
     });
     if made.is_err() {
