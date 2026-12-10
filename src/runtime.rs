@@ -575,11 +575,12 @@ mod tests {
     }
 
     /// **The box guide has one source, and it tells a box's agent what it cannot find out for
-    /// itself** (SKEIN-1365, SKEIN-1458, SKEIN-1615). `hooks/guide.ts` puts the shipped
+    /// itself** (SKEIN-1365, SKEIN-1458, SKEIN-1615, SKEIN-1647). `hooks/guide.ts` puts the shipped
     /// `guide/box-guide.md` in the prompt whole, so this reads that copy: it is the only `guide/`
     /// file the plugin ships, it opens with its heading, and it names the wrapper for heavy work,
-    /// the question tool, the shared folder and the rule tool. Until SKEIN-1458 named the first
-    /// two, no box used either: the question tool is deferred, so an agent saw only its name.
+    /// the question tool, the shared folder, both rule tools and a repo-wide rule's scope. Until
+    /// SKEIN-1458 named the first two, no box used either: the question tool is deferred, so an
+    /// agent saw only its name.
     ///
     /// And the kit no longer writes a copy: `agent-guide.sh` carries no guide text of its own, and
     /// the kit spec has no `memory:` block, the two places the guide was said again.
@@ -608,6 +609,8 @@ mod tests {
             "skein_ask_person",
             "`~/shared`",
             "remember_rule",
+            "change_rule",
+            "scope `repo`",
             "skein_request_package",
         ] {
             assert!(

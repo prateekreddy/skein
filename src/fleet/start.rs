@@ -1136,6 +1136,14 @@ fn start_box_inner(
         eprintln!("skein: {name} has no write token yet — {problem}");
     }
 
+    // Before the session, for the reason the token is: the keeper reads `$SKEIN_STATE/rules.jsonl`
+    // when its first session starts, and a box made after a repo-wide rule was set has none of the
+    // repo's rules there until something copies them in (SKEIN-1645). Not fatal: a box missing a
+    // rule is still worth starting, and the cockpit's next read of its rules catches it up again.
+    if let Err(why) = crate::box_rules::catch_up(name) {
+        eprintln!("skein: {name} starts without its repo's standing rules — {why}");
+    }
+
     starting.reached(name, StartStep::Launch);
     let mut launched: Option<String> = None;
     if has_session {
@@ -2786,6 +2794,94 @@ mod tests {
         assert!(
             !body.contains("sbx rm"),
             "the refusal forbids the command the message beside it instructs:\n{body}"
+        );
+    }
+
+    /// **A box made after a repo-wide rule has that rule in its owner's record when it starts**
+    /// (SKEIN-1645), before anything on the host reads its rules. The keeper reads
+    /// `$SKEIN_STATE/rules.jsonl` as its first session starts, and before this the copy was made
+    /// only by the cockpit's read of the box's rules, so a new box worked its first session without
+    /// its repo's rules. Driven through [`start_box`] for real, against a crossing that answers every
+    /// command with `ok` and does nothing: the start fails at the launch, which is after the point
+    /// the record has to be written by.
+    ///
+    /// What would make this fail: dropping the `catch_up` call from [`start_box_inner`], or moving
+    /// it after the launch.
+    #[test]
+    fn a_box_made_after_a_repo_wide_rule_starts_with_it_in_its_owner_record() {
+        let _g = env_lock();
+        let _warden = no_warden();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        crate::config::save_config(&crate::config::Config {
+            fleet_sandbox: "skein-fleet".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let repo = Repo {
+            id: "thing".into(),
+            // Not there, so the mirror refresh fails at once rather than reaching a network.
+            source: dir.join("no-such-remote").to_string_lossy().into(),
+            store: dir.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        };
+        crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
+        // The rule is set from another box of the repo, the way the cockpit sets one.
+        std::fs::create_dir_all(box_state("thing-a")).unwrap();
+        crate::box_rules::change_box_rules(
+            "thing-a",
+            &crate::box_rules::Change {
+                action: "add".into(),
+                text: "every thing box".into(),
+                scope: "repo".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let record = crate::box_rules::owner_record("thing-x");
+        assert!(
+            !record.exists(),
+            "the new box had a record before it started"
+        );
+
+        // At the launch — the script carrying the session's name — the crossing notes what the
+        // record held then, which is the moment the keeper would first read it.
+        let at_launch = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let noted = at_launch.clone();
+        let read = record.clone();
+        let _crossing = crate::place::seam::install(Box::new(move |argv: &[String]| {
+            if argv.iter().any(|a| a.contains("skein-shell")) {
+                *noted.lock().unwrap() = Some(std::fs::read_to_string(&read).unwrap_or_default());
+            }
+            Some(vec![
+                "sh".into(),
+                "-c".into(),
+                "cat >/dev/null; echo ok".into(),
+            ])
+        }));
+        start_box(
+            "thing-x",
+            &repo,
+            "feat/x",
+            "exec bash -l",
+            crate::place::Purpose::Manual,
+        )
+        .expect_err("the launcher said nothing, so the start cannot have worked");
+        assert_eq!(
+            last_failed_step("thing-x"),
+            Some(StartStep::Launch),
+            "the start did not get as far as the launch, so this proves nothing about it"
+        );
+        let held = at_launch.lock().unwrap().clone();
+        assert!(
+            held.is_some(),
+            "no launch crossed, so the record was not shown to be there before one"
+        );
+        assert!(
+            held.unwrap().contains("every thing box"),
+            "the session was launched before the repo-wide rule was in the box's owner record"
         );
     }
 }
