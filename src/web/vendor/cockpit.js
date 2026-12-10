@@ -115,13 +115,34 @@ function addRepoBody(pick, identity) {
 
 // ---------- a repo that lives only on this machine (SKEIN-1660) ----------
 
+// The most one folder may hold, as the server enforces it a file at a time
+// (`repos::FOLDER_MAX_FILES`, `repos::FOLDER_MAX_BYTES`; a Rust test reads these two lines).
+const ADD_REPO_FOLDER_MAX_FILES = 20000;
+const ADD_REPO_FOLDER_MAX_BYTES = 2147483648;
+const FOLDER_MAX_MB = ADD_REPO_FOLDER_MAX_BYTES / (1024 * 1024);
+
 // The three things such a repo can start from, as the dialog offers them and the server takes them
-// (`repos::LocalStart`), each with what it says under itself before anything is pressed.
+// (`repos::LocalStart`), each with what it says under itself before anything is pressed. A browser
+// hands over a file's name and bytes and not its mode, so the folder choice says what skein does
+// instead (`repos::FolderUpload::finish`).
 const ADD_REPO_LOCAL_STARTS = [
   { key: "empty", label: "Empty", says: "It starts with one empty commit on main, so its first box has a branch to work on." },
-  { key: "folder", label: "From a folder", says: "The folder's files become its first commit. What its .gitignore ignores is left out, a .git inside it is not read, and file permissions are not kept: mark scripts executable again in the box." },
+  { key: "folder", label: "From a folder", says: "The folder's files become its first commit. What its .gitignore ignores is left out and a .git inside it is not read. "
+    + "A browser does not tell skein which files are executable: a file that starts with #! is made executable and no other is, so mark any other program executable again in the box. "
+    + `At most ${ADD_REPO_FOLDER_MAX_FILES} files and ${FOLDER_MAX_MB} MB.` },
   { key: "copy", label: "A one-time copy", says: "Every branch and tag of a git repo, copied once with whatever credential skein holds that can read it. Nothing is fetched from it again and no box pushes to it." },
 ];
+
+// Why a picked folder cannot be sent, in the words the server refuses it with
+// (`repos::staging::folder_too_big`), before any of it is sent. "" when it can.
+function addRepoFolderProblem(picked) {
+  if (!picked) return "";
+  const what = picked.files.length > ADD_REPO_FOLDER_MAX_FILES ? `has ${picked.files.length} files`
+    : picked.bytes > ADD_REPO_FOLDER_MAX_BYTES ? `is ${Math.ceil(picked.bytes / (1024 * 1024))} MB` : "";
+  if (!what) return "";
+  return `This folder ${what}, and skein takes at most ${ADD_REPO_FOLDER_MAX_FILES} files and ${FOLDER_MAX_MB} MB for a new repo, all its files together. `
+    + "Choose a folder without what need not be in the repo (build output, downloaded packages), or start the repo empty.";
+}
 
 // The name of a repo with no URL to take one from, checked as the server checks a repo id
 // (`util::valid_name`). "" when it will do.
@@ -163,11 +184,13 @@ function addRepoFolderSays(picked) {
 }
 
 // What the local choice will add, or why Add stays off: `{ name, start, from }` when it can go
-// ahead, `problem` otherwise. `files` is how many files the picked folder holds.
-function addRepoLocalTarget({ name = "", start = "empty", from = "", files = 0 } = {}) {
+// ahead, `problem` otherwise. `files` is how many files the picked folder holds, and `tooBig` is
+// `addRepoFolderProblem`'s answer about it.
+function addRepoLocalTarget({ name = "", start = "empty", from = "", files = 0, tooBig = "" } = {}) {
   const problem = addRepoLocalNameProblem(name);
   if (problem) return { problem };
   if (start === "folder" && !files) return { problem: "Choose the folder to start it from." };
+  if (start === "folder" && tooBig) return { problem: tooBig };
   if (start === "copy") {
     const p = addRepoPasted(from);
     if (p.problem) return { problem: p.problem };

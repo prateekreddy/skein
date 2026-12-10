@@ -32,6 +32,10 @@
 //   not make the repository twice".
 // - `addRepoFolderFiles` keeping what is under a .git: "a folder's files go to skein a file at a
 //   time, without its .git, and the repo is made from them".
+// - `FolderUpload::finish` (src/repos/staging.rs) giving every file 0644: "a script in the folder
+//   is executable in the repo's first commit, and the dialog says which files are".
+// - `addRepoFolderProblem` answering "" for any folder: "a folder larger than skein takes is
+//   refused in the dialog with the limit, and none of it is sent".
 // - repo.js drawing the identity row for every repo: "its page says it lives only on this machine,
 //   asks for no identity, and Remove says its master copy stays".
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
@@ -432,6 +436,55 @@ await check("a folder's files go to skein a file at a time, without its .git, an
   if (JSON.stringify(files) !== JSON.stringify(["README.md", "src/main.rs"])) throw new Error(`its first commit holds ${JSON.stringify(files)}`);
   if (fs.existsSync(path.join(home, "repo-folders", sent.local.upload))) throw new Error("the uploaded files were kept after the repo was made");
   if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
+});
+await check("a script in the folder is executable in the repo's first commit, and the dialog says which files are", async () => {
+  // Modes on this disk that the browser cannot see: the script is not executable here and the
+  // plain file is, so what the first commit holds can only have come from the `#!` line.
+  const picked = path.join(root, "pick", "tools");
+  fs.mkdirSync(picked, { recursive: true });
+  fs.writeFileSync(path.join(picked, "run.sh"), "#!/bin/sh\necho hi\n", { mode: 0o644 });
+  fs.writeFileSync(path.join(picked, "plain.txt"), "words\n", { mode: 0o755 });
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  await page.locator("#arlname").fill("tools");
+  await page.locator('#arstart [data-arstart="folder"]').click();
+  if (!(await until(async () => (await text("#arstartsays")).includes("a file that starts with #! is made executable and no other is")))) throw new Error(`the folder start says ${JSON.stringify(await text("#arstartsays"))}`);
+  await page.locator("#arfolder").setInputFiles(picked);
+  if (!(await until(async () => (await text("#arfoldersays")).startsWith("2 files")))) throw new Error(`the folder reads ${JSON.stringify(await text("#arfoldersays"))}`);
+  const posts = addPosts.length, creates = boxCreates.length;
+  await page.locator("#argo").click();
+  if (!(await until(() => addPosts.length === posts + 1, 15000))) throw new Error(`nothing was added: ${await text("#addrepo .arside").catch(() => "")}`);
+  if (!(await until(() => boxCreates.length === creates + 1, 15000))) throw new Error(`no box was made: ${await text("#addrepo .arside").catch(() => "")}`);
+  const modes = git(["--git-dir", path.join(home, "repos", "tools", "master"), "ls-tree", "-r", "--format=%(objectmode) %(path)", "main"]).split("\n").sort();
+  if (JSON.stringify(modes) !== JSON.stringify(["100644 plain.txt", "100755 run.sh"])) throw new Error(`its first commit holds ${JSON.stringify(modes)}`);
+  if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
+});
+await check("a folder larger than skein takes is refused in the dialog with the limit, and none of it is sent", async () => {
+  // One byte over, in a file with no blocks: it costs this disk nothing.
+  const picked = path.join(root, "pick", "huge");
+  fs.mkdirSync(picked, { recursive: true });
+  fs.writeFileSync(path.join(picked, "video.bin"), "");
+  fs.truncateSync(path.join(picked, "video.bin"), 2 * 1024 * 1024 * 1024 + 1);
+  fs.writeFileSync(path.join(picked, "README.md"), "hello\n");
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  await page.locator("#arlname").fill("huge");
+  await page.locator('#arstart [data-arstart="folder"]').click();
+  await page.locator("#arfolder").setInputFiles(picked);
+  if (!(await until(() => visible("#arfolderbig")))) throw new Error(`nothing says the folder is too large: ${JSON.stringify(await text("#arfoldersays"))}`);
+  const says = await text("#arfolderbig");
+  if (!says.startsWith("This folder is 2049 MB, and skein takes at most 20000 files and 2048 MB for a new repo")) throw new Error(`it reads ${JSON.stringify(says)}`);
+  if (!(await page.locator("#argo").isDisabled())) throw new Error("Add is armed for a folder skein will refuse");
+  if (await page.locator("#arlocalprob").count()) throw new Error("the refusal is said twice");
+  if (folderSends.some(f => f.name === "video.bin")) throw new Error("part of a refused folder was sent");
+  // A folder that fits, chosen instead, arms Add again.
+  const small = path.join(root, "pick", "small");
+  fs.mkdirSync(small, { recursive: true });
+  fs.writeFileSync(path.join(small, "a.txt"), "a\n");
+  await page.locator("#arfolder").setInputFiles(small);
+  if (!(await until(async () => !(await visible("#arfolderbig")) && !(await page.locator("#argo").isDisabled())))) throw new Error("a folder that fits did not arm Add");
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => !(await visible("#addrepo .rpcard"))))) throw new Error("Escape did not close the dialog");
 });
 await check("its page says it lives only on this machine, asks for no identity, and Remove says its master copy stays", async () => {
   if (!(await until(async () => (await railHas('.rrepo[data-repo="notes"] .rn')) > 0))) throw new Error("the rail does not list notes");
