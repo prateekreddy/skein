@@ -29,6 +29,8 @@ skills, mailbox) and `~/shared`, live; boxes of other repos see none of it.
   directory outside the checkout is reset after every command.
 - When the owner gives this box a rule that should hold from now on, record it with the
   `remember_rule` tool: skein puts every recorded rule in front of you again after each compaction.
+  Use scope `repo` only when the owner means every box of the repo, and `change_rule` to edit or
+  retract one; the owner sees and changes them all in the cockpit's Rules tab.
 
 ## Shared folders
 
