@@ -28,6 +28,10 @@
 // - fleet.js and rail.js not passing `engineState`: "a failed, starting or quiet box is said as what
 //   it is on the Fleet page" and "… and on the rail, not filed with the stopped boxes".
 //
+// - `renderFleet` not drawing `fleetSandbox`: "a sandbox that is not answering is said over the
+//   boxes"; `fleetSandbox` keeping the stall's "attn" for one that is over: "when it answers again
+//   the notice clears to what happened".
+//
 // What each row and line says is cockpit/test/fleet.test.mjs's to break: the load joined by name,
 // the rough start and the job whose end it waits for.
 //
@@ -235,6 +239,40 @@ await check("the heavy jobs say what runs, what waits and when it starts, and wh
   ]) {
     if (!t.includes(want)) throw new Error(`the jobs column has no ${JSON.stringify(want)}: ${JSON.stringify(t)}`);
   }
+});
+console.log("\nthe sandbox's pulse (SKEIN-1613)");
+const pulse = page.locator("#fleetlist .fpulse");
+const pulseText = async () => ((await pulse.count()) ? (await pulse.innerText()).replace(/\s+/g, " ") : "");
+await check("a quiet sandbox gets no notice", async () => {
+  if (await pulse.count()) throw new Error(`a notice with nothing to say: ${JSON.stringify(await pulseText())}`);
+});
+await check("a sandbox that is not answering is said over the boxes, with what to check", async () => {
+  jobs.sandbox = { stalled_secs: 95, recent: [] };
+  jobs.answered = true;
+  await page.evaluate(() => loadFleet());
+  if (!(await until(async () => (await pulseText()).includes("The sandbox is not answering")))) throw new Error(`the page says ${JSON.stringify(await pulseText())}`);
+  const t = await pulseText();
+  for (const want of ["has not come back for 2 min", "sbx ls"]) {
+    if (!t.includes(want)) throw new Error(`the notice has no ${JSON.stringify(want)}: ${JSON.stringify(t)}`);
+  }
+  if (await pulse.getAttribute("class") !== "fpulse attn") throw new Error(`drawn as ${await pulse.getAttribute("class")}`);
+});
+await check("when it answers again the notice clears to what happened, then goes", async () => {
+  jobs.sandbox = { stalled_secs: null, recent: [{ kind: "stalled", secs: 130, until: "2026-12-09T12:00:00Z", ago_secs: 4 }] };
+  await page.evaluate(() => loadFleet());
+  if (!(await until(async () => (await pulseText()).includes("did not answer for 2 min")))) throw new Error(`the page says ${JSON.stringify(await pulseText())}`);
+  if (await pulse.getAttribute("class") !== "fpulse") throw new Error(`a stall that is over is still drawn as ${await pulse.getAttribute("class")}`);
+  jobs.sandbox = { stalled_secs: null, recent: [] };
+  await page.evaluate(() => loadFleet());
+  if (!(await until(async () => (await pulse.count()) === 0))) throw new Error(`the notice stayed: ${JSON.stringify(await pulseText())}`);
+});
+await check("a pause is said in the past tense", async () => {
+  jobs.sandbox = { stalled_secs: null, recent: [{ kind: "paused", secs: 250, until: "2026-12-09T12:00:00Z", ago_secs: 720 }] };
+  await page.evaluate(() => loadFleet());
+  if (!(await until(async () => (await pulseText()).includes("The sandbox was paused for 4 min, 12 min ago")))) throw new Error(`the page says ${JSON.stringify(await pulseText())}`);
+  jobs.sandbox = { stalled_secs: null, recent: [] };
+  await page.evaluate(() => loadFleet());
+  await until(async () => (await pulse.count()) === 0);
 });
 await check("a finished job says whether it passed or failed, with its exit", async () => {
   const end = id => page.locator(`#fleetlist .fjob[data-job="${id}"] .fjl`).innerText();

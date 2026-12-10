@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetRows, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetRows, fleetSandbox, fleetSpan, fleetSummary } from "../src/fleet.mjs";
 import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
 
@@ -164,4 +164,36 @@ test("a starting, failed or quiet box is said as what it is, sorted by what it m
   assert.deepEqual([by("hush").label, by("hush").tone, by("hush").doing],
     ["not reporting", "stop", "Its agent last reported 4 min ago"]);
   assert.deepEqual([by("gone").label, by("busy").tone, by("busy").hint], ["stopped", "work", ""]);
+});
+
+// SKEIN-1613. What would make each fail: the stall not outranking a pause that is over, the
+// unanswered read said as nothing, several pauses said as only the newest, or a quiet sandbox
+// given a notice.
+test("a sandbox that is not answering says so, with how long and what to check", () => {
+  const s = fleetSandbox({ answered: true, sandbox: { stalled_secs: 95, recent: [{ kind: "paused", secs: 40, ago_secs: 600 }] } });
+  assert.equal(s.tone, "attn");
+  assert.equal(s.title, "The sandbox is not answering");
+  assert.match(s.text, /has not come back for 2 min\. Until it does, no job starts or ends/);
+  assert.match(s.todo, /still running \(sbx ls\)/);
+  const unread = fleetSandbox({ answered: false, sandbox: { stalled_secs: null, recent: [] } });
+  assert.equal(unread.tone, "attn");
+  assert.match(unread.text, /could not read the heavy jobs from the sandbox within 2 seconds/);
+});
+
+test("a pause that is over is said once in the past tense, and many are counted", () => {
+  const one = fleetSandbox({ answered: true, sandbox: { stalled_secs: null, recent: [{ kind: "paused", secs: 250, until: "x", ago_secs: 720 }] } });
+  assert.equal(one.tone, "");
+  assert.equal(one.title, "The sandbox was paused for 4 min, 12 min ago");
+  assert.match(one.todo, /computer sleeping/);
+  const many = fleetSandbox({ answered: true, sandbox: { stalled_secs: null, recent: [
+    { kind: "paused", secs: 20, ago_secs: 30 }, { kind: "paused", secs: 25, ago_secs: 300 }, { kind: "paused", secs: 1800, ago_secs: 1200 },
+  ] } });
+  assert.equal(many.title, "The sandbox was paused 3 times in the last hour");
+  assert.match(many.text, /^31 min in all, most recently for 20s, 30s ago\./);
+  const stall = fleetSandbox({ answered: true, sandbox: { stalled_secs: null, recent: [{ kind: "stalled", secs: 130, ago_secs: 60 }] } });
+  assert.equal(stall.title, "The sandbox did not answer for 2 min, 1 min ago");
+  assert.match(stall.text, /answers again now/);
+  assert.equal(fleetSandbox({ answered: true, sandbox: { stalled_secs: null, recent: [] } }), null);
+  assert.equal(fleetSandbox({}), null, "a server that predates the pulse shows nothing");
+  assert.equal(fleetSandbox(null), null);
 });
