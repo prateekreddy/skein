@@ -341,17 +341,20 @@ async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
     let from = local.from.trim().to_string();
     let res = tokio::task::spawn_blocking(move || {
         use skein::repos::LocalStart;
+        // The ticket is in hand until the add ends, so the sweep of unfinished uploads
+        // (`repos::sweep_folder_uploads`) cannot take the folder from under it.
         let folder;
         let start = match start.as_str() {
             "empty" => LocalStart::Empty,
             "folder" => {
-                folder = skein::repos::folder_upload_dir(&upload)?;
+                folder = skein::repos::hold_folder_upload(&upload)?;
+                let folder = folder.dir();
                 if !folder.is_dir() {
                     return Err(format!(
                         "no folder was uploaded for {name}: choose the folder again"
                     ));
                 }
-                LocalStart::Folder(&folder)
+                LocalStart::Folder(folder)
             }
             "copy" => LocalStart::Copy(&from),
             other => {

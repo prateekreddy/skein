@@ -677,3 +677,129 @@ fn a_repo_that_lives_only_on_this_machine_is_added_over_http_empty_and_from_a_fo
         "the uploaded files were kept after the repo was made from them"
     );
 }
+
+/// **A folder handed over a file at a time keeps its scripts executable, is refused past its
+/// limit in skein's own words, and is removed when no repo was ever added from it**
+/// (SKEIN-1673), all through the running server.
+///
+/// Planted and watched to fail it, one at a time: `FolderUpload::finish` giving every file 0644
+/// (the mode), `FolderUpload::write` without its check (the refusal), and main.rs without its
+/// call of `sweep_folder_uploads` (the stale ticket).
+#[test]
+fn an_uploaded_folder_keeps_its_scripts_is_refused_past_its_limit_and_is_swept_when_left() {
+    let home = token_home("folderupload");
+    let folders = home.to_path_buf().join("repo-folders");
+    // Left two days ago by a dialog that was closed: a file that arrived and one cut short.
+    let two_days_ago = std::time::SystemTime::now() - Duration::from_secs(48 * 3600);
+    for at in [
+        ".parts-stale/7-0",
+        ".parts-stale",
+        "stale/src/a.txt",
+        "stale/src",
+        "stale",
+    ] {
+        let at = folders.join(at);
+        if !at.exists() {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, "left").unwrap();
+        }
+        std::fs::File::open(&at)
+            .unwrap()
+            .set_modified(two_days_ago)
+            .unwrap();
+    }
+    // One of today, three bytes short of what a ticket takes; no blocks, so it costs no disk.
+    std::fs::create_dir_all(folders.join("big")).unwrap();
+    std::fs::File::create(folders.join("big/video.bin"))
+        .unwrap()
+        .set_len(skein::repos::FOLDER_MAX_BYTES - 3)
+        .unwrap();
+    assert!(
+        folders.join("stale/src/a.txt").is_file() && folders.join(".parts-stale/7-0").is_file()
+    );
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let home = home.to_path_buf();
+
+    // ── the stale one goes, on the server's own clock; today's stays ─────────────────────────
+    let until = Instant::now() + Duration::from_secs(60);
+    while (folders.join("stale").exists() || folders.join(".parts-stale").exists())
+        && Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !folders.join("stale").exists() && !folders.join(".parts-stale").exists(),
+        "an upload left two days ago was not removed"
+    );
+    assert!(
+        folders.join("big/video.bin").is_file(),
+        "an upload of today was removed"
+    );
+
+    // ── past the limit ───────────────────────────────────────────────────────────────────────
+    let (code, why) = http_post(
+        &addr,
+        "/api/repo-folders/big",
+        "x-skein-name: four.txt\r\n",
+        b"1234",
+    );
+    assert_eq!(code, 400, "a folder over its limit was taken: {why}");
+    assert!(
+        why.contains("is larger than 2048 MB") && why.contains("at most 20000 files and 2048 MB"),
+        "the refusal does not say the limit: {why}"
+    );
+    assert!(!folders.join("big/four.txt").exists());
+    let (code, said) = http_post(
+        &addr,
+        "/api/repo-folders/big",
+        "x-skein-name: three.txt\r\n",
+        b"123",
+    );
+    assert_eq!(code, 200, "a file within the limit was refused: {said}");
+
+    // ── a script stays executable ────────────────────────────────────────────────────────────
+    for (name, body) in [
+        ("run.sh", &b"#!/bin/sh\necho hi\n"[..]),
+        ("notes.txt", &b"plain\n"[..]),
+    ] {
+        let (code, said) = http_post(
+            &addr,
+            "/api/repo-folders/t1",
+            &format!("x-skein-name: {name}\r\n"),
+            body,
+        );
+        assert_eq!(code, 200, "{said}");
+    }
+    let (code, said) = http_post(
+        &addr,
+        "/api/repos",
+        "Content-Type: application/json\r\n",
+        br#"{"local":{"name":"tools","start":"folder","upload":"t1"}}"#,
+    );
+    assert_eq!(code, 200, "{said}");
+    let out = Command::new("git")
+        .arg("--git-dir")
+        .arg(home.join("repos/tools/master"))
+        .args(["ls-tree", "-r", "--format=%(objectmode) %(path)", "main"])
+        .output()
+        .expect("git");
+    let tree = String::from_utf8_lossy(&out.stdout);
+    let mut modes: Vec<&str> = tree.lines().collect();
+    modes.sort();
+    assert_eq!(modes, ["100644 notes.txt", "100755 run.sh"]);
+    assert!(
+        !folders.join("t1").exists() && !folders.join(".parts-t1").exists(),
+        "the uploaded files were kept after the repo was made from them"
+    );
+}
