@@ -228,10 +228,11 @@ fn server_serves_ui_vendor_and_guards_routes() {
     );
 
     // ---- creating a box is something a surface that is not a terminal can ask for ----
-    // The whole point of the route: before it, creation was `?launch=` on the terminal WebSocket, so
-    // porting the REST API alone would have lost it. `thing-a` belongs to no registered repo, so
-    // the act starts and then fails saying so — which is exactly the case that has to stay readable
-    // after the stream closes, and the reason this is an Act rather than a POST returning 201.
+    // Before the route, creation was `?launch=` on the terminal WebSocket, so porting the REST API
+    // alone would have lost it. Since short box names (SKEIN-1584) the route admits the box first:
+    // `thing-a` belongs to no registered repo, so it is refused there, before any act starts, and
+    // the refusal names what to do. That an act's outcome stays readable after its stream closes
+    // is `act`'s own tests (`what_it_said_is_all_there_the_moment_it_says_it_ended`).
     let (st, body) = http_post(
         &addr,
         "/api/boxes/thing-a/create",
@@ -239,30 +240,15 @@ fn server_serves_ui_vendor_and_guards_routes() {
         br#"{"branch":"feat/x"}"#,
     );
     assert_eq!(
-        st, 202,
-        "creating a box must be accepted, not answered: {body}"
-    );
-    assert!(body.contains("create-thing-a"), "{body}");
-
-    // Readable afterwards, by a caller that never watched anything.
-    let mut settled = String::new();
-    for _ in 0..200 {
-        let (st, body) = http_get(&addr, "/api/acts/create-thing-a");
-        assert_eq!(st, 200);
-        if body.contains("\"state\":\"ended\"") {
-            settled = body;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(
-        settled.contains("no registered repo"),
-        "a failed create must still say why once nobody is watching: {settled}"
+        st, 400,
+        "a box of no registered repo is refused up front: {body}"
     );
     assert!(
-        settled.contains("\"code\":1"),
-        "the exit code is the answer: {settled}"
+        body.contains("belongs to no registered repo") && body.contains("skein add"),
+        "the refusal says why and what to do: {body}"
     );
+    let (st, _) = http_get(&addr, "/api/acts/create-thing-a");
+    assert_eq!(st, 404, "a refused create starts no act");
 
     // A second ask while one runs is a conflict, and an act nobody started is a 404.
     let (st, _) = http_get(&addr, "/api/acts/never-started");

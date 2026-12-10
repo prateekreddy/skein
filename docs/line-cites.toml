@@ -847,11 +847,11 @@ cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/config.rs:518"]
+["src/config.rs:517"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:599"]
+["src/config.rs:598"]
 line = "let mut current = read_config()"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1728,25 +1728,25 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_STOP_CMD`, the test seam that ran a shell for a box skein had not placed: Stop on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:682"]
-line = "return Err(\"invalid box name\".into());"
-window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/sandbox.rs:733"]
-line = "// Same as `stop_box`: no placement record means there is no box here to tear down, and the"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/sandbox.rs:781"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_DESTROY_CMD`, the test seam that ran a shell for a box skein had not placed: Destroy on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:966"]
+["src/sandbox.rs:783"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1146"]
+["src/sandbox.rs:834"]
+line = "// Same as `stop_box`: no placement record means there is no box here to tear down, and the"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/sandbox.rs:1067"]
+line = "return Err(\"invalid box name\".into());"
+window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/sandbox.rs:1247"]
 line = "fn refusal_argv(name: &str) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2030,27 +2030,27 @@ cited_by = ["docs/recovery-survey.md"]
 line = "}).catch(e => notice(`could not stop ${name}: ${failText(e)}`))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:64"]
+["src/web/app/box.js:66"]
 line = "}).catch(e => notice(`could not destroy ${name}: ${failText(e)}`))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:87"]
+["src/web/app/box.js:89"]
 line = "toast(`something went wrong in the page: ${line}`);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:258"]
+["src/web/app/box.js:260"]
 line = "sesspane.innerHTML = `<div class=\"sess\"><div class=\"note\">loading…</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:664"]
+["src/web/app/box.js:666"]
 line = ".catch(e => { fv.innerHTML = `<div class=\"note\">could not read ${esc(path)} — ${esc(reason(e))}</div>`; });"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:670"]
+["src/web/app/box.js:672"]
 line = "diffpane.innerHTML = `<div class=\"diff\"><div class=\"note\">asking the box…</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/box.js:681"]
+["src/web/app/box.js:683"]
 line = "diffpane.innerHTML = `<div class=\"diff\"><div class=\"note\">could not load the diff — ${esc(failText(e))}</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2110,46 +2110,46 @@ cited_by = ["docs/recovery-survey.md"]
 line = "}</b>${failed.map(f => `<div>${esc(f.repo_id)} — ${esc(f.error)}</div>`).join(\"\")}</div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:325"]
+["src/web/app/settings.js:324"]
 line = ".catch(e => notice(failText(e)));"
 window = "})\u000b.catch(e => notice(failText(e)));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:333"]
+["src/web/app/settings.js:332"]
 line = ".catch(e => notice(failText(e)));"
 window = ".then(s => { syncStatus = s; renderSync(); if (s.warning) notice(s.warning); else toast(`forgot the token for ${id}`); })\u000b.catch(e => notice(failText(e)));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:341"]
+["src/web/app/settings.js:340"]
 line = ".catch(e => notice(failText(e)));"
 window = ".then(s => { syncStatus = s; renderSync(); renderRepoList(); if (s.warning) notice(s.warning); })\u000b.catch(e => notice(failText(e)));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:492"]
+["src/web/app/settings.js:491"]
 line = "? \"this repo was registered from a path, and skein can no longer read a remote from one. Add it again by its GitHub URL and this becomes a token field.\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:494"]
+["src/web/app/settings.js:493"]
 line = "? `${esc(host)} is not GitHub, and skein only holds GitHub push credentials, so this repo's boxes can commit but skein gives them nothing to push with. Nothing about your repo needs changing; this is a limit of skein.`"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:842"]
+["src/web/app/settings.js:841"]
 line = ".catch(e => notice(`pull failed: ${failText(e)}`))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:934"]
+["src/web/app/settings.js:932"]
 line = ".catch(e => notice(`couldn't save: ${failText(e)}`));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:979"]
+["src/web/app/settings.js:977"]
 line = ".catch(e => { out.textContent = `nothing was copied out: ${e.message}`; })"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:993"]
+["src/web/app/settings.js:991"]
 line = "row.appendChild(document.createTextNode(` — not saved: ${one.error}`));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/settings.js:1637"]
+["src/web/app/settings.js:1635"]
 line = "arSetMsg(`${host} is not GitHub: boxes of this repo can commit but not push, and it has no review queue. Add it anyway?`, \"warn\");"
 cited_by = ["docs/recovery-survey.md"]
 
