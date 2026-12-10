@@ -1081,7 +1081,14 @@ mod tests {
         // holds either way, which is exactly why the wrong route went unnoticed; the pin on
         // `SKEIN_FLEET_ROOT` is still load-bearing for every other check in the report.
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
+        // **The second time, from a third side** (SKEIN-1632): the disk row also reads the disk
+        // skein's volume is on (SKEIN-1286), with `df` on `$SKEIN_HOME` — the temp directory above,
+        // on the real disk — so past 85% a full machine was a fault here again. Pinned to a disk
+        // with room; what the row says about a full volume is `health::volume`'s test.
+        let mut disk = crate::testutil::env_pins();
+        disk.set(crate::util::TEST_DISK, "1000000 500000 480000");
         let report = report_with(Vec::new);
+        drop(disk);
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
 

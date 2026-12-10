@@ -359,6 +359,10 @@ mod tests {
         // is interpolated into the sentence this asserts on.
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("no-fleet-here"));
+        // And the volume's disk, which `disk_health` reads with `df` on `$SKEIN_HOME`: that temp
+        // directory is on the real disk, and past 85% its reading turned this Unknown into a fault
+        // on a machine that was merely full (SKEIN-1632).
+        env.set(crate::util::TEST_DISK, "1000000 500000 480000");
         // Succeeds having done nothing, which is what drives `fleet_resources` to `None`.
         let _crossing = crate::place::seam::doing_nothing();
 

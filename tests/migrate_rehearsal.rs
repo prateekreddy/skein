@@ -20,7 +20,7 @@ fn the_move_rehearsal_does_not_run_here_because_it_kills_through_linux_ptrace() 
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::common::{have, skip, Scratch};
+    use super::common::{have, roomy_disk, skip, Scratch};
     use skein::fence::{read_owner, Owner, FENCED_EXIT, RESTORED_FLEET};
     use std::collections::BTreeMap;
     use std::ffi::CString;
@@ -486,25 +486,6 @@ esac
             skip("bwrap cannot make a namespace here");
             return false;
         }
-        let free = Command::new("df")
-            .args(["-Pk"])
-            .arg(std::env::temp_dir())
-            .output()
-            .ok()
-            .and_then(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .nth(1)?
-                    .split_whitespace()
-                    .nth(3)?
-                    .parse::<u64>()
-                    .ok()
-            })
-            .unwrap_or(0);
-        if free < 11 * 1024 * 1024 {
-            skip("send holds a 10 GB floor on the fleet's own disk, and this disk has less free");
-            return false;
-        }
         true
     }
 
@@ -665,6 +646,12 @@ esac
                 ),
                 ("SBX_STATE".to_string(), self.state.display().to_string()),
                 ("SBX_VOLUME".to_string(), self.volume.display().to_string()),
+                // The disk send's 10 GB floor and receive's room are weighed against, pinned
+                // rather than this machine's (SKEIN-1632). The marker with it, because the pin is
+                // honoured only by a skein that knows it is under test, and this environment
+                // holds nothing it was not handed.
+                (skein::util::TEST_MARKER.to_string(), "1".to_string()),
+                (roomy_disk().0.to_string(), roomy_disk().1.to_string()),
             ]
         }
 

@@ -48,6 +48,13 @@ const { log } = await startServer({
     SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
+    // The disk every reading answers with, instead of `df` on the fixture's directories — which
+    // are on the real disk, so on a machine past 85% the server's own disk watch mailed a real
+    // fleet-disk warning into this box's inbox beside the line checked below (SKEIN-1632). Room to
+    // spare, in MiB (`util::test_disk`), and honoured only by a skein that is under test, which a
+    // suite run by hand rather than by `cargo test` has to say.
+    SKEIN_TEST: "1",
+    SKEIN_TEST_DISK: "1000000 500000 480000",
   },
 });
 
