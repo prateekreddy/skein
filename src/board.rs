@@ -258,8 +258,9 @@ pub fn load_views() -> Vec<BoxView> {
                     headline = Some(d);
                 }
             }
-            // An agent process its own shell says is gone: the exit status is the reason, and the
-            // hooks' last detail is the session before it (SKEIN-1678).
+            // An agent process its own shell says is gone: the exit status is the reason, or the CLI
+            // that was never found (SKEIN-1685), and the hooks' last detail is the session before
+            // it (SKEIN-1678).
             if let Some(line) = launch_line(status_from, launch.as_ref()) {
                 headline = Some(line);
             }

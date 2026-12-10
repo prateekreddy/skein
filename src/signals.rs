@@ -209,7 +209,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     //     is not built). A start removes the last session's engine file, so these are read here
     //     as `Absent`. An agent that never started, or exited to a shell, is decided above from
     //     the launch record, and reaches `Screen::Dead` only in a session made before the guard
-    //     wrote one, or whose CLI was never found (`agent_session_shell`'s own shell, no guard);
+    //     wrote one (a CLI never found is on that record too, SKEIN-1685);
     //   · a state from a newer mod than this build, and a hook edge of `done`, a person's verdict
     //     the engine does not overrule: both are left to the same fusion.
     // What has to exist before this branch can go is in docs/inventory.md §9.1.
@@ -258,15 +258,35 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
 ///   state, never authoritative (§2.1). It decides only what the board shows.
 /// * **observed_at** — `ts`, when the shell wrote it: after the process returned, for an exit.
 /// * **cost** — one file read per box per board tick, no fork.
-/// * **cadence** — written twice per agent process, read ungated on the tick.
+/// * **cadence** — written twice per agent process, read ungated on the tick; once per attach
+///   whose CLI is never found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLaunch {
     /// The runtime whose command the shell ran: `claude`.
     pub agent: String,
-    /// The exit status the command returned, or `None` while the record says it is running.
-    pub exited: Option<i64>,
+    /// What the shell last said of the process.
+    pub event: LaunchEvent,
     /// When the shell wrote this, epoch seconds.
     pub at: i64,
+}
+
+/// What an [`AgentLaunch`] says became of the agent's process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchEvent {
+    /// The guard is about to run the agent's command, and it has not returned since.
+    Started,
+    /// The agent's command returned, with this exit status.
+    Exited(i64),
+    /// It never ran: the attach shell looked for the command `cli` on PATH for `waited` seconds
+    /// and did not find it (SKEIN-1685, `sandbox::agent_session_shell`).
+    Missing { cli: String, waited: i64 },
+}
+
+impl AgentLaunch {
+    /// Whether the record says the agent's process is not there: it exited, or never started.
+    fn gone(&self) -> bool {
+        !matches!(self.event, LaunchEvent::Started)
+    }
 }
 
 /// Read [`AgentLaunch`] for `name`. `None` for no record, one this build cannot read, and one
@@ -279,14 +299,18 @@ pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
     if v.get("from")?.as_str()? != "launch" || v.get("box")?.as_str()? != name {
         return None;
     }
-    let exited = match v.get("event")?.as_str()? {
-        "started" => None,
-        "exited" => Some(v.get("code")?.as_i64()?),
+    let event = match v.get("event")?.as_str()? {
+        "started" => LaunchEvent::Started,
+        "exited" => LaunchEvent::Exited(v.get("code")?.as_i64()?),
+        "missing" => LaunchEvent::Missing {
+            cli: v.get("cli")?.as_str()?.to_string(),
+            waited: v.get("waited")?.as_i64()?,
+        },
         _ => return None,
     };
     Some(AgentLaunch {
         agent: v.get("agent")?.as_str()?.to_string(),
-        exited,
+        event,
         at: DateTime::parse_from_rfc3339(v.get("ts")?.as_str()?)
             .ok()?
             .timestamp(),
@@ -295,7 +319,7 @@ pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
 
 /// Whether the launch record says this box's agent process is gone and nothing has run since.
 ///
-/// It does when the record is this runtime's and an exit, and neither the hooks nor the engine
+/// It does when the record is this runtime's and an exit or a CLI never found, and neither the hooks nor the engine
 /// wrote anything after it. Something written later is a session the record knows nothing of: a
 /// person who typed the agent's command into the shell the exit left. Then the record is history,
 /// and the engine or the screen decides as before. A `started` record decides nothing: a process
@@ -313,7 +337,7 @@ fn launch_decides(
     let Some(launch) = launch else {
         return false;
     };
-    if launch.agent != agent || launch.exited.is_none() {
+    if launch.agent != agent || !launch.gone() {
         return false;
     }
     if edge.is_some_and(|(status, at)| status == "done" || *at > launch.at) {
@@ -329,15 +353,24 @@ fn launch_decides(
 }
 
 /// The line a row says for an agent process the launch record says is gone: its exit status, and
-/// that the session it left is a shell when it failed. `None` unless the record decided the row.
+/// that the session it left is a shell when it failed; or, for a CLI never found, that the agent
+/// is not installed in the box and what the owner can do. `None` unless the record decided the
+/// row.
 pub fn launch_line(from: StatusFrom, launch: Option<&AgentLaunch>) -> Option<String> {
     let launch = launch.filter(|_| from == StatusFrom::Launcher)?;
-    Some(match launch.exited? {
-        0 => format!("{} exited.", launch.agent),
-        code => format!(
-            "{} exited with status {code}. Its session is a shell now: read the error there, \
-             then stop and start the box.",
-            launch.agent
+    let agent = &launch.agent;
+    Some(match &launch.event {
+        LaunchEvent::Started => return None,
+        LaunchEvent::Exited(0) => format!("{agent} exited."),
+        LaunchEvent::Exited(code) => format!(
+            "{agent} exited with status {code}. Its session is a shell now: read the error there, \
+             then stop and start the box."
+        ),
+        LaunchEvent::Missing { cli, waited } => format!(
+            "{agent} never started: skein looked for the {cli} command in this box for {waited} \
+             s and did not find it. If it was being installed, stop and start the box to try \
+             again; if not, install and sign in to {agent} from the box's shell, or create a box \
+             for an agent this sandbox has."
         ),
     })
 }

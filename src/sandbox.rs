@@ -993,8 +993,7 @@ pub(crate) enum OnceCreated {
     Leave,
 }
 
-/// How long [`agent_session_shell`] waits for a missing agent CLI before saying it is missing.
-const AGENT_CLI_WAIT_SECS: u32 = 20;
+use crate::runtime::AGENT_CLI_WAIT_SECS;
 
 /// The shell that finds or creates a box's agent session — **one spelling for the attach and for
 /// the reopen**, so a session the Update pane reopens is started exactly as a reconnect would start
@@ -1043,6 +1042,9 @@ fn agent_session_shell(
          [ \"$skein_cli_wait\" = 0 ] && echo 'skein: waiting for {agent}, which may be being installed'; \
          sleep 1; skein_cli_wait=$((skein_cli_wait + 1)); done; "
     );
+    // A CLI still missing is said into the launch record before the shell gives up (SKEIN-1685):
+    // no guard runs in this branch, so nothing else would say why this box has no agent.
+    let missing = crate::runtime::agent_cli_missing_note(agent, executable, AGENT_CLI_WAIT_SECS);
     let (no_cli, last) = match then {
         OnceCreated::Attach => (
             "exec bash -li".to_string(),
@@ -1054,7 +1056,7 @@ fn agent_session_shell(
         ),
     };
     format!(
-        "{setup_wait}{cli_wait}if ! command -v {executable} >/dev/null 2>&1; then echo 'skein: {agent} is not on this box after {AGENT_CLI_WAIT_SECS} s. An install of the agent CLI may be in progress: stop and start the box to try again. If this sandbox has no {agent}, create a {agent} box, or install and authenticate the CLI here to take over.'; {no_cli}; fi; \
+        "{setup_wait}{cli_wait}if ! command -v {executable} >/dev/null 2>&1; then echo 'skein: {agent} is not on this box after {AGENT_CLI_WAIT_SECS} s. An install of the agent CLI may be in progress: stop and start the box to try again. If this sandbox has no {agent}, create a {agent} box, or install and authenticate the CLI here to take over.'; {missing}; {no_cli}; fi; \
          if ! command -v tmux >/dev/null 2>&1; then echo 'skein: tmux is required for durable sessions but is missing; recreate this box or install tmux'; exit 1; fi; \
          created=0; if ! {tmux} has-session -t {tmux_name} 2>/dev/null; then {instruction}; {tmux} new-session -d -s {tmux_name} {command}; created=1; fi; \
          if [ \"$created\" = 1 ]; then {tmux} set-option -t {tmux_name} @skein-agent-contract {TMUX_AGENT_CONTRACT}; fi; \
@@ -3430,6 +3432,132 @@ mod tests {
             }
             if !wrong.is_empty() {
                 wrong.push(format!("the shell said:\n{said}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// **An agent CLI never found is said into the launch record, naming what was looked for**
+    /// (SKEIN-1685).
+    ///
+    /// The real shell [`agent_session_shell`] builds, for the attach and for the reopen, run with
+    /// no `claude` anywhere on PATH, a stub `tmux` that records what it is asked, and a stub
+    /// `sleep` that returns at once, so the shell's whole wait of [`AGENT_CLI_WAIT_SECS`] polls
+    /// runs in no time. The two helpers are the plugin's own bytes, where the shell looks for them,
+    /// and the store is found the way a box finds it.
+    ///
+    /// **What makes it fail:** `{missing}` dropped from the shell's no-CLI branch (no record);
+    /// [`crate::runtime::agent_cli_missing_note`] naming another event, or not the executable or
+    /// the wait (the record is refused by `box-launch.sh`, or says the wrong thing); or the
+    /// `missing` case dropped from `box-launch.sh`.
+    #[test]
+    fn an_agent_cli_never_found_is_recorded_by_the_attach_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let dir = tempdir();
+        let fleet = dir.join(".box-script/fleet");
+        let project = dir.join(".box-script/project");
+        env::set_var("SKEIN_HOME", &*dir);
+        env::set_var("SKEIN_FLEET_ROOT", &fleet);
+        let runtime = resolve_runtime("claude");
+        let shells: Vec<(OnceCreated, String)> = [OnceCreated::Leave, OnceCreated::Attach]
+            .into_iter()
+            .map(|then| {
+                let shell = agent_session_shell(
+                    &own_sandbox("thing-x"),
+                    "thing-x",
+                    runtime,
+                    "skein-agent",
+                    runtime.interactive_start,
+                    false,
+                    then,
+                );
+                (then, shell)
+            })
+            .collect();
+        env::remove_var("SKEIN_HOME");
+        env::remove_var("SKEIN_FLEET_ROOT");
+
+        let script = |path: &Path, body: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let probe = fleet.join(".skein/plugin-turn-state/probe");
+        script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);
+        script(&probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);
+        let store = dir.join("store");
+        fs::create_dir_all(store.join("skein")).unwrap();
+        fs::create_dir_all(project.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
+        let record = store.join("status/thing-x.agent.json");
+
+        let bin = dir.join("bin");
+        let asked = dir.join("tmux-asked");
+        script(
+            &bin.join("tmux"),
+            &format!("#!/bin/sh\necho \"$*\" >>'{}'\nexit 0\n", asked.display()),
+        );
+        script(&bin.join("sleep"), "#!/bin/sh\nexit 0\n");
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        // Looked for the way `command -v` would, without starting a shell outside `box_shell`.
+        let found: Vec<PathBuf> = path
+            .split(':')
+            .map(|d| Path::new(d).join("claude"))
+            .filter(|c| c.exists())
+            .collect();
+        assert!(
+            found.is_empty(),
+            "this machine has a claude on {path}, so the shell would find one and this tests \
+             nothing: {found:?}"
+        );
+
+        let mut wrong: Vec<String> = Vec::new();
+        for (then, shell) in &shells {
+            let _ = fs::remove_file(&record);
+            let _ = fs::remove_file(&asked);
+            let out = box_shell(&dir)
+                .arg("-c")
+                .arg(shell)
+                .env("PATH", &path)
+                .env("SKEIN_BOX", "thing-x")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let said = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let v: serde_json::Value = fs::read_to_string(&record)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(serde_json::Value::Null);
+            if (
+                v["box"].as_str(),
+                v["from"].as_str(),
+                v["agent"].as_str(),
+                v["event"].as_str(),
+                v["code"].is_null(),
+                v["cli"].as_str(),
+                v["waited"].as_u64(),
+            ) != (
+                Some("thing-x"),
+                Some("launch"),
+                Some("claude"),
+                Some("missing"),
+                true,
+                Some("claude"),
+                Some(u64::from(AGENT_CLI_WAIT_SECS)),
+            ) {
+                wrong.push(format!("{then:?}: the record was {v}"));
+            }
+            // And the shell is as it was: it said so, and made no session.
+            let asked = fs::read_to_string(&asked).unwrap_or_default();
+            if !said.contains("claude is not on this box") || asked.contains("new-session") {
+                wrong.push(format!(
+                    "{then:?}: the shell changed. It said:\n{said}\ntmux was asked:\n{asked}"
+                ));
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
