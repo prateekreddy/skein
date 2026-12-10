@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 26] = [
+const BROWSER_SUITES: [&str; 27] = [
     "actfail",
     // Adding a private repository from the add dialog, with a pasted token and with the token
     // another repo has: the clone uses the token chosen, a refused one is never saved, a share
