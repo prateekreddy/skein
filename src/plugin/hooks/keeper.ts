@@ -23,8 +23,8 @@
 //     the launcher binds read-write into this box alone, as permask.ts files a permission prompt.
 //     The directory says which box asked. The host answers in the owner's record, as before, and
 //     decides from that record whether an ask still waits, so a file here only says what was asked.
-//     A session's start files the box's asks again from its own log: the waiting ones, and those
-//     answered in the last day, which the Inbox lists under "Answered today".
+//     The interactive session's start files the box's asks again from its own log: the waiting
+//     ones, and those answered in the last day, which the Inbox lists under "Answered today".
 
 import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 
@@ -48,7 +48,7 @@ const RULE_MAX = 500
 const RULES_MAX = 6000
 
 /** At the session's start, from the one `session.start` hook register.tsx holds (SKEIN-1387). */
-export async function onStart($: Engine, _e: SessionStartInput): Promise<void> {
+export async function onStart($: Engine, e: SessionStartInput): Promise<void> {
   await $.command.register({
     name: 'skein-rule',
     description: 'Record a standing rule for this box, kept across compactions; with nothing after it, list them',
@@ -93,7 +93,9 @@ export async function onStart($: Engine, _e: SessionStartInput): Promise<void> {
   })
   // After the registrations, so a file that cannot be imported costs the import and not the tools.
   await importLegacy($).catch(() => {})
-  await fileAsks($).catch(() => {})
+  // One writer per box (attention.ts, "One writer"): only the interactive session files the asks
+  // again. Any session files an ask it makes, as it makes it.
+  if (e.isInteractive) await fileAsks($).catch(() => {})
 }
 
 export function register(on: On): void {
