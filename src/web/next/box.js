@@ -45,7 +45,10 @@ function renderBoxHead() {
     + `<span class="bstate${st.tone ? ` ${st.tone}` : ""}" id="boxstate">${esc(st.word)}</span>`
     + `<span class="grow"></span>`
     + `<button type="button" class="btn${boxSetOpen ? " on" : ""}" id="boxsetbtn" aria-pressed="${boxSetOpen}" title="This box's settings">Settings</button>`
-    + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "");
+    + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "")
+    // Where a start is, or where a failed one stopped and what that leaves to do.
+    + (st.step ? `<div class="bdetail" id="boxstep">${esc(st.step)}</div>` : "")
+    + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "");
   renderBoxTabs();
 }
 document.getElementById("boxhead").addEventListener("click", e => {

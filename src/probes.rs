@@ -79,7 +79,6 @@ const PROBE_SESSION_SH: &str = include_str!("probe/box-session.sh");
 // run; what a box RUNS is the plugin's copy under `.skein` ([`plugin_install`], SKEIN-1144/1149).
 const BOOTSTRAP_SH: &str = include_str!("store/sandbox-bootstrap.sh");
 const SHARED_HOME_SH: &str = include_str!("store/shared-home.sh");
-const SHARED_HOME_GUIDE: &str = include_str!("store/SHARED-HOME.md");
 const AGENT_GUIDE_SH: &str = include_str!("store/agent-guide.sh");
 const MAILBOX_SH: &str = include_str!("store/mailbox.sh");
 const STATUSLINE_SH: &str = include_str!("store/statusline-command.sh");
@@ -352,11 +351,9 @@ pub fn ensure_probe_in(store: &Path) -> Result<(), String> {
     publish_sync_gateway(store)?;
 
     let skein_dir = store.join("skein");
-    write_atomic(
-        &skein_dir.join("SHARED-HOME.md"),
-        &skein_dir,
-        SHARED_HOME_GUIDE.as_bytes(),
-    )?;
+    // The shared-folder rules said a third time, until the box guide became their one source
+    // (`src/plugin/guide/box-guide.md`, SKEIN-1615). Nothing reads a store's old copy; it goes.
+    let _ = fs::remove_file(skein_dir.join("SHARED-HOME.md"));
     write_atomic(
         &skein_dir.join("probe-revision"),
         &skein_dir,

@@ -37,6 +37,11 @@ fn install(fleet: &Fleet) -> String {
 /// `.claude/` (its own settings file), with no `.claude/skein` link. Plus what three of the probes
 /// need in order to have something to say: a journal, an uncommitted change for the diff, and a
 /// pending hand-off brief in the store.
+/// A box's `~/.claude/CLAUDE.md` as the kit wrote it until SKEIN-1615: the owner's line, then
+/// skein's block.
+const OLD_GUIDE: &str =
+    "# mine\n\n<!-- skein:shared-home:start -->\n## old\n<!-- skein:shared-home:end -->\n";
+
 fn tracked_checkout(fleet: &Fleet) -> PathBuf {
     let tree = fleet.fleet_root.join("web-main/tree");
     fs::create_dir_all(tree.join(".claude")).unwrap();
@@ -68,10 +73,12 @@ fn tracked_checkout(fleet: &Fleet) -> PathBuf {
     let handoffs = fleet.store().join("handoffs");
     fs::create_dir_all(&handoffs).unwrap();
     fs::write(handoffs.join("web-main.claude.pending.md"), "a brief\n").unwrap();
-    // What the bootstrap's shared-home helper and the guide refresh read: `ensure_store` puts it in
-    // every store, and without it the guide refresh fails whichever store it found.
+    // The store's own directory, which `ensure_store` makes in every store.
     fs::create_dir_all(fleet.store().join("skein")).unwrap();
-    fs::write(fleet.store().join("skein/SHARED-HOME.md"), "the guide\n").unwrap();
+    // The box's instruction file as an older kit left it, with skein's block in it: the guide
+    // refresh takes the block out only once it has found the box's store (SKEIN-1615).
+    fs::create_dir_all(fleet.dir.join("home/.claude")).unwrap();
+    fs::write(fleet.dir.join("home/.claude/CLAUDE.md"), OLD_GUIDE).unwrap();
     tree
 }
 
@@ -276,7 +283,10 @@ fn a_box_whose_repo_tracks_claude_never_reports_into_its_checkout() {
                 "$HOME/shared is not the store's shared home, beside its .claude:\n{said}"
             );
             assert!(
-                fleet.dir.join("home/.claude/CLAUDE.md").is_file(),
+                fs::read_to_string(fleet.dir.join("home/.claude/CLAUDE.md"))
+                    .ok()
+                    .as_deref()
+                    == Some("# mine\n"),
                 "the guide refresh found no store:\n{said}"
             );
             assert!(
@@ -365,7 +375,10 @@ fn every_script_reports_into_the_store_the_kit_linked() {
         );
     }
     assert!(
-        fleet.dir.join("home/.claude/CLAUDE.md").is_file(),
+        fs::read_to_string(fleet.dir.join("home/.claude/CLAUDE.md"))
+            .ok()
+            .as_deref()
+            == Some("# mine\n"),
         "the guide refresh did not find the kit's store:\n{said}"
     );
     let boot: serde_json::Value =

@@ -178,8 +178,14 @@ await check("a click on a box opens it in a tab", async () => {
 await check("the box open in a tab is bold in the rail", async () => {
   const row = page.locator('#railbody .rbox.open[data-box="alpha-main"] .bn');
   if (!(await row.isVisible())) throw new Error("the rail does not mark it open");
-  const weight = await row.evaluate(el => getComputedStyle(el).fontWeight);
-  if (Number(weight) < 600) throw new Error(`its name is drawn at weight ${weight}`);
+  // Read again until the rail settles: it redraws on every board poll, and a style read from the
+  // row it just replaced comes back as "" (CI run 48488666612: "drawn at weight ").
+  let weight = "";
+  await until(async () => {
+    weight = await row.evaluate(el => el.isConnected ? getComputedStyle(el).fontWeight : "").catch(() => "");
+    return Number(weight) >= 600;
+  });
+  if (!(Number(weight) >= 600)) throw new Error(`its name is drawn at weight ${weight}`);
 });
 await check("the terminal is the box's, over the server's terminal route", async () => {
   if (!(await until(async () => (await screen("alpha-main")).includes(READY)))) {

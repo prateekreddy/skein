@@ -58,6 +58,7 @@
   .rbox.open .bn { color:var(--text); font-weight:600; }
   .rbox .bnote { font-size:11px; color:var(--dim); white-space:nowrap; }
   .rbox .bnote.wait { color:var(--waiting); }
+  .rbox .bnote.bad { color:var(--attn); }
   .rsep { height:1px; background:var(--line); margin:8px 6px 4px; flex:none; }
   .rempty { padding:10px; color:var(--dim); font-size:12px; }
 
@@ -66,6 +67,7 @@
   .dot.work { background:var(--working); }
   .dot.attn { background:var(--attn); }
   .dot.stop { width:6px; height:6px; background:transparent; border:1px solid var(--dim); }
+  .dot.quiet { background:var(--idle); }
 
   #gauges { display:flex; flex-direction:column; gap:7px; padding:12px 14px; border-top:1px solid var(--line); flex:none; }
   .gauge { display:flex; align-items:center; gap:8px; }
@@ -156,6 +158,8 @@
   .idask { margin:0; font-size:18px; font-weight:650; line-height:1.3; overflow-wrap:anywhere; }
   .idwhy, .idlead, .idans { display:flex; flex-direction:column; gap:6px; max-width:720px; }
   .idwhy > span:last-child { color:var(--text-2); overflow-wrap:anywhere; }
+  .idinput { margin:0; padding:8px 10px; border-radius:6px; background:var(--inset); font:12px/1.45 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto; }
+  .idsaves code { font-size:12px; color:var(--text-2); overflow-wrap:anywhere; }
   .idsteps { display:flex; flex-direction:column; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
   .idstep { display:flex; align-items:baseline; gap:10px; padding:6px 12px; border-bottom:1px solid var(--line); font-size:12px; }
   .idstep:last-child { border-bottom:0; }
@@ -210,6 +214,7 @@
   .frow .fst.attn { color:var(--attn); }
   .frow .fst.stop { color:var(--dim); font-weight:400; }
   .frow .fs { font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .frow .fs.fhint { color:var(--dim); }
   .frow .fa { font-family:var(--mono); font-size:11px; color:var(--dim); text-align:right; }
   .fuse { display:flex; flex-direction:column; gap:5px; min-width:0; }
   .fuse .fv { font-family:var(--mono); font-size:11px; color:var(--text-2); white-space:nowrap; }
@@ -229,6 +234,8 @@
   .fwhere { font-size:11px; color:var(--dim); white-space:nowrap; }
   .fjl { font-size:12px; color:var(--text-2); }
   .ffirst { color:var(--waiting); }
+  .fend.pass { color:var(--done); }
+  .fend.fail { color:var(--attn); font-weight:600; }
   .fago { font-size:11px; white-space:nowrap; }
   .fbtn { flex:none; border:1px solid var(--border-2); border-radius:var(--radius-sm); background:transparent; color:var(--text-2);
           font-size:12px; padding:3px 10px; cursor:pointer; }

@@ -1,0 +1,417 @@
+//! What a box is called: a short name of its own, the repo it was made in, and the fleet-wide key
+//! every path, cgroup and grant is filed under.
+//!
+//! **A box is not a branch** (rebuild 0.3, SKEIN-1584). It used to be named `<repo id>-<slug of its
+//! branch>`, so the name was where skein went to learn both the repo and the branch, and one box per
+//! branch fell out of two boxes on one branch getting one name. Now a box is made with a name of its
+//! own — typed, or two words [`suggest_short_name`] picks — and starts on the repo's base branch.
+//! What branch it is on afterwards is whatever its agent checked out, which the box's probe already
+//! records on every prompt and stop (`box-status.sh` → `sandboxes.json`).
+//!
+//! **The key keeps the repo prefix**: `<repo id>-<name>` ([`box_key`]). That is the decision that
+//! keeps this small — every directory under the fleet root, every placement record, cgroup, grant
+//! and launch spec is keyed exactly as before, so nothing is migrated and an existing box keeps the
+//! key it has. The short name is what a person sees; the key is what the code passes around.
+//!
+//! **The repo is recorded as well as parsed.** [`record_repo`] writes it into the box's declared
+//! state at creation (and the first start of a box made before this). Today
+//! [`crate::repos::repo_for_box`] still answers by the longest-prefix rule alone, so
+//! [`admit_new_box`] refuses any key the prefix would hand to a different repo than the one asked
+//! for — a box `api-x` of repo `web` is keyed `web-api-x`, which the prefix gives to a repo
+//! `web-api`. With that refusal the two answers cannot disagree for a box made here. The record is
+//! what lets `repo_for_box` read it first and keep the prefix only for older boxes; until it does,
+//! the record is read by the cost reader ([`made_in_repo`]) and stops a repo registered later with
+//! a longer matching id from being mistaken for the one a box was made in.
+
+use super::*;
+
+/// The longest short name accepted. Generous for a typed name, and far below what
+/// [`valid_name`] allows for the key it becomes part of.
+pub const SHORT_NAME_MAX: usize = 40;
+
+/// Is this a short name a box can be given?
+///
+/// Lowercase letters, digits and `-`, starting and ending with a letter or digit. Narrower than
+/// [`valid_name`] on purpose: the key `<repo id>-<name>` has to stay a valid name for every path
+/// it is joined onto, and a name that is only lowercase words reads the same in a URL, a terminal
+/// tab and a cgroup.
+pub fn valid_short_name(short: &str) -> bool {
+    let alnum = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    !short.is_empty()
+        && short.len() <= SHORT_NAME_MAX
+        && short.chars().all(|c| alnum(c) || c == '-')
+        && short.chars().next().is_some_and(alnum)
+        && short.chars().last().is_some_and(alnum)
+}
+
+/// The fleet-wide key of the box `short` in repo `repo_id`: `<repo id>-<short>`.
+///
+/// The page's `${repo}-${name}` must be this and nothing more — no slugging. A short name that
+/// needed slugging is refused by [`valid_short_name`] instead, so the key the page asks for and the
+/// key skein files the box under cannot come apart.
+pub fn box_key(repo_id: &str, short: &str) -> String {
+    format!("{repo_id}-{short}")
+}
+
+/// The short name inside a key, given the repo it belongs to. `None` when the key is not that
+/// repo's — which, for a box made before names were recorded, is also how a prefix mismatch shows.
+pub fn short_name_of<'a>(key: &'a str, repo_id: &str) -> Option<&'a str> {
+    key.strip_prefix(repo_id)?
+        .strip_prefix('-')
+        .filter(|s| !s.is_empty())
+}
+
+/// The declared flag that holds the repo a box was made in.
+const REPO_FLAG: &str = "repo";
+
+/// The copy of the same answer in the box's state directory, which outlives a destroy.
+///
+/// **A different file name from [`REPO_FLAG`], and that is load-bearing**: [`declared_read`] warns,
+/// once per box, about a flag it finds at the OLD path in the state directory, because four
+/// security-deciding answers used to live there. This copy is not one of those — it is read only
+/// by the cost reader, for boxes that no longer exist — and under the same name it would be
+/// reported as an abandoned setting the first time anything asked a destroyed box's repo.
+const REPO_STATE_FILE: &str = "repo-id";
+
+/// Record the repo a box was made in.
+///
+/// Twice, for two readers. In [`box_declared`], which is host-only and swept at destroy, so a box
+/// later made under the same key inherits nothing (SKEIN-736) — this is what
+/// [`crate::repos::repo_for_box`] reads. And in [`box_state`], which is read-only inside the box and
+/// survives the destroy, so the cost reader can still say which repo a destroyed box's spend
+/// belonged to. (That `repo_for_box` read the declared copy first is the half of rebuild 0.3 that
+/// lives in `src/repos/boxes.rs` and is not in this change.) The second is best-effort: a box whose cost cannot be attributed later is a smaller
+/// failure than a box that cannot be made.
+pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
+    if repo_id.is_empty() || !valid_name(repo_id) {
+        return Err(format!("unusable repo id {repo_id:?}"));
+    }
+    declared_write(key, REPO_FLAG, repo_id.as_bytes())?;
+    let state = std::path::PathBuf::from(box_state(key));
+    if let Err(why) = std::fs::create_dir_all(&state)
+        .map_err(|e| e.to_string())
+        .and_then(|()| write_atomic(&state.join(REPO_STATE_FILE), &state, repo_id.as_bytes()))
+    {
+        eprintln!(
+            "skein: {key} is recorded as a box of {repo_id}, but the copy its cost is attributed by \
+             after a destroy could not be written: {why}"
+        );
+    }
+    Ok(())
+}
+
+/// The repo recorded for a live box, or `None` for a box made and never started since before the
+/// record existed.
+pub fn recorded_repo(key: &str) -> Option<String> {
+    declared_read(key, REPO_FLAG)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// The repo a box was made in, live or destroyed: the declared record, else the copy in its state
+/// directory. For the cost reader; everything that acts on a live box asks
+/// [`crate::repos::repo_for_box`].
+pub fn made_in_repo(key: &str) -> Option<String> {
+    recorded_repo(key).or_else(|| {
+        if !valid_name(key) {
+            return None;
+        }
+        std::fs::read_to_string(std::path::Path::new(&box_state(key)).join(REPO_STATE_FILE))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
+}
+
+/// Is a box already filed under this key?
+///
+/// [`live_box_names`]'s answer — a directory under the fleet root or a placement record — and not
+/// a second definition. A create that failed before it cloned left neither, so asking again is
+/// allowed and overwrites what that attempt recorded; one that got further left a tree, and the
+/// box is restarted rather than made again.
+pub fn name_taken(key: &str) -> bool {
+    super::disk::live_box_names().contains(key)
+}
+
+/// Why a new box was not admitted.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The request itself is wrong: a bad name, an unknown repo.
+    Bad(String),
+    /// A box is already filed under that key.
+    Taken(String),
+}
+
+/// Admit a new box under `key`, record the repo it is made in, and hand that repo back.
+///
+/// `repo` is the id the person picked. With it, the key must be `<repo>-<short>` with a
+/// [`valid_short_name`], and the repo is recorded as given — whatever the prefix rule would make of
+/// the key. Without it, which is what a page from before short names sends, the repo is the prefix
+/// rule's answer and is recorded as that, so the box is frozen to the repo it was made in even if
+/// a repo with a longer matching id is registered later.
+///
+/// A key some box already has is refused either way. That is what replaces the one-box-per-branch
+/// rule that used to fall out of naming: two boxes may sit on the same branch, and two boxes may
+/// not have the same name.
+pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
+    if !valid_name(key) {
+        return Err(Refused::Bad(format!("{key:?} is not a usable box name")));
+    }
+    let repo =
+        match repo.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(id) => {
+                let found = load_repos()
+                    .into_iter()
+                    .find(|r| r.id == id)
+                    .ok_or_else(|| {
+                        Refused::Bad(format!(
+                            "no registered repo {id:?} — `skein repos` lists the ids skein knows"
+                        ))
+                    })?;
+                match short_name_of(key, id) {
+                    Some(short) if valid_short_name(short) => {}
+                    _ => {
+                        return Err(Refused::Bad(format!(
+                        "a box of {id} is called {id}-<name>, where <name> is lowercase letters, \
+                         digits and dashes, at most {SHORT_NAME_MAX} long; {key:?} is not"
+                    )))
+                    }
+                }
+                // Every reader of a box's repo still goes through the prefix rule, so a key it would
+                // hand to another repo is a box that would clone, mount and push as that repo.
+                if let Some(other) = repo_for_box(key).filter(|r| r.id != found.id) {
+                    return Err(Refused::Bad(format!(
+                    "{key} would be read as a box of {other}, whose id is a longer match for it; \
+                     pick a name that does not start with {rest:?}",
+                    other = other.id,
+                    rest = other.id.strip_prefix(&format!("{id}-")).unwrap_or(&other.id),
+                )));
+                }
+                found
+            }
+            None => repo_for_box(key).ok_or_else(|| {
+                Refused::Bad(format!(
+                "{key} belongs to no registered repo; say which with `repo`, or register one with \
+                 `skein add <git-url>`"
+            ))
+            })?,
+        };
+    if name_taken(key) {
+        return Err(Refused::Taken(format!(
+            "a box called {key} already exists. Pick another name, or restart that box if it is \
+             the one you meant."
+        )));
+    }
+    record_repo(key, &repo.id).map_err(Refused::Bad)?;
+    Ok(repo)
+}
+
+const FIRST: &[&str] = &[
+    "amber", "brisk", "calm", "clever", "crisp", "dapper", "eager", "fond", "gentle", "glad",
+    "golden", "hardy", "jolly", "keen", "lively", "lucky", "mellow", "merry", "nimble", "plucky",
+    "quiet", "rapid", "rosy", "sharp", "snug", "steady", "sunny", "swift", "tidy", "witty",
+];
+
+const SECOND: &[&str] = &[
+    "badger", "beacon", "birch", "brook", "canyon", "cedar", "comet", "falcon", "fern", "harbor",
+    "heron", "lantern", "maple", "meadow", "otter", "pebble", "pine", "quarry", "raven", "ridge",
+    "river", "robin", "sparrow", "spruce", "summit", "thistle", "tide", "willow", "wren", "yarrow",
+];
+
+/// A fresh random number, from the hasher seed std already draws from the OS for every map. One
+/// draw per call, which is all a name suggestion needs, and no dependency for it.
+fn draw() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
+/// Two words, `<adjective>-<noun>`, from `n`.
+fn two_words(n: u64) -> String {
+    let first = FIRST[(n % FIRST.len() as u64) as usize];
+    let second = SECOND[((n / FIRST.len() as u64) % SECOND.len() as u64) as usize];
+    format!("{first}-{second}")
+}
+
+/// A short name nobody in `repo_id` has, for the create dialog to fill in.
+///
+/// Two words picked at random; a pick whose key is taken is drawn again, and after enough misses a
+/// number is put on the end, so this always answers. A suggestion is not a reservation: the create
+/// itself is what [`admit_new_box`] checks, and two dialogs that were offered the same name meet
+/// its refusal rather than one box.
+pub fn suggest_short_name(repo_id: &str) -> String {
+    suggest_with(repo_id, &mut draw, name_taken)
+}
+
+fn suggest_with(
+    repo_id: &str,
+    next: &mut dyn FnMut() -> u64,
+    taken: impl Fn(&str) -> bool,
+) -> String {
+    for _ in 0..32 {
+        let short = two_words(next());
+        if !taken(&box_key(repo_id, &short)) {
+            return short;
+        }
+    }
+    let base = two_words(next());
+    (2u32..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|short| !taken(&box_key(repo_id, short)))
+        .unwrap_or(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{env_lock, env_pins, tempdir};
+
+    fn repo(id: &str, home: &std::path::Path) -> Repo {
+        let store = home.join("stores").join(id).join(".claude");
+        std::fs::create_dir_all(&store).unwrap();
+        Repo {
+            id: id.into(),
+            source: format!("https://example.com/{id}.git"),
+            store: store.to_string_lossy().into_owned(),
+            ..Default::default()
+        }
+    }
+
+    /// **A short name is words, and the key is the repo id and the name joined by a dash — no
+    /// slugging in between.** The page builds `${repo}-${name}` itself; if skein slugged here, a
+    /// name the page accepted would be filed under a key the page never asked for.
+    ///
+    /// What would make it fail: accepting an uppercase, slashed, dotted or edge-dashed name (each
+    /// is a case below), or a `box_key` that transforms what it is given.
+    #[test]
+    fn a_short_name_is_lowercase_words_and_the_key_is_repo_dash_name() {
+        for good in ["swift-otter", "a", "fix-login-2", "x9"] {
+            assert!(valid_short_name(good), "{good} was refused");
+        }
+        for bad in [
+            "",
+            "Swift-Otter",
+            "feat/auth",
+            "-lead",
+            "trail-",
+            "dot.ted",
+            "under_score",
+            &"x".repeat(SHORT_NAME_MAX + 1),
+        ] {
+            assert!(!valid_short_name(bad), "{bad:?} was accepted");
+        }
+        assert_eq!(box_key("web", "swift-otter"), "web-swift-otter");
+        assert_eq!(short_name_of("web-swift-otter", "web"), Some("swift-otter"));
+        assert_eq!(short_name_of("web-api-x", "web-api"), Some("x"));
+        assert_eq!(short_name_of("web", "web"), None);
+        assert_eq!(short_name_of("other-x", "web"), None);
+    }
+
+    /// **A box is never made under a key another repo's id would claim, and the repo it was made
+    /// in is recorded where it outlives the box.**
+    ///
+    /// Repos `web` and `web-api`, and a box `api-x` asked for in `web`: its key is `web-api-x`, which
+    /// the longest-prefix rule every reader still uses hands to `web-api` — so admitted, it would
+    /// clone the wrong repository, mount the wrong store and be granted the wrong repo's push. It is
+    /// refused instead, and a name with no such overlap is admitted and recorded, in the declared
+    /// state and in the state-directory copy the cost reader falls back to after a destroy.
+    ///
+    /// What would make it fail: dropping the prefix check (`web-api-x` is then admitted), or
+    /// `record_repo` writing only the declared copy (`the copy outlives the declared record`).
+    #[test]
+    fn a_key_another_repo_would_claim_is_refused_and_the_repo_is_recorded() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        crate::repos::save_repos(&[repo("web", &home), repo("web-api", &home)]).unwrap();
+
+        match admit_new_box("web-api-x", Some("web")) {
+            Err(Refused::Bad(why)) => assert!(why.contains("web-api"), "{why}"),
+            other => panic!("a key the prefix gives to web-api was admitted for web: {other:?}"),
+        }
+        let admitted = admit_new_box("web-swift-otter", Some("web")).expect("admitted");
+        assert_eq!(admitted.id, "web");
+        assert_eq!(recorded_repo("web-swift-otter").as_deref(), Some("web"));
+        std::fs::remove_dir_all(box_declared("web-swift-otter")).unwrap();
+        assert_eq!(recorded_repo("web-swift-otter"), None);
+        assert_eq!(
+            made_in_repo("web-swift-otter").as_deref(),
+            Some("web"),
+            "the copy outlives the declared record"
+        );
+        // An old page names no repo: the prefix's answer is the one recorded.
+        let legacy = admit_new_box("web-api-feat-x", None).expect("admitted by prefix");
+        assert_eq!(legacy.id, "web-api");
+        assert_eq!(recorded_repo("web-api-feat-x").as_deref(), Some("web-api"));
+    }
+
+    /// **Two boxes of one repo may be made on the same branch, and two boxes may not share a name.**
+    ///
+    /// The rule that replaced one-box-per-branch. Neither half used to be expressible: a box's name
+    /// was its branch, so a second box on `main` was the first box. Now the branch is not part of
+    /// admitting a box at all, and the name is what must be unique — checked against the registers
+    /// that say a box exists, not against a guess.
+    ///
+    /// What would make it fail: `admit_new_box` not consulting `name_taken` (the second
+    /// `swift-otter` is then admitted), or one that refused on the repo rather than the key (the
+    /// second box of `web` is then refused).
+    #[test]
+    fn two_boxes_of_one_repo_are_admitted_and_one_name_is_not_admitted_twice() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        crate::repos::save_repos(&[repo("web", &home)]).unwrap();
+
+        admit_new_box("web-swift-otter", Some("web")).expect("the first box");
+        // It exists now: its tree is in the fleet root, as `clone_script` leaves it.
+        std::fs::create_dir_all(fleet.join("web-swift-otter/tree")).unwrap();
+        admit_new_box("web-calm-heron", Some("web")).expect("a second box of the same repo");
+        match admit_new_box("web-swift-otter", Some("web")) {
+            Err(Refused::Taken(why)) => assert!(why.contains("already exists"), "{why}"),
+            other => panic!("a second box under one name was not refused as taken: {other:?}"),
+        }
+        assert!(matches!(
+            admit_new_box("web-Bad_Name", Some("web")),
+            Err(Refused::Bad(_))
+        ));
+        assert!(matches!(
+            admit_new_box("web-x", Some("nope")),
+            Err(Refused::Bad(_))
+        ));
+        assert!(matches!(
+            admit_new_box("other-x", Some("web")),
+            Err(Refused::Bad(_))
+        ));
+    }
+
+    /// **A suggestion is never a name the repo already has.** Drawn again past a taken one, and
+    /// numbered when the draws keep missing, so the dialog is always handed something it can use.
+    ///
+    /// What would make it fail: a suggester that returns its first draw unchecked (the first
+    /// assertion gets `amber-badger`), or one that gives up and returns a taken name when every
+    /// draw misses (the second).
+    #[test]
+    fn a_suggested_name_is_one_the_repo_does_not_have() {
+        let mut zero = || 0u64;
+        let taken = |key: &str| key == "web-amber-badger";
+        let first = suggest_with("web", &mut || 0u64, |_| false);
+        assert_eq!(first, "amber-badger");
+        let short = suggest_with("web", &mut zero, taken);
+        assert_eq!(short, "amber-badger-2");
+        let mut n = 0u64;
+        let mut counting = || {
+            n += 1;
+            n
+        };
+        let short = suggest_with("web", &mut counting, |_| false);
+        assert!(valid_short_name(&short), "{short}");
+        assert_eq!(short.split('-').count(), 2, "{short}");
+    }
+}

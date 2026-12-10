@@ -126,46 +126,55 @@ export function register(on: On): void {
     return verdict
   })
 
-  on('classic.PermissionRequest', async ($, e, next) => {
-    const beneath = await next(e)
-    if (beneath.decision !== undefined || places === null) return beneath
-    const where = places
-    const pending: Pending = {
-      id: idFor(e),
-      tool: e.tool_name,
-      input: e.tool_input ?? null,
-      rules: e.permission_suggestions ?? [],
-      agent: e.agent_id ?? '',
-    }
-    const file = `${where.asks}/${pending.id}.json`
-    try {
-      await $.fs.write(
-        file,
-        `${JSON.stringify({
-          shape: SHAPE,
-          id: pending.id,
-          session: where.session,
-          tool: pending.tool,
-          input: pending.input,
-          rules: pending.rules,
-          agent: pending.agent,
-          asked: new Date(await $.clock.now()).toISOString(),
-        })}\n`,
-      )
-    } catch {
-      // Not filed: the dialog is the only place to answer, as it was.
-      return beneath
-    }
-    open.set(pending.id, pending)
-    try {
-      const answer = await awaitAnswer($, where, pending)
-      const decision = answer === null ? null : decided(answer, pending, e)
+}
 
-      return decision === null ? beneath : { ...beneath, decision }
-    } finally {
-      await settle($, pending.id)
-    }
-  })
+/**
+ * The PermissionRequest hook, called from `register.tsx`: only the module entry hooks an event bare
+ * (`runtime::tests::only_the_module_entry_hooks_an_event_bare`).
+ */
+export async function onPermissionRequest<R extends { decision?: PermissionRequestDecision }>(
+  $: EngineInterface,
+  e: PermissionRequest,
+  next: (e: PermissionRequest) => Promise<R>,
+): Promise<R> {
+  const beneath = await next(e)
+  if (beneath.decision !== undefined || places === null) return beneath
+  const where = places
+  const pending: Pending = {
+    id: idFor(e),
+    tool: e.tool_name,
+    input: e.tool_input ?? null,
+    rules: e.permission_suggestions ?? [],
+    agent: e.agent_id ?? '',
+  }
+  const file = `${where.asks}/${pending.id}.json`
+  try {
+    await $.fs.write(
+      file,
+      `${JSON.stringify({
+        shape: SHAPE,
+        id: pending.id,
+        session: where.session,
+        tool: pending.tool,
+        input: pending.input,
+        rules: pending.rules,
+        agent: pending.agent,
+        asked: new Date(await $.clock.now()).toISOString(),
+      })}\n`,
+    )
+  } catch {
+    // Not filed: the dialog is the only place to answer, as it was.
+    return beneath
+  }
+  open.set(pending.id, pending)
+  try {
+    const answer = await awaitAnswer($, where, pending)
+    const decision = answer === null ? null : decided(answer, pending, e)
+
+    return decision === null ? beneath : { ...beneath, decision }
+  } finally {
+    await settle($, pending.id)
+  }
 }
 
 /**

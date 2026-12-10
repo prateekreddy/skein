@@ -20,6 +20,11 @@
 // - `renderFleet` measuring the boxes whatever place is on screen: "the boxes are measured only
 //   while the page is on screen", and the checks after it, which never open the page.
 //
+// - `fleetEnd` reading every done job as "Ended" (the exit ignored): "a finished job says whether it
+//   passed or failed, with its exit".
+// - fleet.js and rail.js not passing `engineState`: "a failed, starting or quiet box is said as what
+//   it is on the Fleet page" and "… and on the rail, not filed with the stopped boxes".
+//
 // What each row and line says is cockpit/test/fleet.test.mjs's to break: the load joined by name,
 // the rough start and the job whose end it waits for.
 //
@@ -103,7 +108,13 @@ const jobs = {
   ],
   finished: [
     { box: "beta-docs", repo: "beta", id: "j-done", short: "cargo clippy", command: "cargo clippy --all-targets", state: "done",
-      cores: 4, granted_cores: 4, secs: 182, ended_secs: 840, used: { avg_cores: 2.6, peak_mem_mib: 1946, secs: 182 } },
+      cores: 4, granted_cores: 4, secs: 182, ended_secs: 840, used: { avg_cores: 2.6, peak_mem_mib: 1946, secs: 182 }, exit: 0 },
+    { box: "alpha-fix", repo: "alpha", id: "j-fail", short: "cargo test", command: "cargo test --lib", state: "done",
+      cores: 2, granted_cores: 2, secs: 65, ended_secs: 300, exit: 101 },
+    { box: "alpha-fix", repo: "alpha", id: "j-stop", short: "cargo build", command: "cargo build", state: "stopped",
+      cores: 2, granted_cores: 2, secs: 20, ended_secs: 200 },
+    { box: "alpha-main", repo: "alpha", id: "j-old", short: "make", command: "make", state: "done",
+      cores: 1, granted_cores: 1, secs: 5, ended_secs: 100 },
   ],
 };
 let loadAsks = 0;
@@ -114,6 +125,12 @@ const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 page.setDefaultTimeout(6000);
 page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
 const json = body => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+// The boxes' states as the engine would send them: the real rows with these fields over them.
+let rowsOver = {};
+await page.route("**/api/boxes", async route => {
+  const real = await (await route.fetch()).json();
+  route.fulfill(json(real.map(b => ({ ...b, ...(rowsOver[b.name] || {}) }))));
+});
 await page.route("**/api/fleet/resources", route => route.fulfill(json(resources)));
 await page.route("**/api/fleet/load", route => { loadAsks++; route.fulfill(json(loads)); });
 await page.route("**/api/fleet/jobs", route => route.fulfill(json(jobs)));
@@ -174,9 +191,24 @@ await check("the heavy jobs say what runs, what waits and when it starts, and wh
     "4 of 8 cores granted",
     "ci-run --full", "4 cores granted, 3.9 used", "usually ends in about 12 min",
     "1st", "waiting for 6 cores (4 free)", "starts when alpha-main's ci-run --full ends, in about 12 min",
-    "cargo clippy", "Ended · 4 cores asked, 2.6 used · 1.9 GB · 3 min", "14 min ago",
+    "cargo clippy", "Passed · 4 cores asked, 2.6 used · 1.9 GB · 3 min", "14 min ago",
   ]) {
     if (!t.includes(want)) throw new Error(`the jobs column has no ${JSON.stringify(want)}: ${JSON.stringify(t)}`);
+  }
+});
+await check("a finished job says whether it passed or failed, with its exit", async () => {
+  const end = id => page.locator(`#fleetlist .fjob[data-job="${id}"] .fjl`).innerText();
+  const want = {
+    "beta-docs/j-done": ["Passed · ", "pass"],
+    "alpha-fix/j-fail": ["Failed (exit 101) · 2 cores asked · 1 min", "fail"],
+    "alpha-fix/j-stop": ["Stopped by you · ", ""],
+    "alpha-main/j-old": ["Ended · ", ""],
+  };
+  for (const [id, [line, tone]] of Object.entries(want)) {
+    const got = await end(id);
+    if (!got.startsWith(line)) throw new Error(`${id} reads ${JSON.stringify(got)}, want it to start ${JSON.stringify(line)}`);
+    const cls = await page.locator(`#fleetlist .fjob[data-job="${id}"] .fend`).getAttribute("class");
+    if (cls !== `fend${tone ? ` ${tone}` : ""}`) throw new Error(`${id}'s ending is drawn as ${JSON.stringify(cls)}`);
   }
 });
 await check("Stop asks the queue to stop that job", async () => {
@@ -195,6 +227,45 @@ await check("By repo orders the boxes by their repo", async () => {
 await check("a click on a box's name opens it", async () => {
   await page.locator('#fleetlist .frow[data-row="alpha-fix"] .fn').click();
   if (!(await until(() => page.locator('#tabs .tab[data-tab="alpha-fix"]').isVisible()))) throw new Error("no tab for alpha-fix");
+});
+console.log("\nthe engine's states (SKEIN-1629)");
+const CLONE = { step: "clone", doing: "Cloning the repo into the box", number: 3, of: 7 };
+await check("a failed, starting or quiet box is said as what it is on the Fleet page", async () => {
+  rowsOver = {
+    "alpha-fix": { state: "failed", failure: "git clone: Remote branch nope not found",
+      start: { ...CLONE, what_to_do: "The clone did not finish. Check that the branch exists, then start it again." } },
+    "beta-docs": { state: "starting", start: CLONE },
+    "alpha-main": { state: "not-reporting", engine_seen: new Date(Date.now() - 6 * 60000).toISOString() },
+  };
+  await page.locator("#nav-fleet").click();
+  await page.locator('#fleetby [data-by="state"]').click();
+  await page.evaluate(() => loadBoxes());
+  const order = () => page.locator("#fleetlist .frow[data-row]").evaluateAll(els => els.map(e => e.dataset.row));
+  const want = ["alpha-fix", "beta-docs", "alpha-main", "beta-old"];
+  if (!(await until(async () => JSON.stringify(await order()) === JSON.stringify(want)))) throw new Error(`by state: ${await order()}`);
+  const fix = await rowText("alpha-fix");
+  for (const w of ["failed to start", "Remote branch nope not found", "Stopped at step 3 of 7: Cloning the repo into the box. The clone did not finish."]) {
+    if (!fix.includes(w)) throw new Error(`alpha-fix's row has no ${JSON.stringify(w)}: ${JSON.stringify(fix)}`);
+  }
+  if (await page.locator('#fleetlist .frow[data-row="alpha-fix"] .fst').getAttribute("class") !== "fst attn") throw new Error("the failed start is not drawn in red");
+  const docs = await rowText("beta-docs");
+  if (!docs.includes("starting") || !docs.includes("Step 3 of 7: Cloning the repo into the box")) throw new Error(`beta-docs: ${JSON.stringify(docs)}`);
+  const main = await rowText("alpha-main");
+  if (!main.includes("not reporting") || !main.includes("last reported 6 min ago")) throw new Error(`alpha-main: ${JSON.stringify(main)}`);
+  if (!main.includes("3.9")) throw new Error(`a quiet box, which is up, lost its figures: ${JSON.stringify(main)}`);
+});
+await check("... and on the rail, not filed with the stopped boxes", async () => {
+  const rail = name => page.locator(`#railbody .rbox[data-box="${name}"]`);
+  if (!(await until(async () => (await rail("alpha-fix").count()) === 1))) throw new Error(`alpha-fix is not on the rail: ${JSON.stringify(await page.locator("#railbody").innerText())}`);
+  const note = async name => (await rail(name).count()) ? rail(name).locator(".bnote").innerText() : "(folded)";
+  if (await note("alpha-fix") !== "failed") throw new Error(`alpha-fix's note: ${JSON.stringify(await note("alpha-fix"))}`);
+  if (await rail("alpha-fix").locator(".dot").getAttribute("class") !== "dot attn") throw new Error("the failed start has no red dot");
+  // beta is folded (nothing in it needs you); unfold it to read its box.
+  if (!(await rail("beta-docs").count())) await page.locator('#railbody .rrepo[data-repo="beta"]').click();
+  if (await note("beta-docs") !== "step 3 of 7") throw new Error(`beta-docs's note: ${JSON.stringify(await note("beta-docs"))}`);
+  if (await note("alpha-main") !== "quiet 6 min") throw new Error(`alpha-main's note: ${JSON.stringify(await note("alpha-main"))}`);
+  const stopped = await page.locator("#railbody [data-stopped] .rc").innerText();
+  if (stopped !== "1") throw new Error(`${stopped} boxes under "Stopped boxes", want only beta-old`);
 });
 await check("the page raised no errors", () => {
   page.seen.sayBlips();

@@ -64,7 +64,7 @@ function renderInbox() {
     return;
   }
   ibPut(ibList, items.map(i => `<button type="button" class="qrow${i.key === IB.sel ? " on" : ""}" data-item="${esc(i.key)}">`
-    + `<span class="qtop"><span class="tag${i.source === "setup" ? " bad" : ""}">${esc(i.tag)}</span>`
+    + `<span class="qtop"><span class="tag${i.bad ? " bad" : ""}">${esc(i.tag)}</span>`
     + `<span class="from">${esc([i.box || i.check, i.repo].filter(Boolean).join(" · "))}</span>`
     + `<span class="age">${i.secs === null ? "" : esc(ibAge(i.secs))}</span></span>`
     + `<span class="qtext">${esc(i.text)}</span>`
@@ -105,7 +105,7 @@ function renderInboxDetail(item) {
   const answers = inboxAnswers(item, record);
   const busy = IB.sending === item.key ? " disabled" : "";
   const b = item.box ? boxNamed(item.box) : null;
-  const head = `<div class="phead idhead"><span class="tag${item.source === "setup" ? " bad" : ""}">${esc(item.tag)}</span>`
+  const head = `<div class="phead idhead"><span class="tag${item.bad ? " bad" : ""}">${esc(item.tag)}</span>`
     + (item.box ? `<button type="button" class="idbox" data-open="${esc(item.box)}">${esc(item.box)}</button>` : `<span class="mono">${esc(item.check)}</span>`)
     + `<span class="dim">${esc([item.repo, b && b.branch, item.secs === null ? "" : `asked ${ibAge(item.secs)}`].filter(Boolean).join(" · "))}</span>`
     + `<span class="grow"></span>`
@@ -114,6 +114,16 @@ function renderInboxDetail(item) {
   let body = `<h2 class="idask">${esc(item.text)}</h2>`;
   if (item.why) body += `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(item.why)}</span></div>`;
   if (item.fix) body += `<div class="idwhy"><span class="lab">What clears it</span><span>${esc(item.fix)}</span></div>`;
+  const perm = inboxPermission(item);
+  if (perm) {
+    body += `<div class="idwhy idperm"><span class="lab">${esc(perm.tool)}${perm.agent ? ` · asked by its subagent ${esc(perm.agent)}` : ""}</span>`
+      + (perm.what ? `<pre class="idinput">${esc(perm.what)}</pre>` : "") + `</div>`;
+    if (perm.saves.length) {
+      body += `<div class="idwhy idsaves"><span class="lab">Always allow would save</span>`
+        + perm.saves.map(l => `<code>${esc(l)}</code>`).join("") + `</div>`;
+    }
+    body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
+  }
   if (item.box && item.asked) body += ibStepsHtml(item);
   if (answers.choices.length || answers.reply) {
     body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`

@@ -319,42 +319,73 @@ function boxSince(iso, now) {
   return `${Math.floor(s / 86400)} d`;
 }
 
-// The header's state: the dot, the word, its colour (`tone`), and a line under it when the word
-// alone does not say what to do. The four states the engine gives that the rail's groups do not
-// know (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629) are said here as what they
-// are, never folded into "stale"; every other state is the rail's word and dot.
+// What the board says of a box in one of the states the engine gives that the rail's groups do not
+// know (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629), or null for any other
+// state. One definition, read by the box's header, the rail and the Fleet page alike, so the three
+// never disagree, and none of them folds one of these into "stale" (which reads as a stopped box).
 //
-// `box` is an `/api/boxes` row: `state`, and for these states `failure` (why the last start failed)
-// and `engine_seen` (when the box's engine last beat). `now` is milliseconds since the epoch.
-function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
+// `box` is an `/api/boxes` row: `state`, and for these states `failure` (why the last start failed),
+// `start` (`{ step, doing, number, of, what_to_do? }`: where a start is, or where a failed one
+// stopped and what to do; null before the first step) and `engine_seen` (when the box's engine last
+// beat). `now` is milliseconds since the epoch. Each answer is
+//   word    the state in words;           tone    its colour ("work" | "attn" | "dim");
+//   detail  the line under the header;    step    where the start is or stopped, "" when unknown;
+//   todo    a failed start's what to do;  note    the rail's few words;
+//   doing   the Fleet page's "Doing now"; group   where the Fleet page sorts it.
+function boxEngineState(box, now) {
   const state = (box && box.state) || "";
+  const st = box && box.start && typeof box.start === "object" && box.start.number > 0 ? box.start : null;
+  const at = st ? `step ${st.number} of ${st.of}` : "";
   if (state === "starting") {
-    return { dot: "work", word: "starting", tone: "work", detail: "" };
+    const step = st ? `Step ${st.number} of ${st.of}: ${st.doing || st.step}` : "";
+    return {
+      word: "starting", tone: "work", detail: "", step, todo: "",
+      note: at || "starting", doing: step || "Starting", group: "working",
+    };
   }
   if (state === "failed") {
     const why = String((box && box.failure) || "").trim();
     return {
-      dot: "attn", word: "failed to start", tone: "attn",
+      word: "failed to start", tone: "attn",
       detail: why || "skein kept no reason. Its Shell tab, or restarting it, will say more.",
+      step: st ? `Stopped at step ${st.number} of ${st.of}: ${st.doing || st.step}` : "",
+      todo: String((st && st.what_to_do) || "").trim(),
+      note: "failed", doing: why || "Failed to start", group: "error",
     };
   }
   if (state === "compacting") {
     return {
-      dot: "work", word: "compacting", tone: "work",
+      word: "compacting", tone: "work",
       detail: "Its conversation is being summarised. It answers again when that is done.",
+      step: "", todo: "", note: "compacting", doing: "", group: "working",
     };
   }
   if (state === "not-reporting") {
     const quiet = boxSince(box && box.engine_seen, now);
     return {
-      dot: "stop", word: "not reporting", tone: "dim",
+      word: "not reporting", tone: "dim",
       detail: quiet
         ? `Its agent last reported ${quiet} ago. The box is up, but skein cannot tell what it is doing.`
         : "Its agent has not reported. The box is up, but skein cannot tell what it is doing.",
+      step: "", todo: "",
+      note: quiet ? `quiet ${quiet}` : "not reporting",
+      doing: quiet ? `Its agent last reported ${quiet} ago` : "Its agent has not reported",
+      group: "idle",
     };
   }
+  return null;
+}
+
+// The header's state: the dot, the word, its colour (`tone`), a line under it when the word alone
+// does not say what to do, and for a start the step it is on or stopped at (`step`) and, for a
+// failed one, what to do (`todo`). The engine's states are `boxEngineState`'s; every other state is
+// the rail's word and dot.
+function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
+  const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
-  return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail: "" };
+  const e = boxEngineState(box, now);
+  if (e) return { dot, word: e.word, tone: e.tone, detail: e.detail, step: e.step, todo: e.todo };
+  return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail: "", step: "", todo: "" };
 }
 
 // ---------- Files: the whole box, from its `/` ----------
@@ -879,8 +910,8 @@ function boardRows(all, rawFilter, foreign) {
 // reading missed has no row there, and both draw an empty cell: zero would say "measured, idle".
 //
 // The drawn screen is ~/shared/skein-notes/product-review/ux/sketch-source/fleet.mjs. Its machines
-// list and its pass/fail on a finished job have nothing to read yet: there is one machine, and the
-// queue does not keep a job's exit status. So neither is drawn rather than drawn from nothing.
+// list has nothing to read yet, since there is one machine, so it is not drawn rather than drawn
+// from nothing. A finished job's pass or fail is its exit status (`fleetEnd`).
 //
 // Leaf functions only (cockpit/build.mjs concatenates this file into the page's one script):
 // `groupOf` and `labelOf` are the caller's to pass. Every name here starts with `fleet` or `fl`,
@@ -942,16 +973,23 @@ function fleetSummary(boxes, res) {
 // then what is quiet, then stopped.
 const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "done", "ended", "idle", "stale"];
 
+// The colour each group's state word is drawn in.
+const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
+
 // One row per box, from `/api/boxes` joined with `/api/fleet/load` by name, in `by` order
 // ("state" or "repo"; ties by name). `res` is `/api/fleet/resources`, the denominators for memory
 // and for a disk with no share of its own. Each usage cell is `{ text, pct, hint }`, or null when
-// nothing measured it.
-function fleetRows(boxes, loads, res, { groupOf, labelOf, by = "state" } = {}) {
+// nothing measured it. `engineState` is boxview.mjs's `boxEngineState`, the caller's to pass: a
+// starting, failed or quiet box is said as what it is (`label`, `doing`, and `hint`, the step a start
+// is on or stopped at and what to do), sorted with what it means, and measured, since it is up.
+// `now` ages a quiet box's engine, in milliseconds since the epoch.
+function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
   const r = res || {};
   const byName = new Map((Array.isArray(loads) ? loads : []).map(l => [l.name, l]));
   const memOf = r.workload_max > 0 ? r.workload_max : r.mem_total;
   const rows = (Array.isArray(boxes) ? boxes : []).map(b => {
-    const g = groupOf(b.state);
+    const e = engineState ? engineState(b, now) : null;
+    const g = e ? e.group : groupOf(b.state);
     const l = byName.get(b.name);
     const stopped = g === "stale" || !l;
     const cpu = l && flNum(l.cores) ? {
@@ -977,8 +1015,10 @@ function fleetRows(boxes, loads, res, { groupOf, labelOf, by = "state" } = {}) {
       repo: b.repo || "",
       where: [b.repo, b.branch].filter(Boolean).join(" · "),
       group: g,
-      label: g === "stale" ? "stopped" : labelOf(b.state),
-      doing: b.task || b.headline || "",
+      label: e ? e.word : g === "stale" ? "stopped" : labelOf(b.state),
+      tone: e ? ({ dim: "stop" }[e.tone] || e.tone) : FLEET_TONES[g] || "",
+      doing: (e && e.doing) || b.task || b.headline || "",
+      hint: e ? [e.step, e.todo].filter(Boolean).join(". ") : "",
       cpu: stopped ? null : cpu,
       mem: stopped ? null : mem,
       disk,
@@ -1008,13 +1048,24 @@ const flOrdinal = n => {
 };
 const flCores = n => (n === 1 ? "1 core" : `${n | 0} cores`);
 
-// What a finished job's state means to the owner. The queue keeps how a job ended, not whether its
-// command passed, so "ended" is all it can say of a job that ran to the end.
+// What a finished job's state means to the owner. A job that ran to the end carries the status its
+// command exited with (`exit`, SKEIN-1633), so it passed or failed; one whose wrapper did not say
+// only "ended".
 const FLEET_ENDS = { done: "Ended", stopped: "Stopped by you", cancelled: "Cancelled", gone: "Gone" };
+
+// How a finished job ended, in words, and its colour: `pass`, `fail` or "".
+function fleetEnd(j) {
+  if (j && j.state === "done" && Number.isInteger(j.exit)) {
+    return j.exit === 0 ? { word: "Passed", tone: "pass" } : { word: `Failed (exit ${j.exit})`, tone: "fail" };
+  }
+  return { word: FLEET_ENDS[j && j.state] || String((j && j.state) || "Ended"), tone: "" };
+}
 
 // The heavy-jobs column from `/api/fleet/jobs`: `{ head, running, waiting, finished, stale }`, each
 // line `{ key, box, id, cmd, command, where, line, first, ago }`. `first` is the waiting job's
-// place ("1st"), drawn in the colour of waiting; `ago` is a finished job's "14 min ago".
+// place ("1st"), drawn in the colour of waiting; `ago` is a finished job's "14 min ago". A finished
+// line also has `end`, how it ended ("Passed", "Failed (exit 2)"), its `tone`, and `rest`, the line
+// after it, so the page can colour the one word.
 function fleetJobs(view) {
   const v = view && typeof view === "object" ? view : {};
   const jobs = Array.isArray(v.jobs) ? v.jobs : [];
@@ -1052,12 +1103,16 @@ function fleetJobs(view) {
     return { ...line(j), line: parts.join(" · "), first: j.position ? flOrdinal(j.position) : "", ago: "" };
   });
   const finished = (Array.isArray(v.finished) ? v.finished : []).map(j => {
-    const parts = [FLEET_ENDS[j.state] || j.state];
+    const end = fleetEnd(j);
+    const parts = [];
     const u = j.used && typeof j.used === "object" ? j.used : null;
     parts.push(`${flCores(j.granted_cores || j.cores)} asked` + (u && flNum(u.avg_cores) ? `, ${u.avg_cores.toFixed(1)} used` : ""));
     if (u && u.peak_mem_mib > 0) parts.push(`${fleetGb(u.peak_mem_mib)} GB`);
     parts.push(fleetSpan(j.secs));
-    return { ...line(j), line: parts.join(" · "), first: "", ago: flNum(j.ended_secs) ? `${fleetSpan(j.ended_secs)} ago` : "" };
+    return {
+      ...line(j), end: end.word, tone: end.tone, rest: parts.join(" · "), line: [end.word, ...parts].join(" · "), first: "",
+      ago: flNum(j.ended_secs) ? `${fleetSpan(j.ended_secs)} ago` : "",
+    };
   });
   const head = v.cores > 0 ? `${v.granted | 0} of ${v.cores} cores granted` + (v.lent | 0 ? `, ${v.lent | 0} lent` : "") : "";
   return { head, running, waiting, finished, stale: v.running === false };
@@ -1163,30 +1218,44 @@ const INBOX_KINDS = {
   "git-write": "Write access",
   "disk": "Disk",
   "setup": "Failed check",
+  "permission": "Permission",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
 //
 // Left out: pull requests (the review queue is dropped from the Inbox), and every box row that is
 // not waiting on the owner — a box that finished or is working is the rail's, not the Inbox's.
+//
+// A box stopped on a permission prompt is two rows on the wire: the box, whose dialog only its
+// terminal can take, and the prompt skein's plugin carried out (`source: "permission"`), which the
+// Inbox answers. They are one ask, so while the prompt's row is there the box's is left out.
 function inboxItems(rows) {
   const out = [];
-  for (const r of Array.isArray(rows) ? rows : []) {
+  const list = Array.isArray(rows) ? rows : [];
+  const prompted = new Set(list.filter(r => r && r.source === "permission" && r.name).map(r => r.name));
+  for (const r of list) {
     if (!r || !r.source) continue;
     let tag = INBOX_KINDS[r.source];
     if (r.source === "box") {
       if (r.need !== "you" || !r.name) continue;
+      if (r.blocked === "permission" && prompted.has(r.name)) continue;
       tag = r.blocked === "permission" ? "Permission" : r.blocked === "question" ? "Question" : "Needs you";
     } else if (!tag) {
       continue;
+    } else if (r.source === "permission" && !(r.id && r.permission && typeof r.permission === "object")) {
+      // Nothing to echo back, so nothing an answer could be built from.
+      continue;
     }
+    const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
-      tag,
+      tag: identity ? "Choose an identity" : tag,
+      // A question is not a fault, so it is not drawn as one.
+      bad: r.source === "setup" && !identity,
       box: r.source === "setup" ? "" : r.name,
-      check: r.source === "setup" ? r.name : "",
+      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : "",
       repo: r.repo || "",
       // A failed check's headline is its diagnosis, which the report writes as a clause under the
       // check's label; here it stands on its own, so it is closed as a sentence. Its fix is not
@@ -1199,9 +1268,37 @@ function inboxItems(rows) {
       asked: r.asked || "",
       secs: r.waiting_secs === undefined ? null : r.waiting_secs,
       disk: r.disk || null,
+      permission: r.source === "permission" ? r.permission : null,
     });
   }
   return out;
+}
+
+// Is a failed check the server asking which GitHub identity a repository belongs to
+// (`gitgate::identity_questions`, SKEIN-1638)? It reaches the Inbox as the `gitgate` check failing,
+// because a failing check is how the server puts something to the owner; that check's only other
+// failure is scoping switched on with nothing to scope with, whose diagnosis starts "ON but".
+function inboxIdentityQuestion(r) {
+  return !!r && r.source === "setup" && r.name === "gitgate"
+    && !/^\s*ON\b/.test(r.headline || "") && /identit/i.test(r.headline || "");
+}
+
+// What a permission prompt asks, for its panel: the tool, what it would run or touch (the command,
+// or the input as the box wrote it), the subagent whose call it is, and what "Always allow" would
+// save. Every one of these is the box's words, escaped by the page.
+function inboxPermission(item) {
+  const p = item && item.permission;
+  if (!p) return null;
+  const input = p.input && typeof p.input === "object" ? p.input : {};
+  const one = ["command", "file_path", "url", "path", "pattern"].find(k => typeof input[k] === "string");
+  let what = one ? input[one] : "";
+  if (!one && Object.keys(input).length) what = JSON.stringify(input, null, 2);
+  return {
+    tool: String(p.tool || ""),
+    what,
+    agent: String(p.agent || ""),
+    saves: Array.isArray(p.rule_lines) ? p.rule_lines.filter(l => typeof l === "string" && l) : [],
+  };
 }
 
 // A clause made a sentence: trimmed, and closed with a full stop when it does not end in one. Its
@@ -1249,6 +1346,20 @@ function inboxAnswers(item, record) {
   const enc = encodeURIComponent;
   if (item.source === "box") {
     return { ...none, choices: [{ label: "Open its terminal", note: "Only its terminal can take this answer", open: item.box }] };
+  }
+  if (item.source === "permission") {
+    const p = item.permission;
+    if (!p || !item.id) return none;
+    // Echoed back unchanged: the route refuses the answer unless they are what the ask says now.
+    const send = decision => ({ url: `/api/fleet/permissions/${enc(item.id)}`, method: "POST",
+      body: { box: item.box, tool: p.tool, input: p.input, rules: p.rules, decision } });
+    const saves = Array.isArray(p.rule_lines) ? p.rule_lines.filter(Boolean) : [];
+    return { ...none, choices: [
+      { label: "Allow", note: "It runs, this once", send: send("allow") },
+      // Only when the engine offered rules to save: "always" saves exactly those.
+      ...(saves.length ? [{ label: "Always allow", note: `Also saves ${saves.join("; ")}`, send: send("always") }] : []),
+      { label: "Deny", note: "It does not run", send: send("deny") },
+    ] };
   }
   if (item.source === "disk") {
     if (!item.disk || !item.disk.id || !item.disk.mb) return none;
@@ -2325,8 +2436,15 @@ function paletteMatches(commands, q) {
 // legal repo id (repo ids are slugs), so it cannot collide with one.
 const RAIL_STOPPED = " stopped";
 
-// Which coloured dot a state is drawn with, in the sketch's four colours plus the hollow stopped one.
+// The engine's states the groups do not know (SKEIN-1629), each with the dot it means: a start under
+// way is work, a failed start needs you, and a box whose engine went quiet is up but unread, which
+// is its own dim dot and never the hollow stopped one (a stopped box is filed under "Stopped boxes").
+const RAIL_ENGINE_DOTS = { starting: "work", failed: "attn", "not-reporting": "quiet" };
+
+// Which coloured dot a state is drawn with, in the sketch's four colours plus the hollow stopped one
+// and the dim quiet one.
 function railDot(state, groupOf) {
+  if (Object.prototype.hasOwnProperty.call(RAIL_ENGINE_DOTS, state)) return RAIL_ENGINE_DOTS[state];
   const g = groupOf(state);
   if (g === "error") return "attn";
   if (g === "attn") return "wait";
@@ -2336,7 +2454,7 @@ function railDot(state, groupOf) {
 }
 
 // Most urgent first, for the one dot a folded repo shows.
-const RAIL_URGENCY = ["attn", "wait", "work", "done"];
+const RAIL_URGENCY = ["attn", "wait", "work", "done", "quiet"];
 
 // The short note on a box's row. Only what the dot cannot say.
 function railNote(box, groupOf) {
@@ -2359,13 +2477,16 @@ function railMatches(box, filter) {
 
 // The rail as data. `boxes` is `/api/boxes`'s rows; `repos` the registered repo ids, so a repo with
 // no box at all still has its line. `open` is the names open in a tab; `folds` is what the person
-// clicked, `{ [repo or RAIL_STOPPED]: true (folded) | false (unfolded) }`.
+// clicked, `{ [repo or RAIL_STOPPED]: true (folded) | false (unfolded) }`. `engineState` is
+// boxview.mjs's `boxEngineState`, the caller's to pass like `groupOf`, and gives a starting, failed
+// or quiet box its note ("step 3 of 7", "failed", "quiet 4 min"); `now` is what the quiet one is aged
+// against, in milliseconds since the epoch.
 //
 // Returns `{ repos, stopped }`:
 //   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
 //            the open ones first and the folded ones after, each part in repo-name order;
 //   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
-function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", groupOf } = {}) {
+function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
   const tabbed = new Set(open);
   const filtering = !!String(filter || "").trim();
   const byRepo = new Map();
@@ -2373,9 +2494,10 @@ function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", group
   const stopped = [];
   for (const b of boxes || []) {
     if (!railMatches(b, filter)) continue;
+    const e = engineState ? engineState(b, now) : null;
     const row = {
       name: b.name, state: b.state, branch: b.branch || "", repo: b.repo || "",
-      dot: railDot(b.state, groupOf), note: railNote(b, groupOf), open: tabbed.has(b.name),
+      dot: railDot(b.state, groupOf), note: e ? e.note : railNote(b, groupOf), open: tabbed.has(b.name),
     };
     // A repo whose boxes are all stopped still has its line ("none running"); the boxes go below.
     if (!byRepo.has(row.repo)) byRepo.set(row.repo, []);

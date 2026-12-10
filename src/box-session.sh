@@ -4112,7 +4112,7 @@ exec bwrap \
     # CARGO_INSTALL_ROOT because `cargo install` writes into CARGO_HOME/bin by default, and that is
     # the shared read-only bin, so every install failed (SKEIN-1349). ~/.local/bin is first on
     # box_path. ~/.local is the per-box copy-on-write overlay, so an install lasts until the box
-    # restarts; the box guide (src/kit/spec.yaml) says so.
+    # restarts; the box guide (src/plugin/guide/box-guide.md) says so.
     #
     # Once a toolchain is rolled out (SKEIN-1372), RUSTUP_HOME is the read-only home the launcher put
     # together at ~/.rustup instead, and RUSTUP_AUTO_INSTALL=0 turns a toolchain it lacks into

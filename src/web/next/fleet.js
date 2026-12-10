@@ -15,12 +15,15 @@ const flUse = c => c
   ? `<div class="fuse" title="${esc(c.hint)}"><span class="fv">${esc(c.text)}</span>`
     + `<span class="gbar"><span class="gfill${c.pct >= 85 ? " hot" : ""}" style="display:block;width:${c.pct.toFixed(1)}%"></span></span></div>`
   : `<span class="fuse none"></span>`;
-const FL_STATE = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
 
-function flJobLine(l, right) {
+// A finished job (`ended`) leads its line with how it ended, in that ending's colour.
+function flJobLine(l, right, ended) {
+  const said = ended
+    ? `<span class="fend${ended.tone ? ` ${ended.tone}` : ""}">${esc(ended.end)}</span> · ${esc(ended.rest)}`
+    : `${l.first ? `<span class="ffirst">${esc(l.first)}</span> · ` : ""}${esc(l.line)}`;
   return `<div class="fjob" data-job="${esc(l.key)}"><div class="fjt">`
     + `<span class="fjc"><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span><span class="fwhere">${esc(l.where)}</span></span>`
-    + `<span class="fjl">${l.first ? `<span class="ffirst">${esc(l.first)}</span> · ` : ""}${esc(l.line)}</span></div>${right}</div>`;
+    + `<span class="fjl">${said}</span></div>${right}</div>`;
 }
 function flStop(l, word) {
   const busy = FL.stopping.has(l.key);
@@ -35,14 +38,15 @@ function renderFleet() {
   for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
   if (NX.place === "fleet" && FL.loads === null) loadFleet();
 
-  const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, by: FL.by });
+  const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, now: Date.now(), by: FL.by });
   const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
     .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
   const boxes = rows.length
     ? rows.map(r => `<div class="frow" data-row="${esc(r.name)}">`
       + `<div class="fcell"><button type="button" class="fn" data-box="${esc(r.name)}"><span class="dot ${railDot(NX.boxes.find(b => b.name === r.name)?.state, groupOf)}"></span>${esc(r.name)}</button>`
       + `<span class="fw">${esc(r.where)}</span></div>`
-      + `<div class="fcell"><span class="fst ${FL_STATE[r.group] || ""}">${esc(r.label)}</span><span class="fs">${esc(r.doing)}</span></div>`
+      + `<div class="fcell"><span class="fst ${r.tone}">${esc(r.label)}</span><span class="fs" title="${esc(r.doing)}">${esc(r.doing)}</span>`
+      + (r.hint ? `<span class="fs fhint">${esc(r.hint)}</span>` : "") + `</div>`
       + flUse(r.cpu) + flUse(r.mem) + flUse(r.disk)
       + `<span class="fa">${esc(r.age)}</span></div>`).join("")
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
@@ -58,7 +62,7 @@ function renderFleet() {
     + sub("Waiting", j.waiting.length)
     + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
     + sub("Finished", "last hour")
-    + (j.finished.length ? j.finished.map(l => flJobLine(l, `<span class="dim fago">${esc(l.ago)}</span>`)).join("") : none("Nothing finished in the last hour."))
+    + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
     + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`;
 
   list.innerHTML = `<div class="fpage"><div class="fmain"><div class="fscroll">${head}${boxes}</div>${measuring}</div>`

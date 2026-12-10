@@ -153,7 +153,7 @@ rm -f /tmp/skein-pane.web-two.lock
             .collect();
 
         // What the store holds for B's start that is data rather than a helper: the runtime
-        // manifest and the guide agent-guide.sh checks for, and B's launch spec.
+        // manifest and B's launch spec.
         let store = fleet.store();
         fs::create_dir_all(store.join("skein/launch")).unwrap();
         fs::write(
@@ -161,13 +161,20 @@ rm -f /tmp/skein-pane.web-two.lock
             "claude\tClaude\tclaude\t.claude/CLAUDE.md\t\n",
         )
         .unwrap();
-        fs::write(store.join("skein/SHARED-HOME.md"), "the guide\n").unwrap();
         fs::write(
             store.join("skein/launch/web-two.json"),
             "{\"agent\":\"claude\",\"branch\":\"\"}\n",
         )
         .unwrap();
         let tree = fleet.fleet_root.join("web-main/tree");
+        // B's instruction file as an older kit left it: the owner's line and skein's old block,
+        // which skein's guide helper takes out as B starts (SKEIN-1615).
+        fs::create_dir_all(tree.join(".home-b/.claude")).unwrap();
+        fs::write(
+            tree.join(".home-b/.claude/CLAUDE.md"),
+            "# mine\n\n<!-- skein:shared-home:start -->\n## old\n<!-- skein:shared-home:end -->\n",
+        )
+        .unwrap();
 
         let mut args = vec![probe.clone(), store.to_string_lossy().into_owned()];
         args.extend(names.iter().cloned());
@@ -242,11 +249,11 @@ rm -f /tmp/skein-pane.web-two.lock
         assert_eq!(boot["shared_home"], "linked", "{boot}");
         assert_eq!(boot["agent_guide"], "installed", "{boot}");
         let home = tree.join(".home-b");
-        assert!(
+        assert_eq!(
             fs::read_to_string(home.join(".claude/CLAUDE.md"))
-                .expect("the sibling has no agent guide")
-                .contains("skein:shared-home:start"),
-            "the sibling's agent guide is not skein's"
+                .expect("the sibling's instruction file is gone"),
+            "# mine\n",
+            "skein's guide helper did not take the old block out of the sibling's instruction file"
         );
     }
 }
@@ -373,7 +380,6 @@ echo "status [$(git status --porcelain | tr '\n' ' ')]"
             "claude\tClaude\tclaude\t.claude/CLAUDE.md\t\n",
         )
         .unwrap();
-        fs::write(store.join("skein/SHARED-HOME.md"), "the guide\n").unwrap();
         fs::write(
             store.join("skein/launch/web-two.json"),
             "{\"agent\":\"claude\",\"branch\":\"\"}\n",
