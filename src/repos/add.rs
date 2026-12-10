@@ -1146,6 +1146,7 @@ mod tests {
         no_host_credential(&home, &mut env);
         let source = private_github(&home, &mut env);
         let identities = |which: &[(&str, &str)]| {
+            fs::create_dir_all(home.join("github-pats")).unwrap();
             let file = crate::gitgate::Identities {
                 identities: which
                     .iter()
