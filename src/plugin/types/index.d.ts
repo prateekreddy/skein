@@ -111,7 +111,18 @@ export type SkeinAttention = {
   limit: SkeinAttentionLimit | null
   /** The highest mark each window has reached, by window kind. */
   marks: Record<string, number>
+  /**
+   * What the engine held in the background, other than agents, when the main loop last stopped:
+   * shells it runs in the background and monitors. skein restarts an idle box onto a new version
+   * with these running, and tells the resumed agent which they were (SKEIN-1654).
+   */
+  watchers: SkeinWatcher[]
+  /** Workflows in flight when the main loop last stopped: work, counted with the agents. */
+  workflows: number
 }
+
+/** One thing the engine ran in the background: its kind (`shell`, `monitor`) and what it is. */
+export type SkeinWatcher = { kind: string; what: string }
 
 /** What the one line above the prompt says: how many things wait on the person, and in what few
  * words, the loudest first (`hooks/band.tsx`). */

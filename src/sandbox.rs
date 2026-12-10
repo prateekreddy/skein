@@ -2687,10 +2687,10 @@ mod tests {
         // **Starting an agent reaches for nothing over the network** (SKEIN-403). This used to run
         // `claude update` first, on every session start: measured 1.9-3.2s, and it FAILED every
         // time — the CLI is root-owned in the sandbox and a box maps only its own uid, so npm
-        // cannot write it, and the `|| echo` on the same line swallowed the error. The way to
-        // actually move the version is `skein update-agents` (SKEIN-404), which runs where sudo
-        // works. Asserted as an absence because that is what the cost was: nobody would notice
-        // this coming back except by timing a box.
+        // cannot write it, and the `|| echo` on the same line swallowed the error. A newer version
+        // reaches a box by rollout instead (`fleet::versions`, SKEIN-1617). Asserted as an absence
+        // because that is what the cost was: nobody would notice this coming back except by timing
+        // a box.
         assert!(
             !a.last().unwrap().contains("claude update"),
             "starting an agent runs an update first — that is two seconds of network on every \

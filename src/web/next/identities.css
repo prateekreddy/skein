@@ -1,0 +1,69 @@
+/* Settings → GitHub identities (SKEIN-1602, screen 6). */
+  .setbody[hidden] { display:none; }
+  #identities #idsfilter { flex:0 1 170px; }
+  #identities input[type=search], #identities input[type=text], #identities input[type=password] {
+    height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
+    background:var(--inset); color:var(--text); font-size:12px; min-width:0; }
+  #identities input[type=password], #identities input[type=text] { font-family:var(--mono); }
+  .idbanner { margin:8px 16px 0; padding:8px 12px; border:1px solid var(--line); border-radius:8px; font-size:12px; color:var(--text-2);
+    display:flex; flex-direction:column; gap:3px; }
+  .idbanner.bad { border-color:var(--attn); color:var(--text); }
+  .idbanner.wait { border-color:var(--waiting); }
+  .iderr { color:var(--attn); }
+  .idsaid { font-size:11px; color:var(--text-2); }
+  .idsaid:empty { display:none; }
+  .idsaid.ok { color:var(--done); }
+  .idsaid.bad { color:var(--attn); }
+  #identities > .idsaid { padding:8px 16px 0; font-size:12px; }
+  .idwrap { flex:1 1 auto; display:flex; flex-wrap:wrap; align-items:flex-start; margin-top:8px; border-top:1px solid var(--line); }
+  .idmain { flex:999 1 480px; min-width:0; display:flex; flex-direction:column; }
+  .idrow { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-height:38px; box-sizing:border-box; padding:6px 16px;
+    border:0; border-bottom:1px solid var(--line); background:transparent; color:var(--text); cursor:pointer; text-align:left; width:100%; }
+  .idrow:hover, .idrow.on { background:var(--panel); }
+  .idar { color:var(--dim); font-size:11px; }
+  .idname { flex:0 0 96px; font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .idwho { flex:1 1 170px; min-width:0; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .idholds { flex:0 0 150px; font-size:12px; color:var(--text-2); }
+  .idused { flex:0 0 120px; font-size:12px; color:var(--dim); }
+  .idstate { font-size:12px; font-weight:600; color:var(--text-2); }
+  .idstate.ok { color:var(--done); }
+  .idstate.wait { color:var(--waiting); }
+  .idstate.bad { color:var(--attn); }
+  .idstate.dim { color:var(--dim); font-weight:400; }
+  .idopen { display:flex; flex-direction:column; border-bottom:1px solid var(--line); }
+  .idacts { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .idhead { padding:8px 16px; font-size:12px; }
+  .idopen > .idsaid { padding:0 16px 8px; }
+  .idcred { display:flex; flex-direction:column; gap:6px; padding:9px 16px 12px; border-top:1px solid var(--line); }
+  .idcl { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+  .idct { font-weight:600; }
+  .idsays { font-size:12px; color:var(--text-2); }
+  .idform { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:1px solid var(--border-2); border-radius:8px; background:var(--bg); font-size:12px; color:var(--text-2); }
+  .idopen > .idform { margin:0 16px 10px; }
+  .idform label, .idfields label { display:flex; flex-direction:column; gap:4px; }
+  .idform input[type=password] { width:min(420px, 100%); }
+  .idfields { display:flex; flex-wrap:wrap; gap:12px; }
+  .idform .idacts { justify-content:flex-end; }
+  .idlose { border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .idlrow { display:flex; gap:12px; padding:6px 10px; border-bottom:1px solid var(--line); color:var(--text); }
+  .idlrow:last-child { border-bottom:0; }
+  .idticks { display:flex; flex-direction:column; gap:8px; }
+  .idtline { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-size:12px; }
+  .idtline input { flex:0 1 240px; }
+  .idtline .dim { flex:1 1 260px; }
+  .idgrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap:6px; }
+  .idtick { flex-direction:row !important; display:flex; align-items:center; gap:8px; height:26px; padding:0 8px; border-radius:6px; background:var(--panel); min-width:0; cursor:pointer; }
+  .idtick.off { cursor:default; opacity:.7; }
+  .idslug { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
+  .idnote { font-size:11px; color:var(--dim); white-space:nowrap; }
+  .idpager { display:flex; align-items:center; gap:8px; font-size:12px; }
+  .idlnote { font-size:11px; }
+  .idside { flex:1 1 340px; max-width:400px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line); display:flex; flex-direction:column; }
+  .iduse { display:flex; flex-direction:column; gap:1px; padding:8px 16px; border-bottom:1px solid var(--line); font-size:11px; }
+  .idul { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; font-size:12px; }
+  .idur { border:0; background:transparent; color:var(--text); font-weight:600; font-size:12px; padding:0; cursor:pointer; }
+  .idur:hover { text-decoration:underline; }
+  .idwhoo { font-size:11px; color:var(--text-2); }
+  .idwhoo.bad { color:var(--attn); }
+  .idfoot { padding:10px 16px; font-size:11px; }
+  @media (max-width: 900px) { .idside { max-width:none; border-left:0; border-top:1px solid var(--line); } }

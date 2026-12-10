@@ -341,6 +341,12 @@ fn parse_session_cache_names(script: &str) -> Vec<String> {
 /// `SKEIN_GIT_TOKENS`, `NO_PROXY` and `no_proxy` are set in the launcher's GitHub block, and the
 /// session block re-exports them by name for this parse (SKEIN-1644): without that, git in a
 /// crossing into a scoped box had no token and went through the sandbox proxy.
+/// `SKEIN_STATE` and `CLAUDE_CODE_TMPDIR` are set beside `SKEIN_BOX` and re-exported the same way
+/// (SKEIN-1663): without them `skein-job`, the hooks and the mailbox in a crossing had no state
+/// directory to read, and an agent run through one kept its scratch at the `/tmp` path the launcher
+/// moved the session off. The comment at that export in the launcher lists every other name the
+/// launcher exports outside the block (`SKEIN_BOX`, `SKEIN_IN_BOX`, `GH_TOKEN`, `PATH`) and says
+/// why the block does not name it.
 ///
 /// **`PATH` is read and not carried.** The block exports `PATH="$box_path"`, and `Place::wrap`
 /// already gives a crossing `box_path(home)` past the hop, the same string the launcher builds
@@ -689,6 +695,7 @@ mod tests {
             [
                 "CARGO_HOME",
                 "CARGO_INSTALL_ROOT",
+                "CLAUDE_CODE_TMPDIR",
                 "DISABLE_AUTOUPDATER",
                 "DISABLE_UPDATES",
                 "FNM_DIR",
@@ -709,6 +716,7 @@ mod tests {
                 "RUSTUP_HOME",
                 "SKEIN_GIT_TOKENS",
                 "SKEIN_REPO_TOOLS",
+                "SKEIN_STATE",
                 "UV_CACHE_DIR",
                 "UV_LINK_MODE",
                 "UV_PYTHON_INSTALL_DIR",

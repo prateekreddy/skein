@@ -36,7 +36,6 @@ use tokio_stream::StreamExt;
 
 use skein::cockpit::{INDEX, NEXT, V2};
 
-mod agents;
 mod asks;
 mod boxes;
 mod claude_limits;
@@ -46,6 +45,7 @@ mod fenced;
 mod fleet;
 mod git;
 mod health;
+mod memories;
 mod repos;
 mod review;
 mod set_aside;
@@ -55,7 +55,6 @@ mod update;
 mod upload;
 mod versions;
 
-use agents::*;
 use asks::*;
 use boxes::*;
 use claude_limits::*;
@@ -64,6 +63,7 @@ use events::*;
 use fleet::*;
 use git::*;
 use health::*;
+use memories::*;
 use repos::*;
 use review::*;
 use set_aside::*;
@@ -333,7 +333,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     tokio::spawn(skein::jobs::watch_jobs());
     // The fleet's usage once an hour, and each box's own spend from it (SKEIN-1384).
     tokio::spawn(health::warm_usage());
-    tokio::spawn(skein::fleet::watch_runtime_updates());
     // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372): new ones fetched and tested
     // on skein's own clock, and boxes behind a rollout restarted onto it once they are idle.
     tokio::spawn(watch_versions());
@@ -421,6 +420,13 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos/:id/pull", post(api_pull_repo))
         .route("/api/repos/:id/settings", post(api_set_repo_settings))
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
+        .route("/api/repos/:id/memory", get(api_memory))
+        .route(
+            "/api/repos/:id/memory/file",
+            get(api_memory_file)
+                .post(api_write_memory)
+                .delete(api_delete_memory),
+        )
         .route("/api/repos/:id/box-name", get(api_suggest_box_name))
         .route(
             "/api/repos/:id/cache",
@@ -486,6 +492,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/asks/:id", post(api_ask_answer))
         // A Claude Code permission prompt carried out of a box, answered from the Inbox (SKEIN-1592).
         .route("/api/fleet/permissions/:id", post(api_permission_answer))
+        // A box's asks to change a standing rule, as it filed them (SKEIN-1664).
+        .route("/api/fleet/rule-asks", get(api_rule_asks))
         .route("/api/fleet/git-grants", get(api_git_grants))
         .route("/api/fleet/git-grants/:id", post(api_git_grant_decide))
         .route(
@@ -553,17 +561,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/away", get(api_away))
         .route("/api/away/seen", post(api_seen))
         .route("/api/events", get(api_events))
-        // The press behind the bar's "update" (SKEIN-405). Its own route rather than a flag on
-        // something else: this installs software into the sandbox every box shares, which is not a
-        // thing to reach by accident.
-        .route("/api/update-agents", post(api_update_agents))
-        // Settings -> Update's boxes still on the old agent CLI, and one waiting box's restart onto
-        // the new one (SKEIN-1070, SKEIN-1071). One box per press: there is no route for all.
-        .route("/api/update-agents/boxes", get(api_agents_behind))
-        .route(
-            "/api/update-agents/boxes/:name/restart",
-            post(api_restart_onto_update),
-        )
         // Settings -> Update (SKEIN-1037); `restart` POSTs SKEIN-1029's press, GETs the holder.
         .route("/api/update", get(api_update))
         .route("/api/update/start", post(api_update_start))
@@ -1602,14 +1599,6 @@ mod cockpit_routes {
                 "/api/machine/pressure",
                 "GET",
                 "asked by `skein doctor` and by the host, not by a page",
-            ),
-            (
-                "/api/fleet/git-grants/:name/:repo",
-                "DELETE",
-                "`revokeGitq` DOES call it. The scanner cannot see that: the page builds this one \
-                 by concatenation — `\"/api/fleet/git-grants/\" + encodeURIComponent(box) + \"/\" \
-                 + …` — so the literal is a prefix with no idea two segments follow. A miss, not \
-                 an unasked handler",
             ),
             (
                 "/api/acts/:id/stream",

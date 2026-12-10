@@ -69,11 +69,8 @@ function world() {
     ${grab("loadHealth")}
     ${grab("renderLoginBanner")}
     ${dismissing()}
-    // The bar no longer carries agent-CLI updates - they moved to Settings -> Update (SKEIN-486).
-    // These two are the pure halves of that pane: one decides the verdict, one draws the CLI row.
+    // The pure half of Settings -> Update: the verdict on skein's own revision.
     ${grab("updateVerdict")}
-    ${grab("renderRuntimeUpdates")}
-    ${grab("pressUpdateAgents")}
     ${grab("loginTerminalUrl")}
     ${grab("loginTermState")}
     ${grab("openLoginTerminal")}
@@ -84,8 +81,6 @@ function world() {
       closeLoginTerminal: () => closeLoginTerminal(),
       loginTerminalUrl: r => loginTerminalUrl(r),
       updateVerdict: u => updateVerdict(u),
-      renderRuntimeUpdates: u => renderRuntimeUpdates(u),
-      pressUpdateAgents: b => pressUpdateAgents(b),
     };
   `;
   const made = new Function(
@@ -182,56 +177,6 @@ const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(r => 
   t.check("health is re-read exactly once on close", w.state.healthCalls, asked + 1);
   t.check("the banner repaints from that answer — gone, the login is live", w.reg.get("loginban") || null, null);
   t.check("the server's last sentence is the toast", w.state.toasts.at(-1), "the login reached 3 place(s) that had none");
-}
-
-// --- a newer agent CLI is an OFFER in Settings -> Update, and no longer a bar --------------------
-//
-// SKEIN-405 asked for it in the bar: "show that in the bar when there is an update. You check if
-// new version is out regularly." SKEIN-486 moved it, on the owner's call, and the reason is the one
-// the two banners always had between them: a dead credential has STOPPED work and an old CLI has
-// not, so only one of them is worth the top of a board somebody is trying to read. The CHECK is
-// untouched — still skein's own clock, still answered from a remembered reading.
-//
-// What survives the move is what the row has to say, so these are the same assertions against the
-// surface that now says it.
-{
-  const w = world();
-  const row = w.renderRuntimeUpdates([{ runtime: "claude", have: "1.2.3", latest: "1.2.9" }]);
-  t.check("a newer CLI is named with BOTH versions, so the reader can decide whether they care",
-    [/1\.2\.3/.test(row), /1\.2\.9/.test(row)], [true, true]);
-  t.check("and says it is the fleet's, since every box shares them",
-    /every box shares/.test(row), true);
-  t.check("with something to press", /pressUpdateAgents/.test(row), true);
-
-  // The pane is not the bar, and this is the difference: a bar with nothing to say must vanish, and
-  // a pane somebody deliberately opened must ANSWER. "Nothing to install" is the answer.
-  const none = w.renderRuntimeUpdates([]);
-  t.check("nothing behind still says so, because a pane that was opened must answer",
-    /current/.test(none), true);
-  t.check("and offers nothing to press when there is nothing to install",
-    /pressUpdateAgents/.test(none), false);
-}
-
-// --- the move is real: a behind CLI puts nothing across the top ----------------------------------
-//
-// The non-vacuity check for the whole change. Without it, "we moved it" is asserted by two tests
-// that would both pass if the bar were still there beside the pane.
-{
-  const w = world();
-  w.state.health = { ok: true, expired_logins: [],
-    runtime_updates: [{ runtime: "codex", have: "0.4.1", latest: "0.5.0" }] };
-  w.loadHealth();
-  await settle();
-  t.check("a behind agent CLI raises no bar at all",
-    [w.reg.get("updateban") || null, w.reg.get("loginban") || null], [null, null]);
-  // Non-vacuity, and it is the assertion that makes the one above mean something: this world DOES
-  // raise a bar when there is a reason to, so "no bar" is a fact about agent CLIs and not about a
-  // harness that never paints.
-  w.state.health = { ok: true, expired_logins: [{ runtime: "claude", expired_at: "2026-08-22T10:00:00Z" }] };
-  w.loadHealth();
-  await settle();
-  t.check("while a dead credential still does, which is what makes that a real absence",
-    !!w.reg.get("loginban"), true);
 }
 
 // --- and NOT KNOWING is not BEING BEHIND ---------------------------------------------------------

@@ -1,30 +1,14 @@
-//! Updating skein and its agents: the update check, start, log and cancel, the restart onto a
-//! new build, and who holds the cockpit's port.
+//! Updating skein: the update check, start, log and cancel, the restart onto a new build, and who
+//! holds the cockpit's port. The agent CLIs are not here: they roll out on their own
+//! (`fleet::versions`, served by `versions.rs`).
 
 use super::*;
 
-/// Update the agent CLIs every box in this fleet shares.
-///
-/// **Blocking on purpose, unlike the check behind it.** `fleet::runtime_updates` must never make
-/// the board wait; this is somebody pressing a button and watching for the answer, so it says what
-/// moved rather than returning immediately and leaving them to guess. It is an npm install, so it
-/// is slow — the page says so before it starts.
-pub(super) async fn api_update_agents() -> Json<serde_json::Value> {
-    let sandbox = skein::place::fleet_sandbox();
-    let out = tokio::task::spawn_blocking(move || skein::fleet::update_runtimes(&sandbox)).await;
-    Json(match out {
-        Ok(Ok(said)) => serde_json::json!({ "ok": true, "text": said }),
-        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e }),
-        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-    })
-}
-
-/// What Settings -> Update draws: skein's own three revisions, and the agent CLIs beside them.
+/// What Settings -> Update draws: skein's own three revisions.
 ///
 /// **Never blocks.** The remote is whatever the last reading found — `update::available` refreshes
-/// behind the caller — and `runtime_updates` has the same rule for the same reason. A settings pane
-/// polls this while it is open, and a poller that could wait on GitHub is a pane that hangs when
-/// GitHub does.
+/// behind the caller. A settings pane polls this while it is open, and a poller that could wait on
+/// GitHub is a pane that hangs when GitHub does.
 pub(super) async fn api_update() -> Json<serde_json::Value> {
     let found = tokio::task::spawn_blocking(|| {
         // The token is looked up here rather than inside `update`, so that module needs no opinion
@@ -43,16 +27,14 @@ pub(super) async fn api_update() -> Json<serde_json::Value> {
         };
         (
             skein::update::available(token),
-            skein::fleet::runtime_updates(),
             skein::update::running(&skein::place::fleet_sandbox()),
             source.key(),
         )
     })
     .await;
     Json(match found {
-        Ok((skein, runtimes, running, token_source)) => serde_json::json!({
+        Ok((skein, running, token_source)) => serde_json::json!({
             "skein": skein,
-            "runtimes": runtimes,
             "running": running,
             "token_source": token_source,
         }),

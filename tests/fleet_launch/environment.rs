@@ -984,6 +984,247 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
     );
 }
 
+/// What a plain box's session and a crossing into it each reported of the two names the launcher
+/// exports beside `SKEIN_BOX`, and the two paths the box was started with.
+struct StateAndScratch {
+    /// `state <SKEIN_STATE or none>`, `statedir <yes|no>` (whether that names a directory from
+    /// inside the box) and `scratch <CLAUDE_CODE_TMPDIR or none>`, written by the box's own agent.
+    session: String,
+    /// The same lines from a `Place::exec` crossing into that box.
+    crossed: String,
+    /// The state directory the launcher was handed for the box.
+    state: String,
+    /// The sandbox's home, which the box's `HOME` names.
+    home: String,
+}
+
+/// Start a box named `<tag>-main`, have its agent report `SKEIN_STATE` and `CLAUDE_CODE_TMPDIR`,
+/// cross into it with `Place::exec`, and have the crossing report the same.
+///
+/// This process stands for skein-server, and holds a value of its own for each name, which a
+/// crossing must not carry. `model_scratch` replaces the `SKEIN_MODEL_SCRATCH` skein passes the
+/// launcher: `Some("''")` is the launch of a skein that passed none.
+fn session_and_crossing_report_state_and_scratch(
+    tag: &str,
+    model_scratch: Option<&str>,
+) -> Option<StateAndScratch> {
+    if !bwrap_works() || !have("tmux") {
+        skip("this machine cannot make a bwrap namespace, or lacks tmux, so it cannot host a box");
+        return None;
+    }
+    let name = format!("{tag}-main");
+    let name = name.as_str();
+    let root = scratch_named(tag);
+    let sandbox_home = sandbox_home_with_agent(&root);
+    let mut pins = env_pins();
+    pins.set("HOME", &sandbox_home)
+        .set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_STATE", "skein-test-server-state")
+        .set("CLAUDE_CODE_TMPDIR", "skein-test-server-scratch");
+    save_config(&Config {
+        fleet_sandbox: FLEET.into(),
+        ..Config::default()
+    })
+    .expect("configure the fleet this test is standing in");
+    install_launcher(FLEET).expect("install box-session.sh");
+
+    let report = "printf 'state %s\\nstatedir %s\\nscratch %s\\n' \"${SKEIN_STATE-none}\" \
+                  \"$([ -d \"${SKEIN_STATE-}\" ] && echo yes || echo no)\" \
+                  \"${CLAUDE_CODE_TMPDIR-none}\"";
+    let mut script = session_script(
+        name,
+        "skein-agent",
+        &format!("{{ {report}; }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session; exec sleep 300"),
+    );
+    if let Some(value) = model_scratch {
+        script = with_launch_env(&script, "SKEIN_MODEL_SCRATCH", value);
+    }
+    let state = box_state(name);
+    fs::create_dir_all(&state).unwrap();
+
+    let launched = own_sandbox(FLEET)
+        .exec(&script, Duration::from_secs(60))
+        .unwrap_or_else(|e| panic!("start the box: {e}"));
+    let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
+    let ns_start = sh(&format!(
+        "sed -n 's/.*) //p' /proc/{anchor}/stat | cut -d' ' -f20"
+    ))
+    .parse::<u64>()
+    .expect("the anchor's start time");
+    record_place(
+        name,
+        &PlaceRecord {
+            sandbox: FLEET.into(),
+            ns_pid: anchor,
+            home: sandbox_home.display().to_string(),
+            tree: "/".into(),
+            sock: box_sock(name),
+            generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .expect("a boot id")
+                .trim()
+                .to_string(),
+            ns_start,
+            ..Default::default()
+        },
+    )
+    .expect("place the box");
+
+    let session_path = PathBuf::from(format!("{}/tmp/session", box_root(name)));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !session_path.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let session = fs::read_to_string(&session_path).unwrap_or_default();
+    let crossed = place_of(name)
+        .expect("placed")
+        .exec(report, Duration::from_secs(30));
+
+    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    forget_place(name);
+    let _ = Command::new("tmux")
+        .args(["-S", &box_sock(name), "kill-server"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    anchor_gone(anchor);
+    if limits.starts_with("capped ") {
+        let _ = Command::new("sudo")
+            .args([
+                "-n",
+                "rmdir",
+                &format!("/sys/fs/cgroup/skein/{name}/box"),
+                &format!("/sys/fs/cgroup/skein/{name}"),
+            ])
+            .status();
+    }
+    Some(StateAndScratch {
+        session,
+        crossed: crossed.unwrap_or_else(|e| panic!("the crossing into the box did not run: {e}")),
+        state,
+        home: sandbox_home.display().to_string(),
+    })
+}
+
+/// **A crossing into a box has the state directory its session has** (SKEIN-1663).
+///
+/// The launcher exports `SKEIN_STATE`, the directory only the host writes, beside `SKEIN_BOX` and
+/// outside the session block, and a crossing takes from the session only the names
+/// `place::session_exports` and `place::session_decides` list. So a crossing had none:
+/// `skein-job` run through one answered "SKEIN_STATE is not set", and the hooks, the mailbox and
+/// the status line of an agent run through one (`sandbox::resume_box`) found no inbox and no
+/// signals. Driven for real: a real box, whose agent and a `Place::exec` crossing each report it.
+///
+/// What would make each assertion fail:
+///   * the session's: the launcher no longer exporting the state directory it was handed. It is
+///     the baseline the crossing is held to.
+///   * the crossing's value: dropping `SKEIN_STATE` from the session block's export, which is the
+///     bug (the crossing then reports `none`); or putting it on `inherited_env` instead, the
+///     obvious other way to carry it, which hands the crossing this process's
+///     `skein-test-server-state`.
+///   * the crossing's directory: a value that names nothing from inside the box.
+#[test]
+fn a_crossing_into_a_box_has_its_sessions_state_directory() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    let Some(got) = session_and_crossing_report_state_and_scratch("crossstate", None) else {
+        return;
+    };
+    assert_eq!(
+        field_of(&got.session, "state"),
+        got.state,
+        "the box's own session does not hold the state directory the launcher was handed, so \
+         nothing below has a baseline: {:?}",
+        got.session
+    );
+    assert_eq!(
+        field_of(&got.crossed, "state"),
+        got.state,
+        "a crossing into the box does not carry the SKEIN_STATE its session holds (SKEIN-1663): \
+         {:?}",
+        got.crossed
+    );
+    assert_eq!(
+        field_of(&got.crossed, "statedir"),
+        "yes",
+        "the SKEIN_STATE a crossing carries is not a directory from inside the box: {:?}",
+        got.crossed
+    );
+}
+
+/// **A crossing into a box keeps model scratch where its session does** (SKEIN-1663).
+///
+/// The launcher exports `CLAUDE_CODE_TMPDIR` as the box's home joined to the scratch path skein
+/// passes it, outside the session block, so a crossing had none and an agent run through one
+/// (`sandbox::resume_box` runs it headless that way) put its scratch at the `/tmp` path the CLI
+/// derives, the path the launcher moved the session off. Driven as the test above is.
+///
+/// What would make each assertion fail:
+///   * the session's: the launcher no longer joining `SKEIN_MODEL_SCRATCH` to the box's home.
+///   * the crossing's: dropping `CLAUDE_CODE_TMPDIR` from the session block's export, which is the
+///     bug (the crossing then reports `none`); or putting it on `inherited_env`, which hands the
+///     crossing this process's `skein-test-server-scratch`.
+#[test]
+fn a_crossing_into_a_box_keeps_model_scratch_where_its_session_does() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    let Some(got) = session_and_crossing_report_state_and_scratch("crossscratch", None) else {
+        return;
+    };
+    let want = format!("{}/{}", got.home, skein::fleet::MODEL_SCRATCH);
+    assert_eq!(
+        field_of(&got.session, "scratch"),
+        want,
+        "the box's own session does not keep model scratch under its home, so nothing below has \
+         a baseline: {:?}",
+        got.session
+    );
+    assert_eq!(
+        field_of(&got.crossed, "scratch"),
+        want,
+        "a crossing into the box does not carry the CLAUDE_CODE_TMPDIR its session holds \
+         (SKEIN-1663): {:?}",
+        got.crossed
+    );
+}
+
+/// **A crossing into a box whose session has no model scratch set has none either**
+/// (SKEIN-1663).
+///
+/// A box started by a skein that passed no `SKEIN_MODEL_SCRATCH` gets no `CLAUDE_CODE_TMPDIR`: the
+/// launcher exports none rather than an empty one, which would name the box's whole home. The
+/// session block names the variable for a crossing whether or not it is set, and a crossing takes
+/// the session's value or none, so it must have none here.
+///
+/// What would make each assertion fail:
+///   * the session's: the launcher exporting a scratch path it was not given.
+///   * the crossing's: the session block's export giving the name a value (`export
+///     CLAUDE_CODE_TMPDIR="$CLAUDE_CODE_TMPDIR"` puts an empty one in the anchor's environment, and
+///     the crossing reports that and not `none`); or the name on `inherited_env`, which hands the
+///     crossing this process's `skein-test-server-scratch`.
+#[test]
+fn a_crossing_into_a_box_with_no_model_scratch_set_has_none() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    let Some(got) = session_and_crossing_report_state_and_scratch("crossnoscratch", Some("''"))
+    else {
+        return;
+    };
+    assert_eq!(
+        field_of(&got.session, "scratch"),
+        "none",
+        "the box's own session has a CLAUDE_CODE_TMPDIR though skein passed the launcher no \
+         scratch path, so nothing below has a baseline: {:?}",
+        got.session
+    );
+    assert_eq!(
+        field_of(&got.crossed, "scratch"),
+        "none",
+        "a crossing into a box whose session has no CLAUDE_CODE_TMPDIR carries one: {:?}",
+        got.crossed
+    );
+}
+
 /// **`gh` chooses its token by the same lookup as git, for the repository the call is about**
 /// (SKEIN-1601).
 ///

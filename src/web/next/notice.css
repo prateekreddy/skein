@@ -1,0 +1,6 @@
+  /* Notices: what outlives the view it happened in, above whichever place is showing (SKEIN-1651). */
+  #notices { flex:none; display:flex; flex-direction:column; border-bottom:1px solid var(--line); background:var(--panel); }
+  .notice { display:flex; align-items:center; gap:12px; padding:6px 8px 6px 16px; font-size:12px; border-left:2px solid var(--border-3); }
+  .notice + .notice { border-top:1px solid var(--line); }
+  .notice.warn { border-left-color:var(--waiting); }
+  .notice .ntext { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }

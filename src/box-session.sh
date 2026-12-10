@@ -4164,6 +4164,36 @@ exec bwrap \
     # that never sees this box token. The values are the session own, read from the anchor, and a
     # name the launcher did not set (an unscoped box has no SKEIN_GIT_TOKENS) is in neither.
     export SKEIN_GIT_TOKENS NO_PROXY no_proxy
+    # Where the host writes for this box, and where its agent keeps model scratch, named again for
+    # the same reason (SKEIN-1663). The launcher exported both above, outside this block, so a
+    # crossing had neither. Without SKEIN_STATE, skein-job in a crossing could not read the answer
+    # skein wrote for it, and the hooks, the mailbox and the status line of an agent run through one
+    # (sandbox::resume_box runs it headless that way) found no inbox and no signals. Without
+    # CLAUDE_CODE_TMPDIR that agent put its scratch at the /tmp path the CLI derives, which is the
+    # path the launcher moved the session off. The values are the session own, read from the
+    # anchor. A box started by a skein that passed no SKEIN_MODEL_SCRATCH has no CLAUDE_CODE_TMPDIR,
+    # and naming an unset variable here puts nothing in the environment, so its crossings have
+    # none either.
+    #
+    # Every other name the launcher exports outside this block, and why this line does not name it:
+    #   PATH          This block exports it as box_path, and place::session_exports reads that
+    #                 export and does not carry it: the session PATH begins with a directory this
+    #                 box can write, and a crossing resolves env and nsenter in front of the hop.
+    #                 Place::wrap builds the same string past the hop.
+    #   SKEIN_BOX     Which box this is has to be what skein recorded, not what a process in the box
+    #                 holds: the anchor environment is the box own, and a crossing that took the
+    #                 name from it would file its signals under whatever name the box chose.
+    #                 Place::wrap sets it from the placement.
+    #   SKEIN_IN_BOX  Place::enter sets it on the exec itself, so it holds when the anchor
+    #                 environment cannot be read. Taken from the anchor, a box that unset it in its
+    #                 own server would have crossings that do not count as in a box, and that is
+    #                 what apiauth reads.
+    #   GH_TOKEN      Carried, by the other route: the launcher unsets or replaces it per box, which
+    #                 makes it one of place::session_decides, and a crossing takes those from the
+    #                 anchor too.
+    # SKEIN_GIT_ASKED is exported by the git shim to the git it runs, per call, and is no part of
+    # the session.
+    export SKEIN_STATE CLAUDE_CODE_TMPDIR
     # The fleet shared Rust toolchain, whose bin is already on box_path (SKEIN-1337). Exported here
     # for the same reason as the two above. CARGO_HOME is the box own, unless the repo download
     # cache below takes it.

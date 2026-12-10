@@ -246,6 +246,85 @@ pub struct EngineSignal {
     /// did not file is a dead session's, and is not offered (`permask::list`).
     #[serde(default)]
     pub session: String,
+    /// The facts an unattended restart of the box is decided on (SKEIN-1654), which the state
+    /// cannot carry: a background subagent runs on after the main loop's turn ends, and the state
+    /// then reads `waiting`. `None` from a mod built before it wrote them.
+    #[serde(default)]
+    pub turn: Option<EngineTurn>,
+    /// What else the engine held in the background when the main loop last stopped: shells and
+    /// monitors. Words a box wrote, so [`engine_watchers`] is the only reader.
+    #[serde(default)]
+    pub watchers: Vec<EngineWatcher>,
+}
+
+/// [`EngineSignal::turn`]: the main loop's turn is over, how many questions are open to the
+/// person, and how many agents (and workflows) still run, `None` where the engine could not say.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct EngineTurn {
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default)]
+    pub asks: u32,
+    #[serde(default)]
+    pub subagents: Option<u32>,
+}
+
+/// One of [`EngineSignal::watchers`]: its kind (`shell`, `monitor`) and what it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct EngineWatcher {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub what: String,
+}
+
+/// The most watchers read out of one signal, and the most characters of each.
+const WATCHERS_CAP: usize = 20;
+const WATCHER_CAP: usize = 200;
+
+/// The turn facts of a box whose mod is beating and writes them, or `None`: an older mod, a stale
+/// or absent signal, or a file that is not this box's. A decision that acts on a box unattended
+/// reads `None` as not knowing (`fleet::idle::unattended`).
+pub fn engine_turn(name: &str) -> Option<EngineTurn> {
+    match engine_signal(name) {
+        EngineRead::Fresh(sig) => sig.turn,
+        _ => None,
+    }
+}
+
+/// What box `name`'s engine held in the background when its main loop last stopped, one line
+/// each (`shell: npm run dev`), from a beating mod; none otherwise.
+///
+/// **A box's words, made safe to repeat.** The file is in the repo's store, which every box of
+/// the repo can write, and these lines are told to the box's agent after a restart. So each is
+/// one line with no control character, [`WATCHER_CAP`] characters at most, at most
+/// [`WATCHERS_CAP`] of them, and whoever tells them says they are the box's own report.
+pub fn engine_watchers(name: &str) -> Vec<String> {
+    let EngineRead::Fresh(sig) = engine_signal(name) else {
+        return Vec::new();
+    };
+    let plain = |text: &str, cap: usize| -> String {
+        let one: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        one.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(cap)
+            .collect()
+    };
+    sig.watchers
+        .iter()
+        .map(|w| (plain(&w.kind, 40), plain(&w.what, WATCHER_CAP)))
+        .filter(|(_, what)| !what.is_empty())
+        .take(WATCHERS_CAP)
+        .map(|(kind, what)| match kind.is_empty() {
+            true => what,
+            false => format!("{kind}: {what}"),
+        })
+        .collect()
 }
 
 /// The line a row says for a turn the engine says ended the way the person must read about:

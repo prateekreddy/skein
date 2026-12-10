@@ -316,9 +316,11 @@ depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fenc
 # `fence` because a server that does not own the volume serves only the take-over (`fenced.rs`).
 # `box_rules` for one route: a box's standing rules, read-only, on its Rules tab (SKEIN-1593).
 # `permask` for one route: the owner's answer to a box's permission prompt (SKEIN-1592).
+# `memories` for the repo page's memory routes: the owner listing, opening, editing and deleting a
+# repo's memory files (SKEIN-1648).
 # `boxfile` for the Claude limits route (SKEIN-1631): it reads each box's own status-line file,
 # which the box can write, through `boxfile::Dir` so no link the box planted is followed.
-depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "moduledocs", "permask", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "shape", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "moduledocs", "permask", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "shape", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -385,8 +387,18 @@ depends_on = ["answer", "place", "sbx", "source", "util"]
 # the host beside the box's state (`fleet::box_state`, and `box_state_root` to fan a repo-wide rule
 # out to every box of the repo). `config` for skein's home, where repo-wide rules and their lock
 # live; `repos` for which repo a box is of. `sbx` for the box's name check, `util` for the shell
-# quoting. Nothing below it depends on it.
-depends_on = ["config", "fleet", "place", "repos", "sbx", "util"]
+# quoting. `boxfile` and `asks` to read the asks the keeper files in each box's own drop-box, so the
+# Inbox lists them without entering a box (SKEIN-1664), the folder naming the box as for `permask`.
+# Nothing below it depends on it.
+depends_on = ["asks", "boxfile", "config", "fleet", "place", "repos", "sbx", "util"]
+
+[current.memories]
+# A repo's memory files and the history skein keeps of them (SKEIN-1648). `boxfile` because the
+# store's `memory/` directory is written by every box of the repo, so it is opened and read without
+# following a link a box planted; `config` for skein's home, where the history's git directory is
+# kept, outside anything a box can write. The repo's store is handed in by the caller, so it does
+# not depend on `repos`, and nothing below it depends on it.
+depends_on = ["boxfile", "config"]
 
 [current.permask]
 # A box's permission prompt, offered in the Inbox (SKEIN-1592). `boxfile` and `asks` to read the
@@ -451,12 +463,11 @@ depends_on = [
   # for the bytes instead would make `runtime` depend on `probes`, which already depends on it.
   "probes",
   "repos",
-  # `runtime` for one question, and only to REFUSE with: is this word a runtime skein has an adapter
-  # for (SKEIN-405). The fleet-wide version check reads lines out of a script it ran in the sandbox,
-  # and anything else on that stream parses just as cleanly — `npm ERR! code E404` becomes an offer
-  # to update "npm ERR! code" to "E404" and puts it in the bar. Asked of the registry rather than
-  # written down beside the parser, so a runtime added there is covered without anyone remembering
-  # this. The dependency is one direction only: `runtime` knows nothing about fleets.
+  # `runtime` for the skein plugin a box is given: its files, which `versions::plugin_build`
+  # hashes so a Claude Code test passes only against the plugin of now (SKEIN-1617), and its
+  # directories, which `disk::installed_substrate_dirs` names as skein's own. It once also asked
+  # whether a word was a runtime, to refuse junk in the in-place update's output; that update is
+  # gone (SKEIN-1655). The dependency is one direction only: `runtime` knows nothing about fleets.
   "runtime",
   "sbx",
   # `secret` for the credential this module handles directly: the fleet's kept copy of an agent
@@ -613,7 +624,7 @@ depends_on = ["config", "gitgate", "github", "repos", "secret", "util"]
 # `diskask::fleet_asks` and shown only while it waits and is above the box's allowance.
 # `permask` for one source: a box's permission prompt is an Inbox row of its own (SKEIN-1592).
 # `box_rules` for another: a box's ask to change a standing rule, read through
-# `box_rules::fleet_waiting_asks`, one read inside each running box (SKEIN-1646).
+# `box_rules::fleet_rule_asks`, off the host from the box's drop-box (SKEIN-1646, SKEIN-1664).
 # `place` for `waits_on_owner`'s sandbox name: the rollout's "truly idle" (SKEIN-1617) reads what
 # a box waits on through these same filters, handed to `fleet` by skein-server, so `fleet` does not
 # read the queue itself.
@@ -755,7 +766,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:77` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:78` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -773,7 +784,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:77`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:78`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 

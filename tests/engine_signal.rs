@@ -316,6 +316,82 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     assert_eq!(skein::board::engine_state(RUNNING), "waiting");
     assert_eq!(idle(None, &skein::board::engine_state(RUNNING)), Idle::Idle);
 
+    // **The engine's own turn facts, and what it holds in the background** (SKEIN-1654), from
+    // the same file. A mod that writes none, as every mod did before, gives none, and an
+    // unattended act then does not know: the state alone reads `waiting` under a background
+    // subagent.
+    use skein::fleet::idle::{unattended, ExactTurn};
+    assert_eq!(skein::board::engine_exact(RUNNING), None);
+    assert_eq!(
+        unattended(None, &skein::board::engine_state(RUNNING)),
+        Idle::Unknown
+    );
+    let write_facts = |turn: serde_json::Value, seen_ago: i64| {
+        let mut sig = signal("waiting", seen_ago);
+        sig["box"] = RUNNING.into();
+        sig["turn"] = turn;
+        sig["watchers"] = serde_json::json!([
+            { "kind": "shell", "what": "npm run dev\n\u{1b}[31m  --port 4174" },
+            { "kind": "", "what": "the log" },
+            { "kind": "monitor", "what": "   " },
+            { "kind": "shell", "what": "x".repeat(500) },
+        ]);
+        fs::write(status.join(format!("{RUNNING}.mod.json")), sig.to_string()).unwrap();
+        skein::fleet::forget_fleet_liveness();
+    };
+    write_facts(
+        serde_json::json!({ "complete": true, "asks": 0, "subagents": 1 }),
+        0,
+    );
+    let read = skein::board::engine_exact(RUNNING);
+    assert_eq!(
+        read,
+        Some(ExactTurn {
+            turn_complete: true,
+            open_asks: 0,
+            running_subagents: 1
+        })
+    );
+    assert_eq!(
+        unattended(read.as_ref(), &skein::board::engine_state(RUNNING)),
+        Idle::Busy("subagents".into()),
+        "a subagent running after the main loop's turn ended reads idle"
+    );
+    // Each watcher on one line with nothing a terminal acts on, cut to 200 characters, and one
+    // that says nothing left out: these are a box's words, and they are told to its agent.
+    assert_eq!(
+        skein::signals::engine_watchers(RUNNING),
+        [
+            "shell: npm run dev [31m --port 4174".to_string(),
+            "the log".to_string(),
+            format!("shell: {}", "x".repeat(200)),
+        ]
+    );
+    // An engine that could not count its agents has not said there are none.
+    write_facts(
+        serde_json::json!({ "complete": true, "asks": 0, "subagents": null }),
+        0,
+    );
+    assert_eq!(skein::board::engine_exact(RUNNING), None);
+    // Facts a mod stopped beating over are nobody's, and neither are its watchers.
+    write_facts(
+        serde_json::json!({ "complete": true, "asks": 0, "subagents": 0 }),
+        300,
+    );
+    assert_eq!(skein::board::engine_exact(RUNNING), None);
+    assert!(skein::signals::engine_watchers(RUNNING).is_empty());
+    write_facts(
+        serde_json::json!({ "complete": true, "asks": 0, "subagents": 0 }),
+        0,
+    );
+    assert_eq!(
+        unattended(
+            skein::board::engine_exact(RUNNING).as_ref(),
+            &skein::board::engine_state(RUNNING)
+        ),
+        Idle::Idle
+    );
+
     write_running("working", 0);
     assert_eq!(
         idle(None, &skein::board::engine_state(RUNNING)),
