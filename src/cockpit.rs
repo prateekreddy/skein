@@ -1122,7 +1122,7 @@ mod tests {
     }
 
     /// The new cockpit at `/next` (SKEIN-1587) speaks the server's words: the terminal socket and
-    /// its resize frame, the stream's event names, and the routes its rail and placeholders read.
+    /// its resize frame, the stream's event names, and the routes its rail and Inbox read.
     ///
     /// A wire join, so a string match is what can make it. Each fails on renaming one side: a
     /// resize frame of another shape leaves every box at 100x30, an event name the stream does not
@@ -1147,12 +1147,26 @@ mod tests {
             "\"/api/fleet/resources\"",
             "\"/api/fleet/jobs\"",
             "\"/api/events\"",
+            "\"/api/fleet/asks\"",
+            "\"/api/fleet/substrate\"",
+            "\"/api/fleet/git-grants\"",
+            "/transcript?before=",
         ] {
             assert!(NEXT.contains(route), "/next no longer asks {route}");
         }
-        // The rows the rail and the Inbox draw, by the names the server serialises them under.
-        for field in ["r.waiting_secs", "r.headline", "body.waiting"] {
-            assert!(NEXT.contains(field), "/next does not read `{field}`");
+        assert!(
+            NEXT.contains("body.waiting"),
+            "/next does not read the queue's rows"
+        );
+        // The rows the Inbox draws, by the names the server serialises them under — read in the
+        // bundle (`cockpit/src/inbox.mjs`), which the page calls. `r.id` and `r.asked` are what an
+        // answer is sent back by and where "Leading up to this" is read from (SKEIN-1589).
+        assert!(
+            NEXT.contains("inboxItems("),
+            "/next does not draw the Inbox from the bundle"
+        );
+        for field in ["r.waiting_secs", "r.headline", "r.id", "r.asked", "r.disk"] {
+            assert!(BUNDLE.contains(field), "the Inbox does not read `{field}`");
         }
     }
 
@@ -1190,6 +1204,8 @@ mod tests {
             "tabShortcutFor(",
             "shortcutFor(",
             "groupOf",
+            "inboxAnswers(",
+            "inboxRecord(",
         ] {
             assert!(NEXT.contains(called), "/next does not call {called})");
         }
@@ -1197,6 +1213,7 @@ mod tests {
             "function railTree",
             "function paletteFuzzy",
             "function groupOf",
+            "function inboxAnswers",
         ] {
             assert!(
                 !NEXT.contains(copy),
