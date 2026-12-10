@@ -51,9 +51,11 @@ export that before anything else, or a gate reports `cargo: command not found` a
 finding.
 
 ```sh
-# In a worktree, build inside the worktree — a build directory outside every checkout has no owner
-# and no lifetime: nothing removes it when the worktree goes.
-export CARGO_TARGET_DIR="$PWD/.target"
+# Build inside a checkout: a build directory outside every checkout has no owner and no lifetime,
+# so nothing removes it when the worktree goes. A lane working under a coordinator uses the
+# coordinator's checkout's `.target` instead of its own, as its brief says
+# (docs/decisions/build-output-stays-in-the-worktree.md); on your own, it is this one.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/.target}"
 # A unix socket path cannot exceed 108 bytes, and an agent worktree path is longer than that
 # before the browser fixture appends anything.
 export SKEIN_UI_FIXTURE_ROOT=/var/tmp/skein-uifix
