@@ -108,11 +108,12 @@ depends_on = ["state", "operation", "act", "signal", "box", "fleet", "warden-cli
 
 [[cycle]]
 modules = [
-  "ai", "asks", "config", "diff", "digest", "fleet", "gitgate", "jobs", "kit", "mailbox", "place",
-  "probes", "registry", "repos", "runtime", "sbx", "signals", "substrate", "tracking",
+  "ai", "asks", "box_rules", "config", "diff", "digest", "fleet", "gitgate", "jobs", "kit",
+  "mailbox", "place", "probes", "registry", "repos", "runtime", "sbx", "signals", "substrate",
+  "tracking",
 ]
 why = """
-Nineteen modules in one strongly connected component — two thirds of the crate. It is not a
+Twenty modules in one strongly connected component — two thirds of the crate. It is not a
 mistake anyone made in one place: it is what a single 7,400-line crate root looked like once it was
 split, and the mutual references were function calls inside one file until then. `kit` calls
 `probes::ensure_probe_in` while `probes` calls `kit::ensure_store`; `registry` reads `repos` to find
@@ -136,6 +137,11 @@ removes a box's job drop-box with the box. Its own edges into the knot are `flee
 root, the box state root and the core count, and `repos` for which repo a box's jobs count against.
 It reads the resource signal's file as JSON rather than depending on `resource_signal`, which would
 have pulled that module and seven more into the knot with it.
+
+`box_rules` joined with SKEIN-1645, by `fleet -> box_rules`: a box's start copies its repo's
+repo-wide rules into the box's owner record before the session, and the owner record is in the box
+state directory `fleet` spells. Its own edges into the knot are that path, `repos` for the box's
+repo and `config` for where a repo's rules are kept.
 
 `sandbox` left with SKEIN-1201, and not by anyone setting out to untangle it: running something in
 a box stopped going through its `sbx_guest_output` and `guest_write` wrappers and asks
@@ -372,10 +378,12 @@ depends_on = ["boxfile", "fleet", "mailbox", "place", "substrate", "util"]
 depends_on = ["answer", "place", "sbx", "source", "util"]
 
 [current.box_rules]
-# A box's standing rules, read where they are kept: inside the box, through `place`'s crossing
-# (the one `settings` uses for the box's own config). `sbx` for the box's name check, `util` for
-# the shell quoting. Read-only, and nothing below it depends on it.
-depends_on = ["place", "sbx", "util"]
+# A box's standing rules, read where they are kept: the box's own record inside the box, through
+# `place`'s crossing (the one `settings` uses for the box's own config), and the owner's record in
+# the box's state directory, which `fleet::box_state` spells. `config` for `skein_home`, where a
+# repo's repo-wide rules are kept, and `repos` for which repo a box belongs to (SKEIN-1614). `sbx`
+# for the box's name check, `util` for the shell quoting and the lock.
+depends_on = ["config", "fleet", "place", "repos", "sbx", "util"]
 
 [current.permask]
 # A box's permission prompt, offered in the Inbox (SKEIN-1592). `boxfile` and `asks` to read the
@@ -417,6 +425,9 @@ depends_on = [
   # (`disk::box_side_state`, SKEIN-1061).
   "asks",
   "attempt",
+  # `box_rules` for one call: `start_box_inner` copies a repo's repo-wide rules into a new box's
+  # owner record before its session starts, so the keeper's first read has them (SKEIN-1645).
+  "box_rules",
   # `boxfile` for `realign_transcript`, which copies out of a box's `claude-projects/` and must not
   # follow a link the box put there (SKEIN-1253).
   "boxfile",
