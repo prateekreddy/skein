@@ -5,7 +5,11 @@ use super::*;
 
 /// The shell that prepares a box's checkout inside the fleet sandbox.
 ///
-/// Clones from the **remote** at `base`, then creates or checks out the box's branch. Boxes used to
+/// Clones from the **remote** at `base`, and stays there. A box is made on its repo's base branch and
+/// is not tied to a branch (rebuild 0.3): `branch` is empty for every new box, and the agent checks
+/// out whatever it works on. A non-empty `branch` is a caller that names one — `skein start --branch`,
+/// or a restart of a box whose tree is gone, which is put back on the branch it was recorded on —
+/// and only then is it created over the base with `checkout -B`. Boxes used to
 /// be cloned from the host's own clone, which meant a new box inherited whatever was stale or
 /// half-committed there; from the remote it starts from the same base the diff is taken against.
 ///
@@ -68,6 +72,11 @@ pub fn clone_script(name: &str, url: &str, base: &str, branch: &str, upstream: &
     // `skein.base` records the branch the clone actually stands on — the configured base, or the
     // remote's default when that fallback ran — so `box-diff.sh`, inside the box, measures the
     // branch against what it was cut from rather than guessing `main` (SKEIN-1283).
+    let checkout = if branch.is_empty() {
+        String::new()
+    } else {
+        format!("; git checkout -B {}", sh_quote(branch))
+    };
     format!(
         "set -e; \
          if [ -e {tree_q}/.git ]; then echo 'skein: {name} already has a checkout; destroy the box first' >&2; exit 1; fi; \
@@ -75,10 +84,9 @@ pub fn clone_script(name: &str, url: &str, base: &str, branch: &str, upstream: &
          {clone}; \
          cd {tree_q}; \
          git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'; \
-         git config skein.base \"$(git symbolic-ref --short HEAD)\" || true; \
-         git checkout -B {branch_q}{remotes}",
+         git config skein.base \"$(git symbolic-ref --short HEAD)\" || true\
+         {checkout}{remotes}",
         root_q = sh_quote(&root),
-        branch_q = sh_quote(branch),
     )
 }
 
@@ -305,7 +313,14 @@ mod tests {
         );
         assert!(
             script.contains("git checkout -B 'feat/auth'"),
-            "a branch with a slash is one argument, not a path"
+            "a branch a caller names — a restart putting a lost tree back — is one argument, not a \
+             path"
+        );
+        // A new box names no branch, and then nothing is checked out over the base (rebuild 0.3).
+        let fresh = clone_script("web-main", "git@github.com:o/r.git", "main", "", "");
+        assert!(
+            !fresh.contains("git checkout"),
+            "a box made with no branch must stay on the base it cloned: {fresh}"
         );
         // A base the remote does not have must not be fatal. It cost a real migration: the old
         // sandbox was already stopped, the clone refused `--branch main` on a repo whose default is
@@ -323,6 +338,74 @@ mod tests {
              one: {blind}"
         );
         std::env::remove_var("SKEIN_FLEET_ROOT");
+    }
+
+    /// **Two boxes of one repo, made with no branch, both stand on the base — and a box with a
+    /// branch named still gets it.** Run, not read: the script goes through `sh` against a real
+    /// repository, because the property is where `HEAD` ends up and a string match on the script
+    /// would pass over a checkout spelled any other way.
+    ///
+    /// What would make it fail: `clone_script` checking out a branch it was not given — an empty
+    /// `git checkout -B ''` fails the script outright (`the clone script failed`), and a branch
+    /// derived from the box name lands `HEAD` on `swift-otter` rather than `main`. Dropping the
+    /// named-branch arm instead fails the last assertion.
+    #[test]
+    fn two_boxes_made_with_no_branch_both_stand_on_the_base() {
+        let _g = env_lock();
+        let dir = tempdir();
+        // Restored from `Drop`, so a failing assertion below cannot leave the root set for the
+        // next test (SKEIN-696).
+        let mut env = env_pins();
+        env.set("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        let run = |script: &str| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .output()
+                .expect("sh")
+        };
+        let git = "git -c user.email=t@example.com -c user.name=test -c init.defaultBranch=main";
+        let remote = dir.join("remote.git");
+        let seed = dir.join("seed");
+        let made = run(&format!(
+            "set -e; git init --bare -q -b main {r}; {git} init -q {s}; cd {s}; \
+             echo hello > README.md; {git} add -A; {git} commit -qm seed; \
+             {git} remote add origin {r}; {git} push -q origin main",
+            r = remote.display(),
+            s = seed.display(),
+        ));
+        if !made.status.success() {
+            crate::testutil::skip("no usable git here");
+            return;
+        }
+        let source = remote.to_string_lossy().into_owned();
+        let head = |name: &str| {
+            let tree = format!("{}/tree", box_root(name));
+            String::from_utf8_lossy(
+                &run(&format!("git -C {tree} symbolic-ref --short HEAD")).stdout,
+            )
+            .trim()
+            .to_string()
+        };
+        for (name, branch) in [
+            ("web-swift-otter", ""),
+            ("web-calm-heron", ""),
+            ("web-named", "feat/x"),
+        ] {
+            let cloned = run(&clone_script(name, &source, "main", branch, ""));
+            assert!(
+                cloned.status.success(),
+                "the clone script failed for {name}: {}",
+                String::from_utf8_lossy(&cloned.stderr)
+            );
+        }
+        assert_eq!(head("web-swift-otter"), "main");
+        assert_eq!(head("web-calm-heron"), "main");
+        assert_eq!(
+            head("web-named"),
+            "feat/x",
+            "a named branch is still honoured"
+        );
     }
 
     // The base is a ladder, not a guess: the branch the user configured, then the local caches of

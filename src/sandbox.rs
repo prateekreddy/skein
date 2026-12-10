@@ -8,9 +8,7 @@ use crate::fleet::{box_root, box_state};
 use crate::kit::{ensure_kit, ensure_store};
 use crate::place::{forget_place, own_sandbox, place_of, shared_record};
 use crate::registry::{parse_registry, store_for_box};
-use crate::repos::{
-    agent_for_box, branch_from_box, launch_spec, repo_for_box, write_launch_spec_for_agent, Repo,
-};
+use crate::repos::{agent_for_box, launch_spec, repo_for_box, write_launch_spec_for_agent, Repo};
 use crate::runtime::*;
 use crate::sbx::{box_liveness, Liveness};
 use crate::tracking::sync_revoke_token;
@@ -94,13 +92,10 @@ pub(crate) fn repo_launch_command_as(
     agent_override: Option<&str>,
     attach: Attach,
 ) -> String {
-    // The real branch (may contain `/`, e.g. feat/auth) comes from the caller; the box *name* is its
-    // slug. Fall back to the name's slug only if the caller didn't pass one (e.g. a bare relaunch).
-    let branch = if branch.trim().is_empty() {
-        branch_from_box(name, repo)
-    } else {
-        branch.trim().to_string()
-    };
+    // The branch comes from the caller or not at all. Empty is the ordinary case now: a box is made
+    // on its repo's base branch (rebuild 0.3), and its name says nothing about a branch, so there is
+    // nothing to fall back to and nothing is guessed.
+    let branch = branch.trim().to_string();
     if let Err(e) = ensure_kit() {
         eprintln!("skein: ensure_kit: {e}");
     }
@@ -1006,7 +1001,8 @@ pub fn restart_agent_session(name: &str, runtime: Option<&str>) -> Result<(), St
 }
 
 /// What a box is started from: its registered repository, and the branch it is on — `branch`
-/// when the caller names one, else the box's own launch spec.
+/// when the caller names one, else the branch its probe or launch spec recorded, else empty for
+/// the repo's base branch.
 ///
 /// Shared by `skein start`, `skein restart` and the cockpit's whole-box restart, so a box that
 /// cannot be started is refused in the same words wherever it was asked from — and, for a restart,
@@ -1026,12 +1022,21 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
              `skein add <git-url> --id <id>` registers a repository skein does not have yet."
         )
     })?;
-    let branch = branch
-        .map(str::to_string)
-        .unwrap_or_else(|| crate::repos::branch_of(name).unwrap_or_default());
-    if branch.trim().is_empty() {
-        return Err(format!("no branch for box {name}; pass --branch <branch>"));
-    }
+    // Empty is an answer, not a refusal: the base branch. A caller that passes one — the create
+    // route's launch passes `--branch ''` for a new box — is taken at its word. Otherwise the branch
+    // the box was last recorded on, from its probe or its launch spec, and never one read out of
+    // its name (`repos::branch_of` still has that step, so it is not asked here): a box made on the
+    // base is not named after a branch, and its name read as one is a branch nobody made. A restart
+    // of a box whose branch nothing recorded keeps its tree — the branch is only read when there is
+    // no tree to keep (`clone_script`).
+    let branch = match branch {
+        Some(b) => b.trim().to_string(),
+        None => crate::registry::registry_entry_for_box(name)
+            .map(|b| b.branch)
+            .filter(|b| !b.is_empty() && b != "?")
+            .or_else(|| crate::repos::launch_spec_branch(&repo, name))
+            .unwrap_or_default(),
+    };
     Ok((repo, branch))
 }
 
@@ -1046,8 +1051,8 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
 /// running in the background included. Its tree, its private home and its conversation are on disk
 /// and are kept.
 ///
-/// What is checked first, before anything is stopped: that the box has a repository and a branch
-/// to start from. A restart that stopped a box it then could not start would leave somebody with
+/// What is checked first, before anything is stopped: that the box has a repository to start
+/// from. A restart that stopped a box it then could not start would leave somebody with
 /// less than they pressed the button on.
 ///
 /// The stop itself is best-effort, deliberately: a box whose session is already gone must still be
@@ -1144,7 +1149,7 @@ fn refusal_argv(name: &str) -> Vec<String> {
         "-c".into(),
         format!(
             "echo 'skein: {name} has no placement record, so skein does not know where it runs. \
-             If its start failed, run: skein start {name} --branch <branch>. If it is a sandbox you \
+             If its start failed, run: skein start {name}. If it is a sandbox you \
              made yourself, reach it with: sbx exec -it {name} bash -l' >&2; exit 1"
         ),
     ]

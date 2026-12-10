@@ -21,7 +21,7 @@ use crate::diff::{read_diffstat_file, DiffStat};
 use crate::fleet::{box_disk_limit, fleet_disk_usage};
 use crate::place::{fleet_sandbox, placed_boxes, shared_record};
 use crate::registry::{all_sandboxes, Sandbox};
-use crate::repos::{branch_from_box, launch_spec_agent, launch_spec_branch, repo_for_box};
+use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
 use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
@@ -105,8 +105,12 @@ pub fn load_views() -> Vec<BoxView> {
                 .map(|x| x.branch.clone())
                 .filter(|b| !b.is_empty() && b != "?")
                 .or_else(|| repo.as_ref().and_then(|rp| launch_spec_branch(rp, &name)))
-                .or_else(|| repo.as_ref().map(|rp| branch_from_box(&name, rp)))
-                .or_else(|| git_branch_for(&dir))
+                // Nothing is read out of the name: a box is not named after a branch (rebuild
+                // 0.3), and one made on the base branch has none until its probe records one. Host
+                // git only for a box of no registered repo, as `repos::branch_of` does: the slug
+                // step that used to answer first for every repo box kept this from ever reaching a
+                // checkout that is not the box's own, and its going must not open that door.
+                .or_else(|| repo.is_none().then(|| git_branch_for(&dir)).flatten())
                 .unwrap_or_default();
             // Reuse the registry-derived state logic; status (turn-state) is the registry's specific
             // datum, lastSeen is only a fallback when sbx liveness is absent.

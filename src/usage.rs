@@ -642,11 +642,12 @@ impl Period {
 
 /// The repo a box belongs to, by id.
 ///
-/// **The one place this is decided.** Today it is the box name's prefix, through
-/// [`crate::repos::repo_for_box`]. When a box's state directory records the repo it was made for
-/// (rebuild 0.3), that record is read here first and the prefix stays only for older boxes.
+/// **The one place this is decided.** The repo recorded when the box was made
+/// ([`crate::fleet::made_in_repo`]: its declared record, else the copy in its state directory, which
+/// outlives a destroy — and a destroyed box's spend is still on the books), else, for a box made
+/// before the record existed, the name's prefix through [`crate::repos::repo_for_box`].
 fn repo_of_box(name: &str) -> Option<String> {
-    crate::repos::repo_for_box(name).map(|r| r.id)
+    crate::fleet::made_in_repo(name).or_else(|| crate::repos::repo_for_box(name).map(|r| r.id))
 }
 
 /// What the reading itself was, as opposed to what it found: none of it depends on the period.
