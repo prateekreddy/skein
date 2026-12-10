@@ -709,8 +709,8 @@ mod tests {
     /// **A ticket the dialog gives up on is removed at once, unless it is in hand** (SKEIN-1690).
     ///
     /// Planted and watched to fail it, one at a time: `forget_folder_upload` without its look at
-    /// `in_use` (the add reading it, and the file arriving), and without its removal of the
-    /// ticket's `.parts-` directory (the cut-short file left behind).
+    /// `in_use` (the add reading it), and without its removal of the ticket's `.parts-`
+    /// directory (caught at once, by the first ticket's own `.parts-given-up`).
     #[test]
     fn a_ticket_given_up_is_removed_at_once_unless_it_is_in_hand() {
         let _g = env_lock();

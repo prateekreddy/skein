@@ -436,6 +436,7 @@ await check("a first task typed for the first box is sent with its create, as ty
   await page.locator("#addrepobtn").click();
   if (await page.locator("#artask").inputValue() !== "") throw new Error("the next dialog kept the last first task");
   await page.keyboard.press("Escape");
+  if (!(await until(async () => !(await visible("#addrepo .rpcard"))))) throw new Error("Escape did not close the dialog");
 });
 await check("a folder's files go to skein a file at a time, without its .git, and the repo is made from them", async () => {
   const picked = path.join(root, "pick", "site");
