@@ -198,7 +198,8 @@ await check("the repo's name in the rail opens its page", async () => {
   await page.locator('#railbody .rrepo[data-repo="alpha"] .rn').click();
   if (!(await until(() => visible("#place-repo.on #repopage h1")))) throw new Error("no repo page on screen");
   if (await text("#repopage h1") !== "alpha") throw new Error(`the page is ${await text("#repopage h1")}`);
-  if (!(await text("#repopage .phead")).includes("acme/alpha")) throw new Error("the page does not name the GitHub repo");
+  // The name is drawn from the rail at once; where it lives arrives with the repo's own record.
+  if (!(await until(async () => (await text("#repopage .phead")).includes("acme/alpha")))) throw new Error(`the page does not name the GitHub repo: ${await text("#repopage .phead")}`);
 });
 await check("the page lists only the repo's own boxes, running first, each with what it has not pushed", async () => {
   if (!(await until(async () => (await page.locator('#repopage .rprow[data-row="alpha-main"] .rploss').innerText()).includes("2 commits not pushed")))) {
