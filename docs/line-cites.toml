@@ -1445,11 +1445,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"the GitHub App key is not at {key}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:403"]
+["src/gitgate/mint.rs:404"]
 line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:681"]
+["src/gitgate/mint.rs:682"]
 line = "false => Err(format!(\"could not withdraw {}\", failed.join(\"; \"))),"
 cited_by = ["docs/recovery-survey.md"]
 

@@ -181,7 +181,7 @@ since 2026-10-15, SKEIN-1241).
 
 **Enforced at.**
 
-- `src/gitgate/mint.rs:403` — `mint_token_from`, which chooses a box's write token by the
+- `src/gitgate/mint.rs:404` — `mint_token_from`, which chooses a box's write token by the
   repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:234`
   — `credential_for`, which answers only with a token of the repository's own identity;
   `src/gitgate/mint.rs:123` — `token_blocker`, which refuses a grant the same choice could not

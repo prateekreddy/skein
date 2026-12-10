@@ -376,7 +376,8 @@ pub enum Minted {
     /// was passed over when the repository's identity owns it and it was tried first: the token is
     /// then the fallback, and the reason is what says so.
     Token {
-        credential: WriteCredential,
+        /// Boxed: an entry is several hundred bytes of description, and `App` carries nothing.
+        credential: Box<WriteCredential>,
         app_failed: Option<String>,
     },
 }
@@ -427,7 +428,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
                     Ok((
                         token,
                         Minted::Token {
-                            credential,
+                            credential: Box::new(credential),
                             app_failed: Some(why),
                         },
                     ))
@@ -443,7 +444,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
             Some((credential, token)) => Ok((
                 token,
                 Minted::Token {
-                    credential,
+                    credential: Box::new(credential),
                     app_failed: None,
                 },
             )),
@@ -459,7 +460,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
             Some((credential, token)) => Ok((
                 token,
                 Minted::Token {
-                    credential,
+                    credential: Box::new(credential),
                     app_failed: None,
                 },
             )),
