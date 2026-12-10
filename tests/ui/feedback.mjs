@@ -262,7 +262,7 @@ await check("New box with a refused choice does not launch, says why, and launch
 });
 
 // Fails if `saveBoxSettings` goes back to one Promise.all and a toast: the dialog closes, and
-// nothing says the other four saved or which one did not.
+// nothing says the other three saved or which one did not.
 await check("Box settings with one refused write stays open and says which saved and which did not", async () => {
   await closeEverything();
   await page.route(`**/api/boxes/${BOX}/disk`, r => r.fulfill({ status: 400, body: "not a size: lots" }));
@@ -274,7 +274,7 @@ await check("Box settings with one refused write stays open and says which saved
     await until(() => document.getElementById("bs-msg").textContent.includes("Not saved"));
     const said = await page.evaluate(() => document.getElementById("bs-msg").textContent);
     if (!(await page.evaluate(() => document.getElementById("boxset").classList.contains("open")))) throw new Error("closed");
-    if (!said.includes("disk allowance — not a size: lots") || !/Saved: work tracking, commit as, github access, workshop box/.test(said)) {
+    if (!said.includes("disk allowance — not a size: lots") || !/Saved: work tracking, commit as, workshop box/.test(said)) {
       throw new Error(JSON.stringify(said));
     }
   } finally { await page.unroute(`**/api/boxes/${BOX}/disk`); }
