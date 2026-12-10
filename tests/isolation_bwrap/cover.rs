@@ -409,7 +409,7 @@ fn an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothin
     // The workshop box says its own thing, and it is not this one.
     let workshop = fleet.announced(Born::Workshop);
     assert!(
-        workshop.contains("WORKSHOP box"),
+        workshop.contains("DEVELOPER box"),
         "the privileged box stopped announcing itself:\n{workshop}"
     );
     assert!(
@@ -427,7 +427,7 @@ fn an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothin
     // Both conditions at once: privileged wins, because that state was chosen.
     let both = fleet.announced(Born::WorkshopUnmatched);
     assert!(
-        both.contains("WORKSHOP box") && !both.contains("UNCOVERED"),
+        both.contains("DEVELOPER box") && !both.contains("UNCOVERED"),
         "a privileged box with no manifest is reported as an accident — the banner is firing on \
          the empty manifest rather than on the condition it names:\n{both}"
     );
@@ -457,7 +457,7 @@ fn an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothin
     assert!(
         skein::fleet::notices_from_launch(&fleet.announced_to_skein(Born::Workshop))
             .iter()
-            .any(|said| said.contains("WORKSHOP box")),
+            .any(|said| said.contains("DEVELOPER box")),
         "the workshop box announces itself only where nobody reads, which is where both banners \
          were for months"
     );

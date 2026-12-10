@@ -274,7 +274,7 @@ await check("Box settings with one refused write stays open and says which saved
     await until(() => document.getElementById("bs-msg").textContent.includes("Not saved"));
     const said = await page.evaluate(() => document.getElementById("bs-msg").textContent);
     if (!(await page.evaluate(() => document.getElementById("boxset").classList.contains("open")))) throw new Error("closed");
-    if (!said.includes("disk allowance — not a size: lots") || !/Saved: work tracking, commit as, workshop box/.test(said)) {
+    if (!said.includes("disk allowance — not a size: lots") || !/Saved: work tracking, commit as, skein developer box/.test(said)) {
       throw new Error(JSON.stringify(said));
     }
   } finally { await page.unroute(`**/api/boxes/${BOX}/disk`); }

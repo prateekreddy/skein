@@ -176,10 +176,10 @@
       <!-- How much of this box is caches and scratch, and the clean (SKEIN-1341). Filled from
            GET /api/boxes/:name/clean, which walks the box, so it arrives after the rest. -->
       <div class="ar-derived" id="bs-diskuse"></div>
-      <label class="nb-lbl">workshop box</label>
+      <label class="nb-lbl">skein developer box</label>
       <select id="bs-priv">
         <option value="0">No — sees only its own files</option>
-        <option value="1">Yes — sees every box, acts at fleet scope, holds the fleet agent token</option>
+        <option value="1">Yes — for developing and debugging skein: sees every box, acts at fleet scope, holds the fleet agent token</option>
       </select>
       <div class="ar-derived" id="bs-priv-note"></div>
       <!-- One-shot actions, not settings: each spends a real round trip, so they are buttons you
@@ -191,7 +191,7 @@
         <button type="button" class="kbtn ghost" id="bs-clean" hidden></button>
       </div>
       <div class="ar-msg" id="bs-msg" style="display:none;white-space:pre-line"></div>
-      <div class="nb-foot"><span class="hint">disk allowance and work tracking apply now; commit as, github access and workshop box apply when the box restarts</span><button class="primary" id="bs-go">Save</button></div>
+      <div class="nb-foot"><span class="hint">disk allowance and work tracking apply now; commit as, github access and skein developer box apply when the box restarts</span><button class="primary" id="bs-go">Save</button></div>
     </div>
   </div>
 
