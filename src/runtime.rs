@@ -168,6 +168,20 @@ pub fn guarded_agent_command(agent: &str, command: &str) -> String {
     )
 }
 
+/// What the attach shell runs when the agent's CLI is still not on PATH after its wait
+/// (`agent_session_shell`, SKEIN-1685): `box-launch.sh missing`, naming the command it looked for
+/// and for how long, into the same `<store>/status/<box>.agent.json` the guard writes. No guard
+/// runs in that branch, since no session is made, so without this the board learnt of a box with
+/// no CLI only from its screen. Each word single-quoted ([`sh_quote`]): the attach shell hands them
+/// to the script as written.
+pub(crate) fn agent_cli_missing_note(agent: &str, executable: &str, waited: u32) -> String {
+    format!(
+        "{LAUNCH_NOTE}skein_launch missing {} {} {waited}",
+        sh_quote(agent),
+        sh_quote(executable)
+    )
+}
+
 /// The function [`guarded_agent_command`] reports through: `box-launch.sh` from the read-only
 /// plugin (`probes::start_helpers`), with no terminal to read and nothing to print into the pane.
 const LAUNCH_NOTE: &str = "skein_launch() { bash \"${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-launch.sh\" \"$@\" </dev/null >/dev/null 2>&1; }; ";

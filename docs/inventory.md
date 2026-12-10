@@ -352,7 +352,7 @@ Everything below describes what is left, and it is left because the engine does 
 | --- | --- | --- |
 | Every state of a Claude session with no mod (the account's `tengu_plugin_hooks_modules` off, an older CLI) | nothing in the session writes the engine file | a decision on what such a box shows, and a way to see that it is such a box before its first turn |
 | The folder-trust dialog, the login and quota screens (`Blocked::Trust`, `Blocked::Auth`) | they come before the mod's `session.start` | SKEIN-1628: both reported as failed health checks |
-| An agent that exited to a shell in a session made before the launch record below, and one whose CLI was never found (`Screen::Dead`) | no session, so no mod, and no guard ran to say so | every agent session remade since SKEIN-1678; the attach shell recording a CLI it never found |
+| An agent that exited to a shell in a session made before the launch record below (`Screen::Dead`) | no session, so no mod, and no guard ran to say so | every agent session remade since SKEIN-1678 |
 | A runtime other than Claude: a gone window only, since `classify_pane` has no other grammar | no mod | nothing while Codex is on hold |
 | A state from a newer mod than this build, and a hook edge of `done` | left to `fuse_status` by `engine_decides` | nothing: the edge alone would answer both |
 | The task line of a session on a mod from before the prompt line (the terminal title, read in `load_views`) | that mod does not write `prompt` | every running session restarted onto the current mod |
@@ -364,7 +364,10 @@ session will load the mod is not known when its tmux session is made.
 the screen is asked** (SKEIN-1678). The shell skein gives an agent session
 (`guarded_agent_command`, `src/runtime.rs`) runs `src/probe/box-launch.sh` before the agent's
 command and again when it returns, and that writes `<store>/status/<box>.agent.json`: the box, the
-runtime, `started` or `exited`, and the exit status. `turn_state` reads it first (`agent_launch`,
+runtime, `started` or `exited`, and the exit status. The attach shell writes the same record when
+the agent's CLI is still not on PATH after its wait (`agent_session_shell`, `src/sandbox.rs`,
+SKEIN-1685): `missing`, with the command it looked for and how long, and the row says the agent
+never started and what to do about it. `turn_state` reads it first (`agent_launch`,
 `launch_decides`): an exit with nothing written by a session since, no hook edge and no engine
 beat later than it, is `ended`, and the row says the status (`launch_line`). That covers the agent
 that could not start, the one that crashed, and the one that was killed, whose engine file would

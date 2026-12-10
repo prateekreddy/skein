@@ -38,7 +38,9 @@ const START_FILES: [&str; 7] = [
 /// **And the shell the agent runs in says, into the box's own store, what became of the agent**
 /// (SKEIN-1678): that string is `runtime::guarded_agent_command` round a command that exits 3, as
 /// an agent that cannot start does, and B's store then holds `status/web-two.agent.json` saying
-/// so, written by skein's `box-launch.sh` under the cover.
+/// so, written by skein's `box-launch.sh` under the cover. So does the attach shell's word for a CLI
+/// it never found (`runtime::agent_cli_missing_note`, SKEIN-1685): the record then says `missing`,
+/// naming the command looked for.
 ///
 /// Box A (`web-main`) overwrites every one of those files in `.skein` with a script that leaves a
 /// marker in the store, then plants the same in the store's `skein/bin/`, which it can: that write succeeding is what
@@ -61,7 +63,8 @@ const START_FILES: [&str; 7] = [
 ///   does not work (the boot report says `agent_guide` is `failed`);
 /// - `box-launch.sh` not finding the store through `box-self.sh`, writing the status the wrong
 ///   command returned, or the guard not running it after the agent's command: the record is
-///   missing, or says something other than an exit of 3 by `web-two`'s `claude`.
+///   missing, or says something other than an exit of 3 by `web-two`'s `claude`; and `box-launch.sh`
+///   without its `missing` case: no record of the CLI never found.
 #[test]
 fn a_box_cannot_change_what_its_sibling_runs_as_it_starts() {
     if !bwrap_works() {
@@ -110,8 +113,12 @@ cd "$tree" || exit 1
 # pointed at a socket of this fixture's own, where there is none, so it cannot find a real
 # `skein-agent` on the machine's default tmux server and go on observing it after the test.
 export SKEIN_TMUX_SOCK="$m/no-server.sock" TMUX_TMPDIR="$m"
+# What the launch record held after each one, since two of them write it.
+n=0
 for invocation in "$@"; do
   printf '{}' | SKEIN_BOX=web-two CLAUDE_PROJECT_DIR="$tree" bash -c "$invocation" >/dev/null 2>&1
+  n=$((n + 1))
+  cat "$store/status/web-two.agent.json" >"$m/launch-$n.json" 2>/dev/null
 done
 # The kit's tracker install and the screen observer are detached; give them the time a plant
 # needs to leave its marker (the workshop run below proves they do within it).
@@ -131,13 +138,23 @@ rm -f /tmp/skein-pane.web-two.lock
         let fleet = Fleet::make("startscripts");
         let root = fleet.fleet_root.to_string_lossy().into_owned();
         // Under this fleet's root: the guide refresh names the plugin the session gets there.
-        let invocations: Vec<String> = skein::probes::start_invocations_under(&root)
-            .into_iter()
-            .map(|(_, shell)| shell)
-            .collect();
+        let named = skein::probes::start_invocations_under(&root);
+        // Where each of the two that write the launch record runs, counted from 1 as the start
+        // script numbers what it read after each.
+        let nth = |what: &str| {
+            1 + named
+                .iter()
+                .position(|(w, _)| *w == what)
+                .unwrap_or_else(|| panic!("no start invocation is {what}"))
+        };
+        let (guard_at, missing_at) = (
+            nth("the shell the agent runs in"),
+            nth("the attach shell's CLI never found"),
+        );
+        let invocations: Vec<String> = named.into_iter().map(|(_, shell)| shell).collect();
         assert_eq!(
             invocations.len(),
-            6,
+            7,
             "the start invocations are not the set this test runs"
         );
         let kit = fs::read_to_string(script("kit/skein-startup.sh")).unwrap();
@@ -259,7 +276,8 @@ rm -f /tmp/skein-pane.web-two.lock
         assert_eq!(boot["shared_home"], "linked", "{boot}");
         assert_eq!(boot["agent_guide"], "installed", "{boot}");
         // And the shell its agent ran in said what became of it: the stand-in exits 3.
-        let launch = fs::read_to_string(store.join("status/web-two.agent.json"))
+        let m = tree.join(".tmp-b");
+        let launch = fs::read_to_string(m.join(format!("launch-{guard_at}.json")))
             .expect("the shell the sibling's agent ran in recorded nothing about it");
         let launch: serde_json::Value = serde_json::from_str(&launch).expect(&launch);
         assert_eq!(
@@ -278,6 +296,29 @@ rm -f /tmp/skein-pane.web-two.lock
                 Some(3)
             ),
             "what the launch guard recorded of an agent that exits 3: {launch}"
+        );
+        // And the attach shell that never found the CLI said so, naming what it looked for.
+        let missing = fs::read_to_string(m.join(format!("launch-{missing_at}.json")))
+            .expect("the attach shell recorded nothing about a CLI it never found");
+        let missing: serde_json::Value = serde_json::from_str(&missing).expect(&missing);
+        assert_eq!(
+            (
+                missing["box"].as_str(),
+                missing["from"].as_str(),
+                missing["agent"].as_str(),
+                missing["event"].as_str(),
+                missing["cli"].as_str(),
+                missing["waited"].as_i64(),
+            ),
+            (
+                Some("web-two"),
+                Some("launch"),
+                Some("claude"),
+                Some("missing"),
+                Some("claude"),
+                Some(20)
+            ),
+            "what the attach shell recorded of a CLI it never found: {missing}"
         );
         let home = tree.join(".home-b");
         assert_eq!(

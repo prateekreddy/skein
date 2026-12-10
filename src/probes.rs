@@ -196,6 +196,16 @@ pub fn start_invocations_under(fleet_root: &str) -> Vec<(&'static str, String)> 
             "the shell the agent runs in",
             crate::runtime::guarded_agent_command("claude", LAUNCH_STAND_IN),
         ),
+        // What the attach shell says in place of the guard when the CLI was never found
+        // (SKEIN-1685), with the wait the shell gives it.
+        (
+            "the attach shell's CLI never found",
+            crate::runtime::agent_cli_missing_note(
+                "claude",
+                "claude",
+                crate::sandbox::AGENT_CLI_WAIT_SECS,
+            ),
+        ),
         (
             "the tracker's install",
             crate::tracking::SYNC_INSTALL_IN_BOX.to_string(),

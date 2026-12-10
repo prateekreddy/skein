@@ -647,6 +647,27 @@ fn write_launch_of(
     .unwrap();
 }
 
+/// What `probe/box-launch.sh missing` writes for [`NAME`]: the attach shell looked for `claude` for
+/// 20 s and never found it (SKEIN-1685).
+fn write_missing(status: &Path, ago: i64) {
+    let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+    fs::write(
+        status.join(format!("{NAME}.agent.json")),
+        serde_json::json!({
+            "box": NAME,
+            "from": "launch",
+            "agent": "claude",
+            "event": "missing",
+            "code": null,
+            "cli": "claude",
+            "waited": 20,
+            "ts": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
 fn write_edge(status: &Path, state: &str, ago: i64) {
     let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
     fs::write(
@@ -723,6 +744,37 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
         "an exit of 0",
         said(&row()),
         "ended from launcher (claude exited.)",
+    );
+
+    // The CLI was never found: the attach shell said so, and no agent ever ran (SKEIN-1685).
+    // Fails without `missing` in `agent_launch` or in `launch_decides` (the screen's `working`),
+    // and without its words in `launch_line` (the headline is not what is wrong).
+    write_missing(&status, 0);
+    hold(
+        "a CLI never found, under a busy screen",
+        said(&row()),
+        "ended from launcher (claude never started: skein looked for the claude command in this \
+         box for 20 s and did not find it. If it was being installed, stop and start the box to \
+         try again; if not, install and sign in to claude from the box's shell, or create a box \
+         for an agent this sandbox has.)",
+    );
+    // With no observation at all: the board knows it from the record alone.
+    fs::remove_file(&pane).unwrap();
+    let r = row();
+    hold(
+        "a CLI never found, with no status/<box>.pane.json written",
+        format!("{} from {}", r.state, r.status_from),
+        "ended from launcher",
+    );
+    screen();
+    // A hook edge after it is a session somebody started by hand once the CLI was installed.
+    // Fails if `launch_decides` takes a `missing` record whatever was written after it.
+    write_missing(&status, 120);
+    let r = row();
+    hold(
+        "a CLI never found two minutes ago, and a hook edge a minute ago",
+        format!("{} from {}", r.state, r.status_from),
+        "working from screen",
     );
 
     // A `started` record decides nothing: a running process says its own state.
