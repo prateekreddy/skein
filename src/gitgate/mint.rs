@@ -890,9 +890,14 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // no read token is working with less, not broken, and must not lose the write token it already
     // has over it. (Degrade, not fail closed: see the module note on SKEIN-548 for why "no read
     // token" is not the same as "cannot read".)
+    //
+    // **Only the read credentials of the box's own identity** (SKEIN-1601): the App's read tokens
+    // when its identity holds the App, the read-only token when it holds that. Whatever it does not
+    // hold is pruned below like any other read file no longer wanted.
     let read_dir = dir.join("read");
     let mut want_read: Vec<String> = Vec::new();
-    if app_credentials().is_ok() {
+    let reads = box_reads(box_name);
+    if reads.app && app_credentials().is_ok() {
         match installations() {
             Ok(found) => {
                 for (id, owner) in found {
@@ -913,7 +918,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
             Err(e) => problems.push(format!("listing installations: {e}")),
         }
     }
-    if let Some(pat) = read_pat() {
+    if let Some(pat) = read_pat().filter(|_| reads.read_token) {
         match write(&read_dir.join("_any"), &pat) {
             Ok(()) => want_read.push("_any".into()),
             Err(e) => problems.push(format!("read token: {e}")),
@@ -1052,6 +1057,8 @@ mod tests {
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
                 let (status, reply) = if path == "/repos/a/one/installation" {
                     (200, r#"{"id":7}"#.to_string())
+                } else if path == "/app/installations" {
+                    (200, r#"[{"id":7,"account":{"login":"a"}}]"#.to_string())
                 } else if path == "/app/installations/7/access_tokens" {
                     let asked: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                     let perms: Vec<String> = asked["permissions"]
@@ -1638,6 +1645,134 @@ mod tests {
         );
         let reason = std::fs::read_to_string(token_reason_file("p-mine", "w/two")).unwrap();
         assert!(reason.contains("Work"), "{reason}");
+    }
+
+    /// **A box is given only its own identity's read credentials, and commits as that identity**
+    /// (SKEIN-1601; one-identity.md: "a box acts as one identity only").
+    ///
+    /// Personal holds the App and the read-only token; Work holds only a token for its own
+    /// repository. What fails it: placing every read credential in every box, as before identities,
+    /// hands `w-two-main` Personal's App read token and read token; a prune that keeps a read file
+    /// its identity no longer holds leaves `_any` in `a-one-main` after the read token moves to
+    /// Work; treating a repository in no identity as one with none takes the reads every box had
+    /// away from `u-free-main`; and a committer chosen without the identity leaves `a-one-main`
+    /// committing as the fleet's default, or lets the identity outrank a box's own choice.
+    #[test]
+    fn a_box_reads_and_commits_only_as_its_own_identity() {
+        let (_lock, home, mut env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        fake_app(&home, &mut env);
+        identities_and_repos(
+            &[
+                ("me", "Personal", &[("me-tok", &["a/one"])], true),
+                ("work", "Work", &[("work-tok", &["w/two"])], false),
+            ],
+            &[("a/one", "me"), ("w/two", "work"), ("u/free", "")],
+        );
+        crate::secret::write(
+            &crate::config::skein_home().join("github-read-token"),
+            &Secret::new("skein-test-pat-read"),
+        )
+        .unwrap();
+        let read_token = || WriteCredential {
+            id: READ_CREDENTIAL_ID.into(),
+            label: "read-only token".into(),
+            reads_only: true,
+            ..Default::default()
+        };
+        let mut file = load_identities().unwrap();
+        file.identities[0].commit_name = "Pat Personal".into();
+        file.identities[0].commit_email = "pat@personal.example".into();
+        file.identities[0].credentials.push(read_token());
+        let write_file = |file: &Identities| {
+            std::fs::write(
+                crate::config::skein_home().join("identities.json"),
+                serde_json::to_string(file).unwrap(),
+            )
+            .unwrap()
+        };
+        write_file(&file);
+        let mut config = crate::config::load_config();
+        config.git_name = "Fleet".into();
+        config.git_email = "fleet@example.com".into();
+        crate::config::save_config(&config).unwrap();
+
+        let read = |box_name: &str, which: &str| {
+            let dir = box_tokens_dir(box_name).join("read");
+            crate::secret::read(&dir.join(which))
+                .ok()
+                .flatten()
+                .map(|t| t.expose().to_string())
+        };
+        for b in ["a-one-main", "w-two-main", "u-free-main"] {
+            refresh_tokens(b);
+        }
+        assert_eq!(read("a-one-main", "a").as_deref(), Some("skein-test-app[]"));
+        assert_eq!(
+            read("a-one-main", "_any").as_deref(),
+            Some("skein-test-pat-read")
+        );
+        assert_eq!(
+            read("w-two-main", "a"),
+            None,
+            "a box of Work was given Personal's App read token"
+        );
+        assert_eq!(
+            read("w-two-main", "_any"),
+            None,
+            "a box of Work was given Personal's read token"
+        );
+        assert!(
+            std::path::Path::new(&token_file("w-two-main", "w/two")).exists(),
+            "Work's box lost its own write token"
+        );
+        assert_eq!(
+            read("u-free-main", "a").as_deref(),
+            Some("skein-test-app[]")
+        );
+        assert_eq!(
+            read("u-free-main", "_any").as_deref(),
+            Some("skein-test-pat-read"),
+            "a box of a repository in no identity lost the reads every box had before identities"
+        );
+
+        // The read token moves to Work: it follows, and the box of Personal loses it.
+        file.identities[0]
+            .credentials
+            .retain(|c| c.id != READ_CREDENTIAL_ID);
+        file.identities[1].credentials.push(read_token());
+        write_file(&file);
+        refresh_tokens("a-one-main");
+        refresh_tokens("w-two-main");
+        assert_eq!(
+            read("a-one-main", "_any"),
+            None,
+            "a read token Personal no longer holds stayed in its box"
+        );
+        assert_eq!(
+            read("w-two-main", "_any").as_deref(),
+            Some("skein-test-pat-read")
+        );
+        assert_eq!(read("w-two-main", "a"), None);
+
+        // The committer: the identity's, under the box's own choice, over the fleet's default.
+        assert_eq!(
+            crate::fleet::box_identity("a-one-main"),
+            ("Pat Personal".into(), "pat@personal.example".into()),
+            "a box of Personal does not commit as Personal"
+        );
+        assert_eq!(
+            crate::fleet::box_identity("w-two-main"),
+            ("Fleet".into(), "fleet@example.com".into()),
+            "an identity with no committer of its own is the fleet's default"
+        );
+        crate::fleet::set_box_identity("a-one-main", Some(("Client A", "a@client.example")))
+            .unwrap();
+        assert_eq!(
+            crate::fleet::box_identity("a-one-main"),
+            ("Client A".into(), "a@client.example".into()),
+            "the identity outranked the box's own choice"
+        );
     }
 
     /// **A granted repository the host cannot mint for tells the box why, and the box's own
