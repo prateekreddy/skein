@@ -371,8 +371,13 @@ await check("a delete the server accepts closes the box", async () => {
 });
 await check("a delete that left something to do says so in the page, until it is closed", async () => {
   destroyWarning = "its work-tracking token was not revoked: revoke it by hand";
-  await openDelete();
-  await until(async () => (await page.locator("#bstyped").count()) === 1);
+  // The delete before this one closed the settings on a panel drawn mid-delete, and this fixture's
+  // box is still there to reopen, so that panel is what is in the DOM until the settings are read
+  // again. `openDelete` would take it for an open one; wait for the fresh one instead.
+  await page.locator("#boxsetbtn").click();
+  if (!(await until(async () => (await page.locator('#bsdel[aria-expanded="false"]:not([disabled])').count()) === 1))) throw new Error(`the panel says ${await text("#boxset")}`);
+  await page.locator("#bsdel").click();
+  if (!(await until(async () => (await page.locator("#bstyped").count()) === 1))) throw new Error(`the panel says ${await text("#bsend")}`);
   await page.locator("#bstyped").fill("alpha-main");
   await page.locator("#bsdelgo").click();
   const want = "alpha-main is deleted, but its work-tracking token was not revoked: revoke it by hand";
