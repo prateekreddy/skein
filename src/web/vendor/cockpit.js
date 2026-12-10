@@ -1218,30 +1218,44 @@ const INBOX_KINDS = {
   "git-write": "Write access",
   "disk": "Disk",
   "setup": "Failed check",
+  "permission": "Permission",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
 //
 // Left out: pull requests (the review queue is dropped from the Inbox), and every box row that is
 // not waiting on the owner — a box that finished or is working is the rail's, not the Inbox's.
+//
+// A box stopped on a permission prompt is two rows on the wire: the box, whose dialog only its
+// terminal can take, and the prompt skein's plugin carried out (`source: "permission"`), which the
+// Inbox answers. They are one ask, so while the prompt's row is there the box's is left out.
 function inboxItems(rows) {
   const out = [];
-  for (const r of Array.isArray(rows) ? rows : []) {
+  const list = Array.isArray(rows) ? rows : [];
+  const prompted = new Set(list.filter(r => r && r.source === "permission" && r.name).map(r => r.name));
+  for (const r of list) {
     if (!r || !r.source) continue;
     let tag = INBOX_KINDS[r.source];
     if (r.source === "box") {
       if (r.need !== "you" || !r.name) continue;
+      if (r.blocked === "permission" && prompted.has(r.name)) continue;
       tag = r.blocked === "permission" ? "Permission" : r.blocked === "question" ? "Question" : "Needs you";
     } else if (!tag) {
       continue;
+    } else if (r.source === "permission" && !(r.id && r.permission && typeof r.permission === "object")) {
+      // Nothing to echo back, so nothing an answer could be built from.
+      continue;
     }
+    const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
-      tag,
+      tag: identity ? "Choose an identity" : tag,
+      // A question is not a fault, so it is not drawn as one.
+      bad: r.source === "setup" && !identity,
       box: r.source === "setup" ? "" : r.name,
-      check: r.source === "setup" ? r.name : "",
+      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : "",
       repo: r.repo || "",
       // A failed check's headline is its diagnosis, which the report writes as a clause under the
       // check's label; here it stands on its own, so it is closed as a sentence. Its fix is not
@@ -1254,9 +1268,37 @@ function inboxItems(rows) {
       asked: r.asked || "",
       secs: r.waiting_secs === undefined ? null : r.waiting_secs,
       disk: r.disk || null,
+      permission: r.source === "permission" ? r.permission : null,
     });
   }
   return out;
+}
+
+// Is a failed check the server asking which GitHub identity a repository belongs to
+// (`gitgate::identity_questions`, SKEIN-1638)? It reaches the Inbox as the `gitgate` check failing,
+// because a failing check is how the server puts something to the owner; that check's only other
+// failure is scoping switched on with nothing to scope with, whose diagnosis starts "ON but".
+function inboxIdentityQuestion(r) {
+  return !!r && r.source === "setup" && r.name === "gitgate"
+    && !/^\s*ON\b/.test(r.headline || "") && /identit/i.test(r.headline || "");
+}
+
+// What a permission prompt asks, for its panel: the tool, what it would run or touch (the command,
+// or the input as the box wrote it), the subagent whose call it is, and what "Always allow" would
+// save. Every one of these is the box's words, escaped by the page.
+function inboxPermission(item) {
+  const p = item && item.permission;
+  if (!p) return null;
+  const input = p.input && typeof p.input === "object" ? p.input : {};
+  const one = ["command", "file_path", "url", "path", "pattern"].find(k => typeof input[k] === "string");
+  let what = one ? input[one] : "";
+  if (!one && Object.keys(input).length) what = JSON.stringify(input, null, 2);
+  return {
+    tool: String(p.tool || ""),
+    what,
+    agent: String(p.agent || ""),
+    saves: Array.isArray(p.rule_lines) ? p.rule_lines.filter(l => typeof l === "string" && l) : [],
+  };
 }
 
 // A clause made a sentence: trimmed, and closed with a full stop when it does not end in one. Its
@@ -1304,6 +1346,20 @@ function inboxAnswers(item, record) {
   const enc = encodeURIComponent;
   if (item.source === "box") {
     return { ...none, choices: [{ label: "Open its terminal", note: "Only its terminal can take this answer", open: item.box }] };
+  }
+  if (item.source === "permission") {
+    const p = item.permission;
+    if (!p || !item.id) return none;
+    // Echoed back unchanged: the route refuses the answer unless they are what the ask says now.
+    const send = decision => ({ url: `/api/fleet/permissions/${enc(item.id)}`, method: "POST",
+      body: { box: item.box, tool: p.tool, input: p.input, rules: p.rules, decision } });
+    const saves = Array.isArray(p.rule_lines) ? p.rule_lines.filter(Boolean) : [];
+    return { ...none, choices: [
+      { label: "Allow", note: "It runs, this once", send: send("allow") },
+      // Only when the engine offered rules to save: "always" saves exactly those.
+      ...(saves.length ? [{ label: "Always allow", note: `Also saves ${saves.join("; ")}`, send: send("always") }] : []),
+      { label: "Deny", note: "It does not run", send: send("deny") },
+    ] };
   }
   if (item.source === "disk") {
     if (!item.disk || !item.disk.id || !item.disk.mb) return none;

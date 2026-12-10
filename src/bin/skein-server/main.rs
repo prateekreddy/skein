@@ -1582,12 +1582,6 @@ mod cockpit_routes {
                  owner's keep-or-delete call, and SKEIN-252 no longer depends on the answer",
             ),
             (
-                "/api/fleet/permissions/:id",
-                "POST",
-                "the Inbox's answer to a permission prompt (SKEIN-1592); the server half landed \
-                 first, and the Inbox row's three buttons are wired by the lane that owns the page",
-            ),
-            (
                 "/api/machine/doorstep",
                 "GET",
                 "asked by `skein doctor` and by the host, not by a page",
