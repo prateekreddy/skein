@@ -35,6 +35,7 @@ async function loadRepos() {
 async function loadMachine() {
   try { NX.res = await readJson("/api/fleet/resources"); } catch { NX.res = null; }
   try { NX.jobs = await readJson("/api/fleet/jobs"); } catch { /* keeps the last count */ }
+  await loadLimits();
   renderGauges();
   renderRail();
   renderFleet();

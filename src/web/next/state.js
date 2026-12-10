@@ -13,6 +13,7 @@ const NX = {
   boxesAt: 0,
   jobs: null,         // /api/fleet/jobs
   res: null,          // /api/fleet/resources
+  limits: null,       // /api/fleet/claude-limits
   place: "inbox",     // inbox | fleet | settings | box
   box: null,          // the box on screen when place is "box"
   tabs: [],           // box names open in a tab, in strip order
