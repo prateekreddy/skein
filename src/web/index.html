@@ -10138,14 +10138,14 @@ function fillSyncSelect() {
 // Open the New box dialog already pointed at a repo, and optionally at a branch that exists.
 //
 // The branch argument is what the review pane uses to put hands on a PR. It deliberately goes
-// through this dialog rather than launching directly: agent, work tracking, committer and git scope
-// are all decisions the launcher reads *as the box comes up*, and a second launch path would be a
-// second place for those to be forgotten.
+// through this dialog rather than launching directly: agent, work tracking and committer are all
+// decisions the launcher reads *as the box comes up*, and a second launch path would be a second
+// place for those to be forgotten.
 function openNewBoxFor(repoId, branch) {
   newbox.classList.add("open"); nbBranch.value = branch || ""; nbSetMsg(""); clearIdentityFields();
   Promise.all([loadRepos(), loadSync()]).then(() => {
     if ([...nbRepo.options].some(o => o.value === repoId)) nbRepo.value = repoId;
-    fillSyncSelect(); fillGitScopeSelect();
+    fillSyncSelect();
     if (typeof gateLaunch === "function") gateLaunch();
     nbBranch.focus(); nbBranch.select();
   });
