@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   usd, fmtExact, fmtTok, usagePct, usageAge, usageRead, usageHtml, USAGE_STALE_SECS,
   isoWeekStart, weekLabel, usageWeeks, readingDay, UG_DAY_ROWS,
+  COST_KINDS, costLocalDay, costPeriod, costStep, costQuery, costLabel, costRunning, costBars,
+  costCompare, costBoxes, costRepos, costModels, costTokenMix, costOwn, costDays,
 } from "../src/usage.mjs";
 
 // The agreed payload shape, copied field for field rather than invented — the reader lane owns it
@@ -426,4 +428,188 @@ test("By day is readable without hovering: the latest days as rows with their co
   assert.match(visible(tail), /Fri 2026-08-07[\s\S]*Thu 2026-08-20/);
   assert.match(tail, /The latest 14 are listed below\./);
   assert.equal(UG_DAY_ROWS, 14);
+});
+
+// ── the cost page at /next: one chosen period (SKEIN-1623) ───────────────────────────────────────
+//
+// Two answers, as `/api/usage` gives them after SKEIN-1622 and SKEIN-1630: `ALL` with no period and
+// `WEEK` for 7–13 Dec 2026. The owner's today is Thursday 10 Dec, so the week is four days in.
+const TODAY = "2026-12-10";
+const cell = (day, box, repo, model, cost) => ({ day, box, site: null, repo, model, cost, tokens: {}, turns: 1, calls: 0 });
+const ALL = {
+  read_at: "2026-12-10T09:00:00Z", fresh: true, prices_as_of: "2026-11-30",
+  totals: { cost: 300, tokens: 1000 },
+  daily: [
+    { day: "2026-11-30", cost: 50, by_box: { "a-box": 50 } },      // Monday of last week
+    { day: "2026-12-01", cost: 30, by_box: { "a-box": 30 } },
+    { day: "2026-12-03", cost: 20, by_box: { "b-box": 20 } },      // last week's Thursday
+    { day: "2026-12-05", cost: 100, by_box: { "a-box": 100 } },    // after it
+    { day: "2026-12-07", cost: 60, by_box: { "a-box": 40, "b-box": 20 } },
+    { day: "2026-12-09", cost: 40, by_box: { "a-box": 10, "b-box": 30 } },
+  ],
+  boxes: [{ box: "a-box", cost: 230 }, { box: "b-box", cost: 70 }, { box: "old-box", cost: 0 }],
+  own: { readings: { finished: 4, unfinished: 1, undated: 0 } },
+  reading_days: [{ day: "2026-09-02", finished: 3, unfinished: 1 }, { day: "2026-09-20", finished: 1, unfinished: 0 }],
+};
+const WEEK = {
+  read_at: ALL.read_at, fresh: true, from: "2026-12-07", to: "2026-12-13",
+  totals: { cost: 100, tokens: 1000, cache_read: 900, cache_write: 60, output: 30, input: 10 },
+  daily: ALL.daily.filter(d => d.day >= "2026-12-07"),
+  boxes: [
+    { box: "b-box", cost: 50, tokens: 500, days: 2, models: { "opus-5": 45, "haiku-5": 5 } },
+    { box: "a-box", cost: 50.5, tokens: 400, days: 2, models: { "opus-5": 50.5 } },
+  ],
+  cells: [
+    cell("2026-12-07", "a-box", "alpha", "opus-5", 40), cell("2026-12-09", "a-box", "alpha", "opus-5", 10.5),
+    cell("2026-12-07", "b-box", "beta", "opus-5", 20), cell("2026-12-09", "b-box", null, "haiku-5", 30),
+    { day: "2026-12-09", box: null, site: "S9", repo: null, model: "haiku-5", cost: 1, tokens: {}, turns: 1, calls: 1 },
+  ],
+  models: [{ model: "haiku-5", cost: 35, tokens: 300, priced: true }, { model: "opus-5", cost: 65, tokens: 700, priced: true },
+    { model: "future-6", cost: 0, tokens: 5, priced: false }],
+  own: { cost: 1, calls: 1, sites: [{ site: "S9", cost: 1, calls: 1, tokens: 10 }],
+    readings: { finished: 0, unfinished: 0, undated: 0, per_finished: null, cost: 0 } },
+  reading_days: [],
+};
+const WEEK_P = { kind: "week", from: "2026-12-07", to: "2026-12-13" };
+
+test("a period is a UTC day, a Monday-to-Sunday week, a calendar month or all time", () => {
+  // Fails if a week starts on Sunday, or a month's end is a fixed 30 or 31.
+  assert.deepEqual(costPeriod("week", "2026-12-13"), WEEK_P);
+  assert.deepEqual(costPeriod("week", "2026-12-14"), { kind: "week", from: "2026-12-14", to: "2026-12-20" });
+  assert.deepEqual(costPeriod("month", "2028-02-10"), { kind: "month", from: "2028-02-01", to: "2028-02-29" });
+  assert.deepEqual(costPeriod("day", "2026-12-10"), { kind: "day", from: "2026-12-10", to: "2026-12-10" });
+  assert.deepEqual(costPeriod("all", null), { kind: "all", from: null, to: null });
+  assert.equal(costPeriod("week", "not a day"), null);
+  assert.deepEqual(COST_KINDS.map(k => k.label), ["Day", "Week", "Month", "All time"]);
+});
+
+test("earlier and later step by the period's own length, across a year", () => {
+  assert.deepEqual(costStep(costPeriod("month", "2026-01-15"), -1), { kind: "month", from: "2025-12-01", to: "2025-12-31" });
+  assert.deepEqual(costStep(WEEK_P, 1), { kind: "week", from: "2026-12-14", to: "2026-12-20" });
+  assert.deepEqual(costStep(costPeriod("day", "2026-03-01"), -1), { kind: "day", from: "2026-02-28", to: "2026-02-28" });
+});
+
+test("the page asks the server for exactly the chosen period, and all time is the plain route", () => {
+  // Fails if a period is sent as anything but its own two UTC days, which the server would answer
+  // as a different period (or refuse).
+  assert.equal(costQuery(WEEK_P), "?from=2026-12-07&to=2026-12-13");
+  assert.equal(costQuery(costPeriod("all")), "");
+});
+
+test("today is the owner's own date, not Greenwich's", () => {
+  // 02:00 UTC on 11 Dec is still the evening of 10 Dec eight hours west (offset +480).
+  const t = Date.parse("2026-12-11T02:00:00Z");
+  assert.equal(costLocalDay(t, 480), "2026-12-10");
+  assert.equal(costLocalDay(t, -60), "2026-12-11");
+});
+
+test("a period is labelled in words, with a year only where it is not this one", () => {
+  assert.equal(costLabel(WEEK_P, 2026), "7–13 Dec");
+  assert.equal(costLabel(costPeriod("day", "2026-12-09"), 2026), "Wed 9 Dec");
+  assert.equal(costLabel(costPeriod("day", "2025-12-09"), 2026), "Tue 9 Dec 2025");
+  assert.equal(costLabel(costPeriod("month", "2026-12-09"), 2026), "December 2026");
+  assert.equal(costLabel(costPeriod("all")), "All time");
+});
+
+test("a period holding today is running, with the days begun", () => {
+  assert.deepEqual(costRunning(WEEK_P, TODAY), { state: "running", daysIn: 4, days: 7 });
+  assert.deepEqual(costRunning(costStep(WEEK_P, -1), TODAY), { state: "past", daysIn: 7, days: 7 });
+  assert.equal(costRunning(costStep(WEEK_P, 1), TODAY).state, "future");
+});
+
+test("the chart is the chosen kind's periods ending at today's, and lights the chosen one", () => {
+  const bars = costBars(ALL, costStep(WEEK_P, -1), TODAY);
+  assert.equal(bars.length, 12);
+  assert.equal(bars[11].from, "2026-12-07");
+  assert.equal(bars[11].cost, 100);
+  assert.equal(bars[11].running, true);
+  // Fails if the bar's cost is not the sum of its own seven days, or the wrong bar is lit.
+  assert.equal(bars[10].from, "2026-11-30");
+  assert.equal(bars[10].cost, 200);
+  assert.deepEqual(bars.filter(b => b.on).map(b => b.from), ["2026-11-30"]);
+  // A period further back than the chart reaches moves the chart to it.
+  const far = costBars(ALL, costPeriod("week", "2025-06-04"), TODAY);
+  assert.equal(far[11].from, "2025-06-02");
+  assert.ok(far[11].on);
+  // All time is every month from the first with spend, and lights none.
+  const months = costBars(ALL, costPeriod("all"), TODAY);
+  assert.deepEqual(months.map(b => [b.label, b.cost]), [["Nov", 50], ["Dec", 250]]);
+  assert.equal(months.filter(b => b.on).length, 0);
+});
+
+test("a running week is set against the same days of the week before, and its whole", () => {
+  // This week Mon–Thu: 60 + 40 = 100. Last week Mon–Thu: 50 + 30 + 20 = 100, in full 200.
+  // Fails if the comparison takes last week whole (it would say −50%).
+  const c = costCompare(ALL, WEEK_P, TODAY);
+  assert.equal(c.title, "Against last week");
+  assert.equal(c.value, "0%");
+  assert.equal(c.note, "Last week was $100.00 by its Thursday, $200.00 in full.");
+  // A past week against its whole predecessor.
+  const past = costCompare(ALL, costStep(WEEK_P, -1), TODAY);
+  assert.equal(past.value, "—");
+  assert.equal(past.note, "Last week spent nothing.");
+  const day = costCompare(ALL, costPeriod("day", "2026-12-01"), TODAY);
+  assert.deepEqual([day.title, day.value, day.note], ["Against the day before", "−40%", "The day before was $50.00."]);
+  assert.equal(costCompare(ALL, costPeriod("all"), TODAY), null);
+});
+
+test("boxes are the period's, with their repo from its cells, active days of the days so far, and their models", () => {
+  const { rows, idle } = costBoxes(WEEK, ALL, WEEK_P, TODAY);
+  // Fails if the payload's order is trusted over the cost.
+  assert.deepEqual(rows.map(r => r.name), ["a-box", "b-box"]);
+  assert.equal(rows[0].repo, "alpha");
+  assert.equal(rows[1].repo, "beta");
+  assert.equal(rows[0].active, "2 of 4 days");
+  assert.equal(rows[1].mix, "opus-5 $45.00 · haiku-5 $5.00");
+  // A box the fleet knows that spent nothing in the period is named, not dropped silently.
+  assert.deepEqual(idle, ["old-box"]);
+  assert.deepEqual(costBoxes(WEEK, ALL, costPeriod("all"), TODAY).idle, []);
+});
+
+test("repos are summed from the box cells, skein's own calls left to their own section", () => {
+  const r = costRepos(WEEK);
+  // alpha 40 + 10.5, beta 20, a box no repo claims 30; the S9 call (1) is in no repo.
+  assert.deepEqual(r.map(x => [x.repo, x.cost]), [["alpha", 50.5], ["no repo", 30], ["beta", 20]]);
+  assert.equal(r[0].share, "50.50%");
+});
+
+test("models are the period's, most expensive first, an unpriced one said as unpriced", () => {
+  const m = costModels(WEEK);
+  assert.deepEqual(m.map(x => x.model), ["opus-5", "haiku-5", "future-6"]);
+  assert.equal(m[2].priced, false);
+});
+
+test("the token mix is four shares of the period's tokens", () => {
+  const mix = costTokenMix(WEEK);
+  assert.deepEqual(mix.map(x => [x.key, x.share]), [["cache_read", "90.00%"], ["cache_write", "6.00%"], ["output", "3.00%"], ["input", "1.00%"]]);
+});
+
+test("the days of a running week are listed up to today, a day with no spend at zero", () => {
+  const d = costDays(WEEK, WEEK_P, TODAY);
+  // Fails if a day with no spend is left out (8 Dec), or a day not yet begun is listed.
+  assert.deepEqual(d.rows.map(r => [r.label, r.cost]), [["Mon 7 Dec", 60], ["Tue 8 Dec", 0], ["Wed 9 Dec", 40], ["Thu 10 Dec", 0]]);
+  assert.equal(d.rows[0].mix, "a-box $40.00 · b-box $20.00");
+  assert.equal(d.ahead, 3);
+  assert.deepEqual(costDays(WEEK, costPeriod("day", TODAY), TODAY).rows, []);
+});
+
+test("skein's own calls name each site, and the per-reading figure says it is about old readings", () => {
+  const o = costOwn(WEEK, ALL, WEEK_P);
+  assert.equal(o.rows[0].words, "summarising what a box just did");
+  // No reading ended this week, and the page says so and says why: readings no longer run.
+  // Fails if the history caveat is dropped, or the day of the last reading is not the last dated one.
+  assert.deepEqual(o.lines, [
+    "No pull-request reading ended in this period.",
+    "skein no longer reads pull requests, so this is about readings it made before that, the last on 2026-09-20. It is not a current cost.",
+  ]);
+  const sep = { ...WEEK, own: { ...WEEK.own, readings: { finished: 4, unfinished: 1, undated: 0, cost: 20, per_finished: 5, tokens_per_finished: 2000 } } };
+  const lines = costOwn(sep, ALL, costPeriod("month", "2026-09-01")).lines;
+  assert.equal(lines[0], "$5.00 per completed pull-request reading · 2.0K tokens (4 readings; 1 that did not finish are counted in).");
+  assert.match(lines[1], /^skein no longer reads pull requests/);
+  // Undated readings: the server gives no figure for a period, and the page says why.
+  const undated = { ...WEEK, own: { ...WEEK.own, readings: { finished: 0, unfinished: 0, undated: 3, per_finished: null } } };
+  assert.match(costOwn(undated, ALL, WEEK_P).lines[0], /cannot say what a pull-request reading cost in this period: 3 readings have no date/);
+  // A fleet that never had a reading has no reading lines at all.
+  const never = { ...ALL, own: { readings: { finished: 0, unfinished: 0 } }, reading_days: [] };
+  assert.deepEqual(costOwn(WEEK, never, WEEK_P).lines, []);
 });
