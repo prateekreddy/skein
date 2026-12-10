@@ -185,6 +185,12 @@ const BROWSER_SUITES: [&str; 26] = [
     // the box's inbox, a key that denies, the item as a panel over the list in a narrow window, and
     // the calm page with what was answered today (SKEIN-1589).
     "next-inbox",
+    // A repo at /next: its page with only its own boxes and what each has not pushed, its settings
+    // saved alone with when each applies and a restart for the boxes still on old caches, Remove
+    // armed only by the typed name and refused by the real route without it, and the add dialog
+    // listing an identity's repos, adding one, and carrying on after a failed clone without making
+    // the repository twice (SKEIN-1604, SKEIN-1603).
+    "next-repo",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts
