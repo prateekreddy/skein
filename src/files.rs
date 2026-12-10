@@ -619,7 +619,7 @@ mod tests {
                 .arg("-c")
                 .arg(listing_script(Scope::Box, rel))
                 .current_dir(&*dir)
-                .env("HOME", "/home/someone")
+                .env("HOME", "/home/agent")
                 .output()
                 .expect("sh");
             String::from_utf8_lossy(&out.stdout).into_owned()
@@ -633,7 +633,7 @@ mod tests {
         let places = root
             .places
             .expect("a whole-box listing says where HOME and the checkout are");
-        assert_eq!(places.home, "home/someone");
+        assert_eq!(places.home, "home/agent");
         let here = fs::canonicalize(&*dir).unwrap();
         assert_eq!(
             places.checkout,
