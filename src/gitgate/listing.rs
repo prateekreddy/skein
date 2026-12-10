@@ -33,8 +33,12 @@ pub struct Reachable {
     /// Whether the credential below may push to it. A repository a token can only read is listed
     /// too, so the dialog can say "read only" rather than leave it out unexplained.
     pub push: bool,
-    /// The credential that reached it, by id: a stored token's, or [`APP_CREDENTIAL_ID`].
+    /// The credential that reached it, by id: a stored token's, or [`APP_CREDENTIAL_ID`]. Where
+    /// more than one did, the one [`merged`] kept, which is the one the add reuses.
     pub credential: String,
+    /// Every credential that reached it, by id, `credential` first: a repository both the App and
+    /// a token reach is the token's to be ticked for too, which `credential` alone cannot say.
+    pub credentials: Vec<String>,
     /// The HTTPS URL the add clones.
     pub clone_url: String,
 }
@@ -49,6 +53,10 @@ pub struct Listing {
     pub notes: Vec<String>,
     /// Whether some credential reached more than [`PAGES`] pages, so the list is not all of it.
     pub cut: bool,
+    /// For each stored token GitHub has more repositories for than were asked, the page of 100 to
+    /// ask for next ([`credential_repos`]). The App is not paged here: its repositories are chosen
+    /// where it is installed, and none is ticked on it.
+    pub more: std::collections::BTreeMap<String, usize>,
 }
 
 /// The repositories identity `id` can reach, asked of GitHub now. Network calls: one per page per
@@ -90,6 +98,9 @@ pub fn identity_repos(id: &str) -> Result<Listing, String> {
             Ok((repos, cut)) => {
                 found.extend(repos);
                 listing.cut |= cut;
+                if cut {
+                    listing.more.insert(c.id.clone(), PAGES + 1);
+                }
             }
             Err(why) => listing
                 .notes
@@ -100,13 +111,23 @@ pub fn identity_repos(id: &str) -> Result<Listing, String> {
     Ok(listing)
 }
 
-/// Each repository once, the better reach kept, most recently pushed first.
+/// Each repository once, the better reach kept, most recently pushed first, naming every
+/// credential that reached it.
 fn merged(found: Vec<Reachable>) -> Vec<Reachable> {
     let mut out: Vec<Reachable> = Vec::new();
     for r in found {
         match out.iter_mut().find(|o| same_repo(&o.slug, &r.slug)) {
-            Some(o) if r.push && !o.push => *o = r,
-            Some(_) => {}
+            Some(o) => {
+                let mut all = std::mem::take(&mut o.credentials);
+                if r.push && !o.push {
+                    all.retain(|c| *c != r.credential);
+                    all.insert(0, r.credential.clone());
+                    *o = r;
+                } else if !all.contains(&r.credential) {
+                    all.push(r.credential.clone());
+                }
+                o.credentials = all;
+            }
             None => out.push(r),
         }
     }
@@ -152,25 +173,87 @@ fn reachable(v: &serde_json::Value, credential: &str, push: Option<bool>) -> Opt
         pushed_at: text("pushed_at"),
         push,
         credential: credential.to_string(),
+        credentials: vec![credential.to_string()],
         clone_url,
     })
 }
 
 /// What a token reaches: `GET /user/repos`, a page at a time.
 fn token_repos(token: &Secret, credential: &str) -> Result<(Vec<Reachable>, bool), String> {
-    let within = std::time::Duration::from_secs(15);
     let mut out = Vec::new();
     for page in 1..=PAGES {
-        let path = format!("/user/repos?per_page=100&sort=pushed&page={page}");
-        let (listed, _) = crate::github::get_json_and_headers(&path, token, within)?;
-        let rows = listed.as_array().cloned().unwrap_or_default();
-        let full = rows.len() == 100;
-        out.extend(rows.iter().filter_map(|v| reachable(v, credential, None)));
+        let (rows, full) = token_page(token, credential, page)?;
+        out.extend(rows);
         if !full {
             return Ok((out, false));
         }
     }
     Ok((out, true))
+}
+
+/// Page `page` of 100 of `GET /user/repos` for a token, and whether it was full, so GitHub may
+/// have another.
+fn token_page(
+    token: &Secret,
+    credential: &str,
+    page: usize,
+) -> Result<(Vec<Reachable>, bool), String> {
+    let within = std::time::Duration::from_secs(15);
+    let path = format!("/user/repos?per_page=100&sort=pushed&page={page}");
+    let (listed, _) = crate::github::get_json_and_headers(&path, token, within)?;
+    let rows = listed.as_array().cloned().unwrap_or_default();
+    let full = rows.len() == 100;
+    let out = rows
+        .iter()
+        .filter_map(|v| reachable(v, credential, None))
+        .collect();
+    Ok((out, full))
+}
+
+/// The most pages of 100 one token is asked for, one press at a time: ten thousand repositories.
+const MOST_PAGES: usize = 100;
+
+/// **One more page of what stored token `credential` of identity `id` reaches**, for the
+/// identities page's list of that token's repos when [`identity_repos`] said there was more
+/// ([`Listing::more`], SKEIN-1669). One request, page `page` of 100, asked of GitHub now; `more`
+/// names the page after it when this one was full.
+pub fn credential_repos(id: &str, credential: &str, page: usize) -> Result<Listing, String> {
+    let ids = load_identities()?;
+    let Some(identity) = ids.identities.iter().find(|i| i.id == id) else {
+        return Err(format!("there is no GitHub identity called {id:?}"));
+    };
+    let Some(c) = identity
+        .credentials
+        .iter()
+        .find(|c| c.id == credential && is_write_token(c))
+    else {
+        return Err(format!(
+            "{} holds no stored token called {credential:?}",
+            identity.name
+        ));
+    };
+    if !(1..=MOST_PAGES).contains(&page) {
+        return Err(format!("page {page} is not one skein asks GitHub for"));
+    }
+    let Some(token) = crate::secret::read(&credential_token_path(&c.id))
+        .ok()
+        .flatten()
+    else {
+        return Err(format!(
+            "the token {} has no token stored any more, so it was not asked",
+            c.label
+        ));
+    };
+    let (repos, full) = token_page(&token, &c.id, page)?;
+    let mut listing = Listing {
+        repos: merged(repos),
+        cut: full,
+        ..Listing::default()
+    };
+    if full && page < MOST_PAGES {
+        listing.more.insert(c.id.clone(), page + 1);
+    }
+    Ok(listing)
 }
 
 /// What the GitHub App reaches: every installation's repositories, asked with a read-only token
@@ -327,8 +410,9 @@ mod tests {
     use super::*;
 
     /// A GitHub that answers each `(method, path)` it was told, writes down every request as
-    /// `"METHOD /path?query"`, and answers anything else 404. Query strings are not matched, so one
-    /// answer serves every page of a listing unless a test says otherwise by path.
+    /// `"METHOD /path?query"`, and answers anything else 404. A path told without a query serves
+    /// every query, so one answer serves every page of a listing; one told with its query serves
+    /// that query alone, and is told first.
     struct Github {
         url: String,
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -353,7 +437,7 @@ mod tests {
                     a.lock().unwrap().push(format!("{method} {url}"));
                     let (status, body) = routes
                         .iter()
-                        .find(|(m, p, ..)| *m == method && *p == path)
+                        .find(|(m, p, ..)| *m == method && (*p == path || *p == url))
                         .map(|(_, _, s, b)| (*s, b.clone()))
                         .unwrap_or((404, r#"{"message":"Not Found"}"#.into()));
                     let _ = stream.write_all(
@@ -448,6 +532,83 @@ mod tests {
         assert!(!got.cut);
         assert!(api.asked().iter().all(|a| a.starts_with("GET /user/repos")));
         assert!(identity_repos("nobody").unwrap_err().contains("nobody"));
+    }
+
+    /// **A repository two of the identity's credentials reach names both**, so the identities
+    /// page offers it for ticking on each, not only on the one the add would reuse (SKEIN-1669).
+    ///
+    /// What fails it: [`merged`] keeping only the credential it kept (`credentials` is `["t1"]`).
+    #[test]
+    fn a_repository_two_credentials_reach_names_both() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        identity_holding(&home, &[("t1", "fine_grained"), ("t2", "fine_grained")]);
+        let listing = r#"[{"full_name":"w/both","pushed_at":"2026-12-01T00:00:00Z","permissions":{"push":true}}]"#;
+        let api = Github::start(vec![("GET", "/user/repos", 200, listing.to_string())]);
+        env.set("SKEIN_GITHUB_API", &api.url);
+        let got = identity_repos("work").unwrap();
+        assert_eq!(got.repos.len(), 1, "{got:?}");
+        assert_eq!(got.repos[0].credential, "t1");
+        assert_eq!(got.repos[0].credentials, ["t1", "t2"]);
+    }
+
+    /// **A token that reaches more than three pages says which page to ask for next, and that
+    /// page is one request for that token alone, which says whether there is another**
+    /// (SKEIN-1669).
+    ///
+    /// What fails it: `more` not set when the third page is full (it is empty); the page asked
+    /// not being the one named (the request is not `page=4`); a page that was not full still
+    /// naming a next one; a credential the identity does not hold, or page 0, being asked.
+    #[test]
+    fn a_tokens_list_past_three_pages_is_asked_for_one_page_at_a_time() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        identity_holding(&home, &[("t1", "fine_grained")]);
+        let full: Vec<String> = (0..100)
+            .map(|n| format!(r#"{{"full_name":"w/r{n}","permissions":{{"push":true}}}}"#))
+            .collect();
+        let full = format!("[{}]", full.join(","));
+        let last = r#"[{"full_name":"w/last","permissions":{"push":true}}]"#;
+        let api = Github::start(vec![
+            (
+                "GET",
+                "/user/repos?per_page=100&sort=pushed&page=4",
+                200,
+                last.to_string(),
+            ),
+            ("GET", "/user/repos", 200, full),
+        ]);
+        env.set("SKEIN_GITHUB_API", &api.url);
+
+        let first = identity_repos("work").unwrap();
+        assert!(first.cut);
+        assert_eq!(
+            first.more,
+            std::collections::BTreeMap::from([("t1".to_string(), 4)]),
+            "{:?}",
+            first.more
+        );
+        assert_eq!(api.asked().len(), 3);
+
+        let next = credential_repos("work", "t1", 4).unwrap();
+        assert_eq!(
+            api.asked()[3..],
+            ["GET /user/repos?per_page=100&sort=pushed&page=4"]
+        );
+        let slugs: Vec<&str> = next.repos.iter().map(|r| r.slug.as_str()).collect();
+        assert_eq!(slugs, ["w/last"]);
+        assert_eq!(next.repos[0].credentials, ["t1"]);
+        assert!(next.more.is_empty() && !next.cut, "{next:?}");
+
+        let fifth = credential_repos("work", "t1", 5).unwrap();
+        assert_eq!(fifth.repos.len(), 100);
+        assert_eq!(fifth.more.get("t1"), Some(&6));
+
+        let asked = api.asked().len();
+        assert!(credential_repos("work", "nope", 4).is_err());
+        assert!(credential_repos("work", "t1", 0).is_err());
+        assert!(credential_repos("nobody", "t1", 4).is_err());
+        assert_eq!(api.asked().len(), asked, "GitHub was asked for a refusal");
     }
 
     /// **A new repository is made with a classic token first, under the organisation when one is

@@ -57,6 +57,11 @@
 // - `idsSend` not reading the `x-skein-sso-url` header: "the address GitHub gives for authorising a
 //   token is a link the owner opens, and the page never asks for it".
 // - `idnSsoUrl` passing any address: "an address that is not on github.com is never a link".
+// - `idsMore` asking the identity's whole listing again instead of the page named (`credential` left
+//   off), and `idnTicks` ignoring `credentials`: "a token GitHub has more repos for asks for the
+//   next page of that token alone".
+// - the SSO note left saying Replace token is the only way to ask again (SKEIN-1688): "the address
+//   GitHub gives for authorising a token is a link the owner opens, and the page never asks for it".
 // - `saveView` forgetting the setting: "a reload comes back to the identities, and a repo's name
 //   there opens its page".
 //
@@ -198,16 +203,26 @@ await page.route("**/api/fleet/git-credentials/*", async route => {
   route.fulfill({ response: real });
 });
 const listed = [];
+const morePages = [];    // each `credential=…&page=…` the page asked, as "<credential> <page>"
 await page.route("**/api/github/repos*", route => {
-  const id = new URL(route.request().url()).searchParams.get("identity");
+  const q = new URL(route.request().url()).searchParams;
+  const id = q.get("identity");
+  if (q.has("credential")) {
+    morePages.push(`${q.get("credential")} ${q.get("page")}`);
+    // One more page for infra-pat alone: a repo only it reaches, and one the App reached first.
+    return route.fulfill(json({ repos: [
+      { slug: "acme/far", visibility: "private", pushed_at: "", push: true, credential: "infra-pat", credentials: ["infra-pat"], clone_url: "" },
+      { slug: "acme/both", visibility: "private", pushed_at: "", push: true, credential: "app", credentials: ["app", "infra-pat"], clone_url: "" },
+    ], notes: [], cut: false, more: {} }));
+  }
   listed.push(id);
-  if (id !== "work") return route.fulfill(json({ repos: [], notes: [], cut: false }));
+  if (id !== "work") return route.fulfill(json({ repos: [], notes: [], cut: false, more: {} }));
   route.fulfill(json({ repos: [
     ...Array.from({ length: 28 }, (_, i) => ({ slug: `acme/r${String(i).padStart(2, "0")}`, visibility: "private", pushed_at: "", push: true, credential: "work-pat", clone_url: "" })),
     { slug: "acme/web", visibility: "private", pushed_at: "", push: true, credential: "work-pat", clone_url: "" },
     { slug: "acme/handbook", visibility: "private", pushed_at: "", push: false, credential: "work-pat", clone_url: "" },
     { slug: "acme/alpha", visibility: "private", pushed_at: "", push: true, credential: "work-pat", clone_url: "" },
-  ], notes: [], cut: false }));
+  ], notes: [], cut: true, more: { "infra-pat": 4 } }));
 });
 let probes = 0;
 await page.route("**/api/fleet/git-probe", route => {
@@ -395,7 +410,7 @@ await check("the address GitHub gives for authorising a token is a link the owne
   if (!(await until(async () => (await kept.count()) === 1))) throw new Error("the token's own line has no link");
   if (await kept.getAttribute("href") !== SSO_URL) throw new Error(`its link goes to ${await kept.getAttribute("href")}`);
   if (await text('[data-cred="infra-pat"] .idstate') !== "Authorise it for acme") throw new Error(`its state reads ${await text('[data-cred="infra-pat"] .idstate')}`);
-  if (!(await text('[data-cred="infra-pat"] .idsso')).includes("Replace token with the same token has skein ask GitHub again.")) throw new Error(`beside it: ${await text('[data-cred="infra-pat"] .idsso')}`);
+  if (!(await until(async () => (await text('[data-cred="infra-pat"] .idsso')).includes("Once it is authorised, this line clears on its own: skein asks GitHub again every twenty minutes")))) throw new Error(`beside it: ${await text('[data-cred="infra-pat"] .idsso')}`);
   await page.waitForTimeout(300);
   if (toGithub.length) throw new Error(`the page asked GitHub itself: ${toGithub.join(", ")}`);
 });
@@ -594,6 +609,23 @@ await check("Change moves a repo to another identity through the real route", as
   if (!(await until(async () => (await said("move:alpha")).startsWith("alpha now uses Client A.")))) throw new Error(`it says ${await said("move:alpha")}`);
   if (!(await until(async () => (await text('#idsuses [data-use="alpha"] .idwhoo')) === "Client A · nothing ticked"))) throw new Error(`alpha reads ${await text('#idsuses [data-use="alpha"]')}`);
   if (!(await text('#idsuses [data-use="beta"] .idwhoo')).startsWith("Day job")) throw new Error("beta moved too");
+});
+// Last before the reload, which drops what it adds: the repos it lists would be offered by every
+// later check that lists what the identity reaches.
+await check("a token GitHub has more repos for asks for the next page of that token alone", async () => {
+  if (!(await page.locator('#identities [data-open="work"]').count())) await page.locator('#identities [data-identity="work"]').click();
+  const infra = '[data-ticks="infra-pat"]';
+  const more = `${infra} [data-more="infra-pat"] [data-ids="more"]`;
+  if (!(await until(async () => (await page.locator(more).count()) === 1))) throw new Error("infra-pat's list does not offer more");
+  if (await page.locator('[data-ticks]:not([data-ticks="infra-pat"]) [data-more]').count()) throw new Error("a token GitHub said nothing more of offers more");
+  if (await page.locator(`${infra} [data-tick="acme/far"]`).count()) throw new Error("acme/far is listed before it was asked for");
+  await page.locator(more).click();
+  if (!(await until(async () => (await page.locator(`${infra} [data-tick="acme/far"]`).count()) === 1))) throw new Error(`acme/far was not listed: asked ${JSON.stringify(morePages)}`);
+  if (JSON.stringify(morePages) !== JSON.stringify(["infra-pat 4"])) throw new Error(`it asked ${JSON.stringify(morePages)}`);
+  if (await page.locator(`${infra} [data-tick="acme/both"]`).count() !== 1) throw new Error("a repo the App reached too is not offered on the token");
+  if (await page.locator('[data-ticks]:not([data-ticks="infra-pat"]) [data-tick="acme/far"]').count()) throw new Error("the page was put under another token");
+  if (!(await until(async () => (await page.locator(more).count()) === 0))) throw new Error("it still offers more after GitHub said there is none");
+  if (toGithub.length) throw new Error(`the page asked GitHub itself: ${toGithub.join(", ")}`);
 });
 await check("a reload comes back to the identities, and a repo's name there opens its page", async () => {
   await page.reload({ waitUntil: "domcontentloaded" });

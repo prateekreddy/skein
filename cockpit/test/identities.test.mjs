@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnOrgToAuthorise, idnProbe,
   idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
-  IDN_WARN_DAYS, idnExpiryAt, idnExpiryOf, idnSsoLink, idnSsoUrl,
+  IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl,
 } from "../src/identities.mjs";
 
 // The shapes are `GET /api/fleet/git-grants`'s. No token is in it, and none is in this file.
@@ -78,6 +78,8 @@ test("a credential says what state it is in, and only a token can be replaced, r
   const refused = idnCredential({ id: "t", kind: "fine_grained", repos: ["a/b"] }, { has_token: true, turned_down: "GitHub rejected it for a/b (401: Bad credentials)" });
   assert.equal(refused.state, "Refused by GitHub");
   assert.match(refused.says, /Bad credentials/);
+  // Broken by: the line not saying the server asks again (SKEIN-1688).
+  assert.ok(refused.says.endsWith(` ${IDN_ASKS_AGAIN}`), refused.says);
   assert.equal(idnCredential({ id: "read", kind: "fine_grained", repos: [], reads_only: true }, null).token, false);
 });
 
@@ -361,7 +363,8 @@ test("a single sign-on refusal with GitHub's address is a link naming the organi
   const fresh = idnSsoLink(SAML, SSO, "2026-12-10T11:30:00Z", NOW);
   assert.equal(fresh.href, SSO);
   assert.equal(fresh.text, "Authorise it for acme on GitHub");
-  assert.equal(fresh.note, "Once it is authorised, or if the link has stopped working, Replace token with the same token has skein ask GitHub again.");
+  // The server asks again on its tick (SKEIN-1688), so the line says it clears without a press.
+  assert.equal(fresh.note, "Once it is authorised, this line clears on its own: skein asks GitHub again every twenty minutes for the first hour and then less often, at most six hours apart, with a new link each time GitHub still refuses it. Replace token with the same token asks at once.");
   // GitHub's links for this run out: one given more than an hour ago says so. The hour is exact.
   assert.equal(idnSsoLink(SAML, SSO, "2026-12-10T11:00:00Z", NOW).note, fresh.note);
   assert.match(idnSsoLink(SAML, SSO, "2026-12-10T10:59:59Z", NOW).note, /^GitHub gave this link more than an hour ago/);
@@ -379,8 +382,33 @@ test("a single sign-on refusal with GitHub's address is a link naming the organi
   const line = idnCredential(c, d, NOW);
   assert.deepEqual([line.state, line.tone, line.link.href], ["Authorise it for acme", "bad", SSO]);
   assert.match(line.says, /GitHub gave the link below/);
+  assert.ok(!line.says.includes(IDN_ASKS_AGAIN), "said once, beside the link, not twice");
   const bare = idnCredential(c, { ...d, sso_url: "" }, NOW);
   assert.equal(bare.link, null);
   assert.match(bare.says, /choose Configure SSO beside it/);
   assert.equal(idnCredential(c, { ...d, turned_down: "", sso_url: SSO }, NOW).link, null, "no refusal, no link");
+});
+
+// Broken by: `credentials` ignored, so a repo the App reached first is not this token's to tick;
+// `idnMore` reading a page that is not a whole number; `idnWithMore` dropping a repo already
+// listed, listing one twice, or keeping the page to ask for after the last one (SKEIN-1669).
+test("a token's list names every repo it reaches, and asks GitHub for more one page at a time", () => {
+  const c = { id: "work-pat", kind: "fine_grained", repos: [] };
+  const listing = { repos: [{ slug: "acme/both", push: true, credential: "app", credentials: ["app", "work-pat"] }], notes: [], cut: true, more: { "work-pat": 4 } };
+  assert.deepEqual(idnTicks(c, { has_token: true }, listing, [], [], "", 0).rows.map(r => r.slug), ["acme/both"]);
+  assert.deepEqual(idnTicks({ ...c, id: "infra-pat" }, { has_token: true }, listing, [], [], "", 0).rows, []);
+
+  assert.equal(idnMore(listing, "work-pat"), 4);
+  assert.equal(idnMore(listing, "infra-pat"), 0);
+  assert.equal(idnMore({ more: { "work-pat": "4" } }, "work-pat"), 0);
+  assert.equal(idnMore(null, "work-pat"), 0);
+
+  const got = { repos: [{ slug: "ACME/both", push: true, credential: "work-pat", credentials: ["work-pat"] }, { slug: "acme/far", push: true, credential: "work-pat", credentials: ["work-pat"] }], more: { "work-pat": 5 } };
+  const next = idnWithMore(listing, "work-pat", got);
+  assert.deepEqual(next.repos.map(r => [r.slug, r.credentials]), [["acme/both", ["app", "work-pat"]], ["acme/far", ["work-pat"]]]);
+  assert.equal(idnMore(next, "work-pat"), 5);
+  assert.deepEqual(listing.more, { "work-pat": 4 }, "the listing it was given is not changed");
+  const last = idnWithMore(next, "work-pat", { repos: [], more: {} });
+  assert.equal(idnMore(last, "work-pat"), 0);
+  assert.equal(last.repos.length, 2);
 });
