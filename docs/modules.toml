@@ -372,10 +372,13 @@ depends_on = ["boxfile", "fleet", "mailbox", "place", "substrate", "util"]
 depends_on = ["answer", "place", "sbx", "source", "util"]
 
 [current.box_rules]
-# A box's standing rules, read where they are kept: inside the box, through `place`'s crossing
-# (the one `settings` uses for the box's own config). `sbx` for the box's name check, `util` for
-# the shell quoting. Read-only, and nothing below it depends on it.
-depends_on = ["place", "sbx", "util"]
+# A box's standing rules, two logs (SKEIN-1614): the box's own, read inside the box through
+# `place`'s crossing (the one `settings` uses for the box's own config), and the owner's, kept on
+# the host beside the box's state (`fleet::box_state`, and `box_state_root` to fan a repo-wide rule
+# out to every box of the repo). `config` for skein's home, where repo-wide rules and their lock
+# live; `repos` for which repo a box is of. `sbx` for the box's name check, `util` for the shell
+# quoting. Nothing below it depends on it.
+depends_on = ["config", "fleet", "place", "repos", "sbx", "util"]
 
 [current.permask]
 # A box's permission prompt, offered in the Inbox (SKEIN-1592). `boxfile` and `asks` to read the
