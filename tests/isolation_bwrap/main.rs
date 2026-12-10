@@ -48,6 +48,7 @@ mod path;
 mod private;
 mod repocache;
 mod requests;
+mod rules;
 mod signals;
 mod startscripts;
 

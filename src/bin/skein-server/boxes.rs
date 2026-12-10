@@ -777,8 +777,8 @@ pub(super) async fn api_clean(Path(name): Path<String>, Json(r): Json<CleanReq>)
     }
 }
 
-/// The box's own standing rules (SKEIN-1593): the file the keeper re-reads into every compaction,
-/// read inside the box. Read-only until phase 4.
+/// A box's standing rules (SKEIN-1614): every rule with who set it, its state and its history,
+/// and the box's asks to change the owner's — `box_rules::BoxRules`.
 pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
@@ -786,6 +786,25 @@ pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
     match tokio::task::spawn_blocking(move || skein::box_rules::read_box_rules(&name)).await {
         Ok(Ok(rules)) => Json(rules).into_response(),
         Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// The owner's change to a box's rules — add, edit, retract, merge, or an answer to the box's ask
+/// (`box_rules::Change`) — answered with the rules after it, or the reason it was refused.
+pub(super) async fn api_change_box_rules(
+    Path(name): Path<String>,
+    Json(change): Json<skein::box_rules::Change>,
+) -> Response {
+    if !skein::util::valid_name(&name) {
+        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+    }
+    let done =
+        tokio::task::spawn_blocking(move || skein::box_rules::change_box_rules(&name, &change))
+            .await;
+    match done {
+        Ok(Ok(rules)) => Json(rules).into_response(),
+        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
