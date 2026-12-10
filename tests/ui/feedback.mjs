@@ -7,9 +7,9 @@
 //   Questions and Package requests, and "could not load diff" in Diff. `refused` (boot.js) is the
 //   one reader now. And Files showed a blank pane while it loaded, where Diff said it was asking.
 // * **Where an error is said** (SKEIN-1265, SKEIN-1245). A failure went into a toast that hid
-//   after 3.5 seconds and, at several call sites, was cut to its first line. An error — and the
-//   agent-CLI update's several-line report — is a notice now (`notice`, boot.js), which keeps
-//   every line and stays until it is closed.
+//   after 3.5 seconds and, at several call sites, was cut to its first line. An error is a notice
+//   now (`notice`, boot.js), which keeps every line and stays until it is closed. The agent-CLI
+//   update's report that SKEIN-1245 was about went with the update itself (SKEIN-1655).
 // * **A second click** (SKEIN-1296). "Send answer" and "Approve & install" stayed live while their
 //   request was in flight, and a double click sent it twice; an approval installs fleet-wide.
 // * **A refusal taken for success** (SKEIN-1266). New box launched with defaults when the server
@@ -452,27 +452,6 @@ await check("a refused save is said in a notice that keeps every line and outliv
   } finally {
     await page.unroute("**/api/settings");
     await page.evaluate(() => discardSettings());
-  }
-});
-
-// The agent-CLI update's report (SKEIN-1245). Fails if `pressUpdateAgents` toasts it again: no
-// notice, or one line, or gone after 3.5 seconds.
-await check("the agent-CLI update's report stays on screen, one line per CLI, until closed", async () => {
-  await closeEverything();
-  const text = "claude: 2.1.0 -> 2.1.4\ncodex: 0.9.1 (already current)\nboxes pick the new one up at their next restart";
-  await page.route("**/api/update-agents", r => r.fulfill({ json: { ok: true, text } }));
-  try {
-    await page.evaluate(() => {
-      const b = document.createElement("button"); b.id = "skein-test-upd"; document.body.append(b);
-      return pressUpdateAgents(b);
-    });
-    await page.waitForTimeout(4000);
-    const n = await noticeNow();
-    if (!n || n.kind !== "report" || n.text !== text || n.lines < 3) throw new Error(`notice ${JSON.stringify(n)}`);
-    await page.locator("#notice .x").click();
-  } finally {
-    await page.unroute("**/api/update-agents");
-    await page.evaluate(() => document.getElementById("skein-test-upd")?.remove());
   }
 });
 

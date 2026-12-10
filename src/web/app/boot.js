@@ -823,9 +823,8 @@ function updatePaneOpen() {
 async function loadUpdate(again) {
   const box = document.getElementById("set-update");
   if (!box) return;
-  // The boxes still on an old agent CLI: asked once per opening, not on the re-read below, because
-  // it asks every running box when its agent started.
-  if (!again) { loadAgentsBehind(); loadVersions(); }
+  // The fleet's versions: asked once per opening, not on the re-read below.
+  if (!again) loadVersions();
   if (!updateState) box.innerHTML = `<div class="set-note">reading…</div>`;
   try {
     updateState = await fetch("/api/update").then(r => r.json());
@@ -878,7 +877,7 @@ function renderUpdate() {
   };
   const pill = document.getElementById("set-updn");
   // The nav pill counts what a press would change, so the number is the same claim the button is.
-  const waiting = (u.behind ? 1 : 0) + (updateState.runtimes || []).length;
+  const waiting = u.behind ? 1 : 0;
   if (pill) pill.textContent = waiting ? String(waiting) : "";
 
   box.innerHTML = `
@@ -899,8 +898,6 @@ function renderUpdate() {
     ${updateEnded === "cancelled" && !updateState.running ? `<div class="set-note warn" id="upd-ended">${esc(UPDATE_WORDS.cancelledNote)}</div>` : ""}
     <div id="upd-stall" class="set-note warn" hidden></div>
     <pre id="upd-log" class="set-log" ${updateState.running || updateSaw ? "" : "hidden"}>${esc(updateSaw)}</pre>
-    ${renderRuntimeUpdates(updateState.runtimes || [])}
-    <div id="upd-agents">${agentsBehindHtml()}</div>
     <div id="upd-versions">${versionsHtml()}</div>`;
   renderUpdateStall();
   // Redrawn from the saved text, so put the reader back at the end — the stall notice points at the
@@ -1078,146 +1075,10 @@ async function pressCancelUpdate(btn) {
   // would read the same bytes twice into the log.
 }
 
-// The agent CLIs, in the pane instead of the bar. Both versions, because "an update is available"
-// is not checkable and `1.2.3 -> 1.2.9` is.
-function renderRuntimeUpdates(updates) {
-  if (!updates.length) return `<div class="set-note">the fleet's agent CLIs are current</div>`;
-  return `<div class="set-note behind">${updates.map(u =>
-      `${esc(u.runtime)} ${esc(u.have)} &rarr; ${esc(u.latest)}`).join(" · ")}${
-      updates.length > 1 ? " are" : " is"} available in the fleet's sandbox — every box shares them`
-    + `<button type="button" class="kbtn" onclick="pressUpdateAgents(this)">update agents</button></div>`;
-}
-
-// Every sentence the list of boxes still on an old agent CLI, and its per-box restart, put in front
-// of a person — the owner's approved wording (SKEIN-1069), kept in one place to be read as a whole.
-// `rt` is the runtime, `old` what a box started on, `now` what the last install put in place.
-const AGENTS_WORDS = {
-  several: (n, rt, old, now) => `${n} boxes are still running ${rt} ${old} and move to ${now} at their next session:`,
-  one: (box, rt, old, now) => `${box} is still running ${rt} ${old} and moves to ${now} at its next session.`,
-  none: (rt, now) => `every running box is on ${rt} ${now}. Stopped boxes start on it.`,
-  unknown: (box, rt) => `skein could not read when ${box}'s agent started, so it cannot say which ${rt} it is running.`,
-  waiting: "waiting for you",
-  working: "working",
-  workingMoves: "moves when this turn's session ends",
-  button: now => `Restart on ${now}`,
-  offer: (box, rt, now) => `Stops ${rt} in ${box} and reopens its conversation on ${now}. ${box} is waiting for you, so no turn is cut off, and nothing is sent to it. What its agent's terminal was running stops with it; anything started to outlive the terminal (nohup, setsid) keeps running.`,
-  restarting: "restarting…",
-  done: (box, rt, now) => `${box} is on ${rt} ${now}`,
-  refused: box => `Not restarted: ${box} started working after this list was drawn. It moves at its next session, and the button comes back when it is waiting again.`,
-  failed: (box, why) => `Could not restart ${box}: ${why}`,
-  notRunning: now => `its agent is not running, so there is nothing to restart. Its next session starts on ${now}.`,
-  noReading: "skein has no recent reading of its agent, so it cannot tell that it is waiting.",
-};
-
-// The states a box can only reach from `waiting` by starting a turn — so a press refused in one of
-// them is truthfully "started working after this list was drawn".
-const TURN_STARTED = new Set(["working", "compacting", "needs-input", "error", "done"]);
-// A refusal in any other state gets a plain reason in the Failed wording (the owner, 2026-09-24):
-// the agent has ended, or skein has no recent reading to tell waiting from anything else.
-const AGENT_NOT_RUNNING = new Set(["ended"]);
-const AGENT_NO_READING = new Set(["stale", "live", "idle", "unknown", ""]);
-
-// What a refused press says, by the state the server read at the press. **No state word reaches the
-// page** (the owner, 2026-09-24): a state in none of the sets above — one a later probe invents — is
-// read as what it is to this pane, a state that is not a reading of the agent waiting.
-function refusalText(box, state, now) {
-  if (TURN_STARTED.has(state)) return AGENTS_WORDS.refused(box);
-  if (AGENT_NOT_RUNNING.has(state)) return AGENTS_WORDS.failed(box, AGENTS_WORDS.notRunning(now));
-  return AGENTS_WORDS.failed(box, AGENTS_WORDS.noReading);
-}
-
-// A row reads left to right — box, state, what happens — rather than spread across the pane the way
-// a setting and its control are. Inline for the reason `renderUpdateStall` gives: a rule in the
+// A row reads left to right — name, state, what happens — rather than spread across the pane the
+// way a setting and its control are. Inline for the reason `renderUpdateStall` gives: a rule in the
 // stylesheet moves every line below it, and `docs/line-cites.toml` cites into that file.
-const AGENT_ROW = "justify-content:flex-start;gap:14px;padding:6px 0";
-
-let agentsBehind = null;        // `/api/update-agents/boxes`'s last answer, per runtime
-const agentsBusy = new Set();   // boxes whose restart press is in flight
-const agentsSaid = new Map();   // box -> { text, refused } its last press said, when it was not a success
-let agentsTick = null;          // the redraw that follows the board's live turn states
-
-// A box's turn state as the BOARD has it now, falling back to what the list was drawn with. The
-// board's states arrive live, so the button follows them: gone the moment a box starts working, and
-// back when it is waiting again, without asking every box again.
-function agentLiveState(b) {
-  return (boxes.find(x => x.name === b.name) || b).state || "";
-}
-
-async function loadAgentsBehind() {
-  let r = null;
-  try { r = await fetch("/api/update-agents/boxes").then(x => x.json()); } catch { return; }
-  if (!r || !Array.isArray(r.runtimes)) return;
-  agentsBehind = r.runtimes;
-  drawAgentsBehind();
-  clearInterval(agentsTick);
-  agentsTick = setInterval(() => {
-    if (!updatePaneOpen()) { clearInterval(agentsTick); agentsTick = null; return; }
-    drawAgentsBehind();
-  }, 2000);
-}
-
-function drawAgentsBehind() {
-  const el = document.getElementById("upd-agents");
-  if (!el) return;
-  const html = agentsBehindHtml();
-  if (el.dataset.drawn === html) return;   // a press in flight keeps its button
-  el.dataset.drawn = html;
-  el.innerHTML = html;
-}
-
-// The restart control for one box: only while the board reads it `waiting`. A refusal that said it
-// "comes back when it is waiting again" is dropped at the moment that becomes true.
-function agentRestartHtml(b, rt, now) {
-  const busy = agentsBusy.has(b.name);
-  return `<button type="button" class="kbtn" data-box="${esc(b.name)}" data-rt="${esc(rt)}" data-now="${esc(now)}"
-      ${busy ? "disabled" : ""} onclick="pressRestartOntoUpdate(this)">${esc(busy ? AGENTS_WORDS.restarting : AGENTS_WORDS.button(now))}</button>
-    <span class="dim">${esc(AGENTS_WORDS.offer(b.name, rt, now))}</span>`;
-}
-
-function agentSaidHtml(b) {
-  const said = agentsSaid.get(b.name);
-  return said ? `<div class="set-note warn upd-agent-said" data-box="${esc(b.name)}">${esc(said.text)}</div>` : "";
-}
-
-function agentsBehindHtml() {
-  if (!agentsBehind) return "";
-  let html = "";
-  for (const r of agentsBehind) {
-    const rt = r.runtime, now = r.latest;
-    const groups = new Map();
-    for (const b of r.behind || []) {
-      if (agentLiveState(b) === "waiting" && agentsSaid.get(b.name)?.refused) agentsSaid.delete(b.name);
-      if (!groups.has(b.have)) groups.set(b.have, []);
-      groups.get(b.have).push(b);
-    }
-    for (const [old, list] of groups) {
-      if (list.length === 1) {
-        const b = list[0];
-        html += `<div class="set-note behind upd-agents-line">${esc(AGENTS_WORDS.one(b.name, rt, old, now))}</div>`;
-        if (agentLiveState(b) === "waiting") html += `<div class="set-row upd-agent" style="${AGENT_ROW}" data-box="${esc(b.name)}">${agentRestartHtml(b, rt, now)}</div>`;
-        html += agentSaidHtml(b);
-        continue;
-      }
-      html += `<div class="set-note behind upd-agents-line">${esc(AGENTS_WORDS.several(list.length, rt, old, now))}</div>`;
-      for (const b of list) {
-        const state = agentLiveState(b);
-        const tail = state === "waiting"
-          ? `<span class="dim">${esc(AGENTS_WORDS.waiting)}</span>${agentRestartHtml(b, rt, now)}`
-          : state === "working"
-            ? `<span class="dim">${esc(AGENTS_WORDS.working)}</span><span class="dim">${esc(AGENTS_WORDS.workingMoves)}</span>`
-            : "";
-        html += `<div class="set-row upd-agent" style="${AGENT_ROW}" data-box="${esc(b.name)}"><code>${esc(b.name)}</code>${tail}</div>${agentSaidHtml(b)}`;
-      }
-    }
-    for (const name of r.unknown || []) {
-      html += `<div class="set-note upd-agents-line">${esc(AGENTS_WORDS.unknown(name, rt))}</div>`;
-    }
-    if (!(r.behind || []).length && !(r.unknown || []).length) {
-      html += `<div class="set-note ok upd-agents-line">${esc(AGENTS_WORDS.none(rt, now))}</div>`;
-    }
-  }
-  return html;
-}
+const VERSION_ROW = "justify-content:flex-start;gap:14px;padding:6px 0";
 
 // ---------- the fleet's versions: agent CLIs and Rust toolchains (SKEIN-1372) ----------
 // skein fetches and tests each new CLI version on its own; nothing changes until "Roll out" is
@@ -1271,7 +1132,7 @@ function versionsHtml() {
     for (const e of [...c.entries].reverse()) {
       const can = !e.current && (c.kind !== "agent-cli" || e.tested?.ok)
         && (!c.pinned || e.name === `${c.component}@${c.pinned}`);
-      html += `<div class="set-row upd-version" style="${AGENT_ROW}"><code>${esc(e.name)}</code>`
+      html += `<div class="set-row upd-version" style="${VERSION_ROW}"><code>${esc(e.name)}</code>`
         + `<span class="dim">${esc(versionStatus(e))} · ${fmtGb(mbOf(e.bytes))}${e.boxes.length ? " · used by " + esc(e.boxes.join(", ")) : ""}</span>`
         + (can ? `<button type="button" class="kbtn" data-c="${esc(c.component)}" data-e="${esc(e.name)}" onclick="pressRollout(this)">${VERSIONS_WORDS.rollout}</button>` : "")
         + (e.removable ? `<button type="button" class="kbtn ghost" data-k="${esc(c.kind)}" data-e="${esc(e.name)}" onclick="pressRemoveVersion(this)">${VERSIONS_WORDS.remove}</button>` : "")
@@ -1313,37 +1174,6 @@ async function pressRemoveVersion(btn) {
     notice(`could not remove ${e}: ${failText(err)}`);
   }
   loadVersions();
-}
-
-// The press: ONE box, the one on the button. The server reads its turn state again and refuses it
-// if it is no longer waiting; nothing is sent to the agent either way.
-async function pressRestartOntoUpdate(btn) {
-  const { box, rt, now } = btn.dataset;
-  agentsBusy.add(box);
-  agentsSaid.delete(box);
-  drawAgentsBehind();
-  let r = null;
-  try {
-    r = await fetch(`/api/update-agents/boxes/${encodeURIComponent(box)}/restart`, { method: "POST" }).then(x => x.json());
-  } catch (e) {
-    r = { ok: false, why: "failed", error: String(e) };
-  }
-  agentsBusy.delete(box);
-  if (r.ok) toast(AGENTS_WORDS.done(box, rt, now));
-  else {
-    const refused = r.why === "not-waiting" && TURN_STARTED.has(r.state);
-    // What the server just read is fresher than the list: without this the next draw finds the box
-    // still `waiting` in it, takes that for "waiting again", and drops the refusal it just said.
-    if (r.why === "not-waiting") for (const rt of agentsBehind || []) for (const b of rt.behind || []) if (b.name === box) b.state = r.state;
-    agentsSaid.set(box, {
-      refused,
-      text: r.why === "not-waiting"
-        ? refusalText(box, r.state || "", now)
-        : AGENTS_WORDS.failed(box, r.error || r.why),
-    });
-  }
-  drawAgentsBehind();
-  loadAgentsBehind();
 }
 
 // The press. It ends by replacing the process serving this page, so nothing here waits for a
@@ -1409,29 +1239,6 @@ function tailUpdate() {
     updateTail = setTimeout(step, 800);
   };
   step();
-}
-
-// The press. Slow on purpose — it is an npm install into the sandbox — so it says so before it
-// starts rather than looking like nothing happened.
-async function pressUpdateAgents(btn) {
-  btn.disabled = true;
-  btn.textContent = "updating…";
-  try {
-    const r = await fetch("/api/update-agents", { method: "POST" }).then(r => r.json());
-    // What MOVED, not that it ran: the server answers `claude: 1.2.3 -> 1.2.9`, which is a fact
-    // somebody can check, and "done" is not.
-    // A report of several lines, one per CLI — kept on screen, line by line, until closed.
-    if (r.ok) notice(r.text, "report"); else notice(`could not update the agent CLIs: ${r.error}`);
-    // Only on success, and by re-reading rather than by hiding the offer: the pane draws what the
-    // server says is installed, so an install that moved one CLI and not the other still shows the
-    // one that is left. Removing the row on the press would have claimed both.
-    if (r.ok) loadUpdate();
-  } catch (e) {
-    notice(`could not update the agent CLIs: ${failText(e)}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "update agents";
-  }
 }
 
 // Its own function so a test can hold the opener to the exact URL the server routes.

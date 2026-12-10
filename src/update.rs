@@ -2,8 +2,8 @@
 //!
 //! # Two updates, and they were not the same shape
 //!
-//! The agent CLIs had this and skein did not. [`crate::fleet::runtime_updates`] has asked npm what
-//! it would install since SKEIN-405 — the owner's words there are *"show that in the bar when there
+//! The agent CLIs had this and skein did not. skein has asked npm what it would install for them
+//! since SKEIN-405, now in [`crate::fleet::versions::watch_pass`] — the owner's words there are *"show that in the bar when there
 //! is an update. You check if new version is out regularly."* — while skein's own revision was
 //! stamped by `build.rs`, reported by `--version`, `skein doctor` and `/api/health`, and **compared
 //! to nothing**. A person found out they were behind by updating and noticing the string changed.
@@ -53,8 +53,8 @@ use std::time::{Duration, Instant};
 
 /// How long a remembered reading of the remote stays good.
 ///
-/// Ten minutes rather than the six hours [`crate::fleet::runtime_updates`] uses, and the difference
-/// is the audience: that one draws a line in a bar nobody opened, this one is read by somebody who
+/// Ten minutes rather than the six hours the agent CLIs' fetch waits (`fleet::versions`), and the
+/// difference is the audience: that one runs with nobody watching, this one is read by somebody who
 /// has deliberately opened a pane called Update and is deciding whether to press a button. Being
 /// told about a commit from six hours ago is the failure mode there.
 const REMOTE_FRESH: Duration = Duration::from_secs(10 * 60);
