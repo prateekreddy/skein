@@ -5,14 +5,17 @@
 use super::*;
 use skein::memories::{Memory, Refused};
 
-/// The memory of the repo in the URL, or 404. The repo is looked up by its id and the directory
+/// The memory of the repo in the URL, or `None` for a repo skein does not have. The repo is looked up by its id and the directory
 /// taken from its own record, so no request can name a directory.
-fn memory_of(id: &str) -> Result<Memory, Response> {
+fn memory_of(id: &str) -> Option<Memory> {
     skein::repos::load_repos()
         .into_iter()
         .find(|r| r.id == id)
         .map(|r| Memory::of(&r.id, &r.store))
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "no such repo").into_response())
+}
+
+fn no_repo() -> Response {
+    (StatusCode::NOT_FOUND, "no such repo").into_response()
 }
 
 fn refused(r: Refused) -> Response {
@@ -38,8 +41,8 @@ async fn answered<T: serde::Serialize + Send + 'static>(
 /// The repo's memory files: `memories::Listing`.
 pub(super) async fn api_memory(Path(id): Path<String>) -> Response {
     match memory_of(&id) {
-        Ok(m) => answered(move || m.list()).await,
-        Err(no) => no,
+        Some(m) => answered(move || m.list()).await,
+        None => no_repo(),
     }
 }
 
@@ -52,8 +55,8 @@ pub(super) async fn api_memory_file(
     let name = q.get("name").cloned().unwrap_or_default();
     let at = q.get("at").cloned().unwrap_or_default();
     match memory_of(&id) {
-        Ok(m) => answered(move || m.read(&name, &at)).await,
-        Err(no) => no,
+        Some(m) => answered(move || m.read(&name, &at)).await,
+        None => no_repo(),
     }
 }
 
@@ -74,8 +77,8 @@ pub(super) async fn api_write_memory(
     Json(c): Json<MemoryChange>,
 ) -> Response {
     match memory_of(&id) {
-        Ok(m) => answered(move || m.write(&c.name, &c.text, &c.base)).await,
-        Err(no) => no,
+        Some(m) => answered(move || m.write(&c.name, &c.text, &c.base)).await,
+        None => no_repo(),
     }
 }
 
@@ -85,7 +88,7 @@ pub(super) async fn api_delete_memory(
     Json(c): Json<MemoryChange>,
 ) -> Response {
     match memory_of(&id) {
-        Ok(m) => answered(move || m.delete(&c.name, &c.base)).await,
-        Err(no) => no,
+        Some(m) => answered(move || m.delete(&c.name, &c.base)).await,
+        None => no_repo(),
     }
 }

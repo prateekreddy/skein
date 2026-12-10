@@ -2,18 +2,18 @@
 //
 // Real, all of it: two repo records whose stores are directories in this fixture, the memory files
 // in them, the four memory routes, and the git history skein keeps under the fixture's own
-// `$SKEIN_HOME`. Nothing about memory is faked in the browser; one check delays a real answer to
-// order two of them. What a box does is done here the way a box does it: by writing the file in the
+// `$SKEIN_HOME`. Two checks stand between the page and the server: one delays a real answer to
+// order two of them, and one hands alpha's real answer back for beta. What a box does is done here the way a box does it: by writing the file in the
 // store. What is asserted is the page, the store's file on disk, and the history's own log.
 //
 // # How each check was made to fail
 //
-// Each was broken, the page rebuilt (or the server, for the last two) and the suite run; the check
+// Each was broken, the page rebuilt (or the server, for the last one) and the suite run; the check
 // named went red:
 //
 // - `memoryRows` without the index-first sort: "Memories on the repo's page lists that repo's files
 //   and no other repo's, the index first".
-// - memories.js not asking for the file after a save or "Check again": "a change a box made is on
+// - "Check again" not reading the open file again: "a change a box made is on
 //   the page after Check again, as a step from outside the cockpit".
 // - memories.js sending the edit without `text`: "an edit is saved to the store's file and is the
 //   owner's commit in the history".
@@ -23,8 +23,9 @@
 //   silently dropped".
 // - memories.js deleting on the first click: "Delete asks in the page, says what it costs, and Keep
 //   deletes nothing".
-// - `memoryIsFor` answering true for any repo: "a late answer for the repo just left is not drawn
-//   under the next repo's name".
+// - `loadMemories` without its "is this still the repo on screen" return: "a late answer for the
+//   repo just left is not drawn under the next repo's name".
+// - `memoryIsFor` answering true for any repo: "an answer that names another repo is not drawn".
 // - `valid_file_name` accepting `..` (src/memories.rs): "the route refuses a name that leaves the
 //   memory directory".
 //
@@ -223,8 +224,9 @@ await check("a confirmed delete removes the store's file, is the owner's commit,
 await check("a late answer for the repo just left is not drawn under the next repo's name", async () => {
   let release;
   const held = new Promise(res => { release = res; });
-  let asked = false;
-  await page.route("**/api/repos/alpha/memory", async route => { asked = true; await held; route.continue(); });
+  let asked = false, passed;
+  const answered = new Promise(res => { passed = res; });
+  await page.route("**/api/repos/alpha/memory", async route => { asked = true; await held; await route.continue().catch(() => {}); passed(); });
   await palette("beta memories");
   if (!(await until(async () => JSON.stringify(await listed()) === JSON.stringify(["beta-only.md"])))) throw new Error(`beta's list is ${JSON.stringify(await listed())}`);
   await palette("alpha memories");
@@ -232,10 +234,24 @@ await check("a late answer for the repo just left is not drawn under the next re
   await palette("beta memories");
   if (!(await until(async () => (await text("#memrepo")) === "beta" && JSON.stringify(await listed()) === JSON.stringify(["beta-only.md"])))) throw new Error("beta's page did not come back");
   release();
+  await answered;
   await page.unroute("**/api/repos/alpha/memory");
   // The held answer has now arrived; the page must still be beta's.
   await page.waitForTimeout(600);
   if (JSON.stringify(await listed()) !== JSON.stringify(["beta-only.md"]) || (await text("#mempage")).includes("gates.md")) throw new Error(`alpha's files are under beta's name: ${JSON.stringify(await listed())}`);
+});
+await check("an answer that names another repo is not drawn", async () => {
+  // The one thing faked: alpha's own listing, handed back for beta.
+  await page.route("**/api/repos/beta/memory", async route => {
+    const alpha = await (await page.request.get(`${base}/api/repos/alpha/memory`, { headers: { authorization: `Bearer ${API_TOKEN}` } })).text();
+    route.fulfill({ status: 200, contentType: "application/json", body: alpha });
+  });
+  await page.locator("#memagain").click();
+  if (!(await until(async () => (await visible("#memnote")) && (await text("#memnote")).includes("answered for another repo")))) throw new Error(`the page reads ${JSON.stringify(await text("#mempage"))}`);
+  if ((await listed()).length) throw new Error(`another repo's files are listed: ${await listed()}`);
+  await page.unroute("**/api/repos/beta/memory");
+  await page.locator("#memagain").click();
+  if (!(await until(async () => JSON.stringify(await listed()) === JSON.stringify(["beta-only.md"])))) throw new Error("beta's own list did not come back");
 });
 await check("the route refuses a name that leaves the memory directory", async () => {
   const got = await page.evaluate(async () => {

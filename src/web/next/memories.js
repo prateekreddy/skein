@@ -28,8 +28,8 @@ function openMemories(repo) {
   go("memories");
   loadMemories();
 }
-const memUrl = (repo, rest = "") => `/api/repos/${encodeURIComponent(repo)}/memory${rest}`;
-// One request, answered with the body or thrown with the server's own words.
+// One request, answered with the body or thrown with the server's own words. Each caller writes its
+// URL and its method out where it asks, which is what the server's route check reads.
 async function memAsk(url, opts) {
   const r = await fetch(url, opts);
   if (!r.ok) {
@@ -45,7 +45,7 @@ async function loadMemories() {
   const repo = MM.repo;
   renderMemories();
   let list = null, err = "";
-  try { list = await memAsk(memUrl(repo)); } catch (e) { err = e.message; }
+  try { list = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory`); } catch (e) { err = e.message; }
   if (MM.repo !== repo) return;
   if (list && !memoryIsFor(list, repo)) { list = null; err = "skein answered for another repo, so nothing is shown."; }
   MM.list = list; MM.err = err;
@@ -70,7 +70,7 @@ async function loadMemoryFile() {
   const ticket = ++memTicket;
   renderMemories();
   let file = null, err = "";
-  try { file = await memAsk(memUrl(repo, `/file?name=${encodeURIComponent(name)}`)); } catch (e) { err = e.message; }
+  try { file = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file?name=${encodeURIComponent(name)}`); } catch (e) { err = e.message; }
   if (ticket !== memTicket || MM.repo !== repo || MM.sel !== name) return;
   if (file && !memoryIsFor(file, repo, name)) { file = null; err = "skein answered for another file, so nothing is shown."; }
   MM.file = file; MM.fileErr = err;
@@ -81,7 +81,7 @@ async function showMemoryStep(commit) {
   const repo = MM.repo, name = MM.sel;
   const ticket = ++memTicket;
   let past = null;
-  try { past = await memAsk(memUrl(repo, `/file?name=${encodeURIComponent(name)}&at=${encodeURIComponent(commit)}`)); }
+  try { past = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file?name=${encodeURIComponent(name)}&at=${encodeURIComponent(commit)}`); }
   catch (e) { MM.said = { text: `That version could not be read: ${e.message}`, tone: "bad" }; }
   if (ticket !== memTicket || MM.repo !== repo || MM.sel !== name) return;
   if (past && !memoryIsFor(past, repo, name)) past = null;
@@ -99,7 +99,7 @@ async function saveMemory(text, done) {
   MM.busy = true; MM.said = { text: "saving…", tone: "" };
   renderMemories();
   try {
-    const file = await memAsk(memUrl(repo, "/file"), {
+    const file = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, text, base: MM.file.rev }),
     });
     if (MM.repo !== repo || MM.sel !== name) { MM.busy = false; return; }
@@ -111,7 +111,7 @@ async function saveMemory(text, done) {
     MM.said = { text: `Not saved: ${e.message}`, tone: "bad" };
     if (e.status === 409) {
       try {
-        const now = await memAsk(memUrl(repo, `/file?name=${encodeURIComponent(name)}`));
+        const now = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file?name=${encodeURIComponent(name)}`);
         if (memoryIsFor(now, repo, name) && MM.repo === repo && MM.sel === name) {
           MM.file = now; MM.theirs = typeof now.text === "string" ? now.text : "";
           MM.said = { text: `${name} changed after you opened it, so nothing was written. Your text is still in the editor and what the file says now is under it. Save writes yours over it.`, tone: "bad" };
@@ -129,7 +129,7 @@ async function deleteMemory() {
   MM.busy = true;
   renderMemories();
   try {
-    const list = await memAsk(memUrl(repo, "/file"), {
+    const list = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory/file`, {
       method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, base: MM.file.rev }),
     });
     if (MM.repo !== repo) { MM.busy = false; return; }
@@ -149,7 +149,7 @@ async function deleteMemory() {
 }
 async function refreshMemoryList(repo) {
   try {
-    const list = await memAsk(memUrl(repo));
+    const list = await memAsk(`/api/repos/${encodeURIComponent(repo)}/memory`);
     if (MM.repo === repo && memoryIsFor(list, repo)) { MM.list = list; renderMemoryList(); }
   } catch { /* the list on screen stays */ }
 }
@@ -228,7 +228,12 @@ if (memEl) {
     const step = e.target.closest("[data-at]");
     if (step) { showMemoryStep(step.dataset.at); return; }
     if (e.target.closest("#memrepo")) { openRepo(MM.repo); return; }
-    if (e.target.closest("#memagain")) { loadMemories(); if (MM.sel && !memDirty()) loadMemoryFile(); return; }
+    if (e.target.closest("#memagain")) {
+      loadMemories();
+      // The file too, unless there is text typed that reading it again would replace.
+      if (MM.sel && !memDirty()) { MM.draft = null; MM.past = null; loadMemoryFile(); }
+      return;
+    }
     if (e.target.closest("#memsave")) { saveMemory(MM.draft, "Saved."); return; }
     if (e.target.closest("#memdiscard")) { MM.draft = MM.file.text; MM.theirs = null; MM.said = null; renderMemories(); return; }
     if (e.target.closest("#memdel")) { MM.del = true; renderMemories(); document.getElementById("memdelkeep")?.focus(); return; }
