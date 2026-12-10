@@ -998,7 +998,8 @@ mod tests {
     /// Through the files: the owner's change lands in the box's owner record, and a repo-wide one
     /// in the repo's record and every box of the repo's, and a box created after it is caught up
     /// on its first read. The box is not running, so its own record is said to be unread rather
-    /// than shown as empty. Fails on a repo-wide rule reaching only the box it was set from.
+    /// than shown as empty. Fails on a repo-wide rule reaching only the box it was set from, or on a
+    /// box created later not being caught up.
     #[test]
     fn a_repo_wide_rule_reaches_every_box_of_the_repo() {
         let _lock = crate::testutil::env_lock();
@@ -1025,6 +1026,13 @@ mod tests {
         assert!(got.note.contains("not running"), "{}", got.note);
         assert_eq!(got.rules, vec!["only here"]);
         change_box_rules("web-main", &add("repo", "every web box")).unwrap();
+        // In the file the box reads before anything on the host reads it again.
+        assert!(
+            std::fs::read_to_string(owner_record("web-two"))
+                .unwrap_or_default()
+                .contains("every web box"),
+            "the repo-wide rule did not reach another box of the repo"
+        );
         let two = read_box_rules("web-two").unwrap();
         assert_eq!(two.rules, vec!["every web box"]);
         assert_eq!(two.entries[0].scope, "repo");
