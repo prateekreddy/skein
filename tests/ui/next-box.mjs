@@ -22,6 +22,11 @@
 // - `boxHeadState` handing `failed` to `railDot`/`labelOf`: "a failed start says so, with its reason".
 // - box.js not drawing `step`/`todo` (the start-step lines): "a start says which step it is on" and
 //   "a failed start says where it stopped and what to do".
+// - SKEIN-1596, two at a time: the name input arming the delete on any text ("the delete is armed
+//   only by the box's name typed"); `askAgentToPush` sending a "\r" after the request ("pushing
+//   first types the request into the Agent and does not send it"); `deleteBox` sending `{}` (the
+//   arming check again, and "a delete the server accepts"); the loss sentence drawn empty ("Delete
+//   says what the box would lose before it asks for the name").
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
@@ -263,6 +268,96 @@ await check("a setting the server refuses says why, and the rest stay as they we
   if (posts.some(p => p.what !== "disk")) throw new Error(`sent ${JSON.stringify(posts)}`);
   await page.locator("#boxsetbtn").click();
   if (await page.locator("#boxset").isVisible()) throw new Error("Settings did not close the panel");
+});
+
+console.log("\nStop and Delete");
+// The loss and the destroy are faked here, the loss in each of its three shapes, because the real
+// routes need a box with a checkout (the Rust tests read real ones: `diff::tests`, `sandbox::tests`)
+// and a destroy that ran would end this fixture's box. What is under test is that the page shows
+// the loss before asking, sends the typed name and nothing until it is the box's, and offers the
+// safe step.
+let loss = { known: true, commits: 3, changes: 1, stashes: 0, from: "box" };
+const destroys = [];
+const stops = [];
+let refuseDestroy = "";
+await page.route(`**/api/boxes/${BOX}/unpushed`, route => { seen(route); route.fulfill(json(loss)); });
+await page.route(`**/api/boxes/${BOX}/destroy`, route => {
+  destroys.push(JSON.parse(route.request().postData() || "null"));
+  if (refuseDestroy) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, error: refuseDestroy }) });
+  route.fulfill(json({ ok: true }));
+});
+await page.route(`**/api/boxes/${BOX}/stop`, route => { stops.push(route.request().method()); route.fulfill(json({ ok: true })); });
+const openDelete = async () => {
+  if (!(await page.locator("#boxset").isVisible())) await page.locator("#boxsetbtn").click();
+  await until(async () => (await page.locator("#bsdel").count()) === 1);
+  if ((await page.locator("#bsdel").getAttribute("aria-expanded")) !== "true") await page.locator("#bsdel").click();
+};
+await check("Delete says what the box would lose before it asks for the name", async () => {
+  await openDelete();
+  if (!(await until(async () => (await page.locator("#bslosssays").count()) === 1))) throw new Error(`the panel says ${await text("#bsend")}`);
+  const says = await text("#bslosssays");
+  if (says !== "Deleting alpha-main loses work no remote has: 3 commits no remote has and 1 uncommitted change. It cannot be undone.") throw new Error(`it says ${JSON.stringify(says)}`);
+  if ((await text("#bsdelgo")) !== "Delete and lose 3 commits and 1 uncommitted change") throw new Error(`the button says ${await text("#bsdelgo")}`);
+  if (!(await page.locator("#bspush").isVisible())) throw new Error("pushing first is not offered");
+});
+await check("the delete is armed only by the box's name typed, and sends that name", async () => {
+  if (!(await page.locator("#bsdelgo").isDisabled())) throw new Error("the delete is armed before anything is typed");
+  await page.locator("#bstyped").fill("alpha-mai");
+  if (!(await page.locator("#bsdelgo").isDisabled())) throw new Error("a name one letter short armed the delete");
+  await page.locator("#bstyped").press("Enter");
+  await page.waitForTimeout(300);
+  if (destroys.length) throw new Error(`sent ${JSON.stringify(destroys)} for a name that is not the box's`);
+  refuseDestroy = "the fleet said no";
+  await page.locator("#bstyped").fill("alpha-main");
+  if (await page.locator("#bsdelgo").isDisabled()) throw new Error("the box's name did not arm the delete");
+  await page.locator("#bsdelgo").click();
+  if (!(await until(async () => (await text("#bsendsaid")).includes("Not deleted: the fleet said no")))) throw new Error(`the panel says ${await text("#bsend")}`);
+  if (JSON.stringify(destroys) !== JSON.stringify([{ name: "alpha-main" }])) throw new Error(`sent ${JSON.stringify(destroys)}`);
+  if (!NXtabsHas(await page.evaluate(() => NX.tabs), BOX)) throw new Error("a refused delete closed the box");
+});
+function NXtabsHas(tabs, name) { return Array.isArray(tabs) && tabs.includes(name); }
+await check("a box that could not be read is never said to have nothing to lose", async () => {
+  loss = { known: false, why: "skein could not read alpha-main's checkout: no HEAD" };
+  await page.locator("#bsrecheck").click();
+  if (!(await until(async () => (await page.locator("#bslosssays").count()) && (await text("#bslosssays")).startsWith("skein could not tell")))) throw new Error(`it says ${await text("#bsend")}`);
+  const says = await text("#bslosssays");
+  if (!says.includes("no HEAD") || /loses only the box/.test(says)) throw new Error(`it says ${JSON.stringify(says)}`);
+  if ((await text("#bsdelgo")) !== "Delete alpha-main anyway") throw new Error(`the button says ${await text("#bsdelgo")}`);
+  loss = { known: true, commits: 0, changes: 0, stashes: 0, from: "checkout" };
+  await page.locator("#bsrecheck").click();
+  if (!(await until(async () => (await text("#bsend")).includes("loses only the box")))) throw new Error(`it says ${await text("#bsend")}`);
+  if (!(await text("#bslossfrom")).includes("Read from its checkout")) throw new Error(`from: ${await text("#bsend")}`);
+  if (await page.locator("#bspush").count()) throw new Error("pushing first is offered with nothing to push");
+});
+await check("pushing first types the request into the Agent and does not send it", async () => {
+  loss = { known: true, commits: 2, changes: 0, stashes: 0, from: "box" };
+  await page.locator("#bsrecheck").click();
+  await until(async () => (await page.locator("#bspush").count()) === 1);
+  await page.locator("#bspush").click();
+  if ((await tab("agent").getAttribute("aria-selected")) !== "true") throw new Error("the Agent tab is not the open one");
+  if (!(await until(async () => (await screenOf("agent", BOX)).includes("push every branch")))) throw new Error(`the agent shows ${JSON.stringify(await screenOf("agent", BOX))}`);
+  if (!(await text("#bsendsaid")).includes("not sent")) throw new Error(`the panel says ${await text("#bsendsaid")}`);
+  // The agent here is `cat` on a PTY: what is typed is echoed once, and a line that was sent comes
+  // back a second time as cat's output.
+  await page.waitForTimeout(500);
+  const times = ((await screenOf("agent", BOX)).match(/push every branch/g) || []).length;
+  if (times !== 1) throw new Error(`the request is on the agent's screen ${times} times, so it was sent`);
+});
+await check("Stop says it keeps the checkout, and stops", async () => {
+  if (!(await text('#boxset .bsrow[data-row="stop"]')).includes("Its checkout, and everything in it, stays")) throw new Error(await text("#bsend"));
+  await page.locator("#bsstop").click();
+  if (!(await until(async () => (await text("#bsendsaid")).includes("Stopped.")))) throw new Error(`the panel says ${await text("#bsend")}`);
+  if (JSON.stringify(stops) !== JSON.stringify(["POST"])) throw new Error(`stop sent ${JSON.stringify(stops)}`);
+});
+await check("a delete the server accepts closes the box", async () => {
+  refuseDestroy = "";
+  await openDelete();
+  await until(async () => (await page.locator("#bstyped").count()) === 1);
+  await page.locator("#bstyped").fill("alpha-main");
+  await page.locator("#bsdelgo").click();
+  if (!(await until(async () => !NXtabsHas(await page.evaluate(() => NX.tabs), BOX)))) throw new Error("the deleted box's tab is still open");
+  if (destroys.length !== 2 || destroys[1].name !== "alpha-main") throw new Error(`sent ${JSON.stringify(destroys)}`);
+  await page.evaluate(n => openBox(n), BOX);
 });
 
 console.log("\nthe header's states");
