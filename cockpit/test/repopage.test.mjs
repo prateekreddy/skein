@@ -1,0 +1,82 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { groupOf, labelOf } from "../src/groups.mjs";
+import { railDot } from "../src/rail.mjs";
+import {
+  REPO_SETTING_WHEN, repoBoxLoss, repoBoxRows, repoRemoval, repoRemoveArmed, repoStillOld,
+} from "../src/repopage.mjs";
+
+const fns = { groupOf, labelOf, railDot };
+const BOXES = [
+  { name: "acme-zed", repo: "acme", state: "stale", branch: "old" },
+  { name: "acme-amber", repo: "acme", state: "working", branch: "docs/api", disk_mb: 5120, disk_limit_mb: 10240 },
+  { name: "other-x", repo: "other", state: "working", branch: "main" },
+  { name: "acme-bad", repo: "acme", state: "failed", branch: "" },
+];
+
+// Broken by: the filter on `repo` dropped (other-x is listed); the running-first sort dropped (the
+// stopped acme-zed sorts first by name); a failed start counted as running.
+test("a repo's page lists only its own boxes, running ones first, with branch and disk", () => {
+  const rows = repoBoxRows(BOXES, "acme", fns);
+  assert.deepEqual(rows.map(r => r.name), ["acme-amber", "acme-bad", "acme-zed"]);
+  assert.deepEqual(rows.map(r => r.running), [true, false, false]);
+  assert.equal(rows[0].disk, "5.0 / 10 GB");
+  assert.equal(rows[0].branch, "docs/api");
+  assert.equal(rows[1].label, "failed to start");
+  assert.equal(rows[2].disk, "");
+});
+
+// Broken by: the kinds' restart list returning every box, stopped ones included, or the base branch
+// listing boxes it never reaches.
+test("a setting read at start lists the running boxes still waiting on it, and the base branch lists none", () => {
+  const rows = repoBoxRows(BOXES, "acme", fns);
+  assert.deepEqual(repoStillOld(rows, "kinds"), ["acme-amber"]);
+  assert.deepEqual(repoStillOld(rows, "base_branch"), []);
+  for (const k of ["base_branch", "kinds", "identity"]) assert.ok(REPO_SETTING_WHEN[k], k);
+  assert.match(REPO_SETTING_WHEN.base_branch, /next box/);
+  assert.match(REPO_SETTING_WHEN.kinds, /next start/);
+});
+
+// Broken by: a known-clean answer read as a loss, or an unknown answer read as safe.
+test("each box's line says what it would lose, and an answer skein could not get is not read as nothing", () => {
+  assert.equal(repoBoxLoss(undefined).tone, "asking");
+  assert.deepEqual(repoBoxLoss({ known: true, commits: 0, changes: 0, stashes: 0 }),
+    { tone: "none", says: "Everything is pushed. Nothing to lose.", loses: false });
+  const l = repoBoxLoss({ known: true, commits: 2, changes: 3, stashes: 1 });
+  assert.equal(l.says, "2 commits not pushed · 3 changes not committed · 1 stash");
+  assert.ok(l.loses);
+  const u = repoBoxLoss({ known: false, why: "the box did not answer." });
+  assert.ok(u.loses);
+  assert.match(u.says, /the box did not answer\. Anything/);
+});
+
+// Broken by: the button worded without the count; the foot not counting losses; Push offered for a
+// stopped box (there is no agent to ask) or for one with nothing to push.
+test("Remove says what it deletes, counts the boxes that would lose work, and offers Push only where it can work", () => {
+  const rows = repoBoxRows(BOXES, "acme", fns);
+  const losses = {
+    "acme-amber": { known: true, commits: 1, changes: 0, stashes: 0 },
+    "acme-bad": { known: true, commits: 0, changes: 0, stashes: 0 },
+    "acme-zed": { known: true, commits: 4, changes: 0, stashes: 0, from: "checkout" },
+  };
+  const r = repoRemoval("acme", rows, losses);
+  assert.equal(r.says, "This deletes the 3 boxes of acme and their checkouts from this machine. The repo on GitHub is not touched.");
+  assert.equal(r.button, "Remove acme and its 3 boxes");
+  assert.equal(r.losing, 2);
+  assert.match(r.foot, /^2 boxes above would lose work\. The button stays as it is/);
+  assert.deepEqual(r.lines.map(l => l.push), [true, false, false]);
+  const asking = repoRemoval("acme", rows, {});
+  assert.match(asking.foot, /^Asking/);
+  const none = repoRemoval("acme", [], {}, { github: false });
+  assert.equal(none.button, "Remove acme");
+  assert.match(none.says, /no boxes.*Its remote is not touched/);
+});
+
+// Broken by: arming on any text, or on a prefix of the name.
+test("Remove is armed only by the repo's name typed", () => {
+  assert.equal(repoRemoveArmed("acme", ""), false);
+  assert.equal(repoRemoveArmed("acme", "acm"), false);
+  assert.equal(repoRemoveArmed("acme", "acme2"), false);
+  assert.equal(repoRemoveArmed("acme", " acme "), true);
+  assert.equal(repoRemoveArmed("", ""), false);
+});
