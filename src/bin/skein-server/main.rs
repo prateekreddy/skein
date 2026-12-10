@@ -481,6 +481,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/asks/:id", post(api_ask_answer))
         // A Claude Code permission prompt carried out of a box, answered from the Inbox (SKEIN-1592).
         .route("/api/fleet/permissions/:id", post(api_permission_answer))
+        // A box's asks to change a standing rule, as it filed them (SKEIN-1664).
+        .route("/api/fleet/rule-asks", get(api_rule_asks))
         .route("/api/fleet/git-grants", get(api_git_grants))
         .route("/api/fleet/git-grants/:id", post(api_git_grant_decide))
         .route(

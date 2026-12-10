@@ -30,7 +30,7 @@ or says which commit the number was true at. A new count that matters goes in th
 its check in `tests/parity_numbers.rs`.
 
 ```sh
-grep -c '\.route('  src/bin/skein-server/main.rs               # 115  (NOT '.route("' — that gives 102, missing every entry whose path is on the line below)
+grep -c '\.route('  src/bin/skein-server/main.rs               # 116  (NOT '.route("' — that gives 103, missing every entry whose path is on the line below)
 grep -oE 'id="[a-zA-Z0-9_-]+"' src/web/index.html | sort -u | wc -l   # 183 unique, 188 occurrences
 grep -c 'function ' src/web/index.html                          # 469
 grep -c 'CheckLabel::named(' src/health/report.rs              # 15 checks on the health banner

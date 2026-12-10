@@ -1532,9 +1532,10 @@ function inboxGb(mb) {
   return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
 }
 
-// Everything decided, newest first, from the same three lists: `{ what, text, box, at }`. A
-// decision whose time cannot be read is left out, since it cannot be placed. Disk asks are not
-// here: no route lists the decided ones.
+// Everything decided, newest first, from the three request lists and the boxes' rule asks
+// (`lists.rules`, `/api/fleet/rule-asks`, SKEIN-1664): `{ what, text, box, at }`. A decision whose
+// time cannot be read is left out, since it cannot be placed. Disk asks are not here: no route
+// lists the decided ones.
 function inboxDecided(lists) {
   const out = [];
   const add = (what, text, box, decided) => {
@@ -1554,7 +1555,24 @@ function inboxDecided(lists) {
     const what = { granted: "Allowed", denied: "Denied" }[w.state];
     if (what) add(what, `write to ${w.repo || ""}`, w.box, w.decided);
   }
+  for (const r of (lists && lists.rules) || []) {
+    const what = { accepted: "Accepted", declined: "Declined" }[r && r.state];
+    if (what) add(what, inboxRuleLine(r), r.box, r.decided);
+  }
   return out.sort((x, y) => y.at - x.at);
+}
+
+// An answered rule ask in one line: the change and the rule's words, the box's or the owner's.
+function inboxRuleLine(r) {
+  const before = Array.isArray(r.before) ? r.before.filter(t => typeof t === "string") : [];
+  const text = String(r.text || "");
+  switch (r.change) {
+    case "add": return `${r.scope === "repo" ? "a rule for every box of its repo" : "a standing rule"}: ${text}`;
+    case "edit": return `a standing rule changed to: ${text}`;
+    case "retract": return `retracting a standing rule${before[0] ? `: ${before[0]}` : ""}`;
+    case "merge": return `${before.length || (Array.isArray(r.ids) ? r.ids.length : 0)} standing rules merged into: ${text}`;
+    default: return `a change to its standing rules (${String(r.change || "")})`;
+  }
 }
 
 // What was decided today, in the reader's own day (`now` is a Date in their zone), newest first.
