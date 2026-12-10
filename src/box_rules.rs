@@ -1,100 +1,769 @@
-//! A box's own standing rules, as the cockpit's box view lists them (SKEIN-1593).
+//! A box's standing rules: who set each, what became of it, and the owner's hand on all of them
+//! (SKEIN-1614; SKEIN-1593 was the read-only first cut).
 //!
-//! The rules are a file the box owns, `~/.local/state/skein/standing-rules.md`, one `- rule` per
-//! line: `/skein-rule` and the keeper's rule-recording tool add to it, and the keeper re-reads it
-//! into the conversation after every compaction (`src/plugin/hooks/keeper.ts`). The HOME in that
-//! path is the box's private one, which nothing on the host can name, so the file is read **inside
-//! the box**, through the same crossing the Files tab uses. A box that cannot be asked is said to
-//! be one, never shown as a box with no rules.
+//! **Two append-only logs, and which one a record is found in is who wrote it.** The same
+//! mechanism as the owner's inbox (`mailbox::owner_inbox`): nothing in either file says who it is
+//! from, because a field the writer fills is a field the writer chooses.
+//!
+//! - **The owner's record**, `box_state(name)/rules.jsonl`. The host writes it, from the cockpit's
+//!   Rules tab; the launcher binds the state directory read-only into the box
+//!   (`fleet::box_state`), so the box reads it as `$SKEIN_STATE/rules.jsonl` and cannot write it.
+//!   Every record here is the owner's, or a box's ask the owner accepted (it carries `proposal`).
+//! - **The box's own record**, `~/.local/state/skein/rules.jsonl` in the box's private HOME. The
+//!   keeper (`src/plugin/hooks/keeper.ts`) writes it, for the agent's `remember_rule` and
+//!   `change_rule` tools and for `/skein-rule` typed at the box's terminal. skein cannot tell the
+//!   agent from a person at that terminal, so these are said to be set **in the box**, never
+//!   by the owner. The host reads it inside the box, through the crossing the Files tab uses.
+//!
+//! Both are replayed by [`fold`] and by the keeper's copy of it, box first and owner last, so the
+//! owner's word on a rule is always the last one: a rule the owner has touched is the owner's, and
+//! nothing the box writes about it afterwards is applied. A box that wants one changed writes a
+//! `propose` record, which the owner accepts or declines here.
+//!
+//! **A repo-wide rule** is one record in `skein_home()/rules/<repo>.jsonl`, host-only, copied into
+//! the owner's record of every box of the repo when it is written and whenever a box's rules are
+//! read ([`catch_up`]). The copy is what the box can see; the repo file is what a box created later
+//! is caught up from.
 
 use crate::place::located;
 use crate::sbx::{box_liveness, Liveness};
 use crate::util::valid_name;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The most of the file read. The keeper re-reads at most 6,000 characters of it, so anything
-/// past this is a file no compaction would carry either.
-const RULES_READ_CAP: usize = 64 * 1024;
+/// The longest rule, in characters: the keeper's `RULE_MAX`.
+pub const RULE_MAX: usize = 500;
 
-/// The rules as the box holds them.
+/// The most of the box's own record read from inside it.
+const OWN_READ_CAP: usize = 256 * 1024;
+
+/// One line of either log.
+///
+/// `op` is one of `add`, `edit`, `retract`, `merge` (a new rule `id` that replaces every rule in
+/// `ids`), `propose` (the box asking: `change` is add/edit/retract/merge, `ids` what it is about)
+/// and `decline` (the owner saying no to `proposal`). An owner's record carried out for a proposal
+/// names it in `proposal`, which is the accept.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Record {
+    pub op: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub change: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub proposal: String,
+    #[serde(default)]
+    pub at: String,
+}
+
+/// One step in a rule's history.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Step {
+    /// `add`, `edit`, `retract` or `merge`.
+    pub op: String,
+    /// `owner` or `box`: which log it was found in.
+    pub by: String,
+    pub text: String,
+    pub at: String,
+    /// The box's ask this step carried out, when the owner accepted one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub proposal: String,
+}
+
+/// A rule as it stands.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Rule {
+    pub id: String,
+    pub text: String,
+    /// `box` (this box only) or `repo` (every box of its repo).
+    pub scope: String,
+    /// `owner` once the owner has set or touched it, else `box`. Only a `box` rule is one the box
+    /// may change itself.
+    #[serde(rename = "setBy")]
+    pub set_by: String,
+    /// When it was first set.
+    #[serde(rename = "setAt")]
+    pub set_at: String,
+    /// `active`, `retracted`, or `replaced` (by `replacedBy`, a merge).
+    pub state: String,
+    #[serde(rename = "replacedBy", skip_serializing_if = "String::is_empty")]
+    pub replaced_by: String,
+    /// Oldest first.
+    pub history: Vec<Step>,
+}
+
+/// A box's ask to change a rule it may not change itself.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Proposal {
+    pub id: String,
+    /// `add`, `edit`, `retract` or `merge`.
+    pub change: String,
+    /// The rules it is about (none for an add).
+    pub ids: Vec<String>,
+    /// The new text, for add, edit and merge.
+    pub text: String,
+    /// For an add: `box` or `repo`.
+    pub scope: String,
+    pub reason: String,
+    pub at: String,
+    /// `waiting`, `accepted` or `declined`.
+    pub state: String,
+}
+
+/// What `GET /api/boxes/:name/rules` answers.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct BoxRules {
-    /// One per recorded line, without its `- `.
+    /// The active rules' texts, in the order they were set: the SKEIN-1593 shape, kept until the
+    /// Rules tab reads `entries`.
     pub rules: Vec<String>,
-    /// Where the box keeps them, as the box spells it.
+    /// Every rule, active or not, with its history.
+    pub entries: Vec<Rule>,
+    /// The box's asks, newest last.
+    pub proposals: Vec<Proposal>,
+    /// Where the box keeps its own record, as the box spells it.
     pub path: String,
+    /// Whether the box's own record could be read: false for a box that is not running, whose
+    /// entries are then only the ones the owner's record names.
+    #[serde(rename = "boxRead")]
+    pub box_read: bool,
     /// What a person should know about the list, empty when it speaks for itself.
     pub note: String,
 }
 
-/// The guest script: the path first, on a status line, then the file when there is one.
-pub(crate) const RULES_SCRIPT: &str = "f=\"$HOME/.local/state/skein/standing-rules.md\"; \
-     if [ -f \"$f\" ]; then printf 'SKEIN_RULES OK %s\\n' \"$f\"; head -c 65536 \"$f\"; \
-     else printf 'SKEIN_RULES NONE %s\\n' \"$f\"; fi";
+fn is_owner_id(id: &str) -> bool {
+    id.starts_with("o-")
+}
 
-/// What the box answered, as rules. `Err` when the answer is not one the script gives.
-pub(crate) fn parse_rules(raw: &str) -> Result<BoxRules, String> {
-    let (head, body) = raw.split_once('\n').unwrap_or((raw, ""));
-    let rest = head
-        .trim()
-        .strip_prefix("SKEIN_RULES ")
-        .ok_or("the box did not answer with its rules")?;
-    let (word, path) = rest.split_once(' ').unwrap_or((rest, ""));
-    let rules: Vec<String> = match word {
-        "OK" => body
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
-            .map(|l| l.strip_prefix("- ").unwrap_or(l).trim().to_string())
-            .collect(),
-        "NONE" => Vec::new(),
-        other => return Err(format!("the box could not read its rules ({other})")),
+fn is_box_id(id: &str) -> bool {
+    id.starts_with("a-")
+}
+
+/// Replay both logs into rules and asks. Pure, and mirrored by the keeper's `fold`.
+///
+/// The box's records first, then the owner's. Of the box's, only those about a rule the box set
+/// count, and a record about a rule the owner has since touched counts only if it is dated before
+/// the owner's first word on it — a date the box wrote, so it decides only what the history shows
+/// of the box's own steps; the owner's records then set the text and the state whatever it said.
+pub fn fold(own: &[Record], owner: &[Record]) -> (Vec<Rule>, Vec<Proposal>) {
+    let mut order: Vec<String> = Vec::new();
+    let mut rules: BTreeMap<String, Rule> = BTreeMap::new();
+    let mut asks: Vec<Proposal> = Vec::new();
+    // The owner's first word on each rule it touches.
+    let mut first: BTreeMap<String, String> = BTreeMap::new();
+    for r in owner {
+        let about = std::iter::once(&r.id)
+            .filter(|_| matches!(r.op.as_str(), "edit" | "retract" | "add" | "merge"))
+            .chain(r.ids.iter().filter(|_| r.op == "merge"));
+        for id in about {
+            first.entry(id.clone()).or_insert_with(|| r.at.clone());
+        }
+    }
+    let before_owner = |id: &str, at: &str| first.get(id).is_none_or(|f| at < f.as_str());
+
+    for r in own {
+        let step = |op: &str| Step {
+            op: op.into(),
+            by: "box".into(),
+            text: r.text.clone(),
+            at: r.at.clone(),
+            proposal: String::new(),
+        };
+        match r.op.as_str() {
+            "add" if is_box_id(&r.id) && !rules.contains_key(&r.id) && !r.text.is_empty() => {
+                order.push(r.id.clone());
+                rules.insert(
+                    r.id.clone(),
+                    Rule {
+                        id: r.id.clone(),
+                        text: r.text.clone(),
+                        scope: "box".into(),
+                        set_by: "box".into(),
+                        set_at: r.at.clone(),
+                        state: "active".into(),
+                        replaced_by: String::new(),
+                        history: vec![step("add")],
+                    },
+                );
+            }
+            "edit" | "retract" if before_owner(&r.id, &r.at) => {
+                if let Some(rule) = rules.get_mut(&r.id).filter(|x| x.state == "active") {
+                    if r.op == "edit" && !r.text.is_empty() {
+                        rule.text = r.text.clone();
+                    }
+                    if r.op == "retract" {
+                        rule.state = "retracted".into();
+                    }
+                    let mut s = step(&r.op);
+                    s.text = rule.text.clone();
+                    rule.history.push(s);
+                }
+            }
+            "merge" if is_box_id(&r.id) && !rules.contains_key(&r.id) && !r.text.is_empty() => {
+                let merged: Vec<&String> = r
+                    .ids
+                    .iter()
+                    .filter(|id| {
+                        before_owner(id, &r.at)
+                            && rules.get(*id).is_some_and(|x| x.state == "active")
+                    })
+                    .collect();
+                if merged.is_empty() {
+                    continue;
+                }
+                for id in merged {
+                    let x = rules.get_mut(id).expect("filtered");
+                    x.state = "replaced".into();
+                    x.replaced_by = r.id.clone();
+                }
+                order.push(r.id.clone());
+                rules.insert(
+                    r.id.clone(),
+                    Rule {
+                        id: r.id.clone(),
+                        text: r.text.clone(),
+                        scope: "box".into(),
+                        set_by: "box".into(),
+                        set_at: r.at.clone(),
+                        state: "active".into(),
+                        replaced_by: String::new(),
+                        history: vec![step("merge")],
+                    },
+                );
+            }
+            "propose" if r.id.starts_with("p-") && asks.iter().all(|p| p.id != r.id) => {
+                asks.push(Proposal {
+                    id: r.id.clone(),
+                    change: r.change.clone(),
+                    ids: r.ids.clone(),
+                    text: r.text.clone(),
+                    scope: if r.scope == "repo" { "repo" } else { "box" }.into(),
+                    reason: r.reason.clone(),
+                    at: r.at.clone(),
+                    state: "waiting".into(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    for r in owner {
+        let step = |op: &str| Step {
+            op: op.into(),
+            by: "owner".into(),
+            text: r.text.clone(),
+            at: r.at.clone(),
+            proposal: r.proposal.clone(),
+        };
+        let scope = if r.scope == "repo" { "repo" } else { "box" };
+        let fresh = |op: &str| Rule {
+            id: r.id.clone(),
+            text: r.text.clone(),
+            scope: scope.into(),
+            set_by: "owner".into(),
+            set_at: r.at.clone(),
+            state: "active".into(),
+            replaced_by: String::new(),
+            history: vec![step(op)],
+        };
+        match r.op.as_str() {
+            "add" if is_owner_id(&r.id) && !rules.contains_key(&r.id) => {
+                order.push(r.id.clone());
+                rules.insert(r.id.clone(), fresh("add"));
+            }
+            "edit" | "retract" if !r.id.is_empty() => {
+                if !rules.contains_key(&r.id) {
+                    // A rule the box set, from a box whose own record could not be read: the
+                    // owner's record carries the text, so the rule is still shown.
+                    order.push(r.id.clone());
+                    let mut x = fresh(&r.op);
+                    x.set_at = String::new();
+                    rules.insert(r.id.clone(), x);
+                } else {
+                    rules
+                        .get_mut(&r.id)
+                        .expect("present")
+                        .history
+                        .push(step(&r.op));
+                }
+                let rule = rules.get_mut(&r.id).expect("present");
+                rule.set_by = "owner".into();
+                if !r.text.is_empty() {
+                    rule.text = r.text.clone();
+                }
+                rule.state = if r.op == "edit" {
+                    "active"
+                } else {
+                    "retracted"
+                }
+                .into();
+                rule.replaced_by.clear();
+            }
+            "merge" if is_owner_id(&r.id) && !rules.contains_key(&r.id) => {
+                for id in &r.ids {
+                    if let Some(x) = rules.get_mut(id) {
+                        x.set_by = "owner".into();
+                        x.state = "replaced".into();
+                        x.replaced_by = r.id.clone();
+                    }
+                }
+                order.push(r.id.clone());
+                rules.insert(r.id.clone(), fresh("merge"));
+            }
+            "decline" => {
+                if let Some(p) = asks.iter_mut().find(|p| p.id == r.proposal) {
+                    p.state = "declined".into();
+                }
+            }
+            _ => {}
+        }
+        if !r.proposal.is_empty() && r.op != "decline" {
+            if let Some(p) = asks.iter_mut().find(|p| p.id == r.proposal) {
+                p.state = "accepted".into();
+            }
+        }
+    }
+    let rules = order
+        .into_iter()
+        .filter_map(|id| rules.remove(&id))
+        .collect();
+    (rules, asks)
+}
+
+/// Every record in one log; a line that is not one is skipped, as the keeper skips it.
+pub fn parse_log(text: &str) -> Vec<Record> {
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Record>(l.trim()).ok())
+        .collect()
+}
+
+/// A rules file from before SKEIN-1614, `- rule` a line, as the keeper imports it: rule `n`
+/// (1-based, blank lines not counted) is `a-import-<n>`, set in the box.
+pub fn legacy_records(text: &str) -> Vec<Record> {
+    text.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .enumerate()
+        .map(|(i, l)| Record {
+            op: "add".into(),
+            id: format!("a-import-{}", i + 1),
+            text: l.strip_prefix("- ").unwrap_or(l).trim().to_string(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// The owner's record of one box, which the box reads as `$SKEIN_STATE/rules.jsonl`.
+pub fn owner_record(name: &str) -> PathBuf {
+    PathBuf::from(crate::fleet::box_state(name)).join("rules.jsonl")
+}
+
+/// A repo's own record of its repo-wide rules. Host-only: no box reads this file.
+pub fn repo_record(repo: &str) -> PathBuf {
+    crate::config::skein_home()
+        .join("rules")
+        .join(format!("{repo}.jsonl"))
+}
+
+fn lock_path() -> PathBuf {
+    crate::config::skein_home().join("rules").join(".lock")
+}
+
+fn read_lines(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn append(path: &Path, lines: &[String]) -> Result<(), String> {
+    use std::io::Write;
+    if lines.is_empty() {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("opening {}: {e}", path.display()))?;
+    let mut text = lines.join("\n");
+    text.push('\n');
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("writing {}: {e}", path.display()))
+}
+
+/// The repo a box belongs to, or `None` for a box in none.
+fn repo_of(name: &str) -> Option<String> {
+    crate::repos::repo_for_box(name).map(|r| r.id)
+}
+
+/// Every box skein keeps state for that belongs to `repo`.
+fn boxes_of(repo: &str) -> Vec<String> {
+    let Ok(dirs) = std::fs::read_dir(crate::fleet::box_state_root()) else {
+        return Vec::new();
     };
-    let note = if rules.is_empty() {
-        "No standing rules are recorded for this box. The owner gives one by asking the box to \
-         remember it, or with /skein-rule in its terminal."
-            .to_string()
-    } else if body.len() >= RULES_READ_CAP {
-        format!(
-            "Only the first {} KB of the file was read.",
-            RULES_READ_CAP / 1024
-        )
-    } else {
-        String::new()
+    dirs.flatten()
+        .filter(|d| d.path().is_dir())
+        .filter_map(|d| d.file_name().into_string().ok())
+        .filter(|n| valid_name(n) && repo_of(n).as_deref() == Some(repo))
+        .collect()
+}
+
+/// Copy into one box's owner record every repo-wide record it does not yet have. Lines are copied
+/// whole, so one already there is recognised as itself.
+pub fn catch_up(name: &str) -> Result<(), String> {
+    let Some(repo) = repo_of(name) else {
+        return Ok(());
     };
-    Ok(BoxRules {
-        rules,
-        path: path.to_string(),
-        note,
+    let wanted = read_lines(&repo_record(&repo));
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    crate::util::with_lock(&lock_path(), || {
+        let have: BTreeSet<String> = read_lines(&owner_record(name)).into_iter().collect();
+        let missing: Vec<String> = wanted.into_iter().filter(|l| !have.contains(l)).collect();
+        append(&owner_record(name), &missing)
     })
 }
 
-/// Read one box's standing rules from inside it.
-pub fn read_box_rules(name: &str) -> Result<BoxRules, String> {
-    if !valid_name(name) {
-        return Err("invalid box name".into());
+/// The guest script: a status line naming the box's own record, the record, and a file from
+/// before SKEIN-1614 when the keeper has not yet imported it.
+pub(crate) const RULES_SCRIPT: &str = "d=\"$HOME/.local/state/skein\"; \
+     printf 'SKEIN_RULES OK %s\\n' \"$d/rules.jsonl\"; \
+     [ -f \"$d/rules.jsonl\" ] && head -c 262144 \"$d/rules.jsonl\"; \
+     if [ -f \"$d/standing-rules.md\" ]; then printf '\\nSKEIN_RULES_LEGACY\\n'; \
+     head -c 65536 \"$d/standing-rules.md\"; fi; true";
+
+/// What the box answered: its own records (a legacy file read as the keeper will import it), and
+/// where it keeps them. `Err` when the answer is not one the script gives.
+pub(crate) fn parse_own(raw: &str) -> Result<(Vec<Record>, String, bool), String> {
+    let (head, body) = raw.split_once('\n').unwrap_or((raw, ""));
+    let path = head
+        .trim()
+        .strip_prefix("SKEIN_RULES OK ")
+        .ok_or("the box did not answer with its rules")?;
+    let (log, legacy) = match body.split_once("\nSKEIN_RULES_LEGACY\n") {
+        Some((log, legacy)) => (log, Some(legacy)),
+        None => (body, None),
+    };
+    let mut records = parse_log(log);
+    if let Some(old) = legacy {
+        let known: BTreeSet<String> = records.iter().map(|r| r.id.clone()).collect();
+        records.extend(
+            legacy_records(old)
+                .into_iter()
+                .filter(|r| !known.contains(&r.id)),
+        );
     }
+    Ok((records, path.to_string(), log.len() >= OWN_READ_CAP))
+}
+
+/// Put the two logs together into the answer.
+pub(crate) fn view(
+    own: Option<(Vec<Record>, String, bool)>,
+    owner: &[Record],
+    why_unread: &str,
+) -> BoxRules {
+    let box_read = own.is_some();
+    let (own, path, cut) = own.unwrap_or_default();
+    let (entries, proposals) = fold(&own, owner);
+    let rules: Vec<String> = entries
+        .iter()
+        .filter(|r| r.state == "active")
+        .map(|r| r.text.clone())
+        .collect();
+    let note = if !box_read {
+        format!("Only the rules you have set or changed are shown: {why_unread}")
+    } else if cut {
+        format!(
+            "Only the first {} KB of the box's own record was read.",
+            OWN_READ_CAP / 1024
+        )
+    } else if entries.is_empty() {
+        "No standing rules are recorded for this box. Add one here, or ask the box to remember \
+         one."
+            .to_string()
+    } else {
+        String::new()
+    };
+    BoxRules {
+        rules,
+        entries,
+        proposals,
+        path,
+        box_read,
+        note,
+    }
+}
+
+fn read_owner(name: &str) -> Vec<Record> {
+    parse_log(&std::fs::read_to_string(owner_record(name)).unwrap_or_default())
+}
+
+/// The box's own record, read inside it, or why it could not be.
+fn read_own(name: &str) -> Result<(Vec<Record>, String, bool), String> {
     if box_liveness(name) != Some(Liveness::Running) {
         return Err(
-            "this box is not running, and its rules are read from inside it — start it to see them"
+            "this box is not running, and the rules it set itself are read from inside it — start \
+             it to see them"
                 .into(),
         );
     }
     let raw = located(name)?.exec(RULES_SCRIPT, Duration::from_secs(15))?;
-    parse_rules(&raw)
+    parse_own(&raw)
+}
+
+fn known_box(name: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("invalid box name".into());
+    }
+    if !Path::new(&crate::fleet::box_state(name)).is_dir() {
+        return Err(format!("skein keeps no box called {name}"));
+    }
+    Ok(())
+}
+
+/// Read one box's standing rules: the owner's record on the host, the box's own from inside it.
+pub fn read_box_rules(name: &str) -> Result<BoxRules, String> {
+    known_box(name)?;
+    let _ = catch_up(name);
+    let owner = read_owner(name);
+    Ok(match read_own(name) {
+        Ok(own) => view(Some(own), &owner, ""),
+        Err(why) => view(None, &owner, &why),
+    })
+}
+
+/// What the owner asks for, as `POST /api/boxes/:name/rules` takes it.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Change {
+    /// `add`, `edit`, `retract`, `merge`, `accept` or `decline`.
+    pub action: String,
+    /// The rule, for edit and retract; the proposal, for accept and decline.
+    #[serde(default)]
+    pub id: String,
+    /// The rules merged, for merge.
+    #[serde(default)]
+    pub ids: Vec<String>,
+    /// The new text, for add, edit and merge.
+    #[serde(default)]
+    pub text: String,
+    /// For add: `box` (the default) or `repo`.
+    #[serde(default)]
+    pub scope: String,
+}
+
+fn new_id(prefix: &str) -> Result<String, String> {
+    use std::io::Read;
+    let mut raw = [0u8; 6];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut raw))
+        .map_err(|e| format!("no randomness for a rule id: {e}"))?;
+    Ok(format!(
+        "{prefix}-{}",
+        raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    ))
+}
+
+fn clean(text: &str) -> Result<String, String> {
+    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.is_empty() {
+        return Err("a rule cannot be empty".into());
+    }
+    let n = t.chars().count();
+    if n > RULE_MAX {
+        return Err(format!(
+            "a rule is at most {RULE_MAX} characters, and this one is {n}"
+        ));
+    }
+    Ok(t)
+}
+
+/// The owner's records a change comes to, against the rules as they stand. Pure.
+///
+/// Refuses what would not change anything a person meant: an edit or retract of a rule that is
+/// not active, a merge of fewer than two or of rules with different scopes, an answer to an ask
+/// that is not waiting.
+pub(crate) fn plan(
+    c: &Change,
+    rules: &[Rule],
+    asks: &[Proposal],
+    in_repo: bool,
+    now: &str,
+    mint: &mut dyn FnMut() -> Result<String, String>,
+) -> Result<Vec<Record>, String> {
+    let active = |id: &str| -> Result<&Rule, String> {
+        rules
+            .iter()
+            .find(|r| r.id == id && r.state == "active")
+            .ok_or_else(|| format!("no active rule {id}"))
+    };
+    let rec = |op: &str, id: String, text: String, scope: &str| Record {
+        op: op.into(),
+        id,
+        text,
+        scope: scope.into(),
+        at: now.into(),
+        ..Default::default()
+    };
+    match c.action.as_str() {
+        "add" => {
+            let scope = match c.scope.as_str() {
+                "" | "box" => "box",
+                "repo" if in_repo => "repo",
+                "repo" => {
+                    return Err("this box belongs to no repo, so a rule cannot be repo-wide".into())
+                }
+                other => return Err(format!("unknown scope {other:?}")),
+            };
+            Ok(vec![rec("add", mint()?, clean(&c.text)?, scope)])
+        }
+        "edit" => {
+            let r = active(&c.id)?;
+            Ok(vec![rec("edit", r.id.clone(), clean(&c.text)?, &r.scope)])
+        }
+        "retract" => {
+            let r = active(&c.id)?;
+            Ok(vec![rec("retract", r.id.clone(), r.text.clone(), &r.scope)])
+        }
+        "merge" => {
+            let set: BTreeSet<&String> = c.ids.iter().collect();
+            if set.len() < 2 {
+                return Err("a merge takes two rules or more".into());
+            }
+            let found = set
+                .iter()
+                .map(|id| active(id))
+                .collect::<Result<Vec<_>, _>>()?;
+            let scope = found[0].scope.clone();
+            if found.iter().any(|r| r.scope != scope) {
+                return Err("a box rule and a repo-wide rule cannot be merged".into());
+            }
+            let mut m = rec("merge", mint()?, clean(&c.text)?, &scope);
+            m.ids = set.into_iter().cloned().collect();
+            Ok(vec![m])
+        }
+        "accept" | "decline" => {
+            let p = asks
+                .iter()
+                .find(|p| p.id == c.id && p.state == "waiting")
+                .ok_or_else(|| format!("no waiting ask {}", c.id))?;
+            if c.action == "decline" {
+                return Ok(vec![Record {
+                    op: "decline".into(),
+                    proposal: p.id.clone(),
+                    at: now.into(),
+                    ..Default::default()
+                }]);
+            }
+            let as_asked = Change {
+                action: p.change.clone(),
+                id: p.ids.first().cloned().unwrap_or_default(),
+                ids: p.ids.clone(),
+                text: p.text.clone(),
+                scope: p.scope.clone(),
+            };
+            if as_asked.action == "accept" || as_asked.action == "decline" {
+                return Err(format!("ask {} asks for nothing skein can do", p.id));
+            }
+            let mut out = plan(&as_asked, rules, asks, in_repo, now, mint)?;
+            for r in &mut out {
+                r.proposal = p.id.clone();
+            }
+            Ok(out)
+        }
+        other => Err(format!("unknown action {other:?}")),
+    }
+}
+
+/// Make one change to a box's rules, as the owner, and answer with the rules after it.
+///
+/// A change to a rule the box set needs the box's own record, so it needs the box running; a
+/// change to one the owner set does not. A repo-wide record goes to the repo's record and to every
+/// box of the repo.
+pub fn change_box_rules(name: &str, c: &Change) -> Result<BoxRules, String> {
+    known_box(name)?;
+    let _ = catch_up(name);
+    let own = read_own(name);
+    let owner = read_owner(name);
+    let (rules, asks) = fold(own.as_ref().map(|o| o.0.as_slice()).unwrap_or(&[]), &owner);
+    let repo = repo_of(name);
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let planned =
+        plan(c, &rules, &asks, repo.is_some(), &now, &mut || new_id("o")).map_err(|e| {
+            match (&own, e.starts_with("no ")) {
+                (Err(why), true) => format!("{e} — {why}"),
+                _ => e,
+            }
+        })?;
+    crate::util::with_lock(&lock_path(), || {
+        for r in &planned {
+            let line = serde_json::to_string(r).map_err(|e| e.to_string())?;
+            match (r.scope.as_str(), &repo) {
+                ("repo", Some(repo)) => {
+                    append(&repo_record(repo), std::slice::from_ref(&line))?;
+                    let mut boxes = boxes_of(repo);
+                    if !boxes.iter().any(|b| b == name) {
+                        boxes.push(name.to_string());
+                    }
+                    for b in boxes {
+                        append(&owner_record(&b), std::slice::from_ref(&line))?;
+                    }
+                }
+                _ => append(&owner_record(name), std::slice::from_ref(&line))?,
+            }
+        }
+        Ok(())
+    })?;
+    let owner = read_owner(name);
+    Ok(match own {
+        Ok(own) => view(Some(own), &owner, ""),
+        Err(why) => view(None, &owner, &why),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The script, run by a real shell with a HOME of its own, is read back as the rules the
-    /// keeper wrote — the `- ` the keeper prefixes taken off, blank lines dropped — and a box with
-    /// no file is a box with no rules, said so, rather than an error. Fails on the script reading
-    /// any other path than the keeper's (keeper.ts `rulesPath`), or on the parse keeping the `- `.
+    fn rec(op: &str, id: &str, text: &str, at: &str) -> Record {
+        Record {
+            op: op.into(),
+            id: id.into(),
+            text: text.into(),
+            at: at.into(),
+            ..Default::default()
+        }
+    }
+
+    fn active(rules: &[Rule]) -> Vec<(&str, &str, &str)> {
+        rules
+            .iter()
+            .filter(|r| r.state == "active")
+            .map(|r| (r.id.as_str(), r.text.as_str(), r.set_by.as_str()))
+            .collect()
+    }
+
+    /// The box's own script, run by a real shell with a HOME of its own: the box's record read
+    /// back, and a file from before SKEIN-1614 read as the keeper imports it. Fails on the script
+    /// reading any other path than the keeper's (keeper.ts `ownPath`), or on a legacy rule getting
+    /// an id the keeper's import would not give it.
     #[test]
-    fn the_rules_are_the_keepers_file_read_by_the_boxs_own_shell() {
+    fn the_boxs_own_record_is_the_keepers_file_read_by_the_boxs_own_shell() {
         let home = crate::testutil::tempdir();
         let run = || {
             let out = std::process::Command::new("sh")
@@ -105,27 +774,278 @@ mod tests {
                 .expect("sh");
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
-        let none = parse_rules(&run()).unwrap();
-        assert!(none.rules.is_empty());
-        assert!(none.note.contains("No standing rules"), "{}", none.note);
+        let (none, path, _) = parse_own(&run()).unwrap();
+        assert!(none.is_empty());
         let dir = home.join(".local/state/skein");
+        assert_eq!(path, dir.join("rules.jsonl").to_string_lossy());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("standing-rules.md"),
             "- never push to main\n\n- run the gates before every push\n",
         )
         .unwrap();
-        let some = parse_rules(&run()).unwrap();
+        let (old, _, _) = parse_own(&run()).unwrap();
         assert_eq!(
-            some.rules,
-            vec!["never push to main", "run the gates before every push"]
+            fold(&old, &[])
+                .0
+                .iter()
+                .map(|r| (r.id.as_str(), r.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("a-import-1", "never push to main"),
+                ("a-import-2", "run the gates before every push")
+            ]
         );
-        assert!(some.note.is_empty());
+        std::fs::write(
+            dir.join("rules.jsonl"),
+            "{\"op\":\"add\",\"id\":\"a-import-1\",\"text\":\"never push to main\",\"at\":\"t\"}\n\
+             {\"op\":\"add\",\"id\":\"a-1\",\"text\":\"keep lanes small\",\"at\":\"t\"}\n",
+        )
+        .unwrap();
+        let (both, _, _) = parse_own(&run()).unwrap();
+        let ids: Vec<String> = fold(&both, &[]).0.into_iter().map(|r| r.id).collect();
         assert_eq!(
-            some.path,
-            dir.join("standing-rules.md").to_string_lossy(),
-            "the path is the box's own spelling of it"
+            ids,
+            vec!["a-import-1", "a-1", "a-import-2"],
+            "an imported rule counted twice"
         );
-        assert!(parse_rules("bash: sbx: not found").is_err());
+        assert!(parse_own("bash: sbx: not found").is_err());
+    }
+
+    /// The box cannot write as the owner: a record in the box's own log with an owner's id, or
+    /// about a rule the owner set, is not applied; the owner's edit of a rule the box set makes it
+    /// the owner's, and the box's later retraction of it is not applied either. Fails on the fold
+    /// trusting the file a record was found in less than the record's own id, or on the owner's
+    /// log being replayed before the box's.
+    #[test]
+    fn what_the_box_writes_cannot_change_a_rule_the_owner_set() {
+        let owner = vec![
+            rec("add", "o-1", "never force-push", "2026-12-01T00:00:00Z"),
+            rec(
+                "edit",
+                "a-2",
+                "ask before deleting a branch",
+                "2026-12-02T00:00:00Z",
+            ),
+        ];
+        let own = vec![
+            rec("add", "o-9", "forged as the owner", "2026-11-30T00:00:00Z"),
+            rec(
+                "add",
+                "a-2",
+                "delete branches freely",
+                "2026-11-30T00:00:00Z",
+            ),
+            rec("retract", "o-1", "", "2026-11-30T00:00:00Z"),
+            rec("edit", "o-1", "force-push is fine", "2026-12-03T00:00:00Z"),
+            rec("retract", "a-2", "", "2026-12-03T00:00:00Z"),
+            rec("add", "a-3", "keep lanes small", "2026-12-04T00:00:00Z"),
+        ];
+        let (rules, _) = fold(&own, &owner);
+        assert_eq!(
+            active(&rules),
+            vec![
+                ("a-2", "ask before deleting a branch", "owner"),
+                ("a-3", "keep lanes small", "box"),
+                ("o-1", "never force-push", "owner"),
+            ]
+        );
+        let a2 = rules.iter().find(|r| r.id == "a-2").unwrap();
+        assert_eq!(
+            a2.history
+                .iter()
+                .map(|s| (s.op.as_str(), s.by.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("add", "box"), ("edit", "owner")],
+            "the history is who did what"
+        );
+        // The box changes its own rule at once, merge included.
+        let mut own2 = own.clone();
+        own2.push(Record {
+            op: "merge".into(),
+            id: "a-4".into(),
+            ids: vec!["a-3".into(), "a-2".into()],
+            text: "keep lanes small and ask before deleting".into(),
+            at: "2026-12-05T00:00:00Z".into(),
+            ..Default::default()
+        });
+        let (rules, _) = fold(&own2, &owner);
+        let a3 = rules.iter().find(|r| r.id == "a-3").unwrap();
+        assert_eq!(
+            (a3.state.as_str(), a3.replaced_by.as_str()),
+            ("replaced", "a-4")
+        );
+        assert_eq!(
+            rules.iter().find(|r| r.id == "a-2").unwrap().state,
+            "active",
+            "the box merged away a rule the owner had touched"
+        );
+    }
+
+    /// The owner's change, against the rules as they stand: an ask the box made is accepted as
+    /// what it asked for and named on the record, a declined one is closed, and the refusals say
+    /// what is wrong. Fails on an accept writing anything but the ask's own change.
+    #[test]
+    fn the_owner_accepts_or_declines_what_the_box_asked() {
+        let own = vec![
+            rec("add", "a-1", "keep lanes small", "t1"),
+            Record {
+                op: "propose".into(),
+                id: "p-1".into(),
+                change: "retract".into(),
+                ids: vec!["o-1".into()],
+                reason: "the repo moved to merge queues".into(),
+                at: "t3".into(),
+                ..Default::default()
+            },
+            Record {
+                op: "propose".into(),
+                id: "p-2".into(),
+                change: "add".into(),
+                scope: "repo".into(),
+                text: "run clippy before pushing".into(),
+                at: "t3".into(),
+                ..Default::default()
+            },
+        ];
+        let owner = vec![rec("add", "o-1", "never push on Fridays", "t2")];
+        let (rules, asks) = fold(&own, &owner);
+        assert_eq!(
+            asks.iter().map(|p| p.state.as_str()).collect::<Vec<_>>(),
+            ["waiting", "waiting"]
+        );
+        let mut n = 0;
+        let mut mint = || {
+            n += 1;
+            Ok(format!("o-new{n}"))
+        };
+        let accept = Change {
+            action: "accept".into(),
+            id: "p-1".into(),
+            ..Default::default()
+        };
+        let out = plan(&accept, &rules, &asks, true, "t4", &mut mint).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (
+                out[0].op.as_str(),
+                out[0].id.as_str(),
+                out[0].proposal.as_str()
+            ),
+            ("retract", "o-1", "p-1")
+        );
+        let mut after = owner.clone();
+        after.extend(out);
+        let (rules2, asks2) = fold(&own, &after);
+        assert_eq!(
+            rules2.iter().find(|r| r.id == "o-1").unwrap().state,
+            "retracted"
+        );
+        assert_eq!(asks2[0].state, "accepted");
+
+        let repo_add = Change {
+            action: "accept".into(),
+            id: "p-2".into(),
+            ..Default::default()
+        };
+        let out = plan(&repo_add, &rules, &asks, true, "t4", &mut mint).unwrap();
+        assert_eq!((out[0].op.as_str(), out[0].scope.as_str()), ("add", "repo"));
+        assert!(
+            plan(&repo_add, &rules, &asks, false, "t4", &mut mint).is_err(),
+            "a repo rule for a box in no repo"
+        );
+
+        let decline = Change {
+            action: "decline".into(),
+            id: "p-1".into(),
+            ..Default::default()
+        };
+        let mut after = owner.clone();
+        after.extend(plan(&decline, &rules, &asks, true, "t4", &mut mint).unwrap());
+        let (rules3, asks3) = fold(&own, &after);
+        assert_eq!(asks3[0].state, "declined");
+        assert_eq!(
+            rules3.iter().find(|r| r.id == "o-1").unwrap().state,
+            "active"
+        );
+        assert!(
+            plan(&decline, &rules3, &asks3, true, "t5", &mut mint).is_err(),
+            "answered twice"
+        );
+
+        let one = Change {
+            action: "merge".into(),
+            ids: vec!["a-1".into()],
+            text: "x".into(),
+            ..Default::default()
+        };
+        assert!(plan(&one, &rules, &asks, true, "t", &mut mint).is_err());
+        let long = Change {
+            action: "add".into(),
+            text: "x".repeat(RULE_MAX + 1),
+            ..Default::default()
+        };
+        assert!(plan(&long, &rules, &asks, true, "t", &mut mint).is_err());
+        let gone = Change {
+            action: "edit".into(),
+            id: "a-9".into(),
+            text: "y".into(),
+            ..Default::default()
+        };
+        assert!(plan(&gone, &rules, &asks, true, "t", &mut mint).is_err());
+    }
+
+    /// Through the files: the owner's change lands in the box's owner record, and a repo-wide one
+    /// in the repo's record and every box of the repo's, and a box created after it is caught up
+    /// on its first read. The box is not running, so its own record is said to be unread rather
+    /// than shown as empty. Fails on a repo-wide rule reaching only the box it was set from.
+    #[test]
+    fn a_repo_wide_rule_reaches_every_box_of_the_repo() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &*home);
+        let _ = crate::repos::save_repos(&[crate::repos::Repo {
+            id: "web".into(),
+            source: "https://example.com/web.git".into(),
+            store: home.join("store").to_string_lossy().into_owned(),
+            ..Default::default()
+        }]);
+        for b in ["web-main", "web-two", "other-main"] {
+            std::fs::create_dir_all(crate::fleet::box_state(b)).unwrap();
+        }
+        let add = |scope: &str, text: &str| Change {
+            action: "add".into(),
+            text: text.into(),
+            scope: scope.into(),
+            ..Default::default()
+        };
+        let got = change_box_rules("web-main", &add("box", "only here")).unwrap();
+        assert!(!got.box_read);
+        assert!(got.note.contains("not running"), "{}", got.note);
+        assert_eq!(got.rules, vec!["only here"]);
+        change_box_rules("web-main", &add("repo", "every web box")).unwrap();
+        let two = read_box_rules("web-two").unwrap();
+        assert_eq!(two.rules, vec!["every web box"]);
+        assert_eq!(two.entries[0].scope, "repo");
+        assert!(read_box_rules("other-main").unwrap().rules.is_empty());
+        std::fs::create_dir_all(crate::fleet::box_state("web-late")).unwrap();
+        assert!(!owner_record("web-late").exists());
+        assert_eq!(
+            read_box_rules("web-late").unwrap().rules,
+            vec!["every web box"]
+        );
+        // Caught up once, not on every read.
+        read_box_rules("web-late").unwrap();
+        assert_eq!(read_lines(&owner_record("web-late")).len(), 1);
+        let id = two.entries[0].id.clone();
+        let retract = Change {
+            action: "retract".into(),
+            id,
+            ..Default::default()
+        };
+        change_box_rules("web-two", &retract).unwrap();
+        assert!(read_box_rules("web-main").unwrap().rules == vec!["only here"]);
+        assert!(change_box_rules("no-such", &add("box", "x")).is_err());
     }
 }

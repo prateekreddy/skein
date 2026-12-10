@@ -399,7 +399,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/assets/*path", get(any_asset))
         .route("/api/boxes/:name/files", get(api_files))
         .route("/api/boxes/:name/file", get(api_file))
-        .route("/api/boxes/:name/rules", get(api_box_rules))
+        .route(
+            "/api/boxes/:name/rules",
+            get(api_box_rules).post(api_change_box_rules),
+        )
         .route("/api/boxes", get(api_boxes))
         .route("/api/health", get(api_health))
         // What the fleet has spent. Beside the health report rather than under `/api/boxes`
