@@ -60,11 +60,9 @@ const OLD_COPY_WINDOW: std::time::Duration = std::time::Duration::from_secs(3 * 
 /// Download caches under a box's home, and what each one is. A fixed list on purpose: a box's
 /// `~/.cache` also holds whatever its agent chose to put there — logs, patches, backups of files it
 /// was editing — measured on a live fleet, so "everything under `~/.cache`" is not regenerable.
-///
-/// Not `~/.cache/ms-playwright`, even when the box downloaded its browsers itself (SKEIN-1609):
-/// nothing a build or a test run does fetches them again, so removing them broke the box's e2e
-/// run until someone ran `playwright install` by hand. The toolchain is not a cache.
+/// `volume::plan` counts these as a box's tool caches; a clean offers them less [`NEVER_OFFERED`].
 pub(crate) const DOWNLOAD_CACHES: &[&str] = &[
+    ".cache/ms-playwright",
     ".cache/pip",
     ".cache/uv",
     ".cache/pnpm",
@@ -72,6 +70,12 @@ pub(crate) const DOWNLOAD_CACHES: &[&str] = &[
     ".cargo/registry",
     ".cargo/git",
 ];
+
+/// Download caches a clean never offers, even when the box filled them itself (SKEIN-1609):
+/// `~/.cache/ms-playwright` is the browsers a test run drives, and nothing a build or a test does
+/// fetches them again, so removing them broke the box's e2e run until someone ran
+/// `playwright install` by hand. The toolchain is not a cache.
+const NEVER_OFFERED: &[&str] = &[".cache/ms-playwright"];
 
 /// How deep the build-output walk goes below each of a box's top directories. A checkout's
 /// `target` is two levels down (`tree/target`), a worktree's under the box's `/var/tmp` three.
@@ -102,7 +106,10 @@ pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
     let home = box_dir.join("home");
     let mut found: Vec<(std::path::PathBuf, &'static str)> = Vec::new();
 
-    for rel in DOWNLOAD_CACHES {
+    for rel in DOWNLOAD_CACHES
+        .iter()
+        .filter(|r| !NEVER_OFFERED.contains(r))
+    {
         let path = home.join(rel);
         if real_all_the_way(&box_dir, &path, dev) && !holds_skeins_links(&path) {
             found.push((path, "download cache"));
@@ -124,6 +131,7 @@ pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
     );
     let mut skip: Vec<std::path::PathBuf> = found.iter().map(|(p, _)| p.clone()).collect();
     skip.push(home.join(INSTALLED_TOOLS));
+    skip.extend(NEVER_OFFERED.iter().map(|rel| home.join(rel)));
     let mut builds = Vec::new();
     for top in ["home", "tree", "vartmp"] {
         build_dirs(&box_dir.join(top), dev, BUILD_DEPTH, &skip, &mut builds);
@@ -2692,7 +2700,7 @@ mod tests {
     /// walk ran.
     ///
     /// What would make it fail: `is_node_install` dropped (both installs are offered), or
-    /// ms-playwright back on [`DOWNLOAD_CACHES`]. Watched: with `is_node_install` always false, and with ms-playwright back on the list, each in turn, this failed.
+    /// ms-playwright off [`NEVER_OFFERED`]. Watched: with `is_node_install` always false, and with [`NEVER_OFFERED`] emptied, each in turn, this failed.
     #[test]
     fn no_node_install_and_no_browsers_are_offered() {
         let _lock = env_lock();
