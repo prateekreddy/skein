@@ -353,7 +353,10 @@ mod tests {
     fn two_boxes_made_with_no_branch_both_stand_on_the_base() {
         let _g = env_lock();
         let dir = tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", dir.join("boxes"));
+        // Restored from `Drop`, so a failing assertion below cannot leave the root set for the
+        // next test (SKEIN-696).
+        let mut env = env_pins();
+        env.set("SKEIN_FLEET_ROOT", dir.join("boxes"));
         let run = |script: &str| {
             std::process::Command::new("sh")
                 .arg("-c")
@@ -372,7 +375,6 @@ mod tests {
             s = seed.display(),
         ));
         if !made.status.success() {
-            std::env::remove_var("SKEIN_FLEET_ROOT");
             crate::testutil::skip("no usable git here");
             return;
         }
@@ -404,7 +406,6 @@ mod tests {
             "feat/x",
             "a named branch is still honoured"
         );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
     // The base is a ladder, not a guess: the branch the user configured, then the local caches of
