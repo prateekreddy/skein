@@ -842,11 +842,11 @@ await check("Enter on Settings' Cancel cancels, and saves nothing", async () => 
 });
 await check("Enter on a summary in Settings unfolds it, and saves nothing", async () => {
   await editSettings("4242");
-  const was = await page.evaluate(() => document.getElementById("set-ghalt").open);
-  await page.locator("#set-ghalt > summary").focus();
+  const was = await page.evaluate(() => document.getElementById("set-gitalt").open);
+  await page.locator("#set-gitalt > summary").focus();
   await page.keyboard.press("Enter");
   await page.waitForTimeout(200);
-  const now = await page.evaluate(() => document.getElementById("set-ghalt").open);
+  const now = await page.evaluate(() => document.getElementById("set-gitalt").open);
   if (now === was || settingsPosts.length || !(await isOpen("settings"))) {
     throw new Error(`open ${was} -> ${now}, saves ${settingsPosts.length}, dialog open ${await isOpen("settings")}`);
   }

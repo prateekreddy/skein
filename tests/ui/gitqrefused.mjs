@@ -29,12 +29,19 @@ function makeFixture() {
   fs.mkdirSync(home, { recursive: true });
   fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
-  fs.writeFileSync(path.join(home, "repos.json"), "[]");
+  // The box's own repository, with an identity: a box of a repository with no identity is given no
+  // GitHub access at all (SKEIN-1643), and its Grant would be drawn disabled for that reason.
+  fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
+    { id: "web", source: "https://github.com/acme/web.git", store: "/nonexistent", agent: "claude", identity: "me" },
+  ]));
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // A stored token for the repository asked for, as `gitgate::store_repo_token` writes one, so the
   // row is grantable: with no token and no App the host draws Grant disabled (`token_blocker`).
-  fs.writeFileSync(path.join(home, "github-pats.json"),
-    JSON.stringify([{ id: "acme-thing", label: "acme/thing", repos: ["acme/thing"] }]));
+  fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({
+    identities: [{ id: "me", name: "Personal", credentials: [
+      { id: "acme-thing", label: "acme/thing", kind: "fine_grained", repos: ["acme/thing"] },
+    ] }],
+  }));
   fs.mkdirSync(path.join(home, "github-pats"), { recursive: true });
   fs.writeFileSync(path.join(home, "github-pats", "acme-thing"), "skein-test-pat", { mode: 0o600 });
   // The box's ask, where `gitgate::requests_dir` reads it: one directory per box.
