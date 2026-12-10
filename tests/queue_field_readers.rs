@@ -617,8 +617,10 @@ fn the_census_covers_every_payload_type() {
         .iter()
         .map(|f| serialised_fields(&read_unit(f)).len())
         .sum();
+    // Nine is what src/prq holds; the floor was ten while src/contracts added its `Signal`
+    // (removed in SKEIN-1607).
     assert!(
-        types >= 10,
+        types >= 9,
         "only {types} payload types found across {} modules — the scanner has lost its grip",
         PAYLOAD_UNITS.len()
     );
