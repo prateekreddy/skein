@@ -253,6 +253,9 @@ fn what_the_reading_carries_is_a_fact_rather_than_a_diagnosis() {
         keys,
         vec![
             "argv_known",
+            // Why the last restart did not happen, while that is still so: a fact, the spawn's own
+            // error, which the health report's `repairs` check says in a sentence (SKEIN-1591).
+            "failed",
             "last_restart",
             "note",
             "pid",
@@ -263,6 +266,7 @@ fn what_the_reading_carries_is_a_fact_rather_than_a_diagnosis() {
     );
     assert_eq!(snap["argv_known"], true);
     assert_eq!(snap["restarts"], 0);
+    assert_eq!(snap["failed"], "", "a daemon that is running has no failed restart");
 }
 
 /// `/proc` is read for what it is, and a pid that is not a number is not a pid.
