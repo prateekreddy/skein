@@ -1,6 +1,6 @@
 // Tracker discipline (SKEIN-1366), through the whole module: what a session holds is heard from
-// the tracker tools' answers, and a turn that ends with a quiet or expiring claim says so, once,
-// and never releases anything.
+// the tracker tools' answers, and a turn that ends with a quiet or expiring claim says so, once per
+// item, never for an item waiting on a person (SKEIN-1616), and never releases anything.
 
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
@@ -10,6 +10,7 @@ import type { World } from './world'
 
 const CLAIM = 'mcp__plugin_sync_sync__claim'
 const COMPLETE = 'mcp__plugin_sync_sync__complete'
+const WHY = 'mcp__plugin_sync_sync__why'
 const NOW = Date.parse('2026-10-30T12:00:00Z')
 
 /** The tracker beneath the plugin: `claim` answers a lease made at `at`, the rest answer `ok`. */
@@ -133,13 +134,98 @@ test("a subagent's turn is not one of the box's turns", async ($, on) => {
   expect(rows.appended()).toHaveLength(0)
 })
 
+// Once per item, and never for an item waiting on a person (SKEIN-1616).
+
+/** A claim's answer whose briefing carries these labels, as the tracker's own briefing does. */
+function claimedWith(workItemId: string, labels: unknown[], at: number): string {
+  const answer = JSON.parse(claimed(workItemId, 'SKEIN-7', 'Keep the lights on', at)) as Record<string, Record<string, unknown>>
+
+  return JSON.stringify({ ...answer, briefing: { ...answer.briefing, labels } })
+}
+
+/** The tracker beneath the plugin, answering `claim` with `claim()` and `why` with `why()`. */
+function labelling(on: On, w: World, claim: () => string, why: () => unknown = () => ({})): void {
+  on('tool.call', (_, e) => {
+    w.tools.push(String(e.tool))
+    const text = e.tool === CLAIM ? claim() : e.tool === WHY ? JSON.stringify(why()) : '{"ok":true}'
+
+    return { result: { content: [{ type: 'text', text }] }, text }
+  })
+}
+
+test('a claim that goes quiet again after work on it is not mentioned a second time', async ($, on) => {
+  const w = world(on)
+  const clock = mock.clock(on, { now: NOW })
+  tracker(on, w, () => clock.now())
+  const rows = mock.session(on)
+  w.stats.set(WATCH, NOW)
+
+  await start($)
+  await $.tool.call({ tool: CLAIM, projectId: 'p', workItemId: 'item-7' })
+  for (let i = 0; i < 3; i++) await $.turn.complete(ENDED)
+  expect(rows.appended()).toHaveLength(1)
+
+  await $.tool.call({ tool: 'mcp__plugin_sync_sync__plane_comments', workItemId: 'item-7', body: 'progress' })
+  for (let i = 0; i < 4; i++) await $.turn.complete(ENDED)
+  expect(rows.appended()).toHaveLength(1)
+  // Still shown where the person looks; only the word to the model is once.
+  expect(w.status.at(-1)).toBe('skein: SKEIN-7 untouched for 4 turns')
+
+  // Claimed again, it is the same item, and it is not mentioned again either.
+  await $.tool.call({ tool: CLAIM, projectId: 'p', workItemId: 'item-7' })
+  for (let i = 0; i < 4; i++) await $.turn.complete(ENDED)
+  expect(rows.appended()).toHaveLength(1)
+})
+
+test('an item the tracker labels needs-human is never mentioned as a quiet claim', async ($, on) => {
+  const w = world(on)
+  mock.clock(on, { now: NOW })
+  labelling(on, w, () => claimedWith('item-7', ['backend', 'needs-human'], NOW))
+  const rows = mock.session(on)
+  w.stats.set(WATCH, NOW)
+
+  await start($)
+  await $.tool.call({ tool: CLAIM, projectId: 'p', workItemId: 'item-7' })
+  for (let i = 0; i < 5; i++) await $.turn.complete(ENDED)
+
+  expect(rows.appended()).toHaveLength(0)
+  expect(w.status.at(-1)).toBe(undefined)
+})
+
+test('an item why says is labelled needs-human is not mentioned, and one with other labels is', async ($, on) => {
+  const w = world(on)
+  mock.clock(on, { now: NOW })
+  const labels: { now: unknown[] } = { now: [{ name: 'needs-human' }] }
+  labelling(
+    on,
+    w,
+    () => claimed('item-7', 'SKEIN-7', 'Keep the lights on', NOW),
+    () => ({ item: { workItemId: 'item-7', readableId: 'SKEIN-7', labels: labels.now }, claimable: false, reasons: [] }),
+  )
+  const rows = mock.session(on)
+  w.stats.set(WATCH, NOW)
+
+  await start($)
+  await $.tool.call({ tool: CLAIM, projectId: 'p', workItemId: 'item-7' })
+  await $.tool.call({ tool: WHY, projectId: 'p', workItemId: 'item-7' })
+  for (let i = 0; i < 4; i++) await $.turn.complete(ENDED)
+  expect(rows.appended()).toHaveLength(0)
+
+  // The person answered and the label came off: the item is a quiet claim like any other again.
+  labels.now = ['backend']
+  await $.tool.call({ tool: WHY, projectId: 'p', workItemId: 'item-7' })
+  for (let i = 0; i < 3; i++) await $.turn.complete(ENDED)
+  const said = rows.appended().map(r => JSON.stringify(r.message.content))
+  expect(said).toHaveLength(1)
+  expect(said[0]).toContain('you still hold SKEIN-7 in the tracker')
+})
+
 // A claim made before skein's module loaded (SKEIN-1400): the session asks the tracker's `held`
 // once itself, so the claim is known by its item, never by a hint to go and look.
 
 const HELD = 'mcp__plugin_sync_sync__held'
 const MINE = '9ed966bb-2e95-461d-8de1-883eb9763392'
 const THEIRS = '5b14e31d-6ed0-4f5f-8b9c-8b7aca7603a3'
-const WHY = 'mcp__plugin_sync_sync__why'
 const PROJECT = '5b00388b-e528-4770-94f5-c0e9dccfcfb5'
 
 /**

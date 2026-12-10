@@ -266,15 +266,24 @@ pub(super) async fn api_forget_connection_token(Path(id): Path<String>) -> Respo
 
 /// Mint this box a tracker token and register the `sync` MCP server inside it. Spends a network
 /// round trip and creates a real credential, so — like verify — it only ever happens on a click.
+///
+/// The box is running (provisioning refuses one that is not), and its agent read its MCP servers
+/// as it started, so a success always carries `restart_agent: true`: the tracker's tools reach the
+/// agent at its next start, and the page offers `POST /api/boxes/:name/restart-agent` (SKEIN-1616).
 pub(super) async fn api_sync_provision(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
     }
     match tokio::task::spawn_blocking(move || skein::tracking::sync_provision_box(&name)).await {
-        Ok(Ok(note)) => Json(serde_json::json!({ "ok": true, "note": note })).into_response(),
+        Ok(Ok(note)) => provisioned(note).into_response(),
         Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
+}
+
+/// A provisioned box's answer: what happened, and that its agent must restart to see it.
+fn provisioned(note: String) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "ok": true, "note": note, "restart_agent": true }))
 }
 
 /// Re-apply the work-tracking documents to a box that already has them.
@@ -436,6 +445,17 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **A box wired to the tracker while it runs is answered with `restart_agent: true`**
+    /// (SKEIN-1616): its agent read its MCP servers as it started, so without a restart the
+    /// tracker it was just given never reaches it, and the page has nothing else to offer it on.
+    #[test]
+    fn a_box_wired_to_the_tracker_is_answered_with_the_restart_its_agent_needs() {
+        let Json(answer) = provisioned("web-main is tracking work".into());
+        assert_eq!(answer["ok"], true);
+        assert_eq!(answer["note"], "web-main is tracking work");
+        assert_eq!(answer["restart_agent"], true, "{answer}");
     }
 
     /// **A box's tracking choice that is not a connection id, or names none that is configured, is

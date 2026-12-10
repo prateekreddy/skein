@@ -979,7 +979,13 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
         .and_then(|p| p.exec(SYNC_INSTALL_IN_BOX, Duration::from_secs(60)))
         .unwrap_or_default();
     if report.contains("work tracking ready") {
-        Ok(format!("{name} is tracking work as {}", minted.agent))
+        // The running agent read its MCP servers when it started, so it cannot see the tracker
+        // installed just now: its tools arrive with the next start of the agent, which the reply
+        // says, and `api_sync_provision` marks so the page can offer the restart (SKEIN-1616).
+        Ok(format!(
+            "{name} is tracking work as {}. Restart its agent to load the tracker's tools",
+            minted.agent
+        ))
     } else {
         // The token is in place either way, so say what is true: the credential landed, the
         // registration did not confirm. Reporting success here would be the exact silent-wrong-
@@ -1928,8 +1934,10 @@ mod tests {
         // The plugin IS the registration for Claude now. Upstream ships the same `sync` server
         // inside it, so skein registering its own would shadow the plugin's — a hand-added entry
         // wins — and the box would end up with the tools and none of the monitor or hooks.
+        // Over HTTPS by its URL, never the `owner/repo` shorthand the CLI may clone over ssh: a box
+        // scoped to its own repository has no forwarded ssh-agent (SKEIN-1616).
         assert!(
-            calls.contains("plugin marketplace add prateekreddy/sync"),
+            calls.contains("plugin marketplace add https://github.com/prateekreddy/sync.git"),
             "{calls}"
         );
         assert!(calls.contains("plugin install sync@sync"), "{calls}");

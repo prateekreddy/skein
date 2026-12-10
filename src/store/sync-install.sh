@@ -69,10 +69,11 @@ risking an unbounded startup" >&2
   timeout -k 5 "$left" claude "$@"
 }
 
-# Fail rather than ask. The marketplace is a private repo cloned over the box's forwarded ssh-agent,
-# and with no key loaded git's default is to PROMPT — on a stdin that is a pipe, which is a wait with
-# nothing at the other end of it. These turn that wait into an error, which is a thing this script
-# can report and recover from.
+# Fail rather than ask. The marketplace is cloned over HTTPS (below), but a box whose git config
+# rewrites GitHub URLs to ssh, or a `marketplace update` of one added over ssh before, still reaches
+# for a key, and with none loaded git's default is to PROMPT — on a stdin that is a pipe, which is a
+# wait with nothing at the other end of it. These turn that wait into an error, which is a thing this
+# script can report and recover from.
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes"
 
@@ -186,6 +187,9 @@ refresh_plugin() {
   return 0
 }
 
+# Where the plugin's marketplace is cloned from. Public, so HTTPS needs no credential.
+SYNC_MARKETPLACE="https://github.com/prateekreddy/sync.git"
+
 plugin="no"
 plugin_marker="$HOME/.claude/skein-sync-plugin.done"
 plugin_installed() {
@@ -227,14 +231,16 @@ elif command -v claude >/dev/null 2>&1; then
     # marketplace was added from, so a box pointed at a local checkout stays pointed at it — this
     # updates the plugin without taking the decision of where it comes from.
     refresh_plugin
-  # The marketplace is a private repo, so this clones over the box's forwarded ssh-agent. Fail-soft
-  # like everything else here: a box without the plugin is the box we had yesterday.
-  elif claude_bounded plugin marketplace add prateekreddy/sync >/dev/null 2>&1 \
+  # By its HTTPS URL, not the `owner/repo` shorthand, which the CLI may clone over ssh: the repo is
+  # public (SKEIN-880), and a box scoped to its own repository has no forwarded ssh-agent, so an ssh
+  # clone is the one way this install fails on every such box (SKEIN-1616). Fail-soft like
+  # everything else here: a box without the plugin is the box we had yesterday.
+  elif claude_bounded plugin marketplace add "$SYNC_MARKETPLACE" >/dev/null 2>&1 \
        && claude_bounded plugin install sync@sync >/dev/null 2>&1; then
     plugin="yes"
     echo "[sync] installed the sync plugin — lease monitor, session hooks and the skill" >&2
   else
-    echo "[sync] could not install the sync plugin (needs ssh access to prateekreddy/sync); the tracker still works, without the lease monitor or the push fence" >&2
+    echo "[sync] could not install the sync plugin from $SYNC_MARKETPLACE, so this box has no tracker tools; it is tried again at the next start" >&2
   fi
   # Only on success, so a box that failed on a network blip tries again next start rather than
   # recording a plugin it does not have.
