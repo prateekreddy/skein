@@ -197,17 +197,26 @@ pub fn credential_has_token(id: &str) -> bool {
 
 /// The credential for `slug`, if one is stored and usable.
 ///
+/// Only the tokens of the repository's own identity are candidates when it has one
+/// ([`repo_identity`], SKEIN-1600): a token of another identity ticked for the same slug is never
+/// the answer, and a repository whose recorded identity no longer exists gets none. A repository
+/// in no identity looks across all of them, as before identities existed.
+///
 /// First match wins, in the order its owner arranged them: identity by identity, and in each in
 /// the order of its credentials. A repo ticked on two tokens is a preference, not a conflict — both
 /// write it, so either answer is correct.
+///
+/// Tokens only: whether the identity's GitHub App goes first is [`mint_token`]'s to decide.
 pub fn credential_for(slug: &str) -> Option<(WriteCredential, Secret)> {
-    write_credentials().into_iter().find_map(|c| {
-        // A credential is handed out for exactly the repositories ticked on it, and one with a
-        // problem for none. This is the check that actually holds: the file behind it can be
-        // hand-edited, and this is the last point before a token is placed inside a box.
-        if !c.covers(slug) {
-            return None;
-        }
+    credential_of(slug, &repo_identity(slug))
+}
+
+/// [`credential_for`] with the repository's identity already read.
+pub(super) fn credential_of(slug: &str, whose: &RepoIdentity) -> Option<(WriteCredential, Secret)> {
+    // A credential is handed out for exactly the repositories ticked on it, and one with a
+    // problem for none. This is the check that actually holds: the file behind it can be
+    // hand-edited, and this is the last point before a token is placed inside a box.
+    tokens_ticked_for(slug, whose).into_iter().find_map(|c| {
         let token = crate::secret::read(&credential_token_path(&c.id))
             .ok()
             .flatten()?;
@@ -1104,31 +1113,38 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
             });
             continue;
         };
-        let stored = credential_for(&slug);
-        let source = match &stored {
-            Some((c, _)) => {
+        out.push(match mint_token_from(&slug) {
+            // Minted by the App: GitHub answered a moment ago, and the token is good for an
+            // hour. Nothing further to ask.
+            Ok((_, Minted::App)) => ProbeResult {
+                repo: slug,
+                ok: true,
+                detail: "a write token was issued by the GitHub App".into(),
+            },
+            Ok((
+                token,
+                Minted::Token {
+                    credential: c,
+                    app_failed,
+                },
+            )) => {
                 let named = match c.label.trim().is_empty() {
                     true => c.id.clone(),
                     false => c.label.clone(),
                 };
-                format!("stored token “{named}”")
-            }
-            None => "the GitHub App".into(),
-        };
-        out.push(match mint_token(&slug) {
-            Ok(token) => match &stored {
-                // Minted by the App: GitHub answered a moment ago, and the token is good for an
-                // hour. Nothing further to ask.
-                None => ProbeResult {
-                    repo: slug,
-                    ok: true,
-                    detail: format!("a write token was issued by {source}"),
-                },
-                Some(_) => match check_token(&token, &slug) {
+                let source = format!("stored token “{named}”");
+                // The App goes first for a repository whose identity owns it (SKEIN-1600), so a
+                // token here means it could not mint, and the check says why rather than letting
+                // a working fallback hide a broken App.
+                let fallback = match &app_failed {
+                    Some(why) => format!(" (the GitHub App could not: {why})"),
+                    None => String::new(),
+                };
+                match check_token(&token, &slug) {
                     Ok(true) => ProbeResult {
                         repo: slug,
                         ok: true,
-                        detail: format!("{source} works, and GitHub says it may push"),
+                        detail: format!("{source} works, and GitHub says it may push{fallback}"),
                     },
                     // Reachable and refused. Named separately from "cannot reach GitHub" because
                     // one is a credential to replace and the other is a network to wait out.
@@ -1137,16 +1153,16 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
                         ok: false,
                         detail: format!(
                             "{source} cannot write {slug} — expired, revoked, or scoped to another \
-                             repository. Store a new one under Settings → GitHub & keys"
+                             repository. Store a new one under Settings → GitHub & keys{fallback}"
                         ),
                     },
                     Err(e) => ProbeResult {
                         repo: slug,
                         ok: false,
-                        detail: format!("{source} could not be checked: {e}"),
+                        detail: format!("{source} could not be checked: {e}{fallback}"),
                     },
-                },
-            },
+                }
+            }
             Err(e) => ProbeResult {
                 repo: slug,
                 ok: false,
@@ -1360,8 +1376,8 @@ pub fn credentials_generation() -> u64 {
 /// decision of 2026-09-27): which of your credentials reaches `slug`, and where it came from.
 ///
 /// 1. The token you stored for `slug` ([`credential_for`]) — the same one its boxes push with.
-///    Storing one is a deliberate act that says "reach this repo this way", which is why
-///    [`mint_token`] gives it the same precedence over the App.
+///    Only the repository's own identity's tokens count. Host-side calls never use the App, so
+///    the order inside an identity ([`mint_token`]: the App first) does not apply here.
 /// 2. `$GH_TOKEN` / `$GITHUB_TOKEN`.
 /// 3. The read token — **for [`Need::Read`] only** (SKEIN-1176).
 /// 4. The host's `gh` login.
@@ -1570,11 +1586,12 @@ mod tests {
         drop(home);
     }
 
+    /// **A repository in no identity is given the token stored for it, and one with none an error
+    /// naming where to add one.** The order from before identities, kept for repositories nobody
+    /// has assigned; inside an identity that owns the App, the App goes first instead (SKEIN-1600,
+    /// `mint::tests::inside_an_identity_the_app_goes_before_its_token_and_the_token_is_the_fallback`).
     #[test]
-    fn a_stored_token_is_preferred_over_the_app_for_the_repos_it_covers() {
-        // The precedence is the feature, not an optimisation. Someone stores a PAT precisely because
-        // they did not want an App reaching across their account — deferring to the App would
-        // override that choice with the exact thing it was made to avoid.
+    fn a_repo_in_no_identity_is_given_the_token_stored_for_it() {
         let (_lock, _home, _env) = fresh_home();
         set_write_credential("mine", "my one repo", &["a/one".into()]).unwrap();
         set_credential_token("mine", "skein-test-pat-XYZ").unwrap();

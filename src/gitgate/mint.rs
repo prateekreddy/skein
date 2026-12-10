@@ -117,14 +117,31 @@ pub fn can_issue_write_tokens() -> bool {
 /// App may still not be installed on `slug`, which only a mint can say, and the refresher records
 /// that answer for the box ([`token_reason_file`]).
 ///
-/// The same two sources [`mint_token`] tries, in its order, so this cannot pass a repository the
-/// mint will refuse for want of a credential.
+/// The same sources [`mint_token`] tries, chosen by the repository's identity the same way, so
+/// this cannot pass a repository the mint will refuse for want of a credential: only the
+/// identity's own tokens count, and the App only when it is the identity's or the repository has
+/// none.
 pub fn token_blocker(slug: &str) -> Option<String> {
-    if write_credentials()
+    let whose = repo_identity(slug);
+    if tokens_ticked_for(slug, &whose)
         .iter()
-        .any(|c| c.covers(slug) && credential_has_token(&c.id))
+        .any(|c| credential_has_token(&c.id))
     {
         return None;
+    }
+    match &whose {
+        RepoIdentity::Unknown(id) => {
+            return Some(format!(
+                "it belongs to identity {id:?}, which skein no longer has"
+            ));
+        }
+        RepoIdentity::Assigned(_) if !whose.owns_app() => {
+            return Some(format!(
+                "{} has no token ticked for it, and no GitHub App",
+                whose.named()
+            ));
+        }
+        _ => {}
     }
     let app = match app_credentials() {
         Ok(_) => return None,
@@ -241,29 +258,154 @@ pub fn app_credentials() -> Result<(String, String), String> {
     Ok((id, key))
 }
 
+/// Where a write token [`mint_token_from`] gave came from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Minted {
+    /// An installation token of the GitHub App, scoped to the one repository.
+    App,
+    /// A stored token ticked for the repository, returned as stored. `app_failed` is why the App
+    /// was passed over when the repository's identity owns it and it was tried first: the token is
+    /// then the fallback, and the reason is what says so.
+    Token {
+        credential: WriteCredential,
+        app_failed: Option<String>,
+    },
+}
+
+/// A write token for `slug`, for a box to push with. See [`mint_token_from`] for which.
+pub fn mint_token(slug: &str) -> Result<Secret, String> {
+    mint_token_from(slug).map(|(token, _)| token)
+}
+
+/// **A write token for `slug`, and where it came from — chosen by the repository's identity**
+/// (SKEIN-1600; docs/decisions/one-identity.md).
+///
+/// - A repository whose identity owns the GitHub App: **the App first**, a token ticked for it in
+///   that identity as the fallback (the owner's decision of 2026-12-09). The App is tried on every
+///   call, because only a mint can say whether it is installed on the repository; any failure —
+///   not installed, a bad key, GitHub unreachable — falls back to the token, and that is not silent:
+///   the reason travels in [`Minted::Token`]'s `app_failed`, the server log says it once per
+///   repository and reason ([`note_app_fallback`]), and the credential check names it. With no
+///   token to fall back to, the App's failure is the error.
+/// - A repository whose identity has no App: that identity's token ticked for it, else an error
+///   naming the identity and the missing tick. Another identity's App or token is never used.
+/// - A repository in no identity (not registered, or registered before identities and never
+///   assigned): as before identities existed, a stored token ticked for it first, then the App.
+pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {
+    if !slug_is_nameable(slug) {
+        return Err(format!("{slug:?} is not a repository"));
+    }
+    let whose = repo_identity(slug);
+    let stored = credential_of(slug, &whose);
+    match &whose {
+        RepoIdentity::Unknown(id) => Err(format!(
+            "{slug} belongs to identity {id:?}, which skein no longer has — choose its identity \
+             again under Settings → GitHub & keys"
+        )),
+        RepoIdentity::Assigned(_) if whose.owns_app() => match mint_app_token(slug) {
+            Ok(token) => {
+                forget_app_fallback(slug);
+                Ok((token, Minted::App))
+            }
+            Err(why) => match stored {
+                Some((credential, token)) => {
+                    note_app_fallback(slug, &credential, &why);
+                    Ok((
+                        token,
+                        Minted::Token {
+                            credential,
+                            app_failed: Some(why),
+                        },
+                    ))
+                }
+                None => Err(format!(
+                    "{why}, and {} has no token ticked for {slug} — tick one under Settings → \
+                     GitHub & keys",
+                    whose.named()
+                )),
+            },
+        },
+        RepoIdentity::Assigned(_) => match stored {
+            Some((credential, token)) => Ok((
+                token,
+                Minted::Token {
+                    credential,
+                    app_failed: None,
+                },
+            )),
+            None => Err(format!(
+                "{} has no token ticked for {slug}, and no GitHub App — tick one under Settings → \
+                 GitHub & keys",
+                whose.named()
+            )),
+        },
+        // In no identity, a PAT its owner stored for this repository wins over the App: the order
+        // from before identities, kept for repositories nobody has assigned yet.
+        RepoIdentity::Unassigned => match stored {
+            Some((credential, token)) => Ok((
+                token,
+                Minted::Token {
+                    credential,
+                    app_failed: None,
+                },
+            )),
+            None => {
+                let (app_id, key_path) = app_credentials().map_err(|e| {
+                    format!(
+                        "{e}, and no stored token covers {slug} — add one under Settings → \
+                         GitHub & keys"
+                    )
+                })?;
+                mint_app_token_with(slug, &app_id, &key_path).map(|t| (t, Minted::App))
+            }
+        },
+    }
+}
+
+/// The App's reason for not minting, last said in the server log, per lowercased slug — so a
+/// repository the App is not installed on, refreshed on every tick, is reported once and again
+/// only when the reason changes or the App starts working.
+static APP_FALLBACKS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Say, once per reason, that `slug`'s boxes are pushing with a stored token because the App its
+/// identity owns could not mint. Names the token by its label and id, never its value.
+fn note_app_fallback(slug: &str, credential: &WriteCredential, why: &str) {
+    let Ok(mut said) = APP_FALLBACKS.lock() else {
+        return;
+    };
+    if said.get(&slug.to_ascii_lowercase()).map(String::as_str) == Some(why) {
+        return;
+    }
+    said.insert(slug.to_ascii_lowercase(), why.to_string());
+    let named = match credential.label.trim() {
+        "" => credential.id.clone(),
+        label => format!("{label} ({})", credential.id),
+    };
+    eprintln!(
+        "skein: the GitHub App could not give {slug} a token ({why}); its boxes use the stored \
+         token {named} instead"
+    );
+}
+
+fn forget_app_fallback(slug: &str) {
+    if let Ok(mut said) = APP_FALLBACKS.lock() {
+        said.remove(&slug.to_ascii_lowercase());
+    }
+}
+
 /// A GitHub App installation token scoped to exactly one repository.
 ///
 /// Two calls: the installation that covers the repo, then a token restricted to it. The restriction
 /// is the point — an installation token defaults to *every* repository the App is installed on, which
 /// would rebuild the blast radius this module exists to remove.
-pub fn mint_token(slug: &str) -> Result<Secret, String> {
-    if !slug_is_nameable(slug) {
-        return Err(format!("{slug:?} is not a repository"));
-    }
-    // A PAT its owner stored for this repository wins over the App, and the precedence is the point
-    // rather than an optimisation: configuring one is a deliberate act that says "reach this repo
-    // this way", usually by someone who did not want an App installed across their account at all.
-    // Deferring to the App would quietly override that choice with the thing it was made to avoid.
-    if let Some((_, token)) = credential_for(slug) {
-        return Ok(token);
-    }
-    let (app_id, key_path) = app_credentials().map_err(|e| {
-        format!("{e}, and no stored token covers {slug} — add one under Settings → GitHub & keys")
-    })?;
-    let jwt = sign_jwt(
-        &jwt_claim(&app_id, chrono::Utc::now().timestamp()),
-        &key_path,
-    )?;
+fn mint_app_token(slug: &str) -> Result<Secret, String> {
+    let (app_id, key_path) = app_credentials()?;
+    mint_app_token_with(slug, &app_id, &key_path)
+}
+
+fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secret, String> {
+    let jwt = sign_jwt(&jwt_claim(app_id, chrono::Utc::now().timestamp()), key_path)?;
 
     let installation = crate::github::get_json(
         &format!("{}/installation", crate::github::repo_path(slug)),
@@ -874,6 +1016,191 @@ mod tests {
         env.set("SKEIN_GITHUB_API", &api);
         mint_token("a/one").unwrap();
         assert!(app_cannot_read().is_empty(), "{:?}", app_cannot_read());
+    }
+
+    /// A configured GitHub App with a real throwaway key (openssl), answering through
+    /// [`app_installation`]: installed on `a/one` only, so every other repository is "not
+    /// installed". The fake GitHub's address is set as `SKEIN_GITHUB_API`.
+    fn fake_app(home: &std::path::Path, env: &mut crate::testutil::EnvPins) {
+        let key = home.join("app.pem");
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let mut config = crate::config::load_config();
+        config.github_app_id = "123".into();
+        config.github_app_key = key.to_string_lossy().into_owned();
+        crate::config::save_config(&config).unwrap();
+        let (api, _) = app_installation(&[]);
+        env.set("SKEIN_GITHUB_API", &api);
+    }
+
+    /// One identity for [`identities_and_repos`]: id, name, its tokens with their ticks, and
+    /// whether it owns the App.
+    type FakeIdentity<'a> = (&'a str, &'a str, &'a [(&'a str, &'a [&'a str])], bool);
+
+    /// `identities.json` as given, each token's (fake) secret in its file, and each repository
+    /// registered under the identity named beside it.
+    fn identities_and_repos(identities: &[FakeIdentity], repos: &[(&str, &str)]) {
+        let mut file = Identities::default();
+        std::fs::create_dir_all(crate::config::skein_home().join("github-pats")).unwrap();
+        for (id, name, tokens, owns_app) in identities {
+            let mut credentials: Vec<WriteCredential> = tokens
+                .iter()
+                .map(|(cid, ticks)| {
+                    crate::secret::write(
+                        &credential_token_path(cid),
+                        &Secret::new(format!("skein-test-pat-{cid}")),
+                    )
+                    .unwrap();
+                    WriteCredential {
+                        id: cid.to_string(),
+                        label: cid.to_string(),
+                        repos: ticks.iter().map(|t| t.to_string()).collect(),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            if *owns_app {
+                credentials.push(WriteCredential {
+                    id: APP_CREDENTIAL_ID.into(),
+                    label: "GitHub App 123".into(),
+                    kind: CredentialKind::App,
+                    ..Default::default()
+                });
+            }
+            file.identities.push(Identity {
+                id: id.to_string(),
+                name: name.to_string(),
+                credentials,
+                ..Default::default()
+            });
+        }
+        std::fs::write(
+            crate::config::skein_home().join("identities.json"),
+            serde_json::to_string(&file).unwrap(),
+        )
+        .unwrap();
+        let registered: Vec<crate::repos::Repo> = repos
+            .iter()
+            .map(|(slug, identity)| crate::repos::Repo {
+                id: slug.replace('/', "-"),
+                source: format!("https://github.com/{slug}.git"),
+                identity: Some(identity.to_string()),
+                ..Default::default()
+            })
+            .collect();
+        crate::repos::save_repos(&registered).unwrap();
+    }
+
+    /// **Inside an identity that has both, the App goes before the token, and the token is the
+    /// fallback — visibly** (SKEIN-1600, the owner's decision of 2026-12-09).
+    ///
+    /// What fails it: the old order, stored token first, gives `a/one` the token instead of the
+    /// App's token; ignoring the repository's identity does the same (an unassigned repository
+    /// keeps the old order); taking the fallback away turns `b/two`, where the App is not
+    /// installed, into an error; and a fallback that says nothing leaves `app_failed` empty and
+    /// the credential check without the App's reason.
+    #[test]
+    fn inside_an_identity_the_app_goes_before_its_token_and_the_token_is_the_fallback() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(
+            &[("me", "Personal", &[("me-tok", &["a/one", "b/two"])], true)],
+            &[("a/one", "me"), ("b/two", "me"), ("c/three", "me")],
+        );
+
+        let (token, from) = mint_token_from("a/one").expect("the App did not mint for a/one");
+        assert_eq!(
+            (token.expose(), &from),
+            ("skein-test-app[checks,actions]", &Minted::App),
+            "the App is installed on a/one and goes before the token ticked for it"
+        );
+
+        let (token, from) = mint_token_from("b/two").expect("no fallback to the ticked token");
+        assert_eq!(token.expose(), "skein-test-pat-me-tok");
+        let Minted::Token {
+            credential,
+            app_failed,
+        } = from
+        else {
+            panic!("b/two was not served by its token: {from:?}");
+        };
+        assert_eq!(credential.id, "me-tok");
+        let why = app_failed.expect("the fallback did not say the App failed");
+        assert!(why.contains("not installed on b/two"), "{why}");
+
+        // And the credential check says so, rather than reporting a healthy token alone.
+        let checked = probe_credentials();
+        let b = checked.iter().find(|p| p.repo == "b/two").unwrap();
+        assert!(
+            b.detail.contains("the GitHub App could not") && b.detail.contains("b/two"),
+            "{b:?}"
+        );
+        let a = checked.iter().find(|p| p.repo == "a/one").unwrap();
+        assert!(a.ok && a.detail.contains("GitHub App"), "{a:?}");
+
+        // No token to fall back to: the App's failure is the error, and it names the identity.
+        let why = mint_token_from("c/three").unwrap_err();
+        assert!(
+            why.contains("not installed on c/three") && why.contains("Personal"),
+            "{why}"
+        );
+    }
+
+    /// **A repository is served only by its own identity's credentials** (SKEIN-1600;
+    /// one-identity.md: "a call about a repository of identity A never carries a credential of
+    /// identity B").
+    ///
+    /// `a/one` belongs to Work, which has a token ticked for it; Personal, earlier in the file, has
+    /// both a token ticked for `a/one` and the App installed on it. What fails it: ignoring the
+    /// identity hands `a/one` Personal's token (first in the file) and `w/two` Personal's token
+    /// where Work has none; trying any App before an identity's tokens hands `a/one` Personal's
+    /// App; and a repository whose identity is gone being served by whoever has a tick.
+    #[test]
+    fn a_repo_is_served_only_by_its_own_identitys_credentials() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        identities_and_repos(
+            &[
+                (
+                    "me",
+                    "Personal",
+                    &[("me-tok", &["a/one", "w/two", "x/gone"])],
+                    true,
+                ),
+                ("work", "Work", &[("work-tok", &["a/one"])], false),
+            ],
+            &[("a/one", "work"), ("w/two", "work"), ("x/gone", "nobody")],
+        );
+
+        let (token, from) = mint_token_from("a/one").expect("Work's token was not used");
+        assert_eq!(token.expose(), "skein-test-pat-work-tok");
+        assert!(
+            matches!(&from, Minted::Token { credential, app_failed: None } if credential.id == "work-tok"),
+            "{from:?}"
+        );
+        assert_eq!(credential_for("a/one").unwrap().0.id, "work-tok");
+
+        assert!(
+            credential_for("w/two").is_none(),
+            "Personal's token served Work's repo"
+        );
+        let why = mint_token_from("w/two").unwrap_err();
+        assert!(
+            why.contains("Work") && why.contains("no token ticked"),
+            "{why}"
+        );
+        let blocked = token_blocker("w/two").expect("a grant for w/two would be approved");
+        assert!(blocked.contains("Work"), "{blocked}");
+
+        assert!(credential_for("x/gone").is_none());
+        let why = mint_token_from("x/gone").unwrap_err();
+        assert!(why.contains("nobody") && why.contains("no longer"), "{why}");
+        assert!(token_blocker("x/gone").is_some());
     }
 
     /// **A granted repository the host cannot mint for tells the box why, and the box's own
