@@ -10,9 +10,14 @@
 //     something skein did not hear (before this module loaded), the message says to call `held`.
 //   - open requests: `skein-mcp requests`, the one implementation `skein_requests` also answers from.
 //   - lanes: the session's own running subagents, `$.agent.list()`.
-//   - standing rules: a file the box owns, `~/.local/state/skein/standing-rules.md`, one rule per
-//     line. `/skein-rule <rule>` and the `remember_rule` tool add to it; `/skein-rule` lists it.
-//     `~/.local/state` is the box's own and outlives a restart (`src/box-session.sh`).
+//   - standing rules (SKEIN-1614): two append-only logs, and which one a record is found in is
+//     who wrote it. `$SKEIN_STATE/rules.jsonl` is the owner's record, written by the host from the
+//     cockpit's Rules tab into a directory bound read-only here, so nothing in this box can write
+//     it. `~/.local/state/skein/rules.jsonl` is this box's own, written here, for the
+//     `remember_rule` and `change_rule` tools and `/skein-rule`; `~/.local/state` is the box's own
+//     and outlives a restart (`src/box-session.sh`). `fold` replays the box's first and the
+//     owner's last, as `src/box_rules.rs` does: a rule the owner has touched is the owner's, and
+//     the box changes it only by asking (`propose`), which the owner answers in the cockpit.
 
 import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 
@@ -34,35 +39,73 @@ export async function onStart($: Engine, _e: SessionStartInput): Promise<void> {
     description: 'Record a standing rule for this box, kept across compactions; with nothing after it, list them',
     argumentHint: '[rule]',
   })
+  await $.command.register({
+    name: 'skein-rule-review',
+    description: "Ask this box's agent to look over its standing rules and propose what to retract or merge",
+  })
   await $.tool.register({
     name: 'remember_rule',
     description:
       'Record a standing rule the owner gave this box, one that should hold from now on (for example ' +
-      '"never push to main"). skein keeps every recorded rule in front of you after each compaction.',
+      '"never push to main"). skein keeps every active rule in front of you after each compaction. ' +
+      'A rule for every box of the repo (scope "repo") is asked of the owner, who accepts it in the cockpit.',
     inputSchema: {
       type: 'object',
-      properties: { rule: { type: 'string', description: 'The rule, in one line.' } },
+      properties: {
+        rule: { type: 'string', description: 'The rule, in one line.' },
+        scope: { type: 'string', enum: ['box', 'repo'], description: 'This box (the default), or every box of its repo.' },
+      },
       required: ['rule'],
     },
   })
+  await $.tool.register({
+    name: 'change_rule',
+    description:
+      'Edit, retract or merge standing rules, by the ids /skein-rule and the compaction list show. A rule ' +
+      'this box set changes at once; one the owner set, or a repo-wide one, is asked of the owner instead, ' +
+      'who accepts or declines it in the cockpit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        change: { type: 'string', enum: ['edit', 'retract', 'merge'] },
+        id: { type: 'string', description: 'The rule, for edit and retract.' },
+        ids: { type: 'array', items: { type: 'string' }, description: 'The rules merged into one, for merge.' },
+        rule: { type: 'string', description: 'The new text, for edit and merge.' },
+        reason: { type: 'string', description: 'Why, in one line: the owner reads it when the change is asked of them.' },
+      },
+      required: ['change'],
+    },
+  })
+  // After the registrations, so a file that cannot be imported costs the import and not the tools.
+  await importLegacy($).catch(() => {})
 }
 
 export function register(on: On): void {
   on('command.run', { command: 'skein-rule' }, async ($, e) => {
     const rule = e.args.trim()
     if (rule === '') {
-      const rules = await readRules($)
-      return {
-        text: rules === '' ? 'no standing rules are recorded for this box.' : `standing rules for this box:\n${rules}`,
-      }
+      const listed = listRules(await current($))
+      return { text: listed === '' ? 'no standing rules are recorded for this box.' : `standing rules for this box:\n${listed}` }
     }
-    return { text: await addRule($, rule) }
+    return { text: await addRule($, rule, 'box') }
+  })
+
+  on('command.run', { command: 'skein-rule-review' }, async $ => {
+    const now = await current($)
+    if (now.rules.every(r => r.state !== 'active')) return { text: 'no standing rules are recorded for this box, so there is nothing to review.' }
+    void $.prompt.submit({ text: reviewPrompt(now) }).catch(() => {})
+
+    return { text: 'asked the agent to review the standing rules: it changes its own and asks you about yours.' }
   })
 
   on('tool.call', { tool: 'mcp__skein__remember_rule' }, async ($, e) => {
     const rule = typeof e.rule === 'string' ? e.rule : ''
 
-    return { result: await addRule($, rule) }
+    return { result: await addRule($, rule, e.scope === 'repo' ? 'repo' : 'box') }
+  })
+
+  on('tool.call', { tool: 'mcp__skein__change_rule' }, async ($, e) => {
+    return { result: await changeRule($, e as Record<string, unknown>) }
   })
 
   // Every compaction but a `precompute`, which installs nothing: its result is kept for the
@@ -101,11 +144,16 @@ export async function keep($: Engine, agentId: string | undefined): Promise<stri
     if (lanes.length > 0) parts.push(`Lanes you started that are still running:\n${lanes.join('\n')}`)
   }
 
-  const rules = await readRules($)
+  const now = await current($)
+  const rules = listRules(now)
   if (rules !== '') {
-    const cut = rules.length > RULES_MAX ? `${rules.slice(0, RULES_MAX)}\n(more in ${await rulesPath($)})` : rules
-    parts.push(`Standing rules the owner gave this box:\n${cut}`)
+    const cut = rules.length > RULES_MAX ? `${rules.slice(0, RULES_MAX)}\n(more: /skein-rule lists them all)` : rules
+    parts.push(
+      `Standing rules for this box (change_rule changes the ones set in the box; the owner's are asked of the owner):\n${cut}`,
+    )
   }
+  const waiting = now.asks.filter(p => p.state === 'waiting')
+  if (waiting.length > 0) parts.push(`Rule changes you asked the owner for, not yet answered:\n${waiting.map(p => `- ${p.id}: ${askLine(p)}`).join('\n')}`)
 
   return parts.length === 0 ? null : [KEPT_HEADING, ...parts].join('\n\n')
 }
@@ -146,28 +194,249 @@ async function runningLanes($: Engine): Promise<string[]> {
   }
 }
 
-async function rulesPath($: Engine): Promise<string> {
-  return `${(await $.env.get('HOME')) ?? ''}/.local/state/skein/standing-rules.md`
+/** One line of either rules log; see `Record` in src/box_rules.rs. */
+export type RuleRecord = {
+  op: string
+  id?: string
+  text?: string
+  scope?: string
+  ids?: string[]
+  change?: string
+  reason?: string
+  proposal?: string
+  at?: string
 }
 
-/** The recorded rules, as written; empty when there are none. */
-export async function readRules($: Engine): Promise<string> {
+export type Rule = { id: string; text: string; scope: 'box' | 'repo'; setBy: 'owner' | 'box'; state: 'active' | 'retracted' | 'replaced' }
+export type Ask = { id: string; change: string; ids: string[]; text: string; scope: string; reason: string; state: 'waiting' | 'accepted' | 'declined' }
+export type Rules = { rules: Rule[]; asks: Ask[] }
+
+/**
+ * Replay both logs, the box's first and the owner's last: `fold` in src/box_rules.rs, without the
+ * history the cockpit shows. Of the box's records, only those about a rule the box set count, and
+ * one about a rule the owner has touched only if dated before the owner's first word on it.
+ */
+export function fold(own: RuleRecord[], owner: RuleRecord[]): Rules {
+  const rules = new Map<string, Rule>()
+  const asks: Ask[] = []
+  const first = new Map<string, string>()
+  for (const r of owner) {
+    const about = ['add', 'edit', 'retract', 'merge'].includes(r.op) ? [r.id ?? '', ...(r.op === 'merge' ? (r.ids ?? []) : [])] : []
+    for (const id of about) if (!first.has(id)) first.set(id, r.at ?? '')
+  }
+  const beforeOwner = (id: string, at: string): boolean => {
+    const f = first.get(id)
+    return f === undefined || at < f
+  }
+  for (const r of own) {
+    const id = r.id ?? ''
+    const at = r.at ?? ''
+    const text = r.text ?? ''
+    if (r.op === 'add' && id.startsWith('a-') && !rules.has(id) && text !== '') {
+      rules.set(id, { id, text, scope: 'box', setBy: 'box', state: 'active' })
+    } else if ((r.op === 'edit' || r.op === 'retract') && beforeOwner(id, at)) {
+      const rule = rules.get(id)
+      if (rule?.state !== 'active') continue
+      if (r.op === 'edit' && text !== '') rule.text = text
+      if (r.op === 'retract') rule.state = 'retracted'
+    } else if (r.op === 'merge' && id.startsWith('a-') && !rules.has(id) && text !== '') {
+      const merged = (r.ids ?? []).filter(m => beforeOwner(m, at) && rules.get(m)?.state === 'active')
+      if (merged.length === 0) continue
+      for (const m of merged) (rules.get(m) as Rule).state = 'replaced'
+      rules.set(id, { id, text, scope: 'box', setBy: 'box', state: 'active' })
+    } else if (r.op === 'propose' && id.startsWith('p-') && asks.every(p => p.id !== id)) {
+      asks.push({ id, change: r.change ?? '', ids: r.ids ?? [], text, scope: r.scope === 'repo' ? 'repo' : 'box', reason: r.reason ?? '', state: 'waiting' })
+    }
+  }
+  for (const r of owner) {
+    const id = r.id ?? ''
+    const text = r.text ?? ''
+    const scope = r.scope === 'repo' ? 'repo' : 'box'
+    if (r.op === 'add' && id.startsWith('o-') && !rules.has(id)) {
+      rules.set(id, { id, text, scope, setBy: 'owner', state: 'active' })
+    } else if ((r.op === 'edit' || r.op === 'retract') && id !== '') {
+      const rule = rules.get(id) ?? { id, text, scope, setBy: 'owner', state: 'active' }
+      rules.set(id, rule)
+      rule.setBy = 'owner'
+      if (text !== '') rule.text = text
+      rule.state = r.op === 'edit' ? 'active' : 'retracted'
+    } else if (r.op === 'merge' && id.startsWith('o-') && !rules.has(id)) {
+      for (const m of r.ids ?? []) {
+        const x = rules.get(m)
+        if (x !== undefined) {
+          x.setBy = 'owner'
+          x.state = 'replaced'
+        }
+      }
+      rules.set(id, { id, text, scope, setBy: 'owner', state: 'active' })
+    }
+    const ask = asks.find(p => p.id === r.proposal)
+    if (ask !== undefined) ask.state = r.op === 'decline' ? 'declined' : 'accepted'
+  }
+
+  return { rules: [...rules.values()], asks }
+}
+
+function parseLog(text: string): RuleRecord[] {
+  const out: RuleRecord[] = []
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      const r: unknown = JSON.parse(line)
+      if (typeof r === 'object' && r !== null && typeof (r as RuleRecord).op === 'string') out.push(r as RuleRecord)
+    } catch {
+      // A line that is not a record is skipped, as src/box_rules.rs skips it.
+    }
+  }
+  return out
+}
+
+async function readText($: Engine, path: string): Promise<string> {
+  if (path === '') return ''
   try {
-    return (await $.fs.read(await rulesPath($))).trim()
+    return await $.fs.read(path)
   } catch {
     return ''
   }
 }
 
-/** Add one rule, and say what became of it. */
-async function addRule($: Engine, given: string): Promise<string> {
-  const rule = given.replace(/\s+/g, ' ').trim()
-  if (rule === '') return 'nothing was recorded: the rule is empty.'
-  if (rule.length > RULE_MAX) return `nothing was recorded: a rule is at most ${RULE_MAX} characters, and this one is ${rule.length}.`
-  const path = await rulesPath($)
-  const before = await readRules($)
-  if (before.split('\n').includes(`- ${rule}`)) return `already recorded: ${rule}`
-  await $.fs.write(path, `${before === '' ? '' : `${before}\n`}- ${rule}\n`)
+async function stateDir($: Engine): Promise<string> {
+  return `${(await $.env.get('HOME')) ?? ''}/.local/state/skein`
+}
 
-  return `recorded. It is kept across compactions, in ${path}: ${rule}`
+/** The box's own record. */
+async function ownPath($: Engine): Promise<string> {
+  return `${await stateDir($)}/rules.jsonl`
+}
+
+/** The owner's record, or '' outside a box skein launched. */
+async function ownerPath($: Engine): Promise<string> {
+  const state = (await $.env.get('SKEIN_STATE')) ?? ''
+  return state === '' ? '' : `${state}/rules.jsonl`
+}
+
+/** Both logs, read now and replayed. */
+export async function current($: Engine): Promise<Rules> {
+  return fold(parseLog(await readText($, await ownPath($))), parseLog(await readText($, await ownerPath($))))
+}
+
+/** The active rules, one line each with its id and who set it; empty when there are none. */
+export function listRules(now: Rules): string {
+  return now.rules
+    .filter(r => r.state === 'active')
+    .map(r => `- ${r.text} (${r.id}, set ${r.setBy === 'owner' ? 'by the owner' : 'in this box'}${r.scope === 'repo' ? ', every box of the repo' : ''})`)
+    .join('\n')
+}
+
+function askLine(p: Ask): string {
+  const what = p.change === 'add' ? `add${p.scope === 'repo' ? ' for every box of the repo' : ''}` : `${p.change} ${p.ids.join(', ')}`
+  return `${what}${p.text !== '' ? `: ${p.text}` : ''}`
+}
+
+function newId(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+}
+
+async function stamp($: Engine): Promise<string> {
+  return new Date(await $.clock.now()).toISOString()
+}
+
+/** Append records to the box's own log. The engine writes whole files, so it is read and rewritten. */
+async function appendOwn($: Engine, records: RuleRecord[]): Promise<void> {
+  const path = await ownPath($)
+  const before = await readText($, path)
+  const lines = records.map(r => JSON.stringify(r)).join('\n')
+  await $.fs.write(path, `${before === '' || before.endsWith('\n') ? before : `${before}\n`}${lines}\n`)
+}
+
+/**
+ * A rules file from before SKEIN-1614, `- rule` a line, carried into the box's own log as rules set
+ * in the box: rule n (1-based, blank lines not counted) is `a-import-<n>`, the id
+ * src/box_rules.rs `legacy_records` gives it while it is not yet imported. Emptied once imported.
+ */
+async function importLegacy($: Engine): Promise<void> {
+  const legacy = `${await stateDir($)}/standing-rules.md`
+  const old = (await readText($, legacy))
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l !== '')
+  if (old.length === 0) return
+  const have = new Set(parseLog(await readText($, await ownPath($))).map(r => r.id))
+  const at = await stamp($)
+  const records = old
+    .map((l, i) => ({ op: 'add', id: `a-import-${i + 1}`, text: (l.startsWith('- ') ? l.slice(2) : l).trim(), at }))
+    .filter(r => !have.has(r.id))
+  if (records.length > 0) await appendOwn($, records)
+  await $.fs.write(legacy, '')
+}
+
+function clean(given: string): string | { refused: string } {
+  const rule = given.replace(/\s+/g, ' ').trim()
+  if (rule === '') return { refused: 'nothing was recorded: the rule is empty.' }
+  if (rule.length > RULE_MAX) return { refused: `nothing was recorded: a rule is at most ${RULE_MAX} characters, and this one is ${rule.length}.` }
+  return rule
+}
+
+/** Add one rule, and say what became of it. A repo-wide one is asked of the owner. */
+async function addRule($: Engine, given: string, scope: 'box' | 'repo'): Promise<string> {
+  const rule = clean(given)
+  if (typeof rule !== 'string') return rule.refused
+  const now = await current($)
+  if (now.rules.some(r => r.state === 'active' && r.text === rule && (scope === 'box' || r.scope === 'repo'))) return `already recorded: ${rule}`
+  const at = await stamp($)
+  if (scope === 'repo') {
+    const id = newId('p')
+    await appendOwn($, [{ op: 'propose', id, change: 'add', scope: 'repo', text: rule, at }])
+    return `asked the owner (${id}): a rule for every box of the repo is theirs to accept, in the cockpit's Rules tab. Until then it is not in force: ${rule}`
+  }
+  const id = newId('a')
+  await appendOwn($, [{ op: 'add', id, text: rule, at }])
+
+  return `recorded as ${id}, set in this box; it is kept across compactions. The owner can change or retract it in the cockpit: ${rule}`
+}
+
+/** Edit, retract or merge, at once for the box's own rules, as an ask of the owner for any other. */
+async function changeRule($: Engine, e: Record<string, unknown>): Promise<string> {
+  const change = e.change
+  if (change !== 'edit' && change !== 'retract' && change !== 'merge') return 'nothing changed: change is edit, retract or merge.'
+  const ids = change === 'merge' ? (Array.isArray(e.ids) ? [...new Set(e.ids.filter((x): x is string => typeof x === 'string'))] : []) : [typeof e.id === 'string' ? e.id : '']
+  if (change === 'merge' && ids.length < 2) return 'nothing changed: a merge takes two rules or more, in ids.'
+  const now = await current($)
+  const found = ids.map(id => now.rules.find(r => r.id === id && r.state === 'active'))
+  const missing = ids.filter((_, i) => found[i] === undefined)
+  if (missing.length > 0) return `nothing changed: no active rule ${missing.join(', ')}. /skein-rule lists them with their ids.`
+  let text = ''
+  if (change !== 'retract') {
+    const got = clean(typeof e.rule === 'string' ? e.rule : '')
+    if (typeof got !== 'string') return got.refused.replace('nothing was recorded', 'nothing changed')
+    text = got
+  }
+  const rules = found as Rule[]
+  if (change === 'merge' && rules.some(r => r.scope !== rules[0].scope)) return 'nothing changed: a box rule and a repo-wide rule cannot be merged.'
+  const at = await stamp($)
+  if (rules.every(r => r.setBy === 'box' && r.scope === 'box')) {
+    if (change === 'merge') {
+      const id = newId('a')
+      await appendOwn($, [{ op: 'merge', id, ids, text, at }])
+      return `merged ${ids.join(', ')} into ${id}: ${text}`
+    }
+    await appendOwn($, [{ op: change, id: ids[0], ...(text !== '' ? { text } : {}), at }])
+    return change === 'edit' ? `${ids[0]} now reads: ${text}` : `retracted ${ids[0]}.`
+  }
+  const id = newId('p')
+  const reason = typeof e.reason === 'string' ? e.reason.replace(/\s+/g, ' ').trim().slice(0, RULE_MAX) : ''
+  await appendOwn($, [{ op: 'propose', id, change, ids, ...(text !== '' ? { text } : {}), ...(reason !== '' ? { reason } : {}), at }])
+
+  return `asked the owner (${id}): ${rules.some(r => r.setBy === 'owner') ? 'a rule the owner set' : 'a repo-wide rule'} changes only when they accept, in the cockpit's Rules tab. Until then the rule stands as it is.`
+}
+
+/** What `/skein-rule-review` asks the agent. */
+function reviewPrompt(now: Rules): string {
+  return (
+    'Review the standing rules for this box, listed below with their ids. Find rules that say the same thing, ' +
+    'contradict each other, or no longer apply, and use change_rule to merge or retract them, with a reason. ' +
+    'Rules set in this box change at once; the owner\'s are asked of the owner, who answers in the cockpit. ' +
+    'Change nothing you are unsure of; say what you left and why.\n\n' +
+    listRules(now)
+  )
 }
