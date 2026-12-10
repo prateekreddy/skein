@@ -305,6 +305,7 @@ pub fn shown_access(
     let record = Record {
         declared,
         wanted: box_takes_tokens(box_name),
+        archived: archived_repo_of(box_name),
         observed: Observed {
             token: observe_token(std::path::Path::new(&token_file(box_name, repo)), lifetime),
             why_none: recorded_token_reason(box_name, repo)
@@ -327,7 +328,15 @@ fn box_takes_tokens(box_name: &str) -> bool {
 /// in it and is only a credential on disk, in reach of a privileged box and of a box that would
 /// not stop. Read off the registry on every call, so unarchiving ends it with no second step.
 fn box_repo_is_archived(box_name: &str) -> bool {
-    crate::repos::repo_for_box(box_name).is_some_and(|r| r.archived)
+    archived_repo_of(box_name).is_some()
+}
+
+/// The id of this box's repo when that repo is archived: what [`shown_access`] names, so a grant
+/// such a box holds says which repo to unarchive (SKEIN-1684).
+fn archived_repo_of(box_name: &str) -> Option<String> {
+    crate::repos::repo_for_box(box_name)
+        .filter(|r| r.archived)
+        .map(|r| r.id)
 }
 
 /// The reason the refresher recorded for `box_name` having no token for `slug`, if it did. Read by
@@ -1939,7 +1948,8 @@ mod tests {
 
     /// **An archived repo's box holds no token: what was placed is taken out, nothing is placed
     /// while it is archived, and unarchiving brings its tokens back at the next refresh**
-    /// (SKEIN-1667). Its grant stays on record throughout.
+    /// (SKEIN-1667). Its grant stays on record throughout, and while the repo is archived it is
+    /// shown as not in use for that reason, not as waiting for a token (SKEIN-1684).
     ///
     /// What fails it: [`refresh_tokens`] not asking [`box_repo_is_archived`] (the tokens are
     /// rewritten, not removed); the withdrawal keeping `read/` or `why/`; the grant deleted by the
@@ -2007,6 +2017,16 @@ mod tests {
             1,
             "the archive deleted the grant instead of not serving it"
         );
+        // Fails if `shown_access` does not tell `derive` the repo is archived: "waiting".
+        let shown =
+            |name: &str, slug: &str| shown_access(name, slug, Some(&grants()), chrono::Utc::now());
+        let while_archived = shown("worker", "b/two");
+        assert_eq!(while_archived.status, "repo_archived");
+        assert!(
+            while_archived.says.contains("worker, is archived"),
+            "{}",
+            while_archived.says
+        );
 
         crate::repos::set_archived("worker", false).unwrap();
         assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
@@ -2015,6 +2035,7 @@ mod tests {
             "unarchiving did not bring the box's tokens back: {:?}",
             held()
         );
+        assert_eq!(shown("worker", "b/two").status, "granted");
     }
 
     /// A token directory that is a symbolic link stops the placement, rather than redirecting it.

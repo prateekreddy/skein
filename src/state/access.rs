@@ -118,6 +118,10 @@ pub struct Record {
     /// credential it was started with, before that scope was removed (SKEIN-1643), does not, so a
     /// grant it holds has no effect until it restarts.
     pub wanted: bool,
+    /// The id of this box's repo when that repo is archived. skein keeps no token in such a box
+    /// and places none (SKEIN-1667), so a grant it holds is not served until the repo is
+    /// unarchived.
+    pub archived: Option<String>,
     pub observed: Observed,
 }
 
@@ -208,6 +212,19 @@ pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {
         }
         Declared::Granted { live: true } => {}
     }
+    // Before every reading of the token: nothing below comes true while the repo is archived, so
+    // "skein places it within 20 minutes" would be a promise skein does not keep (SKEIN-1684).
+    if let Some(id) = &record.archived {
+        return shown(
+            "repo_archived",
+            "not in use",
+            format!(
+                "This box's repo, {id}, is archived, so skein keeps no GitHub token in the box \
+                 and this grant is not used. Unarchive {id} and start the box to use it.{leftover}"
+            ),
+            true,
+        );
+    }
     if !record.wanted {
         return shown(
             "not_in_use",
@@ -289,6 +306,7 @@ mod tests {
         Record {
             declared,
             wanted,
+            archived: None,
             observed: Observed {
                 token,
                 why_none: None,
@@ -345,6 +363,44 @@ mod tests {
         );
         // Fails if a box on the fleet-wide credential is told its grant is working.
         assert_eq!(status(&record(LIVE, false, placed)), "not_in_use");
+    }
+
+    /// A live grant held by a box of an archived repo says the repo is archived and what undoes
+    /// that, whatever the token file looks like, and never that a token is on its way (SKEIN-1684).
+    #[test]
+    fn a_grant_in_an_archived_repos_box_says_the_repo_is_archived() {
+        let archived = |declared, wanted, token| Record {
+            archived: Some("web".into()),
+            ..record(declared, wanted, token)
+        };
+        // Fails if `derive` does not read `archived`: this is "waiting", with its 20 minutes.
+        let shown = derive("acme/thing", &archived(LIVE, true, Token::Missing), now());
+        assert_eq!(shown.status, "repo_archived");
+        assert_eq!(shown.label, "not in use");
+        assert_eq!(
+            shown.says,
+            "This box's repo, web, is archived, so skein keeps no GitHub token in the box and \
+             this grant is not used. Unarchive web and start the box to use it."
+        );
+        // The grant is still on record, so it can still be taken back.
+        assert!(shown.can_revoke);
+        // Fails if a token not yet taken out reads as working, or its removal is not said.
+        let placed = Token::Placed { expires: None };
+        let shown = derive("acme/thing", &archived(LIVE, true, placed), now());
+        assert_eq!(shown.status, "repo_archived");
+        assert!(shown.says.ends_with("within 20 minutes."), "{}", shown.says);
+        // Fails if the archive is asked after the reason for no token, or after `wanted`.
+        let mut r = archived(LIVE, false, Token::Missing);
+        r.observed.why_none = Some("the App is not installed".into());
+        r.observed.turned_down = true;
+        assert_eq!(status(&r), "repo_archived");
+        // Fails if the archive outranks what the owner decided about the grant itself.
+        assert_eq!(
+            status(&archived(Declared::Absent, true, Token::Missing)),
+            "withdrawn"
+        );
+        let over = Declared::Granted { live: false };
+        assert_eq!(status(&archived(over, true, Token::Missing)), "expired");
     }
 
     #[test]
