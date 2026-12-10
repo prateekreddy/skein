@@ -911,7 +911,7 @@ function jumpTab(n) {
 const IB = {
   sel: null,            // the selected item's key
   open: false,          // whether the item is open as a panel over the list (narrow window)
-  lists: { asks: null, packages: null, writes: null },
+  lists: { asks: null, packages: null, writes: null, rules: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
   steps: new Map(),     // item key -> { steps, note } once read, "reading" while it is
@@ -924,12 +924,14 @@ const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
 async function loadInboxLists() {
-  const [asks, packages, grants] = await Promise.all([
+  const [asks, packages, grants, rules] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
     readJson("/api/fleet/git-grants").catch(() => null),
+    readJson("/api/fleet/rule-asks").catch(() => null),
   ]);
   if (Array.isArray(asks)) IB.lists.asks = asks;
+  if (Array.isArray(rules)) IB.lists.rules = rules;
   if (Array.isArray(packages)) IB.lists.packages = packages;
   if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
   IB.listsAt = Date.now();

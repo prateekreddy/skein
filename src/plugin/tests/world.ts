@@ -14,6 +14,9 @@ export const OWN_RULES = `${HOME}/.local/state/skein/rules.jsonl`
 export const STATE = '/var/skein/boxes/web-main'
 export const OWNER_RULES = `${STATE}/rules.jsonl`
 export const WATCH = `${HOME}/.claude/sync/${SESSION}.watch`
+/** A box skein launched, and the drop-box its rule asks are filed in (SKEIN-1664). */
+export const IN_BOX = { SKEIN_BOX: 'web-main', SKEIN_STATE: STATE, SKEIN_FLEET_ROOT: '/fleet' }
+export const RULE_ASKS = '/fleet/.skein/asks/requests/web-main/rule'
 
 export type World = {
   /** Files by absolute path, or by a path's end for the plugin's own (its root is the kit's). */
@@ -90,6 +93,13 @@ export function world(on: On, env: Record<string, string> = {}): World {
   })
   on('process.run', (_, e) => {
     w.ran.push([...e.argv])
+    // The keeper's drop-box for its rule asks: made, and emptied first when the script says so.
+    if (e.argv[3] === 'skein-keeper') {
+      const dir = e.argv[4] ?? ''
+      if (String(e.argv[2]).startsWith('rm ')) for (const k of [...w.files.keys()]) if (k.startsWith(`${dir}/`)) w.files.delete(k)
+
+      return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     const asked = e.argv.at(-1) === 'requests'
 
     return {

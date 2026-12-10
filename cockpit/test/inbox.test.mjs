@@ -144,6 +144,29 @@ test("answered today is today's decisions in the reader's day, newest first", ()
   ]);
 });
 
+// SKEIN-1664. What would make it fail: `lists.rules` not read, a waiting ask listed as answered,
+// accepted and declined told apart wrongly, or the rule's words not in the line.
+test("answered today lists the boxes' rule asks the owner accepted or declined", () => {
+  const now = new Date(2026, 11, 9, 15, 0);
+  const at = (h, d = 9) => new Date(2026, 11, d, h, 0).toISOString();
+  const ask = (extra) => ({ box: "web-two", id: "p-1", change: "edit", ids: ["o-1"], text: "branch from master",
+    scope: "box", before: ["branch from main"], reason: "", at: at(8), state: "waiting", decided: "", ...extra });
+  const got = inboxAnsweredToday({
+    rules: [
+      ask({ state: "accepted", decided: at(12) }),
+      ask({ id: "p-2", change: "retract", text: "", before: ["never push"], state: "declined", decided: at(13) }),
+      ask({ id: "p-3", change: "add", ids: [], before: [], text: "run clippy", scope: "repo", state: "accepted", decided: at(14) }),
+      ask({ id: "p-4" }),
+      ask({ id: "p-5", state: "accepted", decided: at(12, 8) }),
+    ],
+  }, now);
+  assert.deepEqual(got.map(x => [x.what, x.text, x.box]), [
+    ["Accepted", "a rule for every box of its repo: run clippy", "web-two"],
+    ["Declined", "retracting a standing rule: never push", "web-two"],
+    ["Accepted", "a standing rule changed to: branch from master", "web-two"],
+  ]);
+});
+
 test("leading up to this is one line a step, the agent's tools when it said nothing", () => {
   const ts = new Date(2026, 11, 9, 13, 5).toISOString();
   const steps = inboxSteps({ messages: [

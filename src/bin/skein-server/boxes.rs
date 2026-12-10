@@ -830,6 +830,17 @@ pub(super) async fn api_change_box_rules(
     }
 }
 
+/// Every box's asks to change a standing rule, waiting and answered in the last day, as the
+/// keeper filed them — `box_rules::RuleAsk`. Read off the host: no box is entered (SKEIN-1664).
+/// The Inbox lists the answered ones under "Answered today".
+pub(super) async fn api_rule_asks() -> Json<Vec<skein::box_rules::RuleAsk>> {
+    Json(
+        tokio::task::spawn_blocking(skein::box_rules::fleet_rule_asks)
+            .await
+            .unwrap_or_default(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
