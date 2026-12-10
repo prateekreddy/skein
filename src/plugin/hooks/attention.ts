@@ -32,7 +32,7 @@ import type {
   TurnStartInput,
 } from 'claude-code'
 
-import type { SkeinAttention, SkeinAttentionLimit, SkeinAttentionState } from '../types'
+import type { SkeinAttention, SkeinAttentionHeart, SkeinAttentionLimit, SkeinAttentionState } from '../types'
 import { pluginVersion } from './identity'
 
 /** How often the file is rewritten while nothing happens. The cockpit trusts it for three of these. */
@@ -59,8 +59,23 @@ const WHERE = [
 ].join('\n')
 
 // The heartbeat of this environment. A hot reload drops the old environment's timers with it, and
-// a second `session.start` in one environment (a resume) cancels the first before starting its own.
+// a second `session.start` in one environment cancels the first before starting its own.
+//
+// It is not started by `session.start` alone (SKEIN-1677). What the session holds outlives this
+// environment (the atom is the engine's, these variables are the module's), so a session can hold a
+// state, write every change of it, and have no timer: after a reload whose start did not reach
+// `arm`, after an end the process outlived, or when the engine ended the interval (`$.clock.every`
+// ends at a refused period). One live box read `not-reporting` through every turn that way. So
+// every event of the session calls `keep`, which starts the heartbeat again when there is none or
+// when it has not ticked for `SILENT_MS`.
 let heartbeat: Timer | null = null
+/** When the heartbeat last ticked, or was started: milliseconds, the engine's clock. */
+let tickedAt = 0
+/** Which heartbeat the file is beating on, written into it: see `write`. */
+let heart: SkeinAttentionHeart | null = null
+
+/** A heartbeat quiet for this long is taken for gone: two periods, inside the cockpit's three. */
+export const SILENT_MS = 2 * HEARTBEAT_MS
 
 type Change = (was: SkeinAttention) => SkeinAttention | null
 
@@ -85,7 +100,9 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
   } catch {
     // No bash, no helper, or it hung: not a box skein can file a signal for.
   }
-  if (where.length !== 2) return
+  // Not a box skein can file a signal for, or the helper failed this once: what the session held
+  // from before a reload is still written at each change, so it still has to beat.
+  if (where.length !== 2) return keep($, 'session.start')
   const [store, box] = where as [string, string]
 
   const version = await pluginVersion(() =>
@@ -111,15 +128,41 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
     marks: {},
   }
   await update($, attention, () => started)
+  arm($, 'session.start', '', Date.parse(now))
   await write($, started, now)
+}
 
+// Starts this environment's heartbeat, in place of any it had. `by` is the event that did, and
+// `why` is empty for a session's start, or what `keep` found.
+function arm($: EngineInterface, by: string, why: SkeinAttentionHeart['why'], now: number): void {
+  heartbeat?.cancel()
+  tickedAt = now
+  heart = { since: new Date(now).toISOString(), by, why, arms: (heart?.arms ?? 0) + 1 }
   heartbeat = $.clock.every(HEARTBEAT_MS, () => {
-    void beat()
+    void beat($)
   })
-  async function beat(): Promise<void> {
-    const held = await read($, attention)
-    if (held !== null) await write($, held, await stamp($))
-  }
+}
+
+async function beat($: EngineInterface): Promise<void> {
+  const now = await $.clock.now()
+  tickedAt = now
+  const held = await read($, attention)
+  if (held !== null) await write($, held, new Date(now).toISOString())
+}
+
+// The heartbeat, kept: every event of the session ends here. With a state held and no heartbeat in
+// this environment, or one that stopped ticking, it starts one and beats at once. A session that
+// said it ended does not beat: the next turn of it, if its process went on, says `working` first.
+// Nothing is awaited between reading the heartbeat and starting one, so two events at once start
+// one between them.
+async function keep($: EngineInterface, by: string): Promise<void> {
+  const held = await read($, attention)
+  if (held === null || held.state === 'ended') return
+  const now = await $.clock.now()
+  const why = heartbeat === null ? 'unarmed' : now - tickedAt > SILENT_MS ? 'silent' : ''
+  if (why === '') return
+  arm($, by, why, now)
+  await write($, held, new Date(now).toISOString())
 }
 
 /**
@@ -128,8 +171,10 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
  * (SKEIN-1583). A subagent's turn is not the box's, and neither is its prompt.
  */
 export async function onTurnStart($: EngineInterface, e: TurnStartInput): Promise<void> {
-  if (e.agentId !== undefined) return
-  await change($, was => moved(was, 'working', { detail: '', stop: '', prompt: firstLine(e.text) }))
+  if (e.agentId === undefined) {
+    await change($, was => moved(was, 'working', { detail: '', stop: '', prompt: firstLine(e.text) }))
+  }
+  await keep($, 'turn.start')
 }
 
 /** The longest first line written, in characters: one line of a board's row, and the file is
@@ -152,6 +197,7 @@ export function firstLine(text: string): string {
  */
 export async function onToolCall($: EngineInterface, e: ToolCallInput, origin?: Origin): Promise<void> {
   if (origin !== undefined && ours($, origin)) return
+  await keep($, 'tool.call')
   await change($, was => {
     const settles =
       was.asking === e.tool_use_id || (was.state === 'permission' && was.asking === '')
@@ -164,6 +210,7 @@ export async function onToolCall($: EngineInterface, e: ToolCallInput, origin?: 
 
 /** A turn of the main loop ended, and why. */
 export async function onTurnComplete($: EngineInterface, e: TurnCompleteInput): Promise<void> {
+  await keep($, 'turn.complete')
   if (e.agentId !== undefined) return
   const state: SkeinAttentionState =
     e.reason === 'answer'
@@ -178,6 +225,7 @@ export async function onTurnComplete($: EngineInterface, e: TurnCompleteInput): 
 
 /** The session's usage moved: a rate-limit window that crossed a mark is written. */
 export async function onMeasure($: EngineInterface, e: SessionMeasureInput): Promise<void> {
+  await keep($, 'session.measure')
   if (!e.changed.includes('rateLimits')) return
   await change($, was => {
     const marks = { ...was.marks }
@@ -206,11 +254,15 @@ export async function onMeasure($: EngineInterface, e: SessionMeasureInput): Pro
   })
 }
 
-/** The session ended. A /clear ends the conversation and not the process. */
+/**
+ * The session ended. A /clear and a resume end the conversation and not the process: it goes on
+ * under another session id with no `session.start` (the types' `SessionEndInput`), so the
+ * heartbeat stays and the person is at a prompt, empty or the resumed conversation's.
+ */
 export async function onEnd($: EngineInterface, e: SessionEndInput): Promise<void> {
-  if (e.reason === 'clear') {
-    // The person is at an empty prompt.
-    await change($, was => moved(was, 'waiting', { detail: 'clear', stop: '', asking: '', agent: '' }))
+  if (e.reason === 'clear' || e.reason === 'resume') {
+    await change($, was => moved(was, 'waiting', { detail: e.reason, stop: '', asking: '', agent: '' }))
+    await keep($, 'session.end')
     return
   }
   await change($, was => moved(was, 'ended', { detail: e.reason, stop: '', asking: '', agent: '' }))
@@ -352,6 +404,10 @@ async function write($: EngineInterface, held: SkeinAttention, seen: string): Pr
     prompt: held.prompt,
     agent: held.agent,
     limit: held.limit,
+    // Which heartbeat this is, for whoever finds the file stale: when it was started, by which
+    // event, and why if not by the session's start (`unarmed`: this environment had none;
+    // `silent`: it had one that stopped). `arms` counts them in this environment. Nothing reads it.
+    heart,
   }
   try {
     await $.fs.write(held.file, `${JSON.stringify(body)}\n`)

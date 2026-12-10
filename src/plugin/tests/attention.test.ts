@@ -27,7 +27,11 @@ type Box = {
 
 // An engine and a box: the manifest, the helper's answer (`where`, or a refusal), and a record of
 // what was written. `null` for `where` is a session that is not in a box skein knows.
-function engine(on: On, where: string | null = `${STORE}\n${BOX}\n`): Box {
+function engine(
+  on: On,
+  where: string | null = `${STORE}\n${BOX}\n`,
+  clockOf: (on: On) => MockClock = on => mock.clock(on, { now: NOON }),
+): Box {
   const writes: Written[] = []
   const ran: (readonly string[])[] = []
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -57,7 +61,7 @@ function engine(on: On, where: string | null = `${STORE}\n${BOX}\n`): Box {
   // No settings hook beneath: the notification goes on with nothing added.
   on('classic.Notification', () => ({}))
   mock.env(on, { SKEIN_BOX: BOX })
-  const clock = mock.clock(on, { now: NOON })
+  const clock = clockOf(on)
   const last = () => {
     const w = writes.at(-1)
     if (w === undefined) throw new Error('nothing was written')
@@ -105,6 +109,8 @@ test('an interactive session in a box says it is at the prompt, with the mod\'s 
     prompt: '',
     agent: '',
     limit: null,
+    // Which heartbeat the file beats on: the one this start began.
+    heart: { since: '2026-10-30T12:00:00.000Z', by: 'session.start', why: '', arms: 1 },
   })
 })
 
@@ -488,4 +494,183 @@ test("a precompute, or a subagent's own compaction, is not the box compacting", 
   await $.session.compact({ trigger: 'auto', agentId: 'a1', messages: LONG })
 
   expect(box.states()).toEqual(['waiting', 'working'])
+})
+
+// The heartbeat that stopped while the session went on (SKEIN-1677). On the live fleet one box's
+// file was written at each turn's start and never between: `seen` equal to `at` and minutes old,
+// while the box worked. Three ways the code got there, each with the atom still held and so each
+// change still written; every one of them is healed by the next event of the session.
+
+/** Every beat written across `ms` of quiet, as the age of the file at each 30 s: all under 90 s. */
+async function quiet(box: Box, ms: number): Promise<void> {
+  for (let passed = 0; passed < ms; passed += 30_000) {
+    await box.clock.advance(30_000)
+    const age = box.clock.now() - Date.parse(String(box.last().seen))
+    if (age > 60_000) throw new Error(`the file is ${age / 1000}s old, ${passed / 1000 + 30}s in`)
+  }
+}
+
+// A clock whose intervals can be lost, which `mock.clock` cannot say: the engine ends an interval
+// at a refused period (`$.clock.every`'s doc) and drops every one of an environment at a reload.
+// Each `clock.every` dispatch is one period, held until the clock passes it; `drop` refuses every
+// period held, once, so the plugin's timers end with no `session.start` to start them again.
+function losing(on: On): { clock: MockClock; drop: () => void } {
+  type Held = { due: number; pass: () => void; refuse: () => void }
+  let now = NOON
+  let held: Held[] = []
+  // The test runner's own timer, which the kit's types leave out: a turn of the real event loop,
+  // for the dispatches a resolved period sets going.
+  const later = (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => void }).setTimeout
+  const settle = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn += 1) await new Promise<void>(done => later(done, 0))
+  }
+  on('clock.now', () => ({ value: now }))
+  on(
+    'clock.every',
+    (_, e) =>
+      new Promise<{ value: undefined }>((pass, refuse) => {
+        held.push({ due: now + e.ms, pass: () => pass({ value: undefined }), refuse: () => refuse(new Error('the interval is gone')) })
+      }),
+  )
+  const set = async (to: number): Promise<void> => {
+    for (;;) {
+      const next = held.filter(w => w.due <= to).sort((a, b) => a.due - b.due)[0]
+      if (next === undefined) break
+      held = held.filter(w => w !== next)
+      now = next.due
+      next.pass()
+      await settle()
+    }
+    now = to
+    await settle()
+  }
+  const clock: MockClock = {
+    now: () => now,
+    advance: ms => set(now + ms),
+    set,
+    settle,
+    sleep: () => Promise.reject(new Error('not held by this clock')),
+  }
+
+  return {
+    clock,
+    drop: () => {
+      for (const w of held) w.refuse()
+      held = []
+    },
+  }
+}
+
+// What would make it fail: `keep` not called from `onTurnStart` (the heartbeat armed in `onStart`
+// alone, as it was), or `keep` reading only `heartbeat === null` and not how long ago it ticked.
+test('a heartbeat whose timer the engine dropped is started again by the next event', async ($, on) => {
+  const lossy = losing(on)
+  const box = engine(on, undefined, () => lossy.clock)
+  await $.session.start(START)
+  await quiet(box, 120_000)
+
+  lossy.drop()
+  await box.clock.advance(120_000)
+  // Nothing beats: the timer is gone, and no event has come.
+  expect(box.last().seen).toBe('2026-10-30T12:02:00.000Z')
+
+  await $.turn.start({ text: 'a long turn', turnId: 't1' })
+  expect(box.last().state).toBe('working')
+  await quiet(box, 300_000)
+  expect(box.last().state).toBe('working')
+  expect(box.last().at).toBe('2026-10-30T12:04:00.000Z')
+  // The file says who started the heartbeat it is beating on, and why.
+  expect(box.last().heart).toEqual({ since: '2026-10-30T12:04:00.000Z', by: 'turn.start', why: 'silent', arms: 2 })
+})
+
+// What would make it fail: `keep` left out of `onToolCall`, so a turn already running when the
+// timer went is stale until it ends.
+test('a tool call returning in the middle of a turn starts a dropped heartbeat again', async ($, on) => {
+  const lossy = losing(on)
+  const box = engine(on, undefined, () => lossy.clock)
+  on('tool.call', () => ({ result: { content: [] }, text: '' }))
+  await $.session.start(START)
+  await $.turn.start({ text: 'a long turn', turnId: 't1' })
+  lossy.drop()
+  await box.clock.advance(120_000)
+  expect(box.last().seen).toBe('2026-10-30T12:00:00.000Z')
+
+  await $.tool.call({ tool: 'Bash', input: { command: 'true' }, tool_use_id: 'tu-9' } as never)
+  expect(box.last().seen).toBe('2026-10-30T12:02:00.000Z')
+  expect(box.last().at).toBe('2026-10-30T12:00:00.000Z')
+  await quiet(box, 300_000)
+  expect((box.last().heart as { by: string }).by).toBe('tool.call')
+})
+
+// What would make it fail: `onStart` returning on a failed lookup without `keep`, after it has
+// cancelled the heartbeat: the session keeps what it held and writes each change, unbeaten.
+test('a later start that cannot find the box keeps the heartbeat of what the session holds', async ($, on) => {
+  const writes: Written[] = []
+  let found = true
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('fs.read', () => ({ value: MANIFEST }))
+  on('fs.write', (_, e) => {
+    writes.push({ path: e.path, signal: JSON.parse(e.text) as Record<string, unknown> })
+    return { value: undefined }
+  })
+  on('process.run', () => ({
+    value: { exitCode: found ? 0 : 1, stdout: found ? `${STORE}\n${BOX}\n` : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  mock.env(on, { SKEIN_BOX: BOX })
+  const clock = mock.clock(on, { now: NOON })
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+
+  // A reload's start, with the helper timing out under load.
+  found = false
+  await $.session.start(START)
+  const held = writes.length
+  await clock.advance(90_000)
+
+  expect(writes.length).toBe(held + 3)
+  expect(writes.at(-1)?.signal.state).toBe('working')
+  expect(writes.at(-1)?.signal.seen).toBe('2026-10-30T12:01:30.000Z')
+})
+
+// What would make it fail: a resume treated as the process ending (`ended`, heartbeat cancelled):
+// no `session.start` follows a resume, so every later turn of that process was written unbeaten.
+test('a resume leaves the person at a prompt with the heartbeat running, as a /clear does', async ($, on) => {
+  const box = engine(on)
+  const resume = { sessionId: 'session-1', command: 'claude --resume session-1' }
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.turn.complete({ ...TURN_END, reason: 'answer' })
+
+  await $.session.end({ reason: 'resume', sessionId: 'session-1', resume } as never)
+  expect(box.last().state).toBe('waiting')
+  expect(box.last().detail).toBe('resume')
+  await quiet(box, 120_000)
+
+  await $.turn.start({ text: 'on with it', turnId: 't2' })
+  await quiet(box, 300_000)
+  expect(box.last().state).toBe('working')
+})
+
+// What would make it fail: `keep` beating for a session that said it ended (the cockpit reads a
+// fresh `ended` and a stale one alike, but a beat would say the process lives), or not starting
+// the heartbeat again when a turn shows that it does.
+test('an ended session does not beat, and one that then runs a turn beats again', async ($, on) => {
+  const box = engine(on)
+  const resume = { sessionId: 'session-1', command: 'claude --resume session-1' }
+  on('tool.call', () => ({ result: { content: [] }, text: '' }))
+  await $.session.start(START)
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-1', resume } as never)
+  const ended = box.writes.length
+
+  await box.clock.advance(120_000)
+  await $.tool.call({ tool: 'Bash', input: { command: 'true' }, tool_use_id: 'tu-1' } as never)
+  await box.clock.advance(120_000)
+  expect(box.writes.length).toBe(ended)
+
+  await $.turn.start({ text: 'still here', turnId: 't1' })
+  await quiet(box, 300_000)
+  expect(box.last().state).toBe('working')
 })

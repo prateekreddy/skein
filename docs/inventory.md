@@ -360,6 +360,21 @@ Everything below describes what is left, and it is left because the engine does 
 The observer itself still starts beside every agent (`pane_observer_start`), because whether a
 session will load the mod is not known when its tmux session is made.
 
+**The engine's heartbeat is kept by every event of the session, not only started with it**
+(SKEIN-1677). The mod rewrites its file every 30s and the board believes it for 90s
+(`ENGINE_FRESH_SECS`, `src/signals.rs`), so a session that writes each change and never beats reads
+`not-reporting` from 90s into every turn. One live box did: its file had `seen` equal to `at`,
+minutes old, turn after turn, while its screen moved every second. The state a session holds is the
+engine's and outlives a reload; the timer is the module's and does not. So `keep`
+(`src/plugin/hooks/attention.ts`) runs at every turn's start and end, every tool call's return, every
+usage measure and every start, and starts the heartbeat again when the environment has none or
+when it has not ticked for two beats. Three ways to a held state with no timer are each a test in
+`src/plugin/tests/attention.test.ts`: an interval the engine ended, a later start that could not
+find the box, and an end the process outlived (a resume, which like a `/clear` is followed by no
+`session.start`). Which of them the live box met was not established: the file now carries `heart`
+(when its heartbeat was started, by which event, and why), which nothing reads, so the next stale
+file says. A session with no event for 90s and no timer is still stale until its next event.
+
 **The observer records; the host classifies.** `src/probe/box-pane.sh` runs in the box, `nice`d
 and single-instance, and writes activity age, title and the visible tail to
 `<store>/status/<box>.pane.json`, only when the screen's shape changes or on a 10s heartbeat. It
