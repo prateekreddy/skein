@@ -10,8 +10,9 @@ Every box shares one Docker daemon, so touch only your own containers, images an
    outer boundary, and the host directories the fleet mounts are inside it.
 2. **Between repos.** A box of one repo does not see another repo's checkout, store, memory,
    `~/shared` or tokens, and does not run what another repo's boxes installed. Messaging between
-   boxes (the mailbox, Claude messaging) stays open, and skein may share read-only content it
-   installed itself across the whole fleet.
+   boxes stays open: a running box of any repo is reached live with Claude's own messaging. Mail
+   stops at the repo, since the mailbox is in the repo's store. skein may share read-only content
+   it installed itself across the whole fleet.
 3. **Within one repo, a single trust domain.** The repo's boxes share freely. Each box keeps its own
    checkout and its own build output, so one agent's work does not land on another's.
 
@@ -21,6 +22,9 @@ Every box shares one Docker daemon, so touch only your own containers, images an
 each repo's caches move to its tools area on the fleet's disk. Amended on 2026-11-06 (SKEIN-1373):
 a repo's kinds decide which caches it gets; its shared compiler cache waits. Amended on 2026-11-22
 (SKEIN-1490, decisions 1 and 2): a box is accident-prone only, and Docker stays on for every box.
+Amended on 2026-12-09 (SKEIN-1618): live messaging is on for every box of every repo, with no
+per-repo switch; the mailbox's `broadcast`, `all-projects` and `project:<id>` addresses and the
+host's relay between repos' mailboxes are dropped.
 
 **What the owner accepts.** A malicious or prompt-injected agent in any box can reach everything in
 the sandbox, credentials included. Stronger walls (a uid per repo, private process namespaces, a
@@ -124,7 +128,7 @@ puts it.
   `a_tool_installed_into_the_area_survives_a_box_restart`,
   `the_caches_are_on_the_trees_file_system_and_pnpm_hard_links_into_a_worktree` and
   `a_link_where_the_area_should_be_is_refused` (`tests/isolation_bwrap/repocache.rs`); its bind is
-  `src/box-session.sh:2680` and the tools are pointed at it at `src/box-session.sh:4263`. Which
+  `src/box-session.sh:2681` and the tools are pointed at it at `src/box-session.sh:4253`. Which
   caches follow which kind, and no box gets a compiler wrapper: bwrap test
   `a_repos_kinds_decide_its_caches_and_no_box_gets_a_compiler_wrapper`; the kinds a box is handed:
   tests `a_checkouts_kinds_are_read_off_its_files` (`src/repos/kinds.rs`) and
@@ -150,4 +154,8 @@ puts it.
   `an_unused_tool_version_is_removed_only_while_nothing_has_it_open` (`tests/plugin_tools.rs`).
 - `skein-lock` for every agent: bwrap test `every_agent_in_a_box_has_skein_lock_and_cannot_change_it`
   (`tests/isolation_bwrap/repocache.rs`).
+- Only messages cross between repos: bwrap test
+  `a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_repo`
+  (`tests/isolation_bwrap/network.rs`), and a box's mail reaches one box of its own repo: test
+  `mail_goes_to_one_box_by_name_and_no_wider_address_is_sent_or_delivered` (`src/mailbox.rs`).
 - The other guards of levels 1 and 2 are the rows of [`docs/threat-model.md`](../threat-model.md).

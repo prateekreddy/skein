@@ -48,15 +48,14 @@ const owner = (body: string, to = BOX) =>
 
 /** A message as `mailbox.sh send` writes it into the shared mailbox. */
 const boxMail = (from: string, body: string, to = BOX, seenBy: string[] = []) =>
-  JSON.stringify({ from, to, kind: 'note', branch: 'main', body, ts: '2026-11-02T12:00:00Z', seenBy, relayedTo: [], originProject: '' })
+  JSON.stringify({ from, to, kind: 'note', branch: 'main', body, ts: '2026-11-02T12:00:00Z', seenBy })
 
 /** What `mailbox.sh wake` prints, standing in for the script: see the head of this file. */
 function wakeStandIn(b: Box): string {
   const out: string[] = []
   for (const path of [...b.files.keys()].filter(p => p.startsWith(`${MAILBOX}/`)).sort()) {
     const m = JSON.parse(b.files.get(path) ?? '{}') as { from?: string; to?: string; body?: string; seenBy?: string[] }
-    const to = m.to ?? 'broadcast'
-    if (m.from === BOX || !(to === BOX || to === 'broadcast' || to === 'all-projects') || (m.seenBy ?? []).includes(BOX)) continue
+    if (m.from === BOX || m.to !== BOX || (m.seenBy ?? []).includes(BOX)) continue
     b.files.set(path, JSON.stringify({ ...m, seenBy: [...(m.seenBy ?? []), BOX] }))
     const body = m.body ?? ''
     out.push(JSON.stringify({ from: (m.from ?? '?').slice(0, 64), body: body.slice(0, 2048), cut: body.length > 2048 }))
@@ -353,7 +352,7 @@ test("mail already read, mail to another box and this box's own wake nothing", a
   await $.session.start(START)
   b.files.set(`${MAILBOX}/200-api.json`, boxMail('api', 'read already', BOX, [BOX]))
   b.files.set(`${MAILBOX}/201-api.json`, boxMail('api', 'for the docs box', 'docs-main'))
-  b.files.set(`${MAILBOX}/202-web.json`, boxMail(BOX, 'my own broadcast', 'broadcast'))
+  b.files.set(`${MAILBOX}/202-web.json`, boxMail(BOX, 'my own note', BOX))
 
   await b.clock.advance(TICK * 2)
   expect(b.submitted).toEqual([])
@@ -381,7 +380,7 @@ test("what one look finds goes in one prompt, the boxes' mail first and the owne
   const b = engine(on)
   await $.session.start(START)
   b.files.set(`${MAILBOX}/200-api.json`, boxMail('api', 'review feat/x'))
-  b.files.set(`${MAILBOX}/201-docs.json`, boxMail('docs-main', 'docs merged', 'broadcast'))
+  b.files.set(`${MAILBOX}/201-docs.json`, boxMail('docs-main', 'docs merged'))
   b.files.set(`${INBOX}/100-skein.json`, owner('question q-12ab34cd, "yes"'))
 
   await b.clock.advance(TICK)

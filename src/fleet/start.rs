@@ -45,7 +45,7 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
          SKEIN_GIT_SCOPE={scope_q} SKEIN_BOX_REPO={repo_q} \
          SKEIN_BOX_PRIVILEGED={priv_q} SKEIN_MODEL_SCRATCH={scratch_q} \
          SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} \
-         SKEIN_BOX_PEERS={peers_q} SKEIN_BOX_TELEMETRY={telemetry_q} \
+         SKEIN_BOX_TELEMETRY={telemetry_q} \
          SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
          {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
         launcher = sh_quote(&box_session_path()),
@@ -69,16 +69,6 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
         // covered view with nothing bound back rather than an uncovered one.
         mounts_q = sh_quote(&mount_manifest(name)),
         store_q = sh_quote(&repo_for_box(name).map(|r| r.store).unwrap_or_default()),
-        // Whether this box joins the fleet's peer network. In the environment for the same reason
-        // as everything above it, and read back out of the launcher's own report by
-        // [`peers_from_launch`] so the record says what the box was BORN with rather than what the
-        // config says now. A box belonging to no registered repo is on, which is the ship default
-        // (`repos::box_is_on_the_peer_network`).
-        peers_q = sh_quote(if crate::repos::box_is_on_the_peer_network(name) {
-            "1"
-        } else {
-            "0"
-        }),
         // Whether Claude Code's built-in `telemetry` plugin may run in this box, which the launcher
         // turns into `enabledPlugins["telemetry@builtin"]` in the box's own user settings
         // (SKEIN-1225). In the environment for the same reason as everything above it. `0` unless
@@ -1198,10 +1188,6 @@ fn start_box_inner(
         .as_deref()
         .map(limits_from_launch)
         .unwrap_or_default();
-    // `None` on the adoption branch for the reason `launcher` is empty there: nothing launched, so
-    // nothing said which side of the peer switch this namespace was born on. `None` is the third
-    // answer and not a guess at either position — see `PlaceRecord::peers` (SKEIN-572).
-    let peers = launched.as_deref().and_then(peers_from_launch);
     record_place(
         name,
         &PlaceRecord {
@@ -1214,8 +1200,9 @@ fn start_box_inner(
             ns_start,
             launcher,
             ceiling,
-            peers,
-            // `None` on the adoption branch, for `peers`'s reason (SKEIN-1331).
+            // `None` on the adoption branch for the reason `launcher` is empty there: nothing
+            // launched, so nothing said what this namespace was born with. `None` is the third
+            // answer and not a guess at either position (SKEIN-1331).
             scoped: launched.as_deref().and_then(scope_from_launch),
             exposure: launched.as_deref().and_then(exposure_from_launch),
             telemetry: launched.as_deref().and_then(telemetry_from_launch),
@@ -1446,7 +1433,6 @@ pub fn ensure_box_session(name: &str) -> Result<(), String> {
             // just-restarted box still asking to be restarted.
             launcher: launcher_from_launch(&out),
             ceiling: limits_from_launch(&out),
-            peers: peers_from_launch(&out),
             scoped: scope_from_launch(&out),
             exposure: exposure_from_launch(&out),
             telemetry: telemetry_from_launch(&out),

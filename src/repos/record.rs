@@ -45,35 +45,6 @@ pub struct Repo {
     /// products in different Plane instances cannot share a claim namespace.
     #[serde(default)]
     pub sync_connection: String,
-    /// **May this repo's boxes talk to the rest of the fleet?** (architecture §9.5 R11.)
-    ///
-    /// `ListAgents` naming every live box and `SendMessage` reaching one is a real feature and the
-    /// fleet's only inter-box channel that does not leave the sandbox, so this ships **ON** — like
-    /// [`Repo::review_queue`]. Absent from
-    /// the file means a repo written before the switch existed, when every box was on the peer
-    /// network, so the serde default and the new-repo default agree here rather than disagreeing
-    /// the way `review_queue`'s do.
-    ///
-    /// **Off is full isolation: neither the socket bind nor the session registry**, so the repo's
-    /// boxes neither see peers nor are seen. Not a preference between two designs — the half where
-    /// discovery stays shared and only the socket goes is unenforceable and worse than either
-    /// whole: *"the problem with only peer half closed is that everyone else thinks that it is live
-    /// so they write to it but it never gets delivered and left wondering what happened"* (owner,
-    /// 2026-09-07). With the directory bound, a box can write a peer socket path whether or not the
-    /// registry is shared, and the only things that would stop it are settings that box can edit.
-    ///
-    /// **The enforcement point is the mount, and it is [`crate::fleet::session_script`] that must
-    /// carry this** — as `SKEIN_BOX_PEERS`, the way `SKEIN_GIT_SCOPE` carries the git switch. A
-    /// value read anywhere else is advisory: a box owns its own `settings.json`.
-    ///
-    /// **Flipping it does not reach a running box, and nothing here can make it.** The launcher
-    /// reports what each box was born with on its own stdout, into
-    /// [`crate::place::PlaceRecord::peers`]; `fleet::cover_is_current` compares that alongside the
-    /// launcher revision, because the revision hashes `box-session.sh` and this switch changes not
-    /// one byte of it. Without that comparison the board would call a box current while it ran the
-    /// opposite mount.
-    #[serde(default = "crate::config::default_true")]
-    pub peer_messaging: bool,
     /// **May Claude Code's built-in `telemetry` plugin run in this repo's boxes?** (SKEIN-1225.)
     ///
     /// **Off unless it is switched on, per repo** (the owner, 2026-09-29: "Plugin only"). Off,
@@ -85,11 +56,11 @@ pub struct Repo {
     /// written into the repo's store and goes nowhere else. Absent from the file is off, so a repo
     /// registered before the switch existed gets the new default at its boxes' next start.
     ///
-    /// **The enforcement point is the launcher**, the way [`Repo::peer_messaging`]'s is:
+    /// **The enforcement point is the launcher**:
     /// [`crate::fleet::session_script`] carries it as `SKEIN_BOX_TELEMETRY`, and `box-session.sh`
     /// writes the setting into the box's own user settings, the one file every Claude session in
-    /// the box reads whatever directory it starts in. Like that switch, flipping it reaches a box
-    /// at its next start and not before.
+    /// the box reads whatever directory it starts in. Flipping it reaches a box at its next start
+    /// and not before.
     #[serde(default)]
     pub anthropic_telemetry: bool,
     /// Does this repo have a review queue, and may the badge poll it?
@@ -227,23 +198,28 @@ mod tests {
         assert!(back.archived);
     }
 
-    /// **A `repos.json` written before the switch existed keeps its boxes on the peer network.**
+    /// **A `repos.json` that still carries the peer switch is read, and the switch is dropped**
+    /// (SKEIN-1618).
     ///
-    /// Every box in this fleet was on it before there was a field to say so, so absent means on —
-    /// and unlike `review_queue`, whose serde default and new-repo default deliberately disagree,
-    /// both answers are the same here. Reading absent as OFF would take a working fleet's only
-    /// non-vendor inter-box channel away on upgrade, silently, and the boxes it took it from would
-    /// be the ones whose peers still saw them in `ListAgents` until they were restarted.
+    /// `peer_messaging` was a per-repo field until the owner retired it on 2026-12-09: every box
+    /// is on the peer network now. Files written before that still have the key, some of them
+    /// `false`. Such a file must go on loading, or one retired key would cost the fleet its whole
+    /// repo list, and what is written back must not carry it, or the file would go on saying
+    /// something no code reads.
     ///
-    /// **What would make this fail:** `#[serde(default)]` on the field instead of
-    /// `default = "crate::config::default_true"` — `bool`'s own default is `false`.
+    /// **What would make this fail:** `#[serde(deny_unknown_fields)]` on [`Repo`] (the old file
+    /// stops parsing), or the field coming back.
     #[test]
-    fn a_repos_json_written_before_the_switch_keeps_its_boxes_on_the_peer_network() {
-        let before_the_field: Repo =
-            serde_json::from_str(r#"{"id":"web","source":"git@x:web","store":"/s"}"#).unwrap();
+    fn a_repos_json_that_still_carries_the_peer_switch_is_read_and_the_switch_is_dropped() {
+        let from_before: Repo = serde_json::from_str(
+            r#"{"id":"web","source":"git@x:web","store":"/s","peer_messaging":false}"#,
+        )
+        .expect("a repos.json entry written before the switch was retired no longer parses");
+        assert_eq!(from_before.id, "web");
+        let written = serde_json::to_value(&from_before).unwrap();
         assert!(
-            before_the_field.peer_messaging,
-            "a repo that predates the switch must not be read as having turned it off"
+            written.get("peer_messaging").is_none(),
+            "the retired switch is written back into repos.json: {written}"
         );
     }
 }

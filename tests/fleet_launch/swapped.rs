@@ -115,7 +115,6 @@ impl Swap {
             .env("SKEIN_RUNTIME_DIR", self.dir.join("run/user"))
             .env("SKEIN_GIT_SCOPE", "repo")
             .env("SKEIN_BOX_REPO", "skein-test/repo")
-            .env("SKEIN_BOX_PEERS", "0")
             .env("SKEIN_BOX_PRIVILEGED", "0")
             .env("SKEIN_BOX_STORE", self.dir.join("store"));
         cmd

@@ -32,17 +32,17 @@ reached. A box gets both or neither — a box that were findable but unreachable
 addressed by peers and hear nothing, which is the state this fleet was in until SKEIN-572.
 Sessions are named after their box, so the name in `ListAgents` is the name you already
 use everywhere else, and a peer shown as **local** is one this sandbox reaches without a
-network. Repos can turn the whole channel off, in which case `ListAgents` shows no local
-peers at all and the mailbox is the only way across.
+network. Every box of every repo is on it, and there is no switch (SKEIN-1618): a box of
+another repo is found and reached the same way, and that is the one thing that crosses
+between repos.
 
 Prefer it for anything conversational — it is synchronous, and the other box can answer
-rather than merely receive. The mailbox keeps the three jobs messaging cannot do, and
-they are not edge cases:
+rather than merely receive. The mailbox keeps the two jobs messaging cannot do, for a box
+of this repo, addressed by name:
 
 - **the box is not running.** A message needs a live session; mail waits on disk and is
   delivered at the box's next turn boundary, whenever that is.
-- **the box is in another project.** `all-projects` / `project:<repo-id>`, relayed
-  host-side (below). Messaging has no notion of a project at all.
+- **the box's agent cannot be messaged.** A Codex box has no `SendMessage`; it reads mail.
 
 Durability is the real distinction: mail is a file, so it survives a box that dies before
 reading it. A message to a session that goes away is simply gone.
@@ -56,14 +56,11 @@ takes `--body-file <path|->` (a file, or stdin with `-`) in addition to `--body 
 prefer it for anything with backticks/`$`/quotes, since a shell-interpolated `--body`
 argument is mangled before the script ever sees it.
 
-**Talking across projects.** A box normally only ever sees its own project's mailbox
-(separate microVM, separate mount). To reach a box in a *different* managed project,
-address a message to `all-projects` (broadcasts to every project skein manages) or
-`project:<repo-id>` (exactly one other named project) — skein's host process (or the
-plain `skein` CLI, best-effort) relays these across store boundaries on a short
-interval, rewriting the copy to that project's own `broadcast` so its boxes' normal
-local delivery picks it up unchanged. This only runs while something host-side
-(`skein-server`, or a `skein ls` invocation) is actually running.
+**Mail stops at the repo.** `mailbox.sh send --to <box>` names one box of this repo, and the
+mailbox is a directory in this repo's store, which no other repo's box sees. There is no
+`broadcast`, `all-projects` or `project:<repo-id>` address any more and nothing relays mail
+between repos (SKEIN-1618): `send` refuses them and says what to use. A running box of another
+repo is reached with `SendMessage`; one that is not running cannot be reached from here.
 
 What you *optionally* add is your own project content:
 

@@ -156,12 +156,11 @@ fn said_once_about(subject: &str) -> bool {
 /// Boxes write signals/mailbox into their own repo store, so aggregate views must span all of them.
 ///
 /// **A repo whose `store` is not an absolute path contributes nothing here**, and says so once.
-/// This list is not only read from: [`crate::probes::ensure_probe_all`] scaffolds every entry and
-/// [`crate::mailbox::relay_cross_project_mail`] copies messages into them, so a `PathBuf::from("")`
-/// — what a `repos.json` entry with `"store": ""` yields — made every one of those land in whatever
-/// directory the process was standing in. [`crate::kit::ensure_store`] refuses such a path too, and
-/// the two are not redundant: that stops the scaffold, this stops the reads and the mail delivery,
-/// which never went through it (SKEIN-551).
+/// This list is not only read from: [`crate::probes::ensure_probe_all`] scaffolds every entry, so a
+/// `PathBuf::from("")` — what a `repos.json` entry with `"store": ""` yields — made that land in
+/// whatever directory the process was standing in. [`crate::kit::ensure_store`] refuses such a path
+/// too, and the two are not redundant: that stops the scaffold, this stops the reads, which never
+/// went through it (SKEIN-551).
 pub(crate) fn all_stores() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = load_repos()
         .into_iter()
@@ -401,9 +400,8 @@ mod tests {
     /// **The other half of SKEIN-551, and the half `kit::ensure_store`'s guard does not cover.**
     ///
     /// A `repos.json` entry with `"store": ""` yielded `PathBuf::from("")` here, and this list is
-    /// acted on by more than the scaffolder: `probes::ensure_probe_all` creates every entry,
-    /// `mailbox::load_mailbox` reads `<store>/mailbox` out of each, and
-    /// `mailbox::relay_cross_project_mail` *copies messages into* them. Every one of those resolved
+    /// acted on by more than the scaffolder: `probes::ensure_probe_all` creates every entry, and
+    /// `mailbox::load_mailbox` reads `<store>/mailbox` out of each. Every one of those resolved
     /// against whatever directory the process was standing in. Refusing inside `ensure_store` stops
     /// the scaffold and none of the rest, which is why both changes exist.
     ///
@@ -452,7 +450,7 @@ mod tests {
             stores,
             vec![legacy, real],
             "only the store that names an absolute path, and the configured registry's own \
-             directory, may be handed to the scaffolder and the mail relay"
+             directory, may be handed to the scaffolder and the mailbox view"
         );
     }
 

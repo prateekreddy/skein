@@ -4,11 +4,16 @@
 # One sandbox = one branch, but work crosses boxes: "A finished feat/export → B should review it",
 # "whoever is free, pick up the task". The mailbox is the coordination surface: a flat dir of
 # JSON messages under the shared .claude store, so any box sees any message. No daemon, no broker —
-# just files on the shared mount, which keeps it runtime-independent. Each message is addressed to one
-# vmid, "broadcast" (this project only), "all-projects" (this project + every other project skein
-# manages, relayed in by the host — see skein's relay_cross_project_mail), or "project:<repo-id>"
-# (exactly one other named project, never delivered locally). A message carries a seenBy list so a
-# reader shows it once then stops.
+# just files on the shared mount, which keeps it runtime-independent. Each message is addressed to
+# ONE box of this repo, by name, and carries a seenBy list so a reader shows it once then stops.
+#
+# That is the whole of what a box can address (SKEIN-1618). `broadcast`, `all-projects` and
+# `project:<repo-id>` were addresses once; `send` refuses them now and no reader delivers one. A
+# running box, of this repo or any other, is reached live with Claude's own `SendMessage`; the
+# mailbox is for the box that is not running and for an agent that cannot be messaged (Codex), and
+# it stops at the repo, because the store it lives in does. Skein's own notes to every box are not
+# written here at all: they go into each box's owner inbox (`$own` below), where `to` may still
+# read `broadcast`.
 #
 # Delivery is TURN-BOUNDARY, not a background watcher: `inbox` is wired from UserPromptSubmit (shows
 # unread mail as additional context at the start of a turn) and `stop-check` from Stop (blocks the
@@ -24,7 +29,7 @@
 # and this box's name, through box-self.sh beside them (SKEIN-1174).
 #
 # Usage:
-#   mailbox.sh send --to <vmid|broadcast|all-projects|project:<id>> \
+#   mailbox.sh send --to <box of this repo> \
 #                   --kind <review-request|handoff|note|journal|...> \
 #                   (--body "text" | --body-file <path|->) [--branch <branch>]
 #   mailbox.sh inbox        # unread for THIS box (UserPromptSubmit hook); prints them, marks seen
@@ -52,8 +57,7 @@ command -v jq >/dev/null 2>&1 || {
 }
 box="$here/mailbox"
 mkdir -p "$box"
-# One lock for every read-modify-write of a message in this mailbox, held by this script and by
-# skein's relay (`mailbox::relay_cross_project_mail`) alike, and NEVER unlinked. Each message used to
+# One lock for every read-modify-write of a message in this mailbox, and NEVER unlinked. Each message used to
 # have its own `<msg>.lock` that the holder deleted on its way out: a reader already waiting on the
 # deleted file then held a lock nobody else could see, the next reader made a fresh file and locked
 # that, and the two marked `seenBy` at once — one mark lost, the message redelivered, the Stop hook
@@ -104,43 +108,36 @@ vmid="$(skein_box_name)" || {
   exit 0
 }
 
-# The one registry key that is NOT a box. In a shared sandbox `SANDBOX_VM_ID` names the SANDBOX,
-# and the identity chain above says why: before SKEIN-224 the hooks fell through to it, so a
-# registry somewhere holds a key by that name which no box has ever answered to. It cannot mark
-# anything seen, so counted as a recipient it holds every broadcast in that store open for ever —
-# measured on the owner's fleet, where 7 of sync's 11 messages are broadcasts that can never
-# complete (SKEIN-259).
-#
-# Guarded by the same fact the identity chain turns on, and for the same reason: with no launcher
-# this is a legacy box alone in its VM, where that name IS this box's own and is a real recipient.
-# Empty means "exclude nothing", which is what the legacy world needs.
-if [ -e "${SKEIN_FLEET_ROOT:-/boxes}/.skein/box-session.sh" ]; then
-  notabox="${SANDBOX_VM_ID:-}"
-else
-  notabox=""
-fi
-notabox="${notabox//\//-}"
 cmd="${1:-inbox}"; shift || true
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?'; }
 
 # Which messages are this box's unread mail, said once for `inbox`, `stop-check` and `unread`: a
-# shared message another box sent to this one, a broadcast or everyone, that this box has not seen;
-# and an owner's message to this box, a broadcast or everyone (whether it was seen is `$seen_file`).
+# shared message another box addressed to this one BY NAME, that this box has not seen; and an
+# owner's message to this box or to every box (whether it was seen is `$seen_file`).
+#
+# The two differ on `broadcast`, and that is the point of SKEIN-1618. In the shared mailbox it is
+# an address any box could write, and it is no longer one: a message there with any `to` but this
+# box's name is not this box's mail. In the owner's inbox it is how skein marks a note it put in
+# every box's inbox (`mailbox::send_message`), and nothing in a box can write that directory.
 for_me_unseen='
   (.from // "") != $v
-  and ((.to // "broadcast") as $to | $to == "broadcast" or $to == "all-projects" or $to == $v)
+  and (.to // "") == $v
   and (((.seenBy // []) | index($v)) == null)
 '
 owner_for_me='
-  ((.to // "broadcast") as $to | $to == "broadcast" or $to == "all-projects" or $to == $v)
+  ((.to // "broadcast") as $to | $to == "broadcast" or $to == $v)
+'
+# An address no reader delivers: the three that were retired, and none at all.
+retired_address='
+  (.to // "") as $to
+  | $to == "" or $to == "broadcast" or $to == "all-projects" or ($to | startswith("project:"))
 '
 
-# Every registered box EXCEPT the sandbox's own name — see `notabox` above. Prints nothing at all
-# when the registry cannot be read, which is not the same answer as "no boxes".
+# Every registered box. Prints nothing at all when the registry cannot be read, which is not the
+# same answer as "no boxes".
 registered_boxes() {
-  jq -c --arg notabox "$notabox" '[keys[] | select($notabox == "" or . != $notabox)]' \
-    "$here/sandboxes.json" 2>/dev/null
+  jq -c 'keys' "$here/sandboxes.json" 2>/dev/null
 }
 
 # Whether a message is addressed to one box that is no longer registered here. Such a message is
@@ -148,16 +145,16 @@ registered_boxes() {
 # least one box: an unreadable or empty registry would otherwise call every direct message orphaned.
 recipient_gone() { # $1 = message file, $2 = registered_boxes output
   [ -n "${2:-}" ] && [ "$2" != "[]" ] || return 1
-  jq -e --argjson boxes "$2" '
-    (.to // "broadcast") as $to
-    | ($to != "" and $to != "broadcast" and $to != "all-projects" and ($to | startswith("project:") | not))
-      and ($boxes | index($to)) == null
-  ' "$1" >/dev/null 2>&1
+  jq -e --argjson boxes "$2" "
+    (.to // \"\") as \$t | (($retired_address) | not) and (\$boxes | index(\$t)) == null
+  " "$1" >/dev/null 2>&1
 }
 
-# Delete only messages whose intended recipients have all seen them. A direct message is complete
-# once its target has seen it; a broadcast is complete once every currently registered box other
-# than its sender has seen it. Corrupt/ambiguous messages are retained for inspection.
+# Delete only messages nobody is still waiting to read. A message is complete once the box it is
+# addressed to has seen it. One at a retired address (`broadcast`, `all-projects`, `project:<id>`)
+# is delivered to nobody any more, so it is complete as it stands and goes at the same age: kept
+# for ever it would be mail that no box reads and nothing removes (SKEIN-1618).
+# Corrupt/ambiguous messages are retained for inspection.
 prune_seen() { # $1 = age in days, $2 = noisy (0/1)
   local days="${1:-30}" noisy="${2:-0}" cutoff boxes mt f gone=0
   cutoff="$(date -u -d "-$days days" +%s 2>/dev/null || echo 0)"
@@ -175,13 +172,11 @@ prune_seen() { # $1 = age in days, $2 = noisy (0/1)
       continue
     fi
     # Under the mailbox lock, so a reader marking this message cannot write it back after it is gone.
-    if ( flock -w 5 9 || exit 1; jq -e --argjson boxes "${boxes:-[]}" '
-      (.seenBy // []) as $seen | (.from // "") as $from | (.to // "broadcast") as $to
-      | if ($to == "broadcast" or $to == "all-projects") then
-          ([$boxes[] | select(. != $from)]) as $recipients
-          | ($recipients | length) > 0 and (($recipients - $seen) | length) == 0
-        else $seen | index($to) != null end
-    ' "$f" >/dev/null 2>&1 && rm -f "$f" ) 9<"$lock"; then
+    if ( flock -w 5 9 || exit 1; jq -e "
+      (.to // \"\") as \$t
+      | if ($retired_address) then (has(\"to\") or has(\"body\"))
+        else ((.seenBy // []) | index(\$t)) != null end
+    " "$f" >/dev/null 2>&1 && rm -f "$f" ) 9<"$lock"; then
       # `$f.lock` is the per-message lock this script used before SKEIN-1284; gone with its message.
       rm -f "$f.lock" 2>/dev/null || true
       [ "$noisy" = "1" ] && echo "pruned $(basename "$f")"
@@ -209,7 +204,7 @@ take_shared() ( # $1 = message file, $2 = jq filter rendering it
 
 case "$cmd" in
   send)
-    to="broadcast"; kind="note"; body=""; body_file=""; branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+    to=""; kind="note"; body=""; body_file=""; branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
     while [ $# -gt 0 ]; do
       case "$1" in
         --to) to="$2"; shift 2;;
@@ -230,12 +225,21 @@ case "$cmd" in
       fi
     fi
     [ -z "$body" ] && { echo "send: --body or --body-file required" >&2; exit 2; }
+    # One box of this repo, by name, and nothing wider (SKEIN-1618). Refused here, loudly, because
+    # a message written to an address no reader delivers would read as sent and reach nobody.
+    case "$to" in
+      "")
+        echo "send: --to <box> required: mail goes to one box of this repo, by name" >&2; exit 2;;
+      broadcast|all-projects|project:*)
+        echo "send: '$to' is not an address any more, and nothing was sent. Mail goes to one box of this repo, by name (--to <box>). To reach a running box, in this repo or another, use SendMessage; ListAgents names them." >&2
+        exit 2;;
+    esac
     id="$(date -u +%s%N 2>/dev/null || echo 0)-$vmid-$$"
     f="$box/$id.json"
     tmp="$(mktemp "$box/.mail.XXXXXX" 2>/dev/null)" || exit 1
     jq -n --arg from "$vmid" --arg to "$to" --arg kind "$kind" --arg branch "$branch" \
           --arg body "$body" --arg t "$(ts)" \
-          '{from:$from, to:$to, kind:$kind, branch:$branch, body:$body, ts:$t, seenBy:[], relayedTo:[], originProject:""}' \
+          '{from:$from, to:$to, kind:$kind, branch:$branch, body:$body, ts:$t, seenBy:[]}' \
           > "$tmp" 2>/dev/null && mv "$tmp" "$f" \
           && echo "sent → $to [$kind]: $body" || { rm -f "$tmp"; echo "send failed" >&2; exit 1; }
     ;;
@@ -346,6 +350,7 @@ case "$cmd" in
       [ -e "$f" ] || { echo "(empty)"; break; }
       gone=""
       recipient_gone "$f" "$boxes" && gone="  (that box no longer exists; this is never delivered or pruned)"
+      jq -e "$retired_address" "$f" >/dev/null 2>&1 && gone="  (not an address any more; this is delivered to nobody and pruned with age)"
       jq -r --arg gone "$gone" '"[\(.ts)] \(.from)→\(.to) [\(.kind)] \(.branch): \(.body)  seenBy=\(.seenBy // [])\($gone)"' "$f" 2>/dev/null || true
     done
     ;;

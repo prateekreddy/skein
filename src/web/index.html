@@ -2378,7 +2378,6 @@ function pressRestart(name) { return needsWholeRestart(name) ? restartBox(name) 
 // one of them is in the end: a start-time decision skein would now make differently.
 const RESTART_REASONS = {
   launcher: "the last update",
-  peers: "peer messaging was changed",
   // SKEIN-1331: the rest of what the launcher decides at start, each a switch in Box settings or a
   // repository's settings that a running box does not see until it restarts.
   scope: "its GitHub access was changed",

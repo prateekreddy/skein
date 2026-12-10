@@ -269,8 +269,8 @@ try {
     const OLDER = [
       { name: "web-old", repo: "web", branch: "feat/old", state: "idle", tier: 4, age_secs: 60, agent: "claude",
         pause: "none", headline: "", task: "", cover: "older", stale: ["launcher"] },
-      { name: "web-peers", repo: "web", branch: "feat/peers", state: "idle", tier: 4, age_secs: 60, agent: "claude",
-        pause: "none", headline: "", task: "", cover: "older", stale: ["peers"] },
+      { name: "web-workshop", repo: "web", branch: "feat/workshop", state: "idle", tier: 4, age_secs: 60, agent: "claude",
+        pause: "none", headline: "", task: "", cover: "older", stale: ["workshop"] },
       { name: "web-scope", repo: "web", branch: "feat/scope", state: "idle", tier: 4, age_secs: 60, agent: "claude",
         pause: "none", headline: "", task: "", cover: "older", stale: ["scope", "telemetry"] },
       { name: "web-new", repo: "web", branch: "feat/new", state: "idle", tier: 4, age_secs: 60, agent: "claude",
@@ -288,10 +288,10 @@ try {
     // the setting. **What would make this fail:** the hint keyed on `cover` alone (every older row
     // reads "restart to update"), or a reason this page has no words for.
     value("a box whose settings changed since it started says 'restart to apply', and names them",
-      await page.evaluate(() => ["web-peers", "web-scope"].map(n => {
+      await page.evaluate(() => ["web-workshop", "web-scope"].map(n => {
         const c = document.querySelector(`#fleet .row[data-name="${n}"] .covwarn`);
         return c && getComputedStyle(c).display !== "none" ? [c.textContent, c.title.split(", and keeps")[0]] : null; })),
-      [["restart to apply", "this box started before peer messaging was changed"],
+      [["restart to apply", "this box started before its workshop setting was changed"],
        ["restart to apply", "this box started before its GitHub access was changed and before the telemetry setting was changed"]]);
     const sent = [];
     let answer = { ok: true };
@@ -339,15 +339,15 @@ try {
       await page.evaluate(() => document.querySelector("#notice .nt-text")?.textContent || ""),
       "could not restart web-old: web-old was stopped, and starting it again failed: the launcher did not report an anchor pid");
     await page.evaluate(() => document.querySelector("#notice .x")?.click());
-    // The reason is the row's own (`stale`), and a box whose only stale decision is the peer switch
+    // The reason is the row's own (`stale`), and a box whose only stale decision is its workshop setting
     // is not told it missed an update. **What would make this fail:** the question ignoring
     // `stale`, so every box reads "before the last update".
-    await page.evaluate(() => openDiff("web-peers"));
+    await page.evaluate(() => openDiff("web-workshop"));
     await page.waitForTimeout(300);
     await page.click("#drestart");
     await page.waitForTimeout(300);
-    value("a box born before peer messaging was changed is told that, not that it missed an update",
-      (await ask())?.body?.split(". ")[0], "This box started before peer messaging was changed, so restarting Claude alone won't pick it up");
+    value("a box born before its workshop setting was changed is told that, not that it missed an update",
+      (await ask())?.body?.split(". ")[0], "This box started before its workshop setting was changed, so restarting Claude alone won't pick it up");
     await page.click('#rsask [data-a="no"]');
     await page.waitForTimeout(200);
     await page.evaluate(() => openDiff("web-scope"));

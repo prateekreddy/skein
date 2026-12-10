@@ -386,7 +386,7 @@ fi
 # putting a box name in the variable that means "the sandbox" made mailbox.sh re-derive it through
 # the same chain this file just fixed — so it inherited the fault instead of the answer. Skipped
 # outright when there is no identity: an inbox read under the wrong name delivers nothing that was
-# addressed to this box and marks other boxes' broadcasts seen by a name nobody owns.
+# addressed to this box and marks other boxes' mail seen by a name nobody owns.
 [ -n "$vmid" ] && [ -r "$here/mailbox.sh" ] \
   && SKEIN_BOX="$vmid" CLAUDE_PROJECT_DIR="$root" bash "$here/mailbox.sh" inbox 2>/dev/null || true
 

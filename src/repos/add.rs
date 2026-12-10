@@ -178,13 +178,6 @@ pub fn add_repo_with_token(
         // have its queue turned off by an upgrade — that would be skein deciding, silently, that
         // the thing you were watching yesterday is not worth watching today.
         review_queue: false,
-        // **On**, and it is the one switch here whose new-repo state matches its serde default.
-        // The three above spend money or act on their own, so they wait to be asked; this one only
-        // decides whether a box of this repo can be reached by the fleet it lives in without a
-        // round trip through a vendor's servers. Registering a repo and finding its boxes deaf to
-        // `SendMessage` would read as broken, and the fix — see the field — is a mount, so it
-        // would also need a restart to take effect.
-        peer_messaging: true,
         // **Off**, as its serde default is: a new repo's boxes run without Claude Code's built-in
         // telemetry plugin until somebody turns it on for that repo (SKEIN-1225).
         anthropic_telemetry: false,
