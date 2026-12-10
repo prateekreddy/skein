@@ -26,6 +26,7 @@ mod asks;
 mod door;
 mod fixture;
 mod fleet;
+mod memories;
 mod requests;
 mod routes;
 mod usage;

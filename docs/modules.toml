@@ -317,7 +317,9 @@ depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fenc
 # `box_rules` for one route: a box's standing rules, read-only, on its Rules tab (SKEIN-1593).
 # `permask` for one route: the owner's answer to a box's permission prompt (SKEIN-1592).
 # `memories` for the repo page's memory routes: the owner listing, opening, editing and deleting a
-# repo's memory files (SKEIN-1648).
+# repo's memory files (SKEIN-1648); and for the clock that takes each repo's memory history every
+# `memories::LOOK_EVERY` with no cockpit open (SKEIN-1672), which is where the repos are named, so
+# `memories` itself still does not depend on `repos`.
 # `boxfile` for the Claude limits route (SKEIN-1631): it reads each box's own status-line file,
 # which the box can write, through `boxfile::Dir` so no link the box planted is followed.
 depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "moduledocs", "permask", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "shape", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]

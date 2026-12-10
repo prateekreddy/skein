@@ -337,6 +337,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // on skein's own clock, and boxes behind a rollout restarted onto it once they are idle.
     tokio::spawn(watch_versions());
     tokio::spawn(watch_rollout_restarts());
+    // Each repo's memory files, committed to their history as boxes change them, whether or not a
+    // cockpit is open (SKEIN-1672).
+    tokio::spawn(watch_memories());
     // Containers and cgroups no box owns: report the containers, remove the empty cgroups.
     tokio::spawn(skein::fleet::watch_unowned());
     // Keep every running box's GitHub write token ahead of its expiry.
