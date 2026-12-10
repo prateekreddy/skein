@@ -163,6 +163,7 @@
   .qrow .from { flex:1 1 0; min-width:0; font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .qrow .age { font-family:var(--mono); font-size:11px; color:var(--dim); }
   .qrow .qtext { overflow-wrap:anywhere; }
+  .qrow .qfix { overflow-wrap:anywhere; font-size:12px; color:var(--text-2); }
   .icalm { display:flex; flex-direction:column; gap:6px; padding:28px 24px 6px; }
   .icalm .big { font-size:16px; font-weight:650; }
   .iblock { display:flex; flex-direction:column; margin:16px 24px 0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
@@ -643,7 +644,10 @@ function renderInbox() {
     + `<span class="qtop"><span class="tag${i.source === "setup" ? " bad" : ""}">${esc(i.tag)}</span>`
     + `<span class="from">${esc([i.box || i.check, i.repo].filter(Boolean).join(" · "))}</span>`
     + `<span class="age">${i.secs === null ? "" : esc(ibAge(i.secs))}</span></span>`
-    + `<span class="qtext">${esc(i.text)}</span></button>`).join("")
+    + `<span class="qtext">${esc(i.text)}</span>`
+    // A failed check says what clears it in the list itself, so the list reads as what to do.
+    + (i.source === "setup" && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
+    + `</button>`).join("")
     + ibTodayHtml(false));
   renderInboxDetail(ibSelected(items));
 }

@@ -232,7 +232,12 @@ pub fn who_needs_you() -> Vec<Row> {
             need: Need::You,
             repo: String::new(),
             name: name.to_string(),
-            headline: check.detail.clone(),
+            // The failing part alone where the diagnosis also says what holds (SKEIN-1298): the
+            // Inbox leads with what is wrong, as the banner does.
+            headline: match check.problem.is_empty() {
+                true => check.detail.clone(),
+                false => check.problem.clone(),
+            },
             state: "unsatisfied".into(),
             // A check has not been "waiting" — it is simply wrong, and inventing an age for it would
             // put it in the tie-break against boxes on a number that means nothing.

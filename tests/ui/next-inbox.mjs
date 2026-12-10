@@ -145,6 +145,27 @@ await check("the Inbox lists the question, the package and the fixture's failed 
   if (count !== "4") throw new Error(`the rail counts ${count}`);
   if (await page.title() !== "(4) skein") throw new Error(`the tab is titled ${await page.title()}`);
 });
+// What would make this fail: a failed check's diagnosis drawn as the report's bare clause (no full
+// stop), its fix not in the list row, or the fix in the row and in the detail differing — the row
+// is drawn from the queue's own `fix` and the detail from the same item, so they must agree.
+await check("each failed check reads as a sentence, with what clears it in the list and beside it", async () => {
+  const setup = page.locator("#inboxlist .qrow").filter({ has: page.locator(".tag.bad") });
+  if (await setup.count() !== 2) throw new Error(`${await setup.count()} failed-check rows`);
+  for (let i = 0; i < 2; i++) {
+    const r = setup.nth(i);
+    const text = await r.locator(".qtext").innerText();
+    if (!/[.!?]$/.test(text)) throw new Error(`not a sentence: ${JSON.stringify(text)}`);
+    const fix = await r.locator(".qfix").innerText();
+    if (!fix.startsWith("To clear it: ") || fix.length < 20) throw new Error(`the row's fix: ${JSON.stringify(fix)}`);
+    await r.click();
+    await until(async () => (await detail.locator(".idask").innerText().catch(() => "")) === text);
+    const ask = await detail.locator(".idask").innerText();
+    if (ask !== text) throw new Error(`the detail reads ${JSON.stringify(ask)}, the row ${JSON.stringify(text)}`);
+    const clears = await detail.locator(".idwhy").filter({ hasText: "What clears it" }).locator("span").nth(1).innerText();
+    if (`To clear it: ${clears}` !== fix) throw new Error(`the detail's fix ${JSON.stringify(clears)} is not the row's ${JSON.stringify(fix)}`);
+  }
+  await page.locator("#inboxlist .qrow").first().click();
+});
 // The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot
 // be answered from here, so from now on the page is shown the queue without them: the rest of the
 // suite is about requests, and the calm page needs a queue with nothing in it.

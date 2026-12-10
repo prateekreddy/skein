@@ -959,7 +959,10 @@ function inboxItems(rows) {
       box: r.source === "setup" ? "" : r.name,
       check: r.source === "setup" ? r.name : "",
       repo: r.repo || "",
-      text: r.headline || r.state || "",
+      // A failed check's headline is its diagnosis, which the report writes as a clause under the
+      // check's label; here it stands on its own, so it is closed as a sentence. Its fix is not
+      // touched: it is often a command, and a command with a full stop after it is not one.
+      text: r.source === "setup" ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
       why: r.why || "",
       fix: r.fix || "",
       blocked: r.blocked || "",
@@ -970,6 +973,15 @@ function inboxItems(rows) {
     });
   }
   return out;
+}
+
+// A clause made a sentence: trimmed, and closed with a full stop when it does not end in one. Its
+// first letter is left alone, because a check's diagnosis can start with a box's name or a command,
+// and capitalising either would misname it.
+function inboxSentence(text) {
+  const t = String(text || "").trim();
+  if (!t) return "";
+  return /[.!?]$/.test(t) ? t : `${t}.`;
 }
 
 // What keeps a selection on the same item across a refresh: the request it was drawn from, or for a
