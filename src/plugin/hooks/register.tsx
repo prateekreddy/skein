@@ -10,8 +10,8 @@
 // here says in what order the features hear it. Each calls `next(e)` exactly once, and runs the
 // features' parts before or after it, in the order written: after it where a part needs what the
 // event settled to (`session.start`, `tool.call`), before it where the part is about the moment the
-// event names (`turn.start`, `turn.complete`, `session.measure`, `session.end`). A feature whose
-// part fails is passed by and the rest still hear the event. A hook that refuses or rewrites stays
+// event names (`turn.start`, `turn.complete`, `session.measure`, `session.end`, `classic.Stop`). A
+// feature whose part fails is passed by and the rest still hear the event. A hook that refuses or rewrites stays
 // in its feature file under a matcher of its own (a tool, a command, a component), where the order
 // and `next` are the feature's (docs/decisions/skein-is-a-mod.md, "The shape a feature takes").
 //
@@ -26,6 +26,7 @@ import {
   onEnd as attentionEnd,
   onMeasure as attentionMeasure,
   onStart as attentionStart,
+  onStop as attentionStop,
   onToolCall as attentionToolCall,
   onTurnComplete as attentionTurnComplete,
   onTurnStart as attentionTurnStart,
@@ -54,6 +55,12 @@ export const register: Register = on => {
   tracker(on)
 
   on('classic.PermissionRequest', ($, e, next) => permaskPermissionRequest($, e, next))
+
+  on('classic.Stop', async ($, e, next) => {
+    await quietly(attentionStop($, e))
+
+    return next(e)
+  })
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)

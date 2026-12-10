@@ -12,6 +12,14 @@
 // stops being believed within the cockpit's window instead of saying "working" for ever: the
 // heartbeat is what makes this a level signal rather than one more edge.
 //
+// Beside the state, every write carries the facts an unattended restart of the box is decided on
+// (`turn`, SKEIN-1654): whether the main loop's turn is over, how many questions are open to the
+// person, and how many agents are still running, asked of the engine at that write and so at every
+// heartbeat. The state alone cannot say the last: a background subagent runs on after the main
+// loop's turn ends, and the state then reads `waiting`. `watchers` is what else the engine held in
+// the background when the main loop last stopped, which does not hold a restart back and which the
+// resumed agent is told of.
+//
 // One writer: the box's interactive session alone. A `claude -p` run inside the box loads the same
 // plugin, and turn state keyed by box but written by every session is the bug that once wrote
 // seventeen spurious `ended`s in 114 seconds (§2.2), so a session that is not interactive writes
@@ -20,6 +28,7 @@
 
 import { atom, read, update } from 'claude-code'
 import type {
+  ClassicHookInputs,
   EngineInterface,
   On,
   Origin,
@@ -32,7 +41,7 @@ import type {
   TurnStartInput,
 } from 'claude-code'
 
-import type { SkeinAttention, SkeinAttentionLimit, SkeinAttentionState } from '../types'
+import type { SkeinAttention, SkeinAttentionLimit, SkeinAttentionState, SkeinWatcher } from '../types'
 import { pluginVersion } from './identity'
 
 /** How often the file is rewritten while nothing happens. The cockpit trusts it for three of these. */
@@ -44,8 +53,15 @@ export const LIMIT_MARKS = [75, 90, 100] as const
 /** The file's shape tag. The cockpit reads only shapes it knows (`signals::ENGINE_SHAPE`). */
 export const SIGNAL_SHAPE = 'attention-1'
 
+/** The states in which the main loop's turn is over and the person is not being asked anything. */
+export const TURN_OVER: readonly SkeinAttentionState[] = ['waiting', 'interrupted', 'refused', 'error']
+
+/** The most watchers written, and the most of each one's words: the file is read every tick. */
+export const WATCHERS_CAP = 20
+export const WATCHER_WORDS_CAP = 200
+
 const attention = atom({ plugin: 'skein', key: 'attention' } as const, null, {
-  shape: 'attention-2',
+  shape: 'attention-3',
 })
 
 // Prints the store and the box's name, one per line, through box-self.sh's two functions, or
@@ -108,6 +124,8 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
     asked: null,
     limit: null,
     marks: {},
+    watchers: [],
+    workflows: 0,
   }
   await update($, attention, () => started)
   await write($, started, now)
@@ -155,6 +173,25 @@ export async function onTurnComplete($: EngineInterface, e: TurnCompleteInput): 
           ? 'refused'
           : 'error'
   await change($, was => moved(was, state, { stop: e.reason, asking: '', agent: '', detail: '', asked: null }))
+}
+
+/**
+ * The main loop stopped, and the engine says what it still holds in the background. A subagent is
+ * counted live at every write (`running`); a workflow is counted here, since the engine lists
+ * none among its agents; everything else is a watcher. Written only when it differs.
+ */
+export async function onStop($: EngineInterface, e: ClassicHookInputs['Stop']): Promise<void> {
+  const tasks = e.background_tasks ?? []
+  const watchers: SkeinWatcher[] = tasks
+    .filter(t => t.type !== 'subagent' && t.type !== 'workflow')
+    .slice(0, WATCHERS_CAP)
+    .map(t => ({ kind: words(t.type, 40), what: words(t.command ?? t.description, WATCHER_WORDS_CAP) }))
+  const workflows = tasks.filter(t => t.type === 'workflow').length
+  await change($, was =>
+    was.workflows === workflows && JSON.stringify(was.watchers) === JSON.stringify(watchers)
+      ? null
+      : { ...was, watchers, workflows },
+  )
 }
 
 /** The session's usage moved: a rate-limit window that crossed a mark is written. */
@@ -330,12 +367,36 @@ async function write($: EngineInterface, held: SkeinAttention, seen: string): Pr
     stop: held.stop,
     agent: held.agent,
     limit: held.limit,
+    turn: {
+      complete: TURN_OVER.includes(held.state),
+      asks: held.state === 'permission' || held.state === 'question' ? 1 : 0,
+      subagents: await running($, held.workflows),
+    },
+    watchers: held.watchers,
   }
   try {
     await $.fs.write(held.file, `${JSON.stringify(body)}\n`)
   } catch {
     // Read-only, gone, or full: see above.
   }
+}
+
+// The agents of this session whose loop has not ended and is not resting, with the workflows in
+// flight at the last stop; null where the engine cannot say, which the cockpit reads as not knowing.
+async function running($: EngineInterface, workflows: number): Promise<number | null> {
+  try {
+    const agents = await $.agent.list()
+
+    return agents.filter(a => a.status === 'pending' || a.status === 'running' || a.status === 'waiting').length + workflows
+  } catch {
+    return null
+  }
+}
+
+// One line of at most `cap` characters, with nothing in it a terminal or a prompt would act on.
+function words(text: string, cap: number): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, cap)
 }
 
 /** Raised by this module itself, through its own `$`. */
