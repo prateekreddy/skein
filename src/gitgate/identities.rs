@@ -294,7 +294,7 @@ pub(super) fn from_legacy(
             None => CredentialKind::FineGrained,
         };
         settle(&mut c);
-        let login = token.as_ref().and_then(|t| login_of(t));
+        let login = token.as_ref().and_then(&mut *login_of);
         file(&mut ids, login, c);
     }
     if let Some(token) = read_pat() {
@@ -687,7 +687,7 @@ mod tests {
         }
         assert!(credential_for("me/other").is_none());
         assert!(
-            write_credentials().iter().all(|c| is_write_token(c)),
+            write_credentials().iter().all(is_write_token),
             "the App or the read token is listed as a write token"
         );
     }
