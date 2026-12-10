@@ -3548,6 +3548,14 @@ if [ -z "$skein_gh_repo" ] && [ "${1-}" = api ]; then
     esac
   done
 fi
+# Then the checkout, as gh itself picks among its remotes: the one `gh repo set-default` marked
+# (`remote.<name>.gh-resolved` is `base`), then `upstream`, then `origin`.
+if [ -z "$skein_gh_repo" ]; then
+  skein_gh_arg=$(git config --get-regexp '^remote\..*\.gh-resolved$' 2>/dev/null \
+    | sed -n 's/^remote\.\(.*\)\.gh-resolved base$/\1/p' | head -n 1)
+  [ -n "$skein_gh_arg" ] && skein_gh_repo=$(git remote get-url "$skein_gh_arg" 2>/dev/null)
+fi
+[ -z "$skein_gh_repo" ] && skein_gh_repo=$(git remote get-url upstream 2>/dev/null)
 [ -z "$skein_gh_repo" ] && skein_gh_repo=$(git remote get-url origin 2>/dev/null)
 [ -z "$skein_gh_repo" ] && skein_gh_repo="$skein_gh_own"
 # Down to owner/name: a URL, an scp-style remote, or HOST/OWNER/REPO. Another host has no token.

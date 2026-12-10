@@ -1004,6 +1004,9 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
 ///     shim with a lookup of its own that skips `read/<owner>` or the grant's write file.
 ///   * each spelling (`-R x`, `-Rx`, `--repo=x`, `GH_REPO`, a `gh api` path, `origin`): dropping
 ///     that branch of the shim, which then answers with the box's own token.
+///   * `upstream` over `origin`, and `gh repo set-default` over `upstream`: a shim that reads only
+///     `origin`, or skips the remote `gh-resolved` marks; either hands gh the read token of the
+///     remote gh itself would not choose.
 ///   * `{owner}/{repo}`: taking gh's placeholder for a repository, which no file matches.
 ///   * the stranger and the other host: handing out the box's own token, or the read token of
 ///     another owner, for a repository nothing was placed for.
@@ -1077,6 +1080,29 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     };
     let lib = checkout("lib", "git@github.com:other/lib.git");
     let granted = checkout("granted", "https://github.com/other/write.git");
+    // More than one remote: gh's own order is the remote `gh repo set-default` marked, then
+    // `upstream`, then `origin`, and each of these is set up so the next one in that order would
+    // hand gh a different token.
+    let more = |dir: &Path, script: &str| {
+        let ok = Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "{script} in {}", dir.display());
+    };
+    let upstreamed = checkout("upstreamed", "git@github.com:other/lib.git");
+    more(
+        &upstreamed,
+        "git remote add upstream https://github.com/other/write.git",
+    );
+    let defaulted = checkout("defaulted", "https://github.com/other/write.git");
+    more(
+        &defaulted,
+        "git remote add upstream git@github.com:other/lib.git && \
+         git config remote.origin.gh-resolved base",
+    );
     let gh = |dir: &Path, env: &[(&str, &str)], args: &[&str]| -> String {
         let mut cmd = Command::new(&shim);
         cmd.args(args)
@@ -1170,6 +1196,20 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
             &[],
             &["pr", "list"],
             "skein-test-pat-read-other",
+        ),
+        (
+            "a grant by upstream, over origin",
+            &upstreamed,
+            &[],
+            &["pr", "list"],
+            "skein-test-pat-grant",
+        ),
+        (
+            "a grant by set-default, over upstream",
+            &defaulted,
+            &[],
+            &["pr", "list"],
+            "skein-test-pat-grant",
         ),
         (
             "{owner}/{repo} by origin",
