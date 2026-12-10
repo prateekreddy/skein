@@ -979,7 +979,13 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
         .and_then(|p| p.exec(SYNC_INSTALL_IN_BOX, Duration::from_secs(60)))
         .unwrap_or_default();
     if report.contains("work tracking ready") {
-        Ok(format!("{name} is tracking work as {}", minted.agent))
+        // The running agent read its MCP servers when it started, so it cannot see the tracker
+        // installed just now: its tools arrive with the next start of the agent, which the reply
+        // says, and `api_sync_provision` marks so the page can offer the restart (SKEIN-1616).
+        Ok(format!(
+            "{name} is tracking work as {}. Restart its agent to load the tracker's tools",
+            minted.agent
+        ))
     } else {
         // The token is in place either way, so say what is true: the credential landed, the
         // registration did not confirm. Reporting success here would be the exact silent-wrong-
