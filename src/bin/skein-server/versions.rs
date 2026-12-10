@@ -105,7 +105,7 @@ static IDLE: std::sync::OnceLock<skein::fleet::versions::IdleMemory> = std::sync
 /// **Boxes behind a rollout move when they are truly idle** (the owner's decisions 2 and A9), once
 /// a minute, by `fleet::versions::restart_onto_rollouts`: the box's engine state and its process
 /// (`board::engine_state`) and whether anything it asked of the owner waits
-/// (`fleet::idle::waits_on_owner`), each read again at the restart, and the cockpit's own whole-box
+/// (`queue::waits_on_owner`), each read again at the restart, and the cockpit's own whole-box
 /// restart hold, so a person's press and this never restart one box twice at once.
 pub(super) async fn watch_rollout_restarts() {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -129,7 +129,7 @@ pub(super) async fn watch_rollout_restarts() {
                         .unwrap_or_default()
                 },
                 |name| skein::fleet::idle::idle(None, &skein::board::engine_state(name)),
-                skein::fleet::idle::waits_on_owner,
+                skein::queue::waits_on_owner,
                 |name| {
                     let _held = Restarting::take(name)
                         .ok_or_else(|| format!("{name} is already being restarted"))?;

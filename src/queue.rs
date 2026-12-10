@@ -697,6 +697,32 @@ fn seconds_since(rfc3339: &str) -> Option<i64> {
     Some((chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds())
 }
 
+/// Does anything box `name` asked of the owner still wait for an answer? The rollout's "truly
+/// idle" (`fleet::idle::truly`) is handed this by skein-server, so `fleet` does not read the queue. Read through the same
+/// filters the Inbox ranks with ([`decisions`], [`disk_decisions`], [`permission_decisions`]), so
+/// "waiting on you" cannot mean one thing in the Inbox and another here. Unlike the Inbox, a queue
+/// that cannot be read is an error, not an empty list: an unreadable queue must not read as
+/// nothing waiting.
+pub fn waits_on_owner(name: &str) -> Result<bool, String> {
+    let sandbox = crate::place::fleet_sandbox();
+    let no_repos = std::collections::HashMap::new();
+    let mut rows = decisions(
+        crate::asks::list(&sandbox)?,
+        crate::substrate::list(&sandbox)?,
+        crate::gitgate::list(&sandbox)?,
+        &no_repos,
+    );
+    rows.extend(disk_decisions(
+        crate::diskask::with_figures(crate::diskask::list(&sandbox)?),
+        &no_repos,
+    ));
+    rows.extend(permission_decisions(
+        crate::permask::fleet_prompts(),
+        &no_repos,
+    ));
+    Ok(rows.iter().any(|r| r.name == name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -59,7 +59,7 @@ pub fn idle(exact: Option<&ExactTurn>, state: &str) -> Idle {
 /// (SKEIN-1617). [`idle`] sees what the engine sees: a permission prompt or a question tool holds
 /// the turn open. A question a box put to the owner through skein (`skein_ask_person`), a package,
 /// a GitHub write or more disk it asked for, does not: the agent asks and ends its turn, and the
-/// engine then says `waiting`. `owner` is [`waits_on_owner`]'s answer for the box, and a box whose
+/// engine then says `waiting`. `owner` is `queue::waits_on_owner`'s answer for the box, and a box whose
 /// requests cannot be read is not known to be idle.
 pub fn truly(exact: Option<&ExactTurn>, state: &str, owner: Result<bool, String>) -> Idle {
     match idle(exact, state) {
@@ -70,31 +70,6 @@ pub fn truly(exact: Option<&ExactTurn>, state: &str, owner: Result<bool, String>
         },
         other => other,
     }
-}
-
-/// Does anything box `name` asked of the owner still wait for an answer? Read through the same
-/// filters the Inbox ranks with (`queue::decisions`, `disk_decisions`, `permission_decisions`), so
-/// "waiting on you" cannot mean one thing in the Inbox and another here. Unlike the Inbox, a queue
-/// that cannot be read is an error, not an empty list: an unreadable queue must not read as
-/// nothing waiting.
-pub fn waits_on_owner(name: &str) -> Result<bool, String> {
-    let sandbox = crate::place::fleet_sandbox();
-    let no_repos = std::collections::HashMap::new();
-    let mut rows = crate::queue::decisions(
-        crate::asks::list(&sandbox)?,
-        crate::substrate::list(&sandbox)?,
-        crate::gitgate::list(&sandbox)?,
-        &no_repos,
-    );
-    rows.extend(crate::queue::disk_decisions(
-        crate::diskask::with_figures(crate::diskask::list(&sandbox)?),
-        &no_repos,
-    ));
-    rows.extend(crate::queue::permission_decisions(
-        crate::permask::fleet_prompts(),
-        &no_repos,
-    ));
-    Ok(rows.iter().any(|r| r.name == name))
 }
 
 #[cfg(test)]
