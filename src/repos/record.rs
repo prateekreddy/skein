@@ -122,7 +122,8 @@ pub struct Repo {
     /// the account its boxes act as on GitHub. `None` for a repo given none yet. Set by the
     /// one-time move to identities from the token that served the repo (`gitgate::migrate_identities`),
     /// and when a repo is added with a token, to that token's identity. Recorded here for what
-    /// chooses a repo's credential by it; today's choice is still the first token ticked for it.
+    /// chooses a repo's credential by it: `gitgate::mint_token_from` tries this identity's App first,
+    /// then its token ticked for the repo (SKEIN-1600).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
 }

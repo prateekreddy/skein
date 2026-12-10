@@ -1386,22 +1386,26 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{name}'s anchor pid has been reused by a different process since skein recorded it; \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:262"]
+["src/gitgate/credentials.rs:210"]
+line = "pub fn credential_for(slug: &str) -> Option<(WriteCredential, Secret)> {"
+cited_by = ["docs/decisions/one-identity.md"]
+
+["src/gitgate/credentials.rs:271"]
 line = "return Err(format!("
 window = "if !valid_credential_id(id) || [APP_CREDENTIAL_ID, READ_CREDENTIAL_ID].contains(&id) {\u000breturn Err(format!(\u000b\"{id:?} is not a credential id (lowercase letters, digits and dashes)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1019"]
+["src/gitgate/credentials.rs:1028"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1060"]
+["src/gitgate/credentials.rs:1069"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1381"]
+["src/gitgate/credentials.rs:1397"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
@@ -1409,19 +1413,27 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "\"could not sign the App JWT: {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:226"]
+["src/gitgate/mint.rs:124"]
+line = "pub fn token_blocker(slug: &str) -> Option<String> {"
+cited_by = ["docs/decisions/one-identity.md"]
+
+["src/gitgate/mint.rs:243"]
 line = "return Err(\"no GitHub App configured: Settings → GitHub & keys → GitHub App ID\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:235"]
+["src/gitgate/mint.rs:252"]
 line = "\"the GitHub App ID must be the numeric id, not {id:?} — Settings → GitHub & keys → GitHub App ID\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:239"]
+["src/gitgate/mint.rs:256"]
 line = "return Err(format!(\"the GitHub App key is not at {key}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:403"]
+["src/gitgate/mint.rs:294"]
+line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
+cited_by = ["docs/decisions/one-identity.md"]
+
+["src/gitgate/mint.rs:545"]
 line = "false => Err(format!(\"could not withdraw {}\", failed.join(\"; \"))),"
 cited_by = ["docs/recovery-survey.md"]
 
