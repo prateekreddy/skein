@@ -155,9 +155,34 @@ pub(super) async fn api_runtimes() -> Json<Vec<skein::runtime::RuntimeInfo>> {
     Json(skein::runtime::supported_runtimes())
 }
 
+/// The add of a repo that lives only on this machine (SKEIN-1660): what to call it and what it
+/// starts from.
+#[derive(Deserialize)]
+pub(super) struct AddLocalReq {
+    /// The repo's name, which is its id: there is no URL to take one from.
+    #[serde(default)]
+    name: String,
+    /// `empty`, `folder` or `copy`.
+    #[serde(default)]
+    start: String,
+    /// For `folder`: the ticket the folder's files were uploaded under
+    /// (`POST /api/repo-folders/:ticket`).
+    #[serde(default)]
+    upload: String,
+    /// For `copy`: the git URL to copy once.
+    #[serde(default)]
+    from: String,
+}
+
 #[derive(Deserialize)]
 pub(super) struct AddRepoReq {
+    /// The remote to add. Empty only with `local`.
+    #[serde(default)]
     source: String,
+    /// Or: a repo with no remote, kept only on this machine. Sent instead of `source`, and with
+    /// no token, credential or identity: such a repo has no GitHub side for one to act on.
+    #[serde(default)]
+    local: Option<AddLocalReq>,
     #[serde(default)]
     id: String,
     /// **Read only so that it can be refused** (SKEIN-535). Kept on the struct rather than deleted
@@ -207,7 +232,10 @@ pub(super) struct AddRepoReq {
 /// absolute path, and it runs as the person on their own host rather than as a request carrying a
 /// token that is on screen. `add_repo` cannot tell the two apart, so the caller is distinguished
 /// here, at the route, which is the only place that knows.
-pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
+pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
+    if let Some(local) = r.local.take() {
+        return add_local_repo(local, &r).await;
+    }
     if r.source.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "missing source").into_response();
     }
@@ -268,6 +296,83 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
             }))
             .into_response()
         }
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
+    }
+}
+
+/// `POST /api/repos` with `local`: a repo that lives only on this machine
+/// (`skein::repos::add_machine_only_repo`). Answers what an add of a remote answers, with no slug
+/// and no warning, and `kept` when a master copy from a removed repo of this name was used again.
+///
+/// Refused when the request also names a remote, a token, a credential, an identity or a store:
+/// each is something this repo will not have, and adding it while dropping one of them would
+/// tell the caller it was obeyed.
+async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
+    let also = [
+        ("source", &r.source),
+        ("token", &r.token),
+        ("credential", &r.credential),
+        ("share", &r.share),
+        ("identity", &r.identity),
+        ("store", &r.store),
+    ]
+    .iter()
+    .filter(|(_, v)| !v.trim().is_empty())
+    .map(|(k, _)| format!("`{k}`"))
+    .collect::<Vec<_>>();
+    if !also.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "a repo that lives only on this machine has no remote and no GitHub identity, \
+                 so it takes no {}. Nothing was added.",
+                also.join(" or ")
+            ),
+        )
+            .into_response();
+    }
+    let name = local.name.trim().to_string();
+    if name.is_empty() {
+        return (StatusCode::BAD_REQUEST, "name the repo").into_response();
+    }
+    let start = local.start.trim().to_string();
+    let upload = local.upload.trim().to_string();
+    let from = local.from.trim().to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        use skein::repos::LocalStart;
+        let folder;
+        let start = match start.as_str() {
+            "empty" => LocalStart::Empty,
+            "folder" => {
+                folder = skein::repos::folder_upload_dir(&upload)?;
+                if !folder.is_dir() {
+                    return Err(format!(
+                        "no folder was uploaded for {name}: choose the folder again"
+                    ));
+                }
+                LocalStart::Folder(&folder)
+            }
+            "copy" => LocalStart::Copy(&from),
+            other => {
+                return Err(format!(
+                    "{other:?} is not a way to start a repo: `empty`, `folder` or `copy`"
+                ))
+            }
+        };
+        let added = skein::repos::add_machine_only_repo(&name, start)?;
+        // Read once and done with: the repo's history holds the files now.
+        if let LocalStart::Folder(_) = start {
+            skein::repos::discard_folder_upload(&upload);
+        }
+        Ok(added)
+    })
+    .await;
+    match res {
+        Ok(Ok(added)) => Json(serde_json::json!({
+            "repo": added.repo, "warning": null, "slug": "", "token_note": "", "kept": added.kept,
+        }))
+        .into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
     }

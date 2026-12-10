@@ -733,7 +733,10 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // (SKEIN-1643), keeps nothing: it holds the account-wide credential until it restarts, and a
     // token left in its state directory would outlive the grant behind it. Every other box is
     // scoped, and a box whose repository has no identity is given nothing below.
-    if !box_takes_tokens(box_name) {
+    // Nor does a box of a repo that lives only on this machine (SKEIN-1660): no token for a
+    // repository of its own, since it has none on GitHub, none for a repository it was granted,
+    // and no read token. Whatever its directory holds from before goes the same way.
+    if !box_takes_tokens(box_name) || box_lives_only_here(box_name) {
         // Everything goes, which is the largest withdrawal there is — so it is reported, and only
         // when there was something to take: such a box is refreshed on every pass and has no
         // tokens on all but the first.

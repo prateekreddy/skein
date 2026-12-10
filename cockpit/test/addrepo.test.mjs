@@ -1,8 +1,9 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  addRepoBody, addRepoIdentities, addRepoNameProblem, addRepoPasted, addRepoPushed, addRepoRows,
-  addRepoSlugOf, addRepoSteps, addRepoSummary,
+  ADD_REPO_LOCAL_STARTS, addRepoBody, addRepoFolderFiles, addRepoFolderSays, addRepoIdentities,
+  addRepoLocalBody, addRepoLocalNameProblem, addRepoLocalTarget, addRepoNameProblem, addRepoPasted,
+  addRepoPushed, addRepoRows, addRepoSlugOf, addRepoSteps, addRepoSummary,
 } from "../src/addrepo.mjs";
 
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -93,4 +94,68 @@ test("the footer says what Add will do", () => {
     "acme/web · as work · can push · box web-1 from main");
   assert.equal(addRepoSummary({ slug: "acme/infra", push: false }), "acme/infra · read only");
   assert.equal(addRepoSummary({}), "");
+});
+
+// ---------- a repo that lives only on this machine (SKEIN-1660) ----------
+
+// Broken by: a leading '.' or '-' let through (the server refuses the id after the folder went up);
+// the folder start armed with no folder; a copy armed by a path.
+test("a machine-only repo is armed by a name the server takes and by what its start needs", () => {
+  assert.equal(addRepoLocalNameProblem("my-project.v2"), "");
+  for (const bad of ["", " ", ".hidden", "-x", "a..b", "a/b", "with space", "x".repeat(129)]) {
+    assert.notEqual(addRepoLocalNameProblem(bad), "", JSON.stringify(bad));
+  }
+  assert.deepEqual(addRepoLocalTarget({ name: " notes ", start: "empty" }), { name: "notes", start: "empty", from: "" });
+  assert.equal(addRepoLocalTarget({ name: "notes", start: "folder", files: 0 }).problem, "Choose the folder to start it from.");
+  assert.deepEqual(addRepoLocalTarget({ name: "notes", start: "folder", files: 3 }), { name: "notes", start: "folder", from: "" });
+  assert.match(addRepoLocalTarget({ name: "notes", start: "copy", from: "/home/agent/code" }).problem, /path on a machine/);
+  assert.deepEqual(addRepoLocalTarget({ name: "notes", start: "copy", from: " https://github.com/a/b " }),
+    { name: "notes", start: "copy", from: "https://github.com/a/b" });
+  assert.match(addRepoLocalTarget({ name: "", start: "empty" }).problem, /Name the repo/);
+  assert.deepEqual(ADD_REPO_LOCAL_STARTS.map(x => x.key), ["empty", "folder", "copy"]);
+});
+
+// Broken by: an identity or a source sent beside `local` (the server refuses the add); the ticket
+// left off a folder; `from` sent for a start that is not a copy.
+test("the add of a machine-only repo sends `local` and nothing of GitHub's", () => {
+  assert.deepEqual(addRepoLocalBody({ name: "notes", start: "empty", from: "" }), { local: { name: "notes", start: "empty" } });
+  assert.deepEqual(addRepoLocalBody({ name: "site", start: "folder", from: "" }, "t1"), { local: { name: "site", start: "folder", upload: "t1" } });
+  assert.deepEqual(addRepoLocalBody({ name: "c", start: "copy", from: "https://x.test/r.git" }, "t1"),
+    { local: { name: "c", start: "copy", from: "https://x.test/r.git" } });
+});
+
+// Broken by: the picked folder's own name left on each path (every file lands one directory down);
+// a .git sent (the server refuses the file and the upload stops there); sizes not summed.
+test("a picked folder is sent by each file's path inside it, without what is under a .git", () => {
+  const picked = addRepoFolderFiles([
+    { webkitRelativePath: "site/README.md", size: 2048 },
+    { webkitRelativePath: "site/src/main.rs", size: 1024 },
+    { webkitRelativePath: "site/.git/config", size: 10 },
+    { webkitRelativePath: "site/vendor/.GIT/HEAD", size: 10 },
+    { webkitRelativePath: "site/.gitignore", size: 0 },
+  ]);
+  assert.equal(picked.root, "site");
+  assert.deepEqual(picked.files.map(f => f.rel), ["README.md", "src/main.rs", ".gitignore"]);
+  assert.equal(picked.skipped, 2);
+  assert.equal(addRepoFolderSays(picked), "3 files, 3 KB from site. 2 under .git left out.");
+  assert.equal(addRepoFolderSays(null), "No folder chosen yet.");
+  assert.equal(addRepoFolderSays(addRepoFolderFiles([{ webkitRelativePath: "x/.git/HEAD", size: 1 }])),
+    "That folder holds only a .git directory, which is not read.");
+  assert.equal(addRepoFolderSays(addRepoFolderFiles([{ webkitRelativePath: "big/a.bin", size: 3 * 1024 * 1024 }])), "1 file, 3.0 MB from big");
+});
+
+// Broken by: the GitHub steps drawn for a repo with no GitHub side; the upload step drawn for a
+// start with no folder; the summary promising an identity.
+test("the steps and the summary of a machine-only repo say nothing of GitHub", () => {
+  const empty = addRepoSteps({ local: "empty", slug: "notes", identity: "work" });
+  assert.deepEqual(empty.map(s => [s.key, s.title]), [
+    ["clone", "Make it on this machine"], ["box", "Create its first box"], ["agent", "Start the agent"],
+  ]);
+  assert.equal(empty[0].note, "notes, kept only on this machine, with a first commit");
+  const folder = addRepoSteps({ local: "folder", slug: "site", at: "upload", sent: "4 of 9 files sent" });
+  assert.deepEqual(folder.map(s => [s.key, s.state]), [["upload", "doing"], ["clone", "todo"], ["box", "todo"], ["agent", "todo"]]);
+  assert.equal(folder[0].note, "4 of 9 files sent");
+  assert.match(addRepoSteps({ local: "copy", slug: "c" })[0].note, /copies every branch and tag once/);
+  assert.equal(addRepoSteps({ slug: "a/b" })[0].title, "Check access and clone");
+  assert.equal(addRepoSummary({ slug: "notes", identity: "work", local: true, box: "first" }), "notes · only on this machine · no GitHub token · box first");
 });

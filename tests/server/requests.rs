@@ -559,3 +559,133 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
     // Fails if a request whose grant is off the record still reads as granted.
     assert_eq!(in_list("requests", "acme/gone"), "withdrawn");
 }
+
+/// **A repo that lives only on this machine is added over HTTP: empty, and from a folder uploaded
+/// a file at a time** (SKEIN-1660). `POST /api/repos` with `local` in place of `source`, and
+/// `POST /api/repo-folders/:ticket` for each of the folder's files.
+///
+/// Planted and watched to fail it: `add_local_repo` without its refusal of what is sent beside
+/// `local`. The upload route's own refusals were broken only in the library
+/// (`repos::folder_upload_file`), not here.
+#[test]
+fn a_repo_that_lives_only_on_this_machine_is_added_over_http_empty_and_from_a_folder() {
+    let home = token_home("localrepo");
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let json = "Content-Type: application/json\r\n";
+    let home = home.to_path_buf();
+    let in_master = |id: &str, args: &[&str]| -> String {
+        let out = Command::new("git")
+            .arg("--git-dir")
+            .arg(home.join("repos").join(id).join("master"))
+            .args(args)
+            .output()
+            .expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    // ── empty ────────────────────────────────────────────────────────────────────────────────
+    let (code, said) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"notes","start":"empty"}}"#,
+    );
+    assert_eq!(code, 200, "a machine-only repo was not added: {said}");
+    assert!(
+        said.contains(r#""machine_only":true"#) && said.contains(r#""slug":"""#),
+        "the answer does not say what was added: {said}"
+    );
+    assert_eq!(in_master("notes", &["rev-list", "--count", "main"]), "1");
+    let (_, listed) = http_get(&addr, "/api/repos");
+    assert!(
+        listed.contains(r#""id":"notes""#) && listed.contains(r#""machine_only":true"#),
+        "the repo list does not carry it: {listed}"
+    );
+
+    // ── what it will not have, refused rather than dropped ───────────────────────────────────
+    let (code, why) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"source":"https://github.com/acme/thing.git","local":{"name":"both","start":"empty"}}"#,
+    );
+    assert_eq!(
+        code, 400,
+        "a remote named beside `local` was dropped without a word: {why}"
+    );
+    assert!(why.contains("takes no `source`"), "{why}");
+    assert!(!home.join("repos/both").exists());
+    let (code, why) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"odd","start":"sideways"}}"#,
+    );
+    assert_eq!(code, 400, "{why}");
+    assert!(why.contains("is not a way to start a repo"), "{why}");
+    let (code, why) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"nofolder","start":"folder","upload":"never-sent"}}"#,
+    );
+    assert_eq!(code, 400, "{why}");
+    assert!(why.contains("no folder was uploaded"), "{why}");
+
+    // ── from a folder, a file a request ──────────────────────────────────────────────────────
+    let (code, said) = http_post(
+        &addr,
+        "/api/repo-folders/t1",
+        "x-skein-name: src%2Fmain.rs\r\n",
+        b"fn main() {}\n",
+    );
+    assert_eq!(code, 200, "a file of the folder was not taken: {said}");
+    let (code, said) = http_post(
+        &addr,
+        "/api/repo-folders/t1",
+        "x-skein-name: README.md\r\n",
+        b"hello\n",
+    );
+    assert_eq!(code, 200, "{said}");
+    let (code, why) = http_post(
+        &addr,
+        "/api/repo-folders/t1",
+        "x-skein-name: ..%2F..%2Fescaped.txt\r\n",
+        b"out\n",
+    );
+    assert_eq!(code, 400, "a path out of the upload was taken: {why}");
+    assert!(
+        !home.join("escaped.txt").exists() && !home.join("repo-folders/escaped.txt").exists(),
+        "a file was written outside its upload"
+    );
+    let (code, said) = http_post(
+        &addr,
+        "/api/repos",
+        json,
+        br#"{"local":{"name":"site","start":"folder","upload":"t1"}}"#,
+    );
+    assert_eq!(
+        code, 200,
+        "a repo was not made from the uploaded folder: {said}"
+    );
+    let mut files: Vec<String> = in_master("site", &["ls-tree", "-r", "--name-only", "main"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    files.sort();
+    assert_eq!(files, ["README.md", "src/main.rs"]);
+    assert!(
+        !home.join("repo-folders/t1").exists(),
+        "the uploaded files were kept after the repo was made from them"
+    );
+}

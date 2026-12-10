@@ -95,3 +95,12 @@ test("Archive says how many boxes it stops and that it keeps everything; an arch
   assert.equal(back.archived, true);
   assert.match(back.says, /none can start/);
 });
+
+// Broken by: a machine-only repo's Remove saying GitHub, or a remote, is not touched: it has
+// neither, and what the owner needs to know is that its only copy stays (SKEIN-1660).
+test("removing a repo that lives only on this machine says its master copy stays, and how to bring it back", () => {
+  const r = repoRemoval("notes", [], {}, { github: false, machineOnly: true });
+  assert.equal(r.says, "notes has no boxes, so this only stops skein listing it. Its master copy, with everything its boxes pushed, stays on this machine.");
+  assert.match(r.kept, /Add a repo of the same name, on this machine only and empty, to bring it back with its history/);
+  assert.match(repoRemoval("a", [], {}, { github: true }).says, /The repo on GitHub is not touched\.$/);
+});

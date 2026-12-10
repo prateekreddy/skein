@@ -37,6 +37,67 @@ pub(super) async fn api_upload(
     }
 }
 
+/// Receive one file of a folder a repo is to be started from (SKEIN-1660): `POST
+/// /api/repo-folders/:ticket`, the file's path inside the folder percent-encoded in
+/// `x-skein-name`, its bytes the body. The page sends the folder a file at a time under a ticket
+/// of its own making, then adds the repo with `{"local": {"start": "folder", "upload": ticket}}`.
+///
+/// Kept under skein's own home, where no box reads (`skein::repos::folder_upload_file`, which
+/// also refuses a path that is not inside the folder), streamed to disk under the cap an
+/// attachment has, and written beside its name and renamed, so a file cut short is never taken
+/// for a whole one.
+pub(super) async fn api_upload_repo_folder(
+    Path(ticket): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> Response {
+    let rel = skein::util::pct_decode(
+        headers
+            .get("x-skein-name")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+    );
+    let at = match skein::repos::folder_upload_file(&ticket, &rel) {
+        Ok(at) => at,
+        Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
+    };
+    let part = at.with_file_name(format!(
+        ".{}.part",
+        at.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    // Written with `std::fs`, a chunk at a time between awaits: the server is built without
+    // tokio's file half, and each write is a few kilobytes to a local disk.
+    let wrote: Result<u64, String> = async {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&part).map_err(|e| format!("{rel}: {e}"))?;
+        let mut stream = body.into_data_stream();
+        let mut total: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("upload interrupted: {e}"))?;
+            total += chunk.len() as u64;
+            if total > UPLOAD_CAP {
+                return Err(format!(
+                    "{rel} is too large (cap {} MB)",
+                    UPLOAD_CAP / (1024 * 1024)
+                ));
+            }
+            file.write_all(&chunk).map_err(|e| format!("{rel}: {e}"))?;
+        }
+        file.flush().map_err(|e| format!("{rel}: {e}"))?;
+        drop(file);
+        std::fs::rename(&part, &at).map_err(|e| format!("{rel}: {e}"))?;
+        Ok(total)
+    }
+    .await;
+    match wrote {
+        Ok(bytes) => Json(serde_json::json!({ "ok": true, "bytes": bytes })).into_response(),
+        Err(why) => {
+            let _ = std::fs::remove_file(&part);
+            (StatusCode::BAD_REQUEST, why).into_response()
+        }
+    }
+}
+
 /// What an upload spent, phase by phase, on the host's clock.
 ///
 /// Kept by the caller and filled in as the phases end, so a failure still carries the phases that

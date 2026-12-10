@@ -8,13 +8,16 @@
 // `addRepoSteps`); a step that fails says why, and Add again carries on from that step, so a repo
 // already added is not cloned twice.
 //
-// Not here: a repo that lives only on this machine. skein clones every repo from a git remote
-// (`registrable_source` refuses a path), so that choice says so and offers a private GitHub repo.
+// Or a repo that lives only on this machine (SKEIN-1660): named here, started empty, from a folder
+// picked on this computer, or as a one-time copy of a git repo. The folder's files go up one a
+// request (`POST /api/repo-folders/<ticket>`) before the same `POST /api/repos`, which then
+// carries `local` in place of a source and no identity: such a repo has no GitHub side.
 const AR = {
   open: false, mode: "github", ids: [], identity: "", listing: null, listingFor: "", listErr: "",
   query: "", pick: null, paste: "", create: { owner: "", name: "", private: true },
   box: "", branch: "", at: "", done: [], failed: "", notes: [], busy: false,
   made: null, added: null, boxKey: "", act: "",
+  local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
 };
 let arTicket = 0;
 const arEl = document.createElement("div");
@@ -27,6 +30,7 @@ async function openAddRepo(mode = "github") {
   Object.assign(AR, {
     open: true, mode, query: "", pick: null, paste: "", box: "", branch: "", at: "", done: [], failed: "",
     notes: [], busy: false, made: null, added: null, boxKey: "", act: "", create: { owner: "", name: "", private: true },
+    local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
   });
   arEl.hidden = false;
   renderAddRepo();
@@ -72,8 +76,13 @@ function arTarget() {
     const p = addRepoPasted(AR.paste);
     return p.problem ? null : { slug: addRepoSlugOf(p.source) || p.source, source: p.source, push: true };
   }
-  return null;
+  const l = arLocalTarget();
+  return l.problem ? null : { slug: l.name, local: l, push: true };
 }
+// The local choice as it stands: what it would add, or why Add is off.
+const arLocalTarget = () => addRepoLocalTarget({
+  name: AR.local.name, start: AR.local.start, from: AR.local.from, files: AR.local.picked ? AR.local.picked.files.length : 0,
+});
 
 function arRows() {
   const added = (NX.repoSlugs || []);
@@ -122,20 +131,40 @@ function renderAddRepo() {
       + (p.problem ? `<div class="rpsaid bad" id="arpasteprob">${esc(p.problem)}</div>` : "")
       + `<div class="dim">A repo that is not on GitHub can be added: its boxes commit, and skein gives them nothing to push with.</div>`;
   } else {
-    body += `<div class="note" id="arlocal">skein cannot keep a repo only on this machine yet: every repo is cloned from a git remote, and boxes push to it. A private repo on GitHub is the nearest thing: nobody else sees it.</div>`
-      + `<div><button type="button" class="btn" data-armode="create">Make a private one on GitHub</button></div>`;
+    const L = AR.local;
+    const lt = arLocalTarget();
+    const locked = AR.busy || AR.added ? " disabled" : "";
+    const how = ADD_REPO_LOCAL_STARTS.find(x => x.key === L.start) || ADD_REPO_LOCAL_STARTS[0];
+    body += `<div class="note" id="arlocal">Kept on this machine and nowhere else. Git still tracks every change: its boxes clone from a master copy skein keeps and push to it. They get no GitHub token.</div>`
+      + `<div class="arfields"><label>Name<input type="text" id="arlname" value="${esc(L.name)}" placeholder="my-project" spellcheck="false"${locked}></label></div>`
+      + `<div class="arline"><span class="dim">Starts</span><span class="seg" id="arstart" role="group" aria-label="What it starts from">`
+      + ADD_REPO_LOCAL_STARTS.map(x => `<button type="button" data-arstart="${x.key}" aria-pressed="${L.start === x.key}"${locked}>${x.label}</button>`).join("") + `</span></div>`;
+    if (L.start === "folder") {
+      body += `<div class="arline"><button type="button" class="btn" id="arfolderbtn"${locked}>Choose a folder…</button>`
+        + `<input type="file" id="arfolder" webkitdirectory multiple hidden${locked}>`
+        + `<span class="dim" id="arfoldersays">${esc(addRepoFolderSays(L.picked))}</span></div>`;
+    } else if (L.start === "copy") {
+      body += `<div class="arfields"><label class="arwide">Git URL to copy once<input type="text" id="arcopy" value="${esc(L.from)}" placeholder="https://github.com/owner/repo or git@…" spellcheck="false"${locked}></label></div>`;
+    }
+    body += `<div class="dim" id="arstartsays">${esc(how.says)}</div>`
+      + ((L.name || L.from) && lt.problem ? `<div class="rpsaid bad" id="arlocalprob">${esc(lt.problem)}</div>` : "");
   }
   const t = arTarget();
   body += `<div class="arbox"><span class="lab">First box</span><div class="arfields">`
     + `<label>Name<input type="text" id="arboxname" value="${esc(AR.box)}" placeholder="chosen for you" spellcheck="false"></label>`
     + `<label>Branches from<input type="text" id="arbranch" value="${esc(AR.branch)}" placeholder="its default branch" spellcheck="false"></label></div></div>`;
-  const steps = addRepoSteps({ create: !!(t && t.create) || !!AR.made, slug: t ? t.slug : "", identity: ident ? ident.label : "", box: AR.box || AR.boxKey, branch: AR.branch, at: AR.at, done: AR.done, failed: AR.failed });
+  const local = AR.mode === "local";
+  const sending = local && AR.local.picked && AR.at === "upload" ? `${AR.local.sent} of ${AR.local.picked.files.length} files sent` : "";
+  const steps = addRepoSteps({
+    create: !local && (!!(t && t.create) || !!AR.made), local: local ? AR.local.start : "", slug: t ? t.slug : (local ? AR.local.name.trim() : ""),
+    identity: !local && ident ? ident.label : "", box: AR.box || AR.boxKey, branch: AR.branch, at: AR.at, done: AR.done, failed: AR.failed, sent: sending,
+  });
   const side = `<aside class="arside"><span class="lab">What happens when you add it</span>`
     + steps.map((s, i) => `<div class="arstep ${s.state}" data-step="${s.key}"><span class="arsn">${s.state === "done" ? "✓" : s.state === "failed" ? "!" : i + 1}</span>`
       + `<span class="arst"><span>${esc(s.title)}</span><span class="dim">${esc(s.note)}</span></span></div>`).join("")
     + AR.notes.map(n => `<div class="note arnote">${esc(n)}</div>`).join("")
     + `<span class="dim">If a step fails it says why, and Add carries on from that step.</span></aside>`;
-  const summary = addRepoSummary({ slug: t ? t.slug : "", identity: ident ? ident.label : "", push: t ? t.push : true, box: AR.box, branch: AR.branch });
+  const summary = addRepoSummary({ slug: t ? t.slug : "", identity: ident ? ident.label : "", push: t ? t.push : true, box: AR.box, branch: AR.branch, local });
   const label = AR.failed ? "Carry on" : AR.busy ? "Adding…" : "Add repo and start box";
   arEl.innerHTML = `<div class="rpcard arcard" role="dialog" aria-label="Add a repo">`
     + `<div class="rpchead"><h2>Add a repo</h2><span class="grow"></span><span class="seg" id="arseg" role="group" aria-label="Where it comes from">${seg}</span>`
@@ -175,12 +204,31 @@ async function runAddRepo() {
       AR.done.push("create");
     }
     if (AR.made) pick = { slug: AR.made.slug, source: AR.made.clone_url, credential: AR.made.credential };
+    // A folder goes up first, a file a request, under a ticket of this dialog's own. Carrying on
+    // after a failure sends only what has not gone: `sent` counts the files that arrived.
+    if (t.local && t.local.start === "folder" && !AR.added && !AR.local.uploaded) {
+      const L = AR.local;
+      if (!L.ticket) L.ticket = `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      AR.at = "upload"; renderAddRepo();
+      for (; L.sent < L.picked.files.length; L.sent += 1) {
+        const f = L.picked.files[L.sent];
+        try {
+          await arJson(`/api/repo-folders/${encodeURIComponent(L.ticket)}`, {
+            method: "POST", headers: { "x-skein-name": encodeURIComponent(f.rel), "Content-Type": "application/octet-stream" }, body: f.file,
+          });
+        } catch (e) { arFail("upload", `${f.rel}: ${e.message}`); return; }
+        if (L.sent % 10 === 0) renderAddRepo();
+      }
+      L.uploaded = true;
+      AR.done.push("upload");
+    }
     if (!AR.added) {
       AR.at = "clone"; renderAddRepo();
       try {
-        const res = (await arJson("/api/repos", { method: "POST", ...json(addRepoBody(pick, AR.identity)) })).v;
+        const body = t.local ? addRepoLocalBody(t.local, AR.local.ticket) : addRepoBody(pick, AR.identity);
+        const res = (await arJson("/api/repos", { method: "POST", ...json(body) })).v;
         AR.added = res.repo || res;
-        AR.notes = [res.warning, res.token_note].filter(Boolean);
+        AR.notes = [res.warning, res.token_note, res.kept].filter(Boolean);
       } catch (e) { arFail("clone", e.message); return; }
       AR.done.push("clone");
       loadRepos();
@@ -232,6 +280,9 @@ arEl.addEventListener("click", e => {
   if (e.target === arEl || e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
   const mode = e.target.closest("[data-armode]");
   if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.failed = ""; renderAddRepo(); return; }
+  if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }
+  const start = e.target.closest("[data-arstart]");
+  if (start && !AR.busy && !AR.added) { AR.local.start = start.dataset.arstart; AR.failed = ""; renderAddRepo(); return; }
   const row = e.target.closest("[data-slug]");
   if (row && !row.disabled) {
     AR.pick = arRows().find(r => r.slug === row.dataset.slug) || null;
@@ -247,6 +298,8 @@ arEl.addEventListener("input", e => {
   if (el.id === "arname") AR.create.name = el.value;
   else if (el.id === "arowner") AR.create.owner = el.value;
   else if (el.id === "arpaste") AR.paste = el.value;
+  else if (el.id === "arlname") AR.local.name = el.value;
+  else if (el.id === "arcopy") AR.local.from = el.value;
   else if (el.id === "arboxname") AR.box = el.value;
   else if (el.id === "arbranch") AR.branch = el.value;
   else return;
@@ -261,6 +314,11 @@ function redrawArKeeping(el) {
 arEl.addEventListener("change", e => {
   if (e.target.id === "aras") { AR.identity = e.target.value; AR.pick = null; AR.listingFor = ""; renderAddRepo(); loadArListing(); }
   else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; renderAddRepo(); }
+  // A folder picked: what will be sent, and a new ticket, since it may not be the folder sent before.
+  else if (e.target.id === "arfolder") {
+    Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
+    renderAddRepo();
+  }
 });
 document.addEventListener("keydown", e => {
   if (AR.open && e.key === "Escape") { e.preventDefault(); closeAddRepo(); }

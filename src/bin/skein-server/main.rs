@@ -550,6 +550,12 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             // cap is disabled here and enforced per-upload by UPLOAD_CAP as the bytes go past.
             post(api_upload).layer(axum::extract::DefaultBodyLimit::disable()),
         )
+        // The files of a folder a repo is to be started from, one a request, before the add
+        // that names their ticket (SKEIN-1660). Streamed to disk, so the same cap applies.
+        .route(
+            "/api/repo-folders/:ticket",
+            post(api_upload_repo_folder).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         // Creating a box, for a surface that is not a terminal. The WebSocket path below still
         // works and still creates — this is beside it, not instead of it.
         .route("/api/boxes/:name/create", post(api_create_box))

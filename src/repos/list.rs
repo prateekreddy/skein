@@ -200,7 +200,8 @@ fn repoint_mirror(id: &str) -> Result<(), String> {
         return Err(format!("no repo with id {id:?}"));
     };
     let mirror = mirror_path(id);
-    if !mirror.exists() {
+    // A master copy has no origin to point anywhere (`Repo::machine_only`).
+    if !mirror.exists() || repo.machine_only {
         return Ok(());
     }
     let mut command = Command::new("git");

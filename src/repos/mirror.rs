@@ -119,7 +119,18 @@ fn clone_mirror(
     // The remote, and only ever the remote. This used to prefer an adopted repo's checkout because
     // cloning from it was a local copy rather than a trip over the network; there is no checkout to
     // prefer any more, and `source` is a URL by construction (see [`add_repo`]).
-    let from = repo.source.trim();
+    //
+    // For a repo that lives only on this machine it is the master copy its boxes push to, a path
+    // under skein's own home (`master_copy`): cloned over git's transport like any remote, and
+    // never run in, since the repo's boxes can write its config.
+    let master = match repo.machine_only {
+        true => master_copy(repo)?.to_string_lossy().into_owned(),
+        false => String::new(),
+    };
+    let from = match repo.machine_only {
+        true => master.as_str(),
+        false => repo.source.trim(),
+    };
     if from.is_empty() {
         return Err(format!("{} has nothing to mirror from", repo.id));
     }
@@ -144,7 +155,14 @@ fn clone_mirror(
     // "repository … does not exist" before the option can act. Checked at git 2.53.0, both
     // `--upload-pack=<cmd>` and `-u<cmd>`. That is one argument order away from being untrue, and
     // the separator costs nothing.
-    command.args(["clone", "--mirror", "--", from]).arg(mirror);
+    command.args(["clone", "--mirror"]);
+    // A master copy is on this disk, where git would link the mirror's objects to the master
+    // copy's files instead of copying them: files the repo's boxes can write, under a mirror
+    // they must not be able to change.
+    if repo.machine_only {
+        command.arg("--no-hardlinks");
+    }
+    command.arg("--").arg(from).arg(mirror);
     let out = bounded_output(&mut command, "git clone --mirror", Duration::from_secs(300))?;
     if !out.status.success() {
         let _ = fs::remove_dir_all(mirror);
@@ -217,6 +235,12 @@ fn clone_mirror(
 /// network is down should still be created — from a mirror that is a day old — and a `skein pull`
 /// that could not reach the remote should say so.
 pub fn fetch_mirror(repo: &Repo) -> Result<(), String> {
+    // A repo that lives only on this machine is fetched from its master copy, which its boxes
+    // push to (`Repo::machine_only`). Said first when that copy is gone: git's own words for it
+    // would be about a path, and nothing can remake it.
+    if repo.machine_only {
+        master_copy(repo)?;
+    }
     let mirror = ensure_mirror(repo)?;
     let mut command = Command::new("git");
     // Never a terminal, and the fleet's own credential if it has one (SKEIN-951).
