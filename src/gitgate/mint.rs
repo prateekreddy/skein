@@ -1990,4 +1990,249 @@ mod tests {
             b64url(br#"{"iat":999940,"exp":1000540,"iss":"12345"}"#)
         );
     }
+
+    /// **Renaming an identity, or changing who it commits as, orphans nothing** (SKEIN-1668): its
+    /// id stays, so its repository is still its own, its token still answers for the repository,
+    /// and the token already placed in a running box is the same file with the same token after
+    /// the next refresh. The committer is what a box started from now reads.
+    ///
+    /// What fails it: `edit_identity` deriving a new id from the new name (the repository's
+    /// recorded identity then names nothing, and the refresh takes the box's token away); a field
+    /// left out of the edit being written as empty; a name another identity has being accepted.
+    #[test]
+    fn a_renamed_identity_keeps_its_repos_its_tokens_and_a_boxs_placed_token() {
+        let (_lock, _home, _env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        identities_and_repos(
+            &[
+                ("me", "Personal", &[], false),
+                ("work", "Work", &[("work-tok", &["w/two"])], false),
+            ],
+            &[("w/two", "work")],
+        );
+        let placed = || std::fs::read_to_string(token_file("w-two-main", "w/two")).ok();
+        refresh_tokens("w-two-main");
+        let before = placed().expect("the box was given no token before the rename");
+        assert!(before.contains("skein-test-pat-work-tok"), "{before}");
+
+        let now = edit_identity(
+            "work",
+            &IdentityEdit {
+                name: Some("  Day job ".into()),
+                commit_name: Some("Pat Work".into()),
+                commit_email: Some("pat@work.example".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!((now.id.as_str(), now.name.as_str()), ("work", "Day job"));
+        match repo_identity("w/two") {
+            RepoIdentity::Assigned(i) => assert_eq!(i.name, "Day job"),
+            other => panic!("the repository lost its identity to the rename: {other:?}"),
+        }
+        assert_eq!(credential_for("w/two").unwrap().0.id, "work-tok");
+        refresh_tokens("w-two-main");
+        assert_eq!(
+            placed().as_deref(),
+            Some(before.as_str()),
+            "the rename changed what the running box holds"
+        );
+        assert_eq!(
+            crate::fleet::box_identity("w-two-main"),
+            ("Pat Work".into(), "pat@work.example".into())
+        );
+
+        // A field left out is left alone.
+        let now = edit_identity(
+            "work",
+            &IdentityEdit {
+                commit_email: Some("p@work.example".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                now.name.as_str(),
+                now.commit_name.as_str(),
+                now.commit_email.as_str()
+            ),
+            ("Day job", "Pat Work", "p@work.example")
+        );
+
+        for (edit, says) in [
+            (
+                IdentityEdit {
+                    name: Some("personal".into()),
+                    ..Default::default()
+                },
+                "already have an identity called personal",
+            ),
+            (
+                IdentityEdit {
+                    name: Some("  ".into()),
+                    ..Default::default()
+                },
+                "give the identity a name",
+            ),
+            (
+                IdentityEdit {
+                    commit_email: Some("not an address".into()),
+                    ..Default::default()
+                },
+                "is not an email address",
+            ),
+        ] {
+            let why = edit_identity("work", &edit).expect_err(says);
+            assert!(why.contains(says), "{why}");
+        }
+        assert!(edit_identity("gone", &IdentityEdit::default())
+            .unwrap_err()
+            .contains("no identity"));
+        let kept = load_identities().unwrap();
+        assert_eq!(
+            kept.identities[1].name, "Day job",
+            "a refused edit was written"
+        );
+        assert_eq!(kept.identities[1].commit_email, "p@work.example");
+    }
+
+    /// **A repo moved to another identity is served by that identity from the next refresh, and
+    /// the Inbox stops asking about it** (SKEIN-1668). The box's placed token is replaced by the
+    /// new identity's; an identity that does not exist is refused and nothing is written.
+    ///
+    /// What fails it: `set_repo_identity` not writing through `answer_identity` (the candidates
+    /// stay and the question is still asked), accepting an unknown identity (the repository is
+    /// then given nothing), or writing the identity's name where its id belongs.
+    #[test]
+    fn a_repo_moved_to_another_identity_is_served_by_it_and_its_question_is_answered() {
+        let (_lock, _home, _env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        identities_and_repos(
+            &[
+                ("me", "Personal", &[("me-tok", &["a/one"])], false),
+                ("work", "Work", &[("work-tok", &["a/one"])], false),
+            ],
+            &[("a/one", "")],
+        );
+        crate::repos::update_repos(|repos| {
+            repos[0].identity = None;
+            repos[0].identity_candidates = vec!["me".into(), "work".into()];
+            repos[0].identity_note = "Personal and Work can each reach a/one".into();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(identity_questions().len(), 1);
+        let placed = || std::fs::read_to_string(token_file("a-one-main", "a/one")).ok();
+        refresh_tokens("a-one-main");
+        assert_eq!(placed(), None, "a repo with no identity was given a token");
+
+        let why = set_repo_identity("a-one", "Work").expect_err("a name is not an identity's id");
+        assert!(why.contains("not one of your GitHub identities"), "{why}");
+        assert_eq!(identity_questions().len(), 1, "a refused move was written");
+
+        let repo = set_repo_identity("a-one", "work").unwrap();
+        assert_eq!(repo.identity.as_deref(), Some("work"));
+        assert!(repo.identity_candidates.is_empty() && repo.identity_note.is_empty());
+        assert!(identity_questions().is_empty(), "the Inbox still asks");
+        refresh_tokens("a-one-main");
+        assert!(placed().is_some_and(|t| t.contains("skein-test-pat-work-tok")));
+
+        set_repo_identity("a-one", "me").unwrap();
+        refresh_tokens("a-one-main");
+        let now = placed().expect("the box lost its token when its repo moved");
+        assert!(
+            now.contains("skein-test-pat-me-tok") && !now.contains("work-tok"),
+            "the box still holds the identity it left: {now}"
+        );
+        assert!(set_repo_identity("gone", "me")
+            .unwrap_err()
+            .contains("not registered"));
+    }
+
+    /// **The GitHub App is put under the identity chosen and leaves the one that had it**
+    /// (SKEIN-1668), and with no App set up on this machine it is refused in words that say what
+    /// to set up. What fails it: the App left in the identity it came from (two identities then
+    /// own one App), or an entry made for an App this machine has no id for.
+    #[test]
+    fn the_app_goes_to_the_identity_chosen_and_only_when_one_is_set_up() {
+        let (_lock, _home, _env) = fresh_home();
+        identities_and_repos(
+            &[("me", "Personal", &[], false), ("work", "Work", &[], false)],
+            &[],
+        );
+        let holders = || -> Vec<String> {
+            load_identities()
+                .unwrap()
+                .identities
+                .iter()
+                .filter(|i| i.credentials.iter().any(|c| c.id == APP_CREDENTIAL_ID))
+                .map(|i| i.id.clone())
+                .collect()
+        };
+        let why = set_app_identity("work").expect_err("an App nobody set up was added");
+        assert!(why.contains("no GitHub App set up yet"), "{why}");
+        assert!(holders().is_empty());
+
+        let mut config = crate::config::load_config();
+        config.github_app_id = "123".into();
+        crate::config::save_config(&config).unwrap();
+        let now = set_app_identity("me").unwrap();
+        assert_eq!(now.credentials[0].kind, CredentialKind::App);
+        assert_eq!(holders(), ["me"]);
+        set_app_identity("work").unwrap();
+        assert_eq!(
+            holders(),
+            ["work"],
+            "the App is under two identities, or none"
+        );
+        assert!(set_app_identity("gone")
+            .unwrap_err()
+            .contains("no identity"));
+        assert_eq!(holders(), ["work"], "a refused move took the App away");
+    }
+
+    /// **An identity is made with an id of its own, derived from its name once** (SKEIN-1668),
+    /// and a name another identity has, no name, or a committer git could not use is refused with
+    /// nothing written. What fails it: two identities given one id (every repo of one is then the
+    /// other's), or a refusal that still appends.
+    #[test]
+    fn an_identity_is_made_with_an_id_no_other_has() {
+        let (_lock, _home, _env) = fresh_home();
+        identities_and_repos(&[("work", "Day job", &[], false)], &[]);
+        let make = |name: &str, email: &str| {
+            create_identity(&IdentityEdit {
+                name: Some(name.into()),
+                commit_name: Some("Pat".into()),
+                commit_email: Some(email.into()),
+            })
+        };
+        let made = make(" Client A ", "pat@a.example").unwrap();
+        assert_eq!(
+            (
+                made.id.as_str(),
+                made.name.as_str(),
+                made.commit_email.as_str()
+            ),
+            ("client-a", "Client A", "pat@a.example")
+        );
+        // "Work" is free as a name, and its id is taken by the identity now called Day job.
+        assert!(make("Work", "").unwrap_err().contains("already have"));
+        assert_eq!(make("Work!", "").unwrap().id, "work-2");
+        assert_eq!(make("日本", "").unwrap().id, "github");
+        for (name, email, says) in [
+            ("client a", "", "already have an identity called client a"),
+            ("", "", "give the identity a name"),
+            ("New", "pat", "is not an email address"),
+        ] {
+            let why = make(name, email).expect_err(says);
+            assert!(why.contains(says), "{why}");
+        }
+        let ids: Vec<String> = load_identities()
+            .unwrap()
+            .identities
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(ids, ["work", "client-a", "work-2", "github"]);
+    }
 }

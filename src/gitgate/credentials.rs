@@ -267,6 +267,19 @@ pub fn any_user_pat() -> Option<Secret> {
 /// repository — a live secret on disk that nothing will ever use again or name to the person who
 /// put it there.
 pub fn set_write_credential(id: &str, label: &str, repos: &[String]) -> Result<(), String> {
+    set_write_credential_under(None, id, label, repos)
+}
+
+/// [`set_write_credential`], naming the identity the token is for (SKEIN-1668): a token that is
+/// new is filed under `identity`, and one already stored under another identity is refused.
+/// `None` files a new token where [`set_write_credential`] always has, under the identity of the
+/// first repository it is ticked for.
+pub fn set_write_credential_under(
+    identity: Option<&str>,
+    id: &str,
+    label: &str,
+    repos: &[String],
+) -> Result<(), String> {
     if !valid_credential_id(id) || [APP_CREDENTIAL_ID, READ_CREDENTIAL_ID].contains(&id) {
         return Err(format!(
             "{id:?} is not a credential id (lowercase letters, digits and dashes)"
@@ -281,7 +294,7 @@ pub fn set_write_credential(id: &str, label: &str, repos: &[String]) -> Result<(
     if let Some(why) = next.problem() {
         return Err(format!("this token {why}"));
     }
-    update_credentials(|all: &mut Vec<WriteCredential>| {
+    let write = |all: &mut Vec<WriteCredential>| {
         match all.iter_mut().find(|c| c.id == id) {
             Some(c) => {
                 c.label = next.label;
@@ -293,7 +306,11 @@ pub fn set_write_credential(id: &str, label: &str, repos: &[String]) -> Result<(
             None => all.push(next),
         }
         Ok(())
-    })
+    };
+    match identity {
+        Some(identity) => update_credentials_under(identity, id, write),
+        None => update_credentials(write),
+    }
 }
 
 /// Store `token` as `slug`'s own, covering `slug` alone — the add dialog's "paste a new token", and
@@ -888,6 +905,86 @@ pub fn check_new_token(token: &str, slugs: &[String], kept: &str) -> Result<Chec
         whys.join("; "),
         repos_phrase(&failing)
     ))
+}
+
+/// Ask GitHub whether the token already stored as `id` can push to the repositories in `repos`
+/// that are not ticked on it yet, before the ticks are saved (SKEIN-1670). A new token and a
+/// replaced one are asked about first ([`check_new_token`]); a tick added later was saved
+/// unasked, so any slug could be ticked on any token.
+///
+/// `Err` is the refusal: each new repository GitHub turned the token down for, in its words, and
+/// that the ticks it had are as they were, since nothing is written here. `Ok` is what to record
+/// with the save ([`mark_ticks_checked`]): why GitHub could not be asked, which saves the tick
+/// unchecked as a new token is, and what the token can push to and not read.
+///
+/// Nothing is asked, and nothing refused, for a token that is not stored, for a credential with no
+/// token file, or when no repository is new: unticking needs no answer from GitHub.
+pub fn check_new_ticks(id: &str, repos: &[String]) -> Result<Checked, String> {
+    let Some(c) = write_credentials().into_iter().find(|c| c.id == id) else {
+        return Ok(Checked::default());
+    };
+    let added: Vec<String> = repos
+        .iter()
+        .filter(|r| !c.repos.iter().any(|had| same_repo(had, r)))
+        .cloned()
+        .collect();
+    let token = crate::secret::read(&credential_token_path(id))
+        .ok()
+        .flatten();
+    let (Some(token), false) = (token, added.is_empty()) else {
+        return Ok(Checked::default());
+    };
+    let answers = ask_all(&token, &added);
+    if answers.turned_down.is_empty() {
+        return Ok(Checked {
+            unchecked: answers.not_asked.join("; "),
+            cannot_read: answers.cannot_read.join("; "),
+            reach: Reach::default(),
+        });
+    }
+    let whys: Vec<&str> = answers
+        .turned_down
+        .iter()
+        .map(|(_, w)| w.as_str())
+        .collect();
+    let failing: Vec<&str> = answers
+        .turned_down
+        .iter()
+        .map(|(s, _)| s.as_str())
+        .collect();
+    Err(format!(
+        "{} {} not ticked: {}. The token keeps the repositories it was ticked for. Give it \
+         Contents read and write on {} on GitHub, then tick again.",
+        repos_phrase(&failing),
+        match failing.len() {
+            1 => "was",
+            _ => "were",
+        },
+        whys.join("; "),
+        repos_phrase(&failing)
+    ))
+}
+
+/// Record what [`check_new_ticks`] said, after the ticks are saved: added to what the entry
+/// already says, because the answer is about the new repositories alone and the token's earlier
+/// check still stands for the others. An unchecked mark is asked again on the server's tick
+/// ([`recheck_unchecked`]), about every repository on the token.
+pub fn mark_ticks_checked(id: &str, checked: &Checked) -> Result<(), String> {
+    if checked.unchecked.is_empty() && checked.cannot_read.is_empty() {
+        return Ok(());
+    }
+    let also = |had: &str, new: &str| match (had.is_empty(), new.is_empty()) {
+        (_, true) => had.to_string(),
+        (true, false) => new.to_string(),
+        (false, false) => format!("{had}; {new}"),
+    };
+    update_credentials(|all: &mut Vec<WriteCredential>| {
+        if let Some(c) = all.iter_mut().find(|c| c.id == id) {
+            c.unchecked = also(&c.unchecked, &checked.unchecked);
+            c.cannot_read = also(&c.cannot_read, &checked.cannot_read);
+        }
+        Ok(())
+    })
 }
 
 /// Store `token` as `slug`'s own, as [`store_repo_token`] does, once GitHub has said it can push
@@ -2740,5 +2837,96 @@ mod tests {
         let (c, token) = credential_for("a/one").unwrap();
         assert_eq!((c.reaches_all, c.reaches_more), (false, vec![]));
         assert_eq!(token.expose(), "skein-test-narrowed-later");
+    }
+
+    /// **A token added from an identity's own page is filed under that identity** (SKEIN-1668),
+    /// whichever repository it is ticked for, and a token already stored under another identity
+    /// is refused there. What fails it: `put_back` ignoring the identity named (the token lands
+    /// in the first identity, as one ticked for an unrecorded repository always did), or the
+    /// refusal missing (one token then answers for two accounts).
+    #[test]
+    fn a_new_token_is_filed_under_the_identity_the_owner_names() {
+        let (_lock, home, _env) = fresh_home();
+        std::fs::write(
+            home.join("identities.json"),
+            r#"{"identities":[{"id":"me","name":"me"},{"id":"lab","name":"Lab"}]}"#,
+        )
+        .unwrap();
+        let ticks = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+        set_write_credential_under(Some("lab"), "lab-pat", "Lab", &ticks(&["x/y"])).unwrap();
+        assert_eq!(identity_of_credential("lab-pat").as_deref(), Some("lab"));
+
+        // Its ticks change where it is, named or not.
+        set_write_credential_under(Some("lab"), "lab-pat", "Lab", &ticks(&["x/y", "x/z"])).unwrap();
+        set_write_credential("lab-pat", "Lab", &ticks(&["x/z"])).unwrap();
+        assert_eq!(identity_of_credential("lab-pat").as_deref(), Some("lab"));
+
+        let why = set_write_credential_under(Some("me"), "lab-pat", "Mine", &ticks(&["x/y"]))
+            .expect_err("a token of Lab was written from another identity");
+        assert!(why.contains("the token lab-pat belongs to Lab"), "{why}");
+        let why = set_write_credential_under(Some("gone"), "new-pat", "New", &ticks(&["x/y"]))
+            .expect_err("a token was filed under an identity that does not exist");
+        assert!(why.contains("no identity"), "{why}");
+        let all = write_credentials();
+        assert_eq!(all.len(), 1, "a refused write was stored: {all:?}");
+        assert_eq!(
+            (all[0].label.as_str(), all[0].repos.as_slice()),
+            ("Lab", &ticks(&["x/z"])[..])
+        );
+    }
+
+    /// **A tick added to a stored token is asked about with that token, for the repository that
+    /// is new, and refused when GitHub turns it down** (SKEIN-1670). The ticks it had are intact,
+    /// since nothing is written; a GitHub that cannot be asked saves the tick marked unchecked, as
+    /// a new token is; an untick asks nothing.
+    ///
+    /// What fails it: the tick saved without asking (the first call is `Ok`); every repository
+    /// asked about rather than the new one (a/one is not in the stub, so it would be turned down
+    /// too and named); a GitHub out of reach read as a refusal.
+    #[test]
+    fn a_tick_github_turns_down_is_refused_and_the_ticks_before_it_stay() {
+        let (_lock, _home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let id = store_repo_token("a/one", "skein-test-stored").unwrap();
+        let both = ["a/one".to_string(), "a/two".to_string()];
+
+        env.set(
+            "SKEIN_GITHUB_API",
+            stub_github_per_repo(&[(
+                "a/two",
+                403,
+                r#"{"message":"Resource not accessible by personal access token"}"#,
+            )]),
+        );
+        let why = check_new_ticks(&id, &both).expect_err("a tick GitHub turned down was saved");
+        assert!(
+            why.starts_with("a/two was not ticked: GitHub rejected it for a/two (403")
+                && why.contains("The token keeps the repositories it was ticked for")
+                && !why.contains("a/one"),
+            "{why}"
+        );
+        assert_eq!(credential_for("a/one").unwrap().0.repos, ["a/one"]);
+        assert!(credential_for("a/two").is_none());
+        // Unticking, and a save that adds nothing, ask GitHub nothing.
+        assert_eq!(check_new_ticks(&id, &both[..1]), Ok(Checked::default()));
+        assert_eq!(check_new_ticks(&id, &[]), Ok(Checked::default()));
+
+        env.set(
+            "SKEIN_GITHUB_API",
+            stub_github(503, r#"{"message":"Service Unavailable"}"#),
+        );
+        let unasked = check_new_ticks(&id, &both).expect("a GitHub out of reach refused the tick");
+        assert!(unasked.unchecked.starts_with("a/two: "), "{unasked:?}");
+        set_write_credential(&id, "", &both).unwrap();
+        mark_ticks_checked(&id, &unasked).unwrap();
+        let c = credential_for("a/two").expect("the tick was not saved").0;
+        assert_eq!(c.unchecked, unasked.unchecked);
+
+        env.set(
+            "SKEIN_GITHUB_API",
+            stub_github_per_repo(&[("a/three", 200, r#"{"permissions":{"push":true}}"#)]),
+        );
+        let three = [both[0].clone(), both[1].clone(), "a/three".to_string()];
+        assert_eq!(check_new_ticks(&id, &three), Ok(Checked::default()));
     }
 }

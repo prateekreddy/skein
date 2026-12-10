@@ -626,6 +626,9 @@
   .idsays { font-size:12px; color:var(--text-2); }
   .idform { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:1px solid var(--border-2); border-radius:8px; background:var(--bg); font-size:12px; color:var(--text-2); }
   .idopen > .idform { margin:0 16px 10px; }
+  #identities > .idform { margin:8px 16px 0; }
+  .iduse > .idform { margin-top:6px; }
+  .idform select { width:min(260px, 100%); height:28px; border:1px solid var(--border-2); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
   .idform label, .idfields label { display:flex; flex-direction:column; gap:4px; }
   .idform input[type=password] { width:min(420px, 100%); }
   .idfields { display:flex; flex-wrap:wrap; gap:12px; }
@@ -2946,9 +2949,11 @@ document.addEventListener("keydown", e => {
 //
 // Every identity on one line, one open at a time, with a filter. The open one shows each of its
 // credentials: what state it is in, and for a token the repos it is ticked for, searchable and a
-// page at a time. A token is added, replaced (its ticks stay) and removed here, and Remove first
-// lists the boxes that would lose push access. Beside them: which identity each repo uses, and the
-// write access a box was given for a while. What each line says is cockpit/src/identities.mjs; this
+// page at a time. An identity is made, renamed and given who it commits as here; a token is added
+// to the open one, replaced (its ticks stay) and removed, and Remove first lists the boxes that
+// would lose push access; the GitHub App this machine is set up with is put under the open one.
+// Beside them: which identity each repo uses, with Change to move it to another, and the write
+// access a box was given for a while. What each line says is cockpit/src/identities.mjs; this
 // asks and draws.
 //
 // The routes are the existing ones: `GET /api/fleet/git-grants` for the identities, their
@@ -2956,17 +2961,20 @@ document.addEventListener("keydown", e => {
 // GitHub; `POST /api/fleet/git-credentials` to add a token, to replace one, and to change its ticks;
 // `DELETE /api/fleet/git-credentials/<id>`; `POST /api/fleet/git-probe` for "Check all now";
 // `DELETE /api/fleet/git-grants/<box>/<repo>`; and `GET /api/health` for the expiry reading.
+// The identity's own writes (SKEIN-1668): `POST /api/fleet/identities` makes one,
+// `POST /api/fleet/identities/<id>` renames it or changes its committer, sending only what changed,
+// `POST /api/fleet/identities/<id>/app` puts the App under it, and `POST /api/repos/<id>/settings`
+// with `identity` moves a repo.
 //
 // A token is typed into a password field and read from it when the request is made. It is never
 // put in `IDS`, in the page's HTML, or in anything said back.
 //
-// Not here, for want of a route: making or renaming an identity and changing its committer, a
-// GitHub App added from this page, and a repo moved to another identity.
+// Not here: making a GitHub App and installing it on a repo, which is done on GitHub.
 const IDS = {
   grants: null, repos: [], health: null, error: "", asked: false,
   open: "", filter: "", listing: {}, listErr: {},
   q: {}, page: {},  // each token's own search and page, by credential id
-  form: null,       // { kind: "replace" | "remove" | "add", cred, repos: [] }
+  form: null,       // { kind: "replace" | "remove" | "add" | "new" | "edit" | "app" | "move", cred, repos: [], repo, to }
   said: {},         // by credential id, and "top" for the page: { text, tone }
   busy: "", probe: null, probing: false,
 };
@@ -3029,6 +3037,8 @@ const idsIdentity = id => ((IDS.grants && IDS.grants.identities) || []).find(i =
 const idsDetail = id => ((IDS.grants && IDS.grants.credentials) || []).find(c => c.id === id) || null;
 const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credentials || []).find(c => c.id === id)) || null; };
 
+// What was said about one thing, by its key: a credential's id, "top" and "add", and for the
+// identity's own writes a key no credential id can be (":new", ":edit", ":app", "move:<repo>").
 const idsSaid = key => {
   const s = IDS.said[key];
   return `<div class="idsaid${s && s.tone ? ` ${s.tone}` : ""}" data-said="${esc(key)}" aria-live="polite">${esc((s && s.text) || "")}</div>`;
@@ -3075,18 +3085,53 @@ function idsTicks(c) {
 function idsAddForm(row) {
   const f = IDS.form;
   if (!f || f.kind !== "add") return "";
-  const can = idnAddable(row.id, IDS.repos);
+  const can = idnAddOffer(row.id, IDS.repos, IDS.listing[IDS.open]);
   const busy = IDS.busy === "add";
-  if (!can.length) {
-    return `<div class="idform" data-form="add"><span id="idsaddnone">No repo uses ${esc(row.name)} yet, and skein files a new token under the identity of the repo it is ticked for. Add a repo as ${esc(row.name)} first, then add the token here.</span>`
-      + `<div class="idacts"><button type="button" class="btn" data-ids="cancel">Close</button></div></div>`;
-  }
   return `<div class="idform" data-form="add"><div class="idfields"><label>Name it<input type="text" id="idslabel" placeholder="work-pat" autocomplete="off" spellcheck="false" aria-label="A name for the token"></label>`
     + `<label>Token<input type="password" id="idstoken" autocomplete="off" spellcheck="false" aria-label="The token"></label></div>`
-    + `<span class="dim">Tick the repos skein may use it for. GitHub is asked whether it can push to each before it is stored.</span>`
+    + `<span class="dim">Tick the repos skein may use it for${can.length ? "" : `: no repo uses ${esc(row.name)} yet, so type the first`}. GitHub is asked whether it can push to each before it is stored.</span>`
     + `<div class="idgrid">${can.map(s => `<label class="idtick"><input type="checkbox" data-addrepo="${esc(s)}"${f.repos.includes(s) ? " checked" : ""}><span class="mono idslug">${esc(s)}</span></label>`).join("")}</div>`
+    + `<label>Other repos on GitHub<input type="text" id="idsmore" placeholder="owner/name, owner/other" autocomplete="off" spellcheck="false" aria-label="Other repos on GitHub, as owner/name"></label>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
     + `<button type="button" class="btn primary" data-ids="add-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : "Add token"}</button></div></div>`;
+}
+// The form that makes an identity (`was` absent) or edits the open one. Its fields start as what
+// the identity has; none of them is a credential.
+function idsIdentityForm(was) {
+  const f = IDS.form;
+  const kind = was ? "edit" : "new";
+  if (!f || f.kind !== kind) return "";
+  const busy = IDS.busy === kind;
+  const v = k => esc(was ? (k === "name" ? (was.name || "").trim() || was.id : was[k] || "") : "");
+  return `<div class="idform" data-form="${kind}"><div class="idfields"><label>Name<input type="text" id="idsname" value="${v("name")}" placeholder="work" autocomplete="off" spellcheck="false" aria-label="The identity's name"></label>`
+    + `<label>Commits as<input type="text" id="idscname" value="${v("commit_name")}" placeholder="Your name" autocomplete="off" spellcheck="false" aria-label="The name on its commits"></label>`
+    + `<label>Commit email<input type="text" id="idscemail" value="${v("commit_email")}" placeholder="you@example.com" autocomplete="off" spellcheck="false" aria-label="The email on its commits"></label></div>`
+    + `<span class="dim">${was ? "Its repos and its tokens stay with it under the new name. A box that is running commits as before until it restarts."
+      : "It holds nothing until you add a token to it. Left empty, its repos' boxes commit as the fleet's own committer."}</span>`
+    + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
+    + `<button type="button" class="btn primary" data-ids="${kind}-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : was ? "Save" : "Add identity"}</button></div></div>`;
+}
+function idsAppForm(row) {
+  const f = IDS.form;
+  if (!f || f.kind !== "app") return "";
+  const a = idnApp(row.id, IDS.grants);
+  const busy = IDS.busy === "app";
+  return `<div class="idform" data-form="app"><div id="idsappsays">${esc(a.says)}</div>`
+    + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>${a.ready ? "Cancel" : "Close"}</button>`
+    + (a.ready ? `<button type="button" class="btn primary" data-ids="app-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : esc(a.button)}</button>` : "") + `</div></div>`;
+}
+function idsMoveForm(u) {
+  const f = IDS.form;
+  const r = IDS.repos.find(x => x.id === u.repo);
+  if (!f || f.kind !== "move" || f.repo !== u.repo || !r) return "";
+  const m = idnMove(r, IDS.grants);
+  const busy = IDS.busy === "move";
+  if (!m.options.length) return `<div class="idform" data-form="move"><span id="idsmovenone">There is no other identity to move it to. Add one first.</span><div class="idacts"><button type="button" class="btn" data-ids="cancel">Close</button></div></div>`;
+  return `<div class="idform" data-form="move"><label>Move ${esc(u.repo)} to<select id="idsmoveto" aria-label="The identity ${esc(u.repo)} moves to">`
+    + m.options.map(o => `<option value="${esc(o.id)}"${o.id === f.to ? " selected" : ""}>${esc(o.name)}</option>`).join("") + `</select></label>`
+    + `<span class="dim">${esc(m.says)}</span>`
+    + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
+    + `<button type="button" class="btn primary" data-ids="move-go"${busy ? " disabled" : ""}>${busy ? "Moving…" : "Move"}</button></div></div>`;
 }
 
 function drawIds() {
@@ -3094,7 +3139,7 @@ function drawIds() {
   // What is being typed survives a redraw: each field's value and the caret, by id. A token passes
   // through this function's own variables and nowhere else.
   // Only while the same form stays open: a field of one token's form is never carried into another's.
-  const formKey = IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}` : "";
+  const formKey = IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
   const typed = formKey && formKey === idsFormDrawn
     ? [...idsEl.querySelectorAll(".idform input[id]")].filter(i => i.type !== "checkbox").map(i => ({ id: i.id, value: i.value })) : [];
   idsFormDrawn = formKey;
@@ -3106,14 +3151,15 @@ function drawIds() {
   const exp = idnExpiry(IDS.health);
   let html = `<div class="phead"><h1>GitHub identities</h1><span class="dim" id="idssub">${IDS.grants ? `${n} identit${n === 1 ? "y" : "ies"}. ` : ""}A box acts as exactly one. Tokens are entered only here.</span>`
     + `<span class="pgrow"></span><input type="search" id="idsfilter" value="${esc(IDS.filter)}" placeholder="Filter identities" autocomplete="off" spellcheck="false" aria-label="Filter identities">`
-    + `<button type="button" class="btn" id="idscheck"${IDS.probing ? " disabled" : ""}>${IDS.probing ? "Asking GitHub…" : "Check all now"}</button></div>`;
+    + `<button type="button" class="btn" id="idscheck"${IDS.probing ? " disabled" : ""}>${IDS.probing ? "Asking GitHub…" : "Check all now"}</button>`
+    + `<button type="button" class="btn primary" data-ids="new" id="idsnew"${IDS.grants ? "" : " disabled"}>Add an identity</button></div>`;
   if (IDS.error) html += `<div class="note iderr" id="idserr">${esc(IDS.error)}</div>`;
   if (exp.text) html += `<div class="idbanner ${exp.tone}" id="idsexpiry">${esc(exp.text)}</div>`;
   if (IDS.probe) html += `<div class="idbanner ${IDS.probe.tone}" id="idsprobe"><div>${esc(IDS.probe.text)}</div>${IDS.probe.lines.map(l => `<div class="mono">${esc(l)}</div>`).join("")}</div>`;
-  html += idsSaid("top");
+  html += idsSaid("top") + idsIdentityForm(null) + idsSaid(":new");
   html += `<div class="idwrap"><div class="idmain" id="idslist">`;
   if (!IDS.grants) html += `<div class="note">${IDS.asked ? "" : "Reading your GitHub identities…"}</div>`;
-  else if (!n) html += `<div class="note" id="idsnone">skein holds no GitHub identity yet. The first is made when a token is stored for a repo, which today is done on <a href="/">the current cockpit</a>.</div>`;
+  else if (!n) html += `<div class="note" id="idsnone">skein holds no GitHub identity yet, so no box can reach GitHub. Add an identity, then add a token to it.</div>`;
   else if (!rows.length) html += `<div class="note">No identity matches.</div>`;
   for (const r of rows) {
     const open = r.id === IDS.open;
@@ -3123,7 +3169,9 @@ function drawIds() {
       + `<span class="idstate ${r.tone}">${esc(r.state)}</span></button>`;
     if (!open) continue;
     html += `<div class="idopen" data-open="${esc(r.id)}"><div class="idacts idhead"><span class="dim">${r.login ? `Answers on GitHub as ${esc(r.login)}.` : "skein has not been able to ask GitHub which account it is."}</span><span class="pgrow"></span>`
-      + `<button type="button" class="btn" data-ids="add">Add a token</button></div>${idsAddForm(r)}${idsSaid("add")}`;
+      + (idnApp(r.id, IDS.grants).can ? `<button type="button" class="btn" data-ids="app">Use the GitHub App</button>` : "")
+      + `<button type="button" class="btn" data-ids="edit">Edit</button>`
+      + `<button type="button" class="btn" data-ids="add">Add a token</button></div>${idsIdentityForm(idsIdentity(r.id))}${idsSaid(":edit")}${idsAppForm(r)}${idsSaid(":app")}${idsAddForm(r)}${idsSaid("add")}`;
     if (!r.creds.length) html += `<div class="note">It holds no credential, so its repos' boxes cannot push.</div>`;
     for (const c of r.creds) {
       html += `<div class="idcred" data-cred="${esc(c.id)}"><div class="idcl"><span class="idct">${esc(c.title)}</span><span class="idstate ${c.tone}">${esc(c.state)}</span><span class="pgrow"></span>`
@@ -3136,14 +3184,14 @@ function drawIds() {
   html += `</div><aside class="idside" aria-label="Which identity each repo uses, and access given for a while">`;
   const uses = idnUses(IDS.repos, IDS.grants);
   html += `<div class="csub"><span class="lab">Which identity each repo uses</span><span class="grow"></span><span class="dim">${uses.length} repo${uses.length === 1 ? "" : "s"}</span></div><div id="idsuses">`
-    + (uses.length ? uses.map(u => `<div class="iduse" data-use="${esc(u.repo)}"><span class="idul"><button type="button" class="idur" data-repo="${esc(u.repo)}">${esc(u.repo)}</button><span class="mono idwhoo ${u.tone}">${esc(u.who)}</span></span>`
-      + `<span class="dim">${esc(u.why)}</span></div>`).join("") : `<div class="note">No repo is added yet.</div>`) + `</div>`;
+    + (uses.length ? uses.map(u => `<div class="iduse" data-use="${esc(u.repo)}"><span class="idul"><button type="button" class="idur" data-repo="${esc(u.repo)}">${esc(u.repo)}</button><span class="mono idwhoo ${u.tone}">${esc(u.who)}</span>`
+      + (u.movable ? `<span class="pgrow"></span><button type="button" class="btn quiet" data-ids="move" data-move="${esc(u.repo)}" aria-label="Change the identity ${esc(u.repo)} uses">Change</button>` : "") + `</span>`
+      + `<span class="dim">${esc(u.why)}</span>${idsMoveForm(u)}${idsSaid(`move:${u.repo}`)}</div>`).join("") : `<div class="note">No repo is added yet.</div>`) + `</div>`;
   const given = idnGrants(IDS.grants, Date.now());
   html += `<div class="csub"><span class="lab">Access you gave for a while</span></div><div id="idsgrants">`
     + (given.length ? given.map(g => `<div class="iduse" data-grant="${esc(g.box)}"><span class="idul"><span><span class="mono">${esc(g.box)}</span> may push to <span class="mono">${esc(g.repo)}</span></span>`
       + `<span class="pgrow"></span><button type="button" class="btn" data-ids="end" data-box="${esc(g.box)}" data-repo="${esc(g.repo)}">End now</button></span><span class="dim">${esc(g.left)}</span></div>`).join("")
-      : `<div class="note">No box has write access to another repo.</div>`) + `</div>`
-    + `<div class="idfoot dim">Making or renaming an identity, changing who it commits as, and moving a repo to another identity are not on this page yet.</div></aside></div>`;
+      : `<div class="note">No box has write access to another repo.</div>`) + `</div>` + `</aside></div>`;
   idsEl.innerHTML = html;
 
   for (const t of typed) { const el = document.getElementById(t.id); if (el) el.value = t.value; }
@@ -3214,7 +3262,8 @@ async function idsAdd() {
   const field = document.getElementById("idstoken");
   const label = (document.getElementById("idslabel") || {}).value || "";
   const taken = ((IDS.grants && IDS.grants.identities) || []).flatMap(i => (i.credentials || []).map(c => c.id));
-  const made = idnAddBody({ label, repos: f.repos, hasToken: !!(field && field.value.trim()) }, taken);
+  const typed = (document.getElementById("idsmore") || {}).value || "";
+  const made = idnAddBody({ label, repos: f.repos, typed, hasToken: !!(field && field.value.trim()), identity: IDS.open }, taken);
   if (made.problem) { IDS.said.add = { text: made.problem, tone: "bad" }; drawIds(); return; }
   IDS.busy = "add";
   delete IDS.said.add;
@@ -3226,6 +3275,67 @@ async function idsAdd() {
     delete IDS.listing[IDS.open];
   } catch (e) {
     IDS.said.add = { text: e.message, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+// Make an identity, or save the open one's name and committer. Only what changed is sent.
+async function idsSaveIdentity(kind) {
+  const was = kind === "edit" ? idsIdentity(IDS.open) : null;
+  const val = id => (document.getElementById(id) || {}).value || "";
+  const made = idnIdentityBody({ name: val("idsname"), commitName: val("idscname"), commitEmail: val("idscemail") }, was);
+  const key = `:${kind}`;
+  if (made.problem) { IDS.said[key] = { text: made.problem, tone: "bad" }; drawIds(); return; }
+  IDS.busy = kind;
+  delete IDS.said[key];
+  drawIds();
+  try {
+    const url = was ? `/api/fleet/identities/${encodeURIComponent(was.id)}` : "/api/fleet/identities";
+    const now = await idsSend(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    IDS.form = null;
+    if (was) IDS.said[key] = { text: "Saved. Its repos and tokens are as they were; a box that is running commits as before until it restarts.", tone: "ok" };
+    else {
+      IDS.said.top = { text: `${(now && now.name) || made.body.name} is added. It holds nothing yet: open it and add a token.`, tone: "ok" };
+      if (now && now.id) { IDS.open = now.id; IDS.q = {}; IDS.page = {}; }
+    }
+  } catch (e) {
+    IDS.said[key] = { text: e.message, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+async function idsUseApp() {
+  const id = IDS.open;
+  IDS.busy = "app";
+  delete IDS.said[":app"];
+  drawIds();
+  try {
+    await idsSend(`/api/fleet/identities/${encodeURIComponent(id)}/app`, { method: "POST" });
+    IDS.form = null;
+    IDS.said[":app"] = { text: "The GitHub App is under this identity now. Its repos' boxes are being given what it allows.", tone: "ok" };
+    IDS.listing = {};
+  } catch (e) {
+    IDS.said[":app"] = { text: e.message, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+async function idsMoveRepo() {
+  const f = IDS.form;
+  const repo = f.repo;
+  const to = (document.getElementById("idsmoveto") || {}).value || f.to || "";
+  const key = `move:${repo}`;
+  if (!to) { IDS.said[key] = { text: "Choose the identity it moves to.", tone: "bad" }; drawIds(); return; }
+  IDS.busy = "move";
+  delete IDS.said[key];
+  drawIds();
+  try {
+    await idsSend(`/api/repos/${encodeURIComponent(repo)}/settings`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity: to }) });
+    const i = idsIdentity(to);
+    IDS.form = null;
+    IDS.said[key] = { text: `${repo} now uses ${(i && (i.name || "").trim()) || to}. Its boxes are being given that identity's token; one that is running commits as before until it restarts.`, tone: "ok" };
+  } catch (e) {
+    IDS.said[key] = { text: `Not moved: ${e.message}`, tone: "bad" };
   }
   IDS.busy = "";
   await loadIds();
@@ -3259,6 +3369,7 @@ if (idsEl) {
     if (row) {
       IDS.open = IDS.open === row.dataset.identity ? "" : row.dataset.identity;
       IDS.q = {}; IDS.page = {}; IDS.form = null;
+      for (const k of ["add", ":edit", ":app"]) delete IDS.said[k];   // each was said about the identity that was open
       drawIds();
       if (IDS.open) loadIdsListing(IDS.open);
       return;
@@ -3280,7 +3391,20 @@ if (idsEl) {
       delete IDS.said.add;
       drawIds();
       document.getElementById("idslabel")?.focus();
-    } else if (what === "replace-go") idsReplace(cred);
+    } else if (what === "new" || what === "edit" || what === "app") {
+      IDS.form = { kind: what, cred: "", repos: [] };
+      delete IDS.said[`:${what}`];
+      drawIds();
+      document.getElementById("idsname")?.focus();
+    } else if (what === "move") {
+      IDS.form = { kind: "move", cred: "", repos: [], repo: act.dataset.move, to: "" };
+      delete IDS.said[`move:${act.dataset.move}`];
+      drawIds();
+      document.getElementById("idsmoveto")?.focus();
+    } else if (what === "new-go" || what === "edit-go") idsSaveIdentity(what.slice(0, -3));
+    else if (what === "app-go") idsUseApp();
+    else if (what === "move-go") idsMoveRepo();
+    else if (what === "replace-go") idsReplace(cred);
     else if (what === "remove-go") idsRemove(cred);
     else if (what === "add-go") idsAdd();
     else if (what === "page") { IDS.page[act.dataset.cred] = +act.dataset.to || 0; drawIds(); }
@@ -3292,13 +3416,16 @@ if (idsEl) {
   });
   idsEl.addEventListener("change", e => {
     const t = e.target;
+    if (t.id === "idsmoveto" && IDS.form) { IDS.form.to = t.value; return; }
     if (t.dataset.tick) { idsTick(t.closest("[data-ticks]").dataset.ticks, t.dataset.tick, t.checked); return; }
     if (t.dataset.addrepo && IDS.form) {
       IDS.form.repos = t.checked ? [...IDS.form.repos, t.dataset.addrepo] : IDS.form.repos.filter(s => s !== t.dataset.addrepo);
     }
   });
   idsEl.addEventListener("keydown", e => {
-    if (e.key !== "Enter" || e.target.id !== "idstoken" || !IDS.form) return;
+    if (e.key !== "Enter" || !IDS.form) return;
+    if (["idsname", "idscname", "idscemail"].includes(e.target.id)) { e.preventDefault(); idsSaveIdentity(IDS.form.kind); return; }
+    if (e.target.id !== "idstoken" && e.target.id !== "idsmore") return;
     e.preventDefault();
     if (IDS.form.kind === "replace") idsReplace(IDS.form.cred); else if (IDS.form.kind === "add") idsAdd();
   });
