@@ -233,14 +233,15 @@ await check("New box with a refused choice does not launch, says why, and launch
   await closeEverything();
   const name = "acme-skein-test-refused";
   let refuse = true;
-  await page.route(`**/api/boxes/${name}/git-scope`, r => refuse
-    ? r.fulfill({ status: 400, body: "no GitHub App or write token to scope this box with" })
-    : r.fulfill({ json: { ok: true } }));
+  await page.route(`**/api/boxes/${name}/identity`, r => refuse
+    ? r.fulfill({ status: 400, body: "not an email address" })
+    : r.fulfill({ status: 204, body: "" }));
   try {
     await page.evaluate(() => openNewBox());
-    await until(() => document.getElementById("nb-gitscope").options.length > 1);
+    await until(() => document.getElementById("nb-repo").options.length > 0);
     await page.locator("#nb-branch").fill("skein-test-refused");
-    await page.locator("#nb-gitscope").selectOption("repo");
+    await page.locator("#nb-gitname").fill("A Dev");
+    await page.locator("#nb-gitemail").fill("not-an-email");
     await page.locator("#nb-go").click();
     await until(() => document.getElementById("nb-msg").textContent.includes("Not launched"));
     const after = await page.evaluate(n => ({
@@ -249,7 +250,7 @@ await check("New box with a refused choice does not launch, says why, and launch
       said: document.getElementById("nb-msg").textContent,
       branch: document.getElementById("nb-branch").value,
     }), name);
-    if (!after.open || after.session || !after.said.includes("github access — no GitHub App or write token") || after.branch !== "skein-test-refused") {
+    if (!after.open || after.session || !after.said.includes("the committer — not an email address") || after.branch !== "skein-test-refused") {
       throw new Error(JSON.stringify(after));
     }
     refuse = false;
@@ -257,7 +258,7 @@ await check("New box with a refused choice does not launch, says why, and launch
     await until(() => !document.getElementById("newbox").classList.contains("open"));
     if (!(await page.evaluate(n => sessions.has(sidOf(n, "agent")), name))) throw new Error("accepted, but nothing launched");
     await page.evaluate(n => closeSession(sidOf(n, "agent")), name);
-  } finally { await page.unroute(`**/api/boxes/${name}/git-scope`); }
+  } finally { await page.unroute(`**/api/boxes/${name}/identity`); }
 });
 
 // Fails if `saveBoxSettings` goes back to one Promise.all and a toast: the dialog closes, and

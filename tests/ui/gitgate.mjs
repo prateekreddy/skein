@@ -9,8 +9,8 @@
 //      as an approval by a later change to the endpoint.
 //   2. **How often it announces.** A request sits pending until a person answers it, which is the
 //      exact shape that produced endless re-announcing once already.
-//   3. **What an unconfigured fleet says.** With no GitHub App, nothing is scoped and no box has
-//      lost anything — an empty panel must say which of those it is showing.
+//   3. **What an unconfigured fleet says.** With nothing to issue a token, no box holds one and
+//      nobody has asked for anything — an empty panel must say which of those it is showing.
 //   4. **Which repository the page thinks a source names.** `repoSlug` decides which field the
 //      settings screen offers; `gitgate::slug_from_url` decides which token the host mints. Two
 //      implementations of one rule, so the divergence is the thing under test — a form that accepts
@@ -56,7 +56,6 @@ const scope = new Function(`
   // here: this whole body is a template literal, and one would end it mid-fixture.
   let form = { plane: { value: "" }, conn: { value: "" }, review: { value: "false" }, token: { value: "" } };
   let state = { className: "", innerHTML: "" };
-  let scoped = { checked: true };
   let identityRows = { innerHTML: "" };
   let payload = { requests: [], grants: [], app_ready: true, app_problem: "" };
   let failing = null;
@@ -76,7 +75,6 @@ const scope = new Function(`
       if (id === "set-c-repo") return fields.repo;
       if (id === "set-c-token") return fields.token;
       if (id === "set-gitstate") return state;
-      if (id === "set-gitscope") return scoped;
       if (id === "set-identity") return identityRows;
       if (id === "ar-plane") return form.plane;
       if (id === "ar-conn") return form.conn;
@@ -118,7 +116,6 @@ const scope = new Function(`
     form: () => form,
     state: () => state,
     setCreds: c => { gitqCreds = c; },
-    setScoped: v => { scoped.checked = v; },
     setGitLast: d => { gitLast = d; },
     identityRows: () => identityRows.innerHTML,
     failOn: u => { failing = u; },
@@ -136,7 +133,6 @@ const scope = new Function(`
       fields = { repo: { value: "" }, token: { value: "", placeholder: "", focus: () => {}, scrollIntoView: () => {} } };
       form = { plane: { value: "" }, conn: { value: "" }, review: { value: "false" }, token: { value: "" } };
       state = { className: "", innerHTML: "" };
-      scoped = { checked: true };
       gitLast = { credentials: [], ready: false };
       gitqCreds = [];
     },
@@ -455,30 +451,18 @@ check("a refused credential is shown, not hidden", wide.includes("refused"), tru
 check("and says why", wide.includes("exactly one"), true);
 
 // --- what the pane says is actually on ------------------------------------------------------------
-// The switch and the truth are different facts, and the gap between them is the whole reason this
-// line exists: `scope_git_to_repo` defaults ON, so a fleet with no issuer draws a switch that is on
-// while every box holds the account. A status line that echoed the switch would be worse than none.
+// Every box is scoped (SKEIN-1643), so a fleet with nothing to issue a token has boxes that hold
+// nothing — and the line must not claim they hold the account's token, which no box does any more,
+// even on a payload that still says one was chosen.
 T.reset();
-T.setScoped(true);
 T.renderGitState({ ready: false, app_ready: false, app_problem: "no App configured", credentials: [], account_token: true });
-check("a switch that is on but cannot issue says NOT scoped", T.state().innerHTML.includes("Not scoped"), true);
-check("and names what boxes hold instead", T.state().innerHTML.includes("account"), true);
-check("drawn as a problem, not as success", T.state().className.includes("warn"), true);
-
-// The other unscoped fleet, and it must not be described as the one above. All three credential paths
-// are opt-in now, so "nothing configured" no longer implies "every box holds your account" — it means
-// boxes cannot push at all, and a line claiming they hold a credential nobody chose would send someone
-// hunting the wrong problem the first time a push fails.
-T.reset();
-T.setScoped(true);
-T.renderGitState({ ready: false, app_ready: false, app_problem: "no App configured", credentials: [], account_token: false });
 check("a fleet with nothing chosen says so", T.state().innerHTML.includes("No credential chosen"), true);
 check("and that boxes cannot push", T.state().innerHTML.includes("cannot push"), true);
 check("without claiming they hold the account token", T.state().innerHTML.includes("account&#39;s") || T.state().innerHTML.includes("account's"), false);
-check("still drawn as a problem", T.state().className.includes("warn"), true);
+check("drawn as a problem, not as success", T.state().className.includes("warn"), true);
 
 T.renderGitState({ ready: true, app_ready: true, app_id: "12345", credentials: [] });
-check("with an issuer and the switch on, it reads as scoped", T.state().innerHTML.includes("Scoped"), true);
+check("with an issuer, it reads as scoped", T.state().innerHTML.includes("Scoped"), true);
 check("naming what does the issuing", T.state().innerHTML.includes("12345"), true);
 check("and drawn as good", T.state().className.includes("on"), true);
 check("with no shared token, a box writes only its own repo", T.state().innerHTML.includes("shared"), false);
@@ -498,14 +482,7 @@ check("an App missing a read is flagged on the status line",
   && T.state().innerHTML.includes("grant it Actions: read under the App's Permissions &amp; events"), true);
 check("and the line is drawn as a problem", T.state().className.includes("warn"), true);
 
-// Configured but switched off is its own state — "ready" would overclaim and "not scoped" would
-// hide that the hard part is already done.
-T.setScoped(false);
-T.renderGitState({ ready: true, app_ready: true, app_id: "12345", credentials: [] });
-check("configured but switched off says so", T.state().innerHTML.includes("switched off"), true);
-
 // A credential that is stored but unusable must not be counted as an issuer in the summary.
-T.setScoped(true);
 T.renderGitState({ ready: true, app_ready: false, credentials: [
   { id: "a", repo: "a/b", has_token: true, problem: "" },
   { id: "c", repo: "", has_token: true, problem: "names 2 repositories" },

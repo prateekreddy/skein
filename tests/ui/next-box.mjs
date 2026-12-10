@@ -140,7 +140,7 @@ let rules = { rules: ["never push to main", "run the gates before every push"], 
 await page.route(`**/api/boxes/${BOX}/rules`, route => { seen(route); route.fulfill(json(rules)); });
 let settings = {
   name: BOX, repo: "alpha", connection: "", has_tracking_override: false, own_git_name: "", own_git_email: "",
-  git_scope: "", effective_git_scope: "repo", git_scope_available: true, privileged: false, exposure: "covered",
+  privileged: false, exposure: "covered",
   own_disk: "", effective_connection: "", effective_git_name: "A Dev", effective_git_email: "dev@example.com",
   effective_disk_mb: 10240, wired: false, agent: "claude", repo_connection: "",
 };
@@ -148,7 +148,7 @@ await page.route(`**/api/boxes/${BOX}/settings`, route => { seen(route); route.f
 await page.route("**/api/sync", route => route.fulfill(json({ connections: [{ id: "c1", label: "Plane", ready: true }], ready: true })));
 const posts = [];
 let refuseDisk = false;
-for (const what of ["tracking", "identity", "disk", "git-scope", "privileged"]) {
+for (const what of ["tracking", "identity", "disk", "privileged"]) {
   await page.route(`**/api/boxes/${BOX}/${what}`, route => {
     if (route.request().method() !== "POST") return route.continue();
     posts.push({ what, body: JSON.parse(route.request().postData() || "null") });
@@ -249,8 +249,9 @@ await check("the settings open beside the tab, each saying when it takes effect"
   if (!(await until(async () => (await page.locator("#boxset .bsrow").count()) >= 5))) throw new Error(`the panel says ${await text("#boxset")}`);
   const disk = await text('#boxset .bsrow[data-row="disk"]');
   if (!disk.includes("Applies at once.")) throw new Error(`disk: ${disk}`);
-  const scope = await text('#boxset .bsrow[data-row="git-scope"]');
-  if (!scope.includes("From this box's next start.") || !scope.includes("May push only to alpha")) throw new Error(`git scope: ${scope}`);
+  const priv = await text('#boxset .bsrow[data-row="privileged"]');
+  if (!priv.includes("From this box's next start.")) throw new Error(`workshop box: ${priv}`);
+  if (await page.locator('#boxset .bsrow[data-row="git-scope"]').count()) throw new Error("the removed GitHub-scope choice is drawn");
   if (!(await page.locator("#bp-rules").isVisible())) throw new Error("the open tab went away when the settings opened");
 });
 await check("a changed setting is saved alone", async () => {

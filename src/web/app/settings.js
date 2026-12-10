@@ -159,19 +159,11 @@ function openSettings(pane = "repos") {
   // which a rebuild button that had not yet been hidden would be clickable.
   Promise.all([loadRuntimes(), loadSettings(), loadRepos(), loadSync()]).then(() => {
     if (ticket !== settingsTicket) return;
-    // `!== false` would read an absent field as chosen, which is exactly the default this stopped
-    // being. Unset means nobody picked the account token, so the switch is off.
-    document.getElementById("set-seedgh").checked = settings.seed_gh_secret === true;
-    // A fleet actually running on the account token must not have that folded out of sight — same
-    // rule as the stored-token fold: hide a second path, never a path in use.
-    const ghalt = document.getElementById("set-ghalt");
-    if (ghalt && settings.seed_gh_secret === true) ghalt.open = true;
     document.getElementById("set-agent").value = settings.default_agent || "";
     document.getElementById("set-fleetmem").value = settings.fleet_memory || "";
     document.getElementById("set-fleetcpus").value = settings.fleet_cpus || "";
     document.getElementById("set-fleetdisk").value = settings.fleet_disk || "";
     document.getElementById("set-onedisk").checked = !!settings.fleet_one_disk;
-    document.getElementById("set-gitscope").checked = !!settings.scope_git_to_repo;
     document.getElementById("set-ghappid").value = settings.github_app_id || "";
     document.getElementById("set-boxdisk").value = settings.box_disk_max || "";
     // `?? ""` rather than `|| ""`: 0 is a real setting here — the owner switching the age offer
@@ -883,13 +875,11 @@ function discardSettings() { markDirty(false); closeSettings(); }
 function settingsPayload() {
   return {
     ...settings,
-    seed_gh_secret: document.getElementById("set-seedgh").checked,
     default_agent: document.getElementById("set-agent").value,
     fleet_memory: document.getElementById("set-fleetmem").value.trim(),
     fleet_cpus: document.getElementById("set-fleetcpus").value.trim(),
     fleet_disk: document.getElementById("set-fleetdisk").value.trim(),
     fleet_one_disk: document.getElementById("set-onedisk").checked,
-    scope_git_to_repo: document.getElementById("set-gitscope").checked,
     github_app_id: document.getElementById("set-ghappid").value.trim(),
     box_disk_max: document.getElementById("set-boxdisk").value.trim(),
     // Blank means the same as 0, which the field says: skein says nothing about age at all. The
@@ -1068,7 +1058,7 @@ function currentRepoId() {
 // `launchBox` had an `exists` on the plan to branch on before offering to create the fleet — and
 // that branch is gone (SKEIN-627). Nothing else in this dialog reads the plan, and fetching it on
 // every open bought a round trip nobody looked at.
-function openNewBox() { newbox.classList.add("open"); nbBranch.value = ""; nbSetMsg(""); clearIdentityFields(); Promise.all([loadRuntimes(),loadSettings(),loadRepos(),loadSync(),loadGitScopeEffective()]).then(() => { fillRepoSelect(); fillSyncSelect(); fillGitScopeSelect(); gateLaunch(); }); nbBranch.focus(); }
+function openNewBox() { newbox.classList.add("open"); nbBranch.value = ""; nbSetMsg(""); clearIdentityFields(); Promise.all([loadRuntimes(),loadSettings(),loadRepos(),loadSync()]).then(() => { fillRepoSelect(); fillSyncSelect(); gateLaunch(); }); nbBranch.focus(); }
 
 // A box belongs to a repo. With none registered there is nothing to clone, nothing to name it
 // after, and nothing for the agent to open — `currentRepoId` falls back to the literal string
@@ -1319,22 +1309,6 @@ function openBoxSettings(name) {
       const d = document.getElementById("bs-disk");
       d.value = cur.own_disk || "";
       d.placeholder = cur.effective_disk_mb ? fmtGb(cur.effective_disk_mb) : "unlimited";
-      // Three states, and the empty one is inheritance rather than a value — same grammar as work
-      // tracking above. The default option names what inheriting currently *means*, because "fleet
-      // default" alone does not tell you which way this box will come up.
-      const gs = document.getElementById("bs-gitscope");
-      const eff = cur.effective_git_scope === "repo" ? "its own repo only" : "the whole fleet credential";
-      gs.innerHTML = [
-        `<option value="">fleet default — ${esc(eff)}</option>`,
-        `<option value="repo">its own repo — read others, ask to write them</option>`,
-        `<option value="fleet">unscoped — the fleet-wide credential</option>`,
-      ].join("");
-      gs.value = cur.git_scope || "";
-      // A mount namespace and a credential are both fixed as the box comes up, so unlike the fields
-      // above this one is not live. Saying so here is cheaper than it reading as broken.
-      document.getElementById("bs-gitscope-note").textContent = cur.git_scope_available
-        ? "applies at this box's next start — a running box keeps the credential it was given"
-        : "nothing to scope with yet: set up a GitHub App under Settings → GitHub & keys";
       // The workshop box. Ordinary boxes get a mount namespace that hides every other box's
       // directory and an empty file over the fleet agent's token; this is the box that opts out of
       // both, because debugging skein itself means reading the fleet.
@@ -1376,7 +1350,6 @@ function saveBoxSettings() {
   const gitName = document.getElementById("bs-gitname").value.trim();
   const gitEmail = document.getElementById("bs-gitemail").value.trim();
   const disk = document.getElementById("bs-disk").value.trim();
-  const gitScope = document.getElementById("bs-gitscope").value;
   const privileged = document.getElementById("bs-priv").value === "1";
   // A write that went through with something to say answers 200 with a `warning` (SKEIN-1333: a
   // tracking change whose old token could not be revoked yet); the rest answer 204.
@@ -1385,14 +1358,13 @@ function saveBoxSettings() {
   }).then(async r => { if (!r.ok) throw await refused(r); return r.status === 200 ? (await r.json()).warning : undefined; });
   // Absent vs empty is the whole grammar here: cleared field ⇒ inherit again, not "set to nothing".
   //
-  // **Five writes, and each one's answer is said** (SKEIN-1266). One failure used to reject the
-  // lot with a toast naming nothing, while the other four had saved. Now the dialog stays open
+  // **Four writes, and each one's answer is said** (SKEIN-1266). One failure used to reject the
+  // lot with a toast naming nothing, while the others had saved. Now the dialog stays open
   // and says which saved and which did not, with the server's reason for each refusal.
   const writes = [
     ["work tracking", () => post("tracking", { connection: sync === "" ? null : (sync === "none" ? "" : sync) })],
     ["commit as", () => post("identity", (gitName || gitEmail) ? { name: gitName, email: gitEmail } : {})],
     ["disk allowance", () => post("disk", { limit: disk || null })],
-    ["github access", () => post("git-scope", { scope: gitScope || null })],
     ["workshop box", () => post("privileged", { on: privileged })],
   ];
   const go = document.getElementById("bs-go");
@@ -1475,34 +1447,6 @@ function cleanBox(name, c) {
     })
     .catch(e => bsSetMsg(failText(e), "err"));
 }
-// The launch dialog's copy of the box-settings control. Empty is inheritance, and the label says
-// what inheriting currently means — a bare "fleet default" would not tell you which way this box
-// comes up, which is the only thing the person launching it wants to know.
-function fillGitScopeSelect() {
-  const el = document.getElementById("nb-gitscope");
-  if (!el) return;
-  // `scope_git_to_repo` is what the fleet *asks for*; whether it takes effect also depends on there
-  // being a way to issue a write token at all. Reading the setting alone told a user their box
-  // would be scoped when it would not — the one dialog where that claim is load-bearing, since it
-  // is where the choice is made. `/api/fleet/git-grants` carries the effective answer.
-  const on = !!settings.scope_git_to_repo && gitScopeEffective !== false;
-  el.innerHTML = [
-    `<option value="">fleet default — ${on ? "its own repo only" : "the whole fleet credential"}</option>`,
-    `<option value="repo">its own repo — read others, ask to write them</option>`,
-    `<option value="fleet">unscoped — the fleet-wide credential</option>`,
-  ].join("");
-  el.value = "";
-}
-
-// Whether anything can issue a write token — undefined until asked, so a slow answer never flips
-// the label to the wrong one on the way past.
-let gitScopeEffective;
-function loadGitScopeEffective() {
-  return fetch("/api/fleet/git-grants").then(r => r.json())
-    .then(d => { gitScopeEffective = !!d.ready; })
-    .catch(() => {});
-}
-
 function fillSyncSelect() {
   const el = document.getElementById("nb-sync");
   const repo = (repos || []).find(r => r.id === currentRepoId());
@@ -1792,14 +1736,13 @@ function launchBox(branch) {
   const sync = document.getElementById("nb-sync").value;
   const gitName = document.getElementById("nb-gitname").value.trim();
   const gitEmail = document.getElementById("nb-gitemail").value.trim();
-  const gitScope = document.getElementById("nb-gitscope").value;
   const go = document.getElementById("nb-go");
   if (go.dataset.busy) return;
   // Before the launch, not after: provisioning reads the choice, so a token minted against the
   // repo's default and corrected afterwards would already be the wrong one.
   //
   // **A refused choice stops the launch** (SKEIN-1266). Only a network failure used to count, so a
-  // tracking, committer or GitHub-access choice the server refused launched the box with the
+  // tracking or committer choice the server refused launched the box with the
   // default instead, and nothing said so. Each refusal is named with the server's reason, the
   // dialog stays open with what was chosen in it, and nothing is launched.
   const post = (path, body, what) =>
@@ -1812,10 +1755,6 @@ function launchBox(branch) {
   const chosen = Promise.allSettled([
     sync === "" ? null : post("tracking", { connection: sync === "none" ? "" : sync }, "work tracking"),
     (gitName || gitEmail) ? post("identity", { name: gitName, email: gitEmail }, "the committer") : null,
-    // Same reason as the two above, and more sharply: the launcher reads this as the box comes up to
-    // decide which credential to place. Set afterwards it would apply at the *next* start, so the
-    // box's first turn — the one most likely to push — would run under the choice not made.
-    gitScope === "" ? null : post("git-scope", { scope: gitScope }, "github access"),
   ].filter(Boolean));
   return chosen.then(results => {
     const bad = results.filter(x => x.status === "rejected").map(x => x.reason.message);
@@ -1874,12 +1813,7 @@ const formEdit = e => {
   return !!pane && !SET_SELF_SAVING.includes(pane.dataset.pane) && !e.target.matches?.(OWN_SAVE);
 };
 settingsModal().addEventListener("input", e => { if (formEdit(e)) markDirty(true); });
-settingsModal().addEventListener("change", e => {
-  if (formEdit(e)) markDirty(true);
-  // The status line answers "is this actually on?", and the switch is half that answer — so it
-  // repaints as the switch moves, rather than only after a save and reopen.
-  if (e.target.id === "set-gitscope") renderGitState(gitLast);
-});
+settingsModal().addEventListener("change", e => { if (formEdit(e)) markDirty(true); });
 document.getElementById("nb-repo").addEventListener("change", () => { fillSyncSelect(); gateLaunch(); });
 nbBranch.addEventListener("input", gateLaunch);
 document.getElementById("bs-go").addEventListener("click", saveBoxSettings);

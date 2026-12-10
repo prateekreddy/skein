@@ -153,8 +153,6 @@
         <input id="nb-gitname" placeholder="name" autocomplete="off" spellcheck="false" />
         <input id="nb-gitemail" placeholder="email" autocomplete="off" spellcheck="false" />
       </div>
-      <label class="nb-lbl">github access</label>
-      <select id="nb-gitscope"></select>
       <div class="ar-msg" id="nb-msg" style="display:none;white-space:pre-line"></div>
       <div class="nb-foot"><span class="hint">creates <code id="nb-cmd">&lt;repo&gt;-&lt;branch&gt;</code> → opens in the dock</span><button class="primary" id="nb-go">Launch →</button></div>
     </div>
@@ -178,9 +176,6 @@
       <!-- How much of this box is caches and scratch, and the clean (SKEIN-1341). Filled from
            GET /api/boxes/:name/clean, which walks the box, so it arrives after the rest. -->
       <div class="ar-derived" id="bs-diskuse"></div>
-      <label class="nb-lbl">github access</label>
-      <select id="bs-gitscope"></select>
-      <div class="ar-derived" id="bs-gitscope-note"></div>
       <label class="nb-lbl">workshop box</label>
       <select id="bs-priv">
         <option value="0">No — sees only its own files</option>
@@ -325,7 +320,6 @@
             <label class="set-field"><span class="set-title">Read-only token <span class="set-opt">optional</span></span><span class="desc">A fine-grained GitHub token with <b>contents: read</b> and <b>pull requests: read</b>, for reading private repos you have no write token for — your review queue there, and boxes' reads without an App. <b>Never used to post, merge or label</b>: those need a write token, <code>$GH_TOKEN</code> or <code>gh auth login</code>. Write-only here: skein stores it 0600 and never serves it back. <details><summary>why this is separate from the write tokens</summary>a read credential may safely be broad, because the worst a box can do with it is read a repo you own. That is exactly the property a write token must not have, so the two are stored and placed separately rather than one credential doing both jobs at different strengths.</details></span><div class="path-row"><input id="set-readpat" type="password" placeholder="github_pat_… (read)" autocomplete="off" /><button type="button" class="kbtn" onclick="saveReadPat()">Store</button><button type="button" class="kbtn ghost" onclick="clearReadPat()">Forget</button></div></label>
 
             <div class="set-state" id="set-gitstate">checking…</div>
-            <label class="set-row"><span class="set-txt"><span class="set-title">Scope each box's GitHub access to its own repo</span><span class="desc">On, a box can push only to <b>its own repo</b> and asks in the cockpit for any other. Needs an App or a write token; until one exists this changes nothing. <details><summary>what every box holds without it</summary>every box shares one credential unless this is on — measured on this fleet, that was a user token with <code>repo</code>, <code>admin:public_key</code> and <code>gist</code> reaching <b>460 repositories</b> read and write, plus a forwarded ssh-agent signing for any of them. On, a box gets a token scoped to <b>its own repository</b> for writing and a read-only one for the rest, so a push anywhere else is refused by GitHub — and a box can ask for an exception, which appears under <b>Repo write access</b>. Until an App or a write token exists this changes nothing at all, because scoping with no way to issue a token would take pushing away from every box at once rather than narrowing anything. Takes effect at a box's next start; one box can opt out in its own settings.</details></span></span><input type="checkbox" id="set-gitscope" class="switch"></label>
 
             <div class="set-head">Set it up once<span class="sub">a GitHub App is the whole of it — every token a box gets is minted from this one key</span></div>
             <div class="set-desc">One credential, and skein derives the rest: a write token scoped to a box's own repository, and a read-only one covering everything you installed the App on — both minted per box, valid an hour, renewed while the box runs. Nothing below is needed on this path.</div>
@@ -348,16 +342,8 @@
               </div>
             </details>
 
-            <details class="set-alt" id="set-ghalt">
-              <summary>Use this account's <code>gh</code> token<span class="sub">the third path — no App, no write tokens, and no narrowing either</span></summary>
-              <div class="set-altbody">
-                <div class="set-desc">The one credential that is <b>not</b> scoped to anything: whatever <code>gh auth token</code> returned, which is <b>your whole GitHub account</b>, sitting in the sandbox-wide secret and reachable by every box. Prefer it only for a fleet whose repos you would hand any box wholesale.<br><br><b>skein can no longer put one there.</b> Seeding was two host-side halves — <code>gh auth token</code> read the host's login, <code>sbx secret set -g</code> wrote the host's keyring — and the machine-global store is deleted, because two fleets on one host shared one token through it. This switch now only says whether boxes are <i>meant</i> to push as the account; whether one actually can depends on a secret seeded before that deletion.</div>
-                <label class="set-row"><span class="set-txt"><span class="set-title">Boxes push as this account</span><span class="desc">says the credential behind an unscoped box is the account-wide <code>github</code> secret, so it can fetch, push and open PRs anywhere it reaches. A scoped box drops it at startup and uses its own token instead. skein does not write that secret any more, so this claims nothing on a fleet that was never seeded — the checklist reports it as unseeded rather than as a credential you have</span></span><input type="checkbox" id="set-seedgh" class="switch"></label>
-              </div>
-            </details>
-
             <div class="set-head">Host SSH key<span class="sub">not a box credential — the host agent sbx forwards</span></div>
-            <div class="set-desc" id="set-sshagent">skein uses your host's SSH agent — run <code>ssh-add</code> on the host. Scoped boxes push over HTTPS instead.</div>
+            <div class="set-desc" id="set-sshagent">skein uses your host's SSH agent — run <code>ssh-add</code> on the host. Boxes push over HTTPS and cannot reach it.</div>
           </section>
           <section class="set-pane" data-pane="fleet">
             <!-- Two sizes, each labelled for what it is (the owner, 2026-09-27): what this sandbox
