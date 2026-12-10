@@ -178,6 +178,10 @@ pub struct Request {
     /// until the wrapper files it again without this.
     #[serde(default)]
     pub box_lock: bool,
+    /// The status its command exited with, written beside `done`: what the box says its own
+    /// command did, kept by [`merge`] as [`Job::exit`] when it is a shell status, 0 to 255.
+    #[serde(default)]
+    pub exit: Option<i64>,
 }
 
 /// One job, as the queue holds it. Every field but the box's words (`class`, `command`, `cwd`) is
@@ -266,6 +270,12 @@ pub struct Job {
     /// this as it was. It is idle once this is [`IDLE_AFTER`] ago ([`Job::idle_secs`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub idle_since: String,
+    /// The status its command exited with, as its wrapper wrote it beside `done` (SKEIN-1633):
+    /// `0` passed, anything else failed. Only a job that ended `done` has one, so a job the owner
+    /// stopped (`stopped`, whose wrapper exits 137) never reads as a command that failed; `None`
+    /// too for a job cancelled or gone, and one whose wrapper predates the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<u8>,
 }
 
 /// What a finished job used, from its own cgroup.
@@ -851,6 +861,10 @@ pub fn merge(
             job.state = end.into();
             job.ended = stamp(now);
             job.reason.clear();
+            job.exit = match end {
+                "done" => req.and_then(|r| r.exit).and_then(|e| u8::try_from(e).ok()),
+                _ => None,
+            };
         }
         job.box_lock = job.state == "waiting" && req.is_some_and(|r| r.box_lock);
     }
@@ -2022,6 +2036,11 @@ pub struct FleetJob {
     /// Of a finished job: what its own cgroup counted it using, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Usage>,
+    /// Of a finished job whose `state` is `done`: the status its command exited with
+    /// ([`Job::exit`], SKEIN-1633), `0` passed and anything else failed. Absent for a job the owner
+    /// stopped (`state: "stopped"`), cancelled or gone, and for a wrapper that did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<u8>,
 }
 
 /// The cockpit's jobs list, from the queue, the pool and the readings as one tick left them.
@@ -2083,6 +2102,7 @@ pub fn fleet_view(
                 .and_then(|&i| rough_start(queue, &order, i, pool, now)),
             ended_secs: ended.then(|| secs_between(&job.ended, now)),
             used: job.used.filter(|_| ended),
+            exit: job.exit.filter(|_| job.state == "done"),
         }
     };
     let mut jobs: Vec<FleetJob> = queue
@@ -3341,6 +3361,86 @@ mod tests {
         )
         .expect("a queue from before cores no longer reads");
         assert_eq!(before.jobs[0].holds(), 2);
+    }
+
+    /// **A finished job says whether its command passed or failed, and a job the owner stopped
+    /// is never one that failed** (SKEIN-1633).
+    ///
+    /// Four running jobs. `j-pass` ends `done` with exit 0 and `j-fail` with exit 3; the owner
+    /// stops `j-stop`, whose wrapper then writes `done` with 137, as it exits; `j-odd` writes an
+    /// exit no shell gives. The queue and the cockpit's list (the file the jobs route serves) keep
+    /// 0 and 3, and nothing for the stopped job or the odd one.
+    ///
+    /// What would make it fail: [`merge`] not keeping the box's `exit` (the `0`/`3` rows read
+    /// `None`), [`fleet_view`] not carrying it into `finished`, the stopped job's later `done`
+    /// read as its end (it reads 137, a failure), or any number at all taken as a status.
+    #[test]
+    fn a_finished_job_says_whether_its_command_passed_and_a_stop_is_not_a_failure() {
+        let f = Fleet::new(&["web-main"]);
+        let ids = [
+            ("j-pass", 101),
+            ("j-fail", 102),
+            ("j-stop", 103),
+            ("j-odd", 104),
+        ];
+        for (id, pid) in ids {
+            f.submit("web-main", id, pid, serde_json::json!({"cores": 1}));
+        }
+        let q = f.tick(0, machine(8), &[]);
+        assert!(q.jobs.iter().all(|j| j.state == "granted"), "{q:#?}");
+
+        ask_owner_stop(&f.places, "web-main", "j-stop").unwrap();
+        let q = f.tick(2, machine(8), &[]);
+        assert_eq!(state_of(&q, "j-stop"), "stopped", "{q:#?}");
+        for (id, pid, exit) in [
+            ("j-pass", 101, serde_json::json!(0)),
+            ("j-fail", 102, serde_json::json!(3)),
+            ("j-stop", 103, serde_json::json!(137)),
+            ("j-odd", 104, serde_json::json!(-9)),
+        ] {
+            f.submit(
+                "web-main",
+                id,
+                pid,
+                serde_json::json!({"state": "done", "exit": exit}),
+            );
+        }
+        let q = f.tick(4, machine(8), &[]);
+        let ended = |id: &str| {
+            let j = find(&q, id);
+            (j.state.as_str(), j.exit)
+        };
+        assert_eq!(
+            [
+                ended("j-pass"),
+                ended("j-fail"),
+                ended("j-stop"),
+                ended("j-odd")
+            ],
+            [
+                ("done", Some(0)),
+                ("done", Some(3)),
+                ("stopped", None),
+                ("done", None),
+            ],
+            "{q:#?}"
+        );
+        let list: FleetView = serde_json::from_str(
+            &std::fs::read_to_string(fleet_view_path(&f.places)).expect("no list written"),
+        )
+        .unwrap();
+        let exit = |id: &str| list.finished.iter().find(|j| j.id == id).unwrap().exit;
+        assert_eq!(
+            (
+                exit("j-pass"),
+                exit("j-fail"),
+                exit("j-stop"),
+                exit("j-odd")
+            ),
+            (Some(0), Some(3), None, None),
+            "{list:#?}"
+        );
+        assert!(list.jobs.iter().all(|j| j.exit.is_none()), "{list:#?}");
     }
 
     // ─────────── the owner's stop (SKEIN-1422) ───────────
