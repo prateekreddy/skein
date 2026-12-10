@@ -18,6 +18,31 @@ export const WATCH = `${HOME}/.claude/sync/${SESSION}.watch`
 export const IN_BOX = { SKEIN_BOX: 'web-main', SKEIN_STATE: STATE, SKEIN_FLEET_ROOT: '/fleet' }
 export const RULE_ASKS = '/fleet/.skein/asks/requests/web-main/rule'
 
+/**
+ * One of the session's agents, as `$.agent.list()` gives it. Claude Code 2.1.332 added fields to
+ * `AgentInfo` that the pinned floor's declarations do not have (`kind`, `taskStatus`, `label`,
+ * `startTime`, `cwd`, `tokenCount`, `tokenSamples`, `hasRow`), so one fixture is written for both:
+ * every field the newer build requires is here, and the cast is what lets the older build's
+ * declarations take a literal that says more than they know (SKEIN-1681).
+ */
+export function agent(id: string, description: string, status: AgentInfo['status'], name?: string): AgentInfo {
+  return {
+    id,
+    description,
+    type: 'general-purpose',
+    status,
+    ...(name === undefined ? {} : { name }),
+    kind: 'local_agent',
+    taskStatus: status === 'completed' ? 'completed' : 'running',
+    label: description,
+    startTime: Date.parse('2026-10-30T12:00:00Z'),
+    cwd: '/boxes/web-main/tree',
+    tokenCount: 0,
+    tokenSamples: [],
+    hasRow: true,
+  } as AgentInfo
+}
+
 export type World = {
   /** Files by absolute path, or by a path's end for the plugin's own (its root is the kit's). */
   files: Map<string, string>
