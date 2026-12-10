@@ -36,16 +36,18 @@ pub(crate) fn renew_recipe(source: crate::prq::GhToken, fleet: &str) -> String {
              your HOST run:  sbx secret set github --sandbox {fleet}   — and again after any fleet \
              rebuild, because `sbx rm` deletes a sandbox-scoped secret along with the sandbox"
         ),
-        // Two places since the read token moved into "Your GitHub identity" (SKEIN-1179): each is
-        // replaced where it was stored, and a recipe naming the other would send somebody to a
-        // field that does not hold it.
+        // Each is replaced where it is stored, and a recipe naming the other place would send
+        // somebody to a field that does not hold it. A write token is replaced on its own line of
+        // the GitHub identities page (SKEIN-1669). The read token is listed there and not replaced
+        // there yet (`idnCredential`'s "It is replaced on the current cockpit"), so its recipe
+        // still names the field that holds it, and says which cockpit that is.
         ReadToken => "regenerate it on github.com with the same repositories and permissions, \
-                      then paste it over the old one under Settings → GitHub & keys → Your GitHub \
-                      identity"
+                      then paste it over the old one in the current cockpit, under Settings → \
+                      GitHub & keys → Your GitHub identity"
             .to_string(),
-        WritePat => "regenerate it on github.com for the same repository and permissions, then \
-                     paste it over the old one on the repository's card under Settings → \
-                     Repositories, or under Settings → GitHub & keys → Repository tokens"
+        WritePat => "regenerate it on github.com for the same repositories and permissions, then \
+                     open Settings → GitHub identities, press Replace token on that token's own \
+                     line and paste the new one: the repositories ticked on it stay ticked"
             .to_string(),
         GhCli => "run `gh auth login` again on the host that holds this login".to_string(),
         // Unreachable from `credential_lives`, which lists only credentials it found. Written out
@@ -558,7 +560,7 @@ mod tests {
         for stored in [GhToken::ReadToken, GhToken::WritePat] {
             let recipe = renew_recipe(stored, "thing-fleet");
             assert!(
-                recipe.contains("Settings → GitHub & keys"),
+                recipe.contains("Settings → GitHub"),
                 "a token stored in Settings is replaced in Settings: {recipe}"
             );
             assert!(
@@ -566,18 +568,23 @@ mod tests {
                 "a token stored in Settings must not be told to run an sbx command: {recipe}"
             );
         }
-        // And each stored token is sent to the field that holds it (SKEIN-1179): the read token
-        // lives in "Your GitHub identity", a repository's token on its card. Collapsing the two
-        // arms back into one sentence makes one of these fail.
+        // And each stored token is sent to the field that holds it (SKEIN-1179, SKEIN-1669): the
+        // read token lives in "Your GitHub identity" on the current cockpit, a write token on its
+        // own line of the GitHub identities page, which replaces it keeping its ticks. Collapsing
+        // the two arms back into one sentence, or sending a write token back to the current
+        // cockpit's panes, makes one of these fail.
         let read = renew_recipe(GhToken::ReadToken, "thing-fleet");
         assert!(
-            read.contains("Your GitHub identity") && !read.contains("Settings → Repositories"),
+            read.contains("Your GitHub identity") && !read.contains("Replace token"),
             "the read token's recipe names somewhere else: {read}"
         );
         let repo = renew_recipe(GhToken::WritePat, "thing-fleet");
         assert!(
-            repo.contains("Settings → Repositories") && !repo.contains("Your GitHub identity"),
-            "a repository token's recipe names somewhere else: {repo}"
+            repo.contains("Settings → GitHub identities")
+                && repo.contains("Replace token")
+                && !repo.contains("GitHub & keys")
+                && !repo.contains("Settings → Repositories"),
+            "a write token's recipe names somewhere else: {repo}"
         );
     }
 }
