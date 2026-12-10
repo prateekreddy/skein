@@ -198,6 +198,49 @@ await page.waitForTimeout(600);
     [!!bare, bare.startsWith(shown), shown.length > 0], [true, true, true]);
 }
 
+// --- Claude Code rolls out by itself above its floor, so it has no Roll out; Rust keeps its press --
+//
+// `/api/fleet/versions` answered here, with a passing Claude Code version that is not current and a
+// passing Rust toolchain that is not current, which before SKEIN-1655 would each have had a Roll out.
+// What is under test is what the pane offers for an answer: nothing to press on any Claude Code row,
+// the floor in the approved words, and the toolchain's press still there.
+//
+// **What would make these fail**: the pane offering Roll out on Claude Code again (dropping the
+// `automatic` check, or reading the old `pinned` field), so the claude rows have a button; the floor
+// note dropped or reworded; or the check widened to every component, so the Rust row loses its press.
+{
+  const floor = "2.1.300";
+  const passed = { ok: true, at: 0, checks: [] };
+  const entry = (name, more = {}) => ({ name, bytes: 0, boxes: [], tested: passed, current: false,
+    previous: false, removable: false, ...more });
+  const view = { typescript: null, components: [
+    { component: "claude", kind: "agent-cli", current: `claude@${floor}`, previous: null, upstream: "2.1.302",
+      floor, automatic: true, waiting_to_restart: [],
+      entries: [entry(`claude@${floor}`, { current: true }), entry("claude@2.1.301"), entry("claude@2.1.302")] },
+    { component: "rust", kind: "rust-toolchain", current: "1.98.0-x86_64-unknown-linux-gnu", previous: null,
+      upstream: null, floor: null, automatic: false, waiting_to_restart: [],
+      entries: [entry("1.98.0-x86_64-unknown-linux-gnu", { current: true }), entry("1.99.0-x86_64-unknown-linux-gnu")] },
+  ] };
+  await page.route("**/api/fleet/versions", r => r.fulfill({ json: view }));
+  try {
+    await page.evaluate(() => loadVersions());
+    await page.waitForTimeout(300);
+    const rows = await page.$$eval("#upd-versions .set-row.upd-version", els => els.map(e => ({
+      name: e.querySelector("code")?.textContent || "",
+      buttons: [...e.querySelectorAll("button")].map(b => b.textContent.trim()),
+    })));
+    check("no Claude Code row offers a Roll out, whether or not it passed",
+      rows.filter(r => r.name.startsWith("claude@")).map(r => r.buttons), [[], [], []]);
+    check("and a Rust toolchain that passed still does",
+      rows.filter(r => !r.name.startsWith("claude@")).map(r => r.buttons), [["Roll out"], []]);
+    check("the floor is said in the approved words",
+      await page.$eval("#upd-versions .upd-floor", e => e.textContent.trim()).catch(() => ""),
+      `claude ${floor} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`);
+  } finally {
+    await page.unroute("**/api/fleet/versions");
+  }
+}
+
 // --- the TypeScript the mod's check runs: shown, and never rolled out (SKEIN-1396) ------------------
 //
 // The real server's `/api/fleet/versions` over the fixture fleet: first with no TypeScript in its

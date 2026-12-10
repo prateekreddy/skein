@@ -29,11 +29,16 @@ pub(super) struct RolloutReq {
     entry: String,
 }
 
-/// "Roll out": the entry becomes what every box of the component starts on. Running boxes are not
-/// touched; each moves when it is idle. Claude Code also rolls out on its own, to the newest version
-/// that passes skein's test of its mod (`fleet::versions::roll_forward`), which supersedes a press
-/// of an older one at the next watch pass.
+/// "Roll out", for a Rust toolchain: the entry becomes what every box of the component starts on.
+/// Running boxes are not touched; each moves when it is idle.
+///
+/// **Refused for Claude Code** (SKEIN-1655): it rolls out on its own, to the newest version that
+/// passes skein's test of its mod (`fleet::versions::roll_forward`), and a press of another one
+/// would be undone at the next watch pass.
 pub(super) async fn api_versions_rollout(Json(r): Json<RolloutReq>) -> Response {
+    if let Some(why) = refuse_press(&r.component) {
+        return (StatusCode::CONFLICT, why).into_response();
+    }
     match tokio::task::spawn_blocking(move || {
         skein::fleet::versions::rollout(&r.component, &r.entry)
     })
@@ -43,6 +48,17 @@ pub(super) async fn api_versions_rollout(Json(r): Json<RolloutReq>) -> Response 
         Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// Why a "Roll out" press of `component` is refused before it reaches the rollout, or `None`.
+pub(super) fn refuse_press(component: &str) -> Option<String> {
+    skein::fleet::versions::rolls_out_by_itself(component).then(|| {
+        format!(
+            "{component} rolls out by itself: the newest version that passes skein's test of its \
+             mod becomes current, and each box moves when it is idle. Its floor is \
+             src/claude-code.version, moved by a reviewed commit."
+        )
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -64,9 +80,9 @@ pub(super) async fn api_versions_clean(Json(r): Json<VersionsCleanReq>) -> Respo
     }
 }
 
-/// How long after the server starts the first fetch pass runs, and then how often. Six hours, the
-/// agent CLI update check's own period (`fleet::substrate`'s `UPDATE_CHECK_EVERY`); not at boot,
-/// so starting the cockpit is not a network call.
+/// How long after the server starts the first fetch pass runs, and then how often. Six hours: an
+/// agent CLI ships a few times a week, and this is a network call per fleet. Not at boot, so
+/// starting the cockpit is not a network call.
 const FETCH_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_FETCH_AFTER: Duration = Duration::from_secs(10 * 60);
 
@@ -145,5 +161,23 @@ pub(super) async fn watch_rollout_restarts() {
         for what in pass.unwrap_or_default() {
             eprintln!("skein: {what}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A "Roll out" press of Claude Code is refused; a Rust toolchain's is let through**
+    /// (SKEIN-1655).
+    ///
+    /// What makes it fail: dropping the refusal (claude's press would reach `rollout` and be
+    /// undone at the next watch pass), or refusing every component (the toolchain's only press
+    /// is gone).
+    #[test]
+    fn a_press_is_refused_for_claude_and_kept_for_rust() {
+        let why = refuse_press("claude").expect("claude's press is refused");
+        assert!(why.contains("rolls out by itself"), "{why}");
+        assert_eq!(refuse_press(skein::fleet::versions::RUST), None);
     }
 }

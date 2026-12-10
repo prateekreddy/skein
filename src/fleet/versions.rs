@@ -4,10 +4,12 @@
 //! Two kinds of entry in the fleet depot (`fleet::depot`), and one rule for when a box moves onto a
 //! new one. The owner's decisions of 2026-10-30, which this module is the whole of:
 //!
-//!  1. **A new CLI version is fetched and tested automatically, and rolled out by the owner.**
+//!  1. **A new CLI version is fetched, tested and rolled out automatically, above a floor.**
 //!     [`watch_pass`] asks the npm registry what the newest claude-code is, fills each
 //!     one the depot lacks in a namespace that sees no box, and tests it from the published entry
-//!     ([`test_cli`]). The cockpit then offers "Roll out", and nothing changes until it is pressed
+//!     ([`test_cli`]). The newest that passes is rolled out with no press ([`roll_forward`],
+//!     SKEIN-1617, the owner's A9 of 2026-12-09, which replaced "Roll out" for Claude Code); the
+//!     floor is `src/claude-code.version`. A Rust toolchain is still rolled out by the owner's press
 //!     ([`rollout`]).
 //!  2. **A box moves only when it is idle.** A rollout changes what the NEXT start binds. A running
 //!     box keeps the entry it started with (each entry is immutable) and is shown "restart to
@@ -825,12 +827,20 @@ pub fn typescript_entry() -> String {
     format!("typescript@{}", TYPESCRIPT_PIN.trim())
 }
 
-/// The floor of `runtime`, when it has one: claude-code does. `src/claude-code.version` is the
+/// The floor of `runtime`, when it has one: claude-code does. A component with a floor is one that
+/// [`rolls_out_by_itself`]. `src/claude-code.version` is the
 /// oldest version the fleet may run, the one CI checks the mod against; any newer version that
 /// passes the fleet's own check of the mod rolls out without a press (SKEIN-1617, the owner's
 /// decision A9 of 2026-12-09, option (a) of plan 4.4).
 pub fn pinned(runtime: &str) -> Option<&'static str> {
     (runtime == "claude").then(|| CLAUDE_CODE_PIN.trim())
+}
+
+/// **Does `component` roll out with no press** ([`roll_forward`]): Claude Code does, above its
+/// floor, so the cockpit offers it no "Roll out" and the route refuses one (SKEIN-1655). A Rust
+/// toolchain is rolled out by the owner's press.
+pub fn rolls_out_by_itself(component: &str) -> bool {
+    pinned(component).is_some()
 }
 
 /// A plain `major.minor.patch` as numbers, for ordering. `None` for anything
@@ -1372,9 +1382,12 @@ pub struct ComponentView {
     pub previous: Option<String>,
     /// The newest version upstream, for a CLI.
     pub upstream: Option<String>,
-    /// The oldest version that can be rolled out, for a CLI with a floor
-    /// (`src/claude-code.version`).
-    pub pinned: Option<String>,
+    /// The oldest version boxes may run, for a CLI with a floor (`src/claude-code.version`): the
+    /// one CI checks the mod against. Every newer version that passes rolls out by itself.
+    pub floor: Option<String>,
+    /// Whether this component rolls out with no press ([`rolls_out_by_itself`]); the cockpit then
+    /// offers no "Roll out" for it.
+    pub automatic: bool,
     pub entries: Vec<EntryView>,
     /// Running boxes still on another entry, which move when they are idle.
     pub waiting_to_restart: Vec<String>,
@@ -1434,7 +1447,8 @@ pub fn view() -> Vec<ComponentView> {
             current: rolled.map(|c| c.entry.clone()),
             previous: rolled.and_then(|c| c.previous.clone()),
             upstream: r.upstream.get(component).cloned(),
-            pinned: pinned(component).map(str::to_string),
+            floor: pinned(component).map(str::to_string),
+            automatic: rolls_out_by_itself(component),
             entries,
             waiting_to_restart: behind.remove(component).unwrap_or_default(),
         });
@@ -2287,6 +2301,36 @@ mod tests {
     /// restarting a box whose question waits on the owner (`asks-owner`), whose requests cannot be
     /// read (`owner-unread`), or which asked the owner between the reading and the press
     /// (`asks-at-press`).
+    /// **The cockpit's view names Claude Code's floor and says it rolls out by itself; a Rust
+    /// toolchain has no floor and is the owner's press** (SKEIN-1655).
+    ///
+    /// What would make it fail: `view` leaving `automatic` false for claude (the cockpit would
+    /// offer its "Roll out" again), setting it for rust (the toolchain's only press disappears),
+    /// or naming anything but `src/claude-code.version` as claude's floor.
+    #[test]
+    fn the_view_names_claudes_floor_and_offers_a_press_only_for_rust() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let seen: Vec<(String, Option<String>, bool)> = view()
+            .into_iter()
+            .map(|c| (c.component, c.floor, c.automatic))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "claude".to_string(),
+                    Some(CLAUDE_CODE_PIN.trim().to_string()),
+                    true
+                ),
+                (RUST.to_string(), None, false),
+            ]
+        );
+    }
+
     /// **The newest Claude Code at or above the floor that passes now is the one every box should
     /// be on; what is fetched and tested is the floor and anything newer, never older.**
     ///
