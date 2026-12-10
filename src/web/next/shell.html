@@ -8,6 +8,7 @@
 <style>
 <!-- include tokens.css -->
 <!-- include next.css -->
+<!-- include repo.css -->
 </style>
 </head>
 <body>
@@ -23,7 +24,7 @@
       <button type="button" class="navi" id="nav-inbox" data-place="inbox"><span class="t">Inbox</span><span class="count" id="inboxcount" hidden></span></button>
       <button type="button" class="navi" id="nav-fleet" data-place="fleet"><span class="t">Fleet</span><span class="dim" id="fleetnote" style="font-size:11px"></span></button>
     </nav>
-    <div class="rboxes"><span class="lab">Boxes</span></div>
+    <div class="rboxes"><span class="lab">Boxes</span><button type="button" class="kb" id="addrepobtn" title="Add a repo">+ Repo</button></div>
     <div class="rfilter"><input id="rfilter" type="search" placeholder="Filter boxes  /" aria-label="Filter boxes" autocomplete="off" spellcheck="false" /></div>
     <div id="railbody"></div>
     <div id="gauges" aria-label="The machine and the limits"></div>
@@ -50,6 +51,7 @@
           <span class="seg" id="fleetby" role="group" aria-label="Order the boxes"><button type="button" data-by="state" aria-pressed="true">By state</button><button type="button" data-by="repo" aria-pressed="false">By repo</button></span></div>
         <div class="pbody" id="fleetlist"></div>
       </section>
+      <section class="place" id="place-repo" aria-label="Repo"><div class="rpwrap" id="repopage"></div></section>
       <section class="place" id="place-settings" aria-label="Settings">
         <div class="phead"><h1>Settings</h1></div>
         <div class="pbody"><div class="note">Settings are not in the new cockpit yet. They are on <a href="/">the current cockpit</a>.</div></div>
@@ -94,6 +96,8 @@
 <!-- include box-transcript.js -->
 <!-- include box-rules.js -->
 <!-- include box-settings.js -->
+<!-- include repo.js -->
+<!-- include repo-add.js -->
 <!-- include palette.js -->
 <!-- include boot.js -->
 </script>
