@@ -65,11 +65,11 @@ pub(super) async fn api_upload_repo_folder(
         ".{}.part",
         at.file_name().unwrap_or_default().to_string_lossy()
     ));
+    // Written with `std::fs`, a chunk at a time between awaits: the server is built without
+    // tokio's file half, and each write is a few kilobytes to a local disk.
     let wrote: Result<u64, String> = async {
-        use tokio::io::AsyncWriteExt;
-        let mut file = tokio::fs::File::create(&part)
-            .await
-            .map_err(|e| format!("{rel}: {e}"))?;
+        use std::io::Write;
+        let mut file = std::fs::File::create(&part).map_err(|e| format!("{rel}: {e}"))?;
         let mut stream = body.into_data_stream();
         let mut total: u64 = 0;
         while let Some(chunk) = stream.next().await {
@@ -81,22 +81,18 @@ pub(super) async fn api_upload_repo_folder(
                     UPLOAD_CAP / (1024 * 1024)
                 ));
             }
-            file.write_all(&chunk)
-                .await
-                .map_err(|e| format!("{rel}: {e}"))?;
+            file.write_all(&chunk).map_err(|e| format!("{rel}: {e}"))?;
         }
-        file.flush().await.map_err(|e| format!("{rel}: {e}"))?;
+        file.flush().map_err(|e| format!("{rel}: {e}"))?;
         drop(file);
-        tokio::fs::rename(&part, &at)
-            .await
-            .map_err(|e| format!("{rel}: {e}"))?;
+        std::fs::rename(&part, &at).map_err(|e| format!("{rel}: {e}"))?;
         Ok(total)
     }
     .await;
     match wrote {
         Ok(bytes) => Json(serde_json::json!({ "ok": true, "bytes": bytes })).into_response(),
         Err(why) => {
-            let _ = tokio::fs::remove_file(&part).await;
+            let _ = std::fs::remove_file(&part);
             (StatusCode::BAD_REQUEST, why).into_response()
         }
     }
