@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  BOX_PANES, BOX_SETTING_WHEN, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
+  BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
 } from "../src/boxview.mjs";
 
@@ -22,7 +22,7 @@ test("a box has Agent, Shell, Files, Transcript and Rules, and a remembered tab 
 // them falls to `stale` in the rail's groups, so drawn through `railDot` and `labelOf` alone each
 // would read as a stopped box with its wire word.
 test("the header says starting, failed with its reason, compacting, and not reporting with its age", () => {
-  assert.deepEqual(head({ state: "starting" }), { dot: "work", word: "starting", tone: "work", detail: "" });
+  assert.deepEqual(head({ state: "starting" }), { dot: "work", word: "starting", tone: "work", detail: "", step: "", todo: "" });
   const failed = head({ state: "failed", failure: "sbx: no space left on device" });
   assert.equal(failed.word, "failed to start");
   assert.equal(failed.dot, "attn");
@@ -37,9 +37,43 @@ test("the header says starting, failed with its reason, compacting, and not repo
   assert.match(head({ state: "not-reporting", engine_seen: "" }).detail, /has not reported/);
 });
 
+// The start steps (`BoxView.start`, `fleet::StartView`): a start says which of the seven it is on,
+// and a failed one where it stopped and what that leaves to do, beside its reason. Fails on: the
+// step read from `step` (the wire key) rather than `doing`, `what_to_do` dropped, or a step drawn
+// before the first one (`start` null).
+test("a start says its step, and a failed one where it stopped and what to do", () => {
+  const clone = { step: "clone", doing: "Cloning the repo into the box", number: 3, of: 7 };
+  const starting = head({ state: "starting", start: clone });
+  assert.equal(starting.step, "Step 3 of 7: Cloning the repo into the box");
+  assert.equal(starting.todo, "");
+  const failed = head({
+    state: "failed", failure: "git clone: branch nope not found",
+    start: { ...clone, what_to_do: "The clone did not finish. Check that the branch exists." },
+  });
+  assert.equal(failed.detail, "git clone: branch nope not found");
+  assert.equal(failed.step, "Stopped at step 3 of 7: Cloning the repo into the box");
+  assert.equal(failed.todo, "The clone did not finish. Check that the branch exists.");
+  assert.equal(head({ state: "failed", failure: "x", start: null }).step, "");
+  assert.equal(head({ state: "starting", start: null }).step, "");
+});
+
+// The rail's and the Fleet page's words for the same states, from the one definition.
+test("the rail's note and the Fleet page's line for the engine's states", () => {
+  const e = box => boxEngineState(box, NOW);
+  assert.equal(e({ state: "working" }), null, "a state the groups know is theirs");
+  const clone = { step: "clone", doing: "Cloning the repo into the box", number: 3, of: 7 };
+  assert.deepEqual([e({ state: "starting", start: clone }).note, e({ state: "starting", start: clone }).doing],
+    ["step 3 of 7", "Step 3 of 7: Cloning the repo into the box"]);
+  assert.equal(e({ state: "starting" }).note, "starting");
+  assert.deepEqual([e({ state: "failed", failure: "no space" }).note, e({ state: "failed", failure: "no space" }).doing], ["failed", "no space"]);
+  const quiet = e({ state: "not-reporting", engine_seen: "2026-12-10T11:56:00Z" });
+  assert.deepEqual([quiet.note, quiet.doing], ["quiet 4 min", "Its agent last reported 4 min ago"]);
+  assert.deepEqual([e({ state: "failed" }).group, e({ state: "starting" }).group, quiet.group], ["error", "working", "idle"]);
+});
+
 test("every other state is the rail's word and dot", () => {
-  assert.deepEqual(head({ state: "needs-input" }), { dot: "wait", word: "needs you", tone: "wait", detail: "" });
-  assert.deepEqual(head({ state: "working" }), { dot: "work", word: "working", tone: "", detail: "" });
+  assert.deepEqual(head({ state: "needs-input" }), { dot: "wait", word: "needs you", tone: "wait", detail: "", step: "", todo: "" });
+  assert.deepEqual(head({ state: "working" }), { dot: "work", word: "working", tone: "", detail: "", step: "", todo: "" });
   assert.equal(head({ state: "stale" }).dot, "stop");
 });
 

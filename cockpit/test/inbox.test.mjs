@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  inboxAnswers, inboxAnsweredToday, inboxDecided, inboxItems, inboxKeyFor, inboxRecord, inboxReply, inboxSentence, inboxStep,
-  inboxSteps,
+  inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord,
+  inboxReply, inboxSentence, inboxStep, inboxSteps,
 } from "../src/inbox.mjs";
 
 // Rows spelled the way `queue::Row` serialises them.
@@ -187,4 +187,69 @@ test("earlier answers are every decision with a time, newest first", () => {
     ],
   });
   assert.deepEqual(got.map(x => x.what), ["Dismissed", 'Answered "No"']);
+});
+
+// A permission prompt, spelled as `queue::Row` with its `PermissionRef` (SKEIN-1592).
+const RULES = [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "Bash", ruleContent: "git push:*" }] }];
+const prompt = (extra = {}) => row("permission", {
+  name: "web-two", id: "toolu_01", headline: "Bash: git push origin main", asked: "2026-12-09T10:00:00Z",
+  permission: { tool: "Bash", input: { command: "git push origin main", description: "push" }, rules: RULES,
+    rule_lines: ["allow Bash(git push:*)"], agent: "" },
+  ...extra,
+});
+
+// What would make it fail: the prompt's row dropped (it was, before this: `permission` was no kind
+// the Inbox knew), the box's own terminal-only row for the same ask kept beside it, or a prompt
+// with nothing to echo back offered at all.
+test("a permission prompt is one item, and the box's terminal-only row for it is left out", () => {
+  const items = inboxItems([
+    row("box", { name: "web-two", blocked: "permission", headline: "Run: git push" }),
+    prompt(),
+    row("box", { name: "web-three", blocked: "permission", headline: "Run: rm" }),
+    prompt({ name: "web-four", id: "toolu_02", permission: undefined }),
+  ]);
+  assert.deepEqual(items.map(i => [i.source, i.tag, i.box]), [
+    ["permission", "Permission", "web-two"],
+    ["box", "Permission", "web-three"],
+  ]);
+  assert.equal(items[0].text, "Bash: git push origin main");
+});
+
+// What would make it fail: the answer sent with the tool, input or rules rebuilt or trimmed (the
+// route refuses any that differ from the ask), the id or box in the wrong place, "Always allow"
+// offered with no rule to save or not saying what it saves.
+test("a permission prompt is answered with what it showed, and always only when there is a rule to save", () => {
+  const item = inboxItems([prompt()])[0];
+  const a = inboxAnswers(item, null);
+  assert.deepEqual(a.choices.map(c => c.label), ["Allow", "Always allow", "Deny"]);
+  assert.match(a.choices[1].note, /allow Bash\(git push:\*\)/);
+  for (const [i, decision] of [[0, "allow"], [1, "always"], [2, "deny"]]) {
+    assert.deepEqual(a.choices[i].send, {
+      url: "/api/fleet/permissions/toolu_01", method: "POST",
+      body: { box: "web-two", tool: "Bash", input: { command: "git push origin main", description: "push" }, rules: RULES, decision },
+    });
+  }
+  const none = inboxItems([prompt({ permission: { tool: "Read", input: { file_path: "/etc/hosts" }, rules: [], rule_lines: [], agent: "explore" } })])[0];
+  assert.deepEqual(inboxAnswers(none, null).choices.map(c => c.label), ["Allow", "Deny"]);
+  assert.deepEqual(inboxPermission(none), { tool: "Read", what: "/etc/hosts", agent: "explore", saves: [] });
+  assert.deepEqual(inboxPermission(item).saves, ["allow Bash(git push:*)"]);
+  const odd = inboxItems([prompt({ permission: { tool: "mcp__x", input: { a: 1 }, rules: [], rule_lines: [], agent: "" } })])[0];
+  assert.equal(inboxPermission(odd).what, '{\n  "a": 1\n}');
+});
+
+// SKEIN-1638: which identity a repository belongs to reaches the Inbox as the `gitgate` check
+// failing. What would make it fail: it drawn as a failed check (a fault, in red) under the check's
+// wire name, or scoping's own failure ("ON but nothing is scoped") taken for the question.
+test("a repository's identity question reads as a question, not a failed check", () => {
+  const asked = row("setup", {
+    name: "gitgate", repo: "",
+    headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose on its card under Settings → Repositories, by giving it a token of the identity it belongs to",
+    fix: "on the repository's card under Settings → Repositories, give it a token of the identity it belongs to",
+  });
+  const unusable = row("setup", { name: "gitgate", headline: "ON but nothing is scoped, so every box holds the identity token: no App", fix: "Settings" });
+  const [q, fault] = inboxItems([asked, unusable]);
+  assert.deepEqual([q.tag, q.bad, q.check], ["Choose an identity", false, "GitHub identity"]);
+  assert.match(q.text, /acts for it\. Choose on its card .* belongs to\.$/);
+  assert.deepEqual([fault.tag, fault.bad, fault.check], ["Failed check", true, "gitgate"]);
+  assert.equal(inboxIdentityQuestion(row("setup", { name: "login", headline: "identity" })), false);
 });

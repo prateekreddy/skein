@@ -20,6 +20,8 @@
 // - `showFiles` asking without `scope=box`: "Files opens the whole box at its checkout".
 // - `boxSettingWrite("disk")` sending the identity's body too: "a changed setting is saved alone".
 // - `boxHeadState` handing `failed` to `railDot`/`labelOf`: "a failed start says so, with its reason".
+// - box.js not drawing `step`/`todo` (the start-step lines): "a start says which step it is on" and
+//   "a failed start says where it stopped and what to do".
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
@@ -274,6 +276,23 @@ const headSays = async (over, want, detail) => {
 await check("a box being started says starting", () => headSays({ state: "starting" }, "starting"));
 await check("a failed start says so, with its reason", () =>
   headSays({ state: "failed", failure: "sbx: no space left on device" }, "failed to start", /no space left on device/));
+// `BoxView.start`, as `fleet::StartStep::view` spells it.
+const CLONE = { step: "clone", doing: "Cloning the repo into the box", number: 3, of: 7 };
+await check("a start says which step it is on", async () => {
+  await headSays({ state: "starting", start: CLONE }, "starting");
+  if (!(await until(async () => (await page.locator("#boxstep").count()) === 1))) throw new Error(`no step line: ${JSON.stringify(await text("#boxhead"))}`);
+  const step = await text("#boxstep");
+  if (step !== "Step 3 of 7: Cloning the repo into the box") throw new Error(`the step reads ${JSON.stringify(step)}`);
+});
+await check("a failed start says where it stopped and what to do, beside its reason", async () => {
+  const todo = "The clone did not finish. Check that the branch exists and the repo can be reached, then start it again.";
+  await headSays({ state: "failed", failure: "git clone: Remote branch nope not found", start: { ...CLONE, what_to_do: todo } },
+    "failed to start", /Remote branch nope not found/);
+  if (!(await until(async () => (await page.locator("#boxtodo").count()) === 1))) throw new Error(`no what-to-do line: ${JSON.stringify(await text("#boxhead"))}`);
+  const step = await text("#boxstep");
+  if (step !== "Stopped at step 3 of 7: Cloning the repo into the box") throw new Error(`the step reads ${JSON.stringify(step)}`);
+  if (await text("#boxtodo") !== todo) throw new Error(`what to do reads ${JSON.stringify(await text("#boxtodo"))}`);
+});
 await check("a compacting box says compacting", () => headSays({ state: "compacting" }, "compacting", /summarised/));
 await check("a box whose engine went quiet says not reporting, and for how long", () =>
   headSays({ state: "not-reporting", engine_seen: new Date(Date.now() - 7 * 60000).toISOString() }, "not reporting", /last reported 7 min ago/));

@@ -11,8 +11,8 @@
 // reading missed has no row there, and both draw an empty cell: zero would say "measured, idle".
 //
 // The drawn screen is ~/shared/skein-notes/product-review/ux/sketch-source/fleet.mjs. Its machines
-// list and its pass/fail on a finished job have nothing to read yet: there is one machine, and the
-// queue does not keep a job's exit status. So neither is drawn rather than drawn from nothing.
+// list has nothing to read yet, since there is one machine, so it is not drawn rather than drawn
+// from nothing. A finished job's pass or fail is its exit status (`fleetEnd`).
 //
 // Leaf functions only (cockpit/build.mjs concatenates this file into the page's one script):
 // `groupOf` and `labelOf` are the caller's to pass. Every name here starts with `fleet` or `fl`,
@@ -74,16 +74,23 @@ export function fleetSummary(boxes, res) {
 // then what is quiet, then stopped.
 const FLEET_STATE_ORDER = ["error", "attn", "waiting", "working", "done", "ended", "idle", "stale"];
 
+// The colour each group's state word is drawn in.
+const FLEET_TONES = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
+
 // One row per box, from `/api/boxes` joined with `/api/fleet/load` by name, in `by` order
 // ("state" or "repo"; ties by name). `res` is `/api/fleet/resources`, the denominators for memory
 // and for a disk with no share of its own. Each usage cell is `{ text, pct, hint }`, or null when
-// nothing measured it.
-export function fleetRows(boxes, loads, res, { groupOf, labelOf, by = "state" } = {}) {
+// nothing measured it. `engineState` is boxview.mjs's `boxEngineState`, the caller's to pass: a
+// starting, failed or quiet box is said as what it is (`label`, `doing`, and `hint`, the step a start
+// is on or stopped at and what to do), sorted with what it means, and measured, since it is up.
+// `now` ages a quiet box's engine, in milliseconds since the epoch.
+export function fleetRows(boxes, loads, res, { groupOf, labelOf, engineState, now = 0, by = "state" } = {}) {
   const r = res || {};
   const byName = new Map((Array.isArray(loads) ? loads : []).map(l => [l.name, l]));
   const memOf = r.workload_max > 0 ? r.workload_max : r.mem_total;
   const rows = (Array.isArray(boxes) ? boxes : []).map(b => {
-    const g = groupOf(b.state);
+    const e = engineState ? engineState(b, now) : null;
+    const g = e ? e.group : groupOf(b.state);
     const l = byName.get(b.name);
     const stopped = g === "stale" || !l;
     const cpu = l && flNum(l.cores) ? {
@@ -109,8 +116,10 @@ export function fleetRows(boxes, loads, res, { groupOf, labelOf, by = "state" } 
       repo: b.repo || "",
       where: [b.repo, b.branch].filter(Boolean).join(" · "),
       group: g,
-      label: g === "stale" ? "stopped" : labelOf(b.state),
-      doing: b.task || b.headline || "",
+      label: e ? e.word : g === "stale" ? "stopped" : labelOf(b.state),
+      tone: e ? ({ dim: "stop" }[e.tone] || e.tone) : FLEET_TONES[g] || "",
+      doing: (e && e.doing) || b.task || b.headline || "",
+      hint: e ? [e.step, e.todo].filter(Boolean).join(". ") : "",
       cpu: stopped ? null : cpu,
       mem: stopped ? null : mem,
       disk,
@@ -140,13 +149,24 @@ const flOrdinal = n => {
 };
 const flCores = n => (n === 1 ? "1 core" : `${n | 0} cores`);
 
-// What a finished job's state means to the owner. The queue keeps how a job ended, not whether its
-// command passed, so "ended" is all it can say of a job that ran to the end.
+// What a finished job's state means to the owner. A job that ran to the end carries the status its
+// command exited with (`exit`, SKEIN-1633), so it passed or failed; one whose wrapper did not say
+// only "ended".
 const FLEET_ENDS = { done: "Ended", stopped: "Stopped by you", cancelled: "Cancelled", gone: "Gone" };
+
+// How a finished job ended, in words, and its colour: `pass`, `fail` or "".
+export function fleetEnd(j) {
+  if (j && j.state === "done" && Number.isInteger(j.exit)) {
+    return j.exit === 0 ? { word: "Passed", tone: "pass" } : { word: `Failed (exit ${j.exit})`, tone: "fail" };
+  }
+  return { word: FLEET_ENDS[j && j.state] || String((j && j.state) || "Ended"), tone: "" };
+}
 
 // The heavy-jobs column from `/api/fleet/jobs`: `{ head, running, waiting, finished, stale }`, each
 // line `{ key, box, id, cmd, command, where, line, first, ago }`. `first` is the waiting job's
-// place ("1st"), drawn in the colour of waiting; `ago` is a finished job's "14 min ago".
+// place ("1st"), drawn in the colour of waiting; `ago` is a finished job's "14 min ago". A finished
+// line also has `end`, how it ended ("Passed", "Failed (exit 2)"), its `tone`, and `rest`, the line
+// after it, so the page can colour the one word.
 export function fleetJobs(view) {
   const v = view && typeof view === "object" ? view : {};
   const jobs = Array.isArray(v.jobs) ? v.jobs : [];
@@ -184,12 +204,16 @@ export function fleetJobs(view) {
     return { ...line(j), line: parts.join(" · "), first: j.position ? flOrdinal(j.position) : "", ago: "" };
   });
   const finished = (Array.isArray(v.finished) ? v.finished : []).map(j => {
-    const parts = [FLEET_ENDS[j.state] || j.state];
+    const end = fleetEnd(j);
+    const parts = [];
     const u = j.used && typeof j.used === "object" ? j.used : null;
     parts.push(`${flCores(j.granted_cores || j.cores)} asked` + (u && flNum(u.avg_cores) ? `, ${u.avg_cores.toFixed(1)} used` : ""));
     if (u && u.peak_mem_mib > 0) parts.push(`${fleetGb(u.peak_mem_mib)} GB`);
     parts.push(fleetSpan(j.secs));
-    return { ...line(j), line: parts.join(" · "), first: "", ago: flNum(j.ended_secs) ? `${fleetSpan(j.ended_secs)} ago` : "" };
+    return {
+      ...line(j), end: end.word, tone: end.tone, rest: parts.join(" · "), line: [end.word, ...parts].join(" · "), first: "",
+      ago: flNum(j.ended_secs) ? `${fleetSpan(j.ended_secs)} ago` : "",
+    };
   });
   const head = v.cores > 0 ? `${v.granted | 0} of ${v.cores} cores granted` + (v.lent | 0 ? `, ${v.lent | 0} lent` : "") : "";
   return { head, running, waiting, finished, stale: v.running === false };

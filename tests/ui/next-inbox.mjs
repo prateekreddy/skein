@@ -15,6 +15,12 @@
 //
 // See the "What would make this fail" line on each.
 //
+// The permission prompts and the identity question at the end are faked in the BROWSER: a prompt is
+// offered only while the box's engine is beating with the session that filed it
+// (`permask::fleet_prompts`), and the identity question needs repos added against GitHub. Their
+// rows' shape is the Rust tests' (`queue::tests::a_permission_prompt_is_one_row_with_what_its_answer_echoes`);
+// what is under test here is what the PAGE draws and sends.
+//
 //   node tests/ui/next-inbox.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -266,6 +272,91 @@ await check("with nothing waiting the Inbox says so, with what was answered toda
   }
   if (await page.locator("#inboxcount").isVisible()) throw new Error("the rail still shows a count");
   if (await page.title() !== "skein") throw new Error(`the tab is titled ${await page.title()}`);
+});
+
+console.log("\npermission prompts and the identity question");
+// `queue::Row`s as the server spells them, with the box's own terminal-only row for the same ask.
+const RULES = [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "Bash", ruleContent: "git push:*" }] }];
+const PUSH = {
+  source: "permission", need: "you", repo: "alpha", name: BOX, id: "toolu_01push", headline: "git push origin main",
+  state: "waiting", waiting_secs: 40, url: `/#box=${BOX}`, asked: ASKED,
+  permission: { tool: "Bash", input: { command: "git push origin main", description: "Push <b>the</b> branch" }, rules: RULES,
+    rule_lines: ["allow Bash(git push:*)"], agent: "" },
+};
+const READ = {
+  ...PUSH, id: "toolu_02read", headline: "/etc/shadow", waiting_secs: 20,
+  permission: { tool: "Read", input: { file_path: "/etc/shadow" }, rules: [], rule_lines: [], agent: "explore" },
+};
+const IDENTITY = {
+  source: "setup", need: "you", repo: "", name: "gitgate", state: "unsatisfied", url: "/#health",
+  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose on its card under Settings → Repositories, by giving it a token of the identity it belongs to",
+  fix: "on the repository's card under Settings → Repositories, give it a token of the identity it belongs to",
+};
+let fakeQueue = [{ source: "box", need: "you", repo: "alpha", name: BOX, headline: "Bash: git push", state: "needs-input", blocked: "permission", url: "" }, PUSH, READ, IDENTITY];
+const answers = [];
+let refuse = "";
+await page.route("**/api/queue", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ waiting: fakeQueue }) }));
+await page.route("**/api/fleet/permissions/*", async route => {
+  const req = route.request();
+  answers.push({ path: new URL(req.url()).pathname, method: req.method(), body: JSON.parse(req.postData() || "null") });
+  if (refuse) return route.fulfill({ status: 400, contentType: "text/plain", body: refuse });
+  const id = decodeURIComponent(new URL(req.url()).pathname.split("/").pop());
+  fakeQueue = fakeQueue.filter(r => r.id !== id);
+  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id, decided: new Date().toISOString() }) });
+});
+await page.evaluate(() => loadQueue());
+// What would make this fail: `permission` rows dropped (no kind the Inbox knew), the box's own
+// terminal-only row for the same ask kept beside the prompt's, or the identity question drawn as
+// a failed check in red under its wire name.
+await check("a permission prompt is one item, and the identity question reads as a question", async () => {
+  if (!(await until(async () => (await rows()).length === 3))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const tags = await page.locator("#inboxlist .qrow .tag").allInnerTexts();
+  if (JSON.stringify(tags.map(t => t.toLowerCase())) !== JSON.stringify(["permission", "permission", "choose an identity"])) throw new Error(`tags: ${JSON.stringify(tags)}`);
+  const q = page.locator("#inboxlist .qrow").nth(2);
+  if (await q.locator(".tag.bad").count()) throw new Error("the identity question is drawn as a fault");
+  if (await q.locator(".from").innerText() !== "GitHub identity") throw new Error(`it is from ${JSON.stringify(await q.locator(".from").innerText())}`);
+  const text = await q.locator(".qtext").innerText();
+  if (!text.startsWith("alice and acme-bot can each reach acme/web") || !text.endsWith("belongs to.")) throw new Error(`it reads ${JSON.stringify(text)}`);
+});
+// What would make this fail: the input not shown, or shown with the box's markup rendered; the
+// rule "Always allow" saves not shown, or Always offered for a prompt with no rule to save.
+await check("a prompt shows what it would run and what Always allow would save", async () => {
+  await page.locator("#inboxlist .qrow").first().click();
+  if (!(await until(async () => (await detail.locator(".opt").count()) === 3))) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
+  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  if (JSON.stringify(labels) !== JSON.stringify(["1 Allow", "2 Always allow", "3 Deny"])) throw new Error(`labels: ${JSON.stringify(labels)}`);
+  if (await detail.locator(".idinput").innerText() !== "git push origin main") throw new Error(`input: ${await detail.locator(".idinput").innerText()}`);
+  if (await detail.locator(".idsaves code").innerText() !== "allow Bash(git push:*)") throw new Error("the saved rule is not shown");
+  await page.locator("#inboxlist .qrow").nth(1).click();
+  if (!(await until(async () => (await detail.locator(".opt").count()) === 2))) throw new Error(`a prompt with no rule offers ${await detail.locator(".opt").count()} answers`);
+  if (await detail.locator(".idsaves").count()) throw new Error("a prompt with no rule says what Always would save");
+  // `.lab` is drawn in capitals, which innerText reports.
+  const asker = (await detail.locator(".idperm .lab").innerText()).toLowerCase();
+  if (asker !== "read · asked by its subagent explore") throw new Error(`the prompt is labelled ${JSON.stringify(asker)}`);
+});
+// What would make this fail: the route's 400 swallowed, or shown as a bare status rather than the
+// server's reason.
+await check("a refused answer says the server's reason on the item", async () => {
+  refuse = "the terminal answered toolu_02read first";
+  await detail.locator(".opt", { hasText: "Deny" }).click();
+  if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("no refusal shown");
+  if (await detail.locator(".idsaid").innerText() !== refuse) throw new Error(`said: ${await detail.locator(".idsaid").innerText()}`);
+  const a = answers[answers.length - 1];
+  if (a.path !== "/api/fleet/permissions/toolu_02read" || a.body.decision !== "deny") throw new Error(`sent ${JSON.stringify(a)}`);
+  refuse = "";
+});
+// What would make this fail: the tool, input or rules rebuilt rather than echoed (the route
+// refuses any that differ from the ask), the box or id in the wrong place, or the answered prompt
+// left in the list.
+await check("Always allow sends back what the prompt showed, and the prompt leaves the list", async () => {
+  await page.locator("#inboxlist .qrow").first().click();
+  await until(async () => (await detail.locator(".opt").count()) === 3);
+  await detail.locator(".opt", { hasText: "Always allow" }).click();
+  if (!(await until(() => answers.length === 2))) throw new Error(`${answers.length} answers sent`);
+  const want = { path: "/api/fleet/permissions/toolu_01push", method: "POST",
+    body: { box: BOX, tool: "Bash", input: PUSH.permission.input, rules: RULES, decision: "always" } };
+  if (JSON.stringify(answers[1]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[1])}`);
+  if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 
 await check("the page raised no errors", () => {

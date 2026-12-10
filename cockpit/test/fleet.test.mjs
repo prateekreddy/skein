@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fleetCpuGauge, fleetGb, fleetJobs, fleetRows, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { fleetCpuGauge, fleetEnd, fleetGb, fleetJobs, fleetRows, fleetSpan, fleetSummary } from "../src/fleet.mjs";
+import { boxEngineState } from "../src/boxview.mjs";
 import { groupOf, labelOf } from "../src/groups.mjs";
 
 const GIB = 1073741824;
@@ -112,4 +113,55 @@ test("the heavy jobs column says what runs, when each waiting job starts, and wh
   assert.equal(j.stale, false);
   assert.equal(fleetJobs({ running: false }).stale, true);
   assert.deepEqual(fleetJobs(null), { head: "", running: [], waiting: [], finished: [], stale: false });
+});
+
+// SKEIN-1633's exit status on a finished job. Fails on: a done job with an exit read as "Ended", a
+// non-zero exit read as passed, the exit believed on a stopped job, or a done job without one
+// claimed to have passed.
+test("a finished job says whether it passed, failed with its exit, was stopped, or only ended", () => {
+  const ended = fin => fleetJobs({ finished: fin.map((f, i) => ({ box: "b", id: `j${i}`, cores: 1, secs: 5, ...f })) })
+    .finished.map(r => [r.end, r.tone, r.line.split(" · ")[0]]);
+  assert.deepEqual(ended([
+    { state: "done", exit: 0 },
+    { state: "done", exit: 2 },
+    { state: "stopped" },
+    { state: "stopped", exit: 0 },
+    { state: "done" },
+  ]), [
+    ["Passed", "pass", "Passed"],
+    ["Failed (exit 2)", "fail", "Failed (exit 2)"],
+    ["Stopped by you", "", "Stopped by you"],
+    ["Stopped by you", "", "Stopped by you"],
+    ["Ended", "", "Ended"],
+  ]);
+  const one = fleetJobs({ finished: [{ box: "b", id: "j", state: "done", exit: 101, cores: 2, secs: 65 }] }).finished[0];
+  assert.equal(one.rest, "2 cores asked · 1 min");
+  assert.equal(fleetEnd({ state: "cancelled" }).word, "Cancelled");
+});
+
+// SKEIN-1629 on the Fleet page. Each of these falls to `stale` in the groups, so without
+// `engineState` a failed start sorted last as "stopped" with its figures blanked. Fails on: the
+// row's word, doing or hint not read from `boxEngineState`, a failed box not sorted with what needs
+// you, or a starting box's measured figures blanked as if it were stopped.
+test("a starting, failed or quiet box is said as what it is, sorted by what it means, and measured", () => {
+  const NOW = Date.parse("2026-12-10T12:00:00Z");
+  const clone = { step: "clone", doing: "Cloning the repo into the box", number: 3, of: 7 };
+  const rows = fleetRows([
+    ...boxes,
+    { name: "new", repo: "web", state: "starting", start: clone },
+    { name: "broke", repo: "web", state: "failed", failure: "no space left on device",
+      start: { ...clone, what_to_do: "Check that the branch exists, then start it again." } },
+    { name: "hush", repo: "api", state: "not-reporting", engine_seen: "2026-12-10T11:56:00Z" },
+  ], [...loads, { name: "new", cores: 1.5, mem_anon: GIB, mem_cache: 0, pids: 4, disk_mb: 0, disk_limit_mb: null }],
+  res, { groupOf, labelOf, engineState: boxEngineState, now: NOW });
+  assert.deepEqual(rows.map(r => r.name), ["broke", "asks", "busy", "new", "quiet", "hush", "gone"]);
+  const by = n => rows.find(r => r.name === n);
+  assert.deepEqual([by("broke").label, by("broke").tone, by("broke").doing],
+    ["failed to start", "attn", "no space left on device"]);
+  assert.equal(by("broke").hint, "Stopped at step 3 of 7: Cloning the repo into the box. Check that the branch exists, then start it again.");
+  assert.deepEqual([by("new").label, by("new").doing, by("new").cpu && by("new").cpu.text],
+    ["starting", "Step 3 of 7: Cloning the repo into the box", "1.5"]);
+  assert.deepEqual([by("hush").label, by("hush").tone, by("hush").doing],
+    ["not reporting", "stop", "Its agent last reported 4 min ago"]);
+  assert.deepEqual([by("gone").label, by("busy").tone, by("busy").hint], ["stopped", "work", ""]);
 });
