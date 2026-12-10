@@ -139,8 +139,9 @@ test('/skein-rule records a rule in the box log, lists it with its id, and the n
   expect(w.files.has(OWNER_RULES)).toBe(false)
 })
 
-// Watched: with the box's log replayed after the owner's, o-1 read "force-push is fine" and the
-// forged o-9 was listed.
+// Watched: with the `a-` check on a box's add removed, the forged o-9 was listed as set in the box.
+// The edit of o-1 is refused by the order of the replay (the owner's rules exist only after the
+// box's records), which src/box_rules.rs `fold` shares; that order was not sabotaged here.
 test("nothing in the box's own log changes a rule the owner set", async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
   mock.clock(on, { now: NOW })
