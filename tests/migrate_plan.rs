@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{have, skip, Scratch};
+use common::{have, roomy_disk, skip, Scratch};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::fs;
@@ -120,6 +120,9 @@ fn plan(fx: &Fixture) -> Output {
         .current_dir(&fx.base)
         .env("SKEIN_HOME", &fx.home)
         .env("SKEIN_FLEET_ROOT", &fx.root)
+        // The free space the verdict weighs is pinned, or "does not fit" on a nearly full machine
+        // replaces the "cannot say" a test here asserts (SKEIN-1632).
+        .env(roomy_disk().0, roomy_disk().1)
         .env(
             "PATH",
             format!("{}:{}", fx.bin.display(), std::env::var("PATH").unwrap()),
@@ -351,7 +354,10 @@ fn a_size_that_cannot_be_read_is_unknown_and_never_zero() {
     let said = stdout(&out);
     let line = said.lines().find(|l| l.contains("no-tree-dir:")).unwrap();
     assert!(line.contains("unknown (at least"), "{line}");
-    assert!(said.contains("cannot say, because"), "{said}");
+    assert!(
+        said.contains("cannot say, because some sizes are unknown"),
+        "{said}"
+    );
 }
 
 /// Fails if the plan writes, touches or removes anything under the fixture.

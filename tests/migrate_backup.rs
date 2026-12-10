@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{have, skip, Scratch};
+use common::{have, roomy_disk, skip, Scratch};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -55,6 +55,9 @@ impl Fixture {
             .current_dir(&self.base)
             .env("SKEIN_HOME", &self.home)
             .env("SKEIN_FLEET_ROOT", &self.root)
+            // send's 10 GB floor, seal's and receive's room, all weighed against a pinned disk
+            // rather than this machine's (SKEIN-1632).
+            .env(roomy_disk().0, roomy_disk().1)
             .env(
                 "PATH",
                 format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()),
@@ -221,24 +224,6 @@ fn usable() -> bool {
         .is_ok_and(|o| o.status.success());
     if !works {
         skip("bwrap cannot make a namespace here");
-        return false;
-    }
-    let free = Command::new("df")
-        .args(["-Pk", "."])
-        .output()
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .nth(1)?
-                .split_whitespace()
-                .nth(3)?
-                .parse::<u64>()
-                .ok()
-        })
-        .unwrap_or(0);
-    if free < 11 * 1024 * 1024 {
-        skip("send holds a 10 GB floor on the fleet's own disk, and this disk has less free");
         return false;
     }
     true
@@ -1008,6 +993,7 @@ fn only_a_dead_unseals_temp_is_removed() {
         .current_dir(&fx.base)
         .env("SKEIN_HOME", &fx.home)
         .env("SKEIN_FLEET_ROOT", &fx.root)
+        .env(roomy_disk().0, roomy_disk().1)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -1355,6 +1341,7 @@ fn neither_plaintext_nor_passphrase_is_in_the_sealed_file_or_argv() {
         .current_dir(&fx.base)
         .env("SKEIN_HOME", &fx.home)
         .env("SKEIN_FLEET_ROOT", &fx.root)
+        .env(roomy_disk().0, roomy_disk().1)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1570,6 +1557,7 @@ impl Terminal {
         command.cwd(&fx.base);
         command.env("SKEIN_HOME", &fx.home);
         command.env("SKEIN_FLEET_ROOT", &fx.root);
+        command.env(roomy_disk().0, roomy_disk().1);
         let child = pair.slave.spawn_command(command).unwrap();
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().unwrap();
@@ -1737,6 +1725,7 @@ fn an_interrupted_unseal_removes_its_temp() {
         .current_dir(&fx.base)
         .env("SKEIN_HOME", &fx.home)
         .env("SKEIN_FLEET_ROOT", &fx.root)
+        .env(roomy_disk().0, roomy_disk().1)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

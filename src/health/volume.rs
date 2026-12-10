@@ -41,6 +41,16 @@ pub(crate) fn parse_df(path: &str, out: &str) -> Option<VolumeDisk> {
 pub(crate) fn volume_disk() -> Option<VolumeDisk> {
     let home = crate::config::skein_home();
     let path = home.to_string_lossy();
+    // A test's `$SKEIN_HOME` is a temp directory on the real disk, so without this its verdict is
+    // how full the machine running it is (SKEIN-1632).
+    if let Some((total, used, avail)) = crate::util::test_disk() {
+        return Some(VolumeDisk {
+            path: path.into_owned(),
+            total,
+            used,
+            avail,
+        });
+    }
     let (out, _, code) = crate::util::run_capture("df", &["-Pm", &path]).ok()?;
     if code != 0 {
         return None;
@@ -175,6 +185,43 @@ mod tests {
         );
         assert_eq!(parse_df("/x", "Filesystem 1048576-blocks\n"), None);
         assert_eq!(parse_df("/x", ""), None);
+    }
+
+    /// **A pinned disk is what every reading answers with** (SKEIN-1632): the volume's, read here
+    /// in-process, and the shell spelling the fleet's resource script runs, through the same
+    /// `df -Pm` parser. A pin that does not read is refused rather than replaced by the real disk.
+    ///
+    /// What would make it fail: `volume_disk` running `df` regardless of the pin, `df_pm` printing
+    /// lines the parser reads differently, or a malformed pin falling back to the machine's disk.
+    #[test]
+    fn a_pinned_disk_is_what_the_disk_readings_answer_with() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set(crate::util::TEST_DISK, "1000 950 40");
+        let path = home.to_string_lossy().into_owned();
+        let pinned = VolumeDisk {
+            path: path.clone(),
+            total: 1000,
+            used: 950,
+            avail: 40,
+        };
+        assert_eq!(volume_disk(), Some(pinned.clone()));
+
+        let out = std::process::Command::new("sh")
+            .args(["-c", &crate::util::df_pm(&path)])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            parse_df(&path, &String::from_utf8_lossy(&out.stdout)),
+            Some(pinned)
+        );
+
+        env.set(crate::util::TEST_DISK, "lots");
+        let refused = std::panic::catch_unwind(volume_disk);
+        assert!(refused.is_err(), "a pin that does not read fell back to df");
     }
 
     /// Who is over, measured against each box's own allowance, most over first. What would make it
