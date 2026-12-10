@@ -17,8 +17,10 @@
 //!     directory, or (for a kind that declares them) a relative link that stays inside its entry.
 //!   * **The publish**, [`publish`]: files made read-only, then one `renameat2(RENAME_NOREPLACE)`
 //!     per entry, so a box sees an entry whole or not at all and a published entry never changes.
-//!   * **The clean**, [`remove_unused`]: removing entries is offered and confirmed, never automatic,
-//!     and every name is checked again, at the moment of removal, against what is in use.
+//!   * **The clean**, [`remove_unused`]: removing entries is offered and confirmed, or, for the one
+//!     kind fetched on skein's own clock, chosen by that kind's rule (`fleet::versions`,
+//!     SKEIN-1656), and every name is checked again, at the moment of removal, against what is in
+//!     use.
 //!
 //! Which entry a box uses, and when that changes, is not this module's business: that is the
 //! kind's (`fleet::versions` for agent CLIs and Rust toolchains). This module only guarantees that
@@ -480,7 +482,7 @@ pub struct Cleaned {
 /// `kept` is the kind's own answer to "what must stay": every entry a box uses, and whatever the
 /// kind keeps besides (the current version, the one for rollback). `Err` from it means it cannot
 /// say, and then nothing is removed at all. Every name must still be removable, or nothing is: the
-/// person confirmed a list, and a list that changed is not the one they confirmed. Each entry is
+/// person (or the kind's own rule) chose a list, and a list that changed is not the one chosen. Each entry is
 /// renamed out of the kind's directory first, so a box starting now finds it whole or gone.
 pub fn remove_unused(
     kind: &Kind,
