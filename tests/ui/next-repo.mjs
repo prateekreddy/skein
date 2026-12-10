@@ -30,14 +30,13 @@
 //   for one the App reached".
 // - repo-add.js clearing `AR.made` on a failed clone: "a failed clone says why, and carrying on does
 //   not make the repository twice".
-// - `addRepoLocalTarget` without its name check: "a repo only on this machine is armed by a name the
-//   server takes, and a copy by a git URL".
-// - `addRepoLocalBody` also sending the dialog's identity: "adding it empty sends `local` and no
-//   identity, the server makes it, and its first box is made" (the server's 400 is the step's words).
 // - `addRepoFolderFiles` keeping what is under a .git: "a folder's files go to skein a file at a
 //   time, without its .git, and the repo is made from them".
 // - repo.js drawing the identity row for every repo: "its page says it lives only on this machine,
 //   asks for no identity, and Remove says its master copy stays".
+// The two checks of a machine-only repo before those ("is armed by a name the server takes" and
+// "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
+// under cockpit/test/addrepo.test.mjs only.
 //
 //   node tests/ui/next-repo.mjs
 import { chromium } from "playwright";

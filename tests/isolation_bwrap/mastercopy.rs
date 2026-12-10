@@ -86,15 +86,13 @@ fn in_web_main(f: &Fleet, master: Option<&Path>, probe: &str) -> String {
 /// finds nothing at that path and its push fails. Neither box sees the repo's mirror, which skein
 /// runs git in (`docs/architecture.md` §9.1), nor another repo's master copy.
 ///
-/// # What would make this fail
+/// # What was planted and watched to fail it
 ///
-///   * Dropping the `SKEIN_BOX_MASTER` bind from the launcher: the push fails ("pushed no").
-///   * Binding it for every box, handed a master copy or not: the second box sees it ("master
-///     there").
-///   * Binding the repo's whole directory, or the mirror with the master copy: "mirror there".
-///   * Binding the whole workspace back: the other repo's master copy is read ("other there").
-///   * Following a link: the master copy path that is a link to the other repo's is bound
-///     ("linked there").
+///   * Dropping the `SKEIN_BOX_MASTER` bind from the launcher: the push fails.
+///   * Dropping the launcher's refusal of a link: the path that is a link to the other repo's
+///     master copy is bound.
+///   * Widening the shape from `repos/<id>/master` to anything under `repos/<id>`: a mirror named
+///     in the variable is bound.
 #[test]
 fn a_machine_only_repos_box_pushes_to_its_master_copy_and_no_other_box_reaches_a_mirror() {
     if !bwrap_works() {

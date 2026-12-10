@@ -552,12 +552,9 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
 /// a file at a time** (SKEIN-1660). `POST /api/repos` with `local` in place of `source`, and
 /// `POST /api/repo-folders/:ticket` for each of the folder's files.
 ///
-/// What fails each, planted and watched: `api_add_repo` not taking the `local` arm fails the first
-/// status (400, "missing source"); `add_local_repo` without its refusal of a `source` beside
-/// `local` fails "a remote named beside `local` was dropped without a word";
-/// `api_upload_repo_folder` joining the name it is given onto the upload's directory unchecked
-/// fails "a file was written outside its upload"; the add not discarding the upload fails "the
-/// uploaded files were kept after the repo was made from them".
+/// Planted and watched to fail it: `add_local_repo` without its refusal of what is sent beside
+/// `local`. The upload route's own refusals were broken only in the library
+/// (`repos::folder_upload_file`), not here.
 #[test]
 fn a_repo_that_lives_only_on_this_machine_is_added_over_http_empty_and_from_a_folder() {
     let home = token_home("localrepo");

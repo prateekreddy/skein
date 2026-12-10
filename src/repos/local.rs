@@ -538,11 +538,8 @@ mod tests {
     /// remote, and a box's push to its master copy reaches the mirror at the next fetch**
     /// (SKEIN-1660).
     ///
-    /// What fails each, planted and watched: `start_empty` without its `update-ref` fails the
-    /// add (the mirror clone finds no branch, "a box has no branch to start on" is never
-    /// reached); `repo_origin_url` without its `machine_only` arm fails "a box of it pushes to
-    /// its master copy"; `clone_mirror` cloning `repo.source` for it fails the add with "has
-    /// nothing to mirror from".
+    /// Planted and watched to fail it: `repo_origin_url` without its `machine_only` arm ("a
+    /// machine-only repo pushes somewhere").
     #[test]
     fn a_machine_only_repo_starts_with_a_commit_is_mirrored_and_takes_a_push() {
         let _g = env_lock();
@@ -641,9 +638,7 @@ mod tests {
     /// **A machine-only repo started from a folder has that folder's files as its first commit,
     /// and a folder with nothing to commit adds nothing.**
     ///
-    /// What fails each, planted and watched: `start_from_folder` committing with `--allow-empty`
-    /// in place of the `ls-files` refusal fails "an empty folder was added"; `make_master_copy`
-    /// not removing what a failed start left fails "a failed start left a copy behind".
+    /// No line of this one was broken to watch it fail: it has passed and nothing more.
     #[test]
     fn a_machine_only_repo_from_a_folder_holds_its_files_and_an_empty_folder_is_refused() {
         let _g = env_lock();
@@ -702,9 +697,8 @@ mod tests {
     /// **A one-time copy has the remote's branches and tags, and nothing that leads back to it.**
     ///
     /// The remote is a directory here, reached through a URL git rewrites to it, so nothing
-    /// leaves the machine. What fails each, planted and watched: `start_as_copy` without `remote
-    /// remove` fails "the copy still fetches from where it was copied"; without the ref sweep
-    /// fails "a ref that is neither a branch nor a tag came along".
+    /// leaves the machine. Planted and watched to fail it: `start_as_copy` without its `remote
+    /// remove`. The ref sweep was not broken.
     #[test]
     fn a_one_time_copy_keeps_branches_and_tags_and_no_way_back_to_the_remote() {
         let _g = env_lock();
@@ -767,12 +761,11 @@ mod tests {
     /// **A name is never taken from another repo, and a master copy kept from a removed repo is
     /// used again only when nothing would replace it.**
     ///
-    /// What fails each, planted and watched: `add_machine_only_repo` without `held_by_another`
-    /// fails "a registered repo's name was taken"; `id_collision` without its `machine_only` arm
-    /// fails "a remote was added over a machine-only repo"; `make_master_copy` without its look
-    /// at the mirror's origin fails "a removed repo's mirror became this repo's history";
-    /// `clone_mirror` without its `master_copy` check fails "a lost master copy" (git's words
-    /// about a path come back in place of skein's).
+    /// Planted and watched to fail it: `id_collision` without its `machine_only` arm ("a remote
+    /// was added over a machine-only repo"), and `make_master_copy` without its look at the
+    /// mirror's origin ("a removed repo's mirror became this repo's history"). Removing the first
+    /// `held_by_another` call alone does NOT fail it: the same question is asked again under the
+    /// registry's lock, and that second asking is what the test then exercises.
     #[test]
     fn a_name_is_never_taken_and_a_kept_master_copy_is_used_again_only_as_it_is() {
         let _g = env_lock();
@@ -847,10 +840,9 @@ mod tests {
     /// when skein has nothing to issue**, so the account-wide token is taken from it too.
     ///
     /// The other box here is the control: a box of a repo on GitHub, in the same fleet with the
-    /// same credentials stored, gets its write token and the read token. What fails each, planted
-    /// and watched: `refresh_tokens` without its `box_lives_only_here` arm fails "a machine-only
-    /// repo's box holds a GitHub token" (the read token is placed); `box_is_scoped` without its
-    /// arm fails "left with the account-wide token".
+    /// same credentials stored, gets its write token and the read token. Planted and watched to
+    /// fail it, each alone: `refresh_tokens` without its `box_lives_only_here` arm, and
+    /// `box_is_scoped` without its arm.
     #[test]
     fn a_machine_only_repos_box_gets_no_github_token_and_is_always_scoped() {
         let _g = env_lock();
@@ -918,8 +910,8 @@ mod tests {
 
     /// **An uploaded file lands inside its own upload's folder or is refused.**
     ///
-    /// What fails each, planted and watched: `folder_upload_file` without the plain-name check
-    /// fails "a path climbed out of the upload"; without the `.git` arm, "a history was taken".
+    /// Planted and watched to fail it: `folder_upload_file` without the plain-name check. The
+    /// `.git` arm was not broken.
     #[test]
     fn an_uploaded_file_lands_inside_its_upload_or_is_refused() {
         let _g = env_lock();
