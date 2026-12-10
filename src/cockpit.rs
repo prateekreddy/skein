@@ -95,13 +95,7 @@ mod tests {
             "{BUNDLE}\nconst cases = {};\nconsole.log(cases.map(c => boxNameFor('demo', c)).join('\\n'));",
             serde_json::to_string(&cases).unwrap()
         );
-        // Under the env lock: a test that narrows PATH (`sbx`'s decoy git, `github`'s pins) holds it
-        // while it does, and a node spawned in that window is not found, which reads as a skip.
-        let _env = crate::testutil::env_lock();
-        let ran = std::process::Command::new("node")
-            .arg("-e")
-            .arg(&script)
-            .output();
+        let ran = node_eval(&script);
         let Ok(out) = ran else {
             crate::testutil::skip("no node on this machine to run the cockpit bundle");
             return;
@@ -314,16 +308,33 @@ mod tests {
         );
     }
 
+    /// Run `script` in node, handed over on stdin rather than as `node -e <script>`. The script
+    /// carries the whole bundle (150 KB and growing), and Linux refuses any single argument over
+    /// 32 pages: 512 KB on this 16 KB-page arm box, but 128 KB on CI's x86 runners. There the
+    /// spawn failed with E2BIG, which these tests read as "no node" and skipped, and the no-skip
+    /// run in CI's coverage job refused them (runs 48457149490, 48474880676).
+    fn node_eval(script: &str) -> std::io::Result<std::process::Output> {
+        use std::io::Write;
+        let mut child = std::process::Command::new("node")
+            .arg("-")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(script.as_bytes())?;
+        child.wait_with_output()
+    }
+
     /// Run `call` against the served bundle in node, with `rows` bound to the JSON the server
     /// sends. `None` where node is absent.
     fn run_bundle(rows: &[crate::queue::Row], call: &str) -> Option<String> {
         let json = serde_json::to_string(rows).unwrap();
         let script = format!("{BUNDLE}\nconst rows = {json};\nprocess.stdout.write({call});");
-        let _env = crate::testutil::env_lock();
-        let out = std::process::Command::new("node")
-            .args(["-e", &script])
-            .output()
-            .ok()?;
+        let out = node_eval(&script).ok()?;
         assert!(
             out.status.success(),
             "the bundle would not run: {}",
@@ -566,11 +577,7 @@ mod tests {
             .map(|row| {
                 let json = serde_json::to_string(row).unwrap();
                 let script = format!("{BUNDLE}\nprocess.stdout.write(shapeUrl({json}));");
-                let _env = crate::testutil::env_lock();
-                let out = match std::process::Command::new("node")
-                    .args(["-e", &script])
-                    .output()
-                {
+                let out = match node_eval(&script) {
                     Ok(out) => out,
                     Err(_) => return String::new(),
                 };
@@ -1274,7 +1281,6 @@ mod tests {
     /// machine without it able to build skein; CI has node and does not skip.
     #[test]
     fn the_cockpit_bundle_is_not_stale() {
-        let _env = crate::testutil::env_lock();
         let checked = std::process::Command::new("node")
             .args(["cockpit/build.mjs", "--check"])
             .output();
