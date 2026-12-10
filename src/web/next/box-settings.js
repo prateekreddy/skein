@@ -1,7 +1,7 @@
 // ---------- a box's settings, beside its tabs (screen 12, SKEIN-1593) ----------
 //
 // The existing routes: `GET /api/boxes/<name>/settings` for what is set and what is in force, and
-// one POST per setting (`tracking`, `identity`, `disk`, `git-scope`, `privileged`). Each change is
+// one POST per setting (`tracking`, `identity`, `disk`, `privileged`). Each change is
 // saved as it is made, alone, and its row says whether it saved or the server's reason it did not.
 // Each setting says when it takes effect; which is which is cockpit/src/boxview.mjs's
 // `BOX_SETTING_WHEN`, from the code that reads each one.

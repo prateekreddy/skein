@@ -1074,7 +1074,7 @@ mod tests {
         assert!(
             INDEX.contains("id=\"set-sshagent\"")
                 && INDEX.contains("skein uses your host's SSH agent — run <code>ssh-add</code> on \
-                                   the host. Scoped boxes push over HTTPS instead."),
+                                   the host. Boxes push over HTTPS and cannot reach it."),
             "Settings no longer says where an SSH key goes, which the removed field used to be the \
              only place to learn (SKEIN-947)"
         );

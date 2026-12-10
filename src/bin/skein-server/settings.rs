@@ -550,9 +550,10 @@ mod tests {
     ///
     /// A source assertion, because that is what this is about: the failure is not a wrong value, it
     /// is a *path*, and a path is a string somebody types. Two of these were reading `git-scope` (a
-    /// setting since removed, SKEIN-1643) and `disk` straight from `box_state` — the enforced values were always read from `declared/`, so
-    /// a box could not promote itself, but it could tell this panel that its own setting was
-    /// something else. The next thing anybody does with a settings panel is press Save.
+    /// setting since removed, SKEIN-1643) and `disk` straight from `box_state` — the enforced
+    /// values were always read from `declared/`, so a box could not promote itself, but it could
+    /// tell this panel that its own setting was something else. The next thing anybody does with
+    /// a settings panel is press Save.
     ///
     /// `declared_read` is the only way in, and it also warns about a value left at the old path
     /// rather than believing it.
