@@ -88,17 +88,6 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
         "has_tracking_override": skein::tracking::box_tracking(&name).is_some(),
         "own_git_name": own_identity.clone().map(|(n, _)| n).unwrap_or_default(),
         "own_git_email": own_identity.map(|(_, e)| e).unwrap_or_default(),
-        // The box's own answer, "" when it inherits — same grammar as tracking above. `effective`
-        // is what it will actually come up with, which is not derivable in the page: it depends on
-        // the fleet default *and* on whether a write token can be issued at all.
-        // **Through `declared_read`, not out of the box's own directory** (§9.5 R8). These two were
-        // read straight from `box_state`, which a box writes — so a box could not change what was
-        // *enforced* (the effective values below come from `declared/`) but could change what this
-        // panel told you its setting was. The next thing a person does with a settings panel is
-        // press Save, which would have made the box's answer the declared one.
-        "git_scope": skein::fleet::declared_read(&name, "git-scope").unwrap_or_default().trim().to_string(),
-        "effective_git_scope": if skein::gitgate::box_is_scoped(&name) { "repo" } else { "fleet" },
-        "git_scope_available": skein::gitgate::can_issue_write_tokens(),
         // The workshop box sees every box's files and can act at fleet scope. Reported per box so
         // the cockpit can say which one carries it without anyone opening a settings pane to check.
         "privileged": skein::fleet::box_is_privileged(&name),
@@ -117,6 +106,10 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
         // manifest the launcher is actually handed, so this cannot say "covered" over a box the
         // launcher is about to hand an empty manifest.
         "exposure": skein::fleet::box_exposure(&name).spelled(),
+        // **Through `declared_read`, not out of the box's own directory** (§9.5 R8). This was read
+        // straight from `box_state`, which a box writes — so a box could not change what was
+        // *enforced* but could change what this panel told you its setting was, and the next thing
+        // a person does with a settings panel is press Save.
         "own_disk": skein::fleet::declared_read(&name, "disk").unwrap_or_default().trim().to_string(),
         // and what is actually in force
         "effective_connection": skein::tracking::connection_for_box(&name).map(|c| c.label).unwrap_or_default(),
@@ -556,8 +549,8 @@ mod tests {
     /// No security-deciding setting is read out of the directory a box writes (§9.5 R8).
     ///
     /// A source assertion, because that is what this is about: the failure is not a wrong value, it
-    /// is a *path*, and a path is a string somebody types. Two of these were reading `git-scope` and
-    /// `disk` straight from `box_state` — the enforced values were always read from `declared/`, so
+    /// is a *path*, and a path is a string somebody types. Two of these were reading `git-scope` (a
+    /// setting since removed, SKEIN-1643) and `disk` straight from `box_state` — the enforced values were always read from `declared/`, so
     /// a box could not promote itself, but it could tell this panel that its own setting was
     /// something else. The next thing anybody does with a settings panel is press Save.
     ///
@@ -566,7 +559,7 @@ mod tests {
     #[test]
     fn a_boxs_own_directory_is_not_where_its_settings_are_read_from() {
         let me = server_source();
-        for flag in ["privileged", "git-scope", "disk", "identity"] {
+        for flag in ["privileged", "disk", "identity"] {
             let out_of_the_box = format!("box_state(&name)).join(\"{flag}\")");
             assert!(
                 !me.contains(&out_of_the_box),
@@ -574,8 +567,7 @@ mod tests {
             );
         }
         assert!(
-            me.contains("declared_read(&name, \"git-scope\")")
-                && me.contains("declared_read(&name, \"disk\")"),
+            me.contains("declared_read(&name, \"disk\")"),
             "the settings panel stopped reading these through `declared_read`"
         );
     }

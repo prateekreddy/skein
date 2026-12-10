@@ -113,7 +113,6 @@ impl Swap {
             // real `~/.skein` for anything that ever does.
             .env("SKEIN_HOME", self.dir.join("skein"))
             .env("SKEIN_RUNTIME_DIR", self.dir.join("run/user"))
-            .env("SKEIN_GIT_SCOPE", "repo")
             .env("SKEIN_BOX_REPO", "skein-test/repo")
             .env("SKEIN_BOX_PEERS", "0")
             .env("SKEIN_BOX_PRIVILEGED", "0")

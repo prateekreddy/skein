@@ -341,8 +341,8 @@ pub struct HealthReport {
     pub disk: HealthCheck,
     /// Whether a box's GitHub credential is actually scoped, and why not when it isn't.
     ///
-    /// Never `ok: false` for being switched off — scoping is opt-in and "off" is a correct state.
-    /// It reports `false` only when the fleet is *trying* to scope and cannot: an App ID that
+    /// Never `ok: false` for nothing being set up yet — that is "not yet", not "broken". It reports
+    /// `false` only when something was configured and cannot issue a token: an App ID that
     /// GitHub rejects, a key for a different App, an App installed on none of the repos in use.
     /// Those failures were previously invisible — `refresh_tokens` produced exact, useful errors
     /// and the server printed them to a detached process's stderr, so the first place anyone

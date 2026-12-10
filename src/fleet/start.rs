@@ -37,12 +37,12 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
         // the launcher already installed in a running sandbox does not know about them: a new
         // argument would be read as part of the command, and every box restart would fail until
         // something reinstalled the script. An old launcher ignores an environment variable.
-        // `SKEIN_GIT_SCOPE` and `SKEIN_BOX_REPO` ride in the environment for the same reason as the
+        // `SKEIN_BOX_REPO` rides in the environment for the same reason as the
         // ceilings above, and it is not a stylistic one: a launcher already installed in a running
         // sandbox would read an eighth positional as part of the command, and every box restart
         // would fail until something reinstalled the script. An old launcher ignores an env var.
         "SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
-         SKEIN_GIT_SCOPE={scope_q} SKEIN_BOX_REPO={repo_q} \
+         SKEIN_BOX_REPO={repo_q} \
          SKEIN_BOX_PRIVILEGED={priv_q} SKEIN_MODEL_SCRATCH={scratch_q} \
          SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} \
          SKEIN_BOX_PEERS={peers_q} SKEIN_BOX_TELEMETRY={telemetry_q} \
@@ -92,11 +92,6 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
         // are not equal: guessing "privileged" hands one box every other box's credentials, and
         // guessing "not" costs the workshop box a restart after someone flips the switch.
         priv_q = sh_quote(if box_is_privileged(name) { "1" } else { "0" }),
-        scope_q = sh_quote(if crate::gitgate::box_is_scoped(name) {
-            "repo"
-        } else {
-            "fleet"
-        }),
         repo_q = sh_quote(&crate::gitgate::box_repo_slug(name)),
         name_q = sh_quote(name),
         root_q = sh_quote(&box_root(name)),

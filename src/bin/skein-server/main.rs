@@ -487,7 +487,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             "/api/fleet/git-grants/:name/:repo",
             axum::routing::delete(api_git_grant_revoke),
         )
-        .route("/api/boxes/:name/git-scope", post(api_set_box_git_scope))
         .route("/api/boxes/:name/privileged", post(api_set_box_privileged))
         .route("/api/fleet/git-probe", post(api_git_probe))
         .route("/api/fleet/git-credentials", post(api_git_credential))

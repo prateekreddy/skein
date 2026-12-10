@@ -352,21 +352,19 @@ mod tests {
             );
         }
 
-        // Each of the four round-trips through the new home, and none of them writes the old one.
+        // Each of the three round-trips through the new home, and none of them writes the old one.
         set_box_privileged("web-main", true).unwrap();
         set_box_disk_limit("web-main", Some("4g")).unwrap();
         set_box_identity("web-main", Some(("A Dev", "dev@example.com"))).unwrap();
-        crate::gitgate::set_box_scope("web-main", Some("fleet")).unwrap();
         assert!(box_is_privileged("web-main"));
         assert_eq!(box_disk_limit("web-main"), Some(4096));
         assert_eq!(
             box_identity_override("web-main"),
             Some(("A Dev".into(), "dev@example.com".into()))
         );
-        assert!(!crate::gitgate::box_is_scoped("web-main"));
 
         let box_writable = std::path::Path::new(&box_state("web-main")).to_path_buf();
-        for flag in ["privileged", "disk", "identity", "git-scope"] {
+        for flag in ["privileged", "disk", "identity"] {
             assert!(
                 !box_writable.join(flag).exists(),
                 "{flag} was written where the box can rewrite it"
@@ -388,18 +386,10 @@ mod tests {
         let stale = std::path::PathBuf::from(box_state("web-main"));
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("privileged"), "1").unwrap();
-        std::fs::write(stale.join("git-scope"), "fleet").unwrap();
 
         assert!(
             !box_is_privileged("web-main"),
             "a box that promoted itself before the split stays promoted"
-        );
-        // `fleet` in the old file must not un-scope the credential either; with nothing declared,
-        // the answer comes from the fleet default rather than from the box.
-        assert_eq!(
-            crate::gitgate::declared_scope("web-main"),
-            None,
-            "the abandoned override was read as an answer"
         );
     }
 

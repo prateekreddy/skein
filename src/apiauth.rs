@@ -17,9 +17,10 @@
 //! 2. `POST /api/fleet/git-grants/<id> {"approve":true,"hours":0}` approves it, permanently.
 //! 3. The host mints a write token for that repository and places it in the box.
 //!
-//! Or more directly: `POST /api/boxes/<name>/git-scope {"scope":"fleet"}` un-scopes a box, and the
-//! settings route clears `scope_git_to_repo` for the whole fleet. Both take effect at the next box
-//! start with nobody asked.
+//! Or more directly: `POST /api/boxes/<name>/privileged {"on":true}` makes a box the workshop box,
+//! which skips every isolation bind, and it takes effect at the box's next start with nobody asked.
+//! (`POST /api/boxes/<name>/git-scope` un-scoped a box's GitHub credential the same way, until that
+//! scope was removed, SKEIN-1643.)
 //!
 //! **The shape of the fix, and why this one.** The secret lives at `~/.skein/api-token`, 0600. That
 //! path is the point: a box has `~/.skein/repos` and `~/.skein/boxes` bind-mounted into it, and

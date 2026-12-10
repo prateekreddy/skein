@@ -413,7 +413,7 @@ pub fn substrate_strays() -> Result<Vec<Stray>, String> {
 /// the store's live status and launch files. Neither reaches any of these, because none of them is
 /// under either path:
 ///
-/// * [`box_declared`] — `privileged`, `git-scope`, `disk`, `identity`. **First on the list, and the
+/// * [`box_declared`] — `privileged`, `disk`, `identity`. **First on the list, and the
 ///   reason this function exists.** These are not bytes on a disk, they are skein's *decisions*
 ///   about a box, and a name is all that binds them to one: a box re-created under a destroyed
 ///   box's name read `privileged` and came up as the workshop box — every isolation bind skipped

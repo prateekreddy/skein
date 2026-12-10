@@ -1397,12 +1397,6 @@ mod tests {
         assert_eq!(status(Some(&grants())), "token_refused");
         std::fs::write(&pats, kept).unwrap();
 
-        // Fails if `wanted` stops following the box's scope: this box holds the fleet credential.
-        set_box_scope("web-main", Some("fleet")).unwrap();
-        assert_eq!(status(Some(&grants())), "not_in_use");
-        set_box_scope("web-main", None).unwrap();
-        assert_eq!(status(Some(&grants())), "granted");
-
         // Fails if a grants file skein cannot read is read as "withdrawn".
         std::fs::write(grants_path(), "not json").unwrap();
         assert_eq!(status(grants_on_record().as_deref()), "unknown");

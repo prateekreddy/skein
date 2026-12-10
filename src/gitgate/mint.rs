@@ -95,12 +95,9 @@ pub(super) fn sign_jwt(claim: &str, key_path: &str) -> Result<Secret, String> {
 
 /// Can this fleet produce a write token at all — by App, or by a stored PAT?
 ///
-/// What [`box_is_scoped`] gates on. Scoping with no way to issue one would not narrow a box's reach;
-/// it would take pushing away from every box at once.
-///
 /// A credential with a problem does not count, and neither does one with no token behind it.
-/// Half-configured is the dangerous state: either would report the fleet as ready to scope, and
-/// every box would come up unable to push.
+/// Half-configured is the misleading state: either would report the fleet as ready, and every box
+/// would come up unable to push.
 pub fn can_issue_write_tokens() -> bool {
     app_credentials().is_ok()
         || write_credentials()
@@ -204,28 +201,37 @@ fn reached_only_by(slug: &str, whose: &RepoIdentity) -> String {
     }
 }
 
-/// **Whose credentials serve box `box_name` for repository `slug`**, or why none may (SKEIN-1638).
+/// **Whose credentials serve box `box_name` for repository `slug`**, or why none may (SKEIN-1638,
+/// SKEIN-1643).
 ///
-/// The box's own repository, and any repository of a box with none: the repository's identity, as
-/// [`mint_token_from`] chooses it. Another repository — a write grant — stays within the box's own
-/// identity, the one its own repository belongs to (decision D: "write access to another repo stays
-/// within one identity"; "a box acts as one identity only"):
+/// A box acts as the identity of its own repository and as no other (decision D: "a box acts as one
+/// identity only"), so that identity serves the box's own repository and every grant, and nothing
+/// serves a box whose own repository has no identity — not registered, registered before
+/// identities and never assigned, or no GitHub repository at all. That box gets no GitHub access
+/// until the owner chooses an identity (the owner's decision of 2026-12-10); it used to keep the
+/// order from before identities. A grant — another repository — stays within the box's identity
+/// (decision D: "write access to another repo stays within one identity"):
 ///
 /// - the target belongs to another identity: refused, naming both;
 /// - the target belongs to no identity: the box's identity serves it, so only its App or its token
 ///   ticked for the target can, and never a token another identity has ticked for it;
 /// - the box's own repository belongs to an identity skein no longer has: refused.
-///
-/// A box whose own repository is in no identity (registered before identities and never assigned)
-/// keeps the order from before identities: the target's own.
 pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {
-    let target = repo_identity(slug);
     let own = box_repo_slug(box_name);
-    if own.is_empty() || same_repo(&own, slug) {
-        return Ok(target);
+    if own.is_empty() {
+        return Err(format!(
+            "{box_name} belongs to no GitHub repository, so it has no GitHub identity to act as"
+        ));
     }
+    let target = repo_identity(slug);
     match (repo_identity(&own), target) {
-        (RepoIdentity::Unassigned, target) => Ok(target),
+        (RepoIdentity::Unassigned, _) => Err(format!(
+            "{box_name}'s own repository {own} has no GitHub identity, so its boxes have no \
+             GitHub access until one is chosen for it on its card under Settings → Repositories"
+        )),
+        // Its own repository: its identity, or one skein no longer has, which the mint refuses
+        // with the sentence for that.
+        (mine, _) if same_repo(&own, slug) => Ok(mine),
         (RepoIdentity::Unknown(id), _) => Err(format!(
             "{box_name}'s own repository {own} belongs to identity {id:?}, which skein no longer \
              has, so its boxes can be given write access to no other repository until {own} is \
@@ -309,11 +315,11 @@ pub fn shown_access(
     derive(repo, &record, now)
 }
 
-/// Whether the refresher places per-repository tokens in this box: it is scoped, or was started
-/// scoped and keeps them until it restarts (SKEIN-1331).
+/// Whether this box uses per-repository tokens: every box does, except one still running as it was
+/// started before the fleet-wide scope was removed (SKEIN-1643), which holds the account-wide
+/// credential until it restarts and so has no use for a grant.
 fn box_takes_tokens(box_name: &str) -> bool {
-    box_is_scoped(box_name)
-        || crate::fleet::running_record(box_name).is_some_and(|rec| rec.scoped == Some(true))
+    !crate::fleet::running_record(box_name).is_some_and(|rec| rec.scoped == Some(false))
 }
 
 /// The reason the refresher recorded for `box_name` having no token for `slug`, if it did. Read by
@@ -709,7 +715,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // files, deliberately; the resize archive and anything that ever wrote outside the cover are
     // the other ways.
     //
-    // **Before the scoped check, not after.** The unscoped path does not write — it DELETES, every
+    // **Before the unscoped check, not after.** The unscoped path does not write — it DELETES, every
     // file in the directory — and through a link that is skein emptying a directory somebody else
     // chose. The dangerous half of this site is the half that looks like cleanup.
     if let Ok(how) = std::fs::symlink_metadata(&dir) {
@@ -723,20 +729,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         }
     }
 
-    // A box that is no longer scoped keeps nothing. This ran *before* the pruning below and returned,
-    // so un-scoping a box left every token it had been given sitting in its state directory. For an
-    // App token that self-heals within the hour; a stored PAT is returned verbatim by [`mint_token`]
-    // and expires when its owner said it would, which may be next year. "Stop scoping this box" has
-    // to mean the credentials go, not that they stop being refreshed.
-    //
-    // **Except from a box still running scoped** (SKEIN-1331). Scope is decided at start: a running
-    // box that started scoped has `SKEIN_GIT_TOKENS` set and the sandbox-wide token removed, so
-    // taking its tokens now leaves it able to push nowhere at all, its own repo included, until it
-    // restarts. It keeps them, refreshed, until then; its row says "restart to apply", and the
-    // restart is what withdraws them.
+    // A box still running unscoped, as it was started before the fleet-wide scope was removed
+    // (SKEIN-1643), keeps nothing: it holds the account-wide credential until it restarts, and a
+    // token left in its state directory would outlive the grant behind it. Every other box is
+    // scoped, and a box whose repository has no identity is given nothing below.
     if !box_takes_tokens(box_name) {
         // Everything goes, which is the largest withdrawal there is — so it is reported, and only
-        // when there was something to take: an unscoped box is refreshed on every pass and has no
+        // when there was something to take: such a box is refreshed on every pass and has no
         // tokens on all but the first.
         let had = std::fs::read_dir(&dir)
             .map(|e| e.flatten().count())
@@ -1559,6 +1558,47 @@ mod tests {
         assert!(!crate::health::health_report_gitgate().is_fault());
     }
 
+    /// **A GitHub repository with no identity is a question in the Inbox, because its boxes now get
+    /// nothing** (SKEIN-1643; the owner's decision of 2026-12-10). Until then only a repository two
+    /// identities reach was asked about: one nobody reaches, or one registered before identities,
+    /// kept the fleet-wide reads and the old token order, so there was nothing to ask.
+    ///
+    /// What fails it: `identity_questions` asking only when several identities reach a repository,
+    /// as it did (the first assertion: nothing is asked about `o/lone`); asking about a repository
+    /// with no GitHub remote, which no identity could ever act for (`local` is asked about too).
+    #[test]
+    fn a_github_repo_with_no_identity_is_asked_about_and_a_local_one_is_not() {
+        let (_lock, home, _env) = fresh_home();
+        identities_and_repos(&[("me", "Personal", &[("me-tok", &["p/mine"])], false)], &[]);
+        // Registered by path, with no mirror: no remote anywhere, so no GitHub repository.
+        let work = (home.as_ref() as &std::path::Path).join("code/local");
+        crate::repos::save_repos(&[
+            crate::repos::Repo {
+                id: "lone".into(),
+                source: "https://github.com/o/lone.git".into(),
+                ..Default::default()
+            },
+            crate::repos::Repo {
+                id: "local".into(),
+                source: work.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        ])
+        .unwrap();
+
+        let asked = identity_questions();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].starts_with("lone has no GitHub identity, so its boxes have no GitHub access"),
+            "{asked:?}"
+        );
+        let line = crate::health::health_report_gitgate();
+        assert!(
+            line.is_fault() && line.detail.contains("lone has no GitHub identity"),
+            "the owner is not asked: {line:?}"
+        );
+    }
+
     /// **A write grant stays within the box's own identity** (SKEIN-1638; decision D: "write
     /// access to another repo (C3) stays within one identity").
     ///
@@ -1654,8 +1694,9 @@ mod tests {
     /// repository. What fails it: placing every read credential in every box, as before identities,
     /// hands `w-two-main` Personal's App read token and read token; a prune that keeps a read file
     /// its identity no longer holds leaves `_any` in `a-one-main` after the read token moves to
-    /// Work; treating a repository in no identity as one with none takes the reads every box had
-    /// away from `u-free-main`; and a committer chosen without the identity leaves `a-one-main`
+    /// Work; giving a box of a repository in no identity the reads every box had before identities,
+    /// as `box_reads` did until the owner removed that on 2026-12-10 (SKEIN-1643), hands
+    /// `u-free-main` both; and a committer chosen without the identity leaves `a-one-main`
     /// committing as the fleet's default, or lets the identity outrank a box's own choice.
     #[test]
     fn a_box_reads_and_commits_only_as_its_own_identity() {
@@ -1727,13 +1768,18 @@ mod tests {
             "Work's box lost its own write token"
         );
         assert_eq!(
-            read("u-free-main", "a").as_deref(),
-            Some("skein-test-app[]")
+            read("u-free-main", "a"),
+            None,
+            "a box of a repository in no identity was given the App's read token"
         );
         assert_eq!(
-            read("u-free-main", "_any").as_deref(),
-            Some("skein-test-pat-read"),
-            "a box of a repository in no identity lost the reads every box had before identities"
+            read("u-free-main", "_any"),
+            None,
+            "a box of a repository in no identity was given the read-only token"
+        );
+        assert!(
+            !std::path::Path::new(&token_file("u-free-main", "u/free")).exists(),
+            "a box of a repository in no identity was given a write token"
         );
 
         // The read token moves to Work: it follows, and the box of Personal loses it.

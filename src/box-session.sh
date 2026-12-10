@@ -805,7 +805,7 @@ inherited_env=(
   # skein -> launcher: set by `fleet::session_script` on this launcher's own command line, in the
   # environment rather than as positionals so an older launcher ignores them. The launcher unsets
   # the ones a box has no use for as it reads them.
-  SKEIN_FLEET_LIMITS SKEIN_FLEET_GUARANTEES SKEIN_GIT_SCOPE SKEIN_BOX_REPO SKEIN_BOX_PRIVILEGED
+  SKEIN_FLEET_LIMITS SKEIN_FLEET_GUARANTEES SKEIN_BOX_REPO SKEIN_BOX_PRIVILEGED
   SKEIN_MODEL_SCRATCH SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE SKEIN_BOX_PEERS SKEIN_FLEET_NAME
   SKEIN_BOX_TELEMETRY SKEIN_BOX_VERSIONS SKEIN_BOX_KINDS
   # Where the agent CLIs' npm prefix is, for the fleet tests, which cannot write the real one.
@@ -2879,12 +2879,13 @@ unset runtime_dir peer_socks peers
 
 # And the two other decisions built only here, reported for the same reason (SKEIN-1331): which
 # cover the box got — the words are `fleet::Exposure::spelled` — and whether it is scoped to its own
-# repository on GitHub (the GitHub block below; anything but `fleet` is scoped, as it decides).
+# repository on GitHub — which every box is since the fleet-wide GitHub scope went (SKEIN-1643), so a
+# record that says `fleet` is a box started by an older launcher and not restarted since.
 exposure=covered
 [ "${uncovered-}" = "1" ] && exposure=uncovered
 [ "${SKEIN_BOX_PRIVILEGED-}" = "1" ] && exposure=workshop
 printf 'SKEIN_EXPOSURE %s\n' "$exposure"
-case "${SKEIN_GIT_SCOPE-repo}" in fleet) printf 'SKEIN_SCOPE fleet\n' ;; *) printf 'SKEIN_SCOPE repo\n' ;; esac
+printf 'SKEIN_SCOPE repo\n'
 unset exposure
 
 # A privileged box says so at every start.
@@ -3410,14 +3411,15 @@ unset browsers
 # a variable anything can set again is not a containment. This narrows the NORMAL path to skein's own
 # credential; escaping it takes intent, and the substrate (a deny-by-default egress policy, SKEIN-926)
 # is what turns intent away. `docs/architecture.md` §9.5/§9.6 and `docs/parity.md` carry the mechanism
-# and the reproduction. The `fleet` opt-out keeps the proxy and the account-wide token ON PURPOSE —
-# that is the honest third mode, not a hole.
+# and the reproduction.
 #
-# Opt-out, not opt-in: $SKEIN_GIT_SCOPE is set to `fleet` by the host when this box's owner has
-# turned the switch off, and anything else — including an old host that never sets it — is scoped.
-# Wrong in the safe direction: the failure is a box that reads everything and cannot push outside
-# its own repo, which is recoverable by flipping one switch — not a box holding the account.
-if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]; then
+# **Every box, with no opt-out** (SKEIN-1643, the owner's decision of 2026-12-10). There was one:
+# `SKEIN_GIT_SCOPE=fleet` skipped this block, so the box kept the proxy, the account-wide `GH_TOKEN`
+# and the forwarded ssh-agent. Now a box whose repository has no GitHub identity is given no token
+# at all, and nothing here hands it the account's instead. One group, not a condition, so the tests
+# that run this block lift it whole from its first line to its last
+# (`tests/git_write_request.rs`, `tests/isolation_bwrap/sshagent.rs`).
+{ # the GitHub block
   export SKEIN_GIT_TOKENS="$state/git-tokens"
   mkdir -p "$SKEIN_GIT_TOKENS" 2>/dev/null || true
   chmod 700 "$SKEIN_GIT_TOKENS" 2>/dev/null || true
@@ -3444,10 +3446,7 @@ if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]; then
   # So NO_PROXY names exactly the GitHub hosts the proxy has MITMed before and may again — see
   # `docs/threat-model.md` for which is true today rather than a certificate issuer asserted here —
   # and git and gh honour NO_PROXY through libcurl and Go respectively. `localhost`/`127.0.0.1`
-  # stay direct too, so the `$SKEIN_GITHUB_API` stub the tests point at loopback keeps working. A
-  # `fleet`-scoped box does NOT reach this block: it keeps the proxy and the account-wide token,
-  # which is the honest third mode ("one PAT for the entire app, provided by the sbx secret")
-  # rather than a broken boundary.
+  # stay direct too, so the `$SKEIN_GITHUB_API` stub the tests point at loopback keeps working.
   gh_direct="api.github.com,github.com,raw.githubusercontent.com,gist.github.com,copilot.github.com"
   case ",${no_proxy-}," in
     *",github.com,"*) ;;
@@ -3868,7 +3867,7 @@ GITSHIM
     binds+=(--ro-bind-fd "$new_fd" "$git_real")
   fi
   unset git_real
-fi
+} # the GitHub block
 
 # The docker shim: whose container is this?
 #

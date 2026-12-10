@@ -1417,10 +1417,18 @@ mod tests {
     use super::*;
     use crate::gitgate::testkit::*;
 
-    /// Register `slug` as a box's own repo and place a token for it, as a live fleet would.
+    /// Register `slug` as a box's own repo, under the identity holding a token ticked for it, and
+    /// place a token for it, as a live fleet would. A repository with no identity gets its boxes
+    /// nothing (SKEIN-1643), so the identity is what makes the token placeable at all.
     fn box_holding(name: &str, slug: &str) -> std::path::PathBuf {
+        let identity = write_credentials()
+            .iter()
+            .find(|c| c.covers(slug))
+            .and_then(|c| identity_of_credential(&c.id));
+        assert!(identity.is_some(), "no identity holds a token for {slug}");
         crate::repos::save_repos(&[crate::repos::Repo {
             id: name.into(),
+            identity,
             source: format!("https://github.com/{slug}.git"),
             store: String::new(),
             plane_project: String::new(),
@@ -1454,9 +1462,7 @@ mod tests {
         set_write_credential("mine", "one repo", &["a/one".into()]).unwrap();
         set_credential_token("mine", "skein-test-pat-XYZ").unwrap();
         // A second, unrelated credential, so the fleet can still issue *something* after the first
-        // is forgotten. Without it `can_issue_write_tokens` goes false, the box stops being scoped,
-        // and the token is taken by the un-scoping path instead — which is a different fix, tested
-        // below. This one has to fail to mint while the box is still very much scoped.
+        // is forgotten: this one has to fail to mint for the box's own repository alone.
         set_write_credential("other", "elsewhere", &["b/two".into()]).unwrap();
         set_credential_token("other", "skein-test-pat-OTHER").unwrap();
 
@@ -1467,7 +1473,6 @@ mod tests {
         );
 
         remove_write_credential("mine").unwrap();
-        assert!(box_is_scoped("worker"), "the box must still be scoped here");
         let problems = refresh_tokens("worker");
 
         assert!(
@@ -1480,13 +1485,16 @@ mod tests {
         );
     }
 
-    /// Un-scoping a box takes its tokens, rather than merely stopping their refresh.
+    /// **A box of a repository with no identity holds nothing** (SKEIN-1643; the owner's decision
+    /// of 2026-12-10). Its repository losing its identity takes the token it was holding, rather
+    /// than merely stopping its refresh: a stored PAT is handed over verbatim and expires whenever
+    /// its owner said — possibly never — and a box in no identity used to keep the order from before
+    /// identities, so the same token went on being placed.
     ///
-    /// This returned before the pruning, so every token a box had been given stayed in its state
-    /// directory. An App token would expire within the hour; a stored PAT is handed over verbatim
-    /// and expires whenever its owner said — possibly never.
+    /// What would make it fail: `grant_identity` serving a box whose own repository is
+    /// `Unassigned`, as it did (the token is placed again, and the first assertion fails).
     #[test]
-    fn un_scoping_a_box_withdraws_what_it_was_already_holding() {
+    fn a_box_whose_repository_has_no_identity_is_given_nothing() {
         let (_lock, _home, _env) = fresh_home();
         // Pinned where nothing listens, because this reaches `warden_client`: it refuses a
         // test process that has not said which warden to ask rather than opening a connection
@@ -1496,33 +1504,42 @@ mod tests {
         set_credential_token("mine", "skein-test-pat-XYZ").unwrap();
         let path = box_holding("worker", "a/one");
 
-        set_box_scope("worker", Some("fleet")).unwrap();
+        crate::repos::update_repos(|repos| {
+            repos.iter_mut().for_each(|r| r.identity = None);
+            Ok(())
+        })
+        .unwrap();
         let problems = refresh_tokens("worker");
 
-        assert!(problems.is_empty(), "{problems:?}");
         assert!(
             !path.exists(),
-            "'stop scoping this box' has to mean the credentials go"
+            "a box whose repository has no identity is still holding a token: {problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("has no GitHub identity")),
+            "the refusal does not say why: {problems:?}"
         );
     }
 
-    /// **A box still running scoped keeps its tokens until it restarts** (SKEIN-1331). It started
-    /// with `SKEIN_GIT_TOKENS` set and the fleet-wide token removed, so taking its tokens would
-    /// leave it able to push nowhere, its own repo included, until somebody restarted it.
+    /// **A box still running as it was started at fleet scope holds no tokens until it restarts**
+    /// (SKEIN-1331, SKEIN-1643). It started with the account-wide credential, before that scope was
+    /// removed, and has no use for a token; one left in its state directory would outlive the grant
+    /// behind it. Once it is no longer running so, it is scoped like every box and the token is
+    /// placed.
     ///
     /// The box is "running" the way the liveness sweep decides it: its anchor is this test
-    /// process, stamped with the real boot id and start time. What would make it fail: deleting
-    /// the running-record half of `box_takes_tokens` (the token goes at once); holding for a record
-    /// that started at fleet scope, or for a box that is not running (the second half keeps it).
+    /// process, stamped with the real boot id and start time. What would make it fail: dropping the
+    /// running-record half of `box_takes_tokens` (the token stays while it runs unscoped), or
+    /// reading it for a box that is not running (the token never comes back).
     #[test]
-    fn un_scoping_a_running_box_holds_its_tokens_until_it_restarts() {
+    fn a_box_still_running_unscoped_holds_no_tokens_until_it_restarts() {
         let (_lock, home, mut env) = fresh_home();
         let _warden = crate::testutil::no_warden();
         env.set("SKEIN_FLEET_ROOT", home.as_ref() as &std::path::Path);
         set_write_credential("mine", "one repo", &["a/one".into()]).unwrap();
         set_credential_token("mine", "skein-test-pat-XYZ").unwrap();
         let path = box_holding("worker", "a/one");
-        let started_scoped = |ns_start: u64| crate::place::PlaceRecord {
+        let started_unscoped = |ns_start: u64| crate::place::PlaceRecord {
             sandbox: crate::place::fleet_sandbox(),
             ns_pid: std::process::id(),
             generation: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
@@ -1530,31 +1547,30 @@ mod tests {
                 .trim()
                 .to_string(),
             ns_start,
-            scoped: Some(true),
+            scoped: Some(false),
             ..Default::default()
         };
         let own_start = crate::place::parse_proc_starttime(
             &std::fs::read_to_string("/proc/self/stat").unwrap(),
         )
         .unwrap();
-        crate::place::record_place("worker", &started_scoped(own_start)).unwrap();
+        crate::place::record_place("worker", &started_unscoped(own_start)).unwrap();
         crate::fleet::forget_fleet_liveness();
 
-        set_box_scope("worker", Some("fleet")).unwrap();
-        let problems = refresh_tokens("worker");
-        assert!(
-            path.exists(),
-            "a box still running scoped lost its tokens the moment it was un-scoped: {problems:?}"
-        );
-
-        // Stopped — the anchor names a process that started at another time — and the next
-        // refresh withdraws them, as an un-scope always did.
-        crate::place::record_place("worker", &started_scoped(own_start + 1)).unwrap();
-        crate::fleet::forget_fleet_liveness();
         let problems = refresh_tokens("worker");
         assert!(
             !path.exists(),
-            "a stopped box kept the tokens of a scope it no longer has: {problems:?}"
+            "a box still running unscoped was left holding a token: {problems:?}"
+        );
+
+        // Stopped — the anchor names a process that started at another time — and the next
+        // refresh places the token, as for every box.
+        crate::place::record_place("worker", &started_unscoped(own_start + 1)).unwrap();
+        crate::fleet::forget_fleet_liveness();
+        let problems = refresh_tokens("worker");
+        assert!(
+            path.exists(),
+            "a box no longer running unscoped was not given its token: {problems:?}"
         );
     }
 
@@ -1855,9 +1871,9 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_without_its_token_cannot_scope_a_fleet() {
-        // Half-configured is the dangerous state: a description with no token would report the fleet
-        // as ready to scope, and every box would come up unable to push.
+    fn a_credential_without_its_token_cannot_issue_one() {
+        // Half-configured is the misleading state: a description with no token would report the
+        // fleet as ready, and every box would come up unable to push.
         let (_lock, _home, _env) = fresh_home();
         set_write_credential("half", "", &["a/one".into()]).unwrap();
         assert!(
@@ -1865,10 +1881,9 @@ mod tests {
             "a credential with no token is not a way to issue one"
         );
         set_credential_token("half", "skein-test-t").unwrap();
-        assert!(can_issue_write_tokens());
         assert!(
-            box_is_scoped("any-box"),
-            "a stored token is enough to scope on, with no App at all"
+            can_issue_write_tokens(),
+            "a stored token is enough to issue one, with no App at all"
         );
     }
 

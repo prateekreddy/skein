@@ -242,34 +242,20 @@ fn question_sentence(q: &str) -> String {
 /// how two callers of the same question end up disagreeing.
 fn scope_line() -> HealthCheck {
     use crate::gitgate::ScopeStatus::*;
-    // What a box holds when scoping is *not* in force is no longer a fixed sentence. It used to be —
-    // the account token was seeded by default, so "not scoped" always meant "every box holds your
-    // whole account". Now that all three credential paths are chosen, an unscoped box may hold nothing
-    // at all, and telling someone their boxes carry a credential they never picked sends them hunting
-    // the wrong problem the first time a push fails.
-    //
     // Every line here says what a box HOLDS, and none of them says what a box can REACH. They used
     // to — "cannot push", "boxes write only their own repo" without the token named — and that was
     // false: the sandbox proxy answers a request carrying no credential as the account
-    // (SKEIN-548, open; `gitgate`'s module note has the measurement).
-    let unscoped_holds = match crate::gitgate::box_credential() {
-        crate::gitgate::BoxCredential::None => {
-            "boxes hold no GitHub credential of their own".to_string()
-        }
-        other => format!("every box holds {}", other.label()),
-    };
+    // (SKEIN-548, open; `gitgate`'s module note has the measurement). Every box is scoped
+    // (SKEIN-1643), so a box that is not served holds nothing rather than a fleet-wide credential.
+    let unserved = "boxes hold no GitHub credential of their own";
     match crate::gitgate::scope_status() {
-        Off => HealthCheck::satisfied(format!(
-            "off — {unscoped_holds}. Settings → GitHub & keys → Scope each box's GitHub \
-             access to its own repo"
-        )),
         NotConfigured => HealthCheck::satisfied(format!(
-            "not set up — {unscoped_holds}. Settings → GitHub & keys → add a GitHub App, or a write \
+            "not set up — {unserved}. Settings → GitHub & keys → add a GitHub App, or a write \
              token on each repo's card under Settings → Repositories, to scope them"
         )),
         Unusable { why, refused } => HealthCheck::unsatisfied(
             format!(
-                "ON but nothing is scoped, so {unscoped_holds}: {why}.{}",
+                "nothing can issue a token, so {unserved}: {why}.{}",
                 match refused.is_empty() {
                     true => String::new(),
                     false => format!(" Stored tokens refused — {}.", refused.join("; ")),
@@ -278,7 +264,7 @@ fn scope_line() -> HealthCheck {
             "Settings → GitHub & keys → add a GitHub App, or a write token on the card of each repo in use under Settings → Repositories",
         ),
         Active { app, tokens } => HealthCheck::satisfied(format!(
-            "on — a box's own token writes only its own repo{}.{}{}{}",
+            "scoped — a box's own token writes only its own repo{}.{}{}{}",
             // A shared token is the exception, and the line is untrue without it (SKEIN-1231).
             match crate::gitgate::write_credentials()
                 .iter()
@@ -679,8 +665,6 @@ mod tests {
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
 
         let mut config = crate::config::load_config();
-        config.scope_git_to_repo = true;
-        crate::config::save_config(&config).unwrap();
         let fresh = git_scope_health();
         config.github_app_id = "12345".into();
         crate::config::save_config(&config).unwrap();

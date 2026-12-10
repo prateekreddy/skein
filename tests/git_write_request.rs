@@ -11,7 +11,7 @@
 //! sandbox's credential-injecting proxy, which answers a request carrying no credential as the
 //! account (SKEIN-548). That is now closed for the git path — the launcher puts the GitHub hosts in
 //! `NO_PROXY` for a scoped box, so silence really does fall through to an unauthenticated DIRECT
-//! request, and `a_scoped_box_routes_github_direct_and_a_fleet_box_does_not` asserts the routing.
+//! request, and `every_box_routes_github_direct_whatever_scope_an_old_host_passes` asserts the routing.
 //! The credential assertions are unaffected either way — silence is still the right answer, and the
 //! wrong token is still a 403 where silence is not.
 //!
@@ -737,18 +737,18 @@ fn held_dirs() -> String {
     )
 }
 
-/// The whole `SKEIN_GIT_SCOPE` block, lifted from the launcher rather than copied — the same rule
-/// [`build_git_shim`] follows, so a change to the launcher is a change to what this runs.
+/// The launcher's whole GitHub block, lifted rather than copied — the same rule [`build_git_shim`]
+/// follows, so a change to the launcher is a change to what this runs.
 ///
-/// It runs from the opening `if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]` to the `fi` that closes
-/// it, which is the blank line before the docker shim's comment. Balanced on its own.
-fn scope_block() -> String {
+/// It runs from the group's opening `{ # the GitHub block` to the blank line before the docker
+/// shim's comment, which takes in the group's close. Balanced on its own.
+fn github_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
     let from = lines
         .iter()
-        .position(|l| l.starts_with(r#"if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]; then"#))
-        .expect("the git-scope block moved");
+        .position(|l| *l == "{ # the GitHub block")
+        .expect("the GitHub block moved");
     let to = lines
         .iter()
         .position(|l| *l == "# The docker shim: whose container is this?")
@@ -757,16 +757,18 @@ fn scope_block() -> String {
 }
 
 /// **Making the per-repo boundary real is a routing choice, and this is where it is decided
-/// (SKEIN-548).** A scoped box reaches GitHub DIRECT — the launcher adds the injected GitHub hosts
-/// to `NO_PROXY`, so git and gh present the box's own token instead of the proxy answering as the
-/// account — while a `fleet`-mode box keeps the proxy and the account-wide token on purpose.
+/// (SKEIN-548).** Every box reaches GitHub DIRECT — the launcher adds the injected GitHub hosts to
+/// `NO_PROXY`, so git and gh present the box's own token instead of the proxy answering as the
+/// account. There is no opt-out any more (SKEIN-1643): `SKEIN_GIT_SCOPE=fleet`, which an older host
+/// still passes, used to skip the block and keep the proxy and the account-wide token.
 ///
-/// Counterfactual that makes this fail: if the `NO_PROXY` export moved outside the `if`, the fleet
-/// case would carry `github.com`; if the host list dropped `github.com`/`api.github.com`, the scoped
-/// case would not. Both were watched to fail before this was trusted (see the test's own proof run).
+/// Counterfactuals that make this fail: the `fleet` opt-out put back (its run then carries no
+/// GitHub host); the host list dropping `github.com`/`api.github.com` (every run). The control is
+/// the same shell without the block, which leaves `NO_PROXY` as it started — so it is the block
+/// that adds them, not the prelude.
 #[test]
-fn a_scoped_box_routes_github_direct_and_a_fleet_box_does_not() {
-    let block = scope_block();
+fn every_box_routes_github_direct_whatever_scope_an_old_host_passes() {
+    let block = github_block();
     let dir = Scratch::temp("ghdirect");
     let root = dir.path().join("root");
     let home = dir.path().join("home");
@@ -774,7 +776,7 @@ fn a_scoped_box_routes_github_direct_and_a_fleet_box_does_not() {
     for d in [&root, &home, &state] {
         fs::create_dir_all(d).unwrap();
     }
-    let run = |scope: Option<&str>| -> String {
+    let run = |scope: Option<&str>, block: &str| -> String {
         let prelude = format!(
             "set -uo pipefail; binds=(); root={root}; home={home}; state={state}; box=web-main; \
              export SKEIN_FLEET_ROOT={fleet}; unset SKEIN_BOX_REPO SSH_AUTH_SOCK; \
@@ -797,10 +799,10 @@ fn a_scoped_box_routes_github_direct_and_a_fleet_box_does_not() {
                 cmd.env_remove("SKEIN_GIT_SCOPE");
             }
         }
-        let out = cmd.output().expect("the scope block to run");
+        let out = cmd.output().expect("the GitHub block to run");
         assert!(
             out.status.success(),
-            "the scope block failed: {}",
+            "the GitHub block failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout)
@@ -809,9 +811,8 @@ fn a_scoped_box_routes_github_direct_and_a_fleet_box_does_not() {
             .expect("the block to print its NO_PROXY")
     };
 
-    // Scoped (the default, and any value that is not `fleet`): the GitHub hosts are added, direct.
-    for scope in [None, Some("repo")] {
-        let scoped = run(scope);
+    for scope in [None, Some("repo"), Some("fleet")] {
+        let direct = run(scope, &block);
         for host in [
             "github.com",
             "api.github.com",
@@ -820,26 +821,23 @@ fn a_scoped_box_routes_github_direct_and_a_fleet_box_does_not() {
             "copilot.github.com",
         ] {
             assert!(
-                scoped.contains(host),
-                "a scoped box ({scope:?}) must route {host} direct, but NO_PROXY was: {scoped}"
+                direct.contains(host),
+                "every box must route {host} direct, but with SKEIN_GIT_SCOPE={scope:?} NO_PROXY \
+                 was: {direct}"
             );
         }
-        // The pre-existing loopback entries survive, and both cases are exported.
+        // The pre-existing loopback entries survive, and both spellings are exported.
         assert!(
-            scoped.contains("localhost") && scoped.contains('|'),
-            "the existing no_proxy and both spellings must be kept: {scoped}"
+            direct.contains("localhost") && direct.contains('|'),
+            "the existing no_proxy and both spellings must be kept: {direct}"
         );
     }
 
-    // Fleet mode: the block is skipped entirely, so nothing GitHub is added — it keeps the proxy.
-    let fleet = run(Some("fleet"));
-    assert!(
-        !fleet.contains("github.com"),
-        "a fleet-mode box keeps the proxy, so NO_PROXY must NOT name github hosts: {fleet}"
-    );
+    // The control: the same shell without the block keeps what it started with.
     assert_eq!(
-        fleet, "localhost,127.0.0.1|localhost,127.0.0.1",
-        "a fleet-mode box's NO_PROXY is exactly what it started with: {fleet}"
+        run(None, ""),
+        "localhost,127.0.0.1|localhost,127.0.0.1",
+        "the prelude added GitHub hosts itself, so the runs above prove nothing about the block"
     );
 }
 

@@ -966,8 +966,7 @@ fn cmd_doctor() -> Result<(), String> {
         );
     }
     println!(
-        "{DIM}·{RESET} settings      gh-seed:{} {DIM}({}){RESET}",
-        on_off(cfg.seed_gh_secret),
+        "{DIM}·{RESET} settings      {DIM}{}{RESET}",
         // A file that is not there is not a fault: skein writes one the first time something is
         // saved, and every setting is at this build's default until then. Naming a path that does
         // not exist reads as "go and look at it", which sends someone after a file to explain
@@ -977,9 +976,9 @@ fn cmd_doctor() -> Result<(), String> {
             None => "no config.json yet — every setting is this build's default".into(),
         }
     );
-    // Which of the three credential paths this fleet is on. First, because "what does a box hold"
-    // is the question every other GitHub line here is a detail of — and because all three are
-    // opt-in, so "none" is a state a fresh fleet really sits in rather than a fault to hunt.
+    // What a box holds. First, because "what does a box hold" is the question every other GitHub
+    // line here is a detail of — and because both credential paths are opt-in, so "none" is a
+    // state a fresh fleet really sits in rather than a fault to hunt.
     //
     // Holds, not reaches: this line used to read "boxes read public repos and cannot push", which
     // is false — the sandbox proxy answers a request carrying no credential as the account
@@ -989,36 +988,9 @@ fn cmd_doctor() -> Result<(), String> {
             println!(
                 "{WARN} boxes push    nothing chosen — no GitHub credential is placed in a box"
             );
-            // Two of the three paths need nothing from the host; the third is the host's whole
-            // keyring. Offering all three in the fleet would be offering one that cannot be taken
-            // from there — and a person who tries it gets a refusal, from the one line that was
-            // supposed to be their way out.
-            {
-                println!("              {DIM}Settings → GitHub & keys: a GitHub App, or a write token on each repo's card under Settings → Repositories. (The account token is seeded from the host's keyring, which is not reachable from inside the fleet.){RESET}");
-            }
+            println!("              {DIM}Settings → GitHub & keys: a GitHub App, or a write token on each repo's card under Settings → Repositories.{RESET}");
         }
         other => println!("{OK} boxes push    with {}", other.label()),
-    }
-    // Whether startup will reach for `gh auth token` — which on a keyring-backed `gh` is a password
-    // dialog. Reported because the fix for that dialog is to *skip* the call, and a silent skip is
-    // indistinguishable from a broken seed until a box fails to push.
-    if cfg.seed_gh_secret {
-        match skein::repos::gh_secret_seeded() {
-            Some(when) => println!(
-                "{OK} gh secret     seeded {when} {DIM}— startup skips `gh auth token`, so no \
-                 keyring is unlocked{RESET}"
-            ),
-            // What the *next start* will do. It refuses rather than reaching for `gh auth token`,
-            // and predicting a keyring prompt that cannot happen sends somebody to look for a
-            // dialog nothing shows. There is no skein anywhere that could seed one now, so scoping
-            // is the whole of the answer — `docs/parity.md` §7 records that as the loss.
-            None => println!(
-                "{WARN} gh secret     not seeded, and nothing can seed one {DIM}— both halves were \
-                 the host's: `gh auth token` reads its login, `sbx secret set` writes its keyring, \
-                 and skein runs in the sandbox. Scope per repo instead — Settings → GitHub & \
-                 keys{RESET}"
-            ),
-        }
     }
     if have("ssh-add") {
         let loaded = Command::new("ssh-add")
@@ -1035,9 +1007,10 @@ fn cmd_doctor() -> Result<(), String> {
         match loaded {
             true => println!("{OK} ssh agent     keys loaded {DIM}({whose}){RESET}"),
             false => println!(
-                "{WARN} ssh agent     no keys loaded {DIM}(SSH git push from boxes will fail — run \
-                 `ssh-add <key>` on the host; the key file is there and skein cannot read it from \
-                 in here){RESET}"
+                "{WARN} ssh agent     no keys loaded {DIM}(skein's own SSH git outside the boxes \
+                 will fail — run `ssh-add <key>` on the host; the key file is there and skein \
+                 cannot read it from in here. Boxes push over HTTPS and never reach this \
+                 agent){RESET}"
             ),
         }
     }
@@ -1360,17 +1333,9 @@ fn cmd_doctor() -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(", ");
     println!(
-        "\n{DIM}host notes:{RESET}\n  {DIM}· runtimes: {runtimes}; each uses its native resume command and its own tmux session.\n  · jq and tmux are required managed-box dependencies; creation fails if either cannot be installed.\n  · HTTPS uses seeded gh credentials. GitHub SSH first needs host trust in the box, then the\n    forwarded host agent (`ssh-add -l`); private keys never enter a box.{RESET}"
+        "\n{DIM}host notes:{RESET}\n  {DIM}· runtimes: {runtimes}; each uses its native resume command and its own tmux session.\n  · jq and tmux are required managed-box dependencies; creation fails if either cannot be installed.\n  · a box reaches GitHub over HTTPS with its repository's identity's token, and none when the\n    repository has no identity; the forwarded host agent (`ssh-add -l`) is the host's, and no box\n    can reach it. Private keys never enter a box.{RESET}"
     );
     Ok(())
-}
-
-fn on_off(b: bool) -> &'static str {
-    if b {
-        "on"
-    } else {
-        "off"
-    }
 }
 
 /// Is `prog` runnable on PATH? (NotFound = absent; any other outcome means it exists.)
