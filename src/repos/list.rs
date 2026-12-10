@@ -331,6 +331,213 @@ pub fn remove_repo(id: &str) -> Result<Repo, String> {
     Ok(removed)
 }
 
+/// How a person confirms removing a repo that has boxes: by typing its id into the page, or by
+/// naming it again on the command line. The check is the same; only the instruction differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    /// `DELETE /api/repos/:id` with `{"name": <typed>}`: the repo page's dialog.
+    Typed,
+    /// `skein remove <id> --confirm <id>`.
+    Flag,
+}
+
+/// **Why removing repo `id` must not go ahead**, if it must not (SKEIN-1604, SKEIN-1659): a repo
+/// that still has boxes is removed with them, so it takes the repo's id given exactly, as a box's
+/// delete takes the box's name (`sandbox::destroy_typed_name`). A repo with no box has nothing on
+/// this machine that the removal would lose but its registration, and is removed as before.
+///
+/// *Inform and offer*: the refusal says what would go, and offers archiving, which keeps all of it.
+pub fn removal_refused(
+    id: &str,
+    boxes: &[String],
+    typed: Option<&str>,
+    how: Confirm,
+) -> Option<String> {
+    if boxes.is_empty() {
+        return None;
+    }
+    let n = boxes.len();
+    let them = match n {
+        1 => format!("its box {}", boxes[0]),
+        _ => format!("its {n} boxes ({})", boxes.join(", ")),
+    };
+    let (ask, keep) = match how {
+        Confirm::Typed => (
+            format!("Type the repo's name, {id}, to remove it and them"),
+            "Archive keeps the repo and its boxes, stopped".to_string(),
+        ),
+        Confirm::Flag => (
+            format!("`skein remove {id} --confirm {id}` removes it and them"),
+            format!("`skein archive {id}` keeps the repo and its boxes, stopped"),
+        ),
+    };
+    match typed.map(str::trim) {
+        Some(t) if t == id => None,
+        None | Some("") => Some(format!(
+            "{id} still has {them}, which are deleted with it. {ask}. {keep}."
+        )),
+        Some(t) => Some(format!(
+            "{t:?} is not {id}: give the repo's name exactly to remove it and {them}. {keep}."
+        )),
+    }
+}
+
+/// Why a repo removal did not happen, kept apart so a route can answer each with its own status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoveRefused {
+    /// No repo has that id.
+    NotFound(String),
+    /// The repo has boxes and its id was not given exactly ([`removal_refused`]).
+    Unconfirmed(String),
+    /// A box could not be deleted, so the repo stays registered; says which went first.
+    BoxStayed(String),
+    /// The registration itself could not be written.
+    Unwritten(String),
+}
+
+impl RemoveRefused {
+    /// The sentence, whichever kind it is.
+    pub fn why(&self) -> &str {
+        match self {
+            RemoveRefused::NotFound(s)
+            | RemoveRefused::Unconfirmed(s)
+            | RemoveRefused::BoxStayed(s)
+            | RemoveRefused::Unwritten(s) => s,
+        }
+    }
+}
+
+/// What a repo removal did: the registration it took away, the boxes deleted with it, and what
+/// each deletion said went only partly.
+#[derive(Debug, Clone, Serialize)]
+pub struct RemovedRepo {
+    pub repo: Repo,
+    pub deleted: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// **Remove a repo from skein with its boxes** — the one removal both `DELETE /api/repos/:id` and
+/// `skein remove` run (SKEIN-1604, SKEIN-1659). [`remove_repo`] alone unregisters and strands the
+/// boxes: each keeps running with no repo and loses its token at the next refresh.
+///
+/// `boxes` are the repo's boxes as the caller's board lists them, and `destroy` deletes one the way
+/// a box's own Delete does (`sandbox::destroy_box`, passed in because `sandbox` depends on this
+/// module). The confirmation is checked before anything is touched; then the boxes go one at a
+/// time and the first that cannot be deleted stops it, so the repo stays registered and the boxes
+/// still left keep their repo and their tokens. The repo on GitHub is not touched, and the mirror
+/// and store stay on disk, as they always have.
+pub fn remove_repo_and_boxes(
+    id: &str,
+    boxes: &[String],
+    typed: Option<&str>,
+    how: Confirm,
+    mut destroy: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<RemovedRepo, RemoveRefused> {
+    if !load_repos().iter().any(|r| r.id == id) {
+        return Err(RemoveRefused::NotFound(format!("no repo with id {id:?}")));
+    }
+    if let Some(why) = removal_refused(id, boxes, typed, how) {
+        return Err(RemoveRefused::Unconfirmed(why));
+    }
+    let mut deleted: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    for name in boxes {
+        match destroy(name) {
+            Ok(None) => deleted.push(name.clone()),
+            Ok(Some(warning)) => {
+                deleted.push(name.clone());
+                warnings.push(format!("{name} is deleted, but {warning}"));
+            }
+            Err(why) => {
+                let gone = match deleted.as_slice() {
+                    [] => String::new(),
+                    some => format!(" {} deleted first.", some.join(", ")),
+                };
+                return Err(RemoveRefused::BoxStayed(format!(
+                    "{name} could not be deleted ({why}), so {id} was not removed.{gone}"
+                )));
+            }
+        }
+    }
+    let repo = remove_repo(id).map_err(RemoveRefused::Unwritten)?;
+    Ok(RemovedRepo {
+        repo,
+        deleted,
+        warnings,
+    })
+}
+
+/// **Refuse to start box `name` of repo `id` while that repo is archived** (SKEIN-1657).
+///
+/// Read off the registry as it is now, not off a `Repo` a caller loaded earlier, so an archive that
+/// lands while a start is on its way still stops it. Called wherever a box comes up — the create
+/// route's admission, `sandbox::start_target` (so a restart refuses before it stops anything),
+/// `fleet::start_box` and `fleet::ensure_box_session` — so every way of starting meets one wall.
+pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {
+    if !load_repos().iter().any(|r| r.id == id && r.archived) {
+        return Ok(());
+    }
+    Err(format!(
+        "{name} is a box of {id}, which is archived, so skein has not started it. Its checkout, \
+         branch and conversation are kept. Unarchive {id} on its page, or run `skein unarchive \
+         {id}`, then start it again."
+    ))
+}
+
+/// What archiving a repo did: the record as it now stands, the boxes it stopped, and the ones it
+/// could not.
+#[derive(Debug, Clone, Serialize)]
+pub struct ArchivedRepo {
+    pub repo: Repo,
+    pub stopped: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// **Archive a repo: keep everything, run nothing** (SKEIN-1657) — the safe step the Remove dialog
+/// offers ([`Repo::archived`]).
+///
+/// The flag is written first and the boxes stopped after, so nothing can start one again in
+/// between: every start reads the flag ([`refuse_if_archived`]). `running` are the repo's boxes
+/// that are up, and `stop` stops one as a box's own Stop does (`sandbox::stop_box`, passed in for
+/// the reason [`remove_repo_and_boxes`] takes its destroy). A box that will not stop does not undo
+/// the archive: it is named in the warnings, still running, for the person to stop.
+pub fn archive_repo(
+    id: &str,
+    running: &[String],
+    mut stop: impl FnMut(&str) -> Result<(), String>,
+) -> Result<ArchivedRepo, String> {
+    let repo = set_archived(id, true)?;
+    let mut stopped = Vec::new();
+    let mut warnings = Vec::new();
+    for name in running {
+        match stop(name) {
+            Ok(()) => stopped.push(name.clone()),
+            Err(why) => warnings.push(format!(
+                "{name} did not stop ({why}); it is still running, and will not start again once \
+                 stopped"
+            )),
+        }
+    }
+    Ok(ArchivedRepo {
+        repo,
+        stopped,
+        warnings,
+    })
+}
+
+/// Set or clear [`Repo::archived`]. Unarchiving starts nothing: the boxes come back stopped, as
+/// archiving left them, and each starts when somebody starts it.
+pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
+    update_repos(|repos| {
+        let repo = repos
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+        repo.archived = on;
+        Ok(repo.clone())
+    })
+}
+
 /// Turn this repo's boxes on or off the peer network.
 ///
 /// Its own function rather than a fifth argument to [`set_repo_settings`], because
@@ -373,6 +580,178 @@ pub fn set_anthropic_telemetry(id: &str, on: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::testutil::{env_lock, env_pins, tempdir};
+
+    fn one_repo() {
+        save_repos(&[Repo {
+            id: "acme".into(),
+            source: "https://example.com/acme.git".into(),
+            store: "/s".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+    }
+
+    /// **A repo with boxes is removed only when its name is given, and the refusal names the boxes
+    /// that would go with it and offers archiving** (SKEIN-1604, SKEIN-1659).
+    ///
+    /// What fails it: [`removal_refused`] answering `None` whatever was given — the first three
+    /// asserts; a refusal that does not name the boxes; a repo with no box being refused; the
+    /// command line told to type into a page, or the page told to pass a flag; no archive offered.
+    #[test]
+    fn a_repo_with_boxes_is_removed_only_by_its_name_given_again() {
+        let boxes = vec!["acme-one".to_string(), "acme-two".to_string()];
+        let none = removal_refused("acme", &boxes, None, Confirm::Typed)
+            .expect("removed with no name typed");
+        assert!(none.contains("acme-one") && none.contains("acme-two") && none.contains("2 boxes"));
+        assert!(none.contains("Type the repo's name") && none.contains("Archive keeps"));
+        let wrong = removal_refused("acme", &boxes, Some("acm"), Confirm::Typed)
+            .expect("removed by a wrong name");
+        assert!(wrong.contains("\"acm\" is not acme"), "{wrong}");
+        assert!(removal_refused("acme", &boxes, Some(""), Confirm::Typed).is_some());
+        assert_eq!(
+            removal_refused("acme", &boxes, Some(" acme "), Confirm::Typed),
+            None
+        );
+        assert_eq!(removal_refused("acme", &[], None, Confirm::Flag), None);
+        let one = removal_refused("acme", &boxes[..1], None, Confirm::Flag).unwrap();
+        assert!(one.contains("its box acme-one"), "{one}");
+        assert!(
+            one.contains("`skein remove acme --confirm acme`")
+                && one.contains("`skein archive acme`"),
+            "{one}"
+        );
+    }
+
+    /// **Removing a repo deletes its boxes before its registration, and a box that will not go
+    /// leaves the repo registered** (SKEIN-1659: `skein remove` used to unregister alone).
+    ///
+    /// What fails it: the confirmation checked after a destroy (the unconfirmed call deletes
+    /// something); the registration removed when a box stayed (the boxes left lose their repo);
+    /// the loop going on past the failure; the repo left registered after a clean removal.
+    #[test]
+    fn removing_a_repo_deletes_its_boxes_first_and_stops_at_one_that_stays() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        one_repo();
+        let boxes = vec![
+            "acme-one".to_string(),
+            "acme-two".to_string(),
+            "acme-three".to_string(),
+        ];
+        let mut asked: Vec<String> = Vec::new();
+
+        let refused = remove_repo_and_boxes("acme", &boxes, None, Confirm::Flag, |n| {
+            asked.push(n.into());
+            Ok(None)
+        })
+        .unwrap_err();
+        assert!(
+            matches!(refused, RemoveRefused::Unconfirmed(_)),
+            "{refused:?}"
+        );
+        assert!(
+            asked.is_empty(),
+            "a box was deleted before the name was given: {asked:?}"
+        );
+
+        let stayed = remove_repo_and_boxes("acme", &boxes, Some("acme"), Confirm::Flag, |n| {
+            asked.push(n.into());
+            match n {
+                "acme-two" => Err("busy".into()),
+                _ => Ok(None),
+            }
+        })
+        .unwrap_err();
+        assert_eq!(
+            asked,
+            ["acme-one", "acme-two"],
+            "the loop went on past a box that stayed"
+        );
+        assert!(
+            stayed
+                .why()
+                .contains("acme-two could not be deleted (busy)")
+                && stayed.why().contains("acme-one deleted first"),
+            "{stayed:?}"
+        );
+        assert_eq!(
+            load_repos().len(),
+            1,
+            "unregistered while a box of it stayed"
+        );
+
+        let done = remove_repo_and_boxes("acme", &boxes, Some("acme"), Confirm::Flag, |n| {
+            Ok((n == "acme-three").then(|| "its clone may be left".to_string()))
+        })
+        .unwrap();
+        assert_eq!(done.deleted, boxes);
+        assert_eq!(
+            done.warnings,
+            ["acme-three is deleted, but its clone may be left"]
+        );
+        assert!(
+            load_repos().is_empty(),
+            "still registered after its boxes went"
+        );
+        assert!(matches!(
+            remove_repo_and_boxes("acme", &[], None, Confirm::Flag, |_| Ok(None)),
+            Err(RemoveRefused::NotFound(_))
+        ));
+    }
+
+    /// **Archiving writes the flag before it stops a box, keeps the repo, and no box of it may
+    /// start until it is unarchived** (SKEIN-1657).
+    ///
+    /// What fails it: the stop run before the flag is written (the stop sees the repo unarchived,
+    /// so a heal between the two could start the box again); a box that will not stop undoing the
+    /// archive or going unsaid; [`refuse_if_archived`] letting an archived repo's box start, or
+    /// refusing one of a repo that is not archived; unarchiving leaving the refusal in place.
+    #[test]
+    fn an_archived_repo_stops_its_boxes_and_starts_none_until_unarchived() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        one_repo();
+        assert!(refuse_if_archived("acme", "acme-one").is_ok());
+
+        let running = vec!["acme-one".to_string(), "acme-two".to_string()];
+        let mut flag_at_stop: Vec<bool> = Vec::new();
+        let out = archive_repo("acme", &running, |n| {
+            flag_at_stop.push(load_repos()[0].archived);
+            match n {
+                "acme-two" => Err("no answer".into()),
+                _ => Ok(()),
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            flag_at_stop,
+            [true, true],
+            "a box was stopped before the flag was written"
+        );
+        assert!(out.repo.archived);
+        assert_eq!(out.stopped, ["acme-one"]);
+        assert!(
+            out.warnings[0].starts_with("acme-two did not stop (no answer)"),
+            "{out:?}"
+        );
+        assert_eq!(load_repos().len(), 1, "archiving lost the registration");
+
+        let why =
+            refuse_if_archived("acme", "acme-one").expect_err("an archived repo's box started");
+        assert!(
+            why.contains("acme, which is archived") && why.contains("`skein unarchive acme`"),
+            "{why}"
+        );
+        assert!(refuse_if_archived("other", "other-x").is_ok());
+
+        assert!(!set_archived("acme", false).unwrap().archived);
+        assert!(refuse_if_archived("acme", "acme-one").is_ok());
+        assert!(archive_repo("nope", &[], |_| Ok(())).is_err());
+    }
 
     /// **The card's field takes a branch, clears to the remote's default, and refuses what cannot
     /// be a branch** before writing anything.

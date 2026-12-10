@@ -197,6 +197,8 @@ pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
             ))
         })?,
     };
+    // Before the name is recorded, so a box refused for an archived repo leaves nothing behind.
+    crate::repos::refuse_if_archived(&repo.id, key).map_err(Refused::Bad)?;
     if name_taken(key) {
         return Err(Refused::Taken(format!(
             "a box called {key} already exists. Pick another name, or restart that box if it is \
@@ -396,6 +398,28 @@ mod tests {
             admit_new_box("other-x", Some("web")),
             Err(Refused::Bad(_))
         ));
+    }
+
+    /// **No new box is admitted into an archived repo, and the refused name is not recorded**
+    /// (SKEIN-1657). What would make it fail: `admit_new_box` not asking
+    /// `repos::refuse_if_archived` (admitted), or asking it after `record_repo` (the name is left
+    /// recorded for a box that was never made).
+    #[test]
+    fn no_box_is_admitted_into_an_archived_repo() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let mut web = repo("web", &home);
+        web.archived = true;
+        crate::repos::save_repos(&[web]).unwrap();
+        match admit_new_box("web-swift-otter", Some("web")) {
+            Err(Refused::Bad(why)) => assert!(why.contains("web, which is archived"), "{why}"),
+            other => panic!("admitted into an archived repo: {other:?}"),
+        }
+        assert_eq!(recorded_repo("web-swift-otter"), None);
     }
 
     /// **A suggestion is never a name the repo already has.** Drawn again past a taken one, and

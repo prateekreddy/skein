@@ -1,4 +1,4 @@
-//! The repositories skein manages: listing, adding, removing and pulling one, its settings and
+//! The repositories skein manages: listing, adding, removing, archiving and pulling one, its settings and
 //! module notes, and the runtimes a box can run.
 
 use super::*;
@@ -311,88 +311,87 @@ fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repo
     }
 }
 
-/// **Why removing repo `id` must not go ahead**, if it must not (SKEIN-1604): a repo that still has
-/// boxes is removed with them, so it takes the repo's id typed exactly, as a box's delete takes
-/// the box's name (`sandbox::destroy_typed_name`). A repo with no box has nothing on this machine
-/// that the removal would lose but its registration, and is removed as before.
-fn removal_refused(id: &str, boxes: &[String], typed: Option<&str>) -> Option<String> {
-    if boxes.is_empty() {
-        return None;
-    }
-    let n = boxes.len();
-    let them = match n {
-        1 => format!("its box {}", boxes[0]),
-        _ => format!("its {n} boxes ({})", boxes.join(", ")),
-    };
-    match typed.map(str::trim) {
-        Some(t) if t == id => None,
-        None | Some("") => Some(format!(
-            "{id} still has {them}, which are deleted with it. Type the repo's name, {id}, to \
-             remove it and them"
-        )),
-        Some(t) => Some(format!(
-            "{t:?} is not {id}: type the repo's name exactly to remove it and {them}"
-        )),
-    }
+/// The repo's boxes as the board lists them: the one list both Remove and Archive act on, and the
+/// one `skein remove` reads too (`cmd_remove`), so the page and the command delete the same boxes.
+fn boxes_of_repo(id: &str) -> Vec<String> {
+    load_views()
+        .into_iter()
+        .filter(|v| v.repo == id)
+        .map(|v| v.name)
+        .collect()
 }
 
-/// Remove a repo from skein (SKEIN-1604): its boxes first, each deleted as a box's own Delete
-/// deletes it ([`skein::sandbox::destroy_box`]), then its registration. The repo on GitHub is not
-/// touched, and the mirror and store stay on disk, as they always have.
+/// Remove a repo from skein (SKEIN-1604): [`skein::repos::remove_repo_and_boxes`], its boxes
+/// first, each deleted as a box's own Delete deletes it ([`skein::sandbox::destroy_box`]), then its
+/// registration.
 ///
-/// A repo with boxes needs its id typed, `{"name": "<repo>"}`, checked before anything is touched
-/// ([`removal_refused`]). The boxes go one at a time and the first that cannot be deleted stops
-/// it: the repo stays registered, so the boxes still left keep their repo and their tokens, and the
-/// answer says which went and which did not. Answers `{repo, deleted, warnings}`, or the reason
-/// with the status.
+/// A repo with boxes needs its id typed, `{"name": "<repo>"}`, checked before anything is touched.
+/// Answers `{repo, deleted, warnings}`, or the reason with the status: 404 for no such repo, 400
+/// for a name not typed, 409 for a box that could not be deleted.
 pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::Bytes) -> Response {
+    use skein::repos::RemoveRefused;
     let typed = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
     let r = tokio::task::spawn_blocking(move || {
-        if !skein::repos::load_repos().iter().any(|r| r.id == id) {
-            return Err((StatusCode::NOT_FOUND, format!("no repo with id {id:?}")));
-        }
-        let boxes: Vec<String> = load_views()
-            .into_iter()
-            .filter(|v| v.repo == id)
-            .map(|v| v.name)
-            .collect();
-        if let Some(why) = removal_refused(&id, &boxes, typed.as_deref()) {
-            return Err((StatusCode::BAD_REQUEST, why));
-        }
-        let mut deleted: Vec<String> = Vec::new();
-        let mut warnings: Vec<String> = Vec::new();
-        for name in &boxes {
-            match skein::sandbox::destroy_box(name) {
-                Ok(None) => deleted.push(name.clone()),
-                Ok(Some(warning)) => {
-                    deleted.push(name.clone());
-                    warnings.push(format!("{name} is deleted, but {warning}"));
-                }
-                Err(why) => {
-                    let gone = match deleted.as_slice() {
-                        [] => String::new(),
-                        some => format!(" {} deleted first.", some.join(", ")),
-                    };
-                    return Err((
-                        StatusCode::CONFLICT,
-                        format!(
-                            "{name} could not be deleted ({why}), so {id} was not removed.{gone}"
-                        ),
-                    ));
-                }
-            }
-        }
-        let repo = skein::repos::remove_repo(&id).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-        Ok(serde_json::json!({ "repo": repo, "deleted": deleted, "warnings": warnings }))
+        skein::repos::remove_repo_and_boxes(
+            &id,
+            &boxes_of_repo(&id),
+            typed.as_deref(),
+            skein::repos::Confirm::Typed,
+            skein::sandbox::destroy_box,
+        )
     })
     .await;
     match r {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err((status, why))) => (status, why).into_response(),
+        Ok(Err(refused)) => {
+            let status = match &refused {
+                RemoveRefused::NotFound(_) => StatusCode::NOT_FOUND,
+                RemoveRefused::Unconfirmed(_) | RemoveRefused::Unwritten(_) => {
+                    StatusCode::BAD_REQUEST
+                }
+                RemoveRefused::BoxStayed(_) => StatusCode::CONFLICT,
+            };
+            (status, refused.why().to_string()).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// Archive or unarchive a repo (SKEIN-1657): `{"archived": true}` stops its running boxes and
+/// keeps everything ([`skein::repos::archive_repo`]); `{"archived": false}` lets its boxes start
+/// again and starts none. Answers `{repo, stopped, warnings}`.
+pub(super) async fn api_archive_repo(
+    Path(id): Path<String>,
+    Json(req): Json<ArchiveReq>,
+) -> Response {
+    let r = tokio::task::spawn_blocking(move || match req.archived {
+        true => {
+            let live = skein::fleet::fleet_liveness();
+            let running: Vec<String> = boxes_of_repo(&id)
+                .into_iter()
+                .filter(|n| live.get(n).copied().unwrap_or(false))
+                .collect();
+            skein::repos::archive_repo(&id, &running, skein::sandbox::stop_box)
+        }
+        false => skein::repos::set_archived(&id, false).map(|repo| skein::repos::ArchivedRepo {
+            repo,
+            stopped: Vec::new(),
+            warnings: Vec::new(),
+        }),
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ArchiveReq {
+    archived: bool,
 }
 
 /// The repositories a GitHub identity can reach, for the add dialog's list (SKEIN-1603):
@@ -564,27 +563,6 @@ pub(super) async fn api_set_repo_ci_builds(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// **A repo with boxes is removed only when its name is typed, and the refusal names the boxes
-    /// that would go with it** (SKEIN-1604).
-    ///
-    /// What fails it: [`removal_refused`] answering `None` whatever was typed — the first three
-    /// asserts; a refusal that does not name the boxes — the person is told to type a name without
-    /// being told what it deletes; a repo with no box being refused — the old page's Remove, which
-    /// sends no name, stops working for the one case it is still safe.
-    #[test]
-    fn a_repo_with_boxes_is_removed_only_by_its_typed_name() {
-        let boxes = vec!["acme-one".to_string(), "acme-two".to_string()];
-        let none = removal_refused("acme", &boxes, None).expect("removed with no name typed");
-        assert!(none.contains("acme-one") && none.contains("acme-two") && none.contains("2 boxes"));
-        let wrong = removal_refused("acme", &boxes, Some("acm")).expect("removed by a wrong name");
-        assert!(wrong.contains("\"acm\" is not acme"), "{wrong}");
-        assert!(removal_refused("acme", &boxes, Some("")).is_some());
-        assert_eq!(removal_refused("acme", &boxes, Some(" acme ")), None);
-        assert_eq!(removal_refused("acme", &[], None), None);
-        let one = removal_refused("acme", &boxes[..1], None).unwrap();
-        assert!(one.contains("its box acme-one"), "{one}");
-    }
 
     /// **A note meant for one repo is not written against another** (SKEIN-427).
     ///
