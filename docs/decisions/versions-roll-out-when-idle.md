@@ -33,7 +33,7 @@ newest.
 
 **Truly idle** (A9). A box is moved only when its turn has ended by its engine's state
 (`fleet::idle`) **and nothing it asked of the owner waits**: a question, a package, a GitHub write,
-more disk or a permission prompt, read through the Inbox's own filters (`idle::waits_on_owner`). A
+more disk or a permission prompt, read through the Inbox's own filters (`queue::waits_on_owner`). A
 queue skein cannot read counts as waiting. Both are read when the box is first seen idle and again
 at the moment of the restart. Not yet part of it, and so not yet promised: the plugin's exact facts
 (subagents still running), the check that nothing besides the agent runs in the box, and recording
