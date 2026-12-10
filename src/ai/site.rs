@@ -287,13 +287,23 @@ pub struct Window {
     pub to_ms: i64,
 }
 
+/// How one pull-request reading ended, as the ledger has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadingOutcome {
+    pub finished: bool,
+    /// The line's `at`, epoch milliseconds: when the reading ended. Every writer of these lines
+    /// stamped it (`note_reading`, SKEIN-1076, until the review engine left in 689de2ad); `None`
+    /// is a line without one, which no period can claim (SKEIN-1630).
+    pub at_ms: Option<i64>,
+}
+
 /// Everything the ledger says, read back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnLedger {
     /// Each labelled session's calls, oldest first.
     pub calls: std::collections::HashMap<String, Vec<Window>>,
-    pub readings_finished: u64,
-    pub readings_unfinished: u64,
+    /// Every reading's outcome, in ledger order.
+    pub readings: Vec<ReadingOutcome>,
 }
 
 impl OwnLedger {
@@ -320,11 +330,15 @@ pub fn own_ledger() -> OwnLedger {
             continue;
         };
         if let Some(r) = v.get("reading").and_then(|r| r.as_str()) {
-            match r {
-                "finished" => out.readings_finished += 1,
-                "unfinished" => out.readings_unfinished += 1,
-                _ => {}
-            }
+            let finished = match r {
+                "finished" => true,
+                "unfinished" => false,
+                _ => continue,
+            };
+            out.readings.push(ReadingOutcome {
+                finished,
+                at_ms: v.get("at").and_then(|n| n.as_i64()),
+            });
             continue;
         }
         let site = v
