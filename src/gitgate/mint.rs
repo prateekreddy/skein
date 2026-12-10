@@ -1038,12 +1038,13 @@ mod tests {
         env.set("SKEIN_GITHUB_API", &api);
     }
 
+    /// One identity for [`identities_and_repos`]: id, name, its tokens with their ticks, and
+    /// whether it owns the App.
+    type FakeIdentity<'a> = (&'a str, &'a str, &'a [(&'a str, &'a [&'a str])], bool);
+
     /// `identities.json` as given, each token's (fake) secret in its file, and each repository
     /// registered under the identity named beside it.
-    fn identities_and_repos(
-        identities: &[(&str, &str, &[(&str, &[&str])], bool)],
-        repos: &[(&str, &str)],
-    ) {
+    fn identities_and_repos(identities: &[FakeIdentity], repos: &[(&str, &str)]) {
         let mut file = Identities::default();
         std::fs::create_dir_all(crate::config::skein_home().join("github-pats")).unwrap();
         for (id, name, tokens, owns_app) in identities {
