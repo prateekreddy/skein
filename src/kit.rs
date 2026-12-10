@@ -1211,6 +1211,131 @@ mod tests {
         assert!(handoff.stdout.is_empty());
     }
 
+    /// **A session whose hooks module will not load finds the box guide in its `CLAUDE.md`, one
+    /// whose module will finds no block, and the owner's lines survive both** (SKEIN-1661). The
+    /// plugins are the ones a fleet installs ([`crate::probes::plugin_install_under`]): the narrow
+    /// variant, which names no module, and the full one, which does; the full one again with the
+    /// account's `tengu_plugin_hooks_modules` cached off. The guide in the block is byte for byte the
+    /// file the plugin ships and `hooks/guide.ts` reads ([`crate::runtime::BOX_GUIDE`]). A caller
+    /// that names no plugin, as the kit and the session-start bootstrap do, leaves the block alone.
+    ///
+    /// What would make it fail: the helper not writing the guide for the narrow variant or the
+    /// cached-off flag (no block); writing it for the full variant (a block where the module
+    /// carries it, the guide twice); writing other text than the shipped file; its cut taking or
+    /// adding a byte of the owner's (the owner's text, which has no final newline, changes); or a
+    /// copy written into the override file.
+    #[test]
+    fn the_box_guide_is_in_claude_md_only_when_the_hooks_module_will_not_load() {
+        use std::os::unix::fs::symlink;
+
+        let _g = env_lock();
+        let skein_home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &skein_home);
+        let store_tmp = tempdir();
+        let store = store_tmp.join("store/.claude");
+        let home_tmp = tempdir();
+        let home = home_tmp.join("home");
+        let work_tmp = tempdir();
+        let work = work_tmp.join("work");
+        let fleet_tmp = tempdir();
+        let fleet_root = fleet_tmp.to_string_lossy().into_owned();
+        ensure_store(&store).unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        symlink(&store, work.join(".claude")).unwrap();
+        for (path, body) in crate::probes::plugin_install_under(&fleet_root) {
+            let path = Path::new(&path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        let full = crate::runtime::plugin_dir_under(&fleet_root);
+        let narrow = crate::runtime::turn_state_plugin_dir_under(&fleet_root);
+        let guide_file = format!("{full}/{}", crate::runtime::BOX_GUIDE);
+        let shipped = crate::runtime::PLUGIN_FILES
+            .iter()
+            .find(|(rel, _)| *rel == crate::runtime::BOX_GUIDE)
+            .expect("the plugin ships no box guide")
+            .1;
+        assert_eq!(shipped, include_str!("plugin/guide/box-guide.md"));
+        let helper = store.join("skein/bin/agent-guide.sh");
+        let run = |plugin: &str, guide: &str| {
+            let out = box_shell(&work_tmp)
+                .arg(&helper)
+                .arg(&store)
+                .arg(".claude/CLAUDE.md")
+                .arg(".claude/CLAUDE.override.md")
+                .arg(plugin)
+                .arg(guide)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let claude_md = || fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
+        let with_guide = |owner: &str| {
+            format!(
+                "<!-- skein:box-guide:start -->\n{shipped}<!-- skein:box-guide:end -->\n\n{owner}"
+            )
+        };
+
+        // The owner's file as an older kit left it, with the old block in it, and no final newline.
+        let owner = "# mine\n\n- my rule, last, with no newline";
+        fs::write(
+            home.join(".claude/CLAUDE.md"),
+            "# mine\n\n<!-- skein:shared-home:start -->\n## old\n<!-- skein:shared-home:end -->\n\n- my rule, last, with no newline",
+        )
+        .unwrap();
+        fs::write(home.join(".claude/CLAUDE.override.md"), "# override\n").unwrap();
+
+        // Hooks off: the narrow variant names no module. Twice, and the block is there once.
+        for _ in 0..2 {
+            run(&narrow, &guide_file);
+        }
+        assert_eq!(claude_md(), with_guide(owner), "hooks off, no guide block");
+        assert_eq!(
+            fs::read_to_string(home.join(".claude/CLAUDE.override.md")).unwrap(),
+            "# override\n",
+            "the helper wrote the guide into the owner's override file too"
+        );
+
+        // A caller that does not know which plugin the session gets leaves it as it is.
+        run("", "");
+        assert_eq!(
+            claude_md(),
+            with_guide(owner),
+            "an unknown session moved the block"
+        );
+
+        // Hooks on: the full variant's module carries the guide, so the file carries none.
+        run(&full, &guide_file);
+        assert_eq!(
+            claude_md(),
+            owner,
+            "hooks on, and the guide is in CLAUDE.md too"
+        );
+
+        // The full variant on an account whose flag Claude Code cached off: no module, so the guide.
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"cachedGrowthBookFeatures":{"tengu_plugin_hooks_modules":false}}"#,
+        )
+        .unwrap();
+        run(&full, &guide_file);
+        assert_eq!(claude_md(), with_guide(owner), "flag off, no guide block");
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"cachedGrowthBookFeatures":{"tengu_plugin_hooks_modules":true}}"#,
+        )
+        .unwrap();
+        run(&full, &guide_file);
+        assert_eq!(
+            claude_md(),
+            owner,
+            "flag on, and the guide is in CLAUDE.md too"
+        );
+    }
+
     #[test]
     fn a_box_with_no_clone_mount_still_gets_the_repos_shared_paths() {
         use std::os::unix::fs::symlink;
@@ -2821,13 +2946,23 @@ mod tests {
                 "{ships:?}: {local}"
             );
             // The person's own rule kept, and the tracker's read-only `held` and `why` added once,
-            // after two starts (SKEIN-1404). What would make it fail: the merge leaving `allow`
-            // alone, adding them on every start, or allowing any other tracker tool, a wildcard
-            // over the sync server included.
-            let [held, why] = crate::probes::TRACKER_READ_TOOLS;
+            // after two starts (SKEIN-1404), each under both names a box can list it by: the sync
+            // plugin's own server, and the `sync` server a box with a placed token has in its
+            // place (SKEIN-1666). What would make it fail: the merge leaving `allow` alone, adding
+            // them on every start, allowing any other tracker tool, a wildcard over the sync
+            // server included, or the list losing either server's pair, which leaves that kind of
+            // box asking for `held`.
+            let tracker_tools = [
+                "mcp__plugin_sync_sync__held",
+                "mcp__plugin_sync_sync__why",
+                "mcp__sync__held",
+                "mcp__sync__why",
+            ];
+            let mut want_allow = vec!["Bash(ls)"];
+            want_allow.extend(tracker_tools);
             assert_eq!(
                 local["permissions"]["allow"],
-                serde_json::json!(["Bash(ls)", held, why]),
+                serde_json::json!(want_allow),
                 "{ships:?}: {local}"
             );
             let tracker: Vec<&str> = local["permissions"]["allow"]
@@ -2838,8 +2973,7 @@ mod tests {
                 .filter(|t| t.contains("sync__") || t.contains('*'))
                 .collect();
             assert_eq!(
-                tracker,
-                ["mcp__plugin_sync_sync__held", "mcp__plugin_sync_sync__why"],
+                tracker, tracker_tools,
                 "{ships:?}: a box allows a tracker tool other than held and why: {local}"
             );
 

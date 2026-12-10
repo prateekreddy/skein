@@ -231,11 +231,12 @@ const PROJECT = '5b00388b-e528-4770-94f5-c0e9dccfcfb5'
 /**
  * The tracker beneath the plugin, whose `held` answers one lease of this session's and one of
  * another's, and whose `why` names an item. `w.tools` gets each call, `why`'s with what it named.
+ * `held` and `why` are the names the two are listed under, the sync plugin's unless given.
  */
-function holding(on: On, w: World): void {
+function holding(on: On, w: World, held: string = HELD, why: string = WHY): void {
   on('tool.call', (_, e) => {
     const input = e as Record<string, unknown>
-    w.tools.push(e.tool === WHY ? `${WHY} ${String(input.projectId)} ${String(input.workItemId)}` : String(e.tool))
+    w.tools.push(e.tool === why ? `${why} ${String(input.projectId)} ${String(input.workItemId)}` : String(e.tool))
     const lease = (workItemId: string, thisSession: boolean) => ({
       workItemId,
       projectId: PROJECT,
@@ -256,9 +257,9 @@ function holding(on: On, w: World): void {
       reasons: [],
     }
     const text =
-      e.tool === HELD
+      e.tool === held
         ? JSON.stringify({ leases: [lease(MINE, true), lease(THEIRS, false)] })
-        : e.tool === WHY
+        : e.tool === why
           ? JSON.stringify(named)
           : '{"ok":true}'
 
@@ -372,4 +373,57 @@ test('an item why may not be asked about keeps its id, and why is not called', a
   expect(checked).toEqual([HELD, `${HELD} call`, WHY])
   expect(w.tools).toEqual([HELD])
   expect(kept).toContain(`- 9ed966bb (${MINE})`)
+})
+
+// A box signed in with its placed token (SKEIN-1666): the user-scope `sync` server stands in the
+// plugin's place, so the same tools are listed as `mcp__sync__*`. Everything above holds by those
+// names too, and nothing is asked under the plugin's names, which such a box does not list.
+
+const TOKEN_CLAIM = 'mcp__sync__claim'
+const TOKEN_HELD = 'mcp__sync__held'
+const TOKEN_WHY = 'mcp__sync__why'
+
+test("a token box's claim, made before skein loaded, is asked for and named by the sync server's own held and why", async ($, on) => {
+  const w = world(on)
+  mock.clock(on, { now: NOW })
+  on('session.compact', () => ({ messages: [{ role: 'user', text: 'summary', toolUses: [] }] }))
+  holding(on, w, TOKEN_HELD, TOKEN_WHY)
+  // What a box's `permissions.allow` carries for this server, and nothing wider.
+  const checked = engine(on, { names: ['Read', TOKEN_HELD, TOKEN_WHY] }, tool =>
+    tool === TOKEN_HELD || tool === TOKEN_WHY ? 'allow' : 'ask',
+  )
+  w.stats.set(WATCH, NOW)
+
+  await start($)
+  for (let i = 0; i < 2; i++) await $.turn.complete(ENDED)
+  const done = await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'long', toolUses: [] }] })
+  const kept = done.messages?.at(-1)?.text ?? ''
+
+  expect(checked).toEqual([TOKEN_HELD, `${TOKEN_HELD} call`, TOKEN_WHY, `${TOKEN_WHY} call`])
+  expect(w.tools).toEqual([TOKEN_HELD, `${TOKEN_WHY} ${PROJECT} ${MINE}`])
+  expect(kept).toContain(`- SKEIN-1400: The tracker ledger knows a claim by name (${MINE})`)
+})
+
+test("a token box's own claim is heard by the sync server's name, and mentioned once it goes quiet", async ($, on) => {
+  const w = world(on)
+  const clock = mock.clock(on, { now: NOW })
+  on('tool.call', (_, e) => {
+    w.tools.push(String(e.tool))
+    const text =
+      e.tool === TOKEN_CLAIM
+        ? claimed(String((e as Record<string, unknown>).workItemId), 'SKEIN-7', 'Keep the lights on', clock.now())
+        : '{"ok":true}'
+
+    return { result: { content: [{ type: 'text', text }] }, text }
+  })
+  const rows = mock.session(on)
+  w.stats.set(WATCH, NOW)
+
+  await start($)
+  await $.tool.call({ tool: TOKEN_CLAIM, projectId: 'p', workItemId: 'item-7' })
+  for (let i = 0; i < 3; i++) await $.turn.complete(ENDED)
+
+  const said = rows.appended().map(r => JSON.stringify(r.message.content))
+  expect(said).toHaveLength(1)
+  expect(said[0]).toContain('you still hold SKEIN-7 in the tracker, and no tracker call has named it for 3 turns')
 })

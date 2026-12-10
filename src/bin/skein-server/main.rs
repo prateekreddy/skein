@@ -410,6 +410,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/runtimes", get(api_runtimes))
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
+        .route("/api/repos/:id/archive", post(api_archive_repo))
+        .route(
+            "/api/github/repos",
+            get(api_identity_repos).post(api_create_github_repo),
+        )
         .route("/api/repos/:id/pull", post(api_pull_repo))
         .route("/api/repos/:id/settings", post(api_set_repo_settings))
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
@@ -478,6 +483,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/asks/:id", post(api_ask_answer))
         // A Claude Code permission prompt carried out of a box, answered from the Inbox (SKEIN-1592).
         .route("/api/fleet/permissions/:id", post(api_permission_answer))
+        // A box's asks to change a standing rule, as it filed them (SKEIN-1664).
+        .route("/api/fleet/rule-asks", get(api_rule_asks))
         .route("/api/fleet/git-grants", get(api_git_grants))
         .route("/api/fleet/git-grants/:id", post(api_git_grant_decide))
         .route(
@@ -1602,13 +1609,6 @@ mod cockpit_routes {
                 "/api/boxes/:name/terminal",
                 "GET",
                 "a WebSocket upgrade — xterm opens it, no fetch is involved",
-            ),
-            (
-                "/api/repos/:id/box-name",
-                "GET",
-                "the server half of short box names (SKEIN-1584) landed before the page half: the \
-                 create dialog is to ask this for the name it fills in. Remove this entry when it \
-                 does",
             ),
             (
                 "/api/fleet/resize",

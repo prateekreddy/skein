@@ -23,6 +23,7 @@ const INBOX_KINDS = {
   "disk": "Disk",
   "setup": "Failed check",
   "permission": "Permission",
+  "rule": "Standing rule",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -49,6 +50,8 @@ export function inboxItems(rows) {
     } else if (r.source === "permission" && !(r.id && r.permission && typeof r.permission === "object")) {
       // Nothing to echo back, so nothing an answer could be built from.
       continue;
+    } else if (r.source === "rule" && !(r.id && r.rule && typeof r.rule === "object")) {
+      continue;
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
@@ -73,6 +76,7 @@ export function inboxItems(rows) {
       secs: r.waiting_secs === undefined ? null : r.waiting_secs,
       disk: r.disk || null,
       permission: r.source === "permission" ? r.permission : null,
+      rule: r.source === "rule" ? r.rule : null,
     });
   }
   return out;
@@ -102,6 +106,31 @@ export function inboxPermission(item) {
     what,
     agent: String(p.agent || ""),
     saves: Array.isArray(p.rule_lines) ? p.rule_lines.filter(l => typeof l === "string" && l) : [],
+  };
+}
+
+// What a box's ask to change a standing rule would change, for its panel (SKEIN-1646): what kind
+// of change, the rule text before (one per rule it is about, as they read now) and after, and
+// whether it reaches every box of the repo. Every text is the box's or the owner's own words,
+// escaped by the page.
+const INBOX_RULE_CHANGES = {
+  "add": "Add a rule",
+  "edit": "Change a rule",
+  "retract": "Retract a rule",
+  "merge": "Merge rules into one",
+};
+export function inboxRule(item) {
+  const r = item && item.rule;
+  if (!r) return null;
+  const strings = v => (Array.isArray(v) ? v : []).filter(t => typeof t === "string");
+  const change = String(r.change || "");
+  return {
+    change,
+    what: INBOX_RULE_CHANGES[change] || `Change its rules (${change})`,
+    before: strings(r.before),
+    // A retract leaves nothing after it, which is said rather than drawn as an empty rule.
+    after: change === "retract" ? "" : String(r.text || ""),
+    repoWide: change === "add" && r.scope === "repo",
   };
 }
 
@@ -165,6 +194,21 @@ export function inboxAnswers(item, record) {
       { label: "Deny", note: "It does not run", send: send("deny") },
     ] };
   }
+  if (item.source === "rule") {
+    if (!item.rule || !item.id || !item.box) return none;
+    // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
+    // rewrites, so the id names exactly what the panel showed.
+    const send = action => ({ url: `/api/boxes/${enc(item.box)}/rules`, method: "POST", body: { action, id: item.id } });
+    const r = inboxRule(item);
+    const does = r.repoWide ? "Every box of its repo keeps the rule from now on"
+      : r.change === "retract" ? "The rule is retracted, and no longer kept"
+      : r.change === "add" ? "The box keeps the rule from now on"
+      : "The rule reads as the box asked, from now on";
+    return { ...none, choices: [
+      { label: "Accept", note: does, send: send("accept") },
+      { label: "Decline", note: "The rules stay as they are", send: send("decline") },
+    ] };
+  }
   if (item.source === "disk") {
     if (!item.disk || !item.disk.id || !item.disk.mb) return none;
     const send = approve => ({ url: `/api/boxes/${enc(item.box)}/disk-ask`, method: "POST",
@@ -221,9 +265,10 @@ function inboxGb(mb) {
   return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
 }
 
-// Everything decided, newest first, from the same three lists: `{ what, text, box, at }`. A
-// decision whose time cannot be read is left out, since it cannot be placed. Disk asks are not
-// here: no route lists the decided ones.
+// Everything decided, newest first, from the three request lists and the boxes' rule asks
+// (`lists.rules`, `/api/fleet/rule-asks`, SKEIN-1664): `{ what, text, box, at }`. A decision whose
+// time cannot be read is left out, since it cannot be placed. Disk asks are not here: no route
+// lists the decided ones.
 export function inboxDecided(lists) {
   const out = [];
   const add = (what, text, box, decided) => {
@@ -243,7 +288,24 @@ export function inboxDecided(lists) {
     const what = { granted: "Allowed", denied: "Denied" }[w.state];
     if (what) add(what, `write to ${w.repo || ""}`, w.box, w.decided);
   }
+  for (const r of (lists && lists.rules) || []) {
+    const what = { accepted: "Accepted", declined: "Declined" }[r && r.state];
+    if (what) add(what, inboxRuleLine(r), r.box, r.decided);
+  }
   return out.sort((x, y) => y.at - x.at);
+}
+
+// An answered rule ask in one line: the change and the rule's words, the box's or the owner's.
+function inboxRuleLine(r) {
+  const before = Array.isArray(r.before) ? r.before.filter(t => typeof t === "string") : [];
+  const text = String(r.text || "");
+  switch (r.change) {
+    case "add": return `${r.scope === "repo" ? "a rule for every box of its repo" : "a standing rule"}: ${text}`;
+    case "edit": return `a standing rule changed to: ${text}`;
+    case "retract": return `retracting a standing rule${before[0] ? `: ${before[0]}` : ""}`;
+    case "merge": return `${before.length || (Array.isArray(r.ids) ? r.ids.length : 0)} standing rules merged into: ${text}`;
+    default: return `a change to its standing rules (${String(r.change || "")})`;
+  }
 }
 
 // What was decided today, in the reader's own day (`now` is a Date in their zone), newest first.

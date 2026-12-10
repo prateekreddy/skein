@@ -29,7 +29,12 @@ async function loadQueue() {
 async function loadRepos() {
   try {
     const repos = await readJson("/api/repos");
-    if (Array.isArray(repos)) { NX.repos = repos.map(r => r.id).filter(Boolean); renderRail(); }
+    if (Array.isArray(repos)) {
+      NX.repos = repos.map(r => r.id).filter(Boolean);
+      NX.archived = repos.filter(r => r.archived).map(r => r.id);
+      NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
+      renderRail();
+    }
   } catch { /* the rail still lists every repo that has a box */ }
 }
 async function loadMachine() {
@@ -46,6 +51,7 @@ function renderAll() {
   renderInbox();
   renderFleet();
   if (NX.place === "box") renderBoxHead();
+  if (NX.place === "repo") renderRepo();
 }
 let nxAskTimer = 0;
 function askSoon() {
@@ -92,7 +98,9 @@ document.getElementById("host").textContent = location.hostname;
 loadView();
 renderGauges();
 renderAll();
-go(NX.place === "box" && !NX.tabs.includes(NX.box) ? "inbox" : NX.place, NX.box);
+if (NX.place === "repo" && NX.repo) openRepo(NX.repo);
+else go(NX.place === "box" && !NX.tabs.includes(NX.box) || NX.place === "repo" ? "inbox" : NX.place, NX.box);
+document.getElementById("addrepobtn").addEventListener("click", () => openAddRepo());
 loadBoxes();
 loadQueue();
 loadRepos();

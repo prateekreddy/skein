@@ -1,4 +1,4 @@
-//! The repositories skein manages: listing, adding, removing and pulling one, its settings and
+//! The repositories skein manages: listing, adding, removing, archiving and pulling one, its settings and
 //! module notes, and the runtimes a box can run.
 
 use super::*;
@@ -181,6 +181,13 @@ pub(super) struct AddRepoReq {
     /// when `credential` is sent.
     #[serde(default)]
     share: String,
+    /// The GitHub identity the owner picked in the add dialog, by id (SKEIN-1603). Recorded on
+    /// the repo when the add itself gave it none: a credential chosen above already names its
+    /// identity, and the one identity that alone reaches the repo is chosen by the add. What this
+    /// settles is the case the add leaves open, two identities that both reach it, because the
+    /// owner has just said which. Never over an identity the add did record.
+    #[serde(default)]
+    identity: String,
 }
 
 /// Register a repo: clone its remote, provision its store + kit, record it. A path is a 400, from
@@ -224,6 +231,7 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
         "" => r.share.trim().to_string(),
         chosen => chosen.to_string(),
     };
+    let picked = r.identity.trim().to_string();
     let chose = !token.is_empty() || !share.is_empty();
     let token_note = match chose && skein::gitgate::slug_from_url(&source).is_none() {
         true => "no token was saved for it: this is not a GitHub repository, and skein files a \
@@ -243,7 +251,8 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
             (true, false) => skein::repos::AddToken::Paste(&token),
             (true, true) => skein::repos::AddToken::None,
         };
-        skein::repos::add_repo_with_token(&source, id.as_deref(), None, chosen)
+        let repo = skein::repos::add_repo_with_token(&source, id.as_deref(), None, chosen)?;
+        Ok::<_, String>(record_picked_identity(repo, &picked))
     })
     .await;
     match res {
@@ -264,11 +273,165 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
     }
 }
 
-/// Unregister a repo (files left on disk).
-pub(super) async fn api_remove_repo(Path(id): Path<String>) -> Response {
-    match skein::repos::remove_repo(&id) {
-        Ok(repo) => Json(repo).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+/// Give a just-added repo the identity the owner picked, when the add gave it none (see
+/// [`AddRepoReq::identity`]). Best effort, as the add's own record of a chosen token is: the repo
+/// is added and cloned either way, and a record that could not be written is said in the log.
+fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repos::Repo {
+    if picked.is_empty() || repo.identity.is_some() {
+        return repo;
+    }
+    let known = skein::gitgate::load_identities()
+        .map(|ids| ids.identities.iter().any(|i| i.id == picked))
+        .unwrap_or(false);
+    if !known {
+        eprintln!(
+            "skein: {} was added with no identity: the one picked, {picked:?}, is not one of yours",
+            repo.id
+        );
+        return repo;
+    }
+    let id = repo.id.clone();
+    let wrote = skein::repos::update_repos(|repos| {
+        let Some(r) = repos.iter_mut().find(|r| r.id == id) else {
+            return Err(format!("{id} is not registered any more"));
+        };
+        if r.identity.is_none() {
+            r.identity = Some(picked.to_string());
+            r.identity_candidates.clear();
+            r.identity_note.clear();
+        }
+        Ok(r.clone())
+    });
+    match wrote {
+        Ok(r) => r,
+        Err(why) => {
+            eprintln!("skein: could not record {id} under identity {picked}: {why}");
+            repo
+        }
+    }
+}
+
+/// The repo's boxes as the board lists them: the one list both Remove and Archive act on, and the
+/// one `skein remove` reads too (`cmd_remove`), so the page and the command delete the same boxes.
+fn boxes_of_repo(id: &str) -> Vec<String> {
+    load_views()
+        .into_iter()
+        .filter(|v| v.repo == id)
+        .map(|v| v.name)
+        .collect()
+}
+
+/// Remove a repo from skein (SKEIN-1604): [`skein::repos::remove_repo_and_boxes`], its boxes
+/// first, each deleted as a box's own Delete deletes it ([`skein::sandbox::destroy_box`]), then its
+/// registration.
+///
+/// A repo with boxes needs its id typed, `{"name": "<repo>"}`, checked before anything is touched.
+/// Answers `{repo, deleted, warnings}`, or the reason with the status: 404 for no such repo, 400
+/// for a name not typed, 409 for a box that could not be deleted.
+pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::Bytes) -> Response {
+    use skein::repos::RemoveRefused;
+    let typed = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
+    let r = tokio::task::spawn_blocking(move || {
+        skein::repos::remove_repo_and_boxes(
+            &id,
+            &boxes_of_repo(&id),
+            typed.as_deref(),
+            skein::repos::Confirm::Typed,
+            skein::sandbox::destroy_box,
+        )
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(refused)) => {
+            let status = match &refused {
+                RemoveRefused::NotFound(_) => StatusCode::NOT_FOUND,
+                RemoveRefused::Unconfirmed(_) | RemoveRefused::Unwritten(_) => {
+                    StatusCode::BAD_REQUEST
+                }
+                RemoveRefused::BoxStayed(_) => StatusCode::CONFLICT,
+            };
+            (status, refused.why().to_string()).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// Archive or unarchive a repo (SKEIN-1657): `{"archived": true}` stops its running boxes and
+/// keeps everything ([`skein::repos::archive_repo`]); `{"archived": false}` lets its boxes start
+/// again and starts none. Answers `{repo, stopped, warnings}`.
+pub(super) async fn api_archive_repo(
+    Path(id): Path<String>,
+    Json(req): Json<ArchiveReq>,
+) -> Response {
+    let r = tokio::task::spawn_blocking(move || match req.archived {
+        true => {
+            let live = skein::fleet::fleet_liveness();
+            let running: Vec<String> = boxes_of_repo(&id)
+                .into_iter()
+                .filter(|n| live.get(n).copied().unwrap_or(false))
+                .collect();
+            skein::repos::archive_repo(&id, &running, skein::sandbox::stop_box)
+        }
+        false => skein::repos::set_archived(&id, false).map(|repo| skein::repos::ArchivedRepo {
+            repo,
+            stopped: Vec::new(),
+            warnings: Vec::new(),
+        }),
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ArchiveReq {
+    archived: bool,
+}
+
+/// The repositories a GitHub identity can reach, for the add dialog's list (SKEIN-1603):
+/// `?identity=<id>`, answered with `gitgate::Listing`. Asks GitHub, so it is asked when the dialog
+/// opens on an identity, never on a tick.
+pub(super) async fn api_identity_repos(Query(q): Query<HashMap<String, String>>) -> Response {
+    let id = q.get("identity").cloned().unwrap_or_default();
+    if id.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "name the identity: ?identity=<id>").into_response();
+    }
+    match tokio::task::spawn_blocking(move || skein::gitgate::identity_repos(id.trim())).await {
+        Ok(Ok(listing)) => Json(listing).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct CreateGithubRepoReq {
+    identity: String,
+    /// An organisation to make it in; empty is the identity's own account.
+    #[serde(default)]
+    owner: String,
+    name: String,
+    #[serde(default)]
+    private: bool,
+}
+
+/// Make a new repository on GitHub as an identity (SKEIN-1603), for the add dialog to add next:
+/// answers `gitgate::Created`, whose `credential` the add then reuses by id. Making it is all this
+/// does; nothing is registered until the add is sent.
+pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -> Response {
+    let made = tokio::task::spawn_blocking(move || {
+        skein::gitgate::create_repo(r.identity.trim(), &r.owner, r.name.trim(), r.private)
+    })
+    .await;
+    match made {
+        Ok(Ok(created)) => Json(created).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 

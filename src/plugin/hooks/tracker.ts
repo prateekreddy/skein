@@ -38,7 +38,11 @@ export const leases = atom({ plugin: 'skein', key: 'leases' } as const, null, {
 /** True once this session has asked the tracker's `held` for itself, or decided not to. */
 export const seeded = atom({ plugin: 'skein', key: 'leasesSeeded' } as const, false)
 
-/** A tracker tool, by the name the engine lists it under: `mcp__plugin_sync_sync__claim` and the like. */
+/**
+ * A tracker tool, by either name the engine lists it under: `mcp__plugin_sync_sync__claim` where
+ * the sync plugin's own server is the one connected, `mcp__sync__claim` where the box signs in with
+ * its placed token and the user-scope `sync` server stands in the plugin's place (SKEIN-1666).
+ */
 const TRACKER_TOOL = /^mcp__(?:.+_)?sync__([a-z_]+)$/
 
 /** The tracker's label for an item that waits on a person. */

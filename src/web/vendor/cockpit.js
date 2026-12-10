@@ -5,6 +5,138 @@
 // function that cannot be imported cannot be tested except by reimplementing it, and a
 // reimplementation agrees with the code right up until one of them changes.
 
+// ── addrepo.mjs ──
+// Adding a repo at /next is a dialog over the app (SKEIN-1603, screen 5): pick a repo an identity
+// can reach on GitHub, or make a new one there, or paste a URL; then the repo is added and its
+// first box made, each step said as it happens. Pure: the page (src/web/next/repo-add.js) asks the
+// routes and draws what these say.
+
+// The identities the "As" menu offers, from `GET /api/fleet/git-grants`'s `identities`: each with
+// what it holds, and whether it can make a repository (only a token can; the App cannot make one
+// for a person, `gitgate::create_repo`).
+function addRepoIdentities(grants) {
+  return ((grants && grants.identities) || []).map(i => {
+    const creds = i.credentials || [];
+    const app = creds.some(c => c.kind === "app");
+    const tokens = creds.filter(c => c.kind !== "app" && !c.reads_only).length;
+    const held = [app ? "the GitHub App" : "", tokens ? `${tokens} token${tokens === 1 ? "" : "s"}` : ""].filter(Boolean);
+    return {
+      id: i.id,
+      label: (i.name || "").trim() || i.id,
+      login: i.login || "",
+      holds: held.length ? held.join(" and ") : "nothing that can push",
+      canCreate: tokens > 0,
+      canList: app || tokens > 0,
+    };
+  });
+}
+
+// "pushed 2 h ago", from GitHub's RFC 3339 `pushed_at`; empty when GitHub gave none.
+function addRepoPushed(iso, now) {
+  const at = Date.parse(iso || "");
+  if (!Number.isFinite(at)) return "";
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 3600) return `pushed ${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `pushed ${Math.round(s / 3600)} h ago`;
+  const d = Math.round(s / 86400);
+  if (d === 1) return "pushed yesterday";
+  if (d < 14) return `pushed ${d} d ago`;
+  if (d < 70) return `pushed ${Math.round(d / 7)} w ago`;
+  return `pushed ${Math.round(d / 30)} mo ago`;
+}
+
+// The list's rows: `listing.repos` (`GET /api/github/repos`) filtered by what was typed, each with
+// what it can be: a repo skein already has is shown and cannot be picked; one this identity can
+// only read is shown and can be picked, and says so, since its boxes then cannot push. Repos skein
+// has go last, as drawn. `added` is every registered repo's slug.
+function addRepoRows(listing, added, query, now) {
+  const have = new Set((added || []).filter(Boolean).map(s => s.toLowerCase()));
+  const q = String(query || "").trim().toLowerCase();
+  const rows = ((listing && listing.repos) || [])
+    .filter(r => !q || r.slug.toLowerCase().includes(q))
+    .map(r => {
+      const already = have.has(r.slug.toLowerCase());
+      return {
+        slug: r.slug,
+        visibility: r.visibility || "",
+        when: addRepoPushed(r.pushed_at, now),
+        access: already ? "Already added" : r.push ? "Can push" : "Read only",
+        tone: already ? "dim" : r.push ? "ok" : "wait",
+        pickable: !already,
+        credential: r.credential || "",
+        clone_url: r.clone_url || `https://github.com/${r.slug}.git`,
+        push: !!r.push,
+      };
+    });
+  return [...rows.filter(r => r.pickable), ...rows.filter(r => !r.pickable)];
+}
+
+// A pasted source: what the add is sent, or why it would be refused before it is. A local path
+// is the one thing the server refuses outright (`registrable_source`), so it is said here first.
+function addRepoPasted(text) {
+  const source = String(text || "").trim();
+  if (!source) return { source: "", problem: "Paste the repo's git URL." };
+  if (/^(\/|~|\.\.?\/)/.test(source) || /^file:/i.test(source)) {
+    return { source, problem: "That is a path on a machine, and skein clones only from a git URL: paste the repo's https:// or git@ address." };
+  }
+  if (!/^(https?:\/\/|ssh:\/\/|git@|git:\/\/)/i.test(source)) {
+    return { source, problem: "That does not look like a git URL: it starts https://, ssh://, git:// or git@." };
+  }
+  return { source, problem: "" };
+}
+
+// The slug a GitHub URL names, lower-cased for comparing, or "" for any other host.
+function addRepoSlugOf(url) {
+  const m = /github\.com[/:]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(String(url || "").trim());
+  return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
+}
+
+// The name of a repository to make: what GitHub takes, as `gitgate::repo_name_problem` checks it
+// again on the host. "" when it will do.
+function addRepoNameProblem(name) {
+  const n = String(name || "").trim();
+  if (!n) return "Name the new repository.";
+  if (n === "." || n === ".." || n.length > 100 || !/^[A-Za-z0-9._-]+$/.test(n)) {
+    return "A GitHub repository name is letters, digits, '.', '-' and '_', at most 100 of them.";
+  }
+  return "";
+}
+
+// The body of `POST /api/repos` for what was picked: the source, the identity the owner chose, and
+// the stored token that reached it, reused by id (plan 2.2) so it is never pasted again. A repo
+// reached through the App sends no credential: the App's tokens are minted per push.
+function addRepoBody(pick, identity) {
+  const body = { source: pick.source };
+  if (identity) body.identity = identity;
+  if (pick.credential && pick.credential !== "app") body.credential = pick.credential;
+  return body;
+}
+
+// The steps the add goes through, each with what it is doing. `at` is the step under way (its
+// key), `done` the keys finished, `failed` the reason the step under way stopped. Making it on
+// GitHub is a step only when the repo is new.
+function addRepoSteps({ create = false, slug = "", identity = "", box = "", branch = "", at = "", done = [], failed = "" } = {}) {
+  const where = slug || "the repo";
+  const as = identity ? ` as ${identity}` : "";
+  const steps = [
+    create ? { key: "create", title: "Make it on GitHub", note: `${where}, with a first commit${as}` } : null,
+    { key: "clone", title: "Check access and clone", note: `skein checks it can reach ${where}${as}, then copies it here. A large repo takes minutes.` },
+    { key: "box", title: box ? `Create the box ${box}` : "Create its first box", note: `Its own checkout${branch ? ` on branch ${branch}` : " on the repo's default branch"}` },
+    { key: "agent", title: "Start the agent", note: "It opens here when it is ready for you" },
+  ].filter(Boolean);
+  return steps.map(s => {
+    const state = done.includes(s.key) ? "done" : s.key === at ? (failed ? "failed" : "doing") : "todo";
+    return { ...s, state, note: state === "failed" ? failed : s.note };
+  });
+}
+
+// The footer's one line, saying what pressing Add will do.
+function addRepoSummary({ slug = "", identity = "", push = true, box = "", branch = "" } = {}) {
+  if (!slug) return "";
+  const parts = [identity ? `as ${identity}` : "", push ? "can push" : "read only", box ? `box ${box}${branch ? ` from ${branch}` : ""}` : ""];
+  return `${slug} · ${parts.filter(Boolean).join(" · ")}`;
+}
+
 // ── ago.mjs ──
 // How long ago, in the words the board uses.
 //
@@ -616,6 +748,16 @@ function destroyArmed(name, typed) {
 // What the agent is asked, typed into its session and not sent, when the person takes the safe
 // step: they read it and press Enter themselves.
 const DESTROY_PUSH_ASK = "Before this box is deleted: commit what is worth keeping, push every branch that has commits no remote has, and tell me what you pushed and what you left.";
+
+// What the page says after a delete the server accepted, or "" when there is nothing to say. A
+// `warning` on the answer is something left for the person to do (a work-tracking token not
+// revoked, a failed start's clone left in the fleet), and the box's view is gone by then, so the
+// sentence names the box and is drawn by the page, where it stays until closed (SKEIN-1651). A
+// delete with no warning says nothing: the box leaving the rail is the answer.
+function destroyNotice(name, answer) {
+  const warning = answer && typeof answer.warning === "string" ? answer.warning.trim() : "";
+  return warning ? `${name} is deleted, but ${warning}` : "";
+}
 
 // ── change.mjs ──
 // The change view's decisions (§11.1): what a module's note is worth showing, and what a signal's
@@ -1290,6 +1432,7 @@ const INBOX_KINDS = {
   "disk": "Disk",
   "setup": "Failed check",
   "permission": "Permission",
+  "rule": "Standing rule",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -1316,6 +1459,8 @@ function inboxItems(rows) {
     } else if (r.source === "permission" && !(r.id && r.permission && typeof r.permission === "object")) {
       // Nothing to echo back, so nothing an answer could be built from.
       continue;
+    } else if (r.source === "rule" && !(r.id && r.rule && typeof r.rule === "object")) {
+      continue;
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
@@ -1340,6 +1485,7 @@ function inboxItems(rows) {
       secs: r.waiting_secs === undefined ? null : r.waiting_secs,
       disk: r.disk || null,
       permission: r.source === "permission" ? r.permission : null,
+      rule: r.source === "rule" ? r.rule : null,
     });
   }
   return out;
@@ -1369,6 +1515,31 @@ function inboxPermission(item) {
     what,
     agent: String(p.agent || ""),
     saves: Array.isArray(p.rule_lines) ? p.rule_lines.filter(l => typeof l === "string" && l) : [],
+  };
+}
+
+// What a box's ask to change a standing rule would change, for its panel (SKEIN-1646): what kind
+// of change, the rule text before (one per rule it is about, as they read now) and after, and
+// whether it reaches every box of the repo. Every text is the box's or the owner's own words,
+// escaped by the page.
+const INBOX_RULE_CHANGES = {
+  "add": "Add a rule",
+  "edit": "Change a rule",
+  "retract": "Retract a rule",
+  "merge": "Merge rules into one",
+};
+function inboxRule(item) {
+  const r = item && item.rule;
+  if (!r) return null;
+  const strings = v => (Array.isArray(v) ? v : []).filter(t => typeof t === "string");
+  const change = String(r.change || "");
+  return {
+    change,
+    what: INBOX_RULE_CHANGES[change] || `Change its rules (${change})`,
+    before: strings(r.before),
+    // A retract leaves nothing after it, which is said rather than drawn as an empty rule.
+    after: change === "retract" ? "" : String(r.text || ""),
+    repoWide: change === "add" && r.scope === "repo",
   };
 }
 
@@ -1432,6 +1603,21 @@ function inboxAnswers(item, record) {
       { label: "Deny", note: "It does not run", send: send("deny") },
     ] };
   }
+  if (item.source === "rule") {
+    if (!item.rule || !item.id || !item.box) return none;
+    // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
+    // rewrites, so the id names exactly what the panel showed.
+    const send = action => ({ url: `/api/boxes/${enc(item.box)}/rules`, method: "POST", body: { action, id: item.id } });
+    const r = inboxRule(item);
+    const does = r.repoWide ? "Every box of its repo keeps the rule from now on"
+      : r.change === "retract" ? "The rule is retracted, and no longer kept"
+      : r.change === "add" ? "The box keeps the rule from now on"
+      : "The rule reads as the box asked, from now on";
+    return { ...none, choices: [
+      { label: "Accept", note: does, send: send("accept") },
+      { label: "Decline", note: "The rules stay as they are", send: send("decline") },
+    ] };
+  }
   if (item.source === "disk") {
     if (!item.disk || !item.disk.id || !item.disk.mb) return none;
     const send = approve => ({ url: `/api/boxes/${enc(item.box)}/disk-ask`, method: "POST",
@@ -1488,9 +1674,10 @@ function inboxGb(mb) {
   return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
 }
 
-// Everything decided, newest first, from the same three lists: `{ what, text, box, at }`. A
-// decision whose time cannot be read is left out, since it cannot be placed. Disk asks are not
-// here: no route lists the decided ones.
+// Everything decided, newest first, from the three request lists and the boxes' rule asks
+// (`lists.rules`, `/api/fleet/rule-asks`, SKEIN-1664): `{ what, text, box, at }`. A decision whose
+// time cannot be read is left out, since it cannot be placed. Disk asks are not here: no route
+// lists the decided ones.
 function inboxDecided(lists) {
   const out = [];
   const add = (what, text, box, decided) => {
@@ -1510,7 +1697,24 @@ function inboxDecided(lists) {
     const what = { granted: "Allowed", denied: "Denied" }[w.state];
     if (what) add(what, `write to ${w.repo || ""}`, w.box, w.decided);
   }
+  for (const r of (lists && lists.rules) || []) {
+    const what = { accepted: "Accepted", declined: "Declined" }[r && r.state];
+    if (what) add(what, inboxRuleLine(r), r.box, r.decided);
+  }
   return out.sort((x, y) => y.at - x.at);
+}
+
+// An answered rule ask in one line: the change and the rule's words, the box's or the owner's.
+function inboxRuleLine(r) {
+  const before = Array.isArray(r.before) ? r.before.filter(t => typeof t === "string") : [];
+  const text = String(r.text || "");
+  switch (r.change) {
+    case "add": return `${r.scope === "repo" ? "a rule for every box of its repo" : "a standing rule"}: ${text}`;
+    case "edit": return `a standing rule changed to: ${text}`;
+    case "retract": return `retracting a standing rule${before[0] ? `: ${before[0]}` : ""}`;
+    case "merge": return `${before.length || (Array.isArray(r.ids) ? r.ids.length : 0)} standing rules merged into: ${text}`;
+    default: return `a change to its standing rules (${String(r.change || "")})`;
+  }
 }
 
 // What was decided today, in the reader's own day (`now` is a Date in their zone), newest first.
@@ -2576,7 +2780,9 @@ function paletteMatches(commands, q) {
 //   * every stopped box, whatever its repo, sits in one folded line at the end;
 //   * a person's own click on a repo or on the stopped line overrides the rule for that line;
 //   * a filter shows every match unfolded, the stopped ones too, because a search that answers
-//     "it is in there somewhere, folded" has not answered.
+//     "it is in there somewhere, folded" has not answered;
+//   * an archived repo (SKEIN-1657) is not in the rail at all, nor are its boxes, filter or no
+//     filter: only its name, in one line of archived repos at the very end, to reach its page.
 //
 // Leaf functions only, like every module here (cockpit/build.mjs concatenates them and refuses an
 // import): `groupOf` from groups.mjs is the caller's to pass, so the page and the tests use the one
@@ -2630,19 +2836,22 @@ function railMatches(box, filter) {
 // clicked, `{ [repo or RAIL_STOPPED]: true (folded) | false (unfolded) }`. `engineState` is
 // boxview.mjs's `boxEngineState`, the caller's to pass like `groupOf`, and gives a starting, failed
 // or quiet box its note ("step 3 of 7", "failed", "quiet 4 min"); `now` is what the quiet one is aged
-// against, in milliseconds since the epoch.
+// against, in milliseconds since the epoch. `archived` is the archived repos' ids: they and their
+// boxes are left out, and come back as `archived`, sorted.
 //
-// Returns `{ repos, stopped }`:
+// Returns `{ repos, stopped, archived }`:
 //   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
 //            the open ones first and the folded ones after, each part in repo-name order;
 //   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
-function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
+function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
   const tabbed = new Set(open);
   const filtering = !!String(filter || "").trim();
+  const away = new Set(archived);
   const byRepo = new Map();
-  for (const id of repos) byRepo.set(id, []);
+  for (const id of repos) if (!away.has(id)) byRepo.set(id, []);
   const stopped = [];
   for (const b of boxes || []) {
+    if (away.has(b.repo || "")) continue;
     if (!railMatches(b, filter)) continue;
     const e = engineState ? engineState(b, now) : null;
     const row = {
@@ -2672,7 +2881,7 @@ function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", group
   ];
   stopped.sort(byName);
   const stoppedFolded = filtering ? false : RAIL_STOPPED in folds ? !!folds[RAIL_STOPPED] : true;
-  return { repos: repoLines, stopped: { folded: stoppedFolded, boxes: stopped } };
+  return { repos: repoLines, stopped: { folded: stoppedFolded, boxes: stopped }, archived: [...away].sort() };
 }
 
 // What a folded repo's line says on its right.
@@ -2686,6 +2895,125 @@ function railOrder(tree) {
   for (const l of tree.repos) if (!l.folded) for (const b of l.boxes) out.push(b.name);
   if (!tree.stopped.folded) for (const b of tree.stopped.boxes) out.push(b.name);
   return out;
+}
+
+// ── repopage.mjs ──
+// A repo's page at /next (SKEIN-1604, screen 4; its Remove is screen 11): which of the fleet's
+// boxes are this repo's, when each of its settings takes effect, and what removing it would lose.
+// Pure: the page (src/web/next/repo.js) asks the routes and draws what these say.
+
+// The rows of the repo's box table: every box whose `repo` is this one, running ones first, then by
+// name. `running` is the box Stop would stop (`boxCanStop`'s rule): not stopped and not a failed
+// start, which is also the box a setting read at start is still waiting on.
+function repoBoxRows(boxes, id, { groupOf, labelOf, railDot }) {
+  const gib = mb => (mb / 1024).toFixed(mb >= 10240 ? 0 : 1);
+  return (boxes || [])
+    .filter(b => b && b.repo === id)
+    .map(b => {
+      const state = b.state || "";
+      const running = state !== "failed" && groupOf(state) !== "stale";
+      const disk = b.disk_mb == null ? ""
+        : b.disk_limit_mb ? `${gib(b.disk_mb)} / ${gib(b.disk_limit_mb)} GB` : `${gib(b.disk_mb)} GB`;
+      return {
+        name: b.name,
+        dot: railDot(state, groupOf),
+        label: state === "failed" ? "failed to start" : labelOf(state),
+        branch: b.branch || "",
+        running,
+        disk,
+      };
+    })
+    .sort((a, b) => (a.running === b.running ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.running ? -1 : 1));
+}
+
+// When each of the repo's settings takes effect, from the code that reads it: the base branch is
+// read by the clone a new box is made with (`Repo::base_branch`, `fleet::clone_script`); the kinds at
+// each box's start (`Repo::kinds`, read at launch); the identity by what chooses a token for the
+// repo's boxes on the server's token tick (`gitgate::refresh_tokens`, through `mint_token_from`) and
+// by the committer a box is started with (`identity_committer`).
+const REPO_SETTING_WHEN = {
+  base_branch: "From the next box. A box already made keeps the branch it was made on.",
+  kinds: "From each box's next start. A running box keeps the caches it started with until it is restarted.",
+  identity: "Its boxes push as it from skein's next token refresh, and commit as it from their next start.",
+};
+
+// The running boxes a just-saved setting has not reached yet, for the restart line under it. Only a
+// setting read at a box's start leaves anything waiting: the base branch never reaches a box that
+// already exists, so nothing is listed for it.
+function repoStillOld(rows, key) {
+  if (key !== "kinds") return [];
+  return (rows || []).filter(r => r.running).map(r => r.name);
+}
+
+const repoCount = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// What removing box `name` would lose, in one line, from `GET /api/boxes/<name>/unpushed` (`u`);
+// `undefined` while it is being asked.
+function repoBoxLoss(u) {
+  if (u === undefined) return { tone: "asking", says: "asking what it has not pushed…", loses: false };
+  if (!u || u.known !== true) {
+    const why = String((u && u.why) || "").trim().replace(/\.$/, "") || "it did not answer";
+    return { tone: "unknown", says: `Could not tell what it would lose: ${why}. Anything in it no remote has goes with it.`, loses: true };
+  }
+  const lost = [
+    u.commits ? `${repoCount(u.commits, "commit", "commits")} not pushed` : "",
+    u.changes ? `${repoCount(u.changes, "change", "changes")} not committed` : "",
+    u.stashes ? repoCount(u.stashes, "stash", "stashes") : "",
+  ].filter(Boolean);
+  if (!lost.length) return { tone: "none", says: "Everything is pushed. Nothing to lose.", loses: false };
+  return { tone: "loss", says: lost.join(" · "), loses: true };
+}
+
+// The whole of Remove before it is pressed: what it does, each box with what it would lose, how
+// many would lose something, and the button's words. The button is never withheld for a loss: the
+// typed name is what arms it, and this only tells (the owner's "inform and offer, never perform").
+// `losses` maps a box's name to its unpushed answer; a box not in it is still being asked.
+function repoRemoval(id, rows, losses = {}, { github = true } = {}) {
+  const n = (rows || []).length;
+  const where = github ? "The repo on GitHub is not touched." : "Its remote is not touched.";
+  const says = n
+    ? `This deletes the ${repoCount(n, "box", "boxes")} of ${id} and their checkouts from this machine. ${where}`
+    : `${id} has no boxes, so this only stops skein listing it. ${where}`;
+  const lines = (rows || []).map(r => {
+    const l = repoBoxLoss(losses[r.name]);
+    return { name: r.name, branch: r.branch, ...l, push: l.loses && l.tone !== "unknown" && r.running };
+  });
+  const losing = lines.filter(l => l.loses).length;
+  const asking = lines.some(l => l.tone === "asking");
+  const foot = asking ? "Asking each box what it has not pushed…"
+    : losing ? `${repoCount(losing, "box", "boxes")} above would lose work. The button stays as it is; this only tells you.`
+    : n ? "Nothing in them would be lost but the boxes." : "";
+  return {
+    says, lines, losing, foot,
+    kept: "Its mirror and shared store stay on disk; skein stops reading them.",
+    button: n ? `Remove ${id} and its ${repoCount(n, "box", "boxes")}` : `Remove ${id}`,
+  };
+}
+
+// Whether what was typed is the repo's id: Remove is armed by that and nothing else, as the server
+// checks it (`removal_refused`), spaces around it forgiven as there.
+function repoRemoveArmed(id, typed) {
+  return !!id && String(typed || "").trim() === id;
+}
+
+// Archive's row on the page (SKEIN-1657), from the repo's record and its box rows: what it does
+// before it is pressed, and once archived, how to bring the repo back. The safe step beside Remove,
+// so it deletes nothing and says so; `running` is how many boxes it would stop.
+function repoArchive(rec, rows) {
+  const running = (rows || []).filter(r => r.running).length;
+  if (rec && rec.archived) {
+    return {
+      archived: true,
+      button: "Unarchive",
+      says: "Archived: its boxes are stopped and none can start. Unarchive lets them start again; it starts none.",
+    };
+  }
+  const stops = running ? `Stops its ${repoCount(running, "running box", "running boxes")} and keeps` : "Keeps";
+  return {
+    archived: false,
+    button: "Archive",
+    says: `${stops} everything: boxes, branches, conversations, mirror and store. No box starts until it is unarchived.`,
+  };
 }
 
 // ── saved.mjs ──
@@ -2926,14 +3254,9 @@ function ownHtml(own, esc) {
   const e = esc || (s => String(s));
   const o = own || {};
   const lines = [];
-  const r = o.readings || {};
-  if (Number(r.finished) > 0) {
-    lines.push(`${usd(r.per_finished)} per completed pull-request reading · ${fmtTok(r.tokens_per_finished)} tokens`
-      + `   (${plural(r.finished, "reading", "readings")}${
-        Number(r.unfinished) > 0 ? `; ${fmtExact(r.unfinished)} that did not finish are counted in` : ""})`);
-  } else if (Number(r.unfinished) > 0) {
-    lines.push(`no reading finished in this span, so there is nothing to divide by — ${usd(r.cost)} went on ${fmtExact(r.unfinished)} that did not`);
-  }
+  // The dollars per completed pull-request reading were drawn here until the owner retired them
+  // (SKEIN-1652): nothing records a reading since the review engine left, and the report no longer
+  // carries the count. What those sites spent is still in the breakdown below.
   // The dollars per completed tracker item return here, fleet-wide only, once SKEIN-1139 gives skein
   // a record of when a box held and finished an item. Until then the owner's decision (2026-09-24)
   // is that no tracker line of any kind is drawn — not a reason, not a placeholder.
@@ -3185,5 +3508,266 @@ function usageHtml(u, nowMs, esc, note) {
     + section("By month", monthRows, "no month in this reading")
     + section("By week", weekRows + zone, "no week in this reading")
     + section("By day", dayStrip, "no daily series in this reading");
+}
+
+// ── the cost page at /next: one chosen period drives every figure (SKEIN-1623) ───────────────────
+//
+// `usageHtml` above is the current cockpit's panel and stays as it is until the swap. What follows
+// is the new page's logic (src/web/next/cost.js draws it): a period is a day, a calendar week, a
+// month or all time; the page asks `/api/usage?from=&to=` for it and every figure on the page is
+// that answer's. Two figures are not the period's own and say so: the chart of periods around it
+// and the comparison with the period before, both summed from the all-time answer's `daily`.
+//
+// **Which period is "now" is the owner's calendar; what a day holds is UTC.** The reader dates
+// every turn by its UTC day (`utc_day` in src/usage.rs), so `from` and `to` are UTC days and the
+// page says so. The day the picker opens on, and the latest one it can step to, is the owner's own
+// local date (`costLocalDay`), because "this week" is the week on their wall, not Greenwich's.
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August",
+  "September", "October", "November", "December"];
+const DOW_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** The kinds of period the picker offers, in its order, with their words. */
+const COST_KINDS = [
+  { kind: "day", label: "Day", one: "day" },
+  { kind: "week", label: "Week", one: "week" },
+  { kind: "month", label: "Month", one: "month" },
+  { kind: "all", label: "All time", one: "" },
+];
+
+/** The owner's own date, `YYYY-MM-DD`, from the clock and their timezone offset in minutes
+ *  (`Date#getTimezoneOffset`, positive west of Greenwich). */
+function costLocalDay(nowMs, offsetMin) {
+  const ms = Number(nowMs) - (Number(offsetMin) || 0) * 60000;
+  return Number.isFinite(ms) ? dayOf(ms) : null;
+}
+
+/** The period of `kind` that holds `day`: `{ kind, from, to }`, both ends inclusive UTC days, both
+ *  `null` for all time. `null` for a day that does not parse or a kind that is not one. */
+function costPeriod(kind, day) {
+  if (kind === "all") return { kind, from: null, to: null };
+  const ms = dayMs(day);
+  if (Number.isNaN(ms)) return null;
+  const d = dayOf(ms);
+  if (kind === "day") return { kind, from: d, to: d };
+  if (kind === "week") {
+    const from = isoWeekStart(d);
+    return { kind, from, to: dayOf(dayMs(from) + 6 * DAY_MS) };
+  }
+  if (kind === "month") {
+    const x = new Date(ms);
+    const last = new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0));
+    return { kind, from: `${d.slice(0, 7)}-01`, to: dayOf(last.getTime()) };
+  }
+  return null;
+}
+
+/** The period of the same kind just before (`dir < 0`) or just after `p`. All time has none. */
+function costStep(p, dir) {
+  if (!p || p.kind === "all") return p;
+  return costPeriod(p.kind, dir < 0 ? dayOf(dayMs(p.from) - DAY_MS) : dayOf(dayMs(p.to) + DAY_MS));
+}
+
+/** The query string that asks `/api/usage` for `p`: empty for all time, so it is the plain route. */
+function costQuery(p) {
+  if (!p || p.kind === "all") return "";
+  return `?from=${p.from}&to=${p.to}`;
+}
+
+/** `p` in words: "Wed 9 Dec", "7–13 Dec", "December 2026", "All time". The year is added to a day
+ *  or a week only when it is not `year` (the owner's own). */
+function costLabel(p, year) {
+  if (!p) return "";
+  if (p.kind === "all") return "All time";
+  const a = new Date(dayMs(p.from));
+  const y = a.getUTCFullYear();
+  const tail = year !== undefined && year !== null && Number(year) !== y ? ` ${y}` : "";
+  if (p.kind === "day") return `${DOW[a.getUTCDay()]} ${a.getUTCDate()} ${MON[a.getUTCMonth()]}${tail}`;
+  if (p.kind === "week") return weekLabel(p.from, year);
+  return `${MONTH_NAMES[a.getUTCMonth()]} ${y}`;
+}
+
+/** Where `p` stands against `today`: `past`, `running` (it holds today) or `future`, and for a
+ *  running one how many of its days have begun. All time is always running. */
+function costRunning(p, today) {
+  if (!p || p.kind === "all") return { state: "running", daysIn: null, days: null };
+  const days = Math.round((dayMs(p.to) - dayMs(p.from)) / DAY_MS) + 1;
+  if (!today || today > p.to) return { state: "past", daysIn: days, days };
+  if (today < p.from) return { state: "future", daysIn: 0, days };
+  return { state: "running", daysIn: Math.round((dayMs(today) - dayMs(p.from)) / DAY_MS) + 1, days };
+}
+
+// The cost of the days in `daily` from `from` to `to`, inclusive. Every day's `cost` already holds
+// skein's own calls, so this is the whole bill for the span, as `totals.cost` is for a period.
+const spanCost = (daily, from, to) => (Array.isArray(daily) ? daily : [])
+  .filter(d => d && d.day >= from && d.day <= to).reduce((s, d) => s + (Number(d.cost) || 0), 0);
+
+// How many bars the chart draws for each kind.
+const BARS = { day: 14, week: 12, month: 12 };
+
+/** The chart of periods, which is also the picker: the periods of the chosen kind around it, each
+ *  with its cost from the all-time answer's `daily`, oldest first. It ends at the period that holds
+ *  `today` unless the chosen one is further back than the chart reaches, when it ends at that one.
+ *  For all time it is every month from the first with spend to today's, and a click picks a month. */
+function costBars(all, sel, today) {
+  const daily = all && Array.isArray(all.daily) ? all.daily : [];
+  if (!sel || !today) return [];
+  const kind = sel.kind === "all" ? "month" : sel.kind;
+  const now = costPeriod(kind, today);
+  let periods = [];
+  if (sel.kind === "all") {
+    const first = daily.map(d => d.day).filter(Boolean).sort()[0];
+    if (!first) return [];
+    for (let p = costPeriod("month", first); p && p.from <= now.from; p = costStep(p, 1)) periods.push(p);
+  } else {
+    let end = now;
+    let back = 0;
+    for (let p = now; p && p.from > sel.from && back < BARS[kind]; p = costStep(p, -1)) back++;
+    if (back >= BARS[kind]) end = sel;
+    for (let i = 0, p = end; i < BARS[kind] && p; i++, p = costStep(p, -1)) periods.unshift(p);
+  }
+  const short = p => {
+    const a = new Date(dayMs(p.from));
+    return kind === "month" ? MON[a.getUTCMonth()] : `${a.getUTCDate()} ${MON[a.getUTCMonth()]}`;
+  };
+  return periods.map(p => ({
+    kind, from: p.from, to: p.to, label: short(p), long: costLabel(p),
+    cost: spanCost(daily, p.from, p.to),
+    on: sel.kind !== "all" && p.from === sel.from,
+    running: costRunning(p, today).state === "running",
+  }));
+}
+
+/** The chosen period against the one before it, from the all-time answer's `daily`. While the
+ *  chosen period is still running it is set against the same number of days of the one before, so
+ *  a week three days in is not compared with a whole week. `null` for all time. */
+function costCompare(all, sel, today) {
+  if (!sel || sel.kind === "all") return null;
+  const daily = all && Array.isArray(all.daily) ? all.daily : [];
+  const prev = costStep(sel, -1);
+  const run = costRunning(sel, today);
+  const one = COST_KINDS.find(k => k.kind === sel.kind).one;
+  const before = sel.kind === "day" ? "the day before" : `last ${one}`;
+  const Before = before[0].toUpperCase() + before.slice(1);
+  const full = spanCost(daily, prev.from, prev.to);
+  const partial = run.state === "running" && sel.kind !== "day" && run.daysIn < run.days;
+  const cur = spanCost(daily, sel.from, partial ? dayOf(dayMs(sel.from) + (run.daysIn - 1) * DAY_MS) : sel.to);
+  const base = partial ? spanCost(daily, prev.from, dayOf(dayMs(prev.from) + (run.daysIn - 1) * DAY_MS)) : full;
+  const by = !partial ? "" : sel.kind === "week"
+    ? ` by its ${DOW_LONG[new Date(dayMs(today)).getUTCDay()]}`
+    : ` by day ${run.daysIn}`;
+  const title = `Against ${before}`;
+  if (!(base > 0)) {
+    return { title, value: "—", note: `${Before} spent nothing${by}${partial && full > 0 ? `, ${usd(full)} in full` : ""}.` };
+  }
+  const pct = Math.round(((cur - base) / base) * 100);
+  return {
+    title,
+    value: `${pct > 0 ? "+" : pct < 0 ? "−" : ""}${Math.abs(pct)}%`,
+    note: partial ? `${Before} was ${usd(base)}${by}, ${usd(full)} in full.` : `${Before} was ${usd(full)}.`,
+  };
+}
+
+/** The boxes that spent in the period, most expensive first: each with its repo (from the period's
+ *  own cells), cost, share of the top box for the bar, tokens, the days it was active out of the
+ *  period's days so far, and its models' costs in words. `idle` names the boxes the all-time
+ *  answer knows that spent nothing in this period. */
+function costBoxes(cur, all, sel, today) {
+  const boxes = (cur && Array.isArray(cur.boxes) ? cur.boxes : []).slice().sort((a, b) => b.cost - a.cost);
+  const top = Math.max(0, ...boxes.map(b => Number(b.cost) || 0));
+  const repoOf = {};
+  for (const c of cur && Array.isArray(cur.cells) ? cur.cells : []) {
+    if (c && c.box && c.repo && !repoOf[c.box]) repoOf[c.box] = c.repo;
+  }
+  const run = costRunning(sel, today);
+  const rows = boxes.map(b => ({
+    name: b.box,
+    repo: repoOf[b.box] || "",
+    cost: b.cost,
+    pct: top > 0 ? Math.max(1, Math.round((b.cost / top) * 100)) : 0,
+    tokens: b.tokens,
+    active: sel && sel.kind !== "all" && run.daysIn
+      ? `${fmtExact(b.days)} of ${fmtExact(run.daysIn)} day${run.daysIn === 1 ? "" : "s"}`
+      : `${fmtExact(b.days)} day${Number(b.days) === 1 ? "" : "s"}${b.first && b.last ? `, ${b.first} to ${b.last}` : ""}`,
+    mix: Object.entries(b.models || {}).sort((x, y) => y[1] - x[1]).map(([m, c]) => `${m} ${usd(c)}`).join(" · "),
+  }));
+  const here = new Set(rows.map(r => r.name));
+  const idle = sel && sel.kind !== "all"
+    ? (all && Array.isArray(all.boxes) ? all.boxes : []).map(b => b.box).filter(n => n && !here.has(n)).sort()
+    : [];
+  return { rows, idle };
+}
+
+/** The period's cost by repo, from its cells: a box's work is its repo's, skein's own calls are no
+ *  repo's and are left out (they have their own section), and a box no repo claims is "no repo". */
+function costRepos(cur) {
+  const by = new Map();
+  for (const c of cur && Array.isArray(cur.cells) ? cur.cells : []) {
+    if (!c || !c.box) continue;
+    const k = c.repo || "";
+    by.set(k, (by.get(k) || 0) + (Number(c.cost) || 0));
+  }
+  const total = cur && cur.totals ? Number(cur.totals.cost) || 0 : 0;
+  const rows = [...by.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const top = Math.max(0, ...rows.map(r => r[1]));
+  return rows.map(([repo, cost]) => ({
+    repo: repo || "no repo", cost, share: usagePct(cost, total),
+    pct: top > 0 ? Math.max(1, Math.round((cost / top) * 100)) : 0,
+  }));
+}
+
+/** The period's models, most expensive first, each with whether it had a price. */
+function costModels(cur) {
+  const ms = (cur && Array.isArray(cur.models) ? cur.models : []).slice().sort((a, b) => b.cost - a.cost);
+  const top = Math.max(0, ...ms.map(m => Number(m.cost) || 0));
+  return ms.map(m => ({
+    model: m.model, cost: m.cost, tokens: m.tokens, priced: m.priced !== false,
+    pct: top > 0 ? Math.max(m.cost > 0 ? 1 : 0, Math.round((m.cost / top) * 100)) : 0,
+  }));
+}
+
+/** The four kinds of token in the period, as shares of all of them, largest first. */
+function costTokenMix(cur) {
+  const t = cur && cur.totals ? cur.totals : {};
+  const all = Number(t.tokens) || 0;
+  return [
+    { key: "cache_read", label: "cache reads", n: t.cache_read },
+    { key: "cache_write", label: "written to the cache", n: t.cache_write },
+    { key: "output", label: "written by the model", n: t.output },
+    { key: "input", label: "new input", n: t.input },
+  ].map(x => ({ ...x, n: Number(x.n) || 0, share: usagePct(x.n, all), width: all > 0 ? ((Number(x.n) || 0) / all) * 100 : 0 }));
+}
+
+/** skein's own calls in the period: each call site in the owner's words with its cost and calls.
+ *  No per-reading figure: the owner retired it (SKEIN-1652), and the report no longer has one. */
+function costOwn(cur) {
+  const o = cur && cur.own ? cur.own : {};
+  const sites = (Array.isArray(o.sites) ? o.sites : []).slice().sort((a, b) => b.cost - a.cost);
+  const top = Math.max(0, ...sites.map(s => Number(s.cost) || 0));
+  const rows = sites.map(s => ({
+    site: s.site, words: OWN_SITES[s.site] || s.site, cost: s.cost, calls: s.calls, tokens: s.tokens,
+    pct: top > 0 ? Math.max(1, Math.round((s.cost / top) * 100)) : 0,
+  }));
+  const lines = [];
+  if (o.unlabelled_in_boxes) lines.push("Calls made before skein labelled its own are counted under the box they ran in.");
+  return { cost: Number(o.cost) || 0, calls: Number(o.calls) || 0, rows, lines };
+}
+
+/** The days of a week or a month, each with its cost and the boxes that drove it, from the
+ *  period's own `daily`. A day with no spend is listed at $0.00 rather than left out, up to the
+ *  last day that has begun; `ahead` counts the days that have not. Nothing for a day or all time. */
+function costDays(cur, sel, today) {
+  if (!sel || sel.kind === "day" || sel.kind === "all") return { rows: [], ahead: 0 };
+  const run = costRunning(sel, today);
+  const by = new Map((cur && Array.isArray(cur.daily) ? cur.daily : []).map(d => [d.day, d]));
+  const rows = [];
+  for (let i = 0; i < run.daysIn; i++) {
+    const day = dayOf(dayMs(sel.from) + i * DAY_MS);
+    const d = by.get(day) || { day, cost: 0, by_box: {} };
+    rows.push({ day, label: costLabel(costPeriod("day", day)), cost: Number(d.cost) || 0, mix: topBoxes(d.by_box, s => s) });
+  }
+  const top = Math.max(0, ...rows.map(r => r.cost));
+  for (const r of rows) r.pct = top > 0 && r.cost > 0 ? Math.max(1, Math.round((r.cost / top) * 100)) : 0;
+  return { rows, ahead: run.days - run.daysIn };
 }
 

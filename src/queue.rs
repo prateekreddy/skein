@@ -87,6 +87,9 @@ pub enum Source {
     /// (`crate::permask`), answered on the row itself: allow once, allow always, or deny. The
     /// terminal can still answer it, and whichever answers first is the answer.
     Permission,
+    /// A box asking to change a standing rule it may not change itself, or to add one for every
+    /// box of its repo (`crate::box_rules`), accepted or declined on the row itself (SKEIN-1646).
+    Rule,
 }
 
 /// One thing waiting on you.
@@ -143,6 +146,27 @@ pub struct Row {
     /// Absent on every other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<PermissionRef>,
+    /// What a box's ask to change a standing rule would change, for its item to show before and
+    /// after. Absent on every other row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleRef>,
+}
+
+/// The ask a rule row was drawn from (`box_rules::RuleAsk`). Its Accept and Decline send back
+/// only the ask's id (`POST /api/boxes/:name/rules`): an ask is one record in the box's log that
+/// nothing rewrites, so the id is the whole of what the owner saw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleRef {
+    /// `add`, `edit`, `retract` or `merge`.
+    pub change: String,
+    /// The rules it is about, none for an add.
+    pub ids: Vec<String>,
+    /// The text each of those has now.
+    pub before: Vec<String>,
+    /// The text it asks for; empty for a retract.
+    pub text: String,
+    /// For an add: `box` or `repo`.
+    pub scope: String,
 }
 
 /// The permission prompt a row was drawn from (`permask::Prompt`), for the row's three buttons.
@@ -272,6 +296,7 @@ pub fn who_needs_you() -> Vec<Row> {
             blocked: String::new(),
             disk: None,
             permission: None,
+            rule: None,
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -287,7 +312,7 @@ pub fn who_needs_you() -> Vec<Row> {
     // The decision inbox: every request a box made of you, in the same list and ranked by the same
     // comparator. Each of the three reads its queue through the function its own panel reads, so
     // the inbox and the panel cannot disagree about what is waiting.
-    let (asks, packages, writes, disks, prompts) =
+    let (asks, packages, writes, disks, prompts, rule_asks) =
         lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {
             (
                 crate::asks::fleet_asks(),
@@ -295,11 +320,13 @@ pub fn who_needs_you() -> Vec<Row> {
                 crate::gitgate::fleet_requests(),
                 crate::diskask::with_figures(crate::diskask::fleet_asks()),
                 crate::permask::fleet_prompts(),
+                crate::box_rules::fleet_rule_asks(),
             )
         });
     rows.extend(decisions(asks, packages, writes, &repo_of));
     rows.extend(disk_decisions(disks, &repo_of));
     rows.extend(permission_decisions(prompts, &repo_of));
+    rows.extend(rule_decisions(rule_asks, &repo_of));
 
     for repo in crate::repos::load_repos() {
         if !repo.review_queue {
@@ -330,6 +357,7 @@ pub fn who_needs_you() -> Vec<Row> {
                 blocked: String::new(),
                 disk: None,
                 permission: None,
+                rule: None,
                 why: String::new(),
                 id: String::new(),
                 asked: String::new(),
@@ -363,6 +391,7 @@ type DecisionLists = (
     Vec<crate::gitgate::Request>,
     Vec<DiskAsk>,
     Vec<crate::permask::Prompt>,
+    Vec<crate::box_rules::RuleAsk>,
 );
 
 /// A disk ask with the two figures its row prints (`diskask::with_figures`).
@@ -390,6 +419,7 @@ pub(crate) fn disk_decisions(asks: Vec<DiskAsk>, repo_of: &HashMap<String, Strin
             asked: a.asked,
             disk: Some(DiskRef { id: a.id, mb: a.mb }),
             permission: None,
+            rule: None,
             name: a.box_name,
         })
         .collect()
@@ -423,11 +453,67 @@ pub(crate) fn permission_decisions(
                 rules: p.rules,
                 agent: p.agent,
             }),
+            rule: None,
             id: p.id,
             asked: p.asked,
             name: p.box_name,
         })
         .collect()
+}
+
+/// One row per box's ask to change a standing rule that the owner has not answered
+/// (`box_rules::fleet_rule_asks`, the asks every box filed, read off the host; an answered one is
+/// not a row). [`Need::You`]: nothing changes until the owner answers, though the box works on
+/// meanwhile, as it does on a question.
+pub(crate) fn rule_decisions(
+    asks: Vec<crate::box_rules::RuleAsk>,
+    repo_of: &HashMap<String, String>,
+) -> Vec<Row> {
+    asks.into_iter()
+        .filter(|a| a.proposal.state == "waiting")
+        .map(|a| {
+            let repo = repo_of.get(&a.box_name).cloned().unwrap_or_default();
+            let p = a.proposal;
+            Row {
+                source: Source::Rule,
+                need: Need::You,
+                headline: rule_headline(&p.change, &p.scope, &p.text, &a.before, p.ids.len()),
+                repo,
+                state: "waiting".into(),
+                waiting_secs: seconds_since(&p.at),
+                url: format!("/#box={}", a.box_name),
+                fix: String::new(),
+                blocked: String::new(),
+                why: p.reason,
+                disk: None,
+                permission: None,
+                rule: Some(RuleRef {
+                    change: p.change,
+                    ids: p.ids,
+                    before: a.before,
+                    text: p.text,
+                    scope: p.scope,
+                }),
+                id: p.id,
+                asked: p.at,
+                name: a.box_name,
+            }
+        })
+        .collect()
+}
+
+/// A rule ask's one line: what it would do, with the rule's text, which is the box's words.
+fn rule_headline(change: &str, scope: &str, text: &str, before: &[String], of: usize) -> String {
+    let was = before.first().map(String::as_str).unwrap_or("");
+    match change {
+        "add" if scope == "repo" => format!("Add a rule for every box of its repo: {text}"),
+        "add" => format!("Add a standing rule: {text}"),
+        "edit" => format!("Change a standing rule to: {text}"),
+        "retract" if !was.is_empty() => format!("Retract a standing rule: {was}"),
+        "retract" => "Retract a standing rule".to_string(),
+        "merge" => format!("Merge {of} standing rules into: {text}"),
+        other => format!("Change its standing rules ({other})"),
+    }
 }
 
 /// One value, read at most once per window.
@@ -491,6 +577,7 @@ fn box_row(view: &BoxView) -> Row {
         blocked: view.blocked_kind.clone(),
         disk: None,
         permission: None,
+        rule: None,
         why: String::new(),
         id: String::new(),
         asked: String::new(),
@@ -534,6 +621,7 @@ pub(crate) fn decisions(
                 blocked: String::new(),
                 disk: None,
                 permission: None,
+                rule: None,
                 why: String::new(),
                 id: a.id,
                 asked: a.asked,
@@ -556,6 +644,7 @@ pub(crate) fn decisions(
                 blocked: String::new(),
                 disk: None,
                 permission: None,
+                rule: None,
                 why: r.why,
                 id: r.id,
                 asked: r.asked,
@@ -574,6 +663,7 @@ pub(crate) fn decisions(
         blocked: String::new(),
         disk: None,
         permission: None,
+        rule: None,
         why: r.reason,
         id: r.id,
         asked: r.asked,
@@ -591,6 +681,32 @@ fn waited(row: &Row) -> i64 {
 fn seconds_since(rfc3339: &str) -> Option<i64> {
     let at = chrono::DateTime::parse_from_rfc3339(rfc3339).ok()?;
     Some((chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds())
+}
+
+/// Does anything box `name` asked of the owner still wait for an answer? The rollout's "truly
+/// idle" (`fleet::idle::truly`) is handed this by skein-server, so `fleet` does not read the queue. Read through the same
+/// filters the Inbox ranks with ([`decisions`], [`disk_decisions`], [`permission_decisions`]), so
+/// "waiting on you" cannot mean one thing in the Inbox and another here. Unlike the Inbox, a queue
+/// that cannot be read is an error, not an empty list: an unreadable queue must not read as
+/// nothing waiting.
+pub fn waits_on_owner(name: &str) -> Result<bool, String> {
+    let sandbox = crate::place::fleet_sandbox();
+    let no_repos = std::collections::HashMap::new();
+    let mut rows = decisions(
+        crate::asks::list(&sandbox)?,
+        crate::substrate::list(&sandbox)?,
+        crate::gitgate::list(&sandbox)?,
+        &no_repos,
+    );
+    rows.extend(disk_decisions(
+        crate::diskask::with_figures(crate::diskask::list(&sandbox)?),
+        &no_repos,
+    ));
+    rows.extend(permission_decisions(
+        crate::permask::fleet_prompts(),
+        &no_repos,
+    ));
+    Ok(rows.iter().any(|r| r.name == name))
 }
 
 #[cfg(test)]
@@ -614,6 +730,7 @@ mod tests {
             blocked: String::new(),
             disk: None,
             permission: None,
+            rule: None,
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -644,6 +761,7 @@ mod tests {
             blocked: String::new(),
             disk: None,
             permission: None,
+            rule: None,
             why: String::new(),
             id: String::new(),
             asked: String::new(),
@@ -1160,6 +1278,102 @@ mod tests {
         let json = serde_json::to_value(r).unwrap();
         assert_eq!(json["source"], "permission");
         assert_eq!(json["permission"]["input"]["command"], "git push");
+    }
+
+    /// **A box's ask to change a rule is one row that needs you, carrying the rule before and
+    /// after**, its reason as `why` and its id as what the answer sends back (SKEIN-1646).
+    ///
+    /// What would make it fail: the row drawn as another source or a need other than `You`, the
+    /// id, reason or box in the wrong field, `rule` missing the text before or after, or the
+    /// headline saying another change than the one asked; or an answered ask drawn as a row.
+    #[test]
+    fn a_rule_ask_is_one_row_with_the_rule_before_and_after() {
+        let ask = |change: &str, ids: &[&str], text: &str, scope: &str, before: &[&str]| {
+            crate::box_rules::RuleAsk {
+                box_name: "web-main".into(),
+                decided: String::new(),
+                proposal: crate::box_rules::Proposal {
+                    id: "p-1".into(),
+                    change: change.into(),
+                    ids: ids.iter().map(|s| s.to_string()).collect(),
+                    text: text.into(),
+                    scope: scope.into(),
+                    reason: "the old wording sends agents to the wrong branch".into(),
+                    at: "2026-12-10T12:00:00Z".into(),
+                    state: "waiting".into(),
+                },
+                before: before.iter().map(|s| s.to_string()).collect(),
+            }
+        };
+        let repo_of = HashMap::from([("web-main".to_string(), "skein".to_string())]);
+        let rows = rule_decisions(
+            vec![ask(
+                "edit",
+                &["o-1"],
+                "branch from master",
+                "box",
+                &["branch from main"],
+            )],
+            &repo_of,
+        );
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!((r.source, r.need), (Source::Rule, Need::You));
+        assert_eq!(
+            (
+                r.name.as_str(),
+                r.id.as_str(),
+                r.repo.as_str(),
+                r.why.as_str()
+            ),
+            (
+                "web-main",
+                "p-1",
+                "skein",
+                "the old wording sends agents to the wrong branch"
+            )
+        );
+        assert_eq!(r.asked, "2026-12-10T12:00:00Z");
+        assert_eq!(r.headline, "Change a standing rule to: branch from master");
+        assert_eq!(
+            r.rule,
+            Some(RuleRef {
+                change: "edit".into(),
+                ids: vec!["o-1".into()],
+                before: vec!["branch from main".into()],
+                text: "branch from master".into(),
+                scope: "box".into(),
+            })
+        );
+        let json = serde_json::to_value(r).unwrap();
+        assert_eq!(json["source"], "rule");
+        assert_eq!(json["rule"]["before"][0], "branch from main");
+
+        let headline = |a| rule_decisions(vec![a], &repo_of).remove(0).headline;
+        assert_eq!(
+            headline(ask("retract", &["o-1"], "", "box", &["never push"])),
+            "Retract a standing rule: never push"
+        );
+        assert_eq!(
+            headline(ask("add", &[], "run clippy", "repo", &[])),
+            "Add a rule for every box of its repo: run clippy"
+        );
+        assert_eq!(
+            headline(ask(
+                "merge",
+                &["o-1", "o-2"],
+                "one rule",
+                "box",
+                &["a", "b"]
+            )),
+            "Merge 2 standing rules into: one rule"
+        );
+
+        // Answered, it is no row: it waits on nobody (SKEIN-1664).
+        let mut done = ask("edit", &["o-1"], "x", "box", &["y"]);
+        done.proposal.state = "accepted".into();
+        done.decided = "2026-12-10T12:05:00Z".into();
+        assert!(rule_decisions(vec![done], &repo_of).is_empty());
     }
 
     impl Row {

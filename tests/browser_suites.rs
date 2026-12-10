@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 26] = [
+const BROWSER_SUITES: [&str; 28] = [
     "actfail",
     // Adding a private repository from the add dialog, with a pasted token and with the token
     // another repo has: the clone uses the token chosen, a refused one is never saved, a share
@@ -175,6 +175,11 @@ const BROWSER_SUITES: [&str; 26] = [
     // waiting with a rough start, and finished, Stop, the By repo order, and the rail's CPU gauge
     // drawn from the cores in use now (SKEIN-1594, SKEIN-1588).
     "next-fleet",
+    // Settings → Cost at /next: one chosen day, week, month or all time asked of `/api/usage` and
+    // every figure drawn from that answer, the owner's own week, the chart and the days as the
+    // picker, a late answer for an old choice not drawn, Refresh, and a failed answer said
+    // (SKEIN-1623).
+    "next-cost",
     // A box at /next: the Agent and the Shell as two real terminals over the terminal route, Files
     // of the whole box from its own root, the Transcript's tail, the box's standing rules with
     // their count, its settings beside them saved one at a time with when each applies, and the
@@ -185,6 +190,12 @@ const BROWSER_SUITES: [&str; 26] = [
     // the box's inbox, a key that denies, the item as a panel over the list in a narrow window, and
     // the calm page with what was answered today (SKEIN-1589).
     "next-inbox",
+    // A repo at /next: its page with only its own boxes and what each has not pushed, its settings
+    // saved alone with when each applies and a restart for the boxes still on old caches, Remove
+    // armed only by the typed name and refused by the real route without it, and the add dialog
+    // listing an identity's repos, adding one, and carrying on after a failed clone without making
+    // the repository twice (SKEIN-1604, SKEIN-1603).
+    "next-repo",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts

@@ -70,8 +70,16 @@ fn main() {
         },
         "repos" => cmd_repos(),
         "remove" | "rm" => match rest.first() {
-            Some(id) => cmd_remove(id),
-            None => Err("usage: skein remove <repo-id>".into()),
+            Some(id) => cmd_remove(id, flag(rest, "--confirm").as_deref()),
+            None => Err("usage: skein remove <repo-id> [--confirm <repo-id>]".into()),
+        },
+        "archive" => match rest.first() {
+            Some(id) => cmd_archive(id),
+            None => Err("usage: skein archive <repo-id>".into()),
+        },
+        "unarchive" => match rest.first() {
+            Some(id) => cmd_unarchive(id),
+            None => Err("usage: skein unarchive <repo-id>".into()),
         },
         "doctor" => cmd_doctor(),
         "announce" => cmd_announce(),
@@ -197,7 +205,10 @@ usage:\n  \
 skein [ls]            show the fleet (default)\n  \
 skein add <git-url>   register a repo by its git URL (skein clones a mirror)\n  \
 skein repos           list registered repos\n  \
-skein remove <id>     unregister a repo (files left on disk)\n  \
+skein remove <id>     remove a repo and delete its boxes; a repo with boxes needs\n  \
+                      --confirm <id> (its mirror and store are left on disk)\n  \
+skein archive <id>    stop a repo's boxes and keep everything; none starts until\n  \
+                      skein unarchive <id>\n  \
 skein start <box>     bring a box up inside the shared sandbox (see fleet_sandbox)\n  \
 skein stop <box>      end every process in the box; its checkout and branch stay\n  \
 skein restart <box>   stop then start — rebuilds the box's isolation from this skein\n  \
@@ -352,18 +363,80 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-fn cmd_remove(id: &str) -> Result<(), String> {
-    let repo = skein::repos::remove_repo(id)?;
-    println!(
-        "{BOLD}removed{RESET} {CYAN}{}{RESET} {DIM}(unregistered){RESET}",
-        repo.id
-    );
+/// `skein remove <repo> [--confirm <repo>]` — the removal `DELETE /api/repos/:id` runs
+/// ([`skein::repos::remove_repo_and_boxes`], SKEIN-1659): a repo with boxes is removed only when
+/// its id is named again, and its boxes are deleted first, each as `sandbox::destroy_box` deletes
+/// one. It used to unregister alone, and every box of the repo was left running with no repo, to
+/// lose its token at the next refresh. The boxes are the ones the cockpit's page would list.
+fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
+    let boxes: Vec<String> = skein::board::load_views()
+        .into_iter()
+        .filter(|v| v.repo == id)
+        .map(|v| v.name)
+        .collect();
+    let removed = skein::repos::remove_repo_and_boxes(
+        id,
+        &boxes,
+        confirm,
+        skein::repos::Confirm::Flag,
+        |name| {
+            eprintln!("{DIM}skein:{RESET} deleting {name}…");
+            skein::sandbox::destroy_box(name)
+        },
+    )
+    .map_err(|refused| refused.why().to_string())?;
+    let repo = removed.repo;
+    let gone = match removed.deleted.len() {
+        0 => String::new(),
+        n => format!(" and {n} box{}", if n == 1 { "" } else { "es" }),
+    };
+    println!("{BOLD}removed{RESET} {CYAN}{}{RESET}{gone}", repo.id);
+    for warning in &removed.warnings {
+        eprintln!("{DIM}skein:{RESET} {warning}");
+    }
     // The mirror and the store are skein's; a source tree, if there is one, is the user's own
     // checkout and was never skein's to make or to delete.
     println!(
         "  {DIM}files left on disk — delete if you're sure:{RESET}\n    {}\n    {}",
         skein::repos::mirror_path(&repo.id).display(),
         repo.store
+    );
+    Ok(())
+}
+
+/// `skein archive <repo>` — what the cockpit's Archive does (SKEIN-1657): the flag first, then
+/// every running box of the repo stopped. Nothing is deleted.
+fn cmd_archive(id: &str) -> Result<(), String> {
+    let live = skein::fleet::fleet_liveness();
+    let running: Vec<String> = skein::board::load_views()
+        .into_iter()
+        .filter(|v| v.repo == id && live.get(&v.name).copied().unwrap_or(false))
+        .map(|v| v.name)
+        .collect();
+    let archived = skein::repos::archive_repo(id, &running, |name| {
+        eprintln!("{DIM}skein:{RESET} stopping {name}…");
+        skein::sandbox::stop_box(name)
+    })?;
+    let stopped = match archived.stopped.len() {
+        0 => String::new(),
+        n => format!(", {n} box{} stopped", if n == 1 { "" } else { "es" }),
+    };
+    println!("{BOLD}archived{RESET} {CYAN}{id}{RESET}{stopped}");
+    for warning in &archived.warnings {
+        eprintln!("{DIM}skein:{RESET} {warning}");
+    }
+    println!(
+        "  {DIM}its boxes keep their checkouts, branches and conversations; none starts until \
+         `skein unarchive {id}`{RESET}"
+    );
+    Ok(())
+}
+
+/// `skein unarchive <repo>` — its boxes may start again. None is started here.
+fn cmd_unarchive(id: &str) -> Result<(), String> {
+    skein::repos::set_archived(id, false)?;
+    println!(
+        "{BOLD}unarchived{RESET} {CYAN}{id}{RESET} {DIM}(its boxes start again when started){RESET}"
     );
     Ok(())
 }
@@ -376,7 +449,12 @@ fn cmd_repos() -> Result<(), String> {
     }
     for r in &repos {
         // A repo says where it came from, and that is now always a remote.
-        println!("{BOLD}{CYAN}{}{RESET}\n  {}", r.id, r.source);
+        let note = if r.archived {
+            format!(" {DIM}(archived){RESET}")
+        } else {
+            String::new()
+        };
+        println!("{BOLD}{CYAN}{}{RESET}{note}\n  {}", r.id, r.source);
     }
     println!("\n{DIM}{} repos{RESET}", repos.len());
     Ok(())

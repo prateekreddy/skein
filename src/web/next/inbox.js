@@ -8,7 +8,7 @@
 const IB = {
   sel: null,            // the selected item's key
   open: false,          // whether the item is open as a panel over the list (narrow window)
-  lists: { asks: null, packages: null, writes: null },
+  lists: { asks: null, packages: null, writes: null, rules: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
   steps: new Map(),     // item key -> { steps, note } once read, "reading" while it is
@@ -21,12 +21,14 @@ const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
 async function loadInboxLists() {
-  const [asks, packages, grants] = await Promise.all([
+  const [asks, packages, grants, rules] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
     readJson("/api/fleet/git-grants").catch(() => null),
+    readJson("/api/fleet/rule-asks").catch(() => null),
   ]);
   if (Array.isArray(asks)) IB.lists.asks = asks;
+  if (Array.isArray(rules)) IB.lists.rules = rules;
   if (Array.isArray(packages)) IB.lists.packages = packages;
   if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
   IB.listsAt = Date.now();
@@ -124,6 +126,20 @@ function renderInboxDetail(item) {
     }
     body += `<div class="dim">Its terminal is asking too. Whichever answers first is the answer.</div>`;
   }
+  const rule = inboxRule(item);
+  if (rule) {
+    // The rule as it reads now, then as the box asks it to read: one block per rule it is about,
+    // each the owner's or the box's own words.
+    const n = rule.before.length;
+    body += rule.before.map((t, i) => `<div class="idwhy idrule"><span class="lab">${esc(rule.what)} · ${n > 1 ? `rule ${i + 1} of ${n} now` : "the rule now"}</span>`
+      + `<pre class="idinput idbefore">${esc(t)}</pre></div>`).join("");
+    if (rule.after) {
+      body += `<div class="idwhy idrule"><span class="lab">${n ? "As the box asks it to read" : esc(rule.what)}${rule.repoWide ? " · for every box of its repo" : ""}</span>`
+        + `<pre class="idinput idafter">${esc(rule.after)}</pre></div>`;
+    } else if (rule.change === "retract") {
+      body += `<div class="dim">If you accept, nothing replaces it.</div>`;
+    }
+  }
   if (item.box && item.asked) body += ibStepsHtml(item);
   if (answers.choices.length || answers.reply) {
     body += `<div class="idans"><span class="lab">Your answer</span><div class="idopts">`
@@ -137,7 +153,7 @@ function renderInboxDetail(item) {
     }
     if (answers.dismiss) body += `<div><button type="button" class="btn quiet" data-dismiss${busy}>${esc(answers.dismiss.label)}</button></div>`;
     body += `</div>`;
-  } else if (item.id && !record && item.source !== "disk") {
+  } else if (item.id && !record && item.source !== "disk" && item.source !== "rule") {
     body += `<div class="dim">${IB.lists.asks === null ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
   }
   if (IB.sending === item.key) body += `<div class="dim">Sending…</div>`;

@@ -161,11 +161,22 @@ fn start_helpers() -> [(&'static str, &'static str); 4] {
 /// `every_start_helper_runs_from_the_read_only_plugin` and the isolation test that runs them in a
 /// box are reading what a box is given rather than a copy.
 pub fn start_invocations() -> Vec<(&'static str, String)> {
+    start_invocations_under(&crate::util::fleet_root())
+}
+
+/// [`start_invocations`] under a fleet root the caller names, for the isolation tests' fixture
+/// fleets. The guide refresh is the one a session given the full plugin gets, the fleet switch's
+/// default; the switch itself is read only where a session is started (`sandbox.rs`).
+pub fn start_invocations_under(fleet_root: &str) -> Vec<(&'static str, String)> {
     let claude = crate::runtime::resolve_runtime("claude");
     vec![
         (
             "the attach shell's guide refresh",
-            crate::runtime::agent_instruction_setup(claude),
+            crate::runtime::agent_instruction_setup(
+                claude,
+                &crate::runtime::plugin_dir_under(fleet_root),
+                &crate::runtime::box_guide_under(fleet_root),
+            ),
         ),
         (
             "the attach shell's screen observer",
@@ -198,7 +209,8 @@ const SETTINGS_DEFAULTS_JSON: &str = "settings-defaults.json";
 /// sibling that started after it. The plugin is bound read-only into every box.
 ///
 /// `allow` is the tools a box runs without a prompt, added to its `permissions.allow`: the tracker's
-/// two read-only tools and nothing else ([`TRACKER_READ_TOOLS`]).
+/// two read-only tools, under each name a box can have them by, and nothing else
+/// ([`TRACKER_READ_TOOLS`]).
 pub(crate) fn settings_defaults() -> serde_json::Value {
     serde_json::json!({
         "settings": store_settings(&serde_json::json!({})),
@@ -208,12 +220,24 @@ pub(crate) fn settings_defaults() -> serde_json::Value {
 }
 
 /// The tracker tools every Claude box allows without a prompt (SKEIN-1404, the owner, 2026-10-30
-/// and 2026-10-31): the sync plugin's read-only `held`, which skein's mod asks once a session so a
+/// and 2026-10-31): the tracker's read-only `held`, which skein's mod asks once a session so a
 /// claim made before it loaded is known (SKEIN-1400), and its read-only `why`, which names each
 /// such item (SKEIN-1401). No other tracker tool and no wildcard over the server: a claim, a
 /// completion or a release stays a call the box makes where its person can see it asked.
-pub(crate) const TRACKER_READ_TOOLS: [&str; 2] =
-    ["mcp__plugin_sync_sync__held", "mcp__plugin_sync_sync__why"];
+///
+/// Each of the two under both names Claude Code can list it by (SKEIN-1666), because a permission
+/// rule names a tool by its server: `plugin_sync_sync` is the sync plugin's own server, which a
+/// box signed in over the plugin's OAuth has, and `sync` is the user-scope server
+/// `sync-install.sh` registers for a box with a placed token (SKEIN-1650), beside which Claude
+/// Code skips the plugin's as a duplicate of the same URL. A box has one or the other, and which
+/// one can change at any start, so both are allowed on every box. This is the one list: the kit
+/// writes it into `settings-defaults.json` ([`settings_defaults`]) and merges it from there.
+pub(crate) const TRACKER_READ_TOOLS: [&str; 4] = [
+    "mcp__plugin_sync_sync__held",
+    "mcp__plugin_sync_sync__why",
+    "mcp__sync__held",
+    "mcp__sync__why",
+];
 
 /// The scripts installed into each plugin variant's [`PLUGIN_PROBE_DIR`]: every script a turn-state
 /// hook runs, and every script one of those runs in turn. A script left out of
@@ -2986,6 +3010,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **The server a token box registers is one whose `held` and `why` every box allows**
+    /// (SKEIN-1666). `sync-install.sh` names the user-scope server it registers for a box with a
+    /// placed token, and Claude Code lists that server's tools as `mcp__<name>__<tool>`, so the
+    /// name is read out of the script and the two rules are looked for under it, in the list and
+    /// in what the kit's merge reads.
+    ///
+    /// What would make it fail: `mcp__sync__held` or `mcp__sync__why` leaving
+    /// [`TRACKER_READ_TOOLS`] (a token box asks its person for `held`, and skein's mod skips its
+    /// once-a-session ask); the script registering the server under another name with the list
+    /// left as it was; `settings_defaults` writing some other list.
+    #[test]
+    fn the_server_a_token_box_registers_has_its_read_tools_allowed() {
+        let add = "mcp add-json -s user ";
+        let names: Vec<&str> = SYNC_INSTALL_SH
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .filter_map(|l| l.split_once(add))
+            .filter_map(|(_, rest)| rest.split_whitespace().next())
+            .collect();
+        assert_eq!(names, ["sync"], "the server sync-install.sh registers");
+        let allow = settings_defaults()["allow"].clone();
+        assert_eq!(allow, serde_json::json!(TRACKER_READ_TOOLS));
+        for server in [names[0], "plugin_sync_sync"] {
+            for tool in ["held", "why"] {
+                let rule = format!("mcp__{server}__{tool}");
+                assert!(
+                    TRACKER_READ_TOOLS.contains(&rule.as_str()),
+                    "{rule} is not allowed: {TRACKER_READ_TOOLS:?}"
+                );
+            }
+        }
+        assert_eq!(TRACKER_READ_TOOLS.len(), 4, "held and why, and no other");
     }
 
     /// **A store that sets no `subagentPromptCacheTtl` gets skein's `"1h"`, and one that sets its

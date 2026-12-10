@@ -359,6 +359,89 @@ await check("Always allow sends back what the prompt showed, and the prompt leav
   if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 
+console.log("\nasks to change a standing rule");
+// SKEIN-1646. A box's ask is filed by the keeper in the box's drop-box (`box_rules::fleet_rule_asks`,
+// SKEIN-1664), which this fixture's box has none of, so its row is faked as the permission prompts
+// are; its shape is the Rust test's (`queue::tests::a_rule_ask_is_one_row_with_the_rule_before_and_after`).
+// So is `/api/fleet/rule-asks`, which lists an answered ask with the owner's answer and its time.
+const EDIT = {
+  source: "rule", need: "you", repo: "alpha", name: BOX, id: "p-0001edit", state: "waiting", waiting_secs: 90,
+  url: `/#box=${BOX}`, asked: ASKED, headline: "Change a standing rule to: branch from <b>master</b>",
+  why: "main was renamed",
+  rule: { change: "edit", ids: ["o-1"], before: ["branch from main"], text: "branch from <b>master</b>", scope: "box" },
+};
+const RETRACT = {
+  ...EDIT, id: "p-0002retract", waiting_secs: 60, headline: "Retract a standing rule: never push", why: "",
+  rule: { change: "retract", ids: ["o-2"], before: ["never push"], text: "", scope: "box" },
+};
+fakeQueue = [EDIT, RETRACT];
+let ruleAsks = [];
+await page.route("**/api/fleet/rule-asks", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ruleAsks) }));
+await page.route("**/api/boxes/*/rules", async route => {
+  const req = route.request();
+  if (req.method() !== "POST") return route.fallback();
+  const body = JSON.parse(req.postData() || "null");
+  answers.push({ path: new URL(req.url()).pathname, method: req.method(), body });
+  if (refuse) return route.fulfill({ status: 409, contentType: "text/plain", body: refuse });
+  const was = fakeQueue.find(r => r.id === body.id);
+  fakeQueue = fakeQueue.filter(r => r.id !== body.id);
+  if (was) {
+    ruleAsks = [...ruleAsks, { box: was.name, id: was.id, ...was.rule, reason: was.why, at: was.asked,
+      state: body.action === "accept" ? "accepted" : "declined", decided: new Date().toISOString() }];
+  }
+  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ rules: [], entries: [], proposals: [], path: "", boxRead: true, note: "" }) });
+});
+await page.evaluate(() => loadQueue());
+// What would make this fail: `rule` rows dropped (no kind the Inbox knew), the rule before or
+// after not shown, the box's markup rendered rather than shown, or the reason left out.
+await check("a box's ask to change a rule shows the box, the rule before and after, and its reason", async () => {
+  if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const tags = await page.locator("#inboxlist .qrow .tag").allInnerTexts();
+  if (JSON.stringify(tags.map(t => t.toLowerCase())) !== JSON.stringify(["standing rule", "standing rule"])) throw new Error(`tags: ${JSON.stringify(tags)}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  if (!(await until(async () => (await detail.locator(".idafter").count()) === 1))) throw new Error(`detail: ${await detail.innerText()}`);
+  if (await detail.locator(".idbox").first().innerText() !== BOX) throw new Error("the box is not named");
+  if (await detail.locator(".idbefore").innerText() !== "branch from main") throw new Error(`before: ${await detail.locator(".idbefore").innerText()}`);
+  if (await detail.locator(".idafter").innerText() !== "branch from <b>master</b>") throw new Error(`after: ${await detail.locator(".idafter").innerText()}`);
+  if (await detail.locator(".idafter b").count()) throw new Error("the box's markup was rendered");
+  if (!(await detail.innerText()).includes("main was renamed")) throw new Error("the box's reason is not shown");
+  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  if (JSON.stringify(labels) !== JSON.stringify(["1 Accept", "2 Decline"])) throw new Error(`labels: ${JSON.stringify(labels)}`);
+});
+// What would make this fail: the 409's reason swallowed or shown as a bare status.
+await check("a refused answer to a rule ask says the server's reason", async () => {
+  refuse = "no waiting ask p-0001edit";
+  const before = answers.length;
+  await detail.locator(".opt", { hasText: "Decline" }).click();
+  if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("no refusal shown");
+  if (await detail.locator(".idsaid").innerText() !== refuse) throw new Error(`said: ${await detail.locator(".idsaid").innerText()}`);
+  const a = answers[before];
+  const want = { path: `/api/boxes/${BOX}/rules`, method: "POST", body: { action: "decline", id: "p-0001edit" } };
+  if (JSON.stringify(a) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(a)}`);
+  refuse = "";
+});
+// What would make this fail: Accept sent to another route, with another action or without the
+// ask's id, by the key the panel numbers it with; or the accepted ask left in the list.
+await check("Accept, pressed by its key, sends the ask's id to the box's rules and the ask leaves", async () => {
+  const before = answers.length;
+  await page.locator("#inboxlist .qrow").first().click();
+  await page.keyboard.press("1");
+  if (!(await until(() => answers.length === before + 1))) throw new Error(`${answers.length - before} answers sent`);
+  const want = { path: `/api/boxes/${BOX}/rules`, method: "POST", body: { action: "accept", id: "p-0001edit" } };
+  if (JSON.stringify(answers[before]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before])}`);
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["Retract a standing rule: never push"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  if (!(await until(async () => (await detail.locator(".idbefore").innerText().catch(() => "")) === "never push"))) throw new Error(`detail: ${await detail.innerText()}`);
+  if (await detail.locator(".idafter").count()) throw new Error("a retract is drawn with a rule after it");
+});
+// SKEIN-1664. What would make this fail: the page not reading `/api/fleet/rule-asks` into its
+// lists, or `inboxDecided` leaving the rule asks out.
+await check("the accepted rule ask is listed under Answered today, with the rule's new words", async () => {
+  const today = page.locator("#inboxtoday .irow", { hasText: "Accepted" });
+  if (!(await until(async () => (await today.count()) === 1))) throw new Error(`answered today: ${await page.locator("#inboxtoday").innerText().catch(() => "")}`);
+  const t = await today.innerText();
+  if (!t.includes(BOX) || !t.includes("a standing rule changed to: branch from <b>master</b>")) throw new Error(`today: ${t}`);
+});
+
 await check("the page raised no errors", () => {
   page.seen.sayBlips();
   if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));

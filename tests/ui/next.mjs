@@ -168,7 +168,7 @@ await check("the filter shows every match unfolded", async () => {
 
 console.log("\nopening a box");
 await check("a click on a box opens it in a tab", async () => {
-  await page.locator('#railbody .rrepo[data-repo="alpha"]').click();
+  await page.locator('#railbody .rrepo[data-repo="alpha"] .chev').click();
   await page.locator('#railbody .rbox[data-box="alpha-main"]').click();
   const tab = page.locator('#tabs .tab[data-tab="alpha-main"]');
   if (!(await until(() => tab.isVisible()))) throw new Error("no tab for alpha-main");

@@ -13,15 +13,12 @@
 //! and launch spec is keyed exactly as before, so nothing is migrated and an existing box keeps the
 //! key it has. The short name is what a person sees; the key is what the code passes around.
 //!
-//! **The repo is recorded as well as parsed.** [`record_repo`] writes it into the box's declared
-//! state at creation (and the first start of a box made before this). Today
-//! [`crate::repos::repo_for_box`] still answers by the longest-prefix rule alone, so
-//! [`admit_new_box`] refuses any key the prefix would hand to a different repo than the one asked
-//! for — a box `api-x` of repo `web` is keyed `web-api-x`, which the prefix gives to a repo
-//! `web-api`. With that refusal the two answers cannot disagree for a box made here. The record is
-//! what lets `repo_for_box` read it first and keep the prefix only for older boxes; until it does,
-//! the record is read by the cost reader ([`made_in_repo`]) and stops a repo registered later with
-//! a longer matching id from being mistaken for the one a box was made in.
+//! **The repo is recorded, and the record is what is read.** [`record_repo`] writes it into the
+//! box's declared state at creation (and the first start of a box made before this), and
+//! [`crate::repos::repo_for_box`] answers from it, keeping the longest-prefix rule only for a box
+//! with no record (SKEIN-1649). So a box `api-x` of repo `web`, keyed `web-api-x`, is `web`'s even
+//! with a repo `web-api` registered, and a repo registered later with a longer matching id cannot
+//! take over a box that was made before it.
 
 use super::*;
 
@@ -69,8 +66,10 @@ const REPO_FLAG: &str = "repo";
 /// **A different file name from [`REPO_FLAG`], and that is load-bearing**: [`declared_read`] warns,
 /// once per box, about a flag it finds at the OLD path in the state directory, because four
 /// security-deciding answers used to live there. This copy is not one of those — it is read only
-/// by the cost reader, for boxes that no longer exist — and under the same name it would be
-/// reported as an abandoned setting the first time anything asked a destroyed box's repo.
+/// by the cost reader, for boxes that no longer exist — and under the same name, any
+/// `declared_read` of the repo flag would report it as an abandoned setting. [`recorded_repo`]
+/// reads the declared copy directly today, so the separate name is what keeps that true if it
+/// ever goes back through `declared_read`.
 const REPO_STATE_FILE: &str = "repo-id";
 
 /// Record the repo a box was made in.
@@ -79,8 +78,7 @@ const REPO_STATE_FILE: &str = "repo-id";
 /// later made under the same key inherits nothing (SKEIN-736) — this is what
 /// [`crate::repos::repo_for_box`] reads. And in [`box_state`], which is read-only inside the box and
 /// survives the destroy, so the cost reader can still say which repo a destroyed box's spend
-/// belonged to. (That `repo_for_box` read the declared copy first is the half of rebuild 0.3 that
-/// lives in `src/repos/boxes.rs` and is not in this change.) The second is best-effort: a box whose cost cannot be attributed later is a smaller
+/// belonged to. The second is best-effort: a box whose cost cannot be attributed later is a smaller
 /// failure than a box that cannot be made.
 pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
     if repo_id.is_empty() || !valid_name(repo_id) {
@@ -102,8 +100,18 @@ pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
 
 /// The repo recorded for a live box, or `None` for a box made and never started since before the
 /// record existed.
+///
+/// Read straight from [`box_declared`], not through [`declared_read`]: that one also looks for the
+/// flag at its pre-split path in [`box_state`] to warn about it, and this flag never lived there.
+/// The difference matters because [`crate::repos::repo_for_box`] asks this first, for every box,
+/// and `box_state` is under the fleet root — a stat nobody needs, and one a test that pinned only
+/// `$SKEIN_HOME` would be refused (`util::fleet_root`).
 pub fn recorded_repo(key: &str) -> Option<String> {
-    declared_read(key, REPO_FLAG)
+    if !valid_name(key) {
+        return None;
+    }
+    std::fs::read_to_string(box_declared(key).join(REPO_FLAG))
+        .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
@@ -146,9 +154,10 @@ pub enum Refused {
 ///
 /// `repo` is the id the person picked. With it, the key must be `<repo>-<short>` with a
 /// [`valid_short_name`], and the repo is recorded as given — whatever the prefix rule would make of
-/// the key. Without it, which is what a page from before short names sends, the repo is the prefix
-/// rule's answer and is recorded as that, so the box is frozen to the repo it was made in even if
-/// a repo with a longer matching id is registered later.
+/// the key, because the record is what [`crate::repos::repo_for_box`] reads. Without it, which is
+/// what a page from before short names sends, the repo is the prefix rule's answer and is recorded
+/// as that, so the box is frozen to the repo it was made in even if a repo with a longer matching
+/// id is registered later.
 ///
 /// A key some box already has is refused either way. That is what replaces the one-box-per-branch
 /// rule that used to fall out of naming: two boxes may sit on the same branch, and two boxes may
@@ -157,45 +166,39 @@ pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
     if !valid_name(key) {
         return Err(Refused::Bad(format!("{key:?} is not a usable box name")));
     }
-    let repo =
-        match repo.map(str::trim).filter(|r| !r.is_empty()) {
-            Some(id) => {
-                let found = load_repos()
-                    .into_iter()
-                    .find(|r| r.id == id)
-                    .ok_or_else(|| {
-                        Refused::Bad(format!(
-                            "no registered repo {id:?} — `skein repos` lists the ids skein knows"
-                        ))
-                    })?;
-                match short_name_of(key, id) {
-                    Some(short) if valid_short_name(short) => {}
-                    _ => {
-                        return Err(Refused::Bad(format!(
+    let repo = match repo.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(id) => {
+            let found = load_repos()
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or_else(|| {
+                    Refused::Bad(format!(
+                        "no registered repo {id:?} — `skein repos` lists the ids skein knows"
+                    ))
+                })?;
+            match short_name_of(key, id) {
+                Some(short) if valid_short_name(short) => {}
+                _ => {
+                    return Err(Refused::Bad(format!(
                         "a box of {id} is called {id}-<name>, where <name> is lowercase letters, \
                          digits and dashes, at most {SHORT_NAME_MAX} long; {key:?} is not"
                     )))
-                    }
                 }
-                // Every reader of a box's repo still goes through the prefix rule, so a key it would
-                // hand to another repo is a box that would clone, mount and push as that repo.
-                if let Some(other) = repo_for_box(key).filter(|r| r.id != found.id) {
-                    return Err(Refused::Bad(format!(
-                    "{key} would be read as a box of {other}, whose id is a longer match for it; \
-                     pick a name that does not start with {rest:?}",
-                    other = other.id,
-                    rest = other.id.strip_prefix(&format!("{id}-")).unwrap_or(&other.id),
-                )));
-                }
-                found
             }
-            None => repo_for_box(key).ok_or_else(|| {
-                Refused::Bad(format!(
+            // No refusal for a key the prefix rule would give to another repo (`api-x` of `web`
+            // is `web-api-x`, which the prefix hands to `web-api`): the repo is recorded below,
+            // and `repo_for_box` reads the record before it reads the name.
+            found
+        }
+        None => repo_for_box(key).ok_or_else(|| {
+            Refused::Bad(format!(
                 "{key} belongs to no registered repo; say which with `repo`, or register one with \
                  `skein add <git-url>`"
             ))
-            })?,
-        };
+        })?,
+    };
+    // Before the name is recorded, so a box refused for an archived repo leaves nothing behind.
+    crate::repos::refuse_if_archived(&repo.id, key).map_err(Refused::Bad)?;
     if name_taken(key) {
         return Err(Refused::Taken(format!(
             "a box called {key} already exists. Pick another name, or restart that box if it is \
@@ -308,19 +311,21 @@ mod tests {
         assert_eq!(short_name_of("other-x", "web"), None);
     }
 
-    /// **A box is never made under a key another repo's id would claim, and the repo it was made
-    /// in is recorded where it outlives the box.**
+    /// **A box is made in the repo asked for, even under a key another repo's id would claim, and
+    /// the repo it was made in is recorded where it outlives the box.**
     ///
-    /// Repos `web` and `web-api`, and a box `api-x` asked for in `web`: its key is `web-api-x`, which
-    /// the longest-prefix rule every reader still uses hands to `web-api` — so admitted, it would
-    /// clone the wrong repository, mount the wrong store and be granted the wrong repo's push. It is
-    /// refused instead, and a name with no such overlap is admitted and recorded, in the declared
-    /// state and in the state-directory copy the cost reader falls back to after a destroy.
+    /// Repos `web` and `web-api`, and a box `api-x` asked for in `web`: its key is `web-api-x`,
+    /// which the longest-prefix rule hands to `web-api`. It is admitted as `web`'s and recorded so,
+    /// and [`crate::repos::repo_for_box`] — what the clone, the store, the mounts and the git scope
+    /// all ask — answers `web` for it (SKEIN-1649). The record is also in the state-directory copy
+    /// the cost reader falls back to after a destroy.
     ///
-    /// What would make it fail: dropping the prefix check (`web-api-x` is then admitted), or
-    /// `record_repo` writing only the declared copy (`the copy outlives the declared record`).
+    /// What would make it fail: `admit_new_box` refusing the key again, or recording the prefix's
+    /// answer rather than the repo asked for (`admitted in web`); `repo_for_box` reading the name
+    /// before the record (`read as web's`); or `record_repo` writing only the declared copy
+    /// (`the copy outlives the declared record`).
     #[test]
-    fn a_key_another_repo_would_claim_is_refused_and_the_repo_is_recorded() {
+    fn a_key_another_repo_would_claim_is_admitted_in_the_repo_asked_for_and_recorded() {
         let _g = env_lock();
         let home = tempdir();
         let fleet = tempdir();
@@ -329,10 +334,14 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", &fleet);
         crate::repos::save_repos(&[repo("web", &home), repo("web-api", &home)]).unwrap();
 
-        match admit_new_box("web-api-x", Some("web")) {
-            Err(Refused::Bad(why)) => assert!(why.contains("web-api"), "{why}"),
-            other => panic!("a key the prefix gives to web-api was admitted for web: {other:?}"),
-        }
+        let overlapping = admit_new_box("web-api-x", Some("web")).expect("admitted");
+        assert_eq!(overlapping.id, "web", "admitted in web");
+        assert_eq!(recorded_repo("web-api-x").as_deref(), Some("web"));
+        assert_eq!(
+            repo_for_box("web-api-x").map(|r| r.id).as_deref(),
+            Some("web"),
+            "a box made in web was not read as web's"
+        );
         let admitted = admit_new_box("web-swift-otter", Some("web")).expect("admitted");
         assert_eq!(admitted.id, "web");
         assert_eq!(recorded_repo("web-swift-otter").as_deref(), Some("web"));
@@ -389,6 +398,28 @@ mod tests {
             admit_new_box("other-x", Some("web")),
             Err(Refused::Bad(_))
         ));
+    }
+
+    /// **No new box is admitted into an archived repo, and the refused name is not recorded**
+    /// (SKEIN-1657). What would make it fail: `admit_new_box` not asking
+    /// `repos::refuse_if_archived` (admitted), or asking it after `record_repo` (the name is left
+    /// recorded for a box that was never made).
+    #[test]
+    fn no_box_is_admitted_into_an_archived_repo() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        let mut web = repo("web", &home);
+        web.archived = true;
+        crate::repos::save_repos(&[web]).unwrap();
+        match admit_new_box("web-swift-otter", Some("web")) {
+            Err(Refused::Bad(why)) => assert!(why.contains("web, which is archived"), "{why}"),
+            other => panic!("admitted into an archived repo: {other:?}"),
+        }
+        assert_eq!(recorded_repo("web-swift-otter"), None);
     }
 
     /// **A suggestion is never a name the repo already has.** Drawn again past a taken one, and

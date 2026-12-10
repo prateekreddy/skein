@@ -1,0 +1,377 @@
+// A repo's page and the add-a-repo dialog at /next (SKEIN-1604, SKEIN-1603), in a real browser
+// against a real `skein-server`.
+//
+// Real: the repo records (`repos.json`, two repos, `alpha` on GitHub), the box `alpha-main` placed as
+// in next-box.mjs so the server's own box list has it, and `DELETE /api/repos/:id`, whose refusal and
+// removal are asserted against the server itself. Faked in the BROWSER: the box list the page draws
+// (so it can hold a stopped box and another repo's box, which this fixture cannot run), each box's
+// unpushed answer (it lives inside a box), the settings write, the identities, GitHub's listing and
+// the create, the add, the box create and its act. The shapes faked are the ones the Rust tests and
+// routes pin (`api_unpushed`, `gitgate::Listing`, `gitgate::Created`, `api_add_repo`, `act::Look`).
+// What is under test is what the PAGE asks, in what order, and what it shows.
+//
+// # How each check was made to fail
+//
+// Each was broken, the page rebuilt and the suite run; the check named went red:
+//
+// - rail.js's name click removed: "the repo's name in the rail opens its page".
+// - `repoBoxRows` without its `repo` filter: "the page lists only the repo's own boxes, running
+//   first, each with what it has not pushed".
+// - `repoStillOld` listing stopped boxes too: "changing the kinds saves them alone and offers a
+//   restart for each running box still on the old caches".
+// - `repoRemoveArmed` arming on any text: "Remove is armed only by the repo's name typed".
+// - repo.js sending `{}` as the DELETE body: "Remove sends the typed name and the server removes the
+//   repo and its box" (the server's 400 is then the page's message).
+// - `addRepoRows` forgetting "Already added": "the dialog lists what the identity reaches, marks
+//   what skein has, and filters as you type".
+// - `addRepoBody` sending the App's id: "adding a picked repo sends its identity, and no credential
+//   for one the App reached".
+// - repo-add.js clearing `AR.made` on a failed clone: "a failed clone says why, and carrying on does
+//   not make the repository twice".
+//
+//   node tests/ui/next-repo.mjs
+import { chromium } from "playwright";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { erring, ledger } from "./harness/browser.mjs";
+import { startServer } from "./harness/server.mjs";
+import { stopThenRemove } from "./harness/teardown.mjs";
+import { writeExecutable } from "./harness/executable.mjs";
+
+const API_TOKEN = "c".repeat(64);
+const FLEET = "skein-next-repo";
+const BOX = "alpha-main";
+
+const root = freshFixture(fixtureRoot(), "skein-next-repo-ui");
+const home = path.join(root, "home");
+const fleet = path.join(root, "fleet");
+fs.mkdirSync(path.join(home, "places"), { recursive: true });
+fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
+fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
+  { id: "alpha", source: "https://github.com/acme/alpha.git" },
+  { id: "beta", source: "https://github.com/acme/beta.git" },
+].map(r => ({
+  ...r, work: path.join(root, "work", r.id), store: path.join(root, "store", r.id),
+  check: "", plane_project: "", sync_connection: "", review_queue: false,
+}))));
+const bin = path.join(root, "bin");
+fs.mkdirSync(bin);
+const sbx = path.join(bin, "sbx");
+writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
+const listeners = [];
+fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
+fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
+{
+  const srv = net.createServer(c => c.destroy());
+  await new Promise(res => srv.listen(path.join(fleet, BOX, "session.sock"), res));
+  listeners.push(srv);
+}
+
+const { check, report } = ledger();
+const door = await openDoor();
+const { log } = await startServer({
+  door,
+  token: API_TOKEN,
+  env: {
+    SKEIN_HOME: home,
+    SKEIN_FLEET_ROOT: fleet,
+    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
+    SKEIN_LS_CMD: `${sbx} ls --json`,
+    SKEIN_ATTACH_CMD: "exec cat",
+    SKEIN_SHELL_CMD: "exec cat",
+    PATH: `${bin}:${process.env.PATH}`,
+    SKEIN_SELF: "",
+  },
+});
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+page.setDefaultTimeout(6000);
+page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
+const json = (body, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+
+// The box list the page draws: the real one's alpha-main, a stopped box of alpha and a box of beta.
+let extraBoxes = [
+  { name: "alpha-old", repo: "alpha", state: "stale", branch: "fix/retry", disk_mb: 2048 },
+  { name: "beta-one", repo: "beta", state: "working", branch: "main" },
+];
+await page.route("**/api/boxes", async route => {
+  if (route.request().method() !== "GET") return route.continue();
+  const real = await (await route.fetch()).json();
+  const mine = real.map(b => (b.name === BOX ? { ...b, repo: "alpha", state: "working", branch: "feat/enclave", disk_mb: 9216, disk_limit_mb: 13312 } : b));
+  route.fulfill(json([...mine, ...extraBoxes]));
+});
+const UNPUSHED = {
+  [BOX]: { known: true, commits: 2, changes: 3, stashes: 0, from: "box" },
+  "alpha-old": { known: true, commits: 0, changes: 0, stashes: 0, from: "checkout" },
+};
+await page.route("**/api/boxes/*/unpushed", route => {
+  const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
+  route.fulfill(json(UNPUSHED[name] || { known: false, why: "no such box" }));
+});
+let chosenKinds = null;
+await page.route("**/api/repos/alpha/kinds", route => route.fulfill(json({ chosen: chosenKinds, detected: ["rust"], unread: null, known: ["rust", "node", "python", "go"] })));
+const settingPosts = [];
+await page.route("**/api/repos/alpha/settings", route => {
+  const body = JSON.parse(route.request().postData() || "null");
+  settingPosts.push(body);
+  if (body.kinds) chosenKinds = body.kinds;
+  route.fulfill(json({ id: "alpha", source: "https://github.com/acme/alpha.git", base_branch: body.base_branch || "", kinds: body.kinds }));
+});
+const restarts = [];
+await page.route("**/api/boxes/*/restart", route => {
+  restarts.push(decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]));
+  route.fulfill(json({ ok: true }));
+});
+const deletes = [];
+await page.route("**/api/repos/alpha", route => {
+  if (route.request().method() === "DELETE") deletes.push(route.request().postData());
+  route.continue();
+});
+
+// The add dialog's side of things.
+await page.route("**/api/fleet/git-grants", route => route.fulfill(json({ identities: [
+  { id: "work", name: "work", login: "wk", credentials: [{ id: "app", kind: "app", repos: [] }, { id: "work-pat", kind: "fine_grained", repos: ["acme/alpha"] }] },
+  { id: "bot", name: "bot", login: "", credentials: [{ id: "app", kind: "app", repos: [] }] },
+], credentials: [] })));
+const listed = [];
+await page.route("**/api/github/repos*", route => {
+  const req = route.request();
+  if (req.method() === "POST") {
+    createPosts.push(JSON.parse(req.postData() || "null"));
+    return route.fulfill(json({ slug: "wk/fresh", clone_url: "https://github.com/wk/fresh.git", credential: "work-pat" }));
+  }
+  listed.push(new URL(req.url()).searchParams.get("identity"));
+  route.fulfill(json({ repos: [
+    { slug: "acme/web", visibility: "private", pushed_at: new Date(Date.now() - 2 * 3600e3).toISOString(), push: true, credential: "app", clone_url: "https://github.com/acme/web.git" },
+    { slug: "acme/infra", visibility: "private", pushed_at: "", push: false, credential: "work-pat", clone_url: "https://github.com/acme/infra.git" },
+    { slug: "Acme/Alpha", visibility: "private", pushed_at: "", push: true, credential: "work-pat", clone_url: "https://github.com/acme/alpha.git" },
+  ], notes: [], cut: false }));
+});
+const createPosts = [];
+const addPosts = [];
+let refuseAdd = 0;
+await page.route("**/api/repos", async route => {
+  const req = route.request();
+  if (req.method() !== "POST") {
+    const real = await (await route.fetch()).json();
+    return route.fulfill(json(real));
+  }
+  const body = JSON.parse(req.postData() || "null");
+  addPosts.push(body);
+  if (refuseAdd > 0) { refuseAdd--; return route.fulfill({ status: 400, contentType: "text/plain", body: "git clone failed: could not resolve host github.com" }); }
+  const id = String((body && body.source) || "").includes("fresh") ? "fresh" : "web";
+  route.fulfill(json({ repo: { id, source: body.source }, warning: "", slug: "", token_note: "" }));
+});
+await page.route("**/api/repos/*/box-name", route => {
+  const id = new URL(route.request().url()).pathname.split("/")[3];
+  route.fulfill(json({ name: "quiet-lynx", box: `${id}-quiet-lynx` }));
+});
+const boxCreates = [];
+await page.route("**/api/boxes/*/create", route => {
+  boxCreates.push({ box: decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]), body: JSON.parse(route.request().postData() || "null") });
+  route.fulfill(json({ id: `act-${boxCreates.length}`, state: "running", output: "", started_at: "" }, 202));
+});
+let actAsks = 0;
+await page.route("**/api/acts/*", route => {
+  actAsks++;
+  route.fulfill(json(actAsks % 2 ? { id: "a", state: "running", output: "cloning", started_at: "" } : { id: "a", state: "ended", code: 0, output: "ready", started_at: "" }));
+});
+
+const base = `http://127.0.0.1:${door.port}`;
+const until = async (f, ms = 8000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await page.waitForTimeout(100); }
+  return !!(await f());
+};
+const text = sel => page.locator(sel).innerText();
+const visible = async sel => (await page.locator(sel).count()) > 0 && page.locator(sel).first().isVisible();
+
+await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
+
+console.log("\nthe repo page");
+await check("the repo's name in the rail opens its page", async () => {
+  await page.locator('#railbody .rrepo[data-repo="alpha"] .rn').click();
+  if (!(await until(() => visible("#place-repo.on #repopage h1")))) throw new Error("no repo page on screen");
+  if (await text("#repopage h1") !== "alpha") throw new Error(`the page is ${await text("#repopage h1")}`);
+  // The name is drawn from the rail at once; where it lives arrives with the repo's own record.
+  if (!(await until(async () => (await text("#repopage .phead")).includes("acme/alpha")))) throw new Error(`the page does not name the GitHub repo: ${await text("#repopage .phead")}`);
+});
+await check("the page lists only the repo's own boxes, running first, each with what it has not pushed", async () => {
+  if (!(await until(async () => (await page.locator('#repopage .rprow[data-row="alpha-main"] .rploss').innerText()).includes("2 commits not pushed")))) {
+    throw new Error(`alpha-main's row reads ${JSON.stringify(await text('#repopage .rprow[data-row="alpha-main"]'))}`);
+  }
+  const rows = await page.locator("#repopage .rpmain .rprow[data-row]").evaluateAll(els => els.map(e => e.dataset.row));
+  if (JSON.stringify(rows) !== JSON.stringify(["alpha-main", "alpha-old"])) throw new Error(`the rows are ${rows}`);
+  const old = await text('#repopage .rprow[data-row="alpha-old"]');
+  if (!old.includes("fix/retry") || !old.includes("Nothing to lose")) throw new Error(`alpha-old reads ${JSON.stringify(old)}`);
+  if (!(await text('#repopage .rprow[data-row="alpha-main"]')).includes("9.0 / 13 GB")) throw new Error("the disk is not shown");
+});
+await check("each setting says when it takes effect", async () => {
+  const side = await text("#repopage .rpside");
+  for (const want of ["From the next box.", "From each box's next start.", "next token refresh"]) {
+    if (!side.includes(want)) throw new Error(`the settings do not say ${JSON.stringify(want)}: ${JSON.stringify(side)}`);
+  }
+});
+await check("changing the base branch saves it alone", async () => {
+  await page.locator("#rpbase").fill("develop");
+  await page.locator("#rpbase").press("Enter");
+  await page.locator("#rpbase").evaluate(el => el.dispatchEvent(new Event("change", { bubbles: true })));
+  if (!(await until(() => settingPosts.length >= 1))) throw new Error("nothing was saved");
+  if (JSON.stringify(settingPosts[0]) !== JSON.stringify({ base_branch: "develop" })) throw new Error(`it sent ${JSON.stringify(settingPosts[0])}`);
+  if (!(await until(async () => (await text('#repopage [data-said="base_branch"]')) === "Saved."))) throw new Error("it does not say it saved");
+  if (await page.locator("#rprestart").count()) throw new Error("a base branch change offered restarts, which it never reaches");
+});
+await check("changing the kinds saves them alone and offers a restart for each running box still on the old caches", async () => {
+  await page.locator('#repopage [data-kind="node"]').click();
+  if (!(await until(() => settingPosts.length >= 2))) throw new Error("nothing was saved");
+  if (JSON.stringify(settingPosts.at(-1)) !== JSON.stringify({ kinds: ["rust", "node"] })) throw new Error(`it sent ${JSON.stringify(settingPosts.at(-1))}`);
+  if (!(await until(() => visible("#rprestart")))) throw new Error("no restart line");
+  if (!(await page.locator('#repopage [data-kind="node"]').isChecked())) throw new Error("the saved kind is not drawn ticked");
+  const offered = await page.locator("#rprestart [data-restart]").evaluateAll(els => els.map(e => e.dataset.restart));
+  if (JSON.stringify(offered) !== JSON.stringify([BOX])) throw new Error(`restart is offered for ${offered}`);
+  await page.locator(`#rprestart [data-restart="${BOX}"]`).click();
+  if (!(await until(() => restarts.includes(BOX)))) throw new Error("the restart was not asked for");
+  if (!(await until(async () => (await text('#repopage [data-said="kinds"]')).includes("restarted")))) throw new Error("it does not say the box restarted");
+});
+
+console.log("\narchiving it");
+const railHas = sel => page.locator(`#railbody ${sel}`).count();
+await check("Archive says it keeps everything, the server records it, and the rail leaves the repo and its boxes out", async () => {
+  if (!(await text("#rparchivesays")).includes("keeps everything")) throw new Error(`Archive says ${JSON.stringify(await text("#rparchivesays"))}`);
+  await page.locator("#rparchive").click();
+  if (!(await until(async () => (await text('#repopage [data-said="archive"]')).startsWith("Archived.")))) throw new Error(`it says ${JSON.stringify(await text('#repopage [data-said="archive"]'))}`);
+  const rec = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "alpha"));
+  if (!rec || rec.archived !== true) throw new Error(`the server has ${JSON.stringify(rec)}`);
+  if (!(await until(async () => !(await railHas('.rrepo[data-repo="alpha"]')) && (await railHas("[data-archived]")) > 0))) throw new Error("the rail still lists alpha, or has no archived line");
+  if (await railHas(`[data-box="${BOX}"]`)) throw new Error("the rail still lists an archived repo's box");
+  if (await page.locator("#rpnew").count()) throw new Error("New box is offered on an archived repo");
+  if (await text("#rparchive") !== "Unarchive") throw new Error(`the button reads ${await text("#rparchive")}`);
+});
+await check("Unarchive brings the repo back to the rail", async () => {
+  await page.locator("#rparchive").click();
+  if (!(await until(async () => (await text('#repopage [data-said="archive"]')).startsWith("Unarchived.")))) throw new Error(`it says ${JSON.stringify(await text('#repopage [data-said="archive"]'))}`);
+  const rec = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "alpha"));
+  if (!rec || rec.archived) throw new Error(`the server has ${JSON.stringify(rec)}`);
+  if (!(await until(async () => (await railHas('.rrepo[data-repo="alpha"]')) > 0))) throw new Error("alpha did not come back to the rail");
+});
+
+console.log("\nremoving it");
+await check("Remove says what it deletes and what each box would lose before it asks for the name", async () => {
+  await page.locator("#rprm").click();
+  if (!(await until(() => visible("#rprmbox .rpcard")))) throw new Error("no Remove dialog");
+  const says = await text("#rprmsays");
+  if (says !== "This deletes the 2 boxes of alpha and their checkouts from this machine. The repo on GitHub is not touched.") throw new Error(`it says ${JSON.stringify(says)}`);
+  if (!(await until(async () => (await text("#rprmfoot")).startsWith("1 box above would lose work")))) throw new Error(`the foot reads ${JSON.stringify(await text("#rprmfoot"))}`);
+  const main = await text(`#rprmbox [data-lose="${BOX}"]`);
+  if (!main.includes("2 commits not pushed · 3 changes not committed")) throw new Error(`alpha-main reads ${JSON.stringify(main)}`);
+  if (!(await visible(`#rprmbox [data-push="${BOX}"]`))) throw new Error("no Push branch for the running box with work");
+  if (await page.locator('#rprmbox [data-push="alpha-old"]').count()) throw new Error("Push branch offered for a stopped box with nothing to push");
+  if (await text("#rprmgo") !== "Remove alpha and its 2 boxes") throw new Error(`the button reads ${await text("#rprmgo")}`);
+  if (!(await visible('#rprmbox [data-rm="archive"]'))) throw new Error("Remove does not offer Archive instead");
+});
+await check("Remove is armed only by the repo's name typed", async () => {
+  if (!(await page.locator("#rprmgo").isDisabled())) throw new Error("armed with nothing typed");
+  await page.locator("#rptyped").fill("alph");
+  if (!(await page.locator("#rprmgo").isDisabled())) throw new Error("armed by a wrong name");
+  await page.locator("#rptyped").fill("alpha");
+  if (await page.locator("#rprmgo").isDisabled()) throw new Error("not armed by the name");
+});
+await check("the server refuses to remove a repo with boxes unless its name is sent, naming the box", async () => {
+  const r = await page.evaluate(async () => {
+    const resp = await fetch("/api/repos/alpha", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: "{}" });
+    return { status: resp.status, text: await resp.text() };
+  });
+  if (r.status !== 400 || !r.text.includes("alpha-main") || !r.text.includes("Type the repo's name")) throw new Error(`it answered ${r.status} ${JSON.stringify(r.text)}`);
+  const still = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).map(x => x.id));
+  if (!still.includes("alpha")) throw new Error("the refused request removed it anyway");
+});
+await check("Remove sends the typed name and the server removes the repo and its box", async () => {
+  const before = deletes.length;
+  await page.locator("#rprmgo").click();
+  if (!(await until(() => deletes.length > before))) throw new Error("nothing was sent");
+  if (deletes.at(-1) !== JSON.stringify({ name: "alpha" })) throw new Error(`it sent ${deletes.at(-1)}`);
+  if (!(await until(async () => !(await page.locator("#rprmbox").count()), 15000))) throw new Error(`the dialog stayed: ${JSON.stringify(await text("#rprmsaid"))}`);
+  const ids = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).map(x => x.id));
+  if (ids.includes("alpha")) throw new Error(`alpha is still registered: ${ids}`);
+  if (fs.existsSync(path.join(home, "places", `${BOX}.json`))) throw new Error("its box's placement is still there");
+  if (!(await until(() => visible("#place-fleet.on")))) throw new Error("the page stayed on a repo that is gone");
+});
+
+console.log("\nadding a repo");
+await check("the dialog lists what the identity reaches, marks what skein has, and filters as you type", async () => {
+  // alpha is gone now; beta stays. The list still names Acme/Alpha, so the mark is from the slug.
+  await page.evaluate(() => { NX.repoSlugs = ["acme/alpha"]; });
+  await page.locator("#addrepobtn").click();
+  if (!(await until(() => visible('#addrepo [data-slug="acme/web"]')))) throw new Error("no list");
+  if (listed[0] !== "work") throw new Error(`the listing asked for ${listed}`);
+  const rows = await page.locator("#addrepo [data-slug]").evaluateAll(els => els.map(e => [e.dataset.slug, e.querySelector(".aracc").textContent, e.disabled]));
+  const want = [["acme/web", "Can push", false], ["acme/infra", "Read only", false], ["Acme/Alpha", "Already added", true]];
+  if (JSON.stringify(rows) !== JSON.stringify(want)) throw new Error(`the rows are ${JSON.stringify(rows)}`);
+  await page.locator("#arq").fill("infra");
+  const left = await page.locator("#addrepo [data-slug]").evaluateAll(els => els.map(e => e.dataset.slug));
+  if (JSON.stringify(left) !== JSON.stringify(["acme/infra"])) throw new Error(`the search left ${left}`);
+  await page.locator("#arq").fill("");
+});
+await check("adding a picked repo sends its identity, and no credential for one the App reached, then makes and opens its first box", async () => {
+  if (!(await page.locator("#argo").isDisabled())) throw new Error("Add is pressable with nothing picked");
+  await page.locator('#addrepo [data-slug="acme/web"]').click();
+  if (!(await text("#arsummary")).startsWith("acme/web · as work · can push")) throw new Error(`the summary reads ${await text("#arsummary")}`);
+  await page.locator("#argo").click();
+  if (!(await until(() => addPosts.length === 1))) throw new Error("nothing was added");
+  if (JSON.stringify(addPosts[0]) !== JSON.stringify({ source: "https://github.com/acme/web.git", identity: "work" })) throw new Error(`it sent ${JSON.stringify(addPosts[0])}`);
+  if (!(await until(() => boxCreates.length === 1))) throw new Error("no box was made");
+  if (boxCreates[0].box !== "web-quiet-lynx" || JSON.stringify(boxCreates[0].body) !== JSON.stringify({ repo: "web" })) throw new Error(`the box made was ${JSON.stringify(boxCreates[0])}`);
+  if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
+  // The dialog closes first, then the boxes are read again, then the new one is opened.
+  if (!(await until(() => page.evaluate(() => NX.tabs.includes("web-quiet-lynx") && NX.place === "box")))) throw new Error("the new box was not opened");
+});
+await check("a failed clone says why, and carrying on does not make the repository twice", async () => {
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="create"]').click();
+  await page.locator("#arname").fill("fresh");
+  await page.locator("#arboxname").fill("first");
+  refuseAdd = 1;
+  await page.locator("#argo").click();
+  if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="clone"]').count()) === 1))) throw new Error("the clone step did not fail on screen");
+  if (!(await text('#addrepo [data-step="clone"]')).includes("could not resolve host")) throw new Error(`the step reads ${await text('#addrepo [data-step="clone"]')}`);
+  if (!(await page.locator('#addrepo .arstep.done[data-step="create"]').count())) throw new Error("the make step is not drawn done");
+  if (await text("#argo") !== "Carry on") throw new Error(`the button reads ${await text("#argo")}`);
+  await page.locator("#argo").click();
+  if (!(await until(() => boxCreates.length === 2, 10000))) throw new Error("carrying on made no box");
+  if (createPosts.length !== 1) throw new Error(`the repository was made ${createPosts.length} times`);
+  if (JSON.stringify(createPosts[0]) !== JSON.stringify({ identity: "work", owner: "", name: "fresh", private: true })) throw new Error(`the make sent ${JSON.stringify(createPosts[0])}`);
+  if (JSON.stringify(addPosts.at(-1)) !== JSON.stringify({ source: "https://github.com/wk/fresh.git", identity: "work", credential: "work-pat" })) throw new Error(`the add sent ${JSON.stringify(addPosts.at(-1))}`);
+  if (boxCreates[1].box !== "fresh-first") throw new Error(`the box made was ${boxCreates[1].box}`);
+});
+await check("a repo only on this machine is said to be out of reach, with the nearest thing offered", async () => {
+  await until(async () => !(await visible("#addrepo .rpcard")), 10000);
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  if (!(await text("#arlocal")).includes("cannot keep a repo only on this machine yet")) throw new Error(`it says ${await text("#arlocal")}`);
+  if (!(await page.locator("#argo").isDisabled())) throw new Error("Add is pressable for something skein cannot do");
+  await page.locator('#addrepo .armain [data-armode="create"]').click();
+  if (!(await visible("#arname"))) throw new Error("the offer does not lead to making one");
+  await page.keyboard.press("Escape");
+  if (await visible("#addrepo .rpcard")) throw new Error("Escape did not close it");
+});
+
+await check("the page raised no errors", () => {
+  page.seen.sayBlips();
+  if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
+});
+
+const failed = report({ log });
+if (failed.length) {
+  const shot = path.join(root, "next-repo-failure.png");
+  await page.screenshot({ path: shot }).catch(() => {});
+  console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
+}
+await browser.close();
+for (const srv of listeners) srv.close();
+const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
+process.exit(failed.length || leftRunning.length ? 1 : 0);

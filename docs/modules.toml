@@ -385,8 +385,10 @@ depends_on = ["answer", "place", "sbx", "source", "util"]
 # the host beside the box's state (`fleet::box_state`, and `box_state_root` to fan a repo-wide rule
 # out to every box of the repo). `config` for skein's home, where repo-wide rules and their lock
 # live; `repos` for which repo a box is of. `sbx` for the box's name check, `util` for the shell
-# quoting. Nothing below it depends on it.
-depends_on = ["config", "fleet", "place", "repos", "sbx", "util"]
+# quoting. `boxfile` and `asks` to read the asks the keeper files in each box's own drop-box, so the
+# Inbox lists them without entering a box (SKEIN-1664), the folder naming the box as for `permask`.
+# Nothing below it depends on it.
+depends_on = ["asks", "boxfile", "config", "fleet", "place", "repos", "sbx", "util"]
 
 [current.permask]
 # A box's permission prompt, offered in the Inbox (SKEIN-1592). `boxfile` and `asks` to read the
@@ -611,7 +613,12 @@ depends_on = ["config", "gitgate", "github", "repos", "secret", "util"]
 # `diskask` for the fourth (SKEIN-1425): a box's ask for a bigger disk allowance, read through
 # `diskask::fleet_asks` and shown only while it waits and is above the box's allowance.
 # `permask` for one source: a box's permission prompt is an Inbox row of its own (SKEIN-1592).
-depends_on = ["asks", "board", "diskask", "gitgate", "health", "permask", "prq", "repos", "substrate"]
+# `box_rules` for another: a box's ask to change a standing rule, read through
+# `box_rules::fleet_rule_asks`, off the host from the box's drop-box (SKEIN-1646, SKEIN-1664).
+# `place` for `waits_on_owner`'s sandbox name: the rollout's "truly idle" (SKEIN-1617) reads what
+# a box waits on through these same filters, handed to `fleet` by skein-server, so `fleet` does not
+# read the queue itself.
+depends_on = ["asks", "board", "box_rules", "diskask", "gitgate", "health", "permask", "place", "prq", "repos", "substrate"]
 
 [current.registry]
 depends_on = ["mailbox", "repos", "sbx", "util"]
@@ -641,6 +648,11 @@ depends_on = ["mailbox", "repos", "sbx", "util"]
 # of registering a repo whose boxes silently come up with no store. A copy of the rule in `repos`
 # would have avoided the edge and reintroduced the defect, which was two rules drifting. `fleet` is
 # already in the eighteen-module component with `repos`, so the knot does not grow.
+#
+# And a second question over the same edge, SKEIN-1649: which repo was this box made in?
+# `repo_for_box` reads `fleet::recorded_repo` before it reads the box's name, because a box `api-x`
+# of repo `web` is keyed `web-api-x` and the name alone hands it to a repo `web-api`. The record is
+# written by `fleet::names` at creation, so the reader is beside the writer; no new edge.
 #
 # `secret` for the type alone, SKEIN-1231. Adding a repo now carries the token the person chose for
 # it — pasted, or shared from another repo — into the clone that adds it, and that token has to be a

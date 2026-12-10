@@ -11,16 +11,21 @@ function palCommands() {
     { sec: "Places", label: "Inbox", meta: NX.queue.length ? `${NX.queue.length} need you` : "", run: () => go("inbox") },
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
     { sec: "Places", label: "Settings", run: () => go("settings") },
+    { sec: "Places", label: "Cost", meta: "Settings", run: () => go("settings") },
   ];
   const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
     sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),
   }));
-  const acts = [{ sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() }];
+  const repos = [...NX.repos].sort().map(id => ({ sec: "Repos", label: id, run: () => openRepo(id) }));
+  const acts = [
+    { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
+    { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
+  ];
   if (NX.place === "box" && NX.box) {
     const name = NX.box;
     acts.unshift({ sec: "Actions", label: `Close the tab for ${name}`, run: () => closeBox(name) });
   }
-  return [...boxes, ...places, ...acts];
+  return [...boxes, ...repos, ...places, ...acts];
 }
 function openPalette() {
   pal.classList.add("open");

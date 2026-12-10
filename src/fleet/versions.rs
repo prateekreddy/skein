@@ -1536,7 +1536,7 @@ pub struct IdleMemory(std::sync::Mutex<BTreeMap<String, std::time::Instant>>);
 ///
 /// `stale_of`, `idle_now`, `waits_on_owner` and `restart` are arguments so a test can stand in for
 /// the board and the box; the server hands it `why_cover_is_stale`, the board's state read again,
-/// `fleet::idle::waits_on_owner`, and the whole-box restart (`skein restart`'s own path, then the
+/// `queue::waits_on_owner`, and the whole-box restart (`skein restart`'s own path, then the
 /// agent reopened on its conversation). `waits_on_owner` is read for a box only once it is behind
 /// and its turn is idle, and again at the moment of the restart. Returns what it did, for the
 /// server's log.

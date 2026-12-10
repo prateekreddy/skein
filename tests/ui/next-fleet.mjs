@@ -301,7 +301,7 @@ await check("... and on the rail, not filed with the stopped boxes", async () =>
   if (await note("alpha-fix") !== "failed") throw new Error(`alpha-fix's note: ${JSON.stringify(await note("alpha-fix"))}`);
   if (await rail("alpha-fix").locator(".dot").getAttribute("class") !== "dot attn") throw new Error("the failed start has no red dot");
   // beta is folded (nothing in it needs you); unfold it to read its box.
-  if (!(await rail("beta-docs").count())) await page.locator('#railbody .rrepo[data-repo="beta"]').click();
+  if (!(await rail("beta-docs").count())) await page.locator('#railbody .rrepo[data-repo="beta"] .chev').click();
   if (await note("beta-docs") !== "step 3 of 7") throw new Error(`beta-docs's note: ${JSON.stringify(await note("beta-docs"))}`);
   if (await note("alpha-main") !== "quiet 6 min") throw new Error(`alpha-main's note: ${JSON.stringify(await note("alpha-main"))}`);
   const stopped = await page.locator("#railbody [data-stopped] .rc").innerText();
