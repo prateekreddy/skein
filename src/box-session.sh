@@ -3519,6 +3519,9 @@ if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]; then
       printf 'skein_gh=%q\n' "$root/bin/gh.real"
       printf 'skein_gh_helper=%q\n' "${SKEIN_FLEET_ROOT:-/boxes}/.skein/git-credential-skein"
       printf 'skein_gh_own=%q\n' "${SKEIN_BOX_REPO-}"
+      # The directory itself, not `$SKEIN_GIT_TOKENS` at call time: a crossing does not carry that
+      # variable, and `gh` in a crossing must answer as it does in the session.
+      printf 'skein_gh_tokens=%q\n' "$SKEIN_GIT_TOKENS"
       cat <<'GHSHIM'
 # A GH_TOKEN set on purpose (skein exports none in a scoped box): use it unchanged.
 [ -n "${GH_TOKEN-}" ] && exec "$skein_gh" "$@"
@@ -3563,7 +3566,8 @@ GH_TOKEN=''
 case "$skein_gh_repo" in
   */*)
     [ -x "$skein_gh_helper" ] && GH_TOKEN=$(printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' \
-      "$skein_gh_repo" | "$skein_gh_helper" get 2>/dev/null | sed -n 's/^password=//p') ;;
+      "$skein_gh_repo" | SKEIN_GIT_TOKENS="$skein_gh_tokens" "$skein_gh_helper" get 2>/dev/null \
+      | sed -n 's/^password=//p') ;;
 esac
 unset skein_gh_repo skein_gh_prev skein_gh_arg
 if [ -n "$GH_TOKEN" ]; then

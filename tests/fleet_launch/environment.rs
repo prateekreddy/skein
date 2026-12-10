@@ -898,9 +898,11 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     fs::write(
         &shim,
         format!(
-            "#!/bin/sh\nskein_gh={}\nskein_gh_helper={}\nskein_gh_own=example/thing\n{shim_body}\n",
+            "#!/bin/sh\nskein_gh={}\nskein_gh_helper={}\nskein_gh_own=example/thing\n\
+             skein_gh_tokens={}\n{shim_body}\n",
             skein::util::sh_quote(&real.to_string_lossy()),
             skein::util::sh_quote(&helper.to_string_lossy()),
+            skein::util::sh_quote(&tokens.to_string_lossy()),
         ),
     )
     .unwrap();
@@ -930,7 +932,7 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
         let mut cmd = Command::new(&shim);
         cmd.args(args)
             .current_dir(dir)
-            .env("SKEIN_GIT_TOKENS", &tokens)
+            .env_remove("SKEIN_GIT_TOKENS")
             .env("GIT_CEILING_DIRECTORIES", root.as_ref() as &Path)
             .env_remove("GH_TOKEN")
             .env_remove("GH_REPO");
