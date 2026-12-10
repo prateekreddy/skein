@@ -44,7 +44,6 @@ function destroyQuestion(name, u) {
 }
 function destroyBox(name) {
   if (boxActing.has(name)) { toast(`${name} is still being stopped or destroyed`); return; }
-  if (settings.confirm_destroy === false) return destroyNow(name);
   toast(`asking ${name} what it has not pushed…`);
   fetch(`/api/boxes/${encodeURIComponent(name)}/unpushed`).then(r => r.ok ? r.json() : null).catch(() => null)
     .then(u => {
@@ -55,7 +54,10 @@ function destroyBox(name) {
 function destroyNow(name) {
   toast(`destroying ${name}…`);
   startActing(name, "destroying");
-  fetch(`/api/boxes/${encodeURIComponent(name)}/destroy`, { method:"POST" }).then(r => r.json()).then(d => {
+  // The route takes the box's name as consent (SKEIN-1596). This page's confirm is the consent it
+  // has; the cockpit at /next asks for the name typed, and replaces this page at the swap.
+  fetch(`/api/boxes/${encodeURIComponent(name)}/destroy`, { method:"POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }) }).then(r => r.json()).then(d => {
     if (d.ok) { closeBoxSessions(name);
       if (view.box === name) { view = {box:null,mode:"term",kind:"agent"}; applyView(); }
       // Gone, with a token left live behind it: said where failures are said, not in a toast.

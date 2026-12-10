@@ -380,6 +380,16 @@
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }
   .bsfoot { padding:10px 16px; font-size:12px; }
+  .bsend { border-top:1px solid var(--line); }
+  .bsend .bssaid { padding:0 16px 10px; }
+  .btn.danger { border-color:var(--attn); color:var(--attn); }
+  .btn.danger:disabled { border-color:var(--border-3); color:var(--dim); }
+  .bsloss { flex:1 0 100%; display:flex; flex-direction:column; gap:4px; font-size:12px; padding:8px 10px; border-radius:6px; background:var(--inset); }
+  .bsloss.loss, .bsloss.unknown { border-left:2px solid var(--attn); }
+  .bsoffer { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:4px; }
+  .bstype { flex:1 0 100%; display:flex; flex-direction:column; gap:4px; font-size:12px; }
+  .bstype input { height:28px; padding:0 8px; border-radius:6px; border:1px solid var(--border-2); background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
+  .bstype input:focus { outline:none; border-color:var(--attn); }
   @media (max-width: 900px) {
     .bbody { position:relative; }
     .bset { position:absolute; top:0; right:0; bottom:0; width:min(380px, 92%); max-width:none; z-index:5; box-shadow:-18px 0 40px rgba(0,0,0,.5); }
@@ -1534,16 +1544,29 @@ async function showRules(name) {
 // Each setting says when it takes effect; which is which is cockpit/src/boxview.mjs's
 // `BOX_SETTING_WHEN`, from the code that reads each one.
 //
-// Not here yet: renaming a box (no route renames one), starting the agent with the sandbox (no
-// setting holds it), and Stop and Delete, which are the Destroy and stop item's (plan 1.10).
+// Below them, Stop and Delete (plan 1.10, SKEIN-1596). Delete first says what goes with the box,
+// from `GET /api/boxes/<name>/unpushed` (asked of a running box, read from a stopped one's
+// checkout), offers the safe step, asking its agent to push, as a control of its own, and deletes
+// only once the box's name is typed: `POST /api/boxes/<name>/destroy` with `{"name": <typed>}`,
+// which the server refuses otherwise. The words are cockpit/src/boxview.mjs's `destroyLoss`.
+//
+// Not here yet: renaming a box (no route renames one), and starting the agent with the sandbox (no
+// setting holds it).
 const boxSetEl = document.getElementById("boxset");
 let boxSetOpen = false;
 let boxSetTicket = 0;
 let boxSetFor = "";
+// Stop and Delete's own state, for the box the panel is showing: whether Delete is open, what the
+// loss route said (`undefined` while asking), what was typed, a press in flight, and the last
+// thing said.
+let boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
+let boxLossTicket = 0;
 
 function toggleBoxSettings() {
   boxSetOpen = !boxSetOpen;
   boxSetEl.hidden = !boxSetOpen;
+  // Opened afresh, Delete starts closed: a loss read before the panel was closed may be stale.
+  if (boxSetOpen) boxEnd.name = "";
   renderBoxHead();
   if (boxSetOpen) loadBoxSettings(NX.box);
   const s = termOnScreen();
@@ -1554,6 +1577,7 @@ async function loadBoxSettings(name) {
   const ticket = ++boxSetTicket;
   if (boxSetFor !== name) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note">asking for this box's settings…</div>`;
   boxSetFor = name;
+  if (boxEnd.name !== name) boxEnd = { name, open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
   let cur, sync;
   try {
     [cur, sync] = await Promise.all([
@@ -1587,7 +1611,111 @@ function renderBoxSettings(name, rows) {
       + `<span class="bswhen">${esc(r.when)}</span></div><div class="bsv">${settingControl(r)}</div>`
       + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
       + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div></div>`).join("")}</div>`
-    + `<div class="bsfoot dim">Each change is saved as you make it.</div>`;
+    + `<div class="bsfoot dim">Each change is saved as you make it.</div>`
+    + `<div class="bsend" id="bsend"></div>`;
+  renderBoxEnd();
+}
+
+// ---------- Stop and Delete ----------
+function renderBoxEnd() {
+  const el = document.getElementById("bsend");
+  if (!el) return;
+  const name = boxEnd.name;
+  const b = boxNamed(name);
+  const canStop = boxCanStop(b, groupOf);
+  const busy = !!boxEnd.busy;
+  let html = `<div class="bsrow" data-row="stop"><div class="bsk"><span class="bsl">Stop</span>`
+    + `<span class="bswhen">${esc(canStop ? BOX_STOP_SAYS : "It is not running, so there is nothing to stop.")}</span></div>`
+    + `<div class="bsv"><button type="button" class="btn" id="bsstop"${canStop && !busy ? "" : " disabled"}>${boxEnd.busy === "stopping" ? "Stopping…" : "Stop"}</button></div></div>`;
+  html += `<div class="bsrow" data-row="delete"><div class="bsk"><span class="bsl">Delete</span>`
+    + `<span class="bswhen">Removes the box and its checkout. It cannot be undone.</span></div>`
+    + `<div class="bsv"><button type="button" class="btn danger" id="bsdel" aria-expanded="${boxEnd.open}"${busy ? " disabled" : ""}>Delete…</button></div>`;
+  if (boxEnd.open) {
+    if (boxEnd.loss === undefined) {
+      html += `<div class="bsloss" id="bsloss">asking ${esc(name)} what it has not pushed…</div>`;
+    } else {
+      const l = destroyLoss(name, boxEnd.loss);
+      const running = canStop;
+      html += `<div class="bsloss ${l.tone}" id="bsloss"><div id="bslosssays">${esc(l.says)}</div>`
+        + (l.from ? `<div class="dim" id="bslossfrom">${esc(l.from)}</div>` : "")
+        + `<div class="bsoffer">`
+        + (l.push && running ? `<button type="button" class="btn" id="bspush">Ask its agent to push first</button>` : "")
+        + (l.push && !running ? `<span class="dim" id="bspushnote">To push it first, start it again and push from inside it.</span>` : "")
+        + `<button type="button" class="btn quiet" id="bsrecheck">Check again</button></div></div>`
+        + `<label class="bstype">Type <span class="mono">${esc(name)}</span> to delete it`
+        + `<input type="text" id="bstyped" value="${esc(boxEnd.typed)}" spellcheck="false" autocomplete="off" aria-label="The box's name"></label>`
+        + `<button type="button" class="btn danger" id="bsdelgo"${destroyArmed(name, boxEnd.typed) && !busy ? "" : " disabled"}>`
+        + `${esc(boxEnd.busy === "deleting" ? "Deleting…" : l.button)}</button>`;
+    }
+  }
+  html += `<div class="bssaid${boxEnd.tone ? ` ${boxEnd.tone}` : ""}" id="bsendsaid" aria-live="polite">${esc(boxEnd.said)}</div></div>`;
+  el.innerHTML = html;
+}
+function endSays(said, tone) { boxEnd.said = said; boxEnd.tone = tone || ""; }
+async function askLoss(name) {
+  const ticket = ++boxLossTicket;
+  boxEnd.loss = undefined;
+  renderBoxEnd();
+  let u = null;
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/unpushed`);
+    u = r.ok ? await r.json() : { known: false, why: ((await r.text()) || r.statusText).trim() };
+  } catch (e) { u = { known: false, why: e.message }; }
+  if (ticket !== boxLossTicket || boxEnd.name !== name) return;
+  boxEnd.loss = u;
+  renderBoxEnd();
+}
+async function stopBox(name) {
+  boxEnd.busy = "stopping"; endSays("");
+  renderBoxEnd();
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: "POST" });
+    const d = await r.json().catch(() => ({}));
+    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+    endSays("Stopped. Its checkout is kept.", "ok");
+  } catch (e) { endSays(`Not stopped: ${e.message}`, "bad"); }
+  boxEnd.busy = "";
+  if (boxEnd.name !== name) return;
+  await loadBoxes();
+  if (boxEnd.open) askLoss(name); else renderBoxEnd();
+}
+async function deleteBox(name) {
+  const typed = boxEnd.typed;
+  if (!destroyArmed(name, typed) || boxEnd.busy) return;
+  boxEnd.busy = "deleting"; endSays("");
+  renderBoxEnd();
+  let d;
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/destroy`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: typed }),
+    });
+    d = await r.json().catch(() => ({}));
+    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+  } catch (e) {
+    boxEnd.busy = "";
+    endSays(`Not deleted: ${e.message}`, "bad");
+    renderBoxEnd();
+    return;
+  }
+  // Gone. A warning is something left for the person to do (a token not revoked, a clone left
+  // behind), so it stays on screen where they were rather than going with the box's view.
+  boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
+  if (boxSetOpen) toggleBoxSettings();
+  closeBox(name);
+  await loadBoxes();
+  if (d.warning) alert(`${name} is deleted, but ${d.warning}`);
+}
+// The safe step: the request typed into the agent's session and not sent, on the Agent tab, so
+// the person reads what it will be asked and presses Enter. Check again reads the loss afresh.
+function askAgentToPush(name) {
+  setPane(name, "agent");
+  showBox(name);
+  const s = terms.get(name);
+  if (!s) return;
+  const type = () => s.ws.send(new TextEncoder().encode(DESTROY_PUSH_ASK));
+  if (s.ws.readyState === 1) type(); else s.ws.addEventListener("open", type, { once: true });
+  endSays("Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
+  renderBoxEnd();
 }
 // Save one setting: its write alone, then the panel read again so it shows what is now in force.
 async function saveBoxSetting(name, key, value) {
@@ -1613,8 +1741,28 @@ async function saveBoxSetting(name, key, value) {
 }
 boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bsclose")) { toggleBoxSettings(); return; }
+  const name = boxEnd.name;
+  if (e.target.closest("#bsstop")) { stopBox(name); return; }
+  if (e.target.closest("#bsdel")) {
+    boxEnd.open = !boxEnd.open; endSays("");
+    if (boxEnd.open) askLoss(name); else renderBoxEnd();
+    return;
+  }
+  if (e.target.closest("#bsrecheck")) { askLoss(name); return; }
+  if (e.target.closest("#bspush")) { askAgentToPush(name); return; }
+  if (e.target.closest("#bsdelgo")) { deleteBox(name); return; }
   const sw = e.target.closest("button.sw[data-set]");
   if (sw && !sw.disabled) saveBoxSetting(boxSetFor, sw.dataset.set, !sw.classList.contains("on"));
+});
+// Typing the name arms the delete; the input is not redrawn, so it keeps its focus.
+boxSetEl.addEventListener("input", e => {
+  if (e.target.id !== "bstyped") return;
+  boxEnd.typed = e.target.value;
+  const go = document.getElementById("bsdelgo");
+  if (go) go.disabled = !destroyArmed(boxEnd.name, boxEnd.typed) || !!boxEnd.busy;
+});
+boxSetEl.addEventListener("keydown", e => {
+  if (e.target.id === "bstyped" && e.key === "Enter") deleteBox(boxEnd.name);
 });
 boxSetEl.addEventListener("change", e => {
   const el = e.target.closest("[data-set]");

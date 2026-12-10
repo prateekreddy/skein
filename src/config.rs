@@ -105,10 +105,9 @@ pub struct Config {
     /// ([`crate::runtime::fleet_default_runtime`]). The only default: a repo has no runtime of its own.
     #[serde(default = "default_agent")]
     pub default_agent: String,
-    /// Confirm before a destructive **Destroy** (clone-mode boxes lose unpushed commits). The cockpit
-    /// reads this to decide whether to prompt.
-    #[serde(default = "default_true")]
-    pub confirm_destroy: bool,
+    // No `confirm_destroy` (SKEIN-1596). It let the cockpit skip Destroy's question, and a destroy
+    // now takes the box's name typed, which nothing can skip. A config.json that still carries it
+    // loads, for `ssh_key`'s reason below.
     // No `ssh_key` (SKEIN-947). It named a key file on the host, which skein in the fleet cannot
     // read, so nothing ever loaded it. A person runs `ssh-add` on the host and `sbx` forwards that
     // agent. A config.json written before still carries the key and still loads, because serde
@@ -671,7 +670,6 @@ impl Default for Config {
             seed_gh_secret: false,
             review_model: String::new(),
             default_agent: default_agent(),
-            confirm_destroy: default_true(),
             scope_git_to_repo: default_true(),
             github_app_id: String::new(),
             github_app_key: String::new(),
@@ -959,7 +957,7 @@ mod tests {
     /// The exact shape that caused this: valid JSON, the setting the user wanted plainly visible,
     /// and one *other* field serde cannot deserialise.
     const ONE_BAD_FIELD: &str = r#"{
-        "confirm_destroy": false,
+        "scope_git_to_repo": false,
         "review_summaries": "12",
         "ssh_key": "~/.ssh/id_ed25519"
     }"#;
@@ -971,11 +969,11 @@ mod tests {
         env::set_var("SKEIN_HOME", &home);
         fs::write(config_json(), ONE_BAD_FIELD).unwrap();
 
-        // What the old code did, and why it was so hard to see: `confirm_destroy` reads back its
+        // What the old code did, and why it was so hard to see: `scope_git_to_repo` reads back its
         // default while the file says the opposite, because one unrelated field discarded the whole
         // object. The setting is written here as the non-default so the discard is visible at all —
         // a fixture agreeing with the default would pass whether or not the file was read.
-        assert!(load_config().confirm_destroy);
+        assert!(load_config().scope_git_to_repo);
         let why = config_error().expect("an unparseable config must be reportable");
         // serde_json names the type and the position rather than the field, so the locator is what
         // makes this fixable — "somewhere in your config" would leave the user no better off than
@@ -1078,11 +1076,11 @@ mod tests {
         // Saved as the non-default, so this proves a round trip rather than agreeing with a default
         // it never had to read.
         let want = Config {
-            confirm_destroy: false,
+            scope_git_to_repo: false,
             ..Config::default()
         };
         save_config(&want).unwrap();
-        assert!(!load_config().confirm_destroy);
+        assert!(!load_config().scope_git_to_repo);
         assert!(config_error().is_none());
 
         env::remove_var("SKEIN_HOME");
@@ -1092,7 +1090,7 @@ mod tests {
     ///
     /// `ssh_key` left `Config`, but files written while it was there still carry it. Two ways to
     /// get that wrong, and each fails an assertion here: a `deny_unknown_fields` on `Config`
-    /// fails the whole parse, so `confirm_destroy` reads back as its default and `config_error`
+    /// fails the whole parse, so `scope_git_to_repo` reads back as its default and `config_error`
     /// reports it. A field that came back under the old name would be read again, and nothing in
     /// the struct says so, which is why the serialised form is checked for the name as well.
     #[test]
@@ -1105,7 +1103,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         fs::write(
             config_json(),
-            r#"{"confirm_destroy": false, "ssh_key": "~/.ssh/id_ed25519"}"#,
+            r#"{"scope_git_to_repo": false, "ssh_key": "~/.ssh/id_ed25519"}"#,
         )
         .unwrap();
 
@@ -1115,7 +1113,7 @@ mod tests {
             config_error()
         );
         assert!(
-            !load_config().confirm_destroy,
+            !load_config().scope_git_to_repo,
             "the other settings in an old config were dropped because it names ssh_key"
         );
         let written = serde_json::to_string(&load_config()).unwrap();
@@ -1138,7 +1136,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         fs::write(
             config_json(),
-            r#"{"confirm_destroy": false, "sync_gateway_url": "https://old.example", "base_branch": "develop"}"#,
+            r#"{"scope_git_to_repo": false, "confirm_destroy": true, "sync_gateway_url": "https://old.example", "base_branch": "develop"}"#,
         )
         .unwrap();
         fs::write(
@@ -1149,7 +1147,7 @@ mod tests {
 
         assert!(config_error().is_none(), "{:?}", config_error());
         assert!(
-            !load_config().confirm_destroy,
+            !load_config().scope_git_to_repo,
             "the config's settings were lost"
         );
         let repos = crate::repos::load_repos();
@@ -1161,7 +1159,9 @@ mod tests {
         for file in [config_json(), repos_json()] {
             let text = fs::read_to_string(&file).unwrap();
             assert!(
-                !text.contains("sync_gateway_url") && !text.contains("develop"),
+                !text.contains("sync_gateway_url")
+                    && !text.contains("develop")
+                    && !text.contains("confirm_destroy"),
                 "a retired key was written back to {}: {text}",
                 file.display()
             );

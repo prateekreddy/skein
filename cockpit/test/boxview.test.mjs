@@ -5,6 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
+  boxCanStop, destroyArmed, destroyLoss,
 } from "../src/boxview.mjs";
 
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -155,4 +156,50 @@ test("the Rules tab counts the rules once read", () => {
   assert.equal(rulesCount(null), "");
   assert.equal(rulesCount({ rules: [] }), "0");
   assert.equal(rulesCount({ rules: ["a", "b", "c"] }), "3");
+});
+
+// SKEIN-1596: Stop is offered only for a box that is up.
+test("Stop is offered for a box that is up, and not for a stopped one or a failed start", () => {
+  assert.equal(boxCanStop({ state: "working" }, groupOf), true);
+  assert.equal(boxCanStop({ state: "idle" }, groupOf), true);
+  assert.equal(boxCanStop({ state: "stale" }, groupOf), false);
+  assert.equal(boxCanStop({ state: "failed" }, groupOf), false);
+  assert.equal(boxCanStop(null, groupOf), false);
+});
+
+// SKEIN-1596: what goes with a deleted box, said before its name is asked for. Fails if a box that
+// could not be read is said to have nothing to lose, if the counts or where they were read are not
+// said, or if the button's words leave out what it loses.
+test("Delete says what it loses, where that was read, and never reads an unknown as nothing", () => {
+  const lots = destroyLoss("web-main", { known: true, commits: 3, changes: 1, stashes: 2, from: "checkout" });
+  assert.equal(lots.tone, "loss");
+  assert.equal(lots.says, "Deleting web-main loses work no remote has: 3 commits no remote has, 1 uncommitted change and 2 stashes. It cannot be undone.");
+  assert.equal(lots.from, "Read from its checkout, since it is stopped.");
+  assert.equal(lots.button, "Delete and lose 3 commits, 1 uncommitted change and 2 stashes");
+  assert.equal(lots.push, true);
+  const one = destroyLoss("web-main", { known: true, commits: 1, changes: 0, stashes: 0, from: "box" });
+  assert.equal(one.button, "Delete and lose 1 commit");
+  assert.equal(one.from, "Asked of the box itself.");
+  const none = destroyLoss("web-main", { known: true, commits: 0, changes: 0, stashes: 0, from: "box" });
+  assert.equal(none.tone, "none");
+  assert.equal(none.push, false);
+  assert.match(none.says, /loses only the box/);
+  assert.equal(none.button, "Delete web-main");
+  for (const u of [{ known: false, why: "skein could not read web-main's checkout: no HEAD." }, { known: false }, null, { commits: 0, changes: 0 }]) {
+    const l = destroyLoss("web-main", u);
+    assert.equal(l.tone, "unknown", JSON.stringify(u));
+    assert.equal(l.push, true);
+    assert.doesNotMatch(l.says, /loses only the box/);
+    assert.match(l.says, /^skein could not tell what deleting web-main would lose: /);
+    assert.equal(l.button, "Delete web-main anyway");
+  }
+  assert.equal(destroyLoss("web-main", { known: false, why: "it is running, but git in it did not answer." }).says,
+    "skein could not tell what deleting web-main would lose: it is running, but git in it did not answer. Anything in it that no remote has goes with it.");
+});
+
+test("Delete is armed by the box's own name typed, and nothing else", () => {
+  assert.equal(destroyArmed("web-main", "web-main"), true);
+  assert.equal(destroyArmed("web-main", " web-main "), true);
+  for (const typed of ["", "web", "Web-Main", "web-main2", undefined]) assert.equal(destroyArmed("web-main", typed), false, typed);
+  assert.equal(destroyArmed("", ""), false);
 });
