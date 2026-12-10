@@ -578,3 +578,147 @@ fn forgetting_a_write_token_answers_with_what_the_boxes_could_not_give_back() {
         "and nothing was written through the link"
     );
 }
+
+/// A box `thing-held` of repo `thing` in a fresh home, as the board lists it: placed, with a state
+/// directory. Answers the home and the box's token directory, which is made and left empty.
+fn a_box_of_thing(tag: &str, archived: bool) -> (Scratch, PathBuf) {
+    let home = token_home(tag);
+    let places = home.to_path_buf().join("places");
+    std::fs::create_dir_all(&places).unwrap();
+    std::fs::write(
+        places.join("thing-held.json"),
+        r#"{"sandbox":"skein-fleet","ns_pid":1,"home":"/boxes/thing-held/home","tree":"/boxes/thing-held/tree","sock":"/boxes/thing-held/session.sock"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("repos.json"),
+        serde_json::json!([{
+            "id": "thing",
+            "source": "https://github.com/acme/thing.git",
+            "store": home.join("repos/thing/store/.claude").to_string_lossy(),
+            "archived": archived,
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let tokens = home.to_path_buf().join("boxes/thing-held/git-tokens");
+    std::fs::create_dir_all(&tokens).unwrap();
+    (home, tokens)
+}
+
+/// What a token pass can leave in a box: a write token for its own repository and for a granted
+/// one, a read token, and a reason. None of the values is a token.
+fn place_fake_tokens(tokens: &Path) {
+    std::fs::create_dir_all(tokens.join("read")).unwrap();
+    std::fs::create_dir_all(tokens.join("why")).unwrap();
+    for file in ["acme%2Fthing", "b%2Ftwo", "read/_any", "why/c%2Fthree"] {
+        std::fs::write(tokens.join(file), "skein-test-not-a-token\n").unwrap();
+    }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("the token directory")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A server on `home` that can reach neither a fleet, a warden nor GitHub.
+fn serving_alone(home: &Scratch) -> (Child, String) {
+    serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_GITHUB_API", "http://127.0.0.1:1")
+            .env_remove("SKEIN_SHARED")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+}
+
+/// **Archiving a repo empties its boxes' token directories before the route answers**
+/// (SKEIN-1667): the tokens already placed do not stay on disk until they expire.
+///
+/// The server's token pass also runs once as it starts, and would take these files as an ordinary
+/// prune (the repo has no identity). So the files are placed only after that pass has finished
+/// with this box, which is known by the last thing a pass does: it removes a read token nobody
+/// wants. From then nothing but the archive touches the directory for twenty minutes.
+///
+/// What makes this fail: `repos::archive_repo` not refreshing its boxes' tokens, or
+/// `gitgate::refresh_tokens` not withdrawing for a box whose repo is archived.
+#[test]
+fn archiving_a_repo_takes_the_tokens_out_of_its_boxes_before_it_answers() {
+    let (home, tokens) = a_box_of_thing("archive-tokens", false);
+    std::fs::create_dir_all(tokens.join("read")).unwrap();
+    let started = tokens.join("read/pass-not-finished");
+    std::fs::write(&started, "skein-test-not-a-token\n").unwrap();
+
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server's first token pass never reached thing-held"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    place_fake_tokens(&tokens);
+    assert_eq!(names_in(&tokens).len(), 4);
+
+    let (st, body) = http_post(
+        &addr,
+        "/api/repos/thing/archive",
+        "Content-Type: application/json\r\n",
+        br#"{"archived":true}"#,
+    );
+    assert_eq!(st, 200, "{body}");
+    let said: serde_json::Value =
+        serde_json::from_str(body.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
+    assert_eq!(said["repo"]["archived"], true, "{said}");
+    assert_eq!(
+        names_in(&tokens),
+        Vec::<String>::new(),
+        "the archive answered with its box still holding a token"
+    );
+    assert!(
+        !said["warnings"].to_string().contains("GitHub token"),
+        "nothing was left to warn about: {said}"
+    );
+}
+
+/// **The server's token pass takes the tokens out of an archived repo's boxes** (SKEIN-1667), so a
+/// server that stopped between writing the archive and withdrawing heals: here the repo is already
+/// archived when the server starts and its box still holds what was placed.
+///
+/// Forgetting a write token runs the same pass (`refresh_every_box`) and waits for it, which is
+/// what makes this readable without waiting on a timer. Emptied, and not pruned file by file: an
+/// ordinary pass leaves `read/` and `why/` standing.
+///
+/// What makes this fail: `refresh_every_box` skipping an archived repo's boxes, as it did
+/// (SKEIN-1657), or `gitgate::refresh_tokens` not withdrawing for one.
+#[test]
+fn the_token_pass_empties_the_boxes_of_a_repo_that_is_already_archived() {
+    let (home, tokens) = a_box_of_thing("archived-pass", true);
+    place_fake_tokens(&tokens);
+
+    let (child, addr) = serving_alone(&home);
+    let _kid = Kid(child);
+    let raw = format!(
+        "DELETE /api/fleet/git-credentials/acme-thing HTTP/1.1\r\nHost: {addr}\r\n\
+         Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\r\n"
+    );
+    let (st, body) = send(&addr, "DELETE a write token", raw.as_bytes());
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(
+        names_in(&tokens),
+        Vec::<String>::new(),
+        "an archived repo's box still holds what was placed before the archive"
+    );
+}

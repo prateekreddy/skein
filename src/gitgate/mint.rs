@@ -322,6 +322,14 @@ fn box_takes_tokens(box_name: &str) -> bool {
     !crate::fleet::running_record(box_name).is_some_and(|rec| rec.scoped == Some(false))
 }
 
+/// Whether this box's repo is archived ([`crate::repos::Repo::archived`]). Such a box holds no
+/// token (SKEIN-1667): it is stopped and may not start, so a token in its directory serves nothing
+/// in it and is only a credential on disk, in reach of a privileged box and of a box that would
+/// not stop. Read off the registry on every call, so unarchiving ends it with no second step.
+fn box_repo_is_archived(box_name: &str) -> bool {
+    crate::repos::repo_for_box(box_name).is_some_and(|r| r.archived)
+}
+
 /// The reason the refresher recorded for `box_name` having no token for `slug`, if it did. Read by
 /// [`crate::boxfile::read_in`]'s rules, because it is in a box's state directory: a link or an
 /// oversized file there reads as nothing.
@@ -682,6 +690,24 @@ fn discard_tokens(dir: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// [`discard_tokens`] for a box that may hold none, as [`refresh_tokens`] answers: what could not
+/// be removed, and one line in the host audit log when there was something to take. Such a box is
+/// refreshed on every pass and has nothing on all but the first, so an empty directory says nothing.
+fn withdraw_everything(box_name: &str, dir: &std::path::Path) -> Vec<String> {
+    let had = std::fs::read_dir(dir)
+        .map(|e| e.flatten().count())
+        .unwrap_or(0);
+    match discard_tokens(dir) {
+        Err(e) => vec![e],
+        Ok(()) => {
+            if had > 0 {
+                report(box_name, &[], &["every repository".to_string()]);
+            }
+            Vec::new()
+        }
+    }
+}
+
 /// Put the tokens a box may hold into its state directory, and take away the ones it may not.
 ///
 /// Called on the server's tick, well inside the hour an installation token lives. Both halves matter
@@ -727,6 +753,16 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
                 dir.display()
             )];
         }
+    }
+
+    // An archived repo's box keeps nothing (SKEIN-1667): its own repository's token, every granted
+    // one, the read tokens and the reasons all go, and nothing is minted for it. Its grants stay on
+    // record and are not served, so they run out on their own dates; unarchiving the repo makes
+    // this false, and the box's next start places its tokens as any start does. Nothing is revoked
+    // at GitHub: a token is shared by every box its identity covers, so a push the box had already
+    // handed its token to finishes, and the next `git` or `gh` in it finds no file.
+    if box_repo_is_archived(box_name) {
+        return withdraw_everything(box_name, &dir);
     }
 
     // A box still running unscoped, as it was started before the fleet-wide scope was removed
@@ -1898,6 +1934,86 @@ mod tests {
             reason("a/one"),
             None,
             "the box's own repo was explained as a grant"
+        );
+    }
+
+    /// **An archived repo's box holds no token: what was placed is taken out, nothing is placed
+    /// while it is archived, and unarchiving brings its tokens back at the next refresh**
+    /// (SKEIN-1667). Its grant stays on record throughout.
+    ///
+    /// What fails it: [`refresh_tokens`] not asking [`box_repo_is_archived`] (the tokens are
+    /// rewritten, not removed); the withdrawal keeping `read/` or `why/`; the grant deleted by the
+    /// archive, so unarchiving brings back the box's own token and not the granted one; a box of
+    /// another repo losing its tokens to this repo's archive.
+    #[test]
+    fn an_archived_repos_box_holds_no_token_until_the_repo_is_unarchived() {
+        let (_lock, _home, _env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        tokens_for(&["a/one", "b/two", "c/three"]);
+        repo_has_an_identity("worker", "a/one");
+        repo_has_an_identity("other", "c/three");
+        let grant = Request {
+            id: "20261210-100505-1".into(),
+            box_name: "worker".into(),
+            repo: "b/two".into(),
+            ..Default::default()
+        };
+        record(&grant, Some(24)).unwrap();
+        let token = |name: &str, slug: &str| std::path::Path::new(&token_file(name, slug)).exists();
+        let dir = box_tokens_dir("worker");
+        let held = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            names
+        };
+
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert_eq!(refresh_tokens("other-main"), Vec::<String>::new());
+        assert!(token("worker", "a/one") && token("worker", "b/two"));
+        assert!(token("other-main", "c/three"));
+        // What a refresh can leave besides the two write tokens: a read token and a reason.
+        std::fs::create_dir_all(dir.join("read")).unwrap();
+        std::fs::write(dir.join("read/_any"), "skein-test-read-token").unwrap();
+        std::fs::create_dir_all(dir.join("why")).unwrap();
+        std::fs::write(dir.join("why/d%2Ffour"), "a reason\n").unwrap();
+
+        crate::repos::set_archived("worker", true).unwrap();
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert_eq!(
+            held(),
+            Vec::<String>::new(),
+            "an archived repo's box still holds something"
+        );
+        assert!(
+            dir.is_dir(),
+            "the directory itself stays, as the launcher made it"
+        );
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert_eq!(held(), Vec::<String>::new(), "a later pass placed a token");
+        assert_eq!(refresh_tokens("other-main"), Vec::<String>::new());
+        assert!(
+            token("other-main", "c/three"),
+            "another repo's box lost its token to this archive"
+        );
+        assert_eq!(
+            live_grants_for("worker", chrono::Utc::now()).len(),
+            1,
+            "the archive deleted the grant instead of not serving it"
+        );
+
+        crate::repos::set_archived("worker", false).unwrap();
+        assert_eq!(refresh_tokens("worker"), Vec::<String>::new());
+        assert!(
+            token("worker", "a/one") && token("worker", "b/two"),
+            "unarchiving did not bring the box's tokens back: {:?}",
+            held()
         );
     }
 

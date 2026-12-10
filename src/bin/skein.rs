@@ -405,15 +405,21 @@ fn cmd_remove(id: &str, confirm: Option<&str>) -> Result<(), String> {
 }
 
 /// `skein archive <repo>` — what the cockpit's Archive does (SKEIN-1657): the flag first, then
-/// every running box of the repo stopped. Nothing is deleted.
+/// every running box of the repo stopped, then the GitHub tokens taken out of every box of it
+/// (SKEIN-1667). Nothing else is deleted.
 fn cmd_archive(id: &str) -> Result<(), String> {
     let live = skein::fleet::fleet_liveness();
-    let running: Vec<String> = skein::board::load_views()
+    let boxes: Vec<String> = skein::board::load_views()
         .into_iter()
-        .filter(|v| v.repo == id && live.get(&v.name).copied().unwrap_or(false))
+        .filter(|v| v.repo == id)
         .map(|v| v.name)
         .collect();
-    let archived = skein::repos::archive_repo(id, &running, |name| {
+    let running: Vec<String> = boxes
+        .iter()
+        .filter(|name| live.get(*name).copied().unwrap_or(false))
+        .cloned()
+        .collect();
+    let archived = skein::repos::archive_repo(id, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
         skein::sandbox::stop_box(name)
     })?;
