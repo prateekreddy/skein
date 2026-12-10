@@ -375,7 +375,10 @@ pub struct Update {
 /// skein's plugin is becoming will read it too (SKEIN-1358), so a field here is only ever added,
 /// never renamed or given a new meaning: `clean.at`, `box_root`, each item's `path`, `shown`,
 /// `kind`, `bytes` and `live`, and the repo cache's `path`, `bytes`, `items`, `others_running`,
-/// `others_unknown` and `none_running_at`.
+/// `others_unknown` and `none_running_at`. A new kind is an addition too, and a reader that does
+/// not know a kind removes nothing of it (`skein-mcp` refuses every kind it was not written for):
+/// [`crate::fleet::OLD_BUILD_COPIES_KIND`] (SKEIN-1609) is one, whose clean removes the item's
+/// `parts` and not its `path`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CleanList {
     /// RFC3339, when the items were listed. They are listed again every [`CLEAN_LIST_EVERY`].
@@ -485,9 +488,13 @@ pub(crate) fn mark_open(
 pub struct CleanItem {
     pub path: String,
     pub shown: String,
-    /// `download cache`, `build output` or `scratchpad`.
+    /// `download cache`, `build output`, `scratchpad`, `repo CI output` or `old build copies`.
     pub kind: String,
     pub bytes: u64,
+    /// For `old build copies` only (`fleet::Cleanable::parts`): the files and directories under
+    /// `path` its clean removes, absolute. Its `path` is never removed whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
     /// It is in use now: a build is running in it, cargo holding its lock (`fleet::live_builds`,
     /// SKEIN-1391), or one of the box's own processes runs from it, works in it or holds a file in
     /// it open (`fleet::BoxProcesses::in_use`, SKEIN-1461); read again on every tick. It cannot be
@@ -526,6 +533,7 @@ impl From<crate::fleet::Cleanable> for CleanItem {
             shown: c.shown,
             kind: c.kind.to_string(),
             bytes: c.bytes,
+            parts: c.parts,
             live: false,
             held_by: String::new(),
             ..Default::default()
@@ -2013,14 +2021,17 @@ pub(crate) fn clean_list(
     repo_tools: &mut BTreeMap<String, Option<crate::fleet::RepoTools>>,
     procs: &mut Option<crate::fleet::BoxProcesses>,
 ) -> Option<CleanList> {
+    // Listed again as soon as anything on it is gone, not only when it is old (SKEIN-1609): the
+    // box cleaned, so what is left, and how big, is no longer what the carried list says.
     let fresh = prev.filter(|p| {
         minutes_since(Some(p.at.as_str()), at)
             .is_some_and(|m| m * 60.0 < CLEAN_LIST_EVERY.as_secs_f64())
+            && !any_gone(p)
     });
     let mut list = match fresh {
         Some(p) => p.clone(),
         None => {
-            let items = crate::fleet::box_cleanables(name).ok()?;
+            let items = crate::fleet::box_cleanables_with_parts(name).ok()?;
             let items = classified(name, items, at);
             let cache = crate::fleet::repo_cache_for_box(name, liveness, repo_caches)
                 .ok()
@@ -2069,11 +2080,16 @@ pub(crate) fn clean_list(
     Some(list)
 }
 
-/// Whether an item on `list` is no longer there: the box removed it since skein listed it.
+/// Whether an item on `list`, or one of an item's `parts`, is no longer there: the box removed it
+/// since skein listed it. A clean of old build copies leaves its item's `path` in place, so its
+/// parts are what show it ran (SKEIN-1609).
 fn any_gone(list: &CleanList) -> bool {
-    list.items
-        .iter()
-        .any(|i| std::fs::symlink_metadata(&i.path).is_err())
+    list.items.iter().any(|i| {
+        std::fs::symlink_metadata(&i.path).is_err()
+            || i.parts
+                .iter()
+                .any(|p| std::fs::symlink_metadata(p).is_err())
+    })
 }
 
 /// Whether this tick must measure the fleet's disk afresh: a box removed something its last file
@@ -2105,19 +2121,25 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
     if list.items.is_empty() {
         return;
     }
-    let builds: Vec<&str> = list
-        .items
-        .iter()
-        .filter(|i| i.kind == "build output")
-        .map(|i| i.path.as_str())
-        .collect();
+    // Old build copies are a profile directory (`<target>/debug`): its build's lock is read from
+    // the build directory above it, as a whole build directory's is.
+    let lock_dir = |i: &CleanItem| match i.kind.as_str() {
+        crate::fleet::OLD_BUILD_COPIES_KIND => {
+            Path::new(&i.path).parent().map(|p| p.display().to_string())
+        }
+        "build output" => Some(i.path.clone()),
+        _ => None,
+    };
+    let builds: Vec<String> = list.items.iter().filter_map(lock_dir).collect();
+    let builds: Vec<&str> = builds.iter().map(String::as_str).collect();
     let built = crate::fleet::live_builds(&builds);
     let paths: Vec<&str> = list.items.iter().map(|i| i.path.as_str()).collect();
     let used = procs
         .get_or_insert_with(crate::fleet::box_processes)
         .holders(name, &paths);
     for item in list.items.iter_mut() {
-        item.live = built.contains(&item.path) || used.contains_key(&item.path);
+        let building = lock_dir(item).is_some_and(|d| built.contains(&d));
+        item.live = building || used.contains_key(&item.path);
         // A process found using it is named; a build seen only by its lock is cargo's (SKEIN-1475).
         item.held_by = match used.get(&item.path) {
             Some(by) => by.clone(),
@@ -5645,11 +5667,14 @@ mod tests {
     /// **A carried list drops what the box has removed, on the next tick, and that tick measures
     /// the disk afresh**, rather than waiting out the five minutes until the box is listed again.
     ///
+    /// The list is also walked again on that tick rather than carried (SKEIN-1609): what is left
+    /// after a clean, and its size, is not what the carried list says.
+    ///
     /// What would make it fail: the carried list kept whole (it names the removed cache);
-    /// `measure_afresh` not looking at the items (the figure stays up to five minutes old). The
-    /// gate it clears is `fleet::DISK_GATE`, which `cfg!(test)` turns off, so what is asserted is
-    /// the decision to clear it. Watched: with `drop_gone` not called, the second list still
-    /// named ~/.cache/pip and this failed.
+    /// `measure_afresh` not looking at the items (the figure stays up to five minutes old); the
+    /// list carried after a removal (`at` unchanged). The gate it clears is `fleet::DISK_GATE`,
+    /// which `cfg!(test)` turns off, so what is asserted is the decision to clear it. Watched
+    /// (SKEIN-1609): with the list carried after a removal, the `at` assertion failed.
     #[test]
     fn a_removed_item_leaves_the_list_and_the_disk_is_measured_afresh() {
         let _lock = crate::testutil::env_lock();
@@ -5682,10 +5707,85 @@ mod tests {
             "a removal kept the old figure"
         );
         let second = list(Some(&first), 1);
-        assert_eq!(
+        assert_ne!(
             second.at, first.at,
-            "listed again, so the carried list is not what ran"
+            "the list was carried after the box removed something on it"
         );
         assert!(second.items.is_empty(), "{:?}", second.items);
+    }
+
+    /// **A box is told about its build's old copies, with the parts its clean removes, and
+    /// removing one of them refreshes the list and the disk figure** (SKEIN-1609). The item's
+    /// `path`, the profile directory, stays after such a clean, so only its parts can show it ran.
+    ///
+    /// What would make it fail: the signal listing `box_cleanables` (no such item), `parts` not
+    /// carried into the file, or `any_gone` reading `path` alone (nothing is gone, the list is
+    /// carried). Watched: with the signal on `box_cleanables`, this failed (no such item); with `any_gone` reading `path` alone, it failed at the refresh.
+    #[test]
+    fn a_box_is_told_its_builds_old_copies_and_a_partial_clean_refreshes() {
+        let _lock = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let _pins = repo_fleet(dir.as_ref());
+        let base: &Path = dir.as_ref();
+        let target = base.join("fleet/web-main/vartmp/lane/target");
+        let deps = target.join("debug/deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+        let old = deps.join("libapp-00000000000000aa.rlib");
+        for f in [
+            "libapp-00000000000000aa.rlib",
+            "libapp-00000000000000bb.rlib",
+        ] {
+            std::fs::write(deps.join(f), vec![7u8; 16 * 1024]).unwrap();
+        }
+        std::fs::create_dir_all(target.join("debug/incremental/app-1x")).unwrap();
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(5 * 3600))
+            .unwrap();
+        let list = |prev: Option<&CleanList>, minute: i64| {
+            clean_list(
+                "web-main",
+                prev,
+                &std::collections::HashMap::new(),
+                at(minute),
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+                &mut Some(crate::fleet::BoxProcesses::default()),
+            )
+            .unwrap()
+        };
+        let first = list(None, 0);
+        let part = first
+            .items
+            .iter()
+            .find(|i| i.kind == crate::fleet::OLD_BUILD_COPIES_KIND)
+            .unwrap_or_else(|| panic!("no old build copies: {:?}", first.items));
+        assert_eq!(part.parts, vec![old.display().to_string()]);
+        let json = serde_json::to_value(&first).unwrap();
+        assert!(json.to_string().contains("\"parts\""), "{json}");
+        let file = Signals {
+            clean: Some(first.clone()),
+            ..Default::default()
+        };
+        assert!(!measure_afresh([Some(&file)]), "nothing is gone yet");
+        std::fs::remove_file(&old).unwrap();
+        assert!(
+            measure_afresh([Some(&file)]),
+            "a partial clean kept the old figure"
+        );
+        let second = list(Some(&first), 1);
+        assert_ne!(
+            second.at, first.at,
+            "the list was carried after a partial clean"
+        );
+        assert!(
+            second
+                .items
+                .iter()
+                .all(|i| i.kind != crate::fleet::OLD_BUILD_COPIES_KIND),
+            "{:?}",
+            second.items
+        );
     }
 }
