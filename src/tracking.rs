@@ -1934,8 +1934,10 @@ mod tests {
         // The plugin IS the registration for Claude now. Upstream ships the same `sync` server
         // inside it, so skein registering its own would shadow the plugin's — a hand-added entry
         // wins — and the box would end up with the tools and none of the monitor or hooks.
+        // Over HTTPS by its URL, never the `owner/repo` shorthand the CLI may clone over ssh: a box
+        // scoped to its own repository has no forwarded ssh-agent (SKEIN-1616).
         assert!(
-            calls.contains("plugin marketplace add prateekreddy/sync"),
+            calls.contains("plugin marketplace add https://github.com/prateekreddy/sync.git"),
             "{calls}"
         );
         assert!(calls.contains("plugin install sync@sync"), "{calls}");
