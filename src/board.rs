@@ -25,9 +25,10 @@ use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
 use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
-    classify_message, current_status_detail, current_task, engine_health, engine_stop_line,
-    hook_health, is_generic_wait, screen_health, session_signal, title_activity, title_is_fresh,
-    turn_state, EngineRead, Pause, Screen, TurnState,
+    classify_message, current_status_detail, current_task, engine_health, engine_names_its_turn,
+    engine_stop_line, engine_task, hook_health, is_generic_wait, read_pane, screen_health,
+    session_signal, title_activity, title_is_fresh, turn_state, EngineRead, Pause, Screen,
+    StatusFrom, TurnState,
 };
 use crate::tracking::sync_docs_available;
 use crate::util::{first_line, shorten};
@@ -110,9 +111,10 @@ pub fn load_views() -> Vec<BoxView> {
                 .unwrap_or_default();
             // Reuse the registry-derived state logic; status (turn-state) is the registry's specific
             // datum, lastSeen is only a fallback when sbx liveness is absent.
-            // Turn-state: the level observation of the box's own screen, fused with the hook edges
-            // (docs/architecture.md §2.2). With no observation this is exactly the edge signal, so a
-            // box running an older probe behaves as it always did. `turn_state` is the one reader:
+            // Turn-state: the box's own engine where it has a word, and without one the level
+            // observation of the box's screen fused with the hook edges (docs/architecture.md
+            // §2.2). For a box the engine decides, `raw_pane`, `pane` and `level` are all `None`:
+            // its screen is not read (SKEIN-1583). `turn_state` is the one reader:
             // the session digest and the handoff brief ask it too, so they cannot disagree with this
             // row about the same box.
             let TurnState {
@@ -192,25 +194,53 @@ pub fn load_views() -> Vec<BoxView> {
                     s.last_message.clone()
                 }
             });
-            // The live "what's it doing now" signal (box-task.sh / journal `next`), with the
-            // terminal title's activity text as a last resort — Claude Code writes the running tool
-            // there ("Run bash command true"), which is fresher and free. Only while the box is
-            // actually busy: the title keeps the finished tool's text, so on an idle box it lies.
-            let task = current_task(&name).or_else(|| {
-                let obs = pane.as_ref()?;
-                // Busy *and* a title this observer watched change recently: the text is a live tool
-                // description only under both conditions (see PaneObs::title_age). Claude only:
-                // another runtime's title need not name an activity at all.
-                //
-                // `title_is_fresh` rather than the bound spelled out here: the glyph half of the
-                // title is gated on the same predicate (`title_is_spinning`), and two spellings of
-                // one rule is how the glyph came to have no gate at all (SKEIN-321).
-                (agent == "claude"
-                    && title_is_fresh(obs)
-                    && level.as_ref().map(|(s, _)| s) == Some(&Screen::Busy))
-                .then(|| title_activity(&obs.title))
-                .flatten()
-            });
+            // The live "what's it doing now" signal (box-task.sh / journal `next`), then the first
+            // line of the prompt that started the turn now running, from the box's engine
+            // (`engine_task`), which is what replaced the terminal title (SKEIN-1583).
+            //
+            // The title's activity text is still the last resort for the two kinds of box the
+            // engine says nothing about the turn for, and each is a screen read left on purpose:
+            //   · a box the engine does not decide (no mod, another runtime): `pane` and `level`
+            //     are its own screen, read by `turn_state`, exactly as before;
+            //   · a session still running a mod from before the prompt was reported
+            //     (`engine_names_its_turn` is false), which the engine decides and so has no
+            //     `pane` here: the observation is read for the title alone, and only while the
+            //     engine says the box is at work. A running session keeps the mod it loaded, so
+            //     this goes when no session predates the field, not when skein is upgraded.
+            // Claude Code writes the running tool there ("Run bash command true"). Only while the
+            // box is busy: the title keeps the finished tool's text, so on an idle box it lies.
+            let task = current_task(&name)
+                .or_else(|| engine_task(&engine))
+                .or_else(|| {
+                    let engine_decided = status_from == StatusFrom::Engine;
+                    if engine_decided && engine_names_its_turn(&engine) {
+                        return None;
+                    }
+                    let (obs, busy) = if engine_decided {
+                        let busy = matches!(
+                            &engine,
+                            EngineRead::Fresh(sig)
+                                if matches!(sig.state.as_str(), "working" | "compacting")
+                        );
+                        (busy.then(|| read_pane(&name)).flatten()?, busy)
+                    } else {
+                        (
+                            pane.clone()?,
+                            level.as_ref().map(|(s, _)| s) == Some(&Screen::Busy),
+                        )
+                    };
+                    // Busy *and* a title this observer watched change recently: the text is a live
+                    // tool description only under both conditions (see PaneObs::title_age). Claude
+                    // only: another runtime's title need not name an activity at all.
+                    //
+                    // `title_is_fresh` rather than the bound spelled out here: the glyph half of
+                    // the title is gated on the same predicate (`title_is_spinning`), and two
+                    // spellings of one rule is how the glyph came to have no gate at all
+                    // (SKEIN-321).
+                    (agent == "claude" && busy && title_is_fresh(&obs))
+                        .then(|| title_activity(&obs.title))
+                        .flatten()
+                });
             let mut headline = signal_text.as_deref().and_then(first_line);
             // When the signal is absent or just the generic "waiting for your input", surface the
             // current task instead — so even a tier-0 needs-input row says what it was working on.
@@ -249,13 +279,18 @@ pub fn load_views() -> Vec<BoxView> {
             let hook_health = hook_health(&name, live == Some(Liveness::Running)).to_string();
             // The other half's health: a box can be perfectly wired for hooks and still be blind to
             // its own screen (no observer, an observer that stopped, a screen we can't parse), which
-            // is invisible unless we say it.
-            let screen = screen_health(
-                &agent,
-                &name,
-                raw_pane.as_ref(),
-                live == Some(Liveness::Running),
-            );
+            // is invisible unless we say it. Not for a box the engine decides: its screen is not
+            // read at all, so there is no half to be missing, and "no observer" said of it would
+            // send somebody to reattach a box that is reporting perfectly (SKEIN-1583).
+            let screen = match status_from {
+                StatusFrom::Engine => "",
+                _ => screen_health(
+                    &agent,
+                    &name,
+                    raw_pane.as_ref(),
+                    live == Some(Liveness::Running),
+                ),
+            };
             // Whether skein's mod is reporting from inside the session, said quietly on the row.
             let engine_health =
                 engine_health(&agent, &engine, live == Some(Liveness::Running)).to_string();

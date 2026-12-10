@@ -11,6 +11,10 @@
 //! The screen in every case below is a real capture of a box mid-turn, sampled now: the shape the
 //! frozen-spinner bug left on screen while a box was in fact waiting on its person (SKEIN-321). So
 //! "the board says working" is the inference, and anything else is the engine's word winning.
+//!
+//! **And a box the engine decides does not have its screen read at all** (SKEIN-1583): the three
+//! tests after the first hold that, state by state, and hold the places the screen is still read
+//! because the engine says nothing there.
 
 mod common;
 
@@ -50,21 +54,11 @@ fn signal(state: &str, seen_ago: i64) -> serde_json::Value {
     })
 }
 
-fn row() -> skein::board::BoxView {
-    skein::board::load_views()
-        .into_iter()
-        .find(|v| v.name == NAME)
-        .unwrap_or_else(|| panic!("{NAME} is not on the board"))
-}
-
-#[test]
-fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_absent_one_falls_back()
-{
-    let root = Scratch::boxes("skein-engine");
+/// A fleet in `root` with [`NAME`] placed in it, and the directory its signals are read from.
+/// The caller holds the environment lock, and `pins` for as long as it reads the board.
+fn fleet_with_the_box(root: &Scratch, pins: &mut common::EnvPins) -> std::path::PathBuf {
     let status = root.join("status");
     fs::create_dir_all(&status).unwrap();
-
-    let mut pins = env_pins();
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         .unset("SANDBOX_VM_ID")
@@ -94,6 +88,82 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
         },
     )
     .expect("place a box");
+    status
+}
+
+/// A box placed at this very process, which is therefore running, as far as the board can tell.
+fn place_a_running_box(name: &str) {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    // Field 22, counted after the command name's closing parenthesis, which may hold spaces.
+    let start: u64 = stat[stat.rfind(')').unwrap() + 2..]
+        .split(' ')
+        .nth(19)
+        .unwrap()
+        .parse()
+        .unwrap();
+    skein::place::record_place(
+        name,
+        &skein::place::PlaceRecord {
+            sandbox: FLEET.into(),
+            ns_pid: std::process::id(),
+            generation: boot.trim().into(),
+            ns_start: start,
+            home: format!("/boxes/{name}/home"),
+            tree: format!("/boxes/{name}/tree"),
+            sock: format!("/boxes/{name}/session.sock"),
+            ..Default::default()
+        },
+    )
+    .expect("place a running box");
+}
+
+fn busy_tail() -> Vec<String> {
+    BUSY.lines().map(|l| l.replace('\t', " ")).collect()
+}
+
+/// An observation as `box-pane.sh` writes one for `name`, taken `ago` seconds ago.
+fn write_pane(status: &Path, name: &str, ago: i64, title: &str, title_age: i64, tail: &[String]) {
+    let secs = chrono::Utc::now().timestamp() - ago;
+    fs::write(
+        status.join(format!("{name}.pane.json")),
+        serde_json::json!({
+            "contract": 1,
+            "ts": secs,
+            "activity": secs,
+            "age": 1,
+            "moving": 1,
+            "dead": 0,
+            "session": "skein-agent",
+            "box": name,
+            "title": title,
+            "title_age": title_age,
+            "cmd": "node",
+            "tail": tail,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn row_of(name: &str) -> skein::board::BoxView {
+    skein::board::load_views()
+        .into_iter()
+        .find(|v| v.name == name)
+        .unwrap_or_else(|| panic!("{name} is not on the board"))
+}
+
+fn row() -> skein::board::BoxView {
+    row_of(NAME)
+}
+
+#[test]
+fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_absent_one_falls_back()
+{
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-engine");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
 
     let now = chrono::Utc::now();
     // The hook edge: `working`, from the UserPromptSubmit that started the turn a minute ago.
@@ -108,26 +178,7 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     )
     .unwrap();
     // The level: the screen, sampled now, reading as a box at work.
-    let secs = now.timestamp();
-    fs::write(
-        status.join(format!("{NAME}.pane.json")),
-        serde_json::json!({
-            "contract": 1,
-            "ts": secs,
-            "activity": secs,
-            "age": 1,
-            "moving": 1,
-            "dead": 0,
-            "session": "skein-agent",
-            "box": NAME,
-            "title": format!("_ {NAME}"),
-            "title_age": 46923,
-            "cmd": "node",
-            "tail": BUSY.lines().map(|l| l.replace('\t', " ")).collect::<Vec<_>>(),
-        })
-        .to_string(),
-    )
-    .unwrap();
+    write_pane(&status, NAME, 0, &format!("_ {NAME}"), 46923, &busy_tail());
 
     // The control: with no mod signal, the board is on its inference, and it says `working`.
     let absent = row();
@@ -269,41 +320,14 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     // (`board::engine_state`, which the rollout's idle test asks). A box anchored to this very
     // process is running; the box above is not known to be.
     const RUNNING: &str = "thing-running";
-    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
-    let stat = fs::read_to_string("/proc/self/stat").unwrap();
-    // Field 22, counted after the command name's closing parenthesis, which may hold spaces.
-    let start: u64 = stat[stat.rfind(')').unwrap() + 2..]
-        .split(' ')
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
-    skein::place::record_place(
-        RUNNING,
-        &skein::place::PlaceRecord {
-            sandbox: FLEET.into(),
-            ns_pid: std::process::id(),
-            generation: boot.trim().into(),
-            ns_start: start,
-            home: format!("/boxes/{RUNNING}/home"),
-            tree: format!("/boxes/{RUNNING}/tree"),
-            sock: format!("/boxes/{RUNNING}/session.sock"),
-            ..Default::default()
-        },
-    )
-    .expect("place a running box");
+    place_a_running_box(RUNNING);
     let write_running = |state: &str, seen_ago: i64| {
         let mut sig = signal(state, seen_ago);
         sig["box"] = RUNNING.into();
         fs::write(status.join(format!("{RUNNING}.mod.json")), sig.to_string()).unwrap();
         skein::fleet::forget_fleet_liveness();
     };
-    let running_row = || {
-        skein::board::load_views()
-            .into_iter()
-            .find(|v| v.name == RUNNING)
-            .expect("the running box has a row")
-    };
+    let running_row = || row_of(RUNNING);
     use skein::fleet::idle::{idle, Idle};
 
     write_running("waiting", 0);
@@ -415,6 +439,233 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
     write_mod(&status, signal("waiting", 0));
     assert_eq!(skein::board::engine_state(NAME), "stale");
     assert_eq!(idle(None, &skein::board::engine_state(NAME)), Idle::Unknown);
+}
+
+/// Claude Code's folder-trust dialog, as the screen grammar reads it (`classify_claude`): a state
+/// the engine never writes, so no engine state can be mistaken for the screen's verdict here.
+fn trust_dialog() -> Vec<String> {
+    [
+        " Do you trust the files in this folder?",
+        "",
+        " /boxes/thing-engine/tree",
+        "",
+        " ❯ 1. Yes, proceed",
+        "   2. No, exit",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// **One state at a time: what the engine wrote is what the row says, with a fresh, readable
+/// screen beside it saying something no engine state is.** The control is the same screen with no
+/// engine signal, which the board must still read: the trust dialog comes before the mod loads, so
+/// it is one of the states the screen reader was left for (SKEIN-1583, SKEIN-1628).
+///
+/// What would make it fail: `turn_state` fusing the edge and the screen for a box whose engine has
+/// a word. Every state below then reads `needs-input` / `trust` from `screen`, and the failure
+/// lists each of them.
+#[test]
+fn each_state_the_engine_writes_is_the_rows_whatever_the_screen_says() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-engine-states");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
+    write_pane(
+        &status,
+        NAME,
+        0,
+        &format!("_ {NAME}"),
+        46923,
+        &trust_dialog(),
+    );
+
+    let said = |v: &skein::board::BoxView| {
+        (
+            v.state.clone(),
+            v.blocked_kind.clone(),
+            v.status_from.clone(),
+        )
+    };
+    let want = |state: &str, kind: &str, from: &str| {
+        (state.to_string(), kind.to_string(), from.to_string())
+    };
+    assert_eq!(
+        said(&row()),
+        want("needs-input", "trust", "screen"),
+        "with no engine signal the trust dialog must still be read off the screen: nothing else \
+         reports it yet, and without this control nothing below tests a change"
+    );
+
+    // (what the mod wrote, seconds since its last beat, the row's state, its blocking kind)
+    let states: [(&str, i64, &str, &str); 12] = [
+        ("working", 0, "working", ""),
+        ("compacting", 0, "compacting", ""),
+        ("permission", 0, "needs-input", "permission"),
+        ("question", 0, "needs-input", "question"),
+        ("waiting", 0, "waiting", ""),
+        ("interrupted", 0, "waiting", ""),
+        ("refused", 0, "waiting", ""),
+        ("loaded", 0, "waiting", ""),
+        ("error", 0, "error", ""),
+        ("ended", 0, "ended", ""),
+        // The engine's silence is its word too: the session over, or not reporting.
+        ("ended", 600, "ended", ""),
+        ("working", 300, "not-reporting", ""),
+    ];
+    let mut wrong = Vec::new();
+    for (wrote, seen_ago, state, kind) in states {
+        write_mod(&status, signal(wrote, seen_ago));
+        // The screen is sampled again for each, so it is fresh and usable every time it is not read.
+        write_pane(
+            &status,
+            NAME,
+            0,
+            &format!("_ {NAME}"),
+            46923,
+            &trust_dialog(),
+        );
+        let got = said(&row());
+        if got != want(state, kind, "engine") {
+            wrong.push(format!(
+                "engine `{wrote}` beaten {seen_ago}s ago read as {got:?}"
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the engine's state must be the row's, and the screen beside it not consulted:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// **A box the engine decides is not told that its screen is unread.** `screen_health` is the
+/// caveat on the screen half of an inferred state; a box on its engine's word has no such half,
+/// and "no observer: reattach" said of it would send a person to fix a box that is reporting.
+///
+/// What would make it fail: the board asking `screen_health` about a box the engine decides. Its
+/// observation is not read, so the answer would be `none`, with or without an observer running.
+#[test]
+fn a_box_on_its_engines_word_carries_no_caveat_about_its_screen() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-engine-caveat");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
+    const RUNNING: &str = "thing-running";
+    place_a_running_box(RUNNING);
+    skein::fleet::forget_fleet_liveness();
+
+    // The control: running, Claude, no engine signal and no observation, and the row says so. This
+    // is the caveat doing its job, and what proves the box below is one it would be said of.
+    let inferred = row_of(RUNNING);
+    assert_eq!(
+        (
+            inferred.screen_health.as_str(),
+            inferred.engine_health.as_str()
+        ),
+        ("none", "absent"),
+        "a running Claude box with neither signal must say its screen is unread"
+    );
+
+    let mut beating = signal("working", 0);
+    beating["box"] = RUNNING.into();
+    fs::write(
+        status.join(format!("{RUNNING}.mod.json")),
+        beating.to_string(),
+    )
+    .unwrap();
+    let decided = row_of(RUNNING);
+    assert_eq!(
+        (decided.state.as_str(), decided.status_from.as_str()),
+        ("working", "engine")
+    );
+    assert_eq!(
+        decided.screen_health, "",
+        "the engine decides this box, so no observer is not a caveat on its state"
+    );
+
+    // Nor is an observer that stopped ten minutes ago.
+    write_pane(
+        &status,
+        RUNNING,
+        600,
+        &format!("_ {RUNNING}"),
+        46923,
+        &busy_tail(),
+    );
+    assert_eq!(row_of(RUNNING).screen_health, "");
+}
+
+/// **What a box at work is working on comes from the engine: the first line of the prompt that
+/// started the turn** (`onTurnStart` in attention.ts), where it was the terminal title's text read
+/// off the screen. The title is read in the two cases the engine says nothing in, and no other.
+///
+/// The screen in every case shows a box mid-turn under a title that changed three seconds ago, so
+/// wherever the title's text is the answer below, the screen was read.
+///
+/// What would make each line fail is said beside it. Every one is checked before the test fails,
+/// so one run shows all that are wrong.
+#[test]
+fn a_box_at_work_says_what_it_was_asked_from_its_engine_and_the_title_only_without_it() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-engine-task");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
+    const TITLE: &str = "Run bash command true";
+    write_pane(&status, NAME, 0, &format!("⠂ {TITLE}"), 3, &busy_tail());
+    let with_prompt = |state: &str, prompt: Option<&str>| {
+        let mut sig = signal(state, 0);
+        if let Some(text) = prompt {
+            sig["prompt"] = text.into();
+        }
+        write_mod(&status, sig);
+        write_pane(&status, NAME, 0, &format!("⠂ {TITLE}"), 3, &busy_tail());
+        row().task
+    };
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, got: Option<String>, want: Option<&str>| {
+        if got.as_deref() != want {
+            wrong.push(format!("{what}: got {got:?}, want {want:?}"));
+        }
+    };
+
+    // No engine signal: the screen decides the state, and its title is the task, as before.
+    // Fails if the title fallback is cut for a box the engine says nothing about.
+    check("no engine signal", row().task, Some(TITLE));
+    // Fails if the board ignores the engine's prompt line (`engine_task`).
+    check(
+        "the engine at work, with the prompt",
+        with_prompt("working", Some("fix the flaky board test")),
+        Some("fix the flaky board test"),
+    );
+    check(
+        "the engine compacting mid-turn",
+        with_prompt("compacting", Some("fix the flaky board test")),
+        Some("fix the flaky board test"),
+    );
+    // Fails if the title is read for a box whose mod reports the prompt: the turn was started
+    // with no words, and the screen's title must not stand in for them.
+    check(
+        "the engine at work, a prompt of no words",
+        with_prompt("working", Some("")),
+        None,
+    );
+    // Fails if the last turn's prompt is shown once the turn is over.
+    check(
+        "the engine waiting, the last turn's prompt still in the file",
+        with_prompt("waiting", Some("fix the flaky board test")),
+        None,
+    );
+    // A session still on a mod from before the prompt was reported: the title, while the engine
+    // says it is at work. Fails if that reader is cut before such sessions are gone.
+    check(
+        "an older mod at work",
+        with_prompt("working", None),
+        Some(TITLE),
+    );
+    // Fails if the title is believed without the engine saying the box is at work.
+    check("an older mod waiting", with_prompt("waiting", None), None);
+
+    assert!(wrong.is_empty(), "the task line:\n{}", wrong.join("\n"));
 }
 
 /// `engine_health` is what the cockpit shows as "mod not loaded": only for a running Claude box.

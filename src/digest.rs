@@ -136,8 +136,9 @@ pub fn session_digest(name: &str) -> Option<SessionDigest> {
             .as_ref()
             .map(|r| r.last_seen.clone())
             .unwrap_or_default(),
-        // The board's own reader, fused with the screen, so this digest — and the session API and
-        // handoff brief built from it — says what the board's row for this box says.
+        // The board's own reader (the engine, or the edge fused with the screen without one), so
+        // this digest — and the session API and handoff brief built from it — says what the
+        // board's row for this box says.
         status: turn_state(name, &agent_for_box(name))
             .status
             .unwrap_or_default(),

@@ -119,6 +119,7 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
     at: now,
     detail: '',
     stop: '',
+    prompt: '',
     agent: '',
     asking: '',
     asked: null,
@@ -139,9 +140,27 @@ export async function onStart($: EngineInterface, e: SessionStartInput): Promise
   }
 }
 
-/** A turn of the main loop began. A subagent's turn is not the box's. */
+/**
+ * A turn of the main loop began, and with what: the first line of its prompt is what the cockpit
+ * says the box is working on, where it used to read the terminal's title off the screen
+ * (SKEIN-1583). A subagent's turn is not the box's, and neither is its prompt.
+ */
 export async function onTurnStart($: EngineInterface, e: TurnStartInput): Promise<void> {
-  if (e.agentId === undefined) await change($, was => moved(was, 'working', { detail: '', stop: '' }))
+  if (e.agentId !== undefined) return
+  await change($, was => moved(was, 'working', { detail: '', stop: '', prompt: firstLine(e.text) }))
+}
+
+/** The longest first line written, in characters: one line of a board's row, and the file is
+ * rewritten on every heartbeat. */
+export const PROMPT_LINE_MAX = 120
+
+/** The first line of `text` that says anything, its runs of spaces made one, cut to
+ * `PROMPT_LINE_MAX` with an ellipsis. Empty for a prompt of no words. */
+export function firstLine(text: string): string {
+  const line = text.split('\n').map(part => part.trim()).find(part => part !== '') ?? ''
+  const chars = Array.from(line.replace(/\s+/g, ' '))
+
+  return chars.length > PROMPT_LINE_MAX ? `${chars.slice(0, PROMPT_LINE_MAX).join('')}…` : chars.join('')
 }
 
 /**
@@ -322,7 +341,7 @@ export function highestMark(percent: number): number {
 function moved(
   was: SkeinAttention,
   state: SkeinAttentionState,
-  fields: Partial<Pick<SkeinAttention, 'detail' | 'stop' | 'asking' | 'agent' | 'asked'>>,
+  fields: Partial<Pick<SkeinAttention, 'detail' | 'stop' | 'prompt' | 'asking' | 'agent' | 'asked'>>,
 ): SkeinAttention {
   return { ...was, ...fields, state, at: '' }
 }
@@ -365,6 +384,9 @@ async function write($: EngineInterface, held: SkeinAttention, seen: string): Pr
     seen,
     detail: held.detail,
     stop: held.stop,
+    // Left out, not written empty, for what a session held from before this field: the cockpit
+    // reads its absence as a mod that does not report the prompt (`signals::engine_names_its_turn`).
+    prompt: held.prompt,
     agent: held.agent,
     limit: held.limit,
     turn: {
