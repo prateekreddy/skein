@@ -154,8 +154,9 @@ pub(crate) fn pane_observer_start(tmux_name: &str, sock: &str) -> String {
 /// window alive as a shell with the provider's error still on screen. Without it the window exits
 /// instantly and the attach right behind it dies on tmux's own "can't find session", the real cause
 /// already scrolled away — the shape a failed start kept taking.
-/// Contains no `$`: this string is embedded double-quoted in the outer shell, which would expand a
-/// variable itself instead of leaving it for tmux's shell.
+/// Contains no `$`. The outer shell hands this string to tmux single-quoted (`agent_session_shell`,
+/// since SKEIN-1675), so a variable would now reach tmux's shell; it once embedded it double-quoted,
+/// where the outer shell expanded a variable itself, and the string has kept to none.
 ///
 /// **It also drops the sandbox's placeholder API key when the box has a login** (SKEIN-1334). The
 /// launcher makes that choice once, at box start (`src/box-session.sh`, "A login the user made must
@@ -208,8 +209,8 @@ pub(crate) fn agent_instruction_setup(
 
 /// Resolve `{box}` in a runtime's start command, on the host, where the box's name is known.
 ///
-/// Deliberately not `$SKEIN_BOX` left for the box to expand. The command is embedded double-quoted
-/// in the attach shell, and that shell is a fresh entry into the box's namespace — a different
+/// Deliberately not `$SKEIN_BOX` left for the box to expand. The command is handed to tmux by the
+/// attach shell, and that shell is a fresh entry into the box's namespace — a different
 /// process lineage from the session `box-session.sh` exported that variable into, so it would be
 /// unset there. The obvious fallback, `$(hostname)`, is the trap: in a shared sandbox every box
 /// reports `skein-fleet`, so all of them would answer to one name and `SendMessage` would have
@@ -372,14 +373,14 @@ mod tests {
     /// key** (SKEIN-1334), and one made with no login keeps the key, which is how a fleet that
     /// runs on API keys works.
     ///
-    /// Run through both shells the guard really passes through: the outer one that embeds it
-    /// double-quoted (the attach shell's `tmux new-session … {command:?}`), and the one tmux runs it
-    /// with. The probe is `env`, so no `$` is in it for the outer shell to expand early.
+    /// Run through both shells the guard really passes through: the outer one that hands it on
+    /// single-quoted (the attach shell's `tmux new-session … {command}`, `sh_quote`d), and the one
+    /// tmux runs it with. The probe is `env`, so it holds no `$` either way.
     ///
     /// What would make it fail: dropping `LOGIN_BEATS_PLACEHOLDER` from `guarded_agent_command`
-    /// (the `claude login` row keeps the key), spelling it with `$HOME` (the outer shell
-    /// expands it to the test's own home), or unsetting without asking (the `no login` row loses
-    /// the key).
+    /// (the `claude login` row keeps the key), or unsetting without asking (the `no login` row
+    /// loses the key). Spelling it with `$HOME` no longer would: since SKEIN-1675 the outer shell
+    /// passes it on single-quoted, so tmux's shell expands it, here to the same home.
     #[test]
     fn an_agent_session_runs_on_a_login_placed_after_the_box_started() {
         let probe = guarded_agent_command("claude", "env | grep _API_KEY= | sort");
@@ -394,7 +395,7 @@ mod tests {
             // real keys under these names and their neighbours.
             let out = std::process::Command::new("sh")
                 .arg("-c")
-                .arg(format!("sh -c {probe:?}"))
+                .arg(format!("sh -c {}", crate::util::sh_quote(&probe)))
                 .env_clear()
                 .env("PATH", "/usr/local/bin:/usr/bin:/bin")
                 .env("HOME", home)

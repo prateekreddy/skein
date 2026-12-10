@@ -2789,7 +2789,8 @@ mod tests {
         assert!(first
             .last()
             .unwrap()
-            .contains(r#"; }; claude --name 'thing-x' --plugin-dir "#));
+            // Single-quoted for the outer shell, so each `'` of the command reads `'\''` here.
+            .contains(r#"; }; claude --name '\''thing-x'\'' --plugin-dir "#));
         assert!(!first.last().unwrap().contains("{box}"));
         assert!(!first.last().unwrap().contains("--continue"));
         // a start that fails outright holds the session open as a shell instead of vanishing and
@@ -2797,8 +2798,8 @@ mod tests {
         for cmd in [a.last().unwrap(), first.last().unwrap()] {
             assert!(cmd.contains("keeping this session as a shell"));
         }
-        // the guard is embedded double-quoted in the outer shell, so it must hold no variable for
-        // that shell to expand before tmux ever sees it.
+        // the guard holds no variable: it was once embedded double-quoted in the outer shell, which
+        // would have expanded one before tmux saw it, and it is still spelled without.
         let guard = guarded_agent_command("claude", "claude --continue");
         assert!(guard.contains("claude --continue || {"));
         assert!(!guard.contains('$'), "{guard}");
