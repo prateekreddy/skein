@@ -345,11 +345,16 @@ fn the_first_usage_load_on_a_host_that_has_never_counted_takes_the_reading() {
 /// fleet login home, in a session whose id carries its call site (SKEIN-1074). A million input
 /// tokens of `claude-haiku-4-5`, so each one is exactly one dollar.
 fn add_own_call(home: &Path, site: skein::ai::Site, msg: &str) {
+    add_own_call_on(home, site, msg, "2026-09-03");
+}
+
+/// [`add_own_call`] on a chosen UTC day.
+fn add_own_call_on(home: &Path, site: skein::ai::Site, msg: &str, day: &str) {
     let dir = home.join("fleet-home/.claude/projects/-work");
     std::fs::create_dir_all(&dir).unwrap();
     let record = serde_json::json!({
         "type": "assistant",
-        "timestamp": "2026-09-03T10:00:00.000Z",
+        "timestamp": format!("{day}T10:00:00.000Z"),
         "requestId": format!("req-{msg}"),
         "message": {
             "id": format!("msg-{msg}"),
@@ -414,4 +419,70 @@ fn an_abandoned_readings_spend_is_charged_to_the_reading_that_finished() {
     );
     assert_eq!(got["boxes"][0]["tokens"], USAGE_TOKENS_1);
     assert_eq!(got["totals"]["tokens"], USAGE_TOKENS_1 + 2_000_000);
+}
+
+/// **A period's dollars per reading are the period's spend over the period's readings**
+/// (SKEIN-1630).
+///
+/// One dollar of S1 on the 3rd and one on the 5th. One reading finished on the 3rd; on the 5th one
+/// finished and one did not. Each day asked alone is one dollar over one completed reading.
+///
+/// | assertion | what breaks it |
+/// |---|---|
+/// | the 3rd counts (1, 0) readings | counting every reading the ledger holds under any period |
+/// | the 3rd's `per_finished` is 1.00 | dividing the period's dollar by all time's two readings — 0.50 — or giving none |
+/// | the 5th counts (1, 1) | dropping a reading on the period's own bound day |
+#[test]
+fn a_periods_readings_are_the_ones_that_ended_in_it() {
+    let home = usage_home("usage-period-readings");
+    add_own_call_on(&home, skein::ai::Site::Summary, "third", "2026-09-03");
+    add_own_call_on(&home, skein::ai::Site::Summary, "fifth", "2026-09-05");
+    let at = |ts: &str| {
+        chrono::DateTime::parse_from_rfc3339(ts)
+            .unwrap()
+            .timestamp_millis()
+    };
+    let ledger: String = [
+        ("finished", "2026-09-03T10:05:00Z"),
+        ("finished", "2026-09-05T00:00:00Z"),
+        ("unfinished", "2026-09-05T23:59:59Z"),
+    ]
+    .iter()
+    .map(|(how, ts)| format!("{}\n", serde_json::json!({"reading": how, "at": at(ts)})))
+    .collect();
+    std::fs::write(home.join("usage-own.jsonl"), ledger).unwrap();
+    let (child, addr) = usage_server(&home);
+    let _kid = Kid(child);
+
+    let all = usage_json(&addr, "/api/usage?refresh=1");
+    assert_eq!(
+        (
+            &all["own"]["readings"]["finished"],
+            &all["own"]["readings"]["unfinished"]
+        ),
+        (&serde_json::json!(2), &serde_json::json!(1)),
+        "all time holds every reading: {all}"
+    );
+    for (from, to, finished, unfinished) in [
+        ("2026-09-03", "2026-09-03", 1, 0),
+        ("2026-09-05", "2026-09-05", 1, 1),
+    ] {
+        let got = usage_json(&addr, &format!("/api/usage?from={from}&to={to}"));
+        let readings = &got["own"]["readings"];
+        assert_eq!(
+            (&readings["finished"], &readings["unfinished"]),
+            (&serde_json::json!(finished), &serde_json::json!(unfinished)),
+            "{from}..{to} counted readings that ended outside it: {got}"
+        );
+        assert_eq!(
+            readings["cost"].as_f64(),
+            Some(1.0),
+            "{from}..{to} has one dollar of reading: {got}"
+        );
+        assert_eq!(
+            readings["per_finished"].as_f64(),
+            Some(1.0),
+            "{from}..{to}'s dollar was not divided by its own one completed reading: {got}"
+        );
+    }
 }
