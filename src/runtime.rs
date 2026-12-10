@@ -343,7 +343,7 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
 ];
 
 /// Where the plugin ships the box guide, under its root: the file `hooks/guide.ts` reads
-/// (`GUIDE_FILE` there), and the one `agent-guide.sh` copies into a box whose hooks module will
+/// (its guide path there), and the one `agent-guide.sh` copies into a box whose hooks module will
 /// not load (SKEIN-1661).
 pub(crate) const BOX_GUIDE: &str = "guide/box-guide.md";
 
