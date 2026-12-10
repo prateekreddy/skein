@@ -92,6 +92,9 @@ pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
     CheckLabel::named("warden", "host warden"),
     // "isolation" is a word somebody can act on where "cover" is jargon.
     CheckLabel::named("cover", "box isolation"),
+    // What skein repairs by itself and could not (SKEIN-1591): the fleet's launcher and ceilings
+    // at start, and the Docker daemon when it dies.
+    CheckLabel::named("repairs", "self-repair"),
     CheckLabel::named("ai", "ai enrichment"),
 ];
 
@@ -113,7 +116,7 @@ impl HealthReport {
     /// How many checks [`HealthReport::checks`] returns — the length of its array, named rather
     /// than written into the signature so that a test can read it without building a report
     /// (`every_health_check_field_is_named_in_the_list`).
-    pub const CHECK_COUNT: usize = 14;
+    pub const CHECK_COUNT: usize = 15;
 
     /// Every check in the report, by its name on the wire, each with whether it turns the banner
     /// red ([`OnBanner`]). One list, so a check added to the struct and forgotten here shows up as
@@ -163,6 +166,7 @@ impl HealthReport {
             proxy_injection,
             warden,
             cover,
+            repairs,
             // Not checks, and named one by one rather than swept up by a wildcard, which is the
             // whole point: a field added to the struct fails to compile until somebody has decided
             // which of these two halves it belongs in.
@@ -223,6 +227,11 @@ impl HealthReport {
             // followed the README met a red banner whose fix was compiling Rust on the host.
             ("warden", warden, NotCounted(WARDEN_IS_OPTIONAL)),
             ("cover", cover, Counted),
+            // **Counted**: a repair skein makes by itself and could not is a fleet that is not as
+            // skein believes it is — boxes starting with an old launcher, or no container running
+            // anywhere — and before this check the only place it said so was stderr (SKEIN-1591).
+            // `unknown` (a process that runs no repair) is not a fault and `is_fault` declines it.
+            ("repairs", repairs, Counted),
             // The one check that is a *state readout* rather than a verdict: it is the enrichment
             // toggle's own state, which the settings pane prints beside the checkbox, and it is
             // built with `HealthCheck::satisfied` on every branch of `health_report` — "off" is a
@@ -239,7 +248,7 @@ impl HealthReport {
     /// the banner.
     ///
     /// Derived from [`HealthReport::checks_with_banner`] rather than written out again: two lists
-    /// of the same fourteen checks is how this file came to have three of them and no two the
+    /// of the same checks is how this file came to have three of them and no two the
     /// same set (SKEIN-1003).
     pub fn checks(&self) -> [(&'static str, &HealthCheck); Self::CHECK_COUNT] {
         self.checks_with_banner()
@@ -380,6 +389,11 @@ pub struct HealthReport {
     /// current and always says nothing about the boxes already running. The answer travels with
     /// each box instead, in its placement record.
     pub cover: HealthCheck,
+    /// **Whether the repairs skein makes by itself worked** (SKEIN-1591): the fleet sandbox's
+    /// launcher and ceilings brought up to date at start, and the Docker daemon restarted when it
+    /// dies. A failure is one sentence of what was tried and what happened ([`repairs_from`]),
+    /// where it used to be a line on the server's stderr only.
+    pub repairs: HealthCheck,
     /// Which agent runtimes have a login every new box will inherit **and can still use**. Empty
     /// means `skein login` has not been run — the single most common way a first run goes quiet,
     /// since each box then comes up sitting at a sign-in prompt doing nothing. A credential whose
@@ -918,6 +932,7 @@ fn report_with(runtime_updates: impl FnOnce() -> Vec<crate::fleet::RuntimeUpdate
         proxy_injection,
         warden,
         cover,
+        repairs: repairs_health(),
         logins: crate::fleet::signed_in_runtimes(),
         expired_logins: crate::fleet::expired_logins(),
         runtime_updates: runtime_updates(),
@@ -1531,7 +1546,7 @@ mod tests {
     /// thing a test moves. `health_report`'s own fixture cannot do this job: it has a fault of its
     /// own (no warden answers a test process, by design), so `ok` is already false there.
     ///
-    /// The literal names all 28 fields, which is deliberate and costs nothing to keep: a field
+    /// The literal names all 29 fields, which is deliberate and costs nothing to keep: a field
     /// added to `HealthReport` stops this compiling, in the same breath as the destructuring in
     /// `checks_with_banner`.
     fn every_check_satisfied() -> HealthReport {
@@ -1557,6 +1572,7 @@ mod tests {
             proxy_injection: satisfied(),
             warden: satisfied(),
             cover: satisfied(),
+            repairs: satisfied(),
             logins: Vec::new(),
             expired_logins: Vec::new(),
             runtime_updates: Vec::new(),

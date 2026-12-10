@@ -148,6 +148,10 @@ pub struct Watch {
     pub shielded: usize,
     /// One line about the current state, for the reading below.
     pub note: String,
+    /// Why the last restart this watchdog tried did not happen, while that is still the state:
+    /// empty once the daemon is back by any hand. What the health report reads (SKEIN-1591), so a
+    /// repair that failed is a sentence in the Inbox and not only a line in a log.
+    pub failed: String,
     backoff: Duration,
     complained: bool,
 }
@@ -162,6 +166,7 @@ impl Watch {
             last_restart: String::new(),
             shielded: 0,
             note: "watching".into(),
+            failed: String::new(),
             backoff: GRACE,
             complained: false,
         }
@@ -181,6 +186,7 @@ impl Watch {
             "argv_known": self.argv.is_some(),
             "shielded": self.shielded,
             "note": self.note,
+            "failed": self.failed,
         })
     }
 
@@ -193,6 +199,7 @@ impl Watch {
                 self.argv = Some(argv);
             }
             self.note = "watching".into();
+            self.failed.clear();
             self.backoff = GRACE;
             self.complained = false;
             // Every pass, not once. A restarted daemon is a new pid, and a shield that does not
@@ -222,11 +229,13 @@ impl Watch {
         (self.world.sleep)(self.backoff);
         if (self.world.find)().is_some() {
             self.note = "something else restarted it".into();
+            self.failed.clear();
             return Verdict::Recovered;
         }
 
         if let Err(e) = (self.world.spawn)(&argv) {
             self.note = format!("restart failed: {e}");
+            self.failed = e.clone();
             (self.world.log)(&format!("skein: could not restart dockerd: {e}"));
             self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
             return Verdict::Failed;
@@ -235,6 +244,7 @@ impl Watch {
         self.restarts += 1;
         self.last_restart = (self.world.now)();
         self.note = "restarted by skein".into();
+        self.failed.clear();
         let said = format!(
             "skein: dockerd was gone; restarted it ({} so far)",
             self.restarts
