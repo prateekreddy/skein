@@ -963,3 +963,81 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// **Claude Code's trust and login prompts are failed health checks, from the box's boot record
+/// and with no screen at all** (SKEIN-1628). The kit writes `agent_trust` and `agent_login` into
+/// `<store>/skein/boot/<box>.json` at every start, read off the files Claude Code decides both
+/// prompts from; there is no `<store>/status/<box>.pane.json` anywhere in this fleet. Each check
+/// is a fault naming the box with a fix naming it, the shape the work queue's setup rows are made
+/// from; and once the box's mod has reported after the record, its session is past both prompts
+/// and neither check names it.
+///
+/// What would make it fail: either check left out of `health_report` or reading the screen (the
+/// first two assertions); `got_past` not consulted, so a box whose session loaded stays a fault
+/// until its next restart (the last).
+#[test]
+fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-prompts");
+    let mut pins = env_pins();
+    fleet_with_the_box(&root, &mut pins);
+    let (disk, figures) = common::roomy_disk();
+    // Where nothing listens: `health_report` asks the warden, and a test asks no real one.
+    pins.set("SKEIN_WARDEN", "127.0.0.1:1")
+        .set(disk, figures)
+        .unset("SKEIN_LS_CMD");
+    let _crossing = skein::place::seam::doing_nothing();
+    // The box's repo, so its boot record and its mod's signal are read from this store.
+    let store = root.join("store");
+    let status = store.join("status");
+    fs::create_dir_all(store.join("skein/boot")).unwrap();
+    fs::create_dir_all(&status).unwrap();
+    skein::repos::save_repos(&[skein::repos::Repo {
+        id: "thing".into(),
+        source: "https://github.com/a/thing".into(),
+        store: store.to_string_lossy().into_owned(),
+        ..Default::default()
+    }])
+    .unwrap();
+    let booted = chrono::Utc::now() - chrono::Duration::seconds(60);
+    fs::write(
+        store.join(format!("skein/boot/{NAME}.json")),
+        serde_json::json!({
+            "ts": booted.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "jq": true,
+            "tmux": true,
+            "agent_trust": "asks",
+            "agent_login": "absent",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let report = skein::health::health_report();
+    assert!(
+        !status.join(format!("{NAME}.pane.json")).exists() && !root.join("status").join(format!("{NAME}.pane.json")).exists(),
+        "this test is about having no screen, and a screen observation is there"
+    );
+    for (what, check) in [("folder trust", &report.agent_trust), ("agent login", &report.agent_login)] {
+        assert!(
+            check.is_fault() && check.detail.contains(NAME) && check.fix.contains(NAME),
+            "{what}: a box whose boot record says Claude Code will ask is not a fault naming it: \
+             {check:?}"
+        );
+        assert!(
+            report.checks().iter().any(|(label, c)| *label == what && c.is_fault()),
+            "`{what}` is not in the list the work queue's setup rows are made from"
+        );
+    }
+
+    // Its mod reported after the record: the session loaded, so it is past both prompts.
+    write_mod(&status, signal("waiting", 0));
+    let report = skein::health::health_report();
+    assert!(
+        !report.agent_trust.is_fault() && !report.agent_login.is_fault(),
+        "a box whose mod has reported since its start is still said to be at a setup prompt: \
+         {:?} {:?}",
+        report.agent_trust,
+        report.agent_login
+    );
+}

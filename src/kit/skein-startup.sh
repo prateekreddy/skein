@@ -811,6 +811,70 @@ else
   echo "[skein-kit] durable agent guidance unavailable — check runtime manifest" >&2
 fi
 
+# WHAT CLAUDE CODE WILL ASK BEFORE IT CAN START (SKEIN-1628), read off the two files it decides
+# that from, so the cockpit need not read the screen to know a box is stuck at a setup prompt.
+#
+# Both are skein's own setup faults, not agent states: the launcher marks this tree trusted and
+# hands the box the fleet's login (box-session.sh), so a prompt here means one of those steps did
+# not land. They come before Claude Code loads skein's mod, so the mod cannot say them.
+#   * `agent_trust`: Claude Code asks "Do you trust the files in this folder?" unless
+#     `projects[<dir>].hasTrustDialogAccepted` is true in `~/.claude.json` for the tree or a folder
+#     above it (trust is inherited). `accepted` | `asks` | `unknown` (the file is not JSON, no jq).
+#   * `agent_login`: the credential in `~/.claude/.credentials.json`, judged as box-session.sh's
+#     `login_life` judges it, and then `hasCompletedOnboarding`, which gates the login screen even
+#     over a good credential. `live` | `onboarding` | `expired` | `absent` | `unknown`.
+# Read as this box, in its own HOME, after the launcher's writes. Empty for another runtime.
+agent_trust=""
+agent_login=""
+if [ "$selected_agent" = "claude" ]; then
+  agent_trust="unknown"
+  agent_login="unknown"
+  if command -v jq >/dev/null 2>&1; then
+    agent_config="$HOME/.claude.json"
+    agent_cred="$HOME/.claude/.credentials.json"
+    if [ ! -s "$agent_config" ]; then
+      agent_trust="asks"
+    else
+      agent_trust="$(jq -r --arg tree "$clone_root" '
+        def ups: if . == "/" or . == "" then ["/"]
+          else [.] + (sub("/[^/]*$"; "") | ups) end;
+        if type != "object" then "unknown"
+        else (.projects // {}) as $p
+          | if ($p | type) != "object" then "unknown"
+            elif any(($tree | ups)[]; ($p[.] | type) == "object" and $p[.].hasTrustDialogAccepted == true)
+            then "accepted" else "asks" end
+        end' "$agent_config" 2>/dev/null)" || agent_trust="unknown"
+    fi
+    if [ ! -s "$agent_cred" ]; then
+      agent_login="absent"
+    else
+      agent_login="$(jq -r --argjson now "$(date +%s)000" '
+        [ (.claudeAiOauth, .tokens, .) | objects
+          | select(any(.accessToken, .refreshToken, .access_token, .refresh_token, .OPENAI_API_KEY;
+              (. // "") | tostring | test("[^[:space:]]"))) ] as $blocks
+        | if ($blocks | length) == 0 then "absent"
+          elif any($blocks[]; (.refreshTokenExpiresAt // .refresh_token_expires_at) as $dies
+              | ($dies | type) != "number" or $dies > $now) then "live"
+          else "expired" end' "$agent_cred" 2>/dev/null)" || agent_login="unknown"
+    fi
+    # An absent `~/.claude.json` has not onboarded; one that is not JSON cannot be read either way.
+    if [ "$agent_login" = "live" ]; then
+      if [ ! -s "$agent_config" ]; then
+        agent_login="onboarding"
+      else
+        case "$(jq -r 'type == "object" and .hasCompletedOnboarding == true' "$agent_config" 2>/dev/null)" in
+          true) ;;
+          false) agent_login="onboarding" ;;
+          *) agent_login="unknown" ;;
+        esac
+      fi
+    fi
+    case "$agent_trust" in accepted | asks) ;; *) agent_trust="unknown" ;; esac
+    case "$agent_login" in live | onboarding | expired | absent) ;; *) agent_login="unknown" ;; esac
+    unset agent_config agent_cred
+  fi
+fi
+
 # Boot report: one small JSON the cockpit (and `skein doctor`) can read instead of guessing
 # why a box is dark. Written into the store when reachable, best-effort, and under the box's own
 # name only: a box that cannot say which it is writes none rather than the sandbox's.
@@ -834,8 +898,8 @@ if [ -d "$store" ] && [ -n "$vmid" ]; then
   if [ -n "$store_note" ]; then
     if [ -n "$claude_note" ]; then claude_note="$store_note; $claude_note"; else claude_note="$store_note"; fi
   fi
-  printf '{"ts":"%s","claude_link":"%s","claude_note":"%s","shared_home":"%s","agent_guide":"%s","agents":"%s","jq":%s,"tmux":%s,"probe_revision":"%s","branch":"%s"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$link_state" "$claude_note" "$shared_home_state" "$agent_guide_state" "$cap" "$jqp" "$tmuxp" "$revision" "$branch" \
+  printf '{"ts":"%s","claude_link":"%s","claude_note":"%s","shared_home":"%s","agent_guide":"%s","agents":"%s","jq":%s,"tmux":%s,"probe_revision":"%s","branch":"%s","agent_trust":"%s","agent_login":"%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$link_state" "$claude_note" "$shared_home_state" "$agent_guide_state" "$cap" "$jqp" "$tmuxp" "$revision" "$branch" "$agent_trust" "$agent_login" \
     > "$store/skein/boot/$vmid.json" 2>/dev/null || true
 fi
 [ "$tools_ok" = "true" ] || exit 1

@@ -21,6 +21,7 @@ use std::path::Path;
 
 mod check;
 mod disk;
+mod prompts;
 mod reach;
 mod repair;
 mod report;
@@ -33,6 +34,7 @@ mod volume;
 
 pub use check::*;
 pub use disk::*;
+pub use prompts::*;
 pub(crate) use reach::*;
 pub use repair::*;
 pub use report::*;

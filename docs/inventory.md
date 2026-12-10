@@ -351,7 +351,8 @@ Everything below describes what is left, and it is left because the engine does 
 | What the screen still decides | Why the engine cannot | What has to exist first |
 | --- | --- | --- |
 | Every state of a Claude session with no mod (the account's `tengu_plugin_hooks_modules` off, an older CLI) | nothing in the session writes the engine file | a decision on what such a box shows, and a way to see that it is such a box before its first turn |
-| The folder-trust dialog, the login and quota screens (`Blocked::Trust`, `Blocked::Auth`) | they come before the mod's `session.start` | SKEIN-1628: both reported as failed health checks |
+| The folder-trust dialog and the login screen (`Blocked::Trust`, `Blocked::Auth`), on the row | they come before the mod's `session.start` | nothing more: SKEIN-1628 reports both as the `agent_trust` and `agent_login` health checks from the kit's boot record (`health::prompts`), so the row's screen reading is no longer the only place they are said |
+| The quota screen (`usage limit reached`, also `Blocked::Auth`) | it comes before the mod reports, and no file in the box says it | a quota signal from the engine or the account |
 | An agent that exited to a shell in a session made before the launch record below (`Screen::Dead`) | no session, so no mod, and no guard ran to say so | every agent session remade since SKEIN-1678 |
 | A runtime other than Claude: a gone window only, since `classify_pane` has no other grammar | no mod | nothing while Codex is on hold |
 | A state from a newer mod than this build, and a hook edge of `done` | left to `fuse_status` by `engine_decides` | nothing: the edge alone would answer both |
