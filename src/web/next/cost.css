@@ -54,7 +54,7 @@
   .cboxl { display:flex; align-items:center; gap:10px; }
   .cbn { flex:0 0 130px; font-family:var(--mono); font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .cbr { flex:0 0 80px; font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cbox .cmix { padding-left:140px; white-space:normal; }
+  .cbox .cmix { flex:none; padding-left:140px; white-space:normal; }
   .cfoot { padding:6px 16px; font-size:11px; }
   .cline { padding:6px 16px 0; font-size:12px; color:var(--text-2); }
   .cmixbar { display:flex; height:6px; margin:4px 16px 0; border-radius:3px; overflow:hidden; background:var(--border-2); }

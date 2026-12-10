@@ -122,8 +122,11 @@ function drawCost() {
   const t = u.totals || {};
   const srun = costRunning(shown, today);
   const sOne = COST_KINDS.find(k => k.kind === shown.kind).one;
-  const spentTitle = shown.kind === "all" ? "Spent in all"
-    : srun.state === "running" ? (shown.kind === "day" ? "Spent today" : `Spent this ${sOne}`) : `Spent ${costLabel(shown, year)}`;
+  // The period in words that end a sentence: "today", "this week", "on Wed 2 Dec", "in December 2026".
+  const inWhat = shown.kind === "all" ? "so far"
+    : srun.state === "running" ? (shown.kind === "day" ? "today" : `this ${sOne}`)
+    : `${shown.kind === "day" ? "on" : "in"} ${costLabel(shown, year)}`;
+  const spentTitle = shown.kind === "all" ? "Spent in all" : `Spent ${inWhat}`;
   const cmp = costCompare(CO.all, shown, today);
   const boxes = costBoxes(u, CO.all, shown, today);
   const busiest = boxes.rows[0];
@@ -133,7 +136,7 @@ function drawCost() {
     + coStat("spent", spentTitle, usd(t.cost), "At list prices")
     + (cmp ? coStat("against", cmp.title, cmp.value, cmp.note) : "")
     + coStat("tokens", "Tokens", fmtTok(t.tokens), mix.slice(0, 3).map(m => `${m.share} ${m.label}`).join(" · "))
-    + coStat("busiest", "Busiest", busiest ? busiest.name : "—", busiest ? `${usd(busiest.cost)} · ${usagePct(busiest.cost, t.cost)} of it` : "No box spent anything")
+    + coStat("busiest", "Busiest", busiest ? busiest.name : "—", busiest ? `${usd(busiest.cost)} · ${usagePct(busiest.cost, t.cost)} of the ${sOne || "total"}` : "No box spent anything")
     + coStat("own", "skein's own calls", usd(own.cost), `${fmtExact(own.calls)} call${own.calls === 1 ? "" : "s"}`)
     + `</div>`;
 
@@ -159,13 +162,13 @@ function drawCost() {
       + (days.ahead ? `<div class="cfoot dim">${days.ahead === 1 ? "One day has" : `${days.ahead} days have`} not happened yet.</div>` : "")
     : "";
 
-  const boxList = coSub("By box", forWhat)
+  const boxList = coSub("By box", inWhat)
     + `<div id="costboxes">${boxes.rows.length ? boxes.rows.map(b => `<div class="cbox" data-box="${esc(b.name)}">`
       + `<div class="cboxl"><span class="cbn">${esc(b.name)}</span><span class="cbr">${esc(b.repo)}</span>${coBar(b.pct)}`
       + `<span class="cnum">${esc(usd(b.cost))}</span><span class="cnum ctok">${esc(fmtTok(b.tokens))} tokens</span></div>`
       + `<span class="cmix">Active ${esc(b.active)}${b.mix ? ` · ${esc(b.mix)}` : ""}</span></div>`).join("")
-      : `<div class="note">No box spent anything in ${esc(forWhat)}.</div>`}</div>`
-    + (boxes.idle.length ? `<div class="cfoot dim" id="costidle">${esc(boxes.idle.join(", "))} spent nothing in ${esc(forWhat)}.</div>` : "");
+      : `<div class="note">No box spent anything ${esc(inWhat)}.</div>`}</div>`
+    + (boxes.idle.length ? `<div class="cfoot dim" id="costidle">${esc(boxes.idle.join(", "))} spent nothing ${esc(inWhat)}.</div>` : "");
 
   const frow = (name, pct, cost, extra, cls = "") => `<div class="crow${cls ? ` ${cls}` : ""}"><span class="cnm">${esc(name)}</span>${coBar(pct, cls)}`
     + `<span class="cnum">${esc(cost)}</span><span class="cnum cx">${esc(extra)}</span></div>`;
@@ -173,22 +176,22 @@ function drawCost() {
   const models = costModels(u);
   const un = Array.isArray(u.unpriced) ? u.unpriced : [];
   const aside = `<aside class="cside" aria-label="Cost by repo, model and skein's own calls">`
-    + coSub("By repo", forWhat)
+    + coSub("By repo", inWhat)
     + `<div id="costrepos">${repos.length ? repos.map(r => frow(r.repo, r.pct, usd(r.cost), r.share)).join("") : `<div class="note">No repo's box spent anything.</div>`}</div>`
-    + coSub("By model", forWhat)
+    + coSub("By model", inWhat)
     + `<div id="costmodels">${models.length ? models.map(m => frow(m.model, m.pct, m.priced ? usd(m.cost) : "no price", `${fmtTok(m.tokens)}`, "model")).join("") : `<div class="note">No model was used.</div>`}</div>`
     + coSub("skein's own calls", `${usd(own.cost)} · ${fmtExact(own.calls)} call${own.calls === 1 ? "" : "s"}`)
-    + `<div id="costown">${own.rows.length ? own.rows.map(s => frow(s.words, s.pct, usd(s.cost), fmtExact(s.calls), "own")).join("") : `<div class="note">skein made no calls of its own in ${esc(forWhat)}.</div>`}`
+    + `<div id="costown">${own.rows.length ? own.rows.map(s => frow(s.words, s.pct, usd(s.cost), fmtExact(s.calls), "own")).join("") : `<div class="note">skein made no calls of its own ${esc(inWhat)}.</div>`}`
     + own.lines.map(l => `<div class="cline">${esc(l)}</div>`).join("") + `</div>`
-    + coSub("What the tokens were", forWhat)
+    + coSub("What the tokens were", inWhat)
     + `<div class="cmixbar" id="costmix">${mix.map(m => `<i class="${m.key}" style="width:${m.width.toFixed(2)}%"></i>`).join("")}</div>`
     + `<div class="cline">${mix.map(m => `${esc(m.share)} ${esc(m.label)}`).join(" · ")}. Nearly all of a turn's tokens are usually the conversation so far, sent again on every turn, so the cost follows how much context a turn carries and how many turns there are.</div>`
     + (un.length
       ? `<div class="ccheck bad" id="costprice"><span>!</span><span>${un.length === 1 ? "One model had" : `${un.length} models had`} no price, so its tokens are counted and its dollars are not: ${esc(un.map(m => `${m.model} (${fmtExact(m.tokens)} tokens)`).join(", "))}. The figures above are short by its share.</span></div>`
-      : `<div class="ccheck ok" id="costprice"><span>✓</span><span>Every model used in ${esc(forWhat)} had a price, so no tokens are counted at zero.</span></div>`)
+      : `<div class="ccheck ok" id="costprice"><span>✓</span><span>Every model used ${esc(inWhat)} had a price, so no tokens are counted at zero.</span></div>`)
     + `</aside>`;
 
-  const showing = pending ? `<div class="note cpending" id="costpending">Asking for ${esc(costLabel(sel, year))}. Below is still ${esc(costLabel(shown, year))}.</div>` : "";
+  const showing = pending ? `<div class="note cpending" id="costpending">${CO.reading ? `Asking for ${esc(costLabel(sel, year))}. ` : ""}Below is still ${esc(costLabel(shown, year))}.</div>` : "";
   const err = CO.error ? `<div class="note cerr" id="costerr">${esc(CO.error)}</div>` : "";
   coEl.innerHTML = head + picker + err + showing
     + `<div class="cbody${pending ? " pending" : ""}">${stats}<div class="cwrap"><div class="cmain">${chart}${dayList}${boxList}</div>${aside}</div></div>`;

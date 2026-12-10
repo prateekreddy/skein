@@ -175,6 +175,11 @@ const BROWSER_SUITES: [&str; 26] = [
     // waiting with a rough start, and finished, Stop, the By repo order, and the rail's CPU gauge
     // drawn from the cores in use now (SKEIN-1594, SKEIN-1588).
     "next-fleet",
+    // Settings → Cost at /next: one chosen day, week, month or all time asked of `/api/usage` and
+    // every figure drawn from that answer, the owner's own week, the chart and the days as the
+    // picker, a late answer for an old choice not drawn, Refresh, and a failed answer said
+    // (SKEIN-1623).
+    "next-cost",
     // A box at /next: the Agent and the Shell as two real terminals over the terminal route, Files
     // of the whole box from its own root, the Transcript's tail, the box's standing rules with
     // their count, its settings beside them saved one at a time with when each applies, and the
