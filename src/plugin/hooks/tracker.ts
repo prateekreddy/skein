@@ -11,6 +11,11 @@
 // file (`~/.claude/sync/<session>.watch`). So that file's modification time is the last renewal.
 // Only its time is read. The file holds a credential, and it is never opened here.
 //
+// The quiet-claim reminder is said once per item, however often the item goes quiet again, and
+// never for an item the tracker labels needs-human: that one waits on a person, and telling the box
+// to finish it is noise (SKEIN-1616). The label is read from the answers heard, like everything else
+// here: `claim`'s briefing and `why`'s item both carry the item's labels.
+//
 // A claim made before this module loaded (a resumed session, a CLI restart onto a new rollout) was
 // never heard. So once a session, as soon as the tracker's `held` is listed, the module asks it
 // itself: through `$.tool.call`, which runs every hook but the caller's, so the `tool.call` hook
@@ -27,7 +32,7 @@ import type { EngineInterface, On, SessionStartInput, TurnCompleteInput } from '
 import type { SkeinLease, SkeinLeases } from '../types'
 
 export const leases = atom({ plugin: 'skein', key: 'leases' } as const, null, {
-  shape: 'leases-1',
+  shape: 'leases-2',
 })
 
 /** True once this session has asked the tracker's `held` for itself, or decided not to. */
@@ -36,7 +41,10 @@ export const seeded = atom({ plugin: 'skein', key: 'leasesSeeded' } as const, fa
 /** A tracker tool, by the name the engine lists it under: `mcp__plugin_sync_sync__claim` and the like. */
 const TRACKER_TOOL = /^mcp__(?:.+_)?sync__([a-z_]+)$/
 
-/** Turns a lease may go untouched before the box is reminded of it. */
+/** The tracker's label for an item that waits on a person. */
+export const NEEDS_HUMAN = 'needs-human'
+
+/** Turns a lease may go untouched before the box is reminded of it, once. */
 export const IDLE_TURNS = 3
 
 /** How close to running out a lease is when the box is warned. */
@@ -150,6 +158,8 @@ async function heard($: Engine, tool: string, input: Record<string, unknown>, te
       const briefing = field(answer, 'briefing')
       const claimed = str(lease, 'workItemId')
       if (claimed !== null) {
+        // Claimed again, it is still the one item: the reminder it already had is not said twice.
+        const before = items.find(l => l.workItemId === claimed)
         items = items.filter(l => l.workItemId !== claimed)
         items.push({
           workItemId: claimed,
@@ -158,7 +168,8 @@ async function heard($: Engine, tool: string, input: Record<string, unknown>, te
           agentId,
           ...timing(lease),
           touchedTurn: now.turns,
-          remindedIdleAt: null,
+          remindedIdle: before?.remindedIdle ?? false,
+          needsHuman: labelled(briefing) ?? before?.needsHuman ?? false,
           remindedExpiryAt: null,
         })
       }
@@ -170,7 +181,12 @@ async function heard($: Engine, tool: string, input: Record<string, unknown>, te
       const about = str(item, 'workItemId')
       items = items.map(l =>
         l.workItemId === about
-          ? { ...l, readableId: str(item, 'readableId') ?? l.readableId, title: str(item, 'title') ?? l.title }
+          ? {
+              ...l,
+              readableId: str(item, 'readableId') ?? l.readableId,
+              title: str(item, 'title') ?? l.title,
+              needsHuman: labelled(item) ?? l.needsHuman,
+            }
           : l,
       )
     } else if (tool === 'held') {
@@ -188,7 +204,8 @@ async function heard($: Engine, tool: string, input: Record<string, unknown>, te
               agentId: known?.agentId ?? null,
               ...timing(l),
               touchedTurn: known?.touchedTurn ?? now.turns,
-              remindedIdleAt: known?.remindedIdleAt ?? null,
+              remindedIdle: known?.remindedIdle ?? false,
+              needsHuman: labelled(l) ?? known?.needsHuman ?? false,
               remindedExpiryAt: null,
             }
           })
@@ -220,11 +237,11 @@ async function remind($: Engine): Promise<void> {
     const items = prev.items.map(l => {
       let next = l
       const quiet = turns - l.touchedTurn
-      if (quiet >= IDLE_TURNS) {
+      if (quiet >= IDLE_TURNS && !l.needsHuman) {
         shown.push(`${name(l)} untouched for ${quiet} turns`)
-        if (l.remindedIdleAt !== l.touchedTurn) {
+        if (!l.remindedIdle) {
           said.push(idleWords(l, quiet))
-          next = { ...next, remindedIdleAt: l.touchedTurn }
+          next = { ...next, remindedIdle: true }
         }
       }
       const ends = expiry(l, renewed)
@@ -333,6 +350,17 @@ function parse(text: string): unknown {
 
 function field(v: unknown, key: string): unknown {
   return typeof v === 'object' && v !== null && key in v ? (v as Record<string, unknown>)[key] : undefined
+}
+
+/**
+ * Whether an item the tracker described carries the needs-human label: true or false where its
+ * `labels` were said, null where they were not. A label is a name, or an object with one.
+ */
+function labelled(v: unknown): boolean | null {
+  const labels = field(v, 'labels')
+  if (!Array.isArray(labels)) return null
+
+  return labels.some(l => (typeof l === 'string' ? l : str(l, 'name')) === NEEDS_HUMAN)
 }
 
 function str(v: unknown, key: string): string | null {

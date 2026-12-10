@@ -31,8 +31,10 @@ export type SkeinLease = {
   renewsForMs: number | null
   /** The main-conversation turn count at the last call that named this item. */
   touchedTurn: number
-  /** The `touchedTurn` the box was last reminded of for an untouched lease, or null. */
-  remindedIdleAt: number | null
+  /** True once the box was reminded that this item went quiet: it is reminded once per item (SKEIN-1616). */
+  remindedIdle: boolean
+  /** True when the tracker labels the item needs-human: it waits on a person, and is never a quiet claim. */
+  needsHuman: boolean
   /** The expiry the box was last warned about, or null. */
   remindedExpiryAt: number | null
 }
