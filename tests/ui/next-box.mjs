@@ -27,6 +27,11 @@
 //   first types the request into the Agent and does not send it"); `deleteBox` sending `{}` (the
 //   arming check again, and "a delete the server accepts"); the loss sentence drawn empty ("Delete
 //   says what the box would lose before it asks for the name").
+// - SKEIN-1651, each alone, the page and the server rebuilt: `deleteBox` back to `alert()` ("a
+//   delete that left something to do says so in the page", at "drew no notice"); `notice()` given
+//   the sentence without `destroyNotice`, so a clean delete says "but undefined" ("a delete the
+//   server accepts closes the box"); `closeNotice` not removing (the first again, at "Close left
+//   the notice"); the strip put inside `#place-box` (the same, at "inside the box's view").
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
@@ -280,11 +285,15 @@ let loss = { known: true, commits: 3, changes: 1, stashes: 0, from: "box" };
 const destroys = [];
 const stops = [];
 let refuseDestroy = "";
+let destroyWarning = "";
+// A browser alert is what SKEIN-1651 removed: playwright dismisses one unseen, so they are counted.
+const dialogs = [];
+page.on("dialog", d => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
 await page.route(`**/api/boxes/${BOX}/unpushed`, route => { seen(route); route.fulfill(json(loss)); });
 await page.route(`**/api/boxes/${BOX}/destroy`, route => {
   destroys.push(JSON.parse(route.request().postData() || "null"));
   if (refuseDestroy) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, error: refuseDestroy }) });
-  route.fulfill(json({ ok: true }));
+  route.fulfill(json(destroyWarning ? { ok: true, warning: destroyWarning } : { ok: true }));
 });
 await page.route(`**/api/boxes/${BOX}/stop`, route => { stops.push(route.request().method()); route.fulfill(json({ ok: true })); });
 const openDelete = async () => {
@@ -357,7 +366,39 @@ await check("a delete the server accepts closes the box", async () => {
   await page.locator("#bsdelgo").click();
   if (!(await until(async () => !NXtabsHas(await page.evaluate(() => NX.tabs), BOX)))) throw new Error("the deleted box's tab is still open");
   if (destroys.length !== 2 || destroys[1].name !== "alpha-main") throw new Error(`sent ${JSON.stringify(destroys)}`);
+  // The notice is drawn as the box's view closes, so there being none now is there being none.
+  if (await page.locator("#notices").count()) throw new Error(`a delete with nothing left to do said ${JSON.stringify(await text("#notices"))}`);
   await page.evaluate(n => openBox(n), BOX);
+});
+await check("a delete that left something to do says so in the page, until it is closed", async () => {
+  destroyWarning = "its work-tracking token was not revoked: revoke it by hand";
+  try {
+    // The delete before this one closed the settings on a panel drawn mid-delete, and this fixture's
+    // box is still there to reopen, so that panel is what is in the DOM until the settings are read
+    // again. `openDelete` would take it for an open one; wait for the fresh one instead.
+    await page.locator("#boxsetbtn").click();
+    if (!(await until(async () => (await page.locator('#bsdel[aria-expanded="false"]:not([disabled])').count()) === 1))) throw new Error(`the panel says ${await text("#boxset")}`);
+    await page.locator("#bsdel").click();
+    if (!(await until(async () => (await page.locator("#bstyped").count()) === 1))) throw new Error(`the panel says ${await text("#bsend")}`);
+    await page.locator("#bstyped").fill("alpha-main");
+    await page.locator("#bsdelgo").click();
+    const want = "alpha-main is deleted, but its work-tracking token was not revoked: revoke it by hand";
+    if (!(await until(async () => (await page.locator("#notices .ntext").count()) === 1))) throw new Error("the page drew no notice for the warning");
+    if ((await text("#notices .ntext")) !== want) throw new Error(`the notice says ${JSON.stringify(await text("#notices .ntext"))}`);
+    if (dialogs.length) throw new Error(`the warning came as a browser alert: ${JSON.stringify(dialogs)}`);
+    // The box's view is gone, and the notice is not in it: it is still there in another place.
+    if (NXtabsHas(await page.evaluate(() => NX.tabs), BOX)) throw new Error("the deleted box's tab is still open");
+    if (await page.locator("#place-box #notices").count()) throw new Error("the notice is inside the box's view");
+    await page.locator("#nav-fleet").click();
+    await page.waitForTimeout(300);
+    if (!(await page.locator("#notices .ntext").isVisible())) throw new Error("the notice went when the place changed");
+    await page.locator("#notices button[data-notice]").click();
+    if (!(await until(async () => (await page.locator("#notices").count()) === 0))) throw new Error("Close left the notice on screen");
+  } finally {
+    // Whatever happened, the checks below have the box open and no notice left over.
+    destroyWarning = "";
+    await page.evaluate(n => { notices.length = 0; renderNotices(); openBox(n); }, BOX);
+  }
 });
 
 console.log("\nthe header's states");
