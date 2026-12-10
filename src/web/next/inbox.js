@@ -67,7 +67,10 @@ function renderInbox() {
     + `<span class="qtop"><span class="tag${i.source === "setup" ? " bad" : ""}">${esc(i.tag)}</span>`
     + `<span class="from">${esc([i.box || i.check, i.repo].filter(Boolean).join(" · "))}</span>`
     + `<span class="age">${i.secs === null ? "" : esc(ibAge(i.secs))}</span></span>`
-    + `<span class="qtext">${esc(i.text)}</span></button>`).join("")
+    + `<span class="qtext">${esc(i.text)}</span>`
+    // A failed check says what clears it in the list itself, so the list reads as what to do.
+    + (i.source === "setup" && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
+    + `</button>`).join("")
     + ibTodayHtml(false));
   renderInboxDetail(ibSelected(items));
 }

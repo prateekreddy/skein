@@ -191,7 +191,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only
     // moment that mismatch is observable. Skips a sleeping fleet rather than booting a VM to fix it.
-    if let Err(e) = skein::fleet::heal_fleet() {
+    // Its outcome is recorded for the health report as well as printed, so a repair that failed is
+    // a failed check in the Inbox and not only a line nobody reads (SKEIN-1591).
+    let healed = skein::fleet::heal_fleet();
+    skein::health::record_fleet_heal(&healed);
+    if let Err(e) = healed {
         eprintln!("skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or stale ceilings");
     }
     skein::fleet::ask_warden_to_publish_cockpit_port_at_start();

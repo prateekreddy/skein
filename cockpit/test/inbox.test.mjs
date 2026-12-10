@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  inboxAnswers, inboxAnsweredToday, inboxDecided, inboxItems, inboxKeyFor, inboxRecord, inboxReply, inboxStep, inboxSteps,
+  inboxAnswers, inboxAnsweredToday, inboxDecided, inboxItems, inboxKeyFor, inboxRecord, inboxReply, inboxSentence, inboxStep,
+  inboxSteps,
 } from "../src/inbox.mjs";
 
 // Rows spelled the way `queue::Row` serialises them.
@@ -28,6 +29,25 @@ test("the Inbox keeps the server's order and only what waits on the owner", () =
   ]);
   assert.equal(items[1].asked, "2026-12-09T10:00:00Z");
   assert.equal(items[0].fix, "skein login");
+});
+
+// What would make it fail: a failed check's diagnosis left as the clause the report writes (no
+// full stop), its first letter changed (a box's name or a command would be misnamed), its fix
+// altered (a command with a full stop after it is not one), or any other row's text touched.
+test("a failed check reads as a sentence, and its fix is left as written", () => {
+  const items = inboxItems([
+    row("setup", { name: "box isolation", headline: "  started before the current isolation: web-main ", fix: "`skein restart web-main`" }),
+    row("setup", { name: "self-repair", headline: "The daemon stopped, and the restart failed: no sudo." }),
+    row("question", { id: "q-1", headline: "keep the table" }),
+  ]);
+  assert.deepEqual(items.map(i => i.text), [
+    "started before the current isolation: web-main.",
+    "The daemon stopped, and the restart failed: no sudo.",
+    "keep the table",
+  ]);
+  assert.equal(items[0].fix, "`skein restart web-main`");
+  assert.equal(inboxSentence(""), "");
+  assert.equal(inboxSentence("Is it?"), "Is it?");
 });
 
 // What would make it fail: a record matched by id alone, which another box can file too.
