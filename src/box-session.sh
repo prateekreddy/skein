@@ -3284,7 +3284,7 @@ if [ -n "$area" ]; then
 fi
 case "$sub:$arg" in
   default:?*|install:*|uninstall:*|update:*|upgrade:*|self:*|set:*|toolchain:install|toolchain:uninstall|toolchain:remove|toolchain:link|component:add|component:remove|target:add|target:remove|override:set|override:unset|override:add|override:remove)
-    echo "skein: this box's Rust toolchain is shared by the whole fleet and is read-only, so rustup cannot change it. To use a different toolchain, ask the person who runs the fleet." >&2
+    echo "skein: this box's Rust toolchain is shared by the whole fleet and is read-only, so rustup cannot change it. To use a different toolchain, ask the owner with the skein_ask_person tool." >&2
     exit 1 ;;
 esac
 exec "$skein_rustup" "$@"

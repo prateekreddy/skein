@@ -1510,7 +1510,8 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
 ///     one every box writes, or leaving it unset.
 ///   * the marks: dropping the `--ro-bind` of the toolchain (the workshop box writes them).
 ///   * `show`: a shim that refuses everything.
-///   * `default`: dropping the shim, which hands a mutation to the real `rustup`.
+///   * `default`: dropping the shim, which hands a mutation to the real `rustup`; and the refusal
+///     not naming `skein_ask_person`, the tool to ask with (SKEIN-1620).
 #[test]
 fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -1636,6 +1637,11 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
         field("default").contains("read-only") && !field("default").contains("skein-test-rustup"),
         "`rustup default nightly` in a box was not refused in skein's words: {case} box: {report:?}"
     );
+        // The wall names what to ask with (SKEIN-1620), not only that it is one.
+        assert!(
+            field("default").contains("skein_ask_person"),
+            "`rustup default nightly` in a box does not say what to ask with: {case} box: {report:?}"
+        );
     }
 }
 

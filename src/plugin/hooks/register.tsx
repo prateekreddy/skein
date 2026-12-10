@@ -43,6 +43,7 @@ import {
   onTurnComplete as permaskTurnComplete,
 } from './permask'
 import { register as tracker, onStart as trackerStart, onTurnComplete as trackerTurnComplete } from './tracker'
+import { register as walls } from './walls'
 import { onStart as wakeStart, onTurnComplete as wakeTurnComplete, onTurnStart as wakeTurnStart } from './wake'
 
 export const register: Register = on => {
@@ -53,6 +54,7 @@ export const register: Register = on => {
   permask(on)
   guide(on)
   tracker(on)
+  walls(on)
 
   on('classic.PermissionRequest', ($, e, next) => permaskPermissionRequest($, e, next))
 

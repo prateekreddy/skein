@@ -337,6 +337,8 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     ("hooks/tracker.ts", include_str!("plugin/hooks/tracker.ts")),
     // An idle agent woken with the owner's answer to its question (SKEIN-1467).
     ("hooks/wake.ts", include_str!("plugin/hooks/wake.ts")),
+    // A failed tool result that hit one of skein's walls says which, in one line (SKEIN-1620).
+    ("hooks/walls.ts", include_str!("plugin/hooks/walls.ts")),
     // What `hooks/guide.ts` puts in the system prompt (SKEIN-1365): the box guide, whose one
     // source this is (SKEIN-1615).
     (BOX_GUIDE, include_str!("plugin/guide/box-guide.md")),
@@ -647,6 +649,8 @@ mod tests {
             "change_rule",
             "scope `repo`",
             "skein_request_package",
+            "skein_request_write",
+            "skein_request_disk",
         ] {
             assert!(
                 guide.contains(name),
