@@ -69,7 +69,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:527"]
+["docs/modules.toml:534"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -275,19 +275,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:618"]
+["src/bin/skein-server/main.rs:619"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:628"]
+["src/bin/skein-server/main.rs:629"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:719"]
+["src/bin/skein-server/main.rs:720"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:725"]
+["src/bin/skein-server/main.rs:726"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -874,60 +874,60 @@ cited_by = ["docs/architecture.md"]
 line = "pub fn descriptor(fds: Option<&str>, pid: Option<&str>, me: u32) -> Result<Option<RawFd>, String> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:59"]
+["src/files.rs:105"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:66"]
+["src/files.rs:112"]
 line = "return Err(\"invalid path\".into());"
 window = "if path_leaves_the_workspace(rel) {\u000breturn Err(\"invalid path\".into());\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/files.rs:73"]
-line = "return Err(\"path escapes the workspace\".into());"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/files.rs:118"]
-line = "(\"ESCAPE\", _) => Err(\"path escapes the workspace\".into()),"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/files.rs:119"]
+line = "return Err(\"path escapes the workspace\".into());"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/files.rs:167"]
+line = "(\"ESCAPE\", _) => Err(\"path escapes the workspace\".into()),"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/files.rs:168"]
 line = "(\"NOTDIR\", _) => Err(\"not a directory\".into()),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:120"]
+["src/files.rs:169"]
 line = "(\"NOTFILE\", _) => Err(\"not a file\".into()),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:121"]
+["src/files.rs:170"]
 line = "(other, _) => Err(format!(\"the box could not read that ({other})\")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:198"]
+["src/files.rs:296"]
 line = "return Err(\"not a directory\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:234"]
+["src/files.rs:336"]
 line = "return Err(\"not a file\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:252"]
+["src/files.rs:383"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:259"]
+["src/files.rs:390"]
 line = "return Err(\"invalid path\".into());"
 window = "if path_leaves_the_workspace(rel) {\u000breturn Err(\"invalid path\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:304"]
+["src/files.rs:452"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:307"]
+["src/files.rs:455"]
 line = "return Err(\"invalid path\".into());"
 window = "if path_leaves_the_workspace(rel) {\u000breturn Err(\"invalid path\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
@@ -1560,7 +1560,7 @@ cited_by = ["docs/prose-symbols.toml"]
 historical = "`docs/inventory.md` cites `src/lib.rs:35-50` for what the module graph looked like BEFORE SKEIN-576 split it — “was `pub use <mod>::*` over sixteen modules”, past tense, and the point of the paragraph. Lines 61-76 today are `pub mod` declarations, so relocating the citation would move it onto code that does not support the sentence."
 cited_by = ["docs/inventory.md"]
 
-["src/lib.rs:75"]
+["src/lib.rs:76"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
 

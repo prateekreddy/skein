@@ -664,7 +664,8 @@ mod tests {
     fn the_whole_box_of_a_box_that_is_not_running_is_refused_not_substituted() {
         let _g = env_lock();
         let home = tempdir();
-        std::env::set_var("SKEIN_HOME", &home);
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &home);
         let ws = home.join("ws");
         fs::create_dir_all(&ws).unwrap();
         fs::write(ws.join("README.md"), "# hi").unwrap();
@@ -677,8 +678,8 @@ mod tests {
             ),
         )
         .unwrap();
-        env::set_var("SKEIN_REGISTRY", &reg);
-        env::set_var("SKEIN_LS_CMD", "false");
+        pins.set("SKEIN_REGISTRY", &reg);
+        pins.set("SKEIN_LS_CMD", "false");
         assert!(
             list_box_files("bx", "").is_ok(),
             "the checkout still falls back to the host clone"
@@ -695,9 +696,6 @@ mod tests {
         assert_eq!(Scope::from_query(Some("box")), Scope::Box);
         assert_eq!(Scope::from_query(Some("checkout")), Scope::Checkout);
         assert_eq!(Scope::from_query(None), Scope::Checkout);
-        env::remove_var("SKEIN_REGISTRY");
-        env::remove_var("SKEIN_LS_CMD");
-        std::env::remove_var("SKEIN_HOME");
     }
 
     #[test]
