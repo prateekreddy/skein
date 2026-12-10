@@ -1820,6 +1820,43 @@ mod tests {
         );
     }
 
+    /// **`fleet::start_box` itself refuses a box of an archived repo before it crosses into the
+    /// sandbox** (SKEIN-1657), for a caller that did not come through `start_target`. What would
+    /// make this fail: `start_box_inner` not asking `repos::refuse_if_archived` (the start goes on
+    /// to the fleet step, whose commands are what `seen` holds).
+    #[test]
+    fn starting_a_box_of_an_archived_repo_is_refused_before_the_fleet_is_touched() {
+        let _g = env_lock();
+        let _warden = crate::testutil::no_warden();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        let repo = Repo {
+            id: "thing".into(),
+            source: dir.join("no-such-remote").to_string_lossy().into(),
+            store: dir.join("store/.claude").to_string_lossy().into(),
+            archived: true,
+            ..Default::default()
+        };
+        save_repos(std::slice::from_ref(&repo)).unwrap();
+        let (_crossing, seen) = crossing_answering("cat >/dev/null; echo ok");
+        let why = crate::fleet::start_box(
+            "thing-x",
+            &repo,
+            "",
+            "exec bash -l",
+            crate::place::Purpose::Manual,
+        )
+        .expect_err("an archived repo's box was started");
+        assert!(why.contains("thing, which is archived"), "{why}");
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            Vec::<String>::new(),
+            "the start crossed into the sandbox before refusing"
+        );
+    }
+
     /// **A whole-box restart that cannot start the box again does not stop it** (SKEIN-1326).
     ///
     /// A placed box whose name no registered repository claims: there is nothing to start it from,
