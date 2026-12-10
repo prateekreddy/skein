@@ -10,19 +10,21 @@ const LISTING = {
     { name: "zebra.md", bytes: 2048, modified: "2026-12-01T10:00:00Z", indexed: true },
     { name: "MEMORY.md", bytes: 300, modified: "2026-12-02T10:00:00Z", indexed: true },
     { name: "apple.md", bytes: 12, modified: "2026-12-03T10:00:00Z", indexed: false },
+    // Sorts before MEMORY.md by its letters alone, so the index being first is the rule's doing.
+    { name: "ADR.md", bytes: 5000, modified: "2026-12-04T10:00:00Z", indexed: true },
   ],
   deleted: ["old.md"],
 };
 
-// Broken by: the index not sorted first (apple.md leads); the deleted names dropped; `on` set from
+// Broken by: the index not sorted first (ADR.md leads); the deleted names dropped; `on` set from
 // anything but the name.
 test("the list puts the index first, then the files by name, then what was deleted", () => {
   const rows = memoryRows(LISTING, "zebra.md");
-  assert.deepEqual(rows.map(r => r.name), ["MEMORY.md", "apple.md", "zebra.md", "old.md"]);
-  assert.deepEqual(rows.map(r => r.note), ["the index", "not in the index", "", "deleted"]);
-  assert.deepEqual(rows.map(r => r.deleted), [false, false, false, true]);
-  assert.deepEqual(rows.map(r => r.on), [false, false, true, false]);
-  assert.deepEqual(rows.map(r => r.size), ["300 B", "12 B", "2.0 KB", ""]);
+  assert.deepEqual(rows.map(r => r.name), ["MEMORY.md", "ADR.md", "apple.md", "zebra.md", "old.md"]);
+  assert.deepEqual(rows.map(r => r.note), ["the index", "", "not in the index", "", "deleted"]);
+  assert.deepEqual(rows.map(r => r.deleted), [false, false, false, false, true]);
+  assert.deepEqual(rows.map(r => r.on), [false, false, false, true, false]);
+  assert.deepEqual(rows.map(r => r.size), ["300 B", "4.9 KB", "12 B", "2.0 KB", ""]);
   assert.deepEqual(memoryRows(null), []);
 });
 

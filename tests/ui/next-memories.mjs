@@ -60,7 +60,7 @@ fs.mkdirSync(path.join(storeOf("alpha"), "memory"), { recursive: true });
 fs.mkdirSync(path.join(storeOf("beta"), "memory"), { recursive: true });
 fs.writeFileSync(mem("alpha", "MEMORY.md"), "- [Gates](gates.md) — run them before a push\n");
 fs.writeFileSync(mem("alpha", "gates.md"), "Run the gates before every push.\n");
-fs.writeFileSync(mem("alpha", "aside.md"), "A note the index does not name.\n");
+fs.writeFileSync(mem("alpha", "Aside.md"), "A note the index does not name.\n");
 fs.writeFileSync(mem("beta", "beta-only.md"), "This is beta's and nobody else's.\n");
 // Beside the memory directory, where a name with `..` in it would reach.
 fs.writeFileSync(path.join(storeOf("alpha"), "secret"), "the token\n");
@@ -130,9 +130,9 @@ await check("Memories on the repo's page lists that repo's files and no other re
   await page.locator("#rpmem").click();
   // The list arrives after the page is drawn.
   if (!(await until(async () => (await listed()).length === 3))) throw new Error(`the list is ${JSON.stringify(await listed())}: ${await text("#mempage")}`);
-  if (JSON.stringify(await listed()) !== JSON.stringify(["MEMORY.md", "aside.md", "gates.md"])) throw new Error(`the list is ${await listed()}`);
+  if (JSON.stringify(await listed()) !== JSON.stringify(["MEMORY.md", "Aside.md", "gates.md"])) throw new Error(`the list is ${await listed()}`);
   if ((await text("#mempage")).includes("beta-only")) throw new Error("beta's file is on alpha's page");
-  if (!(await text('#memlist .mmrow[data-mem="aside.md"]')).includes("not in the index")) throw new Error("a file the index does not name is not marked");
+  if (!(await text('#memlist .mmrow[data-mem="Aside.md"]')).includes("not in the index")) throw new Error("a file the index does not name is not marked");
   if (!(await text("#memsub")).includes("3 files")) throw new Error(`the count reads ${await text("#memsub")}`);
 });
 await check("a file opens as its text, with a history that begins when skein first looked", async () => {
@@ -176,7 +176,7 @@ await check("a file that changed after it was opened is not overwritten, and the
 await check("leaving a file with unsaved changes is refused, not silently dropped", async () => {
   await until(async () => (await text("#memsaid")).startsWith("Saved."));
   await page.locator("#memtext").fill("half a thought");
-  await page.locator('#memlist .mmrow[data-mem="aside.md"]').click();
+  await page.locator('#memlist .mmrow[data-mem="Aside.md"]').click();
   if (!(await until(async () => (await text("#memsaid")).includes("changes that are not saved")))) throw new Error(`it says ${JSON.stringify(await text("#memsaid"))}`);
   if ((await text("#memname")) !== "gates.md" || !(await editorHas("half a thought"))) throw new Error("the page left the file, or dropped what was typed");
   await page.locator("#memdiscard").click();
