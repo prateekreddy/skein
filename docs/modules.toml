@@ -612,7 +612,9 @@ depends_on = ["config", "gitgate", "github", "repos", "secret", "util"]
 # `diskask` for the fourth (SKEIN-1425): a box's ask for a bigger disk allowance, read through
 # `diskask::fleet_asks` and shown only while it waits and is above the box's allowance.
 # `permask` for one source: a box's permission prompt is an Inbox row of its own (SKEIN-1592).
-depends_on = ["asks", "board", "diskask", "gitgate", "health", "permask", "prq", "repos", "substrate"]
+# `box_rules` for another: a box's ask to change a standing rule, read through
+# `box_rules::fleet_waiting_asks`, one read inside each running box (SKEIN-1646).
+depends_on = ["asks", "board", "box_rules", "diskask", "gitgate", "health", "permask", "prq", "repos", "substrate"]
 
 [current.registry]
 depends_on = ["mailbox", "repos", "sbx", "util"]

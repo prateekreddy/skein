@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord,
+  inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps,
 } from "../src/inbox.mjs";
 
@@ -252,4 +252,41 @@ test("a repository's identity question reads as a question, not a failed check",
   assert.match(q.text, /acts for it\. Choose on its card .* belongs to\.$/);
   assert.deepEqual([fault.tag, fault.bad, fault.check], ["Failed check", true, "gitgate"]);
   assert.equal(inboxIdentityQuestion(row("setup", { name: "login", headline: "identity" })), false);
+});
+
+// SKEIN-1646: a box's ask to change a standing rule, as `queue::rule_decisions` spells its row.
+const ruleAsk = (extra = {}) => row("rule", {
+  name: "web-two", id: "p-1", headline: "Change a standing rule to: branch from master",
+  why: "main is gone", asked: "2026-12-09T10:00:00Z",
+  rule: { change: "edit", ids: ["o-1"], before: ["branch from main"], text: "branch from master", scope: "box" },
+  ...extra,
+});
+
+// What would make it fail: `rule` rows dropped (no kind the Inbox knew), one with no ask to answer
+// kept, the box's reason not carried, or the rule before and after not read off the row.
+test("a box's ask to change a standing rule is one item, with the rule before and after", () => {
+  const items = inboxItems([ruleAsk(), ruleAsk({ name: "web-three", rule: undefined }), ruleAsk({ name: "web-four", id: "" })]);
+  assert.deepEqual(items.map(i => [i.source, i.tag, i.box, i.id]), [["rule", "Standing rule", "web-two", "p-1"]]);
+  assert.equal(items[0].why, "main is gone");
+  assert.deepEqual(inboxRule(items[0]), {
+    change: "edit", what: "Change a rule", before: ["branch from main"], after: "branch from master", repoWide: false,
+  });
+  const retract = inboxItems([ruleAsk({ rule: { change: "retract", ids: ["o-1"], before: ["never push"], text: "", scope: "box" } })])[0];
+  assert.deepEqual([inboxRule(retract).before, inboxRule(retract).after], [["never push"], ""]);
+  const repo = inboxItems([ruleAsk({ rule: { change: "add", ids: [], before: [], text: "run clippy", scope: "repo" } })])[0];
+  assert.deepEqual([inboxRule(repo).repoWide, inboxRule(repo).after], [true, "run clippy"]);
+  assert.equal(inboxRule(inboxItems([prompt()])[0]), null);
+});
+
+// What would make it fail: Accept or Decline sent anywhere but the box's rules route, with another
+// action, without the ask's id, or for another box; or a repo-wide add not saying it reaches every
+// box of the repo.
+test("a rule ask is accepted or declined by its id, on its box's rules", () => {
+  const a = inboxAnswers(inboxItems([ruleAsk()])[0], null);
+  assert.deepEqual(a.choices.map(c => c.label), ["Accept", "Decline"]);
+  for (const [i, action] of [[0, "accept"], [1, "decline"]]) {
+    assert.deepEqual(a.choices[i].send, { url: "/api/boxes/web-two/rules", method: "POST", body: { action, id: "p-1" } });
+  }
+  const repo = inboxItems([ruleAsk({ rule: { change: "add", ids: [], before: [], text: "run clippy", scope: "repo" } })])[0];
+  assert.match(inboxAnswers(repo, null).choices[0].note, /every box of its repo/i);
 });
