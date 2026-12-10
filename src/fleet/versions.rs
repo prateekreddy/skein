@@ -2560,6 +2560,10 @@ mod tests {
             }
         }
         fn watchers(&self, n: &str) -> Vec<String> {
+            // A restart ends them, and the new session's signal starts with none.
+            if self.restarted.borrow().iter().any(|r| r == n) {
+                return vec![];
+            }
             match n {
                 "watchers" | "restart-fails" => {
                     vec![
@@ -2604,8 +2608,9 @@ mod tests {
     ///   * `subagent`: not handing the engine's facts to the idle test;
     ///   * `other-process`, `processes-unread`: dropping the process check, or reading a table
     ///     skein could not read as nothing running;
-    ///   * `watchers` told and `idle-asked` not: not reading the watchers before the restart, not
-    ///     leaving the note, or sending one to a box that ran nothing;
+    ///   * `watchers` told and `idle-asked` not: reading the watchers after the restart that ends
+    ///     them (the fake then has none, as the new session's signal has), not leaving the note,
+    ///     or sending one to a box that ran nothing;
     ///   * `restart-fails` not told: telling a box it was restarted when it was not, and its
     ///     watchers missing from the log, which is then their only record;
     ///   * the grace: restarting a box that did not ask at its first idle reading.
