@@ -705,6 +705,19 @@ pub(super) async fn api_clean(Path(name): Path<String>, Json(r): Json<CleanReq>)
     }
 }
 
+/// The box's own standing rules (SKEIN-1593): the file the keeper re-reads into every compaction,
+/// read inside the box. Read-only until phase 4.
+pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
+    if !skein::util::valid_name(&name) {
+        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+    }
+    match tokio::task::spawn_blocking(move || skein::box_rules::read_box_rules(&name)).await {
+        Ok(Ok(rules)) => Json(rules).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,18 +781,5 @@ mod tests {
             "the hold outlived the restart that took it, so this box can never be restarted again"
         );
         let _ = std::fs::remove_dir_all(&home);
-    }
-}
-
-/// The box's own standing rules (SKEIN-1593): the file the keeper re-reads into every compaction,
-/// read inside the box. Read-only until phase 4.
-pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
-    if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
-    }
-    match tokio::task::spawn_blocking(move || skein::box_rules::read_box_rules(&name)).await {
-        Ok(Ok(rules)) => Json(rules).into_response(),
-        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

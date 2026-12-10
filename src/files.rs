@@ -85,7 +85,7 @@ pub const FILE_READ_CAP: usize = 2 * 1024 * 1024;
 ///
 /// The cheap half of confinement, and it was on only one of the two paths. The host reader had it
 /// inline; the reader that asks the **box** had nothing at all before the request left this
-/// process, and leaned entirely on the `realpath` + prefix guard [`guest_fs_preamble`] emits. That
+/// process, and leaned entirely on the `realpath` + prefix guard [`guest_fs_preamble_in`] emits. That
 /// is the guard that catches what inspection cannot — a symlink inside the tree pointing out of it
 /// — and it is the right place for that. It is the wrong place to be the *only* place, because it
 /// runs inside a box and its verdict comes back as a string.
@@ -143,11 +143,8 @@ pub(crate) fn resolve_in_workspace(name: &str, rel: &str) -> Result<(PathBuf, Pa
 /// parameter expansion — a shell expands the *result* of one no further, so nothing in `rel` can
 /// be a command, a word break, or an end quote. The `case` guard then decides what it was written
 /// to decide: whether the path, whatever it says, lands inside the root.
-pub(crate) fn guest_fs_preamble(rel: &str) -> String {
-    guest_fs_preamble_in(Scope::Checkout, rel)
-}
-
-/// [`guest_fs_preamble`] relative to `scope`'s root.
+///
+/// `scope` says what the root is: the checkout, or the whole box (see [`Scope::root`]).
 pub(crate) fn guest_fs_preamble_in(scope: Scope, rel: &str) -> String {
     format!(
         "{}; rel={}; \
@@ -528,7 +525,7 @@ mod tests {
         assert!(split_guest_fs("bash: sbx: command not found").is_err());
         // the preamble resolves the path and then refuses one that landed outside the root — in
         // that order, which is why nothing in `rel` may act while it is being resolved
-        let pre = guest_fs_preamble("../../etc");
+        let pre = guest_fs_preamble_in(Scope::Checkout, "../../etc");
         assert!(pre.contains("realpath -m") && pre.contains("SKEIN_FS ESCAPE"));
     }
 
@@ -540,7 +537,7 @@ mod tests {
     #[test]
     fn a_path_reaches_the_guest_script_only_inside_its_own_quotes() {
         let rel = "docs\"; touch /tmp/skein-pwned; :\"$(id)`id`";
-        let pre = guest_fs_preamble(rel);
+        let pre = guest_fs_preamble_in(Scope::Checkout, rel);
         let quoted = sh_quote(rel);
         assert!(
             pre.contains(&format!("rel={quoted};")),
@@ -569,7 +566,10 @@ mod tests {
         let marker = dir.join("pwned");
         let rel = format!("$(touch {})", marker.display());
         // The preamble alone: the caller's payload, if there is one, runs during it.
-        let script = format!("{}printf 'SKEIN_FS OK\\n'", guest_fs_preamble(&rel));
+        let script = format!(
+            "{}printf 'SKEIN_FS OK\\n'",
+            guest_fs_preamble_in(Scope::Checkout, &rel)
+        );
         let out = std::process::Command::new("sh")
             .arg("-c")
             .arg(&script)
