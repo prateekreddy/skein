@@ -18,6 +18,13 @@
 //     and outlives a restart (`src/box-session.sh`). `fold` replays the box's first and the
 //     owner's last, as `src/box_rules.rs` does: a rule the owner has touched is the owner's, and
 //     the box changes it only by asking (`propose`), which the owner answers in the cockpit.
+//   - each ask is also filed where the host reads it without entering the box (SKEIN-1664):
+//     `<fleet root>/.skein/asks/requests/<box>/rule/<id>.json`, in the box's own drop-box, which
+//     the launcher binds read-write into this box alone, as permask.ts files a permission prompt.
+//     The directory says which box asked. The host answers in the owner's record, as before, and
+//     decides from that record whether an ask still waits, so a file here only says what was asked.
+//     A session's start files the box's asks again from its own log: the waiting ones, and those
+//     answered in the last day, which the Inbox lists under "Answered today".
 
 import type { EngineInterface, On, SessionStartInput } from 'claude-code'
 
@@ -27,6 +34,14 @@ type Engine = EngineInterface
 
 /** The heading the kept message opens with, which also says where it came from. */
 export const KEPT_HEADING = 'skein: what this box must not forget, read again as the conversation was compacted.'
+
+/** The filed ask's shape tag. The host reads only shapes it knows (`box_rules::ASK_SHAPE`). */
+export const RULE_ASK_SHAPE = 'rule-ask-1'
+
+/** How long an answered ask stays filed after its answer, for the Inbox's "Answered today". */
+export const ANSWERED_KEPT_MS = 24 * 60 * 60 * 1000
+
+const BOX_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
 /** The longest rule kept, and the most rules text re-read into a compaction. */
 const RULE_MAX = 500
@@ -78,6 +93,7 @@ export async function onStart($: Engine, _e: SessionStartInput): Promise<void> {
   })
   // After the registrations, so a file that cannot be imported costs the import and not the tools.
   await importLegacy($).catch(() => {})
+  await fileAsks($).catch(() => {})
 }
 
 export function register(on: On): void {
@@ -352,6 +368,87 @@ async function appendOwn($: Engine, records: RuleRecord[]): Promise<void> {
   await $.fs.write(path, `${before === '' || before.endsWith('\n') ? before : `${before}\n`}${lines}\n`)
 }
 
+/** This box's drop-box for its rule asks, or null outside a box skein launched. */
+async function askDir($: Engine): Promise<string | null> {
+  const box = (await $.env.get('SKEIN_BOX')) ?? ''
+  const state = (await $.env.get('SKEIN_STATE')) ?? ''
+  const fleet = (await $.env.get('SKEIN_FLEET_ROOT')) || '/boxes'
+  if (!BOX_NAME.test(box) || box.includes('..') || state === '') return null
+
+  return `${fleet}/.skein/asks/requests/${box}/rule`
+}
+
+/** The ask as the host reads it: what was asked, and the text each rule it names has in this box. */
+function filedAsk(r: RuleRecord, now: Rules): string {
+  const ids = r.ids ?? []
+  const before = ids.flatMap(id => {
+    const rule = now.rules.find(x => x.id === id)
+    return rule === undefined ? [] : [{ id, text: rule.text }]
+  })
+
+  return `${JSON.stringify({
+    shape: RULE_ASK_SHAPE,
+    id: r.id ?? '',
+    change: r.change ?? '',
+    ids,
+    text: r.text ?? '',
+    scope: r.scope === 'repo' ? 'repo' : 'box',
+    reason: r.reason ?? '',
+    at: r.at ?? '',
+    before,
+  })}\n`
+}
+
+/**
+ * File one ask the box just made. Not filed (outside a box, or the drop-box cannot be written):
+ * the ask is still in the box's log, the Rules tab still shows it, and the next start files it.
+ */
+async function fileAsk($: Engine, r: RuleRecord, now: Rules): Promise<void> {
+  const dir = await askDir($)
+  if (dir === null) return
+  try {
+    const ran = await $.process.run(['bash', '-c', 'mkdir -p -- "$1"', 'skein-keeper', dir])
+    if (ran.exitCode !== 0) return
+    await $.fs.write(`${dir}/${r.id ?? ''}.json`, filedAsk(r, now))
+  } catch {
+    // Left to the next start.
+  }
+}
+
+/**
+ * At a session's start: the drop-box made to hold the box's asks as its own log has them, the
+ * waiting ones and those the owner answered in the last [`ANSWERED_KEPT_MS`]. Whatever else was
+ * there goes, so an ask the box no longer has is not offered.
+ */
+async function fileAsks($: Engine): Promise<void> {
+  const dir = await askDir($)
+  if (dir === null) return
+  const own = parseLog(await readText($, await ownPath($)))
+  const owner = parseLog(await readText($, await ownerPath($)))
+  const now = fold(own, owner)
+  const answered = new Map<string, string>()
+  for (const r of owner) if (r.proposal !== undefined && r.proposal !== '') answered.set(r.proposal, r.at ?? '')
+  const since = (await $.clock.now()) - ANSWERED_KEPT_MS
+  const kept = new Set(
+    now.asks
+      .filter(p => {
+        if (p.state === 'waiting') return true
+        const at = Date.parse(answered.get(p.id) ?? '')
+        return !Number.isNaN(at) && at >= since
+      })
+      .map(p => p.id),
+  )
+  const ran = await $.process.run(['bash', '-c', 'rm -rf -- "$1" && mkdir -p -- "$1"', 'skein-keeper', dir])
+  if (ran.exitCode !== 0) return
+  const seen = new Set<string>()
+  for (const r of own) {
+    const id = r.id ?? ''
+    if (r.op !== 'propose' || !kept.has(id) || seen.has(id)) continue
+    seen.add(id)
+    await $.fs.write(`${dir}/${id}.json`, filedAsk(r, now))
+  }
+}
+
 /**
  * A rules file from before SKEIN-1614, `- rule` a line, carried into the box's own log as rules set
  * in the box: rule n (1-based, blank lines not counted) is `a-import-<n>`, the id
@@ -389,7 +486,9 @@ async function addRule($: Engine, given: string, scope: 'box' | 'repo'): Promise
   const at = await stamp($)
   if (scope === 'repo') {
     const id = newId('p')
-    await appendOwn($, [{ op: 'propose', id, change: 'add', scope: 'repo', text: rule, at }])
+    const ask: RuleRecord = { op: 'propose', id, change: 'add', scope: 'repo', text: rule, at }
+    await appendOwn($, [ask])
+    await fileAsk($, ask, now)
     return `asked the owner (${id}): a rule for every box of the repo is theirs to accept, in the cockpit's Rules tab. Until then it is not in force: ${rule}`
   }
   const id = newId('a')
@@ -428,7 +527,9 @@ async function changeRule($: Engine, e: Record<string, unknown>): Promise<string
   }
   const id = newId('p')
   const reason = typeof e.reason === 'string' ? e.reason.replace(/\s+/g, ' ').trim().slice(0, RULE_MAX) : ''
-  await appendOwn($, [{ op: 'propose', id, change, ids, ...(text !== '' ? { text } : {}), ...(reason !== '' ? { reason } : {}), at }])
+  const ask: RuleRecord = { op: 'propose', id, change, ids, ...(text !== '' ? { text } : {}), ...(reason !== '' ? { reason } : {}), at }
+  await appendOwn($, [ask])
+  await fileAsk($, ask, now)
 
   return `asked the owner (${id}): ${rules.some(r => r.setBy === 'owner') ? 'a rule the owner set' : 'a repo-wide rule'} changes only when they accept, in the cockpit's Rules tab. Until then the rule stands as it is.`
 }
