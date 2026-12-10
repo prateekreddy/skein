@@ -708,8 +708,9 @@ fn a_nested_call_says_it_is_nested_and_nothing_about_the_queue() {
 /// (SKEIN-1608). Before, it waited on the lock unfiled, and the queue showed nothing of it.
 ///
 /// What would make it fail: the lock taken before the job is filed (the sabotage that was run:
-/// `behind` not passed to `take_box_lock`, and no second job reaches the queue), the file not
-/// saying `box_lock` (skein grants it cores its wrapper cannot use yet), or the wrapper not filing
+/// `behind` not passed where the wrapper takes the box's lock, and no second job reaches the
+/// queue), the file not saying `box_lock` (skein grants it cores its wrapper cannot use yet), or
+/// the wrapper not filing
 /// it again once it has the lock (it waits for ever).
 #[cfg(target_os = "linux")]
 #[test]
