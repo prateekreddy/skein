@@ -2368,8 +2368,11 @@ mod tests {
     /// agent guide tells it to put one there** (SKEIN-1336). A worktree beside the checkout is
     /// outside the directory Claude trusts, so every `cd` into it was reset.
     ///
+    /// The guide is the plugin's (`src/plugin/guide/box-guide.md`, SKEIN-1615), so its bullet is
+    /// read there.
+    ///
     /// What would make it fail: the kit not excluding `/.worktrees/` (`git status` lists the
-    /// worktree), or the guide's bullet dropped (the person's CLAUDE.md does not name the place).
+    /// worktree), or the guide's bullet dropped (the guide does not name the place).
     #[test]
     fn agents_worktrees_inside_the_checkout_stay_out_of_git_status() {
         if !have_jq() {
@@ -2396,7 +2399,7 @@ mod tests {
             "",
             "an agent's worktree is listed as a change to the checkout"
         );
-        let guide = fs::read_to_string(kit.home.join(".claude/CLAUDE.md")).unwrap();
+        let guide = include_str!("plugin/guide/box-guide.md");
         assert!(guide.contains("under `.worktrees/<name>`"), "{guide}");
     }
 
@@ -2852,11 +2855,11 @@ mod tests {
         }
     }
 
-    /// **Every `.claude` or `$HOME` path the guide skein writes into a box names is there, in both
-    /// layouts** (SKEIN-1050).
+    /// **Every `.claude` or `$HOME` path the box guide names is there, in both layouts**
+    /// (SKEIN-1050).
     ///
-    /// The guide is the kit's own output, read back from the runtime's instruction file after the
-    /// kit ran. A path is every backticked token starting `.claude`, `$HOME/` or the fleet root
+    /// The guide is the plugin's one source (`src/plugin/guide/box-guide.md`, SKEIN-1615), checked
+    /// against a box the kit has started. A path is every backticked token starting `.claude`, `$HOME/` or the fleet root
     /// every box is passed (`${SKEIN_FLEET_ROOT:-/boxes}/`, read as this fixture's); a bare `name/`
     /// after a backticked directory on the same line is read inside it, which is how the guide
     /// named the store's folders until SKEIN-1050 ("under `.claude`: `memory/` …"). Other paths,
@@ -2868,7 +2871,7 @@ mod tests {
     ///
     /// What would make it fail: the guide naming `.claude/mailbox/` or `.claude/memory/` again,
     /// which a repo that ships its own `.claude/` does not have (case 2); a path misspelt, in
-    /// either case; the guide not written at all ("names no path").
+    /// either case; the guide naming none of them ("names no path").
     #[test]
     fn every_path_the_agent_guide_names_exists_in_both_layouts() {
         if !have_jq() {
@@ -2879,12 +2882,11 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &*skein_home);
         env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
-        for (agent, file) in [("claude", ".claude/CLAUDE.md")] {
+        let guide = include_str!("plugin/guide/box-guide.md");
+        for agent in ["claude"] {
             for ships in [None, Some("{}\n")] {
                 let kit = KitBox::new(agent, ships);
                 kit.start();
-                let guide = fs::read_to_string(kit.home.join(file))
-                    .unwrap_or_else(|e| panic!("{agent} got no guide: {e}"));
                 let mut named = Vec::new();
                 for line in guide.lines() {
                     let mut dir: Option<&str> = None;

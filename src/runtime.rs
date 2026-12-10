@@ -306,7 +306,10 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     ("hooks/wake.ts", include_str!("plugin/hooks/wake.ts")),
     // What `hooks/guide.ts` puts in the system prompt (SKEIN-1365): the box guide, whose one
     // source this is (SKEIN-1615).
-    ("guide/box-guide.md", include_str!("plugin/guide/box-guide.md")),
+    (
+        "guide/box-guide.md",
+        include_str!("plugin/guide/box-guide.md"),
+    ),
 ];
 
 pub(crate) fn agent_session_name(name: &str, runtime: &str) -> String {
