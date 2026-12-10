@@ -241,6 +241,60 @@ await page.waitForTimeout(600);
   }
 }
 
+// --- a box that has not moved onto a new version says what holds it back (SKEIN-1680) ---------------
+//
+// `/api/fleet/versions` answered here with four running boxes behind Claude Code, each held by a
+// different reading, in the shape `fleet::versions::waiting` sends. What is under test is that the
+// pane draws one sentence a box, each the sentence for ITS reading, under the count.
+//
+// It waits for the rows with `until`, not for a fixed time: `loadVersions` draws after its fetch,
+// and a row read before that is the previous answer's.
+//
+// **What would make these fail**: the pane going back to one "moves when next idle" line for
+// every box (no `.behind-why` row arrives, and `until` says so); every row drawn with the first
+// box's reading, or the reading not handed to the wording (the sentences are not these four); the
+// names of the other processes dropped; the box that will never move by itself said as idle.
+{
+  const until = async (fn, arg, why) => {
+    try { await page.waitForFunction(fn, arg, { timeout: 5000 }); return true; }
+    catch { check(why, "it never happened", "it happened"); return false; }
+  };
+  const passed = { ok: true, at: 0, checks: [] };
+  const held = [
+    { name: "web-main", why: "turn", what: [] },
+    { name: "web-dev", why: "processes", what: ["node (pid 20)", "1 more"] },
+    { name: "web-old", why: "no-facts", what: [] },
+    { name: "web-rest", why: "idle", what: ["10"] },
+  ];
+  const view = { typescript: null, components: [
+    { component: "claude", kind: "agent-cli", current: "claude@2.1.302", previous: null, upstream: "2.1.302",
+      floor: "2.1.300", automatic: true, waiting_to_restart: held,
+      entries: [{ name: "claude@2.1.302", bytes: 0, boxes: [], tested: passed, current: true, previous: false, removable: false }] },
+  ] };
+  await page.route("**/api/fleet/versions", r => r.fulfill({ json: view }));
+  try {
+    await page.evaluate(() => { loadVersions(); });
+    const drawn = await until(n => document.querySelectorAll("#upd-versions .behind-why").length === n, held.length,
+      "the pane draws a row for each box that has not moved");
+    if (drawn) {
+      check("each box that has not moved says what holds it back, in its own sentence",
+        await page.$$eval("#upd-versions .behind-why", els => els.map(e => [e.dataset.box, e.textContent.trim()])), [
+          ["web-main", "web-main is in the middle of a turn. It moves once the turn is over."],
+          ["web-dev", "web-dev has something else running: node (pid 20), 1 more. It moves once that has stopped."],
+          ["web-old", "web-old will not move by itself: its session started before skein could tell a finished turn from one with a subagent still at work. Restart it once, and after that it moves when idle."],
+          ["web-rest", "web-rest is idle. It moves once it has stayed idle for 10 minutes."],
+        ]);
+      check("under the count of boxes still to move",
+        await page.$eval("#upd-versions .set-note.behind", e => e.firstChild.textContent.trim()).catch(() => ""),
+        "4 running boxes have not moved onto it yet.");
+      const seen = await page.locator("#upd-versions .behind-why").first().boundingBox({ timeout: 1500 }).catch(() => null);
+      check("and the sentences are on screen, not merely in the DOM", !!seen && seen.width > 0 && seen.height > 0, true);
+    }
+  } finally {
+    await page.unroute("**/api/fleet/versions");
+  }
+}
+
 // --- the TypeScript the mod's check runs: shown, and never rolled out (SKEIN-1396) ------------------
 //
 // The real server's `/api/fleet/versions` over the fixture fleet: first with no TypeScript in its

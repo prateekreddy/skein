@@ -5,12 +5,13 @@
 use super::*;
 
 /// Each component's current and previous version, every version the depot holds with its size,
-/// tests and users, and the running boxes still waiting to restart onto the current one. Beside them,
+/// tests and users, and the running boxes still waiting to restart onto the current one, each with
+/// what holds it back as the restart pass reads it now (`Live`, SKEIN-1680). Beside them,
 /// the TypeScript the mod is checked with, which is shown and never rolled out.
 pub(super) async fn api_versions() -> Json<serde_json::Value> {
     let found = tokio::task::spawn_blocking(|| {
         (
-            skein::fleet::versions::view(),
+            skein::fleet::versions::view(&Live),
             skein::fleet::versions::typescript_view(),
         )
     })

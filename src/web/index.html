@@ -11762,7 +11762,7 @@ const VERSIONS_WORDS = {
   upstream: v => `Newest on npm: ${v}.`,
   // SKEIN-1617: the committed version is the floor, and anything newer that passes rolls out by itself.
   floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
-  waiting: names => `${names.length === 1 ? "1 running box moves" : `${names.length} running boxes move`} onto it when next idle: ${names.join(", ")}.`,
+  // What holds each running box back is worded in cockpit/src/waiting.mjs (SKEIN-1680).
   rollout: "Roll out",
   remove: "Remove",
   confirmRollout: (c, e) => `Roll out ${e}? Boxes started from now run it. Running boxes keep their version until they are idle, then restart onto it with their conversation reopened.`,
@@ -11795,7 +11795,7 @@ function versionsHtml() {
       + esc(c.current ? VERSIONS_WORDS.current(c.component, c.current) : VERSIONS_WORDS.none(c.component))
       + (c.upstream ? ` ${esc(VERSIONS_WORDS.upstream(c.upstream))}` : "") + `</div>`;
     if (c.floor) html += `<div class="set-note upd-floor">${esc(VERSIONS_WORDS.floor(c.component, c.floor))}</div>`;
-    if (c.waiting_to_restart.length) html += `<div class="set-note behind">${esc(VERSIONS_WORDS.waiting(c.waiting_to_restart))}</div>`;
+    if (c.waiting_to_restart.length) html += `<div class="set-note behind">${esc(waitingCount(c.waiting_to_restart))}${c.waiting_to_restart.map(w => `<div class="behind-why" data-box="${esc(w.name)}">${esc(waitingReason(w))}</div>`).join("")}</div>`;
     for (const e of [...c.entries].reverse()) {
       const can = !c.automatic && !e.current && (c.kind !== "agent-cli" || e.tested?.ok);
       html += `<div class="set-row upd-version" style="${VERSION_ROW}"><code>${esc(e.name)}</code>`

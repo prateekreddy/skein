@@ -38,26 +38,86 @@ pub enum Idle {
     Unknown,
 }
 
+/// **What holds a box back**, one reading at a time: the reason behind every answer here that is
+/// not [`Idle::Idle`], kept apart so that it can be said to a person (SKEIN-1680, the Update
+/// pane's "why has this box not moved"). [`Idle`] is this with the detail folded away
+/// (`From<Held>`), so the rule is still spelled once: [`idle`], [`unattended`] and [`truly`] each
+/// ask the function that answers in this type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// The engine's facts say the turn has not ended.
+    Turn,
+    /// The engine's facts say a question is open to the person in the session.
+    Asking,
+    /// The engine's facts say this many subagents still run.
+    Subagents(u32),
+    /// The engine's state is this, and it is not `waiting`: `working`, `needs-input`, ...
+    State(String),
+    /// At its prompt by its state, and its mod writes no turn facts (or could not count its
+    /// agents): a session started before the mod that writes them. Never idle by itself.
+    NoFacts,
+    /// The engine says nothing, went quiet, or the box's process is not up.
+    NotReporting,
+    /// Something the box asked of the owner through skein waits for an answer.
+    Owner,
+    /// What the box asked of the owner could not be read.
+    OwnerUnread,
+    /// Processes of the box that are not its agent's, as [`others`] names them.
+    Running(Vec<String>),
+    /// The box's processes could not be read.
+    ProcessesUnread,
+}
+
+impl From<Held> for Idle {
+    fn from(h: Held) -> Idle {
+        match h {
+            Held::Turn => Idle::Busy("turn".into()),
+            Held::Asking => Idle::Busy("asking".into()),
+            Held::Subagents(_) => Idle::Busy("subagents".into()),
+            Held::State(s) => Idle::Busy(s),
+            Held::Owner => Idle::Busy("waiting on the owner".into()),
+            Held::Running(found) => Idle::Busy(format!("running {}", found.join(", "))),
+            Held::NoFacts | Held::NotReporting | Held::OwnerUnread | Held::ProcessesUnread => {
+                Idle::Unknown
+            }
+        }
+    }
+}
+
+fn answer(held: Option<Held>) -> Idle {
+    held.map_or(Idle::Idle, Idle::from)
+}
+
+/// What the engine's own facts hold a box back on, or `None` when they say it is at rest.
+fn held_by_facts(e: &ExactTurn) -> Option<Held> {
+    if !e.turn_complete {
+        Some(Held::Turn)
+    } else if e.open_asks > 0 {
+        Some(Held::Asking)
+    } else if e.running_subagents > 0 {
+        Some(Held::Subagents(e.running_subagents))
+    } else {
+        None
+    }
+}
+
+/// What the engine's state alone holds a box back on: anything but `waiting`.
+fn held_by_state(state: &str) -> Option<Held> {
+    match state {
+        "waiting" => None,
+        "" | "unknown" | "stale" | "not-reporting" => Some(Held::NotReporting),
+        other => Some(Held::State(other.to_string())),
+    }
+}
+
 /// **The one reader.** `exact` when the box's engine supplied it; otherwise `state`, the box's turn
 /// state as its engine gives it, with `stale` for a box that is not running and `unknown` for one
 /// whose engine says nothing.
 pub fn idle(exact: Option<&ExactTurn>, state: &str) -> Idle {
-    if let Some(e) = exact {
-        return if !e.turn_complete {
-            Idle::Busy("turn".into())
-        } else if e.open_asks > 0 {
-            Idle::Busy("asking".into())
-        } else if e.running_subagents > 0 {
-            Idle::Busy("subagents".into())
-        } else {
-            Idle::Idle
-        };
-    }
-    match state {
-        "waiting" => Idle::Idle,
-        "" | "unknown" | "stale" | "not-reporting" => Idle::Unknown,
-        other => Idle::Busy(other.to_string()),
-    }
+    answer(match exact {
+        Some(e) => held_by_facts(e),
+        None => held_by_state(state),
+    })
 }
 
 /// **The turn, as an act nobody is watching may read it** (SKEIN-1654): `state` must say the box
@@ -67,10 +127,15 @@ pub fn idle(exact: Option<&ExactTurn>, state: &str) -> Idle {
 /// `state` is never overruled towards idle, since it alone knows the box's process is up
 /// (`board::engine_state`).
 pub fn unattended(exact: Option<&ExactTurn>, state: &str) -> Idle {
-    match (idle(None, state), exact) {
-        (Idle::Idle, Some(_)) => idle(exact, state),
-        (Idle::Idle, None) => Idle::Unknown,
-        (other, _) => other,
+    answer(unattended_held(exact, state))
+}
+
+/// [`unattended`], with the reason kept: `None` is a turn an unattended act may read as over.
+pub fn unattended_held(exact: Option<&ExactTurn>, state: &str) -> Option<Held> {
+    match (held_by_state(state), exact) {
+        (None, Some(e)) => held_by_facts(e),
+        (None, None) => Some(Held::NoFacts),
+        (held, _) => held,
     }
 }
 
@@ -92,19 +157,29 @@ pub fn truly(
     owner: Result<bool, String>,
     running: Result<Vec<String>, String>,
 ) -> Idle {
-    match unattended(exact, state) {
-        Idle::Idle => {}
-        other => return other,
+    answer(truly_held(exact, state, owner, running))
+}
+
+/// [`truly`], with the reason kept: the first of the three readings that holds the act back, in
+/// the order [`truly`] names them, or `None` for a box that is truly idle.
+pub fn truly_held(
+    exact: Option<&ExactTurn>,
+    state: &str,
+    owner: Result<bool, String>,
+    running: Result<Vec<String>, String>,
+) -> Option<Held> {
+    if let Some(held) = unattended_held(exact, state) {
+        return Some(held);
     }
     match owner {
         Ok(false) => {}
-        Ok(true) => return Idle::Busy("waiting on the owner".into()),
-        Err(_) => return Idle::Unknown,
+        Ok(true) => return Some(Held::Owner),
+        Err(_) => return Some(Held::OwnerUnread),
     }
     match running {
-        Ok(found) if found.is_empty() => Idle::Idle,
-        Ok(found) => Idle::Busy(format!("running {}", found.join(", "))),
-        Err(_) => Idle::Unknown,
+        Ok(found) if found.is_empty() => None,
+        Ok(found) => Some(Held::Running(found)),
+        Err(_) => Some(Held::ProcessesUnread),
     }
 }
 
@@ -307,6 +382,74 @@ mod tests {
         assert_eq!(
             truly(done, "waiting", Ok(false), Err("no table".into())),
             Idle::Unknown
+        );
+    }
+
+    /// **Each reading that holds a box back keeps its own reason, in the order the readings are
+    /// made** (SKEIN-1680): what the Update pane says of a box that has not moved.
+    ///
+    /// What would make it fail: folding two reasons into one (a session with no facts and one
+    /// that went quiet both read "not known", and only the first is cured by a restart); losing
+    /// the count of subagents or the names of the processes; a later reading named while an
+    /// earlier one holds (the processes of a box that is mid-turn).
+    #[test]
+    fn what_holds_a_box_back_is_kept_reading_by_reading() {
+        let done = Some(&DONE);
+        let node = || Ok(vec!["node (pid 7)".to_string()]);
+        let none = || Ok(vec![]);
+        let held = truly_held;
+        assert_eq!(held(done, "waiting", Ok(false), none()), None);
+        let mid = ExactTurn {
+            turn_complete: false,
+            ..DONE
+        };
+        assert_eq!(
+            held(Some(&mid), "waiting", Ok(true), node()),
+            Some(Held::Turn)
+        );
+        let ask = ExactTurn {
+            open_asks: 1,
+            ..DONE
+        };
+        assert_eq!(
+            held(Some(&ask), "waiting", Ok(false), none()),
+            Some(Held::Asking)
+        );
+        let subs = ExactTurn {
+            running_subagents: 2,
+            ..DONE
+        };
+        assert_eq!(
+            held(Some(&subs), "waiting", Ok(false), none()),
+            Some(Held::Subagents(2))
+        );
+        assert_eq!(
+            held(done, "working", Ok(true), node()),
+            Some(Held::State("working".into()))
+        );
+        assert_eq!(
+            held(None, "waiting", Ok(false), none()),
+            Some(Held::NoFacts)
+        );
+        for quiet in ["", "unknown", "stale", "not-reporting"] {
+            assert_eq!(
+                held(None, quiet, Ok(false), none()),
+                Some(Held::NotReporting),
+                "{quiet:?}"
+            );
+        }
+        assert_eq!(held(done, "waiting", Ok(true), node()), Some(Held::Owner));
+        assert_eq!(
+            held(done, "waiting", Err("no".into()), node()),
+            Some(Held::OwnerUnread)
+        );
+        assert_eq!(
+            held(done, "waiting", Ok(false), node()),
+            Some(Held::Running(vec!["node (pid 7)".into()]))
+        );
+        assert_eq!(
+            held(done, "waiting", Ok(false), Err("no".into())),
+            Some(Held::ProcessesUnread)
         );
     }
 
