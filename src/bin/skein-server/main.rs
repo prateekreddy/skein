@@ -367,6 +367,14 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                 for said in skein::gitgate::recheck_unchecked() {
                     eprintln!("skein: {said}");
                 }
+                // And one GitHub turned down is asked again, one request each and less often the
+                // longer it goes on refusing, so authorising it for an organisation's single
+                // sign-on on GitHub clears its line without the token being pasted again
+                // (SKEIN-1688). After the check above, so a token it has just turned down waits a
+                // tick.
+                for said in skein::gitgate::recheck_turned_down() {
+                    eprintln!("skein: {said}");
+                }
                 // And every stored token is asked what else it can push to, so a token made for
                 // "All repositories", or widened on GitHub since, is shown on its card as one.
                 for said in skein::gitgate::recheck_reach() {

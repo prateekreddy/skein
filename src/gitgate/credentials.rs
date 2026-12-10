@@ -64,7 +64,8 @@ pub struct WriteCredential {
     pub unchecked: String,
     /// What GitHub said when it was asked later, about a token saved [`unchecked`], and turned it
     /// down. A token GitHub turns down while it is being saved is never saved, so only the later
-    /// check can set this; storing a new token clears it.
+    /// check can set this; storing a new token clears it, and so does GitHub accepting this one
+    /// when the tick asks again ([`recheck_turned_down`]).
     ///
     /// [`unchecked`]: WriteCredential::unchecked
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -110,6 +111,20 @@ pub struct WriteCredential {
     /// [`sso_url`]: WriteCredential::sso_url
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sso_asked: String,
+    /// How many times running the tick has asked GitHub again about this token since it was
+    /// turned down, and been refused each time ([`recheck_turned_down`]). The wait before the next
+    /// ask grows with it ([`ask_again_after`]); a new refusal, an acceptance or a replaced token
+    /// starts it again from nothing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub refused_asks: u32,
+    /// When GitHub last turned this token down, RFC 3339: on the check that first did, and on each
+    /// ask again that it went on doing so. Empty for a token that is not turned down.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refused_asked: String,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl WriteCredential {
@@ -604,7 +619,10 @@ enum Answer {
 ///
 /// Beside the answer, what GitHub put in the headers of the same reply and nowhere else
 /// ([`Heard`]): no request is made for either.
-fn ask_before_saving(token: &Secret, slug: &str) -> (Answer, Heard) {
+///
+/// `reads` asks the two read permissions too ([`missing_reads`]) when the token pushes; without
+/// it, this is one request and no more, and a token that pushes is answered as one that reads.
+fn ask_before_saving(token: &Secret, slug: &str, reads: bool) -> (Answer, Heard) {
     let path = crate::github::repo_path(slug);
     let within = std::time::Duration::from_secs(15);
     match crate::github::get_json_or_refusal(&path, token, within) {
@@ -614,6 +632,7 @@ fn ask_before_saving(token: &Secret, slug: &str) -> (Answer, Heard) {
                 sso_url: None,
             };
             let answer = match v.pointer("/permissions/push").and_then(|p| p.as_bool()) {
+                Some(true) if !reads => Answer::Pushes(Vec::new()),
                 Some(true) => Answer::Pushes(missing_reads(
                     token,
                     slug,
@@ -712,7 +731,7 @@ struct Answers {
 fn ask_all(token: &Secret, slugs: &[String]) -> Answers {
     let mut out = Answers::default();
     for slug in slugs {
-        let (answer, heard) = ask_before_saving(token, slug);
+        let (answer, heard) = ask_before_saving(token, slug, true);
         out.expires = out.expires.or(heard.expires);
         out.sso_url = out.sso_url.or(heard.sso_url);
         match answer {
@@ -1183,6 +1202,8 @@ pub fn mark_checked(id: &str, checked: &Checked) -> Result<(), String> {
             c.expiry_asked = checked.expiry_asked.clone();
             c.sso_url.clear();
             c.sso_asked.clear();
+            c.refused_asks = 0;
+            c.refused_asked.clear();
         }
         Ok(())
     })
@@ -1217,27 +1238,8 @@ pub fn recheck_unchecked() -> Vec<String> {
             continue;
         };
         let answers = ask_all(&token, &c.repos);
-        let turned_down: Vec<&str> = answers
-            .turned_down
-            .iter()
-            .map(|(_, w)| w.as_str())
-            .collect();
-        let turned_down = turned_down.join("; ");
-        let unchecked = match turned_down.is_empty() {
-            true => answers.not_asked.join("; "),
-            false => String::new(),
-        };
-        let cannot_read = answers.cannot_read.join("; ");
+        let filed = Filed::from(&answers);
         let all_answered = answers.turned_down.is_empty() && answers.not_asked.is_empty();
-        // The address is kept with the refusal it came with, and goes when the refusal does.
-        let sso_url = match turned_down.is_empty() {
-            true => String::new(),
-            false => answers.sso_url.clone().unwrap_or_default(),
-        };
-        let sso_asked = match sso_url.is_empty() {
-            true => String::new(),
-            false => asked_now(),
-        };
         let wrote = update_credentials(|all: &mut Vec<WriteCredential>| {
             // Told by when the file was written and what the entry still says, rather than by
             // comparing tokens, so the bytes never leave their type here.
@@ -1250,13 +1252,9 @@ pub fn recheck_unchecked() -> Vec<String> {
                 .filter(|_| same)
             {
                 if was_unchecked {
-                    entry.unchecked = unchecked.clone();
-                    entry.turned_down = turned_down.clone();
-                    entry.cannot_read = cannot_read.clone();
-                    entry.sso_url = sso_url.clone();
-                    entry.sso_asked = sso_asked.clone();
+                    filed.onto(entry);
                 } else if all_answered {
-                    entry.cannot_read = cannot_read.clone();
+                    entry.cannot_read = filed.cannot_read.clone();
                 }
                 if let Some(when) = answers.expires.as_ref().filter(|w| !w.trim().is_empty()) {
                     entry.expires = when.clone();
@@ -1267,11 +1265,197 @@ pub fn recheck_unchecked() -> Vec<String> {
         });
         if let Err(why) = wrote {
             said.push(format!("the token {} uses: {why}", repos_phrase(&c.repos)));
-        } else if was_unchecked && !turned_down.is_empty() {
+        } else if was_unchecked && !filed.turned_down.is_empty() {
             said.push(format!(
-                "the token {} uses: {turned_down}",
-                repos_phrase(&c.repos)
+                "the token {} uses: {}",
+                repos_phrase(&c.repos),
+                filed.turned_down
             ));
+        }
+    }
+    said
+}
+
+/// What a whole check of a stored token ([`ask_all`]) comes to on its entry, worked out before the
+/// list is locked: turned down, or unchecked, or neither, with what it cannot read.
+struct Filed {
+    unchecked: String,
+    turned_down: String,
+    cannot_read: String,
+    sso_url: String,
+    /// When GitHub said what it said, for `sso_asked` and `refused_asked`.
+    asked: String,
+}
+
+impl Filed {
+    fn from(answers: &Answers) -> Filed {
+        let turned_down: Vec<&str> = answers
+            .turned_down
+            .iter()
+            .map(|(_, w)| w.as_str())
+            .collect();
+        let turned_down = turned_down.join("; ");
+        Filed {
+            unchecked: match turned_down.is_empty() {
+                true => answers.not_asked.join("; "),
+                false => String::new(),
+            },
+            cannot_read: answers.cannot_read.join("; "),
+            // The address is kept with the refusal it came with, and goes when the refusal does.
+            sso_url: match turned_down.is_empty() {
+                true => String::new(),
+                false => answers.sso_url.clone().unwrap_or_default(),
+            },
+            turned_down,
+            asked: asked_now(),
+        }
+    }
+
+    /// Write it onto `entry`. A refusal that is the one the entry had already is asked about again
+    /// on the same wait as before; any other starts the waiting from nothing.
+    fn onto(&self, entry: &mut WriteCredential) {
+        let same_refusal = !self.turned_down.is_empty() && entry.turned_down == self.turned_down;
+        entry.refused_asks = match same_refusal {
+            true => entry.refused_asks.saturating_add(1),
+            false => 0,
+        };
+        entry.refused_asked = match self.turned_down.is_empty() {
+            true => String::new(),
+            false => self.asked.clone(),
+        };
+        entry.unchecked = self.unchecked.clone();
+        entry.turned_down = self.turned_down.clone();
+        entry.cannot_read = self.cannot_read.clone();
+        entry.sso_url = self.sso_url.clone();
+        entry.sso_asked = match self.sso_url.is_empty() {
+            true => String::new(),
+            false => self.asked.clone(),
+        };
+    }
+}
+
+/// How long after GitHub last turned a token down [`recheck_turned_down`] waits before asking
+/// again, when it has asked `asks` times running and been refused each time: one tick, twenty
+/// minutes, for the first three, so a token authorised within the hour GitHub's single sign-on
+/// link lasts clears on the tick after; then twice the wait before it, from forty minutes, to at
+/// most six hours.
+fn ask_again_after(asks: u32) -> std::time::Duration {
+    const TICK: u64 = 20 * 60;
+    const MOST: u64 = 6 * 60 * 60;
+    let wait = match asks {
+        0..=2 => TICK,
+        n => TICK.saturating_mul(1 << (n - 2).min(16)),
+    };
+    std::time::Duration::from_secs(wait.min(MOST))
+}
+
+/// Whether `c`, turned down, is due to be asked about again at `now` ([`ask_again_after`]). Two
+/// minutes are allowed for the tick's own work, so a token last asked a tick ago is due on this
+/// one. A time that cannot be read, or none, is due.
+fn ask_again_due(c: &WriteCredential, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let Ok(last) = chrono::DateTime::parse_from_rfc3339(&c.refused_asked) else {
+        return true;
+    };
+    let wait = chrono::Duration::from_std(ask_again_after(c.refused_asks))
+        .unwrap_or(chrono::Duration::MAX);
+    now.signed_duration_since(last) + chrono::Duration::minutes(2) >= wait
+}
+
+/// The repository to ask about again for a token GitHub turned down: the first one its refusal
+/// names, in the words [`ask_before_saving`] writes, or the first it is ticked for when the
+/// refusal names none of them.
+fn refused_repo(c: &WriteCredential) -> Option<&str> {
+    c.repos
+        .iter()
+        .find(|s| {
+            c.turned_down.contains(&format!("rejected it for {s} ("))
+                || c.turned_down
+                    .contains(&format!("it can read {s} but not push"))
+        })
+        .or(c.repos.first())
+        .map(String::as_str)
+}
+
+/// **Ask GitHub again about every token it turned down**, the server's twenty-minute tick after
+/// [`recheck_unchecked`] (SKEIN-1688). A token refused for an organisation's single sign-on is
+/// authorised on GitHub, not in skein, so nothing the owner does here would otherwise tell skein
+/// to ask; without this its line went on saying it was refused until the same token was pasted
+/// again.
+///
+/// **Bounded: one request per refused token per tick, and fewer as GitHub goes on refusing it.**
+/// The one request is the repository its refusal names, asked whether the token can push there
+/// and nothing else. Still refused: counted, and asked again after [`ask_again_after`] — every
+/// tick for the first hour, then forty minutes, eighty, and so on to six hours — with a fresh
+/// single sign-on address put in place of the old one, which stops working within the hour.
+/// Accepted: the token is checked whole, as one being saved is, about every repository it is
+/// ticked for, once; what that finds replaces the refusal, and the address goes with it. GitHub
+/// out of reach: nothing is written, and it is asked on the next tick.
+///
+/// Written only if the token file and the refusal are still the ones asked about, as
+/// [`recheck_unchecked`] does. Returns a sentence for each token GitHub accepts again, and for each
+/// entry that could not be written.
+pub fn recheck_turned_down() -> Vec<String> {
+    let now = chrono::Utc::now();
+    let mut said = Vec::new();
+    for c in write_credentials().into_iter().filter(|c| {
+        c.problem().is_none()
+            && !c.turned_down.is_empty()
+            && c.unchecked.is_empty()
+            && ask_again_due(c, now)
+    }) {
+        let Some(slug) = refused_repo(&c).map(str::to_string) else {
+            continue;
+        };
+        let path = credential_token_path(&c.id);
+        let written = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let asked_about = written(&path);
+        let Some(token) = crate::secret::read(&path).ok().flatten() else {
+            continue;
+        };
+        let (answer, heard) = ask_before_saving(&token, &slug, false);
+        let whole = match answer {
+            Answer::NotAsked(_) => continue,
+            Answer::TurnedDown(_) => None,
+            Answer::Pushes(_) => Some(ask_all(&token, &c.repos)),
+        };
+        let filed = whole.as_ref().map(Filed::from);
+        let asked = asked_now();
+        let wrote = update_credentials(|all: &mut Vec<WriteCredential>| {
+            let same = asked_about.is_some() && written(&path) == asked_about;
+            if let Some(entry) = all
+                .iter_mut()
+                .find(|e| e.id == c.id && e.turned_down == c.turned_down && e.unchecked.is_empty())
+                .filter(|_| same)
+            {
+                match (&filed, &whole) {
+                    (Some(filed), Some(answers)) => {
+                        filed.onto(entry);
+                        if let Some(when) =
+                            answers.expires.as_ref().filter(|w| !w.trim().is_empty())
+                        {
+                            entry.expires = when.clone();
+                            entry.expiry_asked = filed.asked.clone();
+                        }
+                    }
+                    _ => {
+                        entry.refused_asks = entry.refused_asks.saturating_add(1);
+                        entry.refused_asked = asked.clone();
+                        if let Some(url) = heard.sso_url.as_ref().filter(|u| !u.is_empty()) {
+                            entry.sso_url = url.clone();
+                            entry.sso_asked = asked.clone();
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+        match (wrote, &filed) {
+            (Err(why), _) => said.push(format!("the token {} uses: {why}", repos_phrase(&c.repos))),
+            (Ok(()), Some(filed)) if filed.turned_down.is_empty() => said.push(format!(
+                "the token {} uses: GitHub accepts it again for {slug}",
+                repos_phrase(&c.repos)
+            )),
+            _ => {}
         }
     }
     said
@@ -3324,6 +3508,181 @@ mod tests {
                 after.sso_asked.as_str()
             ),
             ("", "", "")
+        );
+    }
+
+    /// **A token GitHub turned down for single sign-on is asked about again on the tick, one
+    /// request at a time, and its line clears when GitHub accepts it, with no token stored again**
+    /// (SKEIN-1688).
+    ///
+    /// Turned down on the tick that checks a token saved unchecked, it is not asked again on that
+    /// tick. A tick later it is asked once, about the repository its refusal names and nothing
+    /// else, and a fresh address replaces the stale one. GitHub out of reach writes nothing. Once
+    /// GitHub accepts it, the refusal, its address and its count go, and the token file is the one
+    /// that was there.
+    ///
+    /// What fails it: the tick not asking a turned-down token at all (the address never moves to
+    /// the second one); asking on the tick that turned it down (`/repos/acme/api` is asked at
+    /// once); asking a repository the refusal does not name (the one request is not
+    /// `/repos/acme/api` alone); a 503 counted as a refusal (`refused_asks` moves); the
+    /// acceptance leaving `turned_down` or `sso_url` behind.
+    #[test]
+    fn a_token_turned_down_for_single_sign_on_is_asked_again_and_cleared_when_github_accepts_it() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        const SAML: &str = r#"{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}"#;
+        const FIRST: &str =
+            "https://github.com/orgs/acme/sso?authorization_request=skein-test-first";
+        const FRESH: &str =
+            "https://github.com/orgs/acme/sso?authorization_request=skein-test-fresh";
+        let refusing = |url: &str| -> Route {
+            (
+                "/repos/acme/api".into(),
+                403,
+                SAML.into(),
+                format!("X-GitHub-SSO: required; url={url}\r\n"),
+            )
+        };
+        let pushes = r#"{"permissions":{"push":true},"default_branch":"main"}"#;
+        let github = Github::start(vec![
+            route("/repos/a/one", 200, pushes),
+            route("/repos/a/one/commits/main/check-runs", 200, "{}"),
+            route("/repos/a/one/actions/runs", 200, "{}"),
+            route(
+                "/repos/acme/api",
+                503,
+                r#"{"message":"Service Unavailable"}"#,
+            ),
+        ]);
+        pinned(&mut env, &home, &github.url);
+        let set = |r: Route| {
+            let mut routes = github.routes.lock().unwrap();
+            routes.retain(|(p, ..)| *p != r.0);
+            routes.push(r);
+        };
+        // Saved while GitHub could not be asked about acme/api, for a/one and acme/api both.
+        let both = ["a/one".to_string(), "acme/api".to_string()];
+        let checked = check_new_token("skein-test-sso-token", &both, "").unwrap();
+        assert!(!checked.unchecked.is_empty(), "{checked:?}");
+        set_write_credential_under(None, "both", "both", &both).unwrap();
+        mark_checked("both", &checked).unwrap();
+        set_credential_token("both", "skein-test-sso-token").unwrap();
+        let file = credential_token_path("both");
+        let written = || std::fs::metadata(&file).unwrap().modified().unwrap();
+        let token_written = written();
+
+        // The tick that turns it down.
+        set(refusing(FIRST));
+        recheck_unchecked();
+        let refused = stored("both");
+        assert!(
+            refused.turned_down.contains("SAML enforcement"),
+            "{refused:?}"
+        );
+        assert_eq!(refused.sso_url, FIRST);
+        assert_eq!(refused.refused_asks, 0);
+        let asked_since = |before: usize| github.asked()[before..].to_vec();
+        let before = github.asked().len();
+        assert!(recheck_turned_down().is_empty());
+        assert!(
+            asked_since(before).is_empty(),
+            "asked again on the tick that turned it down: {:?}",
+            asked_since(before)
+        );
+
+        let a_tick_ago = || {
+            update_credentials(|all: &mut Vec<WriteCredential>| {
+                for e in all.iter_mut().filter(|e| e.id == "both") {
+                    e.refused_asked = (chrono::Utc::now() - chrono::Duration::minutes(20))
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                }
+                Ok(())
+            })
+            .unwrap()
+        };
+
+        // A tick later, still refused: one request, a fresh address, counted.
+        a_tick_ago();
+        set(refusing(FRESH));
+        let before = github.asked().len();
+        assert!(recheck_turned_down().is_empty());
+        assert_eq!(asked_since(before), ["/repos/acme/api"]);
+        let again = stored("both");
+        assert_eq!(
+            (again.sso_url.as_str(), again.refused_asks),
+            (FRESH, 1),
+            "{again:?}"
+        );
+        assert_eq!(again.turned_down, refused.turned_down);
+
+        // Out of reach: nothing is written.
+        a_tick_ago();
+        let backdated = stored("both").refused_asked;
+        set(route(
+            "/repos/acme/api",
+            503,
+            r#"{"message":"Service Unavailable"}"#,
+        ));
+        recheck_turned_down();
+        let unasked = stored("both");
+        assert_eq!(
+            (unasked.refused_asks, unasked.refused_asked.as_str()),
+            (1, backdated.as_str())
+        );
+
+        // Authorised on GitHub: accepted, and the line clears with no token pasted.
+        set(route("/repos/acme/api", 200, pushes));
+        let said = recheck_turned_down();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("accepts it again for acme/api"),
+            "{said:?}"
+        );
+        let clear = stored("both");
+        assert_eq!(
+            (
+                clear.turned_down.as_str(),
+                clear.sso_url.as_str(),
+                clear.sso_asked.as_str(),
+                clear.unchecked.as_str(),
+                clear.refused_asks,
+                clear.refused_asked.as_str(),
+            ),
+            ("", "", "", "", 0, ""),
+            "{clear:?}"
+        );
+        assert_eq!(written(), token_written, "a token was stored again");
+    }
+
+    /// **The wait before asking a refused token again is a tick for the first hour, then doubles
+    /// from forty minutes to six hours** (SKEIN-1688), and a token last asked a tick ago is due
+    /// on this tick though the tick's own work made it a little less than twenty minutes.
+    ///
+    /// What fails it: any other schedule in `ask_again_after`; the two minutes allowed for the
+    /// tick's work dropped (a token asked nineteen minutes ago is not due).
+    #[test]
+    fn a_refused_token_is_asked_every_tick_for_an_hour_and_then_less_often() {
+        let min = |m: u64| std::time::Duration::from_secs(m * 60);
+        let waits: Vec<_> = [0, 1, 2, 3, 4, 5, 6, 7, 40].map(ask_again_after).to_vec();
+        assert_eq!(
+            waits,
+            [20, 20, 20, 40, 80, 160, 320, 360, 360].map(min).to_vec()
+        );
+        let now = chrono::Utc::now();
+        let ago = |asks: u32, m: i64| WriteCredential {
+            refused_asks: asks,
+            refused_asked: (now - chrono::Duration::minutes(m)).to_rfc3339(),
+            ..Default::default()
+        };
+        assert!(ask_again_due(&ago(0, 19), now));
+        assert!(!ask_again_due(&ago(0, 10), now));
+        assert!(ask_again_due(&ago(3, 39), now));
+        assert!(!ask_again_due(&ago(3, 21), now));
+        assert!(!ask_again_due(&ago(9, 300), now));
+        assert!(ask_again_due(&ago(9, 360), now));
+        assert!(
+            ask_again_due(&WriteCredential::default(), now),
+            "never asked"
         );
     }
 }

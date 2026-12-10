@@ -775,3 +775,107 @@ fn an_sso_address_that_is_not_on_github_is_not_served() {
         ]
     );
 }
+
+/// A GitHub that lets any token push to `acme/api` and has nothing else. Never the real one.
+fn accepting_github() -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let url = head.split_whitespace().nth(1).unwrap_or("");
+            let (status, body) = match url.split('?').next().unwrap_or("") {
+                "/repos/acme/api" => (200, r#"{"permissions":{"push":true}}"#),
+                _ => (404, r#"{"message":"Not Found"}"#),
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// **A token GitHub turned down for single sign-on, and authorised on GitHub since, is served
+/// cleared after the server's own tick, with nothing pressed** (SKEIN-1688).
+///
+/// What makes this fail: the tick not calling `gitgate::recheck_turned_down` (the wait runs out
+/// with the refusal and its address still served).
+#[test]
+fn a_refused_token_authorised_on_github_is_served_cleared_after_the_tick() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = token_home("refused-again");
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[
+            {"id":"work","label":"work","repos":["acme/api"],"kind":"fine_grained",
+             "turned_down":"GitHub rejected it for acme/api (403: Resource protected by organization SAML enforcement.)",
+             "sso_url":"https://github.com/orgs/acme/sso?authorization_request=skein-test-request","sso_asked":"2026-12-01T00:00:00Z"}]}]}"#,
+    )
+    .unwrap();
+    let pats = home.join("github-pats");
+    std::fs::create_dir_all(&pats).unwrap();
+    let token = pats.join("work");
+    std::fs::write(&token, "skein-test-work-token").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_GITHUB_API", accepting_github())
+            .env_remove("SKEIN_SHARED")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+
+    let work = || -> (serde_json::Value, String) {
+        let (st, raw) = http_get(&addr, "/api/fleet/git-grants");
+        assert_eq!(st, 200, "{raw}");
+        let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        let all: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+        let found = all["credentials"]
+            .as_array()
+            .and_then(|list| list.iter().find(|c| c["id"] == "work"))
+            .cloned()
+            .unwrap_or_default();
+        (found, body)
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (served, body) = loop {
+        let (served, body) = work();
+        if served["turned_down"] == "" || Instant::now() > deadline {
+            break (served, body);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(
+        (
+            &served["turned_down"],
+            &served["sso_url"],
+            &served["sso_asked"]
+        ),
+        (
+            &serde_json::json!(""),
+            &serde_json::json!(""),
+            &serde_json::json!("")
+        ),
+        "{served}"
+    );
+    assert_eq!(served["repos"], serde_json::json!(["acme/api"]));
+    assert!(
+        !body.contains("skein-test-work-token"),
+        "a token was served"
+    );
+}
