@@ -754,6 +754,26 @@ await check("and the box ends up on the board", async () => {
   throw new Error(`the first box never appeared (${waited}).\n--- terminal ---\n${pane}\n--- recorded ---\n${why}\n--- placed ---\n${placed}\n--- listed now ---\n${JSON.stringify(now.map(b => b.name))}\n--- last sbx calls ---\n${calls}`);
 });
 
+// The box's place record, waited for. **Listed is not placed**: the board lists a box from the
+// moment its start is recorded (`starts/<box>.starting`, which shows a start in progress), and the
+// place record is written later in that start. The two checks below read the record, and read
+// straight after the board listed the box they found nothing there under load (gates run f0562589,
+// ENOENT on places/my-project-main.json). Bounded by the same 60 seconds as the check above, and a
+// recorded start failure ends the wait with its own words.
+async function placeRecord() {
+  const rec = path.join(fx.root, "home", "places", "my-project-main.json");
+  const starts = path.join(fx.root, "home", "starts", "my-project-main.err");
+  for (const deadline = Date.now() + 60_000; Date.now() < deadline; ) {
+    if (fs.existsSync(rec)) {
+      try { return JSON.parse(fs.readFileSync(rec, "utf8")); } catch { /* mid-write: read again */ }
+    }
+    if (fs.existsSync(starts))
+      throw new Error(`the box was never placed; its start recorded:\n${fs.readFileSync(starts, "utf8")}`);
+    await settle(250);
+  }
+  throw new Error("the box was listed but never placed: no places/my-project-main.json within 60s");
+}
+
 // **The create terminal ends attached to the box's agent session, as a tmux client of it**
 // (SKEIN-1310). The launch is `skein start <box> --attach`, and the attach is a `tmux
 // attach-session` drawing on the pane in the page. It used to inherit the server's own `TERM`, and
@@ -766,7 +786,7 @@ await check("and the box ends up on the board", async () => {
 // having happened, and the terminal it names is the one the server handed it. The suite pins the
 // server's `TERM` to `dumb` above, so an inherited one fails here on every machine and not only in CI.
 await check("the create terminal attaches to the box's session, whatever TERM the server has", async () => {
-  const rec = JSON.parse(fs.readFileSync(path.join(fx.root, "home", "places", "my-project-main.json"), "utf8"));
+  const rec = await placeRecord();
   const starts = path.join(fx.root, "home", "starts", "my-project-main.err");
   const said = () => page.evaluate(() => {
     const s = sessions.get("my-project-main");
@@ -804,7 +824,7 @@ await check("the create terminal attaches to the box's session, whatever TERM th
 // (`fixtureHome`), on any machine — on one with a real CLI the pane shows that CLI instead, and on
 // one without, the "not installed" line.
 await check("the box's agent session runs the fixture's stand-in, not whatever agent CLI this machine has", async () => {
-  const rec = JSON.parse(fs.readFileSync(path.join(fx.root, "home", "places", "my-project-main.json"), "utf8"));
+  const rec = await placeRecord();
   const panes = () => {
     const ids = spawnSync("tmux", ["-S", rec.sock, "list-panes", "-a", "-F", "#{pane_id}"], { encoding: "utf8" });
     return (ids.stdout || "").split("\n").filter(Boolean).map(id =>
