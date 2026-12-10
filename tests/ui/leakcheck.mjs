@@ -1191,8 +1191,8 @@ const TMUX_ENV = which => ({
 });
 // The measured shape, variable for variable: the lane it belongs to in `PWD`, this worktree left
 // behind in `OLDPWD`, and nothing else naming either. It stands in the lane because that is where
-// the tmux measured for SKEIN-990 stood — `tmux new-session` takes no `-c` (`src/registry.rs:39`),
-// so a server keeps the cwd of the suite that started it.
+// the tmux measured for SKEIN-990 stood — `tmux new-session` takes no `-c` (`locate_registry` in
+// `src/registry.rs`), so a server keeps the cwd of the suite that started it.
 const theirs = await startTmux("theirs",
   { ...TMUX_ENV("theirs"), PWD: LANE, OLDPWD: worktree || "/nonexistent-worktree" }, LANE);
 const inflight = await startTmux("inflight",

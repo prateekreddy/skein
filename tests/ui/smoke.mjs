@@ -1034,7 +1034,7 @@ console.log("\nfleet gauges");
   }));
 
   // Redraw from a known answer and WAIT for the NEW render, rather than sleeping and hoping:
-  // `loadResources` does not return its own promise (`src/web/index.html:11390` — the `fetch` there
+  // `loadResources` does not return its own promise (`src/web/app/boot.js` — the `fetch` there
   // is not returned), so `page.evaluate` resolves the moment the request is sent and the DOM lands
   // a tick later.
   //

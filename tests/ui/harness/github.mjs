@@ -3,7 +3,7 @@
 // It exists because the client changed, not because the tests wanted rewriting: skein used to shell
 // out to `gh`, so the stub was a shell script on `$PATH`. It reads the API now, so the stub is an
 // API — and the tests gained something in the move, because what they assert is the request that
-// actually goes out. `github::api_base` (src/github.rs:187-191) reads `SKEIN_GITHUB_API` before it
+// actually goes out. `github::api_base` (src/github.rs) reads `SKEIN_GITHUB_API` before it
 // falls back to the real api.github.com, which is the seam every suite here stands one of these up
 // on; a suite that does not is a suite that asks the real GitHub about the owner's own repository
 // (UI-3).

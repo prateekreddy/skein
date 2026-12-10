@@ -334,7 +334,7 @@ export function serverBinary(repo = root) {
 // **Cannot false-refuse under `cargo test --test browser_suites`.** That path only ever calls this
 // with `env!("CARGO_BIN_EXE_skein-server")` — the binary `cargo test`'s own build phase produces, in
 // the same invocation, strictly before any suite runs (`common::skein_server_for_the_browser_suites`,
-// `tests/common/mod.rs:1155`). Two things hold because of that:
+// `tests/common/mod.rs`). Two things hold because of that:
 //
 //   - cargo rebuilds `skein-server` whenever a file it tracks as an input — `src/web/index.html`
 //     among them, because `include_str!` makes it one — carries a newer mtime than the last build
@@ -394,7 +394,7 @@ Rebuild it: cargo build --bin skein-server --bin skein`);
 // Bind :0, read the number the kernel chose, CLOSE, and hand the bare number to a server that binds
 // it a moment later. In the gap the port belongs to nobody, and the kernel is free to hand the same
 // number to the next caller that asks for one. That gap cost nothing while `tests/browser_suites.rs`
-// ran the suites one after another; `lanes()` (tests/browser_suites.rs:112, added by fd3208e) now
+// ran the suites one after another; `lanes()` (tests/browser_suites.rs, added by fd3208e) now
 // runs several at once, so two of them can be given one number and whichever binds second dies of
 // EADDRINUSE (SKEIN-443).
 //
@@ -402,8 +402,9 @@ Rebuild it: cargo build --bin skein-server --bin skein`);
 // and *inherited* by the server rather than re-bound by it, so the port passes from this process to
 // the child without ever being unbound — there is no instant at which a second lane could be given
 // it. `skein-server` already takes a socket it was handed, because in the fleet a box that binds
-// the cockpit's port before skein does BECOMES the cockpit (architecture §9.4): `doorway::inherited`,
-// src/doorway.rs:203. `src/server-doorway.py` is the other producer of the same handover.
+// the cockpit's port before skein does BECOMES the cockpit (architecture §9.4):
+// `doorway::inherited` in src/doorway.rs. `src/server-doorway.py` is the other producer of the
+// same handover.
 //
 // `LISTEN_FDS` at descriptor 3 is systemd's socket-activation convention, which is why it is spelled
 // this way. `LISTEN_PID` is deliberately absent: it names the process the descriptors are meant for,

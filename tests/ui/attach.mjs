@@ -298,10 +298,10 @@ try {
   // 0. Not about attaching — about the harness every server-driving suite here runs on. `openDoor`
   //    (lift.mjs) replaced a helper that bound :0, read the number the kernel chose and CLOSED,
   //    leaving the port free for a second lane to be handed while this one was still starting its
-  //    server. `tests/browser_suites.rs:112` runs the suites several at a time, so that gap was a
-  //    real collision (SKEIN-443). The property being asserted is not "collisions got rarer": it is
-  //    that the port is bound CONTINUOUSLY, by this process and then by the server, so there is no
-  //    instant at which it could be given away.
+  //    server. `lanes()` in `tests/browser_suites.rs` runs the suites several at a time, so that
+  //    gap was a real collision (SKEIN-443). The property being asserted is not "collisions got
+  //    rarer": it is that the port is bound CONTINUOUSLY, by this process and then by the server,
+  //    so there is no instant at which it could be given away.
   t.check(
     "the port a suite's server is given is never free for a second lane to be handed",
     { whileTheSuiteHoldsIt, onceTheServerHasIt, whenNobodyHoldsIt },

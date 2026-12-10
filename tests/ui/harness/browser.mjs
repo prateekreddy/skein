@@ -127,7 +127,7 @@ export function ledger({ whole = false, deadline = CHECK_DEADLINE_MS } = {}) {
  * **It answers with a LOCATOR, and that is what makes the answer safe to keep** (SKEIN-716). This
  * function used to return the `ElementHandle` it had measured — a pointer to one node, which the
  * next repaint detaches, because `renderReview` replaces `#revpane`'s whole `innerHTML`
- * (src/web/index.html:4014) and several timers can fire it between a check finding something and
+ * (src/web/app/review.js) and several timers can fire it between a check finding something and
  * acting on it: the in-flight poll, `revStaleTimer`, a reading landing on the stream. On an idle
  * box that gap holds nothing; on four lanes pinned to one core it holds a whole repaint, and the
  * act died with `elementHandle.click: Element is not attached to the DOM`. A locator is the
