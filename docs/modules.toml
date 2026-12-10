@@ -310,7 +310,9 @@ depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fenc
 # `fence` because a server that does not own the volume serves only the take-over (`fenced.rs`).
 # `box_rules` for one route: a box's standing rules, read-only, on its Rules tab (SKEIN-1593).
 # `permask` for one route: the owner's answer to a box's permission prompt (SKEIN-1592).
-depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "moduledocs", "permask", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "shape", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `boxfile` for the Claude limits route (SKEIN-1631): it reads each box's own status-line file,
+# which the box can write, through `boxfile::Dir` so no link the box planted is followed.
+depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "moduledocs", "permask", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "shape", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,

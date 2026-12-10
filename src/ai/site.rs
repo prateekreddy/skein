@@ -292,7 +292,7 @@ pub struct Window {
 pub struct ReadingOutcome {
     pub finished: bool,
     /// The line's `at`, epoch milliseconds: when the reading ended. Every writer of these lines
-    /// stamped it (`note_reading`, SKEIN-1076, until the review engine left in 689de2ad); `None`
+    /// stamped it (the reading recorder of SKEIN-1076, until the review engine left in 689de2ad); `None`
     /// is a line without one, which no period can claim (SKEIN-1630).
     pub at_ms: Option<i64>,
 }
