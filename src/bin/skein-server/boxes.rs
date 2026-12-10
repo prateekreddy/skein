@@ -420,26 +420,29 @@ pub(super) async fn api_diff(Path(name): Path<String>) -> Response {
     }
 }
 
-/// What a destroy would take with it: commits no remote has and uncommitted paths, asked of the box
-/// (SKEIN-1313). `{"known": false}` when it cannot be asked, so the confirm says that rather than
-/// guessing in either direction.
+/// What a destroy would take with it (SKEIN-1313, SKEIN-1596): commits no remote has, uncommitted
+/// paths and stashes, asked of a running box and read from a stopped one's checkout
+/// (`sandbox::destroy_loss`). `{"known": false, "why"}` when it cannot be read, so the page says
+/// that rather than guessing in either direction; `from` says which of the two answered.
 pub(super) async fn api_unpushed(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
     }
-    let got = tokio::task::spawn_blocking(move || skein::diff::box_unpushed(&name))
-        .await
-        .ok()
-        .flatten();
-    match got {
-        Some(u) => Json(serde_json::json!({
+    let got = tokio::task::spawn_blocking(move || skein::sandbox::destroy_loss(&name)).await;
+    Json(match got {
+        Ok(skein::sandbox::Loss::Known { unpushed: u, from }) => serde_json::json!({
             "known": true,
             "commits": u.commits,
             "changes": u.changes,
-        }))
-        .into_response(),
-        None => Json(serde_json::json!({ "known": false })).into_response(),
-    }
+            "stashes": u.stashes,
+            "from": from.as_str(),
+        }),
+        Ok(skein::sandbox::Loss::Unknown { why }) => {
+            serde_json::json!({ "known": false, "why": why })
+        }
+        Err(e) => serde_json::json!({ "known": false, "why": e.to_string() }),
+    })
+    .into_response()
 }
 
 /// List a directory in a box's host-side workspace (`?path=rel/dir`, default root). Traversal,
@@ -723,10 +726,23 @@ pub(super) async fn api_stop(Path(name): Path<String>) -> Json<serde_json::Value
 }
 
 /// Destroy a box: tear the sandbox down (sbx rm — reclaims its resources) then delist it.
-/// Destructive. Returns {ok} or {ok:false, error}.
-pub(super) async fn api_destroy(Path(name): Path<String>) -> Json<serde_json::Value> {
+/// Destructive, so the body has to carry the box's name as the person typed it,
+/// `{"name": "<box>"}` (SKEIN-1596): a press that did not ask for it is refused before anything is
+/// touched. Returns {ok} or {ok:false, error}.
+pub(super) async fn api_destroy(Path(name): Path<String>, body: axum::body::Bytes) -> Response {
     if !skein::util::valid_name(&name) {
-        return Json(serde_json::json!({ "ok": false, "error": "invalid box name" }));
+        return Json(serde_json::json!({ "ok": false, "error": "invalid box name" }))
+            .into_response();
+    }
+    let typed = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
+    if let Err(error) = skein::sandbox::destroy_typed_name(&name, typed.as_deref()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": error })),
+        )
+            .into_response();
     }
     let r = tokio::task::spawn_blocking(move || skein::sandbox::destroy_box(&name)).await;
     Json(match r {
@@ -736,6 +752,7 @@ pub(super) async fn api_destroy(Path(name): Path<String>) -> Json<serde_json::Va
         Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e }),
         Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
     })
+    .into_response()
 }
 
 /// What in a stopped box can be removed and made again, and whether the box is running
@@ -806,6 +823,79 @@ mod tests {
             restart_answer(Err(format!("{why}\n"))),
             serde_json::json!({ "ok": false, "error": why })
         );
+    }
+
+    /// **The destroy route refuses a press that did not carry the box's typed name, before
+    /// anything is touched** (SKEIN-1596). The box is placed, so a route that let any of these
+    /// through would go on to its teardown.
+    ///
+    /// What would make this fail: the guard dropped or moved after the destroy (the answer is then
+    /// the teardown's, not the guard's), a body that is not JSON read as consent, or a refusal
+    /// that is not a 400 carrying the reason the page shows.
+    #[test]
+    fn the_destroy_route_refuses_a_press_without_the_box_s_typed_name() {
+        let _env = super::super::env_lock();
+        let home = super::super::scratch_dir("1596");
+        let mut env = super::super::review::review_routes::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", &home)
+            .set("SKEIN_LS_CMD", "printf '[]'")
+            // Where nothing listens: a route that let a press through reaches the warden's report.
+            .set("SKEIN_WARDEN", "127.0.0.1:1");
+        skein::place::record_place(
+            "thing-kept",
+            &skein::place::PlaceRecord {
+                // A sandbox this process is not standing in, so even a route that let a press
+                // through could not run the teardown here: the refusal is said in-band instead.
+                sandbox: "skein-not-this-one".into(),
+                ns_pid: 999_999_999,
+                tree: "/boxes/thing-kept/tree".into(),
+                generation: "test-boot".into(),
+                ns_start: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let run = |body: &'static str| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(async {
+                    let r = api_destroy(
+                        Path("thing-kept".to_string()),
+                        axum::body::Bytes::from_static(body.as_bytes()),
+                    )
+                    .await;
+                    let status = r.status();
+                    let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    let said: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    (status, said)
+                })
+        };
+        for (body, why) in [
+            ("", "type the box's name, thing-kept, to destroy it"),
+            ("{}", "type the box's name, thing-kept, to destroy it"),
+            ("not json", "type the box's name, thing-kept, to destroy it"),
+            (
+                r#"{"name":"thing-kep"}"#,
+                "\"thing-kep\" is not thing-kept: type the box's name exactly to destroy it",
+            ),
+        ] {
+            let (status, said) = run(body);
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {said}");
+            assert_eq!(
+                said,
+                serde_json::json!({ "ok": false, "error": why }),
+                "{body}"
+            );
+            assert!(
+                skein::place::shared_record("thing-kept").is_some(),
+                "{body} destroyed the box"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The route over the real path, for the two refusals it makes itself before anything is
