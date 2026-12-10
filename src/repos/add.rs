@@ -195,6 +195,8 @@ pub fn add_repo_with_token(
         identity_note: String::new(),
         // A repo just added is in use: archiving is something the owner does to it later.
         archived: false,
+        // This add is of a remote. A repo with none is added by `add_machine_only_repo`.
+        machine_only: false,
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one
@@ -297,6 +299,16 @@ pub fn add_repo_with_token(
 /// forward the repo card gives it (SKEIN-812).
 fn id_collision(repos: &[Repo], id: &str, source: &str) -> Option<String> {
     let held = repos.iter().find(|r| r.id == id)?;
+    // A repo that lives only on this machine has no remote to compare, and its master copy is the
+    // one place its history is kept: an add that took its id would use that copy as the new repo's
+    // mirror and fetch another repository's branches into it (SKEIN-1660).
+    if held.machine_only {
+        return Some(format!(
+            "the repo id {id:?} is already a repo that lives only on this machine, so adding \
+             {source} under it would fetch into its master copy, the only copy of its history. \
+             Nothing was changed.\n  Choose another id for this one: `skein add {source} --id <id>`"
+        ));
+    }
     let theirs = repo_origin_url(held).filter(|url| registrable_source(url))?;
     if same_remote(&theirs, source) {
         return None;
@@ -331,7 +343,7 @@ fn same_remote(a: &str, b: &str) -> bool {
 
 /// Why `add` must refuse this store, if the fleet would decline to mount it — worded for the person
 /// who typed it, with where a store can go instead. `None` when the fleet would mount it.
-fn store_refusal(store: &Path, id: &str) -> Option<String> {
+pub(super) fn store_refusal(store: &Path, id: &str) -> Option<String> {
     let path = store.to_string_lossy();
     let home = skein_home();
     let home = home.display();
@@ -365,6 +377,9 @@ pub fn pull_repo(id: &str) -> Result<String, String> {
     // registered by, and that is the whole of what `pull` means now. There used to be a second half
     // here — fast-forward the user's own checkout — which only ever applied to an adopted repo and
     // could only run on a host.
+    //
+    // For a repo that lives only on this machine the mirror's origin is its master copy, so this
+    // brings the mirror up to what its boxes have pushed.
     fetch_mirror(&repo)?;
     Ok("Mirror updated.".into())
 }

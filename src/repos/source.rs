@@ -75,6 +75,13 @@ pub(crate) fn is_ssh_url(s: &str) -> bool {
 /// into a repository nobody pulls from — and [`crate::gitgate::repo_slug`] found no slug, so that
 /// box got no write token either. Four of nine repos on a live fleet were in exactly that state.
 pub fn repo_origin_url(repo: &Repo) -> Option<String> {
+    // A repo that lives only on this machine pushes to its master copy, and that is answered from
+    // skein's record and never from a repository's config: every box of the repo can write the
+    // master copy's, and an `origin` added there must not become where the repo's boxes push or
+    // what token they get. A path, so no caller that asks for a GitHub slug finds one in it.
+    if repo.machine_only {
+        return Some(master_path(&repo.id).to_string_lossy().into_owned());
+    }
     if is_git_url(&repo.source) {
         return Some(repo.source.trim().to_string());
     }
@@ -119,6 +126,11 @@ pub fn remote_warning(repo: &Repo) -> Option<String> {
     // neither case (SKEIN-472): it read as "no origin" and told the reader to run
     // `git remote add origin` in a directory the fleet cannot open — advice that cannot be
     // followed, and which hid the one place that can be.
+    // Nothing to warn about for a repo that lives only on this machine: it has no remote on
+    // purpose, and its boxes push to its master copy.
+    if repo.machine_only {
+        return None;
+    }
     let where_to_fix = mirror_path(&repo.id).to_string_lossy().into_owned();
     let work = &where_to_fix;
     let Some(url) = repo_origin_url(repo) else {

@@ -37,6 +37,13 @@ pub fn declared_scope(box_name: &str) -> Option<String> {
 /// guessing, because the two failure directions are not equal: guessing "fleet" hands a box the
 /// account, and guessing "repo" costs it a push it can ask for.
 pub fn box_is_scoped(box_name: &str) -> bool {
+    // A box of a repo that lives only on this machine holds no GitHub credential at all
+    // (SKEIN-1660), so it is always scoped: scoping is what takes the account-wide token and the
+    // ssh agent away, and with no repository of its own on GitHub nothing is put in their place.
+    // Before the check below, which leaves a box unscoped when skein has nothing to issue.
+    if box_lives_only_here(box_name) {
+        return true;
+    }
     // Nothing to issue with is nothing to scope with. With neither an App nor a stored PAT there is
     // no write token for a box's *own* repo either, so scoping here would not narrow a box's reach —
     // it would take pushing away from every box in the fleet at once, which is the one outcome this
@@ -54,6 +61,12 @@ pub fn box_is_scoped(box_name: &str) -> bool {
         "fleet" => false,
         _ => crate::config::load_config().scope_git_to_repo,
     }
+}
+
+/// Is this a box of a repo that lives only on this machine (`Repo::machine_only`)? Such a box is
+/// given no GitHub token, of any kind, by any path.
+pub(super) fn box_lives_only_here(box_name: &str) -> bool {
+    crate::repos::repo_for_box(box_name).is_some_and(|r| r.machine_only)
 }
 
 /// Set (or clear, with `None`) one box's override. Takes effect at the box's **next start**: the

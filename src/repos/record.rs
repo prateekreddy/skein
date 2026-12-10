@@ -9,7 +9,8 @@ pub struct Repo {
     pub id: String,
     /// The remote this repo lives at. **Always a git URL** — a local path is refused at
     /// registration (see [`add_repo`]), because skein runs inside the fleet sandbox and no checkout
-    /// on the host is reachable from there.
+    /// on the host is reachable from there. Empty for a repo with no remote at all
+    /// ([`Repo::machine_only`]).
     ///
     /// There was a `source_tree` beside this, the user's own checkout, kept for the one question a
     /// mirror cannot answer: what a project keeps OUT of git. In the fleet that answer was already
@@ -150,6 +151,30 @@ pub struct Repo {
     /// Absent is not archived, which is every repo registered before the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// **This repo lives only on this machine** (SKEIN-1660, plan 2.6): it has no remote
+    /// anywhere else. Where another repo's boxes push to GitHub, this one's push to its **master
+    /// copy**, a bare repository skein made itself at [`master_path`]
+    /// ([`add_machine_only_repo`]) and binds into the repo's boxes. `source` is empty.
+    ///
+    /// The master copy stands where a remote stands, and the rest is as for any repo: the mirror
+    /// at [`mirror_path`] is a mirror of it, refreshed at each box start ([`fetch_mirror`]), and
+    /// is what a new box is cloned from and what skein reads the repo's files out of. Two
+    /// repositories and not one because the repo's boxes can write the master copy, its config
+    /// included, and skein runs git only in a repository no box can write: the master copy is
+    /// only ever fetched from, never run in (`docs/architecture.md` §9.1).
+    ///
+    /// Not the local-path repo skein once had. That one's `source` named a checkout on the
+    /// person's own disk, which skein read at every box start and which is not reachable from
+    /// inside the fleet. This names no path a person chose: the master copy is under skein's own
+    /// home, and what it started from (nothing, an uploaded folder, a copy of a remote) was read
+    /// once, when the repo was added.
+    ///
+    /// Its boxes are given no GitHub token and its owner is asked no identity question
+    /// (`gitgate::refresh_tokens`, `gitgate::box_is_scoped`): [`repo_origin_url`] answers the
+    /// master copy's path for it, from this record and not from any repository's config. Absent
+    /// is a repo with a remote, which is every repo registered before the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub machine_only: bool,
 }
 
 /// **What a registry entry with nothing but an id, a source and a store parses as** — and

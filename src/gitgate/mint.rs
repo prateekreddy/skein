@@ -734,7 +734,10 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // taking its tokens now leaves it able to push nowhere at all, its own repo included, until it
     // restarts. It keeps them, refreshed, until then; its row says "restart to apply", and the
     // restart is what withdraws them.
-    if !box_takes_tokens(box_name) {
+    // Nor does a box of a repo that lives only on this machine (SKEIN-1660): no token for a
+    // repository of its own, since it has none on GitHub, none for a repository it was granted,
+    // and no read token. Whatever its directory holds from before goes the same way.
+    if !box_takes_tokens(box_name) || box_lives_only_here(box_name) {
         // Everything goes, which is the largest withdrawal there is — so it is reported, and only
         // when there was something to take: an unscoped box is refreshed on every pass and has no
         // tokens on all but the first.
