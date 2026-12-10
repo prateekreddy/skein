@@ -108,7 +108,7 @@ pub fn can_issue_write_tokens() -> bool {
             .any(|c| c.problem().is_none() && credential_has_token(&c.id))
 }
 
-/// Why no write token can be made for `slug`, or `None` when one may be.
+/// Why no write token can be made for `slug` for box `box_name`, or `None` when one may be.
 ///
 /// Asked before a person grants a box write access to `slug` ([`decide`]), and shown beside the
 /// request ([`list`]), so an approval that could never place a token is refused rather than
@@ -117,12 +117,31 @@ pub fn can_issue_write_tokens() -> bool {
 /// App may still not be installed on `slug`, which only a mint can say, and the refresher records
 /// that answer for the box ([`token_reason_file`]).
 ///
-/// The same sources [`mint_token`] tries, chosen by the repository's identity the same way, so
+/// The same sources [`mint_token`] tries, chosen by identity the same way ([`grant_identity`]), so
 /// this cannot pass a repository the mint will refuse for want of a credential: only the
-/// identity's own tokens count, and the App only when it is the identity's or the repository has
-/// none.
-pub fn token_blocker(slug: &str) -> Option<String> {
-    let whose = repo_identity(slug);
+/// identity's own tokens count, and the App only when it is the identity's or there is none. For a
+/// repository other than the box's own, the identity is the box's (SKEIN-1638; decision D: "write
+/// access to another repo stays within one identity"), and a repository of another identity is
+/// refused whatever credentials exist for it.
+pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {
+    blocked(box_name, slug).map(|b| match b {
+        Blocked::Identity(why) | Blocked::Credential(why) => why,
+    })
+}
+
+/// Why a grant cannot be served, by kind: the fix for each is different.
+enum Blocked {
+    /// The box's identity may not act for the repository at all. No token stored fixes that.
+    Identity(String),
+    /// The identity that would act has no credential for it. Storing one does.
+    Credential(String),
+}
+
+fn blocked(box_name: &str, slug: &str) -> Option<Blocked> {
+    let whose = match grant_identity(box_name, slug) {
+        Ok(whose) => whose,
+        Err(why) => return Some(Blocked::Identity(why)),
+    };
     if tokens_ticked_for(slug, &whose)
         .iter()
         .any(|c| credential_has_token(&c.id))
@@ -131,15 +150,16 @@ pub fn token_blocker(slug: &str) -> Option<String> {
     }
     match &whose {
         RepoIdentity::Unknown(id) => {
-            return Some(format!(
+            return Some(Blocked::Credential(format!(
                 "it belongs to identity {id:?}, which skein no longer has"
-            ));
+            )));
         }
         RepoIdentity::Assigned(_) if !whose.owns_app() => {
-            return Some(format!(
-                "{} has no token ticked for it, and no GitHub App",
-                whose.named()
-            ));
+            return Some(Blocked::Credential(format!(
+                "{} has no token ticked for it, and no GitHub App{}",
+                whose.named(),
+                reached_only_by(slug, &whose)
+            )));
         }
         _ => {}
     }
@@ -150,7 +170,78 @@ pub fn token_blocker(slug: &str) -> Option<String> {
         }
         Err(why) => why,
     };
-    Some(format!("{app}, and no stored token covers it"))
+    Some(Blocked::Credential(format!(
+        "{app}, and no stored token covers it"
+    )))
+}
+
+/// For a sentence about identity `whose` lacking a token for `slug`: the other identities that
+/// have one ticked for it, if any — so a refusal names both sides. Empty when none does.
+fn reached_only_by(slug: &str, whose: &RepoIdentity) -> String {
+    let RepoIdentity::Assigned(mine) = whose else {
+        return String::new();
+    };
+    let others: Vec<String> = load_identities()
+        .map(|ids| ids.identities)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.id != mine.id)
+        .filter(|i| {
+            flat_write_tokens(&Identities {
+                identities: vec![i.clone()],
+            })
+            .iter()
+            .any(|c| c.covers(slug))
+        })
+        .map(|i| RepoIdentity::Assigned(i).named())
+        .collect();
+    match others.as_slice() {
+        [] => String::new(),
+        _ => format!(
+            " ({} has one, and write access to another repository stays within one identity)",
+            others.join(" and ")
+        ),
+    }
+}
+
+/// **Whose credentials serve box `box_name` for repository `slug`**, or why none may (SKEIN-1638).
+///
+/// The box's own repository, and any repository of a box with none: the repository's identity, as
+/// [`mint_token_from`] chooses it. Another repository — a write grant — stays within the box's own
+/// identity, the one its own repository belongs to (decision D: "write access to another repo stays
+/// within one identity"; "a box acts as one identity only"):
+///
+/// - the target belongs to another identity: refused, naming both;
+/// - the target belongs to no identity: the box's identity serves it, so only its App or its token
+///   ticked for the target can, and never a token another identity has ticked for it;
+/// - the box's own repository belongs to an identity skein no longer has: refused.
+///
+/// A box whose own repository is in no identity (registered before identities and never assigned)
+/// keeps the order from before identities: the target's own.
+pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {
+    let target = repo_identity(slug);
+    let own = box_repo_slug(box_name);
+    if own.is_empty() || same_repo(&own, slug) {
+        return Ok(target);
+    }
+    match (repo_identity(&own), target) {
+        (RepoIdentity::Unassigned, target) => Ok(target),
+        (RepoIdentity::Unknown(id), _) => Err(format!(
+            "{box_name}'s own repository {own} belongs to identity {id:?}, which skein no longer \
+             has, so its boxes can be given write access to no other repository until {own} is \
+             given an identity again"
+        )),
+        (RepoIdentity::Assigned(mine), RepoIdentity::Assigned(theirs)) if mine.id != theirs.id => {
+            Err(format!(
+                "{box_name} acts as {} for its own repository {own}, and {slug} belongs to {}; \
+                 write access to another repository stays within one identity",
+                RepoIdentity::Assigned(mine).named(),
+                RepoIdentity::Assigned(theirs).named(),
+            ))
+        }
+        (mine @ RepoIdentity::Assigned(_), RepoIdentity::Unassigned) => Ok(mine),
+        (RepoIdentity::Assigned(_), target) => Ok(target),
+    }
 }
 
 /// The one place in the cockpit a token for any repository can be stored, a managed repo or not:
@@ -167,6 +258,17 @@ pub(super) fn cannot_grant(slug: &str, why: &str) -> String {
         "No write token can be made for {slug}: {why}. {}, then grant this.",
         store_token_step(slug)
     )
+}
+
+/// [`cannot_grant`]'s sentence for box `box_name` asking for `slug`, or `None` when the grant may
+/// be served. A refusal by identity says so without the "store a token" step, which cannot fix it.
+pub(super) fn grant_refusal(box_name: &str, slug: &str) -> Option<String> {
+    blocked(box_name, slug).map(|b| match b {
+        Blocked::Identity(why) => {
+            format!("{box_name} cannot be given write access to {slug}: {why}.")
+        }
+        Blocked::Credential(why) => cannot_grant(slug, &why),
+    })
 }
 
 /// What this box's access to `repo` is now, as the cockpit shows it. `on_record` is every grant,
@@ -199,7 +301,8 @@ pub fn shown_access(
         wanted: box_takes_tokens(box_name),
         observed: Observed {
             token: observe_token(std::path::Path::new(&token_file(box_name, repo)), lifetime),
-            why_none: recorded_token_reason(box_name, repo).or_else(|| token_blocker(repo)),
+            why_none: recorded_token_reason(box_name, repo)
+                .or_else(|| token_blocker(box_name, repo)),
             turned_down: stored.is_some_and(|c| !c.turned_down.is_empty()),
         },
     };
@@ -292,12 +395,17 @@ pub fn mint_token(slug: &str) -> Result<Secret, String> {
 /// - A repository in no identity (not registered, or registered before identities and never
 ///   assigned): as before identities existed, a stored token ticked for it first, then the App.
 pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {
+    mint_token_as(slug, &repo_identity(slug))
+}
+
+/// [`mint_token_from`], with the identity whose credentials serve `slug` already chosen — the
+/// repository's own, or for a write grant the box's ([`grant_identity`]).
+pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret, Minted), String> {
     if !slug_is_nameable(slug) {
         return Err(format!("{slug:?} is not a repository"));
     }
-    let whose = repo_identity(slug);
-    let stored = credential_of(slug, &whose);
-    match &whose {
+    let stored = credential_of(slug, whose);
+    match whose {
         RepoIdentity::Unknown(id) => Err(format!(
             "{slug} belongs to identity {id:?}, which skein no longer has — choose its identity \
              again under Settings → GitHub & keys"
@@ -402,6 +510,28 @@ fn forget_app_fallback(slug: &str) {
 fn mint_app_token(slug: &str) -> Result<Secret, String> {
     let (app_id, key_path) = app_credentials()?;
     mint_app_token_with(slug, &app_id, &key_path)
+}
+
+/// Is the GitHub App installed on `slug`? `Ok(false)` when GitHub says it is not (404), `Err` when
+/// there is no usable App or GitHub could not be asked. Mints nothing: one signed `GET`, as the
+/// first half of [`mint_app_token_with`]. What [`choose_identity`] asks of an identity holding the
+/// App.
+pub(super) fn app_installed_on(slug: &str) -> Result<bool, String> {
+    let (app_id, key_path) = app_credentials()?;
+    let jwt = sign_jwt(
+        &jwt_claim(&app_id, chrono::Utc::now().timestamp()),
+        &key_path,
+    )?;
+    match crate::github::get_json(
+        &format!("{}/installation", crate::github::repo_path(slug)),
+        &jwt,
+    ) {
+        Ok(_) => Ok(true),
+        Err(e) if e.starts_with("GitHub said 404") || e.starts_with("GitHub answered 404") => {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn mint_app_token_with(slug: &str, app_id: &str, key_path: &str) -> Result<Secret, String> {
@@ -703,9 +833,15 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
         // refresh — App tokens last an hour — so writing one is not an event. Being given one for a
         // repo it did not have is.
         let had = path.exists();
-        let minted = mint_token(slug);
+        // By the identity that may serve this box for it: a granted repository stays within the
+        // box's own identity (SKEIN-1638), so a grant made before that rule, or one whose
+        // repositories have changed identity since, is not served by another identity's token.
+        let minted = grant_identity(box_name, slug)
+            .and_then(|whose| mint_token_as(slug, &whose).map(|(token, _)| token));
         let why = match &minted {
-            Err(e) if !same_repo(slug, &own_slug) => Some(token_blocker(slug).unwrap_or(e.clone())),
+            Err(e) if !same_repo(slug, &own_slug) => {
+                Some(token_blocker(box_name, slug).unwrap_or(e.clone()))
+            }
             _ => None,
         };
         if let Err(e) = explain(slug, why.as_deref()) {
@@ -1194,13 +1330,314 @@ mod tests {
             why.contains("Work") && why.contains("no token ticked"),
             "{why}"
         );
-        let blocked = token_blocker("w/two").expect("a grant for w/two would be approved");
+        let blocked = token_blocker("nobox", "w/two").expect("a grant for w/two would be approved");
         assert!(blocked.contains("Work"), "{blocked}");
 
         assert!(credential_for("x/gone").is_none());
         let why = mint_token_from("x/gone").unwrap_err();
         assert!(why.contains("nobody") && why.contains("no longer"), "{why}");
-        assert!(token_blocker("x/gone").is_some());
+        assert!(token_blocker("nobox", "x/gone").is_some());
+    }
+
+    /// Standard base64 with padding, for the `Authorization: Basic` header git's push endpoint is
+    /// sent: [`b64url`]'s alphabet with the two characters it changes put back.
+    fn base64(bytes: &[u8]) -> String {
+        let mut out = b64url(bytes).replace('-', "+").replace('_', "/");
+        while out.len() % 4 != 0 {
+            out.push('=');
+        }
+        out
+    }
+
+    /// A GitHub that answers the two questions [`choose_identity`] asks: whether the App is
+    /// installed on a repository (`installed`), and whether a token may push to one, at git's push
+    /// endpoint (`pushes`, as `(slug, token)`; any other pair is a 403). Anything else is a 404.
+    fn reach_github(
+        installed: &'static [&'static str],
+        pushes: &'static [(&'static str, &'static str)],
+    ) -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut asked = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => asked.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let asked = String::from_utf8_lossy(&asked).to_string();
+                let url = asked.split_whitespace().nth(1).unwrap_or("/");
+                let path = url.split('?').next().unwrap_or("").to_string();
+                let auth = asked
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                    .map(|l| l[14..].trim().to_string())
+                    .unwrap_or_default();
+                let not_found = r#"{"message":"Not Found"}"#;
+                let (status, body) = if let Some(slug) = path
+                    .strip_prefix("/repos/")
+                    .and_then(|p| p.strip_suffix("/installation"))
+                {
+                    match installed.contains(&slug) {
+                        true => (200, r#"{"id":7}"#),
+                        false => (404, not_found),
+                    }
+                } else if let Some(slug) = path
+                    .strip_prefix('/')
+                    .and_then(|p| p.strip_suffix(".git/info/refs"))
+                {
+                    let lets_in = pushes.iter().any(|(s, t)| {
+                        *s == slug
+                            && auth
+                                == format!(
+                                    "Basic {}",
+                                    base64(format!("x-access-token:{t}").as_bytes())
+                                )
+                    });
+                    match lets_in {
+                        true => (200, ""),
+                        false => (403, ""),
+                    }
+                } else {
+                    (404, not_found)
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: \
+                         {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// **A repository added with no identity is given the one identity that reaches it, more than
+    /// one is a question, and none — or a GitHub that will not answer — is said** (SKEIN-1638; the
+    /// owner's decision D: "picked automatically from which identity can reach it; asked only when
+    /// two can").
+    ///
+    /// Each identity reaches by a different road: Personal holds only the App, installed on
+    /// `a/one`; Work has a token ticked for `w/job` and `both/x`, and GitHub lets it push to
+    /// `c/asked` though nothing ticks it there; Spare was measured to reach `m/measured`. What
+    /// fails it: not asking the App (`a/one` is undecided); ignoring ticks, measured reach, or the
+    /// push endpoint (`w/job`, `m/measured`, `c/asked`); choosing the first that reaches when two
+    /// do (`both/x`); and choosing on one reach while another identity could not be asked.
+    #[test]
+    fn a_repo_added_with_no_identity_is_given_the_one_that_reaches_it_and_two_are_asked() {
+        let (_lock, home, mut env) = fresh_home();
+        fake_app(&home, &mut env);
+        env.set(
+            "SKEIN_GITHUB_API",
+            reach_github(
+                &["a/one", "both/x"],
+                &[("c/asked", "skein-test-pat-work-tok")],
+            ),
+        );
+        identities_and_repos(
+            &[
+                ("me", "Personal", &[], true),
+                ("work", "Work", &[("work-tok", &["w/job", "both/x"])], false),
+                ("spare", "Spare", &[("spare-tok", &["s/own"])], false),
+            ],
+            &[],
+        );
+        update_identities(|ids| {
+            for c in ids
+                .identities
+                .iter_mut()
+                .flat_map(|i| i.credentials.iter_mut())
+            {
+                if c.id == "spare-tok" {
+                    c.reaches_more = vec!["m/measured".into()];
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        for (slug, chosen, road) in [
+            ("a/one", "me", "the App installed on it"),
+            ("w/job", "work", "a token ticked for it"),
+            ("m/measured", "spare", "a token measured to push there"),
+            ("c/asked", "work", "a token GitHub lets push there"),
+        ] {
+            assert_eq!(
+                choose_identity(slug),
+                IdentityChoice::One(chosen.into()),
+                "{slug} was not given the identity reaching it by {road}"
+            );
+        }
+
+        match choose_identity("both/x") {
+            IdentityChoice::Several { ids, why } => {
+                assert_eq!(ids, ["me", "work"]);
+                assert!(
+                    why.contains("Personal and Work") && why.contains("both/x"),
+                    "{why}"
+                );
+            }
+            other => panic!("two identities reach both/x and one was chosen: {other:?}"),
+        }
+        match choose_identity("n/none") {
+            IdentityChoice::Undecided(why) => assert!(
+                why.contains("none of your GitHub identities") && why.contains("n/none"),
+                "{why}"
+            ),
+            other => panic!("nothing reaches n/none: {other:?}"),
+        }
+
+        // GitHub out of reach: Work's tick still answers, but Personal's App and Spare's token
+        // could not be asked, so one reach is not "exactly one".
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = free.local_addr().unwrap().port();
+        drop(free);
+        env.set("SKEIN_GITHUB_API", format!("http://127.0.0.1:{dead}"));
+        match choose_identity("w/job") {
+            IdentityChoice::Undecided(why) => assert!(
+                why.contains("Work can reach w/job") && why.contains("could not ask"),
+                "{why}"
+            ),
+            other => panic!("chosen while two identities could not be asked: {other:?}"),
+        }
+    }
+
+    /// **The question goes to the owner as a row of the Inbox, and goes once it is answered**
+    /// (SKEIN-1638). A failing check is how the server puts something to the owner
+    /// (`queue::who_needs_you` makes a row of each); the GitHub scope check carries it.
+    ///
+    /// What fails it: the scope check not reading [`identity_questions`] (the line is not a
+    /// fault); choosing a token on the repo's card not clearing the question (it stays asked).
+    #[test]
+    fn two_identities_reaching_a_repo_ask_the_owner_until_it_is_given_one() {
+        let (_lock, _home, _env) = fresh_home();
+        identities_and_repos(
+            &[
+                ("me", "Personal", &[("me-tok", &["p/mine"])], false),
+                ("work", "Work", &[("work-tok", &["w/job"])], false),
+            ],
+            &[],
+        );
+        let asked = "Personal and Work can each reach both/x, so skein did not choose";
+        crate::repos::save_repos(&[crate::repos::Repo {
+            id: "x".into(),
+            source: "https://github.com/both/x.git".into(),
+            identity_candidates: vec!["me".into(), "work".into()],
+            identity_note: asked.into(),
+            ..Default::default()
+        }])
+        .unwrap();
+
+        let line = crate::health::health_report_gitgate();
+        assert!(
+            line.is_fault() && line.detail.contains(asked) && !line.fix.is_empty(),
+            "the owner is not asked: {line:?}"
+        );
+
+        // Answered on its card: a token of its own, which records its identity.
+        store_repo_token("both/x", "skein-test-pat-x").unwrap();
+        let repo = crate::repos::load_repos().remove(0);
+        assert!(repo.identity.is_some(), "{repo:?}");
+        assert!(
+            repo.identity_candidates.is_empty() && repo.identity_note.is_empty(),
+            "the answered question stayed on the repo: {repo:?}"
+        );
+        assert!(identity_questions().is_empty());
+        assert!(!crate::health::health_report_gitgate().is_fault());
+    }
+
+    /// **A write grant stays within the box's own identity** (SKEIN-1638; decision D: "write
+    /// access to another repo (C3) stays within one identity").
+    ///
+    /// A box of `p/mine` acts as Personal. `w/two` is Work's; `u/theirs` is in no identity and
+    /// only Work has a token ticked for it; `u/both` is in no identity and both have, Work's first
+    /// in the file. What fails it: the target's identity deciding alone (a grant to `w/two` or
+    /// `u/theirs` passes, as Work has a token for each); the refusal not naming both identities;
+    /// the "store a token" step offered for a refusal no token fixes; the refresher minting a
+    /// granted repository by the target's identity (`u/both` gets Work's token, and a grant to
+    /// `w/two` recorded before the rule gets one at all).
+    #[test]
+    fn a_write_grant_is_refused_when_the_boxs_identity_cannot_reach_the_repo() {
+        let (_lock, _home, _env) = fresh_home();
+        let _warden = crate::testutil::no_warden();
+        let _crossing = crate::place::seam::doing_nothing();
+        identities_and_repos(
+            &[
+                (
+                    "work",
+                    "Work",
+                    &[("work-tok", &["w/two", "u/theirs", "u/both"])],
+                    false,
+                ),
+                (
+                    "me",
+                    "Personal",
+                    &[("me-tok", &["p/mine", "u/both"])],
+                    false,
+                ),
+            ],
+            &[("p/mine", "me"), ("w/two", "work")],
+        );
+        let asked = |repo: &str, id: &str| Request {
+            id: id.into(),
+            box_name: "p-mine".into(),
+            repo: repo.into(),
+            state: "pending".into(),
+            ..Default::default()
+        };
+
+        for target in ["w/two", "u/theirs"] {
+            let why = token_blocker("p-mine", target)
+                .unwrap_or_else(|| panic!("a box of Personal may be granted {target}"));
+            assert!(
+                why.contains("Personal") && why.contains("Work"),
+                "{target}: {why}"
+            );
+        }
+        let said = decide(
+            "example-fleet",
+            &asked("w/two", "20261210-100505-1"),
+            true,
+            None,
+        )
+        .expect_err("a grant to another identity's repository was recorded");
+        assert!(
+            said.contains("p-mine")
+                && said.contains("w/two")
+                && said.contains("Personal")
+                && said.contains("Work"),
+            "{said}"
+        );
+        assert!(!said.contains("Store a token"), "{said}");
+        assert!(grants().is_empty(), "{:?}", grants());
+        assert_eq!(token_blocker("p-mine", "u/both"), None);
+
+        // Served by the box's identity: Personal's token for u/both, never Work's.
+        record(&asked("u/both", "20261210-100505-2"), Some(24)).unwrap();
+        // And a grant to w/two recorded before the rule is not served at all.
+        record(&asked("w/two", "20261210-100505-3"), Some(24)).unwrap();
+        refresh_tokens("p-mine");
+        let placed = |slug: &str| {
+            crate::secret::read(std::path::Path::new(&token_file("p-mine", slug)))
+                .ok()
+                .flatten()
+                .map(|t| t.expose().to_string())
+        };
+        assert_eq!(placed("u/both").as_deref(), Some("skein-test-pat-me-tok"));
+        assert_eq!(placed("p/mine").as_deref(), Some("skein-test-pat-me-tok"));
+        assert_eq!(
+            placed("w/two"),
+            None,
+            "Work's token was placed in a box of Personal"
+        );
+        let reason = std::fs::read_to_string(token_reason_file("p-mine", "w/two")).unwrap();
+        assert!(reason.contains("Work"), "{reason}");
     }
 
     /// **A granted repository the host cannot mint for tells the box why, and the box's own

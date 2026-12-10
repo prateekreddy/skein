@@ -46,7 +46,9 @@ pub enum AddToken<'a> {
 ///   [`crate::gitgate::WriteCredential`].
 ///
 /// Either way the repo is recorded under the identity that holds the token it was added with
-/// ([`Repo::identity`]); added with none, it has none yet.
+/// ([`Repo::identity`]). Added with none, it is given the one identity that can reach it, when
+/// exactly one can ([`crate::gitgate::choose_identity`]); otherwise it has none, and
+/// [`Repo::identity_note`] says why.
 ///
 /// A token for a remote that is not on GitHub is refused before anything is written: skein files a
 /// token under the GitHub repository it covers, and there is none to file this one under.
@@ -186,8 +188,11 @@ pub fn add_repo_with_token(
         // **Off**, as its serde default is: a new repo's boxes run without Claude Code's built-in
         // telemetry plugin until somebody turns it on for that repo (SKEIN-1225).
         anthropic_telemetry: false,
-        // Set below, once the token it is added with is saved: the identity holding that token.
+        // Set below, once the token it is added with is saved: the identity holding that token;
+        // or, added with none, the one identity that reaches it (SKEIN-1638).
         identity: None,
+        identity_candidates: Vec::new(),
+        identity_note: String::new(),
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one
@@ -230,6 +235,31 @@ pub fn add_repo_with_token(
             ))
         }
     }
+    // **Added with no token, it is given the identity that can reach it** (SKEIN-1638): exactly one
+    // reaching it assigns it; several leave it with none and put the question to the owner
+    // (`gitgate::identity_questions`, an Inbox row); none, or GitHub not answering, leave it with
+    // none and say why. Asked outside the lock, since it asks GitHub, and only when a repository
+    // re-added without a token has no identity of its own to keep.
+    let kept = load_repos()
+        .into_iter()
+        .find(|r| r.id == id)
+        .and_then(|r| r.identity);
+    if repo.identity.is_none() && kept.is_none() {
+        if let Some(slug) = crate::gitgate::slug_from_url(source) {
+            match crate::gitgate::choose_identity(&slug) {
+                crate::gitgate::IdentityChoice::One(chosen) => repo.identity = Some(chosen),
+                crate::gitgate::IdentityChoice::Several { ids, why } => {
+                    eprintln!("skein: {why}");
+                    repo.identity_candidates = ids;
+                    repo.identity_note = why;
+                }
+                crate::gitgate::IdentityChoice::Undecided(why) => {
+                    eprintln!("skein: {why}");
+                    repo.identity_note = why;
+                }
+            }
+        }
+    }
     update_repos(|repos| {
         // Again under the lock: another add may have taken the id during the clone.
         if let Some(why) = id_collision(repos, &id, source) {
@@ -238,10 +268,15 @@ pub fn add_repo_with_token(
         // Re-added with no token, it keeps the identity it had.
         let mut repo = repo.clone();
         if repo.identity.is_none() {
-            repo.identity = repos
+            if let Some(had) = repos
                 .iter()
                 .find(|r| r.id == id)
-                .and_then(|r| r.identity.clone());
+                .and_then(|r| r.identity.clone())
+            {
+                repo.identity = Some(had);
+                repo.identity_candidates.clear();
+                repo.identity_note.clear();
+            }
         }
         repos.retain(|r| r.id != id); // replace the same repo's entry, re-added
         repos.push(repo.clone());
@@ -1092,5 +1127,75 @@ mod tests {
             crate::gitgate::credential_for("acme/first").expect("acme/first lost its token");
         assert_eq!(token.expose(), LET_IN);
         assert_eq!(stored_token_files(&home), 1);
+    }
+
+    /// **A repository added with no token is given the one identity that reaches it, and when two
+    /// do it is given neither and the owner is asked** (SKEIN-1638).
+    ///
+    /// Each identity here holds a token ticked for `acme/private` that the private host lets in, so
+    /// the clone works and the reach is a tick. What fails it: `add_repo_with_token` not asking
+    /// `gitgate::choose_identity` (the first add has no identity); choosing the first that reaches
+    /// (the second add is given one); not keeping who reached it (`identity_questions` is empty).
+    #[test]
+    fn a_repo_added_without_a_token_is_given_the_identity_that_reaches_it_or_the_owner_is_asked() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        no_host_credential(&home, &mut env);
+        let source = private_github(&home, &mut env);
+        let identities = |which: &[(&str, &str)]| {
+            let file = crate::gitgate::Identities {
+                identities: which
+                    .iter()
+                    .map(|(id, name)| {
+                        let token = format!("{id}-tok");
+                        crate::secret::write(
+                            &home.join("github-pats").join(&token),
+                            &crate::secret::Secret::new(LET_IN),
+                        )
+                        .unwrap();
+                        crate::gitgate::Identity {
+                            id: id.to_string(),
+                            name: name.to_string(),
+                            credentials: vec![crate::gitgate::WriteCredential {
+                                id: token.clone(),
+                                label: token,
+                                repos: vec!["acme/private".into()],
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }
+                    })
+                    .collect(),
+            };
+            fs::write(
+                home.join("identities.json"),
+                serde_json::to_string(&file).unwrap(),
+            )
+            .unwrap();
+        };
+
+        identities(&[("work", "Work")]);
+        let repo = add_repo_with_token(source, Some("private"), None, AddToken::None)
+            .unwrap_or_else(|why| panic!("the add failed: {why}"));
+        assert_eq!(repo.identity.as_deref(), Some("work"), "{repo:?}");
+        assert_eq!(load_repos()[0].identity.as_deref(), Some("work"));
+
+        // Forgotten, and added again when two identities reach it.
+        save_repos(&[]).unwrap();
+        identities(&[("work", "Work"), ("home", "Home")]);
+        let repo = add_repo_with_token(source, Some("private"), None, AddToken::None)
+            .unwrap_or_else(|why| panic!("the add failed: {why}"));
+        assert_eq!(repo.identity, None, "one of two was chosen: {repo:?}");
+        assert_eq!(repo.identity_candidates, ["work", "home"]);
+        let asked = crate::gitgate::identity_questions();
+        assert!(
+            asked.len() == 1
+                && asked[0].contains("Work and Home")
+                && asked[0].contains("acme/private"),
+            "{asked:?}"
+        );
     }
 }
