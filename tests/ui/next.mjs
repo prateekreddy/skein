@@ -225,8 +225,8 @@ await check("closing a tab takes its box off the strip", async () => {
 });
 await check("Inbox and Fleet list what the server sent", async () => {
   await page.locator("#nav-fleet").click();
-  if (!(await until(async () => (await page.locator("#fleetlist .frow").count()) === 4))) {
-    throw new Error(`Fleet lists ${await page.locator("#fleetlist .frow").count()} boxes, want 4`);
+  if (!(await until(async () => (await page.locator("#fleetlist .frow[data-row]").count()) === 4))) {
+    throw new Error(`Fleet lists ${await page.locator("#fleetlist .frow[data-row]").count()} boxes, want 4`);
   }
   await page.locator("#nav-inbox").click();
   if (!(await visible("#place-inbox"))) throw new Error("the Inbox is not on screen");

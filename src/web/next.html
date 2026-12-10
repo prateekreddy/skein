@@ -144,13 +144,52 @@
   .qrow .tag { font-family:var(--mono); font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--waiting); }
   .qrow .from { flex:1 1 0; min-width:0; font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .qrow .age { font-family:var(--mono); font-size:11px; color:var(--dim); }
-  .frow { display:grid; grid-template-columns:minmax(130px,1.1fr) minmax(170px,1.7fr) 70px; gap:14px; align-items:center;
-          padding:6px 16px; border-bottom:1px solid var(--line); }
+  /* ---------- Fleet: every box's use beside the heavy jobs (SKEIN-1594) ---------- */
+  .pgrow { flex:1 1 0; }
+  .seg { display:inline-flex; border:1px solid var(--border-2); border-radius:var(--radius-sm); overflow:hidden; }
+  .seg button { border:0; background:transparent; color:var(--text-2); font-size:12px; padding:4px 10px; cursor:pointer; }
+  .seg button[aria-pressed="true"] { background:var(--elevated); color:var(--text); }
+  .fpage { display:flex; flex-wrap:wrap; min-height:100%; }
+  .fmain { flex:999 1 560px; min-width:0; display:flex; flex-direction:column; }
+  .fscroll { overflow-x:auto; }
+  .frow { display:grid; grid-template-columns:minmax(130px,1.1fr) minmax(170px,1.7fr) 78px 118px 112px 46px; gap:14px; align-items:center;
+          padding:6px 16px; min-width:700px; box-sizing:border-box; border-bottom:1px solid var(--line); }
+  .frow.fhead { padding:8px 16px 6px; }
+  .frow .fcell { min-width:0; display:flex; flex-direction:column; gap:1px; }
   .frow .fn { display:flex; align-items:center; gap:8px; border:0; background:none; padding:0; color:var(--text);
               font-family:var(--mono); font-size:12px; font-weight:600; cursor:pointer; text-align:left; }
   .frow .fw { font-size:11px; color:var(--dim); padding-left:16px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .frow .fst { font-size:12px; font-weight:600; color:var(--text-2); }
+  .frow .fst.wait { color:var(--waiting); }
+  .frow .fst.work { color:var(--working); }
+  .frow .fst.attn { color:var(--attn); }
+  .frow .fst.stop { color:var(--dim); font-weight:400; }
   .frow .fs { font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .frow .fa { font-family:var(--mono); font-size:11px; color:var(--dim); text-align:right; }
+  .fuse { display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .fuse .fv { font-family:var(--mono); font-size:11px; color:var(--text-2); white-space:nowrap; }
+  .fuse .gbar { display:block; height:4px; border-radius:2px; background:var(--border-2); overflow:hidden; }
+  .fuse .gfill { height:100%; background:var(--working); }
+  .fuse .gfill.hot { background:var(--waiting); }
+  .fjobs { flex:1 1 380px; max-width:440px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line);
+           display:flex; flex-direction:column; }
+  .fjhead { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 16px; border-bottom:1px solid var(--line); }
+  .fjtitle { font-weight:650; }
+  .fsub { display:flex; align-items:center; gap:8px; padding:12px 16px 6px; }
+  .fcount { font-family:var(--mono); font-size:11px; }
+  .fjob { display:flex; align-items:center; gap:10px; padding:7px 16px; border-bottom:1px solid var(--line); }
+  .fjt { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  .fjc { display:flex; gap:8px; align-items:baseline; min-width:0; }
+  .fcmd { font-family:var(--mono); font-size:12px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .fwhere { font-size:11px; color:var(--dim); white-space:nowrap; }
+  .fjl { font-size:12px; color:var(--text-2); }
+  .ffirst { color:var(--waiting); }
+  .fago { font-size:11px; white-space:nowrap; }
+  .fbtn { flex:none; border:1px solid var(--border-2); border-radius:var(--radius-sm); background:transparent; color:var(--text-2);
+          font-size:12px; padding:3px 10px; cursor:pointer; }
+  .fbtn:hover { color:var(--text); background:var(--elevated); }
+  .fbtn[disabled] { cursor:default; opacity:.6; }
+  @media (max-width: 900px) { .fjobs { max-width:none; border-left:0; border-top:1px solid var(--line); } }
 
   /* ---------- a box: one header line over its terminal ---------- */
   .bhead .bname { font-family:var(--mono); font-size:14px; font-weight:600; }
@@ -221,7 +260,8 @@
         <div class="pbody" id="inboxlist"></div>
       </section>
       <section class="place" id="place-fleet" aria-label="Fleet">
-        <div class="phead"><h1>Fleet</h1><span class="dim" id="fleetsub"></span></div>
+        <div class="phead"><h1>Fleet</h1><span class="dim" id="fleetsub"></span><span class="pgrow"></span>
+          <span class="seg" id="fleetby" role="group" aria-label="Order the boxes"><button type="button" data-by="state" aria-pressed="true">By state</button><button type="button" data-by="repo" aria-pressed="false">By repo</button></span></div>
         <div class="pbody" id="fleetlist"></div>
       </section>
       <section class="place" id="place-settings" aria-label="Settings">
@@ -379,8 +419,11 @@ for (const el of document.querySelectorAll(".navi[data-place]")) el.addEventList
 // ---------- the gauges at the foot of the rail ----------
 //
 // CPU, memory and disk are the fleet sandbox's, from `/api/fleet/resources` (the current cockpit's
-// `loadResources`). CPU is the load average against the cores until guide 1.2 replaces it with
-// CPU in use. The two Claude limits have no route yet: their rows say so rather than draw a zero.
+// `loadResources`). CPU is the cores in use now, the reading the heavy-job queue starts jobs on
+// (`fleetCpuGauge`, cockpit/src/fleet.mjs; SKEIN-1588), so it is asked for every 10 seconds rather
+// than with the rest every 30: the sandbox's own figures sit behind a 30-second gate, and the CPU
+// figure is read in-process on each answer. The two Claude limits have no route yet: their rows say
+// so rather than draw a zero.
 const GIB = mib => mib >= 102400 ? Math.round(mib / 1024) : (mib / 1024).toFixed(1);
 function gaugeLine(key, pct, value, hint, cls = "") {
   const p = Math.max(0, Math.min(100, pct || 0));
@@ -392,9 +435,8 @@ function renderGauges() {
   const r = NX.res;
   const pct = (n, d) => d > 0 ? n * 100 / d : 0;
   const rows = [];
-  if (r && r.cpus) rows.push(gaugeLine("CPU", pct(r.load1, r.cpus), `${Number(r.load1).toFixed(1)}/${r.cpus} cores`,
-    `load average ${Number(r.load1).toFixed(2)} across ${r.cpus} cores`));
-  else rows.push(gaugeLine("CPU", 0, "no reading", "the fleet sandbox has not answered", "none"));
+  const cpu = fleetCpuGauge(r);
+  rows.push(gaugeLine("CPU", cpu.pct, cpu.value, cpu.hint, cpu.none ? "none" : ""));
   if (r && r.mem_total) rows.push(gaugeLine("Mem", pct(r.mem_used, r.mem_total), `${GIB(r.mem_used)}/${GIB(r.mem_total)} GB`,
     "the fleet sandbox's memory"));
   else rows.push(gaugeLine("Mem", 0, "no reading", "the fleet sandbox has not answered", "none"));
@@ -406,6 +448,11 @@ function renderGauges() {
   rows.push(gaugeLine("Week", 0, "not read", noLimit, "none"));
   document.getElementById("gauges").innerHTML = rows.join("");
 }
+async function loadGauges() {
+  try { NX.res = await readJson("/api/fleet/resources"); } catch { /* the last figures stay up */ }
+  renderGauges();
+}
+setInterval(loadGauges, 10000);
 // ---------- the tab strip of open boxes ----------
 //
 // The boxes in hand, above every place (the owner kept the current cockpit's tabs for this). The
@@ -463,30 +510,112 @@ function renderInbox() {
     + `<span class="age">${esc(ageNow(r.waiting_secs, since))}</span></span>`
     + `<span>${esc(r.headline || r.state || "")}</span></div>`).join("");
 }
-// ---------- Fleet (a placeholder for SKEIN-1587) ----------
+// ---------- Fleet (SKEIN-1594) ----------
 //
-// Every box from `/api/boxes`, one line each, and the count of heavy jobs. The real page — usage
-// per box, machines, the jobs list — is guide 1.8.
+// Every box with what it uses now, and the heavy jobs running, waiting and finished. What each row
+// and line says is cockpit/src/fleet.mjs (`fleetRows`, `fleetJobs`, `fleetSummary`); this draws it
+// and asks for it.
+//
+// `/api/fleet/load` measures every box over half a second inside the sandbox, so it is asked for only
+// while this page is on screen, every 5 seconds, and never twice at once. The jobs list is the
+// queue's last tick, a file read, asked for on the same beat while here (and every 30 s with the
+// gauges otherwise, for the rail's count).
+const FL = { loads: null, asking: false, by: "state", stopping: new Set() };
+try { if (localStorage.getItem("skein.next.fleetby") === "repo") FL.by = "repo"; } catch { /* a convenience */ }
+
+const flUse = c => c
+  ? `<div class="fuse" title="${esc(c.hint)}"><span class="fv">${esc(c.text)}</span>`
+    + `<span class="gbar"><span class="gfill${c.pct >= 85 ? " hot" : ""}" style="display:block;width:${c.pct.toFixed(1)}%"></span></span></div>`
+  : `<span class="fuse none"></span>`;
+const FL_STATE = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
+
+function flJobLine(l, right) {
+  return `<div class="fjob" data-job="${esc(l.key)}"><div class="fjt">`
+    + `<span class="fjc"><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span><span class="fwhere">${esc(l.where)}</span></span>`
+    + `<span class="fjl">${l.first ? `<span class="ffirst">${esc(l.first)}</span> · ` : ""}${esc(l.line)}</span></div>${right}</div>`;
+}
+function flStop(l, word) {
+  const busy = FL.stopping.has(l.key);
+  return `<button type="button" class="fbtn" data-stop data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
+    + ` title="${word === "Stop" ? "Kill its processes. The agent is told you stopped it." : "Take it out of the queue. The agent is told you stopped it."}">`
+    + `${busy ? "Stopping…" : word}</button>`;
+}
+
 function renderFleet() {
   const list = document.getElementById("fleetlist");
-  const jobs = NX.jobs && Array.isArray(NX.jobs.jobs) ? NX.jobs.jobs.length : 0;
-  document.getElementById("fleetsub").textContent =
-    `${NX.boxes.length} box${NX.boxes.length === 1 ? "" : "es"} · ${jobs} heavy job${jobs === 1 ? "" : "s"}`;
-  if (!NX.boxes.length) {
-    list.innerHTML = `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
-    return;
-  }
-  const rows = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  list.innerHTML = rows.map(b => `<div class="frow">`
-    + `<div style="min-width:0;display:flex;flex-direction:column;gap:1px"><button type="button" class="fn" data-box="${esc(b.name)}"><span class="dot ${railDot(b.state, groupOf)}"></span>${esc(b.name)}</button>`
-    + `<span class="fw">${esc([b.repo, b.branch].filter(Boolean).join(" · "))}</span></div>`
-    + `<div style="min-width:0;display:flex;flex-direction:column;gap:1px"><span style="font-size:12px;font-weight:600">${esc(labelOf(b.state))}</span>`
-    + `<span class="fs">${esc(b.task || b.headline || "")}</span></div>`
-    + `<span class="fa">${esc(b.age || "")}</span></div>`).join("");
+  document.getElementById("fleetsub").textContent = fleetSummary(NX.boxes, NX.res);
+  for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
+  if (NX.place === "fleet" && FL.loads === null) loadFleet();
+
+  const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, by: FL.by });
+  const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
+    .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
+  const boxes = rows.length
+    ? rows.map(r => `<div class="frow" data-row="${esc(r.name)}">`
+      + `<div class="fcell"><button type="button" class="fn" data-box="${esc(r.name)}"><span class="dot ${railDot(NX.boxes.find(b => b.name === r.name)?.state, groupOf)}"></span>${esc(r.name)}</button>`
+      + `<span class="fw">${esc(r.where)}</span></div>`
+      + `<div class="fcell"><span class="fst ${FL_STATE[r.group] || ""}">${esc(r.label)}</span><span class="fs">${esc(r.doing)}</span></div>`
+      + flUse(r.cpu) + flUse(r.mem) + flUse(r.disk)
+      + `<span class="fa">${esc(r.age)}</span></div>`).join("")
+    : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
+  const measuring = NX.boxes.length && FL.loads === null ? `<div class="note fmeasure">Measuring each box…</div>` : "";
+
+  const j = fleetJobs(NX.jobs);
+  const sub = (t, n) => `<div class="fsub"><span class="lab">${t}</span><span class="dim fcount">${n}</span></div>`;
+  const none = t => `<div class="note">${t}</div>`;
+  const jobs = `<div class="fjhead"><span class="fjtitle">Heavy jobs</span><span class="dim">${esc(j.head)}</span></div>`
+    + (j.stale ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
+    + sub("Running", j.running.length)
+    + (j.running.length ? j.running.map(l => flJobLine(l, flStop(l, "Stop"))).join("") : none("Nothing running."))
+    + sub("Waiting", j.waiting.length)
+    + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
+    + sub("Finished", "last hour")
+    + (j.finished.length ? j.finished.map(l => flJobLine(l, `<span class="dim fago">${esc(l.ago)}</span>`)).join("") : none("Nothing finished in the last hour."))
+    + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`;
+
+  list.innerHTML = `<div class="fpage"><div class="fmain"><div class="fscroll">${head}${boxes}</div>${measuring}</div>`
+    + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;
 }
-document.getElementById("fleetlist").addEventListener("click", e => {
-  const b = e.target.closest("[data-box]");
-  if (b) openBox(b.dataset.box);
+
+async function loadFleet() {
+  if (FL.asking) return;
+  FL.asking = true;
+  try {
+    const [loads, jobs] = await Promise.all([
+      readJson("/api/fleet/load").catch(() => null),
+      readJson("/api/fleet/jobs").catch(() => null),
+    ]);
+    if (Array.isArray(loads)) FL.loads = loads;
+    else if (FL.loads === null) FL.loads = [];
+    if (jobs) NX.jobs = jobs;
+  } finally {
+    FL.asking = false;
+  }
+  renderFleet();
+  renderRail();
+}
+setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
+
+document.getElementById("fleetlist").addEventListener("click", async e => {
+  const b = e.target.closest("[data-box]:not([data-stop])");
+  if (b) { openBox(b.dataset.box); return; }
+  const stop = e.target.closest("button[data-stop]");
+  if (!stop) return;
+  const key = `${stop.dataset.box}/${stop.dataset.id}`;
+  FL.stopping.add(key);
+  renderFleet();
+  try {
+    await fetch(`/api/fleet/jobs/${encodeURIComponent(stop.dataset.box)}/${encodeURIComponent(stop.dataset.id)}/stop`, { method: "POST" });
+  } catch { /* the next reading says whether it stopped */ }
+  FL.stopping.delete(key);
+  loadFleet();
+});
+document.getElementById("fleetby").addEventListener("click", e => {
+  const b = e.target.closest("[data-by]");
+  if (!b) return;
+  FL.by = b.dataset.by === "repo" ? "repo" : "state";
+  try { localStorage.setItem("skein.next.fleetby", FL.by); } catch { /* a convenience */ }
+  renderFleet();
 });
 // ---------- a box: its header line and its terminal ----------
 //

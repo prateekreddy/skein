@@ -1,25 +1,107 @@
-// ---------- Fleet (a placeholder for SKEIN-1587) ----------
+// ---------- Fleet (SKEIN-1594) ----------
 //
-// Every box from `/api/boxes`, one line each, and the count of heavy jobs. The real page — usage
-// per box, machines, the jobs list — is guide 1.8.
+// Every box with what it uses now, and the heavy jobs running, waiting and finished. What each row
+// and line says is cockpit/src/fleet.mjs (`fleetRows`, `fleetJobs`, `fleetSummary`); this draws it
+// and asks for it.
+//
+// `/api/fleet/load` measures every box over half a second inside the sandbox, so it is asked for only
+// while this page is on screen, every 5 seconds, and never twice at once. The jobs list is the
+// queue's last tick, a file read, asked for on the same beat while here (and every 30 s with the
+// gauges otherwise, for the rail's count).
+const FL = { loads: null, asking: false, by: "state", stopping: new Set() };
+try { if (localStorage.getItem("skein.next.fleetby") === "repo") FL.by = "repo"; } catch { /* a convenience */ }
+
+const flUse = c => c
+  ? `<div class="fuse" title="${esc(c.hint)}"><span class="fv">${esc(c.text)}</span>`
+    + `<span class="gbar"><span class="gfill${c.pct >= 85 ? " hot" : ""}" style="display:block;width:${c.pct.toFixed(1)}%"></span></span></div>`
+  : `<span class="fuse none"></span>`;
+const FL_STATE = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
+
+function flJobLine(l, right) {
+  return `<div class="fjob" data-job="${esc(l.key)}"><div class="fjt">`
+    + `<span class="fjc"><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span><span class="fwhere">${esc(l.where)}</span></span>`
+    + `<span class="fjl">${l.first ? `<span class="ffirst">${esc(l.first)}</span> · ` : ""}${esc(l.line)}</span></div>${right}</div>`;
+}
+function flStop(l, word) {
+  const busy = FL.stopping.has(l.key);
+  return `<button type="button" class="fbtn" data-stop data-box="${esc(l.box)}" data-id="${esc(l.id)}"${busy ? " disabled" : ""}`
+    + ` title="${word === "Stop" ? "Kill its processes. The agent is told you stopped it." : "Take it out of the queue. The agent is told you stopped it."}">`
+    + `${busy ? "Stopping…" : word}</button>`;
+}
+
 function renderFleet() {
   const list = document.getElementById("fleetlist");
-  const jobs = NX.jobs && Array.isArray(NX.jobs.jobs) ? NX.jobs.jobs.length : 0;
-  document.getElementById("fleetsub").textContent =
-    `${NX.boxes.length} box${NX.boxes.length === 1 ? "" : "es"} · ${jobs} heavy job${jobs === 1 ? "" : "s"}`;
-  if (!NX.boxes.length) {
-    list.innerHTML = `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
-    return;
-  }
-  const rows = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  list.innerHTML = rows.map(b => `<div class="frow">`
-    + `<div style="min-width:0;display:flex;flex-direction:column;gap:1px"><button type="button" class="fn" data-box="${esc(b.name)}"><span class="dot ${railDot(b.state, groupOf)}"></span>${esc(b.name)}</button>`
-    + `<span class="fw">${esc([b.repo, b.branch].filter(Boolean).join(" · "))}</span></div>`
-    + `<div style="min-width:0;display:flex;flex-direction:column;gap:1px"><span style="font-size:12px;font-weight:600">${esc(labelOf(b.state))}</span>`
-    + `<span class="fs">${esc(b.task || b.headline || "")}</span></div>`
-    + `<span class="fa">${esc(b.age || "")}</span></div>`).join("");
+  document.getElementById("fleetsub").textContent = fleetSummary(NX.boxes, NX.res);
+  for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
+  if (NX.place === "fleet" && FL.loads === null) loadFleet();
+
+  const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, by: FL.by });
+  const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
+    .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
+  const boxes = rows.length
+    ? rows.map(r => `<div class="frow" data-row="${esc(r.name)}">`
+      + `<div class="fcell"><button type="button" class="fn" data-box="${esc(r.name)}"><span class="dot ${railDot(NX.boxes.find(b => b.name === r.name)?.state, groupOf)}"></span>${esc(r.name)}</button>`
+      + `<span class="fw">${esc(r.where)}</span></div>`
+      + `<div class="fcell"><span class="fst ${FL_STATE[r.group] || ""}">${esc(r.label)}</span><span class="fs">${esc(r.doing)}</span></div>`
+      + flUse(r.cpu) + flUse(r.mem) + flUse(r.disk)
+      + `<span class="fa">${esc(r.age)}</span></div>`).join("")
+    : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
+  const measuring = NX.boxes.length && FL.loads === null ? `<div class="note fmeasure">Measuring each box…</div>` : "";
+
+  const j = fleetJobs(NX.jobs);
+  const sub = (t, n) => `<div class="fsub"><span class="lab">${t}</span><span class="dim fcount">${n}</span></div>`;
+  const none = t => `<div class="note">${t}</div>`;
+  const jobs = `<div class="fjhead"><span class="fjtitle">Heavy jobs</span><span class="dim">${esc(j.head)}</span></div>`
+    + (j.stale ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
+    + sub("Running", j.running.length)
+    + (j.running.length ? j.running.map(l => flJobLine(l, flStop(l, "Stop"))).join("") : none("Nothing running."))
+    + sub("Waiting", j.waiting.length)
+    + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
+    + sub("Finished", "last hour")
+    + (j.finished.length ? j.finished.map(l => flJobLine(l, `<span class="dim fago">${esc(l.ago)}</span>`)).join("") : none("Nothing finished in the last hour."))
+    + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`;
+
+  list.innerHTML = `<div class="fpage"><div class="fmain"><div class="fscroll">${head}${boxes}</div>${measuring}</div>`
+    + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;
 }
-document.getElementById("fleetlist").addEventListener("click", e => {
-  const b = e.target.closest("[data-box]");
-  if (b) openBox(b.dataset.box);
+
+async function loadFleet() {
+  if (FL.asking) return;
+  FL.asking = true;
+  try {
+    const [loads, jobs] = await Promise.all([
+      readJson("/api/fleet/load").catch(() => null),
+      readJson("/api/fleet/jobs").catch(() => null),
+    ]);
+    if (Array.isArray(loads)) FL.loads = loads;
+    else if (FL.loads === null) FL.loads = [];
+    if (jobs) NX.jobs = jobs;
+  } finally {
+    FL.asking = false;
+  }
+  renderFleet();
+  renderRail();
+}
+setInterval(() => { if (NX.place === "fleet" && !document.hidden) loadFleet(); }, 5000);
+
+document.getElementById("fleetlist").addEventListener("click", async e => {
+  const b = e.target.closest("[data-box]:not([data-stop])");
+  if (b) { openBox(b.dataset.box); return; }
+  const stop = e.target.closest("button[data-stop]");
+  if (!stop) return;
+  const key = `${stop.dataset.box}/${stop.dataset.id}`;
+  FL.stopping.add(key);
+  renderFleet();
+  try {
+    await fetch(`/api/fleet/jobs/${encodeURIComponent(stop.dataset.box)}/${encodeURIComponent(stop.dataset.id)}/stop`, { method: "POST" });
+  } catch { /* the next reading says whether it stopped */ }
+  FL.stopping.delete(key);
+  loadFleet();
+});
+document.getElementById("fleetby").addEventListener("click", e => {
+  const b = e.target.closest("[data-by]");
+  if (!b) return;
+  FL.by = b.dataset.by === "repo" ? "repo" : "state";
+  try { localStorage.setItem("skein.next.fleetby", FL.by); } catch { /* a convenience */ }
+  renderFleet();
 });

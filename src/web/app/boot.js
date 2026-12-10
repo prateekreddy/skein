@@ -1590,12 +1590,12 @@ function loadResources() {
         `${GIB(r.images_used)}/${GIB(r.images_total)}G`,
         `${GIB(r.images_avail || r.images_total - r.images_used)}G free on /var/lib/docker — images, volumes and build cache\n`
         + `a separate disk from the boxes' own, fixed when the fleet was created: filling this one does not show up above`),
-      // Load, not a percentage: CPU is deliberately uncapped and fair-shared, so what matters is
-      // whether boxes are queueing for cores — which is load against core count, nothing else.
-      r.cpus && gaugeRow("cpu", [{ w: pct(r.load1, r.cpus), cls: "other" }],
-        `${r.load1.toFixed(1)}/${r.cpus}`,
-        `load average ${r.load1.toFixed(2)} (1m) · ${r.load5.toFixed(2)} (5m) across ${r.cpus} cores\n`
-        + `over ${r.cpus} means boxes are waiting for a core, not that anything is wrong`),
+      // The cores in use now, the reading the heavy-job queue starts jobs on (SKEIN-1588), not
+      // the load average: load counts tasks waiting for a core or a disk as well, and its decay
+      // kept a finished build on the gauge for minutes. No row when there is no recent reading.
+      r.cpus && typeof r.cpu_busy === "number" && gaugeRow("cpu", [{ w: pct(r.cpu_busy, r.cpus), cls: "other" }],
+        `${r.cpu_busy.toFixed(1)}/${r.cpus}`,
+        `${r.cpu_busy.toFixed(1)} of ${r.cpus} cores in use over the last 2 seconds`),
     ];
     strip.innerHTML = rows.filter(Boolean).join("");
     strip.className = "gauges on" + (r.stale ? " stale" : "");

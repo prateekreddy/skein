@@ -1656,6 +1656,7 @@ pub async fn watch_jobs() {
             let limits = limits();
             let now = Utc::now();
             let busy = machine.read(Path::new("/proc/stat"), limits.cores, now);
+            machine::PUBLISHED.publish(&busy, now);
             let r = tick(
                 &Places::live(),
                 limits,
@@ -1958,6 +1959,11 @@ pub struct FleetView {
     /// Running jobs first, in the order skein saw them, then waiting ones in the order they go.
     #[serde(default)]
     pub jobs: Vec<FleetJob>,
+    /// Jobs that ended within the last hour the queue keeps them ([`KEEP_FINISHED`]), the most
+    /// recent first: the Fleet page's "Finished" (SKEIN-1594). A list of its own rather than more
+    /// rows of `jobs`, whose readers take every row there as waiting or running.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finished: Vec<FleetJob>,
 }
 
 /// One row of the cockpit's jobs list.
@@ -2002,6 +2008,20 @@ pub struct FleetJob {
     /// Seconds it has been idle, while it runs idle and its cores are lent ([`Job::idle_secs`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_secs: Option<i64>,
+    /// The seconds its command usually runs ([`Job::expect_secs`]), when it has run before: how a
+    /// running row says roughly when it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_secs: Option<i64>,
+    /// Roughly how many seconds until a waiting job starts ([`rough_start`]), as its own box's
+    /// view says it (SKEIN-1608). `None` when no guess can be made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_secs: Option<i64>,
+    /// Of a finished job: seconds since it ended, at `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_secs: Option<i64>,
+    /// Of a finished job: what its own cgroup counted it using, when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Usage>,
 }
 
 /// The cockpit's jobs list, from the queue, the pool and the readings as one tick left them.
@@ -2012,8 +2032,10 @@ pub fn fleet_view(
     rates: &cgroup::Rates,
     machine: &machine::Busy,
 ) -> FleetView {
+    let order = waiting_order(queue);
     let row = |job: &Job, position: Option<usize>| {
         let running = job.state == "granted";
+        let ended = !job.is_active();
         FleetJob {
             box_name: job.box_name.clone(),
             repo: job.repo.clone(),
@@ -2042,14 +2064,25 @@ pub fn fleet_view(
             mem_measured: running && job.mem_mib.is_some(),
             position,
             reason: job.reason.clone(),
-            secs: secs_between(
-                match running {
-                    true => &job.granted,
-                    false => &job.queued,
-                },
-                now,
-            ),
+            secs: match (running, ended) {
+                (true, _) => secs_between(&job.granted, now),
+                // A finished job: how long it ran, or waited when it never ran.
+                (false, true) => {
+                    let end = parse_stamp(&job.ended).unwrap_or(now);
+                    match job.granted.as_str() {
+                        "" => secs_between(&job.queued, end),
+                        g => secs_between(g, end),
+                    }
+                }
+                (false, false) => secs_between(&job.queued, now),
+            },
             idle_secs: job.idle_secs(now),
+            expect_secs: job.expect_secs.filter(|_| !ended),
+            start_secs: position
+                .and_then(|p| order.get(p - 1))
+                .and_then(|&i| rough_start(queue, &order, i, pool, now)),
+            ended_secs: ended.then(|| secs_between(&job.ended, now)),
+            used: job.used.filter(|_| ended),
         }
     };
     let mut jobs: Vec<FleetJob> = queue
@@ -2059,11 +2092,18 @@ pub fn fleet_view(
         .map(|j| row(j, None))
         .collect();
     jobs.extend(
-        waiting_order(queue)
-            .into_iter()
+        order
+            .iter()
             .enumerate()
-            .map(|(at, i)| row(&queue.jobs[i], Some(at + 1))),
+            .map(|(at, &i)| row(&queue.jobs[i], Some(at + 1))),
     );
+    let mut finished: Vec<FleetJob> = queue
+        .jobs
+        .iter()
+        .filter(|j| !j.is_active() && !j.ended.is_empty())
+        .map(|j| row(j, None))
+        .collect();
+    finished.sort_by_key(|j| j.ended_secs);
     FleetView {
         at: stamp(now),
         cores: pool.cores,
@@ -2073,6 +2113,7 @@ pub fn fleet_view(
         busy: machine.now,
         busy_avg: machine.over.clone(),
         jobs,
+        finished,
     }
 }
 
@@ -3051,6 +3092,81 @@ mod tests {
         assert_eq!(start("w"), Some(540), "{v:#?}");
         assert_eq!(start("w2"), None, "{v:#?}");
         assert!(view_for(&q, "ops-r1", pool, at(60)).holders.is_empty());
+    }
+
+    /// **The cockpit's list says roughly when each waiting job starts and when each running one
+    /// usually ends, and lists what finished in the last hour on its own** (SKEIN-1594).
+    ///
+    /// The fleet of the test above: `web`'s job starts in about 540 s, its memory-bound one has no
+    /// guess. Two jobs ended, 30 s and 300 s ago; they come most recent first, with how long each
+    /// ran and what it used, and are never rows of `jobs`, whose readers take every row as waiting
+    /// or running.
+    ///
+    /// What would make it fail: the rough start not carried (or carried for the wrong row, the
+    /// position taken from 0), a running job's usual run missing, the finished jobs left out, put
+    /// among `jobs`, or unordered.
+    #[test]
+    fn the_cockpits_list_says_when_waiting_jobs_start_and_what_finished() {
+        let mut r1 = job("r1", "ops", 4, "granted");
+        r1.granted = stamp(at(0));
+        r1.expect_secs = Some(600);
+        let mut r2 = job("r2", "api", 2, "granted");
+        r2.granted = stamp(at(0));
+        r2.expect_secs = Some(120);
+        let mut w = job("w", "web", 4, "waiting");
+        w.min = 4;
+        w.queued = stamp(at(10));
+        w.reason = "waiting for 4 cores (0 free)".into();
+        let mut w2 = job("w2", "web", 2, "waiting");
+        w2.queued = stamp(at(20));
+        w2.reason = "memory: needs ~2 GB, 1 GB free".into();
+        let mut old = job("old", "ops", 2, "done");
+        old.queued = stamp(at(-400));
+        old.granted = stamp(at(-390));
+        old.ended = stamp(at(-240));
+        old.used = Some(Usage {
+            avg_cores: 1.5,
+            peak_mem_mib: Some(2048),
+            secs: 150,
+            peak_cores: None,
+        });
+        let mut new = job("new", "api", 1, "stopped");
+        new.queued = stamp(at(0));
+        new.ended = stamp(at(30));
+        let q = Queue {
+            schema: 1,
+            jobs: vec![old, r2, r1, w, w2, new],
+        };
+        let pool = Pool {
+            cores: 6,
+            granted: 6,
+            free: 0,
+            lent: 0,
+        };
+        let v = fleet_view(
+            &q,
+            pool,
+            at(60),
+            &cgroup::Rates::default(),
+            &machine::Busy::default(),
+        );
+        let row = |id: &str| v.jobs.iter().find(|j| j.id == id).unwrap();
+        assert_eq!(row("w").start_secs, Some(540), "{v:#?}");
+        assert_eq!(row("w2").start_secs, None, "{v:#?}");
+        assert_eq!(row("r1").expect_secs, Some(600));
+        assert_eq!(row("r1").start_secs, None);
+        assert!(v.jobs.iter().all(|j| j.ended_secs.is_none()), "{v:#?}");
+        let done: Vec<(&str, Option<i64>, i64)> = v
+            .finished
+            .iter()
+            .map(|j| (j.id.as_str(), j.ended_secs, j.secs))
+            .collect();
+        assert_eq!(
+            done,
+            vec![("new", Some(30), 30), ("old", Some(300), 150)],
+            "the most recent first, each with how long it ran, or waited when it never ran"
+        );
+        assert_eq!(v.finished[1].used.map(|u| u.avg_cores), Some(1.5));
     }
 
     /// **Another box is shown a command in two words, never its argv.**

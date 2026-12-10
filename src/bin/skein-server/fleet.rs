@@ -226,7 +226,7 @@ pub(super) async fn api_machine_pressure() -> Response {
     }
 }
 
-/// What the fleet's VM is using right now: memory, disk, load.
+/// What the fleet's VM is using right now: memory, disk, and the cores in use (SKEIN-1588).
 ///
 /// `spawn_blocking` for the same reason `api_events` uses it — behind this is an `sbx exec`, and
 /// running one on an async worker stalls every terminal websocket that worker is pumping.

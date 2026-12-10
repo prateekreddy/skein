@@ -143,6 +143,48 @@ impl MachineBusy {
     }
 }
 
+/// The machine's last reading, published by whoever ticks for anyone else in the process to read:
+/// the cockpit's CPU gauge (`/api/fleet/resources`, SKEIN-1588) shows the cores in use now from
+/// the same reading the queue admits on, so the gauge and the queue cannot disagree about how busy
+/// the machine is. The tick runs every two seconds whether or not any job is queued, so the gauge
+/// has a figure on a fleet that never ran one.
+#[derive(Debug, Default)]
+pub struct Published {
+    last: std::sync::Mutex<Option<(f64, DateTime<Utc>)>>,
+}
+
+/// A published reading older than this is not "now": the tick that wrote it has stopped, and a
+/// gauge drawn from it would show a machine as it was.
+pub const PUBLISHED_FRESH: chrono::Duration = chrono::Duration::seconds(10);
+
+impl Published {
+    pub const fn new() -> Published {
+        Published {
+            last: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Keep `busy.now`, read at `at`. A tick with no rate leaves the last one, which ages out.
+    pub fn publish(&self, busy: &Busy, at: DateTime<Utc>) {
+        if let Some(now) = busy.now.filter(|b| b.is_finite() && *b >= 0.0) {
+            if let Ok(mut last) = self.last.lock() {
+                *last = Some((now, at));
+            }
+        }
+    }
+
+    /// The cores busy at the last reading, when that reading is no older than
+    /// [`PUBLISHED_FRESH`] at `now`.
+    pub fn latest(&self, now: DateTime<Utc>) -> Option<f64> {
+        let (busy, at) = (*self.last.lock().ok()?)?;
+        (now - at <= PUBLISHED_FRESH).then_some(busy)
+    }
+}
+
+/// The process's one [`Published`]: `jobs::watch_jobs` writes it each tick, the resources gauge
+/// reads it.
+pub static PUBLISHED: Published = Published::new();
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +287,36 @@ mod tests {
         assert!(
             (0.0..=listed as f64).contains(&busy),
             "{busy} cores busy of {listed}"
+        );
+    }
+
+    /// **The gauge reads the queue's last reading while it is fresh, and nothing once it is old**
+    /// (SKEIN-1588). What would make it fail: `latest` ignoring the reading's age (a stopped tick
+    /// would draw the machine as it was), a tick with no rate wiping the last one, or a reading
+    /// never published.
+    #[test]
+    fn the_published_reading_is_the_last_rate_while_it_is_fresh() {
+        let t = |secs| DateTime::<Utc>::UNIX_EPOCH + chrono::Duration::seconds(secs);
+        let p = Published::new();
+        assert_eq!(p.latest(t(0)), None, "nothing published yet");
+        p.publish(&Busy::now(Some(2.5)), t(0));
+        assert_eq!(p.latest(t(2)), Some(2.5));
+        p.publish(&Busy::now(None), t(2));
+        assert_eq!(
+            p.latest(t(4)),
+            Some(2.5),
+            "a tick with no rate keeps the last"
+        );
+        assert_eq!(
+            p.latest(t(11)),
+            None,
+            "a reading eleven seconds old is not now"
+        );
+        p.publish(&Busy::now(Some(f64::NAN)), t(12));
+        assert_eq!(
+            p.latest(t(12)),
+            None,
+            "a reading that is not a number is not kept"
         );
     }
 }
