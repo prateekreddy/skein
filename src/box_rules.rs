@@ -908,7 +908,7 @@ pub fn change_box_rules(name: &str, c: &Change) -> Result<BoxRules, String> {
     let own = read_own(name);
     let owner = read_owner(name);
     let (rules, mut asks) = fold(own.as_ref().map(|o| o.0.as_slice()).unwrap_or(&[]), &owner);
-    if own.is_err() {
+    if own.is_err() && matches!(c.action.as_str(), "accept" | "decline") {
         // A stopped box's asks are answered as it filed them (SKEIN-1664): the Inbox offers them,
         // and an answer is the owner's record alone, which needs nothing from inside the box.
         asks = filed_proposals(name, &owner);
