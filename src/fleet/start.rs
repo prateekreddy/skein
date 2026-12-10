@@ -24,6 +24,9 @@ fn forget_turn_state(repo: &Repo, name: &str) {
     for file in [
         format!("{name}.json"),
         format!("{name}.mod.json"),
+        // What the last session's shell said of its agent process (SKEIN-1678): an old exit would
+        // read `ended` on the new box until its own agent session is made.
+        format!("{name}.agent.json"),
         format!("{name}.agents"),
     ] {
         let _ = std::fs::remove_file(status.join(file));
@@ -1999,6 +2002,10 @@ mod tests {
         );
         write("status/bridge-main.agents", "2");
         write(
+            "status/bridge-main.agent.json",
+            r#"{"box":"bridge-main","from":"launch","agent":"claude","event":"exited","code":1}"#,
+        );
+        write(
             "sessions/bridge-main.json",
             r#"{"lastMessage":"shipped it"}"#,
         );
@@ -2016,6 +2023,10 @@ mod tests {
         assert!(
             !store.join("status/bridge-main.agents").exists(),
             "the counter counts processes that died with the old session"
+        );
+        assert!(
+            !store.join("status/bridge-main.agent.json").exists(),
+            "the last session's agent exited, and the new box would read `ended` from that"
         );
         for kept in [
             "sessions/bridge-main.json",

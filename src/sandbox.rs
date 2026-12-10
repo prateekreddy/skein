@@ -570,7 +570,8 @@ pub(crate) fn delist_box(name: &str) -> Result<(), String> {
 }
 
 /// The box's own *live* runtime files, so a destroyed box leaves nothing stale behind: its
-/// turn-state probe output, its pane observation, its agents list and its launch spec.
+/// turn-state probe output, its pane observation, what its agent's shell said of the agent's
+/// process, its agents list and its launch spec.
 ///
 /// Best-effort — a missing file is fine, and this is called for a box that may already be gone.
 ///
@@ -583,6 +584,7 @@ fn forget_box_files(store: &Path, name: &str) {
         store.join("status").join(format!("{name}.json")),
         store.join("status").join(format!("{name}.pane.json")),
         store.join("status").join(format!("{name}.mod.json")),
+        store.join("status").join(format!("{name}.agent.json")),
         store.join("status").join(format!("{name}.agents")),
         store.join("status").join(format!("{name}.agents.lock")),
         store
@@ -1022,7 +1024,9 @@ fn agent_session_shell(
         &crate::runtime::box_guide_under(&crate::util::fleet_root()),
     );
     let command = crate::runtime::for_box_with(command, name, &plugin);
-    let command = guarded_agent_command(agent, &command);
+    // Single-quoted: tmux's shell is given the guard as written, `$?` and all, and the attach
+    // shell expands nothing in it.
+    let command = sh_quote(&guarded_agent_command(agent, &command));
     // Every `tmux` below is this box's server, socket-qualified because the sandbox is shared: session
     // names are identical across boxes, so without the socket two boxes would both find a live
     // `skein-agent` on the sandbox's one server and attach to each other's.
@@ -1053,7 +1057,7 @@ fn agent_session_shell(
     format!(
         "{setup_wait}{cli_wait}if ! command -v {executable} >/dev/null 2>&1; then echo 'skein: {agent} is not on this box after {AGENT_CLI_WAIT_SECS} s. An install of the agent CLI may be in progress: stop and start the box to try again. If this sandbox has no {agent}, create a {agent} box, or install and authenticate the CLI here to take over.'; {no_cli}; fi; \
          if ! command -v tmux >/dev/null 2>&1; then echo 'skein: tmux is required for durable sessions but is missing; recreate this box or install tmux'; exit 1; fi; \
-         created=0; if ! {tmux} has-session -t {tmux_name} 2>/dev/null; then {instruction}; {tmux} new-session -d -s {tmux_name} {command:?}; created=1; fi; \
+         created=0; if ! {tmux} has-session -t {tmux_name} 2>/dev/null; then {instruction}; {tmux} new-session -d -s {tmux_name} {command}; created=1; fi; \
          if [ \"$created\" = 1 ]; then {tmux} set-option -t {tmux_name} @skein-agent-contract {TMUX_AGENT_CONTRACT}; fi; \
          {observer} \
          {configure}{last}"
@@ -1731,6 +1735,7 @@ mod tests {
                 store.join("status").join(format!("{name}.json")),
                 store.join("status").join(format!("{name}.pane.json")),
                 store.join("status").join(format!("{name}.mod.json")),
+                store.join("status").join(format!("{name}.agent.json")),
                 store.join("status").join(format!("{name}.agents")),
                 store
                     .join("skein")
@@ -2709,10 +2714,9 @@ mod tests {
         // A fresh start, guarded — and carrying THIS box's name, resolved on the host. A leftover
         // `{box}` or a `$SKEIN_BOX` for the attach shell to expand would both name every box in the
         // sandbox the same thing, which is the failure `for_box` exists to prevent.
-        assert!(first
-            .last()
-            .unwrap()
-            .contains(r#"; }; claude --name 'thing-x' --plugin-dir "#));
+        assert!(first.last().unwrap().contains(
+            r#"skein_launch started claude; claude --name '\''thing-x'\'' --plugin-dir "#
+        ));
         assert!(!first.last().unwrap().contains("{box}"));
         assert!(!first.last().unwrap().contains("--continue"));
         // a start that fails outright holds the session open as a shell instead of vanishing and
@@ -2720,11 +2724,21 @@ mod tests {
         for cmd in [a.last().unwrap(), first.last().unwrap()] {
             assert!(cmd.contains("keeping this session as a shell"));
         }
-        // the guard is embedded double-quoted in the outer shell, so it must hold no variable for
-        // that shell to expand before tmux ever sees it.
+        // the guard reads the status its command returned, so it is embedded single-quoted in the
+        // outer shell: that shell must expand nothing in it before tmux's shell sees it.
         let guard = guarded_agent_command("claude", "claude --continue");
-        assert!(guard.contains("claude --continue || {"));
-        assert!(!guard.contains('$'), "{guard}");
+        assert!(
+            guard.contains("; claude --continue; skein_rc=$?; "),
+            "{guard}"
+        );
+        for cmd in [a.last().unwrap(), first.last().unwrap()] {
+            assert!(
+                cmd.contains(r#"skein_rc=$?; skein_launch exited claude "$skein_rc"; "#)
+                    && cmd.contains(r#"echo '\''skein: claude could not start"#),
+                "the guard is not embedded single-quoted, so the attach shell expands its \
+                 variables before tmux's shell is given them: {cmd}"
+            );
+        }
         assert!(first.last().unwrap().contains("waiting for box setup"));
         assert!(!a.last().unwrap().contains("waiting for box setup"));
         // claude resumes its transcript; a non-claude agent starts bare (its binary name).
@@ -3281,5 +3295,145 @@ mod tests {
             began.elapsed() >= Duration::from_secs(3) && said.contains("waiting for claude"),
             "the shell never saw the CLI missing, so this did not test the wait: {said}"
         );
+    }
+
+    /// **An agent that exits says so through the shell that ran it, with its exit status, and one
+    /// that is running is on record as started** (SKEIN-1678).
+    ///
+    /// The real shell [`agent_session_shell`] builds, run with a stub `tmux` whose `new-session`
+    /// runs the command it is given the way tmux does, through `sh -c`, and a stub `claude`. The
+    /// two helpers are the plugin's own bytes, installed where the guard looks for them, and the
+    /// store is found the way a box finds it, through the checkout's `.claude/skein` link.
+    ///
+    /// **What makes it fail:** the guard embedded double-quoted again (`{command:?}` in the
+    /// shell: the attach shell expands `$?` and `$skein_rc` itself, so the status written is the
+    /// attach shell's and the record says 0, or nothing); `skein_launch exited` dropped from
+    /// [`guarded_agent_command`] (the record still says `started` after the agent is gone);
+    /// `skein_launch started` dropped (nothing is on record while the agent runs); or
+    /// `box-launch.sh` writing under another name than `<box>.agent.json`.
+    #[test]
+    fn an_agent_that_exits_is_recorded_by_the_shell_that_ran_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let dir = tempdir();
+        // Where `box_shell` points the script's world: its fleet root and its checkout.
+        let fleet = dir.join(".box-script/fleet");
+        let project = dir.join(".box-script/project");
+        env::set_var("SKEIN_HOME", &*dir);
+        env::set_var("SKEIN_FLEET_ROOT", &fleet);
+        let runtime = resolve_runtime("claude");
+        let shell = agent_session_shell(
+            &own_sandbox("thing-x"),
+            "thing-x",
+            runtime,
+            "skein-agent",
+            runtime.interactive_start,
+            false,
+            OnceCreated::Leave,
+        );
+        env::remove_var("SKEIN_HOME");
+        env::remove_var("SKEIN_FLEET_ROOT");
+
+        let script = |path: &Path, body: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // The two helpers only: with the whole plugin there the shell would also start the screen
+        // observer, detached, and this test is not about it.
+        let probe = fleet.join(".skein/plugin-turn-state/probe");
+        script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);
+        script(&probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);
+        let store = dir.join("store");
+        fs::create_dir_all(store.join("skein")).unwrap();
+        fs::create_dir_all(project.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
+        let record = store.join("status/thing-x.agent.json");
+
+        let bin = dir.join("bin");
+        let made = dir.join("session-made");
+        let during = dir.join("record-while-running");
+        script(
+            &bin.join("tmux"),
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n  has-session) [ -e '{made}' ] ;;\n  \
+                 new-session) : >'{made}'; for last; do :; done; sh -c \"$last\" </dev/null ;;\n  \
+                 *) exit 0 ;;\nesac\n",
+                made = made.display()
+            ),
+        );
+        // Nothing written reads as null, and every line below is checked before the test fails.
+        let read = |path: &Path| -> serde_json::Value {
+            fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let mut wrong: Vec<String> = Vec::new();
+        for code in [3, 0] {
+            let _ = fs::remove_file(&made);
+            let _ = fs::remove_file(&record);
+            let _ = fs::remove_file(&during);
+            // The agent: it copies what is on record about it while it runs, then exits.
+            script(
+                &bin.join("claude"),
+                &format!(
+                    "#!/bin/sh\ncat '{}' >'{}' 2>/dev/null\nexit {code}\n",
+                    record.display(),
+                    during.display()
+                ),
+            );
+            let out = box_shell(&dir)
+                .arg("-c")
+                .arg(&shell)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("SKEIN_BOX", "thing-x")
+                .output()
+                .unwrap();
+            let said = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(made.exists(), "no agent session was made:\n{said}");
+            let running = read(&during);
+            if (
+                running["event"].as_str(),
+                running["code"].is_null(),
+                running["box"].as_str(),
+                running["agent"].as_str(),
+            ) != (Some("started"), true, Some("thing-x"), Some("claude"))
+            {
+                wrong.push(format!(
+                    "while the agent that exits {code} ran, the record was: {running}"
+                ));
+            }
+            let after = read(&record);
+            if (
+                after["event"].as_str(),
+                after["code"].as_i64(),
+                after["box"].as_str(),
+                after["agent"].as_str(),
+                after["from"].as_str(),
+            ) != (
+                Some("exited"),
+                Some(code),
+                Some("thing-x"),
+                Some("claude"),
+                Some("launch"),
+            ) {
+                wrong.push(format!(
+                    "once the agent exited {code}, the record was: {after}"
+                ));
+            }
+            // And the shell it leaves is as it was: kept, with the reason, only for a failure.
+            if said.contains("claude could not start") != (code != 0) {
+                wrong.push(format!("an exit of {code} left the wrong shell behind"));
+            }
+            if !wrong.is_empty() {
+                wrong.push(format!("the shell said:\n{said}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

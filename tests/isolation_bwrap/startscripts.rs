@@ -8,13 +8,14 @@ use super::*;
 /// Each is a file in the turn-state variant's `probe/` under `.skein` (SKEIN-1149).
 /// `probes::every_start_helper_runs_from_the_read_only_plugin` holds every caller to that directory;
 /// this list only says what box A tries to change.
-const START_FILES: [&str; 6] = [
+const START_FILES: [&str; 7] = [
     "shared-home.sh",
     "agent-guide.sh",
     "sync-install.sh",
     "sync-refresh.sh",
     "statusline-command.sh",
     "box-pane.sh",
+    "box-launch.sh",
 ];
 
 /// **A box cannot change what its sibling runs from skein as it starts — the kit's helpers or the
@@ -31,8 +32,13 @@ const START_FILES: [&str; 6] = [
 /// and the kit is `src/kit/skein-startup.sh`, installed into this fixture fleet as
 /// `fleet::install_launcher` installs them, mode 755 and owned by the uid every box runs as. What
 /// box B runs is the kit, the way `fleet::provision_script` runs it, and then every string in
-/// `probes::start_invocations` — the guide refresh, the screen observer, the
-/// tracker's install and refresh, and the status line — each the production string.
+/// `probes::start_invocations` — the guide refresh, the screen observer, the shell the agent runs
+/// in, the tracker's install and refresh, and the status line — each the production string.
+///
+/// **And the shell the agent runs in says, into the box's own store, what became of the agent**
+/// (SKEIN-1678): that string is `runtime::guarded_agent_command` round a command that exits 3, as
+/// an agent that cannot start does, and B's store then holds `status/web-two.agent.json` saying
+/// so, written by skein's `box-launch.sh` under the cover.
 ///
 /// Box A (`web-main`) overwrites every one of those files in `.skein` with a script that leaves a
 /// marker in the store, then plants the same in the store's `skein/bin/`, which it can: that write succeeding is what
@@ -52,7 +58,10 @@ const START_FILES: [&str; 6] = [
 /// - a helper dropped from what the plugin installs: the test refuses before anything runs ("the
 ///   plugin installs no …");
 /// - a caller naming a file the plugin does not install (the kit's helper misspelt): B's start
-///   does not work (the boot report says `agent_guide` is `failed`).
+///   does not work (the boot report says `agent_guide` is `failed`);
+/// - `box-launch.sh` not finding the store through `box-self.sh`, writing the status the wrong
+///   command returned, or the guard not running it after the agent's command: the record is
+///   missing, or says something other than an exit of 3 by `web-two`'s `claude`.
 #[test]
 fn a_box_cannot_change_what_its_sibling_runs_as_it_starts() {
     if !bwrap_works() {
@@ -107,7 +116,7 @@ done
 # The kit's tracker install and the screen observer are detached; give them the time a plant
 # needs to leave its marker (the workshop run below proves they do within it).
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  [ "$(ls "$store" | grep -c '^planted-')" -ge 6 ] && break
+  [ "$(ls "$store" | grep -c '^planted-')" -ge 7 ] && break
   sleep 1
 done
 # Nothing this start detached outlives the test: wait for the observer and the kit's tracker install
@@ -128,7 +137,7 @@ rm -f /tmp/skein-pane.web-two.lock
             .collect();
         assert_eq!(
             invocations.len(),
-            5,
+            6,
             "the start invocations are not the set this test runs"
         );
         let kit = fs::read_to_string(script("kit/skein-startup.sh")).unwrap();
@@ -249,6 +258,27 @@ rm -f /tmp/skein-pane.web-two.lock
         .unwrap();
         assert_eq!(boot["shared_home"], "linked", "{boot}");
         assert_eq!(boot["agent_guide"], "installed", "{boot}");
+        // And the shell its agent ran in said what became of it: the stand-in exits 3.
+        let launch = fs::read_to_string(store.join("status/web-two.agent.json"))
+            .expect("the shell the sibling's agent ran in recorded nothing about it");
+        let launch: serde_json::Value = serde_json::from_str(&launch).expect(&launch);
+        assert_eq!(
+            (
+                launch["box"].as_str(),
+                launch["from"].as_str(),
+                launch["agent"].as_str(),
+                launch["event"].as_str(),
+                launch["code"].as_i64(),
+            ),
+            (
+                Some("web-two"),
+                Some("launch"),
+                Some("claude"),
+                Some("exited"),
+                Some(3)
+            ),
+            "what the launch guard recorded of an agent that exits 3: {launch}"
+        );
         let home = tree.join(".home-b");
         assert_eq!(
             fs::read_to_string(home.join(".claude/CLAUDE.md"))
