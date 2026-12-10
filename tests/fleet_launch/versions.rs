@@ -701,38 +701,71 @@ fn an_idle_box_moves_onto_a_rollout_and_a_working_box_does_not() {
         fs::create_dir_all(a.parent().unwrap()).unwrap();
         fs::write(a, "").unwrap();
     }
+    // The engine's own facts for both: at rest. What holds the working box back is its state.
+    let at_rest = Some(skein::fleet::idle::ExactTurn {
+        turn_complete: true,
+        open_asks: 0,
+        running_subagents: 0,
+    });
     let boxes = vec![
         versions::BoxNow {
             name: "rollidle-main".into(),
             state: "waiting".into(),
+            exact: at_rest,
         },
         versions::BoxNow {
             name: "rollbusy-main".into(),
             state: "working".into(),
+            exact: at_rest,
         },
     ];
     let memory = versions::IdleMemory::default();
+    // The board and the boxes: the state as written above, nothing waiting on the owner, no
+    // other process, and the launcher's own relaunch as the restart.
+    struct Fleet<'a> {
+        boxes: &'a [versions::BoxNow],
+        stale: &'a dyn Fn(&str) -> Vec<&'static str>,
+        relaunch: &'a dyn Fn(&str),
+    }
+    impl versions::Boxes for Fleet<'_> {
+        fn stale_of(&self, name: &str) -> Vec<&'static str> {
+            (self.stale)(name)
+        }
+        fn now(&self, name: &str) -> versions::BoxNow {
+            self.boxes.iter().find(|b| b.name == name).cloned().unwrap()
+        }
+        fn waits_on_owner(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn others(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(vec![])
+        }
+        fn watchers(&self, _: &str) -> Vec<String> {
+            vec![]
+        }
+        fn restart(&self, name: &str) -> Result<(), String> {
+            (self.relaunch)(name);
+            Ok(())
+        }
+        fn tell(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
     let moved = std::cell::RefCell::new(String::new());
+    let relaunch = |name: &str| {
+        end(name, anchors[name]);
+        let (launched, anchor, report) = start(name, false, &prefix, &agent, "v");
+        record_start(name, &launched, anchor);
+        *moved.borrow_mut() = report;
+    };
     let said = versions::restart_onto_rollouts(
         &boxes,
         Instant::now(),
         &memory,
-        stale,
-        |name| {
-            let state = boxes
-                .iter()
-                .find(|b| b.name == name)
-                .map(|b| b.state.clone())
-                .unwrap_or_default();
-            skein::fleet::idle::idle(None, &state)
-        },
-        |_| Ok(false),
-        |name| {
-            end(name, anchors[name]);
-            let (launched, anchor, report) = start(name, false, &prefix, &agent, "v");
-            record_start(name, &launched, anchor);
-            *moved.borrow_mut() = report;
-            Ok(())
+        &Fleet {
+            boxes: &boxes,
+            stale: &stale,
+            relaunch: &relaunch,
         },
     );
     assert_eq!(said.len(), 1, "{said:?}");

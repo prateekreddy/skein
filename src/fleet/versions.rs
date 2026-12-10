@@ -1512,11 +1512,14 @@ pub fn restart_requested(name: &str) -> bool {
         && std::fs::symlink_metadata(restart_request_path(name)).is_ok_and(|m| m.is_file())
 }
 
-/// A box as the restart pass needs it: its name and its fused turn state as the board reads it.
+/// A box as the restart pass needs it: its name, its turn state by its engine
+/// (`board::engine_state`) and the engine's own turn facts when its mod writes them
+/// (`board::engine_exact`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoxNow {
     pub name: String,
     pub state: String,
+    pub exact: Option<super::idle::ExactTurn>,
 }
 
 /// When each box was first seen idle in the current stretch, so the grace is a stretch of idleness
@@ -1524,40 +1527,93 @@ pub struct BoxNow {
 #[derive(Debug, Default)]
 pub struct IdleMemory(std::sync::Mutex<BTreeMap<String, std::time::Instant>>);
 
+/// **What the restart pass reads of a box, and what it does to one**: the board and the box, as
+/// skein-server hands them over, and as a test stands in for them.
+pub trait Boxes {
+    /// Why the box's start is stale (`fleet::why_cover_is_stale`).
+    fn stale_of(&self, name: &str) -> Vec<&'static str>;
+    /// The box's turn read again, at the moment of the restart.
+    fn now(&self, name: &str) -> BoxNow;
+    /// Whether anything the box asked of the owner waits (`queue::waits_on_owner`).
+    fn waits_on_owner(&self, name: &str) -> Result<bool, String>;
+    /// The box's processes that are not its agent's (`fleet::idle::others_now`).
+    fn others(&self, name: &str) -> Result<Vec<String>, String>;
+    /// What the box's engine holds in the background, one line each (`board::engine_watchers`).
+    fn watchers(&self, name: &str) -> Vec<String>;
+    /// The whole-box restart, then its agent reopened on its conversation.
+    fn restart(&self, name: &str) -> Result<(), String>;
+    /// Put a note in the box's own inbox (`mailbox::send_message`, kind [`RESTARTED_KIND`]).
+    fn tell(&self, name: &str, note: &str) -> Result<(), String>;
+}
+
+/// The kind of the inbox note a restarted box is left: the one note that wakes an idle agent
+/// (`src/plugin/hooks/wake.ts`), since it is the agent that has to start its watchers again.
+pub const RESTARTED_KIND: &str = "restarted";
+
+/// **What a restarted box is told**, or `None` when nothing was running in the background: then
+/// nothing is sent, and the agent waits at its prompt where it was.
+///
+/// The watchers are the box's own report, out of a file every box of its repo can write
+/// (`signals::engine_watchers`), and this note arrives as skein's. So they are quoted, one a
+/// line, under a sentence that says whose words they are.
+pub fn restarted_note(watchers: &[String]) -> Option<String> {
+    if watchers.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = watchers.iter().map(|w| format!("> {w}")).collect();
+    Some(format!(
+        "this box was restarted onto a new version while it was idle, and what it ran in the \
+         background stopped with it. Before the restart its session reported these running (its \
+         own words, quoted). Start again the ones you still need:\n{}",
+        quoted.join("\n")
+    ))
+}
+
 /// **The restart rule** (the owner's decisions 2 and A9): a running box that is behind on a
 /// rolled-out version is restarted onto it when, and only when, it is truly idle
-/// (`fleet::idle::truly`: its turn ended and nothing it asked of the owner waits), at the moment of
-/// the restart as well as before.
+/// (`fleet::idle::truly`): its turn ended by its engine's own facts with no question open and no
+/// subagent running, nothing it asked of the owner waits, and no process runs in it but its
+/// agent's. All of it is read at the moment of the restart as well as before.
 ///
 /// A box that asked ([`restart_requested`]) is restarted at its first idle reading; one that did
 /// not, after [`IDLE_GRACE`] of continuous idleness. A box that is working, waiting on a person,
-/// waiting on an answer from the owner, or whose state or requests skein cannot read is never
-/// restarted, and its idle stretch starts again.
+/// waiting on an answer from the owner, running something of its own, or whose state, facts,
+/// requests or processes skein cannot read is never restarted, and its idle stretch starts again.
 ///
-/// `stale_of`, `idle_now`, `waits_on_owner` and `restart` are arguments so a test can stand in for
-/// the board and the box; the server hands it `why_cover_is_stale`, the board's state read again,
-/// `queue::waits_on_owner`, and the whole-box restart (`skein restart`'s own path, then the
-/// agent reopened on its conversation). `waits_on_owner` is read for a box only once it is behind
-/// and its turn is idle, and again at the moment of the restart. Returns what it did, for the
-/// server's log.
+/// **What the engine holds in the background does not hold a restart back, and is not lost**
+/// (the owner, 2026-12-02): the shells and monitors the agent started through its engine are
+/// read just before the restart, which ends them, and the restarted box is left a note naming
+/// them ([`restarted_note`]). With none, nothing is sent to it.
+///
+/// `fleet` is the board and the box ([`Boxes`]). The owner's requests and the processes are read
+/// for a box only once it is behind and its turn is idle. Returns what it did, for the server's
+/// log.
 pub fn restart_onto_rollouts(
     boxes: &[BoxNow],
     now: std::time::Instant,
     memory: &IdleMemory,
-    stale_of: impl Fn(&str) -> Vec<&'static str>,
-    idle_now: impl Fn(&str) -> super::idle::Idle,
-    waits_on_owner: impl Fn(&str) -> Result<bool, String>,
-    restart: impl Fn(&str) -> Result<(), String>,
+    fleet: &impl Boxes,
 ) -> Vec<String> {
-    use super::idle::{truly, Idle};
+    use super::idle::{truly, unattended, Idle};
+    // The turn first, so the queue and the process table are read only for a box at rest.
+    let read = |b: &BoxNow| match unattended(b.exact.as_ref(), &b.state) {
+        Idle::Idle => truly(
+            b.exact.as_ref(),
+            &b.state,
+            fleet.waits_on_owner(&b.name),
+            fleet.others(&b.name),
+        ),
+        other => other,
+    };
     let mut said = Vec::new();
     let mut since = memory.0.lock().unwrap_or_else(|e| e.into_inner());
     since.retain(|n, _| boxes.iter().any(|b| &b.name == n));
     for b in boxes {
-        let behind = stale_of(&b.name)
+        let behind = fleet
+            .stale_of(&b.name)
             .into_iter()
             .any(|k| VERSION_KEYS.contains(&k));
-        if !behind || truly(None, &b.state, waits_on_owner(&b.name)) != Idle::Idle {
+        if !behind || read(b) != Idle::Idle {
             since.remove(&b.name);
             continue;
         }
@@ -1568,12 +1624,14 @@ pub fn restart_onto_rollouts(
         }
         // Read again at the moment of the restart: the reading above is up to a minute old, and a
         // box that started working since is exactly the one this must not cut off.
-        if idle_now(&b.name) != Idle::Idle || waits_on_owner(&b.name) != Ok(false) {
+        if read(&fleet.now(&b.name)) != Idle::Idle {
             since.remove(&b.name);
             continue;
         }
         since.remove(&b.name);
-        match restart(&b.name) {
+        // Before the restart: the new session's signal starts with none.
+        let watchers = fleet.watchers(&b.name);
+        match fleet.restart(&b.name) {
             Ok(()) => {
                 let _ = std::fs::remove_file(restart_request_path(&b.name));
                 said.push(format!(
@@ -1585,11 +1643,32 @@ pub fn restart_onto_rollouts(
                         "after it was idle"
                     }
                 ));
+                if let Some(note) = restarted_note(&watchers) {
+                    match fleet.tell(&b.name, &note) {
+                        Ok(()) => said.push(format!(
+                            "told {} what it ran in the background before the restart: {}",
+                            b.name,
+                            watchers.join("; ")
+                        )),
+                        Err(e) => said.push(format!(
+                            "could not tell {} what it ran in the background before the \
+                             restart ({e}): {}",
+                            b.name,
+                            watchers.join("; ")
+                        )),
+                    }
+                }
             }
-            Err(e) => said.push(format!(
-                "could not restart {} onto the rollout: {e}",
-                b.name
-            )),
+            // The log is then the only record of what it ran: nothing is told to a box that may
+            // not have been restarted.
+            Err(e) => said.push(match watchers.is_empty() {
+                true => format!("could not restart {} onto the rollout: {e}", b.name),
+                false => format!(
+                    "could not restart {} onto the rollout: {e} (in the background it ran: {})",
+                    b.name,
+                    watchers.join("; ")
+                ),
+            }),
         }
     }
     said
@@ -2414,6 +2493,122 @@ mod tests {
         );
     }
 
+    /// The board and the boxes of [`only_an_idle_box_behind_on_a_version_is_restarted`], by box
+    /// name. A name ending `-at-press` reads at rest the first time it is asked in a pass and
+    /// not the second, which is the reading at the moment of the restart.
+    #[derive(Default)]
+    struct Fake {
+        owner_reads: std::cell::Cell<u32>,
+        process_reads: std::cell::Cell<u32>,
+        restarted: std::cell::RefCell<Vec<String>>,
+        told: std::cell::RefCell<Vec<(String, String)>>,
+    }
+
+    const AT_REST: Option<super::super::idle::ExactTurn> = Some(super::super::idle::ExactTurn {
+        turn_complete: true,
+        open_asks: 0,
+        running_subagents: 0,
+    });
+
+    impl Boxes for Fake {
+        fn stale_of(&self, n: &str) -> Vec<&'static str> {
+            match n {
+                "launcher-only" => vec!["launcher"],
+                _ => vec!["agent-cli"],
+            }
+        }
+        fn now(&self, n: &str) -> BoxNow {
+            BoxNow {
+                name: n.into(),
+                state: match n {
+                    "busy-at-press" => "working",
+                    _ => "waiting",
+                }
+                .into(),
+                exact: match n {
+                    "subagent-at-press" => AT_REST.map(|e| super::super::idle::ExactTurn {
+                        running_subagents: 1,
+                        ..e
+                    }),
+                    _ => AT_REST,
+                },
+            }
+        }
+        fn waits_on_owner(&self, n: &str) -> Result<bool, String> {
+            match n {
+                "asks-owner" => Ok(true),
+                "owner-unread" => Err("the queue cannot be read".to_string()),
+                "asks-at-press" => {
+                    self.owner_reads.set(self.owner_reads.get() + 1);
+                    Ok(self.owner_reads.get().is_multiple_of(2))
+                }
+                _ => Ok(false),
+            }
+        }
+        fn others(&self, n: &str) -> Result<Vec<String>, String> {
+            match n {
+                "other-process" => Ok(vec!["node (pid 7)".to_string()]),
+                "processes-unread" => Err("its session is not among its processes".to_string()),
+                "process-at-press" => {
+                    self.process_reads.set(self.process_reads.get() + 1);
+                    match self.process_reads.get().is_multiple_of(2) {
+                        true => Ok(vec!["cargo (pid 9)".to_string()]),
+                        false => Ok(vec![]),
+                    }
+                }
+                _ => Ok(vec![]),
+            }
+        }
+        fn watchers(&self, n: &str) -> Vec<String> {
+            match n {
+                "watchers" | "restart-fails" => {
+                    vec![
+                        "shell: npm run dev".to_string(),
+                        "monitor: the log".to_string(),
+                    ]
+                }
+                _ => vec![],
+            }
+        }
+        fn restart(&self, n: &str) -> Result<(), String> {
+            if n == "restart-fails" {
+                return Err("no".to_string());
+            }
+            self.restarted.borrow_mut().push(n.to_string());
+            Ok(())
+        }
+        fn tell(&self, n: &str, note: &str) -> Result<(), String> {
+            self.told
+                .borrow_mut()
+                .push((n.to_string(), note.to_string()));
+            Ok(())
+        }
+    }
+
+    /// **Only a box that is behind and truly idle is restarted, at the moment it asked or after
+    /// the grace, and it is told what it ran in the background** (SKEIN-1372, SKEIN-1617,
+    /// SKEIN-1654).
+    ///
+    /// Every box but `idle-not-asked` asked to be restarted, so only its own reading holds it
+    /// back. What would make each assertion fail:
+    ///   * `working`, `needs-person`, `unknown`: restarting on any state but the engine's
+    ///     `waiting`;
+    ///   * `busy-at-press`, `asks-at-press`, `subagent-at-press`, `process-at-press`: not reading
+    ///     the turn, the owner's queue, the engine's facts or the processes again at the moment
+    ///     of the restart;
+    ///   * `launcher-only`: restarting for a stale key that is not a version;
+    ///   * `asks-owner`, `owner-unread`: ignoring what waits on the owner, or reading an
+    ///     unreadable queue as nothing waiting;
+    ///   * `no-facts`: falling back to the state when the engine's facts are missing, which is
+    ///     the reading that cannot see a background subagent;
+    ///   * `subagent`: not handing the engine's facts to the idle test;
+    ///   * `other-process`, `processes-unread`: dropping the process check, or reading a table
+    ///     skein could not read as nothing running;
+    ///   * `watchers` told and `idle-asked` not: not reading the watchers before the restart, not
+    ///     leaving the note, or sending one to a box that ran nothing;
+    ///   * `restart-fails` not told: telling a box it was restarted when it was not, and its
+    ///     watchers missing from the log, which is then their only record;
+    ///   * the grace: restarting a box that did not ask at its first idle reading.
     #[test]
     fn only_an_idle_box_behind_on_a_version_is_restarted() {
         let _g = env_lock();
@@ -2421,81 +2616,88 @@ mod tests {
         let mut pins = env_pins();
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
             .set("SKEIN_HOME", dir.join("home"));
-        let asked = restart_request_path("idle-asked");
-        std::fs::create_dir_all(asked.parent().unwrap()).unwrap();
-        std::fs::write(&asked, "").unwrap();
+        let subagent = AT_REST.map(|e| super::super::idle::ExactTurn {
+            running_subagents: 1,
+            ..e
+        });
         let boxes: Vec<BoxNow> = [
-            ("idle-asked", "waiting"),
-            ("idle-not-asked", "waiting"),
-            ("working", "working"),
-            ("needs-person", "needs-input"),
-            ("unknown", ""),
-            ("busy-at-press", "waiting"),
-            ("launcher-only", "waiting"),
-            ("asks-owner", "waiting"),
-            ("owner-unread", "waiting"),
-            ("asks-at-press", "waiting"),
+            ("idle-asked", "waiting", AT_REST),
+            ("idle-not-asked", "waiting", AT_REST),
+            ("working", "working", AT_REST),
+            ("needs-person", "needs-input", AT_REST),
+            ("unknown", "", AT_REST),
+            ("busy-at-press", "waiting", AT_REST),
+            ("launcher-only", "waiting", AT_REST),
+            ("asks-owner", "waiting", AT_REST),
+            ("owner-unread", "waiting", AT_REST),
+            ("asks-at-press", "waiting", AT_REST),
+            ("no-facts", "waiting", None),
+            ("subagent", "waiting", subagent),
+            ("subagent-at-press", "waiting", AT_REST),
+            ("other-process", "waiting", AT_REST),
+            ("processes-unread", "waiting", AT_REST),
+            ("process-at-press", "waiting", AT_REST),
+            ("watchers", "waiting", AT_REST),
+            ("restart-fails", "waiting", AT_REST),
         ]
         .into_iter()
-        .map(|(n, s)| BoxNow {
+        .map(|(n, s, exact)| BoxNow {
             name: n.into(),
             state: s.into(),
+            exact,
         })
         .collect();
-        for n in [
-            "busy-at-press",
-            "asks-owner",
-            "owner-unread",
-            "asks-at-press",
-        ] {
-            std::fs::create_dir_all(restart_request_path(n).parent().unwrap()).unwrap();
-            std::fs::write(restart_request_path(n), "").unwrap();
+        for b in boxes.iter().filter(|b| b.name != "idle-not-asked") {
+            let ask = restart_request_path(&b.name);
+            std::fs::create_dir_all(ask.parent().unwrap()).unwrap();
+            std::fs::write(ask, "").unwrap();
         }
-        // `asks-at-press` reads nothing waiting the first time it is asked in a pass, and a
-        // question waiting the second, at the press.
-        let owner_reads = std::cell::RefCell::new(0u32);
-        let waits_on_owner = |n: &str| match n {
-            "asks-owner" => Ok(true),
-            "owner-unread" => Err("the queue cannot be read".to_string()),
-            "asks-at-press" => {
-                *owner_reads.borrow_mut() += 1;
-                Ok(owner_reads.borrow().is_multiple_of(2))
-            }
-            _ => Ok(false),
-        };
+        let asked = restart_request_path("idle-asked");
         let memory = IdleMemory::default();
-        let restarted = std::cell::RefCell::new(Vec::<String>::new());
-        let stale = |n: &str| {
-            if n == "launcher-only" {
-                vec!["launcher"]
-            } else {
-                vec!["agent-cli"]
-            }
-        };
-        let idle_now = |n: &str| {
-            if n == "busy-at-press" {
-                super::super::idle::Idle::Busy("working".into())
-            } else {
-                super::super::idle::Idle::Idle
-            }
-        };
+        let fleet = Fake::default();
         let t0 = std::time::Instant::now();
-        let pass = |at| {
-            restart_onto_rollouts(&boxes, at, &memory, stale, idle_now, waits_on_owner, |n| {
-                restarted.borrow_mut().push(n.to_string());
-                Ok(())
-            })
-        };
-        pass(t0);
-        assert_eq!(*restarted.borrow(), ["idle-asked"]);
+        let said = restart_onto_rollouts(&boxes, t0, &memory, &fleet);
+        assert_eq!(*fleet.restarted.borrow(), ["idle-asked", "watchers"]);
         assert!(!asked.exists(), "the ask was not consumed by the restart");
-        pass(t0 + IDLE_GRACE - Duration::from_secs(1));
+        let note = "this box was restarted onto a new version while it was idle, and what it ran \
+                    in the background stopped with it. Before the restart its session reported \
+                    these running (its own words, quoted). Start again the ones you still \
+                    need:\n> shell: npm run dev\n> monitor: the log";
         assert_eq!(
-            *restarted.borrow(),
-            ["idle-asked"],
+            *fleet.told.borrow(),
+            [("watchers".to_string(), note.to_string())]
+        );
+        assert_eq!(
+            said,
+            [
+                "restarted idle-asked onto the rolled-out versions, as it asked",
+                "restarted watchers onto the rolled-out versions, as it asked",
+                "told watchers what it ran in the background before the restart: shell: npm run \
+                 dev; monitor: the log",
+                "could not restart restart-fails onto the rollout: no (in the background it ran: \
+                 shell: npm run dev; monitor: the log)",
+            ]
+        );
+        restart_onto_rollouts(
+            &boxes,
+            t0 + IDLE_GRACE - Duration::from_secs(1),
+            &memory,
+            &fleet,
+        );
+        assert_eq!(
+            *fleet.restarted.borrow(),
+            ["idle-asked", "watchers"],
             "the grace was not waited out"
         );
-        pass(t0 + IDLE_GRACE);
-        assert_eq!(*restarted.borrow(), ["idle-asked", "idle-not-asked"]);
+        restart_onto_rollouts(&boxes, t0 + IDLE_GRACE, &memory, &fleet);
+        assert_eq!(
+            *fleet.restarted.borrow(),
+            ["idle-asked", "watchers", "idle-not-asked"]
+        );
+        assert_eq!(
+            fleet.told.borrow().len(),
+            1,
+            "a box that ran nothing was told"
+        );
     }
 }

@@ -389,6 +389,50 @@ impl BoxProcesses {
         out
     }
 
+    /// Box `name`'s processes as the idle test reads them (`fleet::idle::others`): each one's
+    /// parent, `comm` and arguments, and whether it is in a cgroup of its own under the box's (a
+    /// granted job's, a container's) and not in the box's own, which is `<box>` or its leaf
+    /// `<box>/box` (`jobs::cgroup::BOX_LEAF`). A process that ended since the listing is left
+    /// out, as one that holds nothing.
+    pub fn table(&self, name: &str) -> Vec<super::idle::Proc> {
+        let own = box_cgroup(name);
+        let own = own.strip_prefix("/sys/fs/cgroup").unwrap_or(&own);
+        let leaf = format!("{own}/{}", crate::jobs::cgroup::BOX_LEAF);
+        let pids = self.by_box.get(name).map(Vec::as_slice).unwrap_or_default();
+        pids.iter()
+            .filter_map(|pid| {
+                let at = self.proc_root.join(pid);
+                // `pid (comm) state ppid …`, and a `comm` may hold spaces and brackets of its
+                // own, so the parent is read after the last `)`.
+                let stat = std::fs::read_to_string(at.join("stat")).ok()?;
+                let ppid = stat
+                    .rsplit_once(')')?
+                    .1
+                    .split_whitespace()
+                    .nth(1)?
+                    .parse()
+                    .ok()?;
+                let cgroup = std::fs::read_to_string(at.join("cgroup")).ok()?;
+                let path = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?.trim();
+                let args = std::fs::read(at.join("cmdline")).unwrap_or_default();
+                Some(super::idle::Proc {
+                    pid: pid.parse().ok()?,
+                    ppid,
+                    comm: std::fs::read_to_string(at.join("comm"))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                    args: args
+                        .split(|b| *b == 0)
+                        .filter(|a| !a.is_empty())
+                        .map(|a| String::from_utf8_lossy(a).into_owned())
+                        .collect(),
+                    apart: path != own && path != leaf,
+                })
+            })
+            .collect()
+    }
+
     /// Which of `items`, directories in box `name` as the fleet sees them, one of that box's own
     /// processes runs from, works in, holds open or has mapped now.
     ///
@@ -1597,6 +1641,23 @@ impl FakeProc {
         }
     }
 
+    /// Give process `pid` a parent, a `comm` and arguments, as `/proc/<pid>/stat`, `comm` and
+    /// `cmdline` hold them.
+    pub fn started(&self, pid: u32, ppid: u32, comm: &str, args: &[&str]) {
+        let at = self.proc.join(pid.to_string());
+        std::fs::write(
+            at.join("stat"),
+            format!("{pid} ({comm}) S {ppid} {pid} 0\n"),
+        )
+        .unwrap();
+        std::fs::write(at.join("comm"), format!("{comm}\n")).unwrap();
+        let line: Vec<u8> = args
+            .iter()
+            .flat_map(|a| a.bytes().chain(std::iter::once(0)))
+            .collect();
+        std::fs::write(at.join("cmdline"), line).unwrap();
+    }
+
     /// Which of `items` box `web-main`'s processes have in use, read from this process table.
     pub fn in_use(&self, items: &[&str]) -> Vec<String> {
         box_processes_under(&self.proc)
@@ -2784,6 +2845,64 @@ mod tests {
                     "a skein-job running in it (cargo test)".to_string()
                 ),
             ]
+        );
+    }
+
+    /// **A box's process table is read as the idle test needs it** (SKEIN-1654): each process
+    /// with its parent and arguments, a job's and a container's marked as apart from the box's
+    /// own, and no other box's.
+    ///
+    /// What would make it fail: reading the parent from a fixed field of `stat` (a `comm` with a
+    /// space in it shifts every field: the tmux server's is `tmux: server`, and the agent's shell
+    /// would then have no parent the test knows); splitting `cmdline` on spaces (`--name` and the
+    /// box would be one argument and no agent found); marking the leaf as apart (every process
+    /// would hold a restart back) or a job's cgroup as the box's own (a granted job the agent
+    /// started would read as a watcher); or listing another box's processes.
+    #[test]
+    fn the_process_table_gives_each_process_its_parent_arguments_and_cgroup() {
+        let f = FakeProc::new();
+        let cwd = "/boxes/web-main/tree";
+        for (pid, cgroup) in [
+            (10, "/skein/web-main/box"),
+            (12, "/skein/web-main/box"),
+            (13, "/skein/web-main/box"),
+            (40, "/skein/web-main/job-j-1"),
+            (50, "/skein/containers/web-main/abc"),
+            (60, "/skein/web-main"),
+            (70, "/skein/web-other/box"),
+        ] {
+            f.process(pid, cgroup, "/usr/bin/x", cwd, &[]);
+        }
+        f.started(10, 1, "tmux: server", &["/usr/bin/tmux", "-S", "s.sock"]);
+        f.started(12, 10, "bash", &["bash", "-c", "claude --name 'web-main'"]);
+        f.started(13, 12, "claude", &["claude", "--name", "web-main"]);
+        f.started(40, 13, "cargo", &["cargo", "test"]);
+        f.started(50, 1, "postgres", &["postgres"]);
+        f.started(60, 1, "sleep", &["sleep", "9"]);
+        f.started(70, 1, "node", &["node"]);
+        let mut table = box_processes_under(&f.proc).table("web-main");
+        table.sort_by_key(|p| p.pid);
+        let row = |pid: u32| table.iter().find(|p| p.pid == pid).cloned().unwrap();
+        assert_eq!(
+            table.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            [10, 12, 13, 40, 50, 60]
+        );
+        assert_eq!((row(10).ppid, row(10).comm.as_str()), (1, "tmux: server"));
+        assert_eq!(row(12).ppid, 10);
+        assert_eq!(row(13).args, ["claude", "--name", "web-main"]);
+        assert_eq!(
+            table.iter().map(|p| p.apart).collect::<Vec<_>>(),
+            [false, false, false, true, true, false]
+        );
+        // The whole reading: the session and the agent are the agent's, the job and the
+        // container are not, and neither is the process that left the tree.
+        assert_eq!(
+            crate::fleet::idle::others("web-main", 10, &table),
+            Ok(vec![
+                "cargo (pid 40)".to_string(),
+                "postgres (pid 50)".to_string(),
+                "sleep (pid 60)".to_string(),
+            ])
         );
     }
 }

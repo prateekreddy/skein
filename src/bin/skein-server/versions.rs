@@ -118,11 +118,52 @@ pub(super) async fn watch_versions() {
 
 static IDLE: std::sync::OnceLock<skein::fleet::versions::IdleMemory> = std::sync::OnceLock::new();
 
+/// The board and the boxes, as the restart pass reads and moves them (`versions::Boxes`).
+struct Live;
+
+impl skein::fleet::versions::Boxes for Live {
+    fn stale_of(&self, name: &str) -> Vec<&'static str> {
+        skein::fleet::running_record(name)
+            .map(|r| skein::fleet::why_cover_is_stale(name, &r))
+            .unwrap_or_default()
+    }
+    fn now(&self, name: &str) -> skein::fleet::versions::BoxNow {
+        skein::fleet::versions::BoxNow {
+            state: skein::board::engine_state(name),
+            exact: skein::board::engine_exact(name),
+            name: name.to_string(),
+        }
+    }
+    fn waits_on_owner(&self, name: &str) -> Result<bool, String> {
+        skein::queue::waits_on_owner(name)
+    }
+    fn others(&self, name: &str) -> Result<Vec<String>, String> {
+        skein::fleet::idle::others_now(name)
+    }
+    fn watchers(&self, name: &str) -> Vec<String> {
+        skein::board::engine_watchers(name)
+    }
+    fn restart(&self, name: &str) -> Result<(), String> {
+        let _held =
+            Restarting::take(name).ok_or_else(|| format!("{name} is already being restarted"))?;
+        // The whole box, through `skein restart`'s own path (SKEIN-1326), so it starts on what a
+        // start binds now; then its agent reopened on its conversation with nothing sent to it
+        // (SKEIN-1071's reopen), so it is waiting where it was.
+        skein::sandbox::restart_box(name, None)?;
+        skein::sandbox::reopen_agent_session(name)
+    }
+    fn tell(&self, name: &str, note: &str) -> Result<(), String> {
+        skein::mailbox::send_message(name, skein::fleet::versions::RESTARTED_KIND, note)
+    }
+}
+
 /// **Boxes behind a rollout move when they are truly idle** (the owner's decisions 2 and A9), once
-/// a minute, by `fleet::versions::restart_onto_rollouts`: the box's engine state and its process
-/// (`board::engine_state`) and whether anything it asked of the owner waits
-/// (`queue::waits_on_owner`), each read again at the restart, and the cockpit's own whole-box
-/// restart hold, so a person's press and this never restart one box twice at once.
+/// a minute, by `fleet::versions::restart_onto_rollouts`: the box's engine state, its process and
+/// its engine's own turn facts (`board::engine_state`, `board::engine_exact`), whether anything it
+/// asked of the owner waits (`queue::waits_on_owner`) and whether anything runs in it that is not
+/// its agent's (`fleet::idle::others_now`), each read again at the restart, and the cockpit's own
+/// whole-box restart hold, so a person's press and this never restart one box twice at once. A box
+/// whose engine held shells or monitors in the background is left a note naming them.
 pub(super) async fn watch_rollout_restarts() {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     loop {
@@ -130,31 +171,16 @@ pub(super) async fn watch_rollout_restarts() {
         let pass = tokio::task::spawn_blocking(|| {
             let boxes: Vec<skein::fleet::versions::BoxNow> = load_views()
                 .into_iter()
-                .map(|v| skein::fleet::versions::BoxNow {
-                    state: skein::board::engine_state(&v.name),
-                    name: v.name,
+                .map(|v| {
+                    use skein::fleet::versions::Boxes;
+                    Live.now(&v.name)
                 })
                 .collect();
             skein::fleet::versions::restart_onto_rollouts(
                 &boxes,
                 std::time::Instant::now(),
                 IDLE.get_or_init(Default::default),
-                |name| {
-                    skein::fleet::running_record(name)
-                        .map(|r| skein::fleet::why_cover_is_stale(name, &r))
-                        .unwrap_or_default()
-                },
-                |name| skein::fleet::idle::idle(None, &skein::board::engine_state(name)),
-                skein::queue::waits_on_owner,
-                |name| {
-                    let _held = Restarting::take(name)
-                        .ok_or_else(|| format!("{name} is already being restarted"))?;
-                    // The whole box, through `skein restart`'s own path (SKEIN-1326), so it starts
-                    // on what a start binds now; then its agent reopened on its conversation with
-                    // nothing sent to it (SKEIN-1071's reopen), so it is waiting where it was.
-                    skein::sandbox::restart_box(name, None)?;
-                    skein::sandbox::reopen_agent_session(name)
-                },
+                &Live,
             )
         })
         .await;

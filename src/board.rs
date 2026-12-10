@@ -375,6 +375,27 @@ pub fn engine_state(name: &str) -> String {
     crate::signals::engine_turn_state(name).unwrap_or_else(|| "unknown".into())
 }
 
+/// **The exact facts the idle test reads for a box** (`fleet::idle::ExactTurn`), from its engine's
+/// own signal while its mod is beating and writes them (`signals::engine_turn`); `None` otherwise,
+/// and for a mod that could not count its agents, which is not knowing. Read beside
+/// [`engine_state`], which is what says the box's process is up.
+pub fn engine_exact(name: &str) -> Option<crate::fleet::idle::ExactTurn> {
+    let turn = crate::signals::engine_turn(name)?;
+    Some(crate::fleet::idle::ExactTurn {
+        turn_complete: turn.complete,
+        open_asks: turn.asks,
+        running_subagents: turn.subagents?,
+    })
+}
+
+/// **What a box's engine holds in the background**, one line each, for the note a box restarted
+/// onto a rollout is left (`fleet::versions::restarted_note`): `signals::engine_watchers`, read
+/// here beside the two readings above because all three are one file's, and whoever decides the
+/// restart reads them together.
+pub fn engine_watchers(name: &str) -> Vec<String> {
+    crate::signals::engine_watchers(name)
+}
+
 /// A registry entry enriched for display — what the CLI table and the web API both render.
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct BoxView {
