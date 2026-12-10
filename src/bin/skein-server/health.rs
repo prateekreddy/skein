@@ -55,7 +55,6 @@ pub(super) async fn api_health() -> Json<serde_json::Value> {
                     repairs: skein::health::HealthCheck::unknown("the health check itself failed"),
                     logins: Vec::new(),
                     expired_logins: Vec::new(),
-                    runtime_updates: Vec::new(),
                     models: Vec::new(),
                     dark_boxes: Vec::new(),
                     stale_boxes: Vec::new(),

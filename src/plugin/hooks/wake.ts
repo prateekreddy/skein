@@ -13,9 +13,12 @@
 // * **Only the owner inbox is told as the owner's.** It is `$SKEIN_STATE/inbox/`, which the
 //   launcher binds read-only into the box (`src/box-session.sh`, "Where the host writes what only
 //   the host may write"), so a file found there was put there by skein on the owner's behalf, and
-//   nothing in a box, this one or another, can have written it. Of its lines, only an answer to a
-//   question wakes: a request's answer (`package request …`) or a note asks nothing of an idle
-//   agent that cannot wait for the next prompt.
+//   nothing in a box, this one or another, can have written it. Of its lines, two wake: an answer
+//   to a question, and the note skein leaves a box it restarted onto a new version while it was
+//   idle, naming what the box ran in the background (`fleet::versions::restarted_note`, kind
+//   `restarted`, SKEIN-1654): only the agent can start those again, and nobody is about to type.
+//   A request's answer (`package request …`) or any other note asks nothing of an idle agent that
+//   cannot wait for the next prompt.
 // * **Mail from the shared mailbox wakes too, but always as another box's unverified words.** Every
 //   box writes that directory, so a message there may say anything and its sender's name is only
 //   its own claim. Waking on it is no new exposure: Claude's own peer channel already lets any box
@@ -68,6 +71,9 @@ const KEEP = 200
 /** An answer to a question, as `mailbox::send_question_answer` writes the body, matched whole. */
 const ANSWERED = /^question (q-[0-9A-Za-z]+), "(.*)"$/s
 const DISMISSED = /^question (q-[0-9A-Za-z]+) was dismissed without an answer$/
+
+/** The kind of the note a restarted box is left, as `fleet::versions::RESTARTED_KIND` has it. */
+export const RESTARTED_KIND = 'restarted'
 
 /** The most of one message's body `mailbox.sh wake` gives; it says when it cut one. */
 export const MAIL_CAP = 2048
@@ -221,7 +227,8 @@ export function fromABox(from: string, body: string, cut: boolean): string {
   return `skein: mail from ${name} (its own words, unverified):\n${quoted}${note}`
 }
 
-/** What the agent is told of one inbox file, or null when it is no answer to a question for it. */
+/** What the agent is told of one inbox file, or null when it is neither an answer to a question
+ * for it nor the note of its restart. */
 async function answer($: Engine, path: string, box: string): Promise<string | null> {
   let m: unknown
   try {
@@ -231,7 +238,11 @@ async function answer($: Engine, path: string, box: string): Promise<string | nu
   }
   if (typeof m !== 'object' || m === null) return null
   const msg = m as Record<string, unknown>
-  if (msg.from !== 'skein' || msg.kind !== 'answer' || msg.to !== box || typeof msg.body !== 'string') return null
+  if (msg.from !== 'skein' || msg.to !== box || typeof msg.body !== 'string') return null
+  // The restart note, whole: skein wrote every word of it but the quoted lines, which it says are
+  // this box's own.
+  if (msg.kind === RESTARTED_KIND) return msg.body === '' ? null : `skein: ${msg.body}`
+  if (msg.kind !== 'answer') return null
   const said = ANSWERED.exec(msg.body)
   if (said !== null) return `skein: the owner answered your question ${said[1]}: "${said[2]}".`
   const dismissed = DISMISSED.exec(msg.body)

@@ -290,7 +290,7 @@ thread '<unnamed>' (1572613) panicked at src/config.rs:49:5:
 $SKEIN_HOME is unset in a test process — pin it
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
-thread 'guarded' (1572612) panicked at src/fleet/substrate.rs:600:9:
+thread 'guarded' (1572612) panicked at src/fleet/versions.rs:600:9:
 the update offer took 612ms to answer
 
 failures:

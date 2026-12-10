@@ -175,7 +175,6 @@ impl HealthReport {
             labels: _,
             logins: _,
             expired_logins: _,
-            runtime_updates: _,
             models: _,
             dark_boxes: _,
             stale_boxes: _,
@@ -407,18 +406,6 @@ pub struct HealthReport {
     /// same dead token". The dead token still seeds and heals boxes (reported here, never removed:
     /// a box with nothing is worse off than a box with a token a heal can replace).
     pub expired_logins: Vec<crate::fleet::ExpiredLogin>,
-    /// Agent CLIs the sandbox could be running a newer version of (SKEIN-405).
-    ///
-    /// Beside `expired_logins` because it is the same kind of thing — a fact about the fleet's
-    /// tooling that the bar says out loud — and for the same reason it needs its own sentence: a
-    /// dead login stops work, an old CLI does not. One is a fault, the other is an offer.
-    ///
-    /// **Empty means nothing to say**, for every reason at once: nothing checked yet, the check
-    /// failed, or everything is current. `fleet::runtime_updates` never blocks to find out, which
-    /// is the rule this whole report already keeps — see the `ai` field's note about a polled
-    /// endpoint being the wrong place to spawn a process.
-    #[serde(default)]
-    pub runtime_updates: Vec<crate::fleet::RuntimeUpdate>,
     /// **Which models this `claude` will accept** (SKEIN-451) — for the review-model setting's
     /// dropdown, so the choices offered are the ones that exist rather than a list written down in
     /// skein that goes stale the week a model ships. Parsed out of `claude --help`; see
@@ -492,16 +479,6 @@ fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> Healt
 }
 
 pub fn health_report() -> HealthReport {
-    report_with(crate::fleet::runtime_updates)
-}
-
-/// [`health_report`] with the runtime-update reading as an argument, the way
-/// `fleet::substrate::updates_from` takes its check — so the tests that build the real report can
-/// stand in for it (SKEIN-1121). Called cold, `fleet::runtime_updates` starts the real version
-/// check on a thread nobody joins, which outlives the test's `env_lock` and `place::seam`: after
-/// the test unpins `$SKEIN_HOME` it panics on `config::skein_home`'s guard, and after the seam guard
-/// drops it crosses through whichever test's stand-in is installed next (SKEIN-1087).
-fn report_with(runtime_updates: impl FnOnce() -> Vec<crate::fleet::RuntimeUpdate>) -> HealthReport {
     // **This field is the toggle's own state**, and deliberately stays that way. The page builds
     // `#set-ainote` from it and the settings pane reads "off — …" beside the checkbox, so widening
     // it to mean "anything that wants the model" broke the sentence next to the control it
@@ -935,7 +912,6 @@ fn report_with(runtime_updates: impl FnOnce() -> Vec<crate::fleet::RuntimeUpdate
         repairs: repairs_health(),
         logins: crate::fleet::signed_in_runtimes(),
         expired_logins: crate::fleet::expired_logins(),
-        runtime_updates: runtime_updates(),
         models: crate::ai::model_choices(),
         dark_boxes,
         stale_boxes,
@@ -1008,7 +984,7 @@ mod tests {
         }])
         .unwrap();
 
-        let report = report_with(Vec::new);
+        let report = health_report();
         let complaints = report.probes.detail.matches(';').count() + 1;
         assert_eq!(
             complaints, 1,
@@ -1102,7 +1078,7 @@ mod tests {
         // with room; what the row says about a full volume is `health::volume`'s test.
         let mut disk = crate::testutil::env_pins();
         disk.set(crate::util::TEST_DISK, "1000000 500000 480000");
-        let report = report_with(Vec::new);
+        let report = health_report();
         drop(disk);
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
@@ -1173,7 +1149,7 @@ mod tests {
         // `/boxes`, and the disk and liveness checks act on what they find there.
         let fleet = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", &fleet);
-        let report = report_with(Vec::new);
+        let report = health_report();
         // The one test that builds the real report, so the one place that can see `health_report`
         // write `counted` at all: a report that left it at its placeholder would send the page an
         // empty list, and every fault would lose its headline to the stale-session line
@@ -1575,7 +1551,6 @@ mod tests {
             repairs: satisfied(),
             logins: Vec::new(),
             expired_logins: Vec::new(),
-            runtime_updates: Vec::new(),
             models: Vec::new(),
             dark_boxes: Vec::new(),
             stale_boxes: Vec::new(),

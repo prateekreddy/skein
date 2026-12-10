@@ -36,7 +36,6 @@ use tokio_stream::StreamExt;
 
 use skein::cockpit::{INDEX, NEXT, V2};
 
-mod agents;
 mod asks;
 mod boxes;
 mod claude_limits;
@@ -56,7 +55,6 @@ mod update;
 mod upload;
 mod versions;
 
-use agents::*;
 use asks::*;
 use boxes::*;
 use claude_limits::*;
@@ -335,7 +333,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     tokio::spawn(skein::jobs::watch_jobs());
     // The fleet's usage once an hour, and each box's own spend from it (SKEIN-1384).
     tokio::spawn(health::warm_usage());
-    tokio::spawn(skein::fleet::watch_runtime_updates());
     // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372): new ones fetched and tested
     // on skein's own clock, and boxes behind a rollout restarted onto it once they are idle.
     tokio::spawn(watch_versions());
@@ -565,17 +562,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/away", get(api_away))
         .route("/api/away/seen", post(api_seen))
         .route("/api/events", get(api_events))
-        // The press behind the bar's "update" (SKEIN-405). Its own route rather than a flag on
-        // something else: this installs software into the sandbox every box shares, which is not a
-        // thing to reach by accident.
-        .route("/api/update-agents", post(api_update_agents))
-        // Settings -> Update's boxes still on the old agent CLI, and one waiting box's restart onto
-        // the new one (SKEIN-1070, SKEIN-1071). One box per press: there is no route for all.
-        .route("/api/update-agents/boxes", get(api_agents_behind))
-        .route(
-            "/api/update-agents/boxes/:name/restart",
-            post(api_restart_onto_update),
-        )
         // Settings -> Update (SKEIN-1037); `restart` POSTs SKEIN-1029's press, GETs the holder.
         .route("/api/update", get(api_update))
         .route("/api/update/start", post(api_update_start))

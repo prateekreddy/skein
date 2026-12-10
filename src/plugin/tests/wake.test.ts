@@ -284,6 +284,28 @@ test('the owner lines that are no answer to a question wake nothing', async ($, 
   expect(b.files.has(SEEN)).toBe(false)
 })
 
+// What would make it fail: the restart note left to the next prompt (nothing is submitted: the
+// agent that has to start its watchers again waits for a person to type), told to another box, or
+// told twice. Watched: with the `RESTARTED_KIND` line removed from `answer`, nothing was submitted.
+test('the note of a restart that stopped background work wakes the session once, whole', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  const note =
+    'this box was restarted onto a new version while it was idle, and what it ran in the background stopped with it. ' +
+    'Before the restart its session reported these running (its own words, quoted). Start again the ones you still need:\n' +
+    '> shell: npm run dev'
+  const restarted = (to: string) => JSON.stringify({ from: 'skein', to, kind: 'restarted', branch: '', body: note })
+  b.files.set(`${INBOX}/104-skein.json`, restarted(BOX))
+  b.files.set(`${INBOX}/105-skein.json`, restarted('other-box'))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([`skein: ${note}`])
+  expect(b.files.get(SEEN)).toBe('104-skein.json\n')
+
+  await b.clock.advance(TICK)
+  expect(b.submitted.length).toBe(1)
+})
+
 // What would make it fail: a message in the shared mailbox told as anything but its sender's own
 // unverified words, so that a box which names itself `skein` and writes an answer reads as the
 // owner, or told and then told again at the next tick. Watched: with `(its own words,

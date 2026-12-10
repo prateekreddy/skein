@@ -5,7 +5,7 @@
 // filesystem and `probe/box-self.sh` included. `writes` is every file the plugin wrote, in order.
 
 import { expect, mock, test } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { AgentInfo, On } from 'claude-code'
 import type { MockClock } from 'claude-code/testing'
 
 const MANIFEST = JSON.stringify({ name: 'skein', version: '9.8.7' })
@@ -17,6 +17,8 @@ type Written = { path: string; signal: Record<string, unknown> }
 
 type Box = {
   clock: MockClock
+  /** The session's agents as the engine lists them; `null` is an engine that cannot say. */
+  agents: { list: AgentInfo[] | null }
   writes: Written[]
   ran: (readonly string[])[]
   /** The last signal written to the box's file, parsed. */
@@ -30,6 +32,14 @@ type Box = {
 function engine(on: On, where: string | null = `${STORE}\n${BOX}\n`): Box {
   const writes: Written[] = []
   const ran: (readonly string[])[] = []
+  const agents: Box['agents'] = { list: [] }
+  on('agent.list', () => {
+    if (agents.list === null) throw new Error('the engine cannot list its agents')
+
+    return { value: agents.list }
+  })
+  // No settings hook beneath the stop either.
+  on('classic.Stop', () => ({}))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'session-1' }))
@@ -64,7 +74,7 @@ function engine(on: On, where: string | null = `${STORE}\n${BOX}\n`): Box {
     return w.signal
   }
 
-  return { clock, writes, ran, last, states: () => writes.map(w => w.signal.state) }
+  return { clock, agents, writes, ran, last, states: () => writes.map(w => w.signal.state) }
 }
 
 const NOON = Date.UTC(2026, 9, 30, 12, 0, 0)
@@ -104,6 +114,9 @@ test('an interactive session in a box says it is at the prompt, with the mod\'s 
     stop: '',
     agent: '',
     limit: null,
+    // The facts an unattended restart is decided on: nothing runs, nothing is asked.
+    turn: { complete: true, asks: 0, subagents: 0 },
+    watchers: [],
   })
 })
 
@@ -349,6 +362,104 @@ test('the heartbeat rewrites the file with a new seen and the same state', async
   expect(box.last().state).toBe('waiting')
   expect(box.last().at).toBe('2026-10-30T12:00:00.000Z')
   expect(box.last().seen).toBe('2026-10-30T12:00:30.000Z')
+})
+
+// One of the session's agents, as `$.agent.list()` gives it, at `status`.
+function agent(id: string, status: AgentInfo['status']): AgentInfo {
+  return {
+    id,
+    description: 'look into it',
+    type: 'general-purpose',
+    status,
+    kind: 'local_agent',
+    taskStatus: status === 'completed' ? 'completed' : 'running',
+    label: 'look into it',
+    startTime: NOON,
+    cwd: '/boxes/web-main/tree',
+    tokenCount: 0,
+  } as AgentInfo
+}
+
+test('a subagent still running after the turn ended is said, and so is its end, by the next beat', async ($, on) => {
+  const box = engine(on)
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  expect(box.last().turn).toEqual({ complete: false, asks: 0, subagents: 0 })
+
+  // The main loop answers while an agent it sent to the background works on: the state reads
+  // waiting, and only the count says the box is not idle.
+  box.agents.list = [agent('a1', 'running'), agent('a2', 'completed'), agent('a3', 'idle')]
+  await $.turn.complete({ ...TURN_END, reason: 'answer' })
+  expect(box.last().state).toBe('waiting')
+  expect(box.last().turn).toEqual({ complete: true, asks: 0, subagents: 1 })
+
+  // It ends with no event of the main loop's: the heartbeat asks again.
+  box.agents.list = [agent('a1', 'completed'), agent('a2', 'completed'), agent('a3', 'idle')]
+  await box.clock.advance(30_000)
+  expect(box.last().turn).toEqual({ complete: true, asks: 0, subagents: 0 })
+})
+
+test('an agent held or not yet started counts as running, and an engine that cannot list is not read as none', async ($, on) => {
+  const box = engine(on)
+  await $.session.start(START)
+
+  box.agents.list = [agent('a1', 'waiting'), agent('a2', 'pending'), agent('a3', 'failed'), agent('a4', 'killed')]
+  await box.clock.advance(30_000)
+  expect(box.last().turn).toEqual({ complete: true, asks: 0, subagents: 2 })
+
+  box.agents.list = null
+  await box.clock.advance(30_000)
+  expect(box.last().turn).toEqual({ complete: true, asks: 0, subagents: null })
+})
+
+test('a question or a permission prompt is an open ask, and the turn is not over', async ($, on) => {
+  const box = engine(on)
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+
+  await $.classic.Notification(SHOWN)
+
+  expect(box.last().state).toBe('permission')
+  expect(box.last().turn).toEqual({ complete: false, asks: 1, subagents: 0 })
+})
+
+test('what the engine holds in the background at a stop is written: watchers named, workflows counted as work', async ($, on) => {
+  const box = engine(on)
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.turn.complete({ ...TURN_END, reason: 'answer' })
+  const settled = box.writes.length
+
+  await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [
+      { id: 'b1', type: 'shell', status: 'running', description: 'the dev server', command: 'npm run dev\n-- --port 4174' },
+      { id: 'b2', type: 'monitor', status: 'running', description: 'errors in the log' },
+      { id: 'b3', type: 'subagent', status: 'running', description: 'look into it', agent_type: 'Explore' },
+      { id: 'b4', type: 'workflow', status: 'running', description: 'review', name: 'review' },
+    ],
+  } as never)
+
+  expect(box.writes.length).toBe(settled + 1)
+  // A shell by its command, on one line; a monitor by its description. The subagent is counted
+  // live from the engine's list (none here), and the workflow, which that list leaves out, here.
+  expect(box.last().watchers).toEqual([
+    { kind: 'shell', what: 'npm run dev -- --port 4174' },
+    { kind: 'monitor', what: 'errors in the log' },
+  ])
+  expect(box.last().turn).toEqual({ complete: true, asks: 0, subagents: 1 })
+
+  // The same again writes nothing; a stop with nothing in flight clears both.
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [
+    { id: 'b1', type: 'shell', status: 'running', description: 'the dev server', command: 'npm run dev\n-- --port 4174' },
+    { id: 'b2', type: 'monitor', status: 'running', description: 'errors in the log' },
+    { id: 'b3', type: 'subagent', status: 'running', description: 'look into it', agent_type: 'Explore' },
+    { id: 'b4', type: 'workflow', status: 'running', description: 'review', name: 'review' },
+  ] } as never)
+  expect(box.writes.length).toBe(settled + 1)
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as never)
+  expect(box.last().watchers).toEqual([])
+  expect(box.last().turn).toEqual({ complete: true, asks: 0, subagents: 0 })
 })
 
 test('a /clear leaves the person at a prompt, and any other end is the end', async ($, on) => {

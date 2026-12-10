@@ -74,9 +74,8 @@ fn parse_model_aliases(help: &str) -> Vec<String> {
     out
 }
 
-/// The models to offer, remembered — **read, never asked** on the caller's clock, the same rule
-/// [`runtime_updates`] follows and for the same reason: this is drawn on a settings page that must
-/// not wait on a process spawn.
+/// The models to offer, remembered — **read, never asked** on the caller's clock: this is drawn on a
+/// settings page that must not wait on a process spawn.
 ///
 /// Empty means "skein could not ask", and the page falls back to a free-text box — which is what
 /// the setting has always been, so nothing is lost when this cannot answer.
