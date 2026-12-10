@@ -1771,7 +1771,7 @@ mod tests {
         let home = b.join("home");
         // offered: a download cache, an ignored build directory in the checkout, a build
         // directory outside every checkout, and the scratchpad of an ended session
-        put(&home.join(".cache/ms-playwright/chromium-1/chrome"));
+        put(&home.join(".cache/pip/wheels/w.whl"));
         put(&b.join("tree/target/.rustc_info.json"));
         put(&b.join("tree/target/debug/big"));
         put(&b.join("vartmp/lane/target/.rustc_info.json"));
@@ -1825,7 +1825,7 @@ mod tests {
             vec![
                 ("build output", "web-main/tree/target"),
                 ("build output", "web-main/vartmp/lane/target"),
-                ("download cache", "~/.cache/ms-playwright"),
+                ("download cache", "~/.cache/pip"),
                 (
                     "scratchpad",
                     "~/.cache/skein/claude/claude-1000/-proj/old-session"
@@ -2144,7 +2144,7 @@ mod tests {
         for p in &paths {
             assert!(Path::new(p).exists(), "a refused clean removed {p}");
         }
-        let cache = b.join("home/.cache/ms-playwright").display().to_string();
+        let cache = b.join("home/.cache/pip").display().to_string();
         let done = clean_box_given("web-main", std::slice::from_ref(&cache), Some(true))
             .expect("a download cache is cleaned from a running box");
         assert_eq!(done.removed, vec![cache.clone()], "{done:?}");
@@ -2463,5 +2463,319 @@ mod tests {
         );
         let this = format!("1: FLOCK  ADVISORY  WRITE 4242 {major:02x}:{minor:02x}:{ino} 0 EOF\n");
         assert_eq!(live_builds_in(&this, &dirs).len(), 1, "{this}");
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // SKEIN-1609: part of a build directory, a measured figure, the toolchain, a queued job.
+    // --------------------------------------------------------------------------------------------
+
+    fn aged(path: &Path, secs: u64) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    /// A stopped box with one cargo build directory, `tree/target`, holding two builds of the
+    /// workspace crate `app` five hours apart and two of the registry crate `serde`. Returns (box
+    /// dir, profile dir, what must go, what must stay, pins).
+    fn two_builds(dir: &TempDir) -> (PathBuf, PathBuf, Vec<PathBuf>, Vec<PathBuf>, EnvPins) {
+        let base: &Path = dir.as_ref();
+        let root = base.join("fleet");
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &root);
+        pins.set("SKEIN_HOME", base.join("skein"));
+        let b = root.join("web-main");
+        let target = b.join("tree/target");
+        put(&target.join(".rustc_info.json"));
+        let debug = target.join("debug");
+        let deps = debug.join("deps");
+        let inc = debug.join("incremental");
+        let local = "/w/tree/target/debug/deps/x: /w/tree/src/lib.rs\n";
+        let foreign =
+            "/w/x: /home/agent/.cargo/registry/src/index.crates.io-1/serde-1.0.0/src/lib.rs\n";
+        let file = |rel: &str, text: &str| {
+            let p = deps.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, format!("{text}{}", "x".repeat(8192))).unwrap();
+            p
+        };
+        let old_app = vec![
+            file("libapp-00000000000000aa.rlib", ""),
+            file("libapp-00000000000000aa.rmeta", ""),
+            file("app-00000000000000aa.d", local),
+            file("app-00000000000000ab", ""),
+        ];
+        let new_app = vec![
+            file("libapp-00000000000000bb.rlib", ""),
+            file("app-00000000000000bb.d", local),
+        ];
+        let old_serde = vec![
+            file("libserde-00000000000000cc.rlib", ""),
+            file("serde-00000000000000cc.d", foreign),
+        ];
+        let new_serde = vec![
+            file("libserde-00000000000000dd.rlib", ""),
+            file("serde-00000000000000dd.d", foreign),
+        ];
+        put(&inc.join("app-1old/s-a1-x/dep-graph.bin"));
+        put(&inc.join("app-2new/s-b1-x/dep-graph.bin"));
+        put(&inc.join("app-2new/s-b2-x/dep-graph.bin"));
+        put(&inc.join("app-2new/s-b3-x-working/dep-graph.bin"));
+        std::fs::write(inc.join("app-2new/s-b1-x.lock"), "").unwrap();
+        std::fs::write(inc.join("app-2new/s-b2-x.lock"), "").unwrap();
+        let hour = 3600;
+        // `app-00000000000000ab`, a test binary of the old build, is the old build's too.
+        for f in old_app.iter().chain(&old_serde) {
+            aged(f, 5 * hour);
+        }
+        aged(&inc.join("app-2new/s-b1-x"), 2 * hour);
+        aged(&inc.join("app-1old"), 5 * hour);
+        let mut gone = old_app;
+        gone.push(inc.join("app-1old"));
+        gone.push(inc.join("app-2new/s-b1-x"));
+        gone.push(inc.join("app-2new/s-b1-x.lock"));
+        gone.sort();
+        let mut kept = new_app;
+        kept.extend(old_serde);
+        kept.extend(new_serde);
+        kept.push(inc.join("app-2new/s-b2-x/dep-graph.bin"));
+        kept.push(inc.join("app-2new/s-b2-x.lock"));
+        kept.push(inc.join("app-2new/s-b3-x-working/dep-graph.bin"));
+        (b, debug, gone, kept, pins)
+    }
+
+    /// **Part of a build directory is offered: the workspace's old copies, and nothing of the
+    /// newest build** (SKEIN-1609). cargo writes a workspace crate under a new hash whenever it is
+    /// built another way and never deletes the old one, so `deps/` and `incremental/` grow with
+    /// every build. The item is `target/debug`, kind `old build copies`, its `parts` the old
+    /// hash's files, the old incremental directory and the older session of the newer one with its
+    /// lock; the clean removes those and nothing else. A registry crate's older copy stays (its
+    /// copies differ by features, each still used), as do the newest session, the session being
+    /// written and the newest build. The box's settings are not shown it.
+    ///
+    /// What would make it fail: old copies of every crate (serde's goes); the newest session not
+    /// kept, or a working one listed; the clean removing `path` whole (the new build goes); the
+    /// item on the settings' list too. Watched: see the report of the lane that wrote it.
+    #[test]
+    fn a_builds_old_copies_are_offered_and_cleaned_without_its_newest_build() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let (b, debug, gone, kept, _pins) = two_builds(&dir);
+        let offered = box_cleanables_with_parts("web-main").unwrap();
+        let part = offered
+            .iter()
+            .find(|c| c.kind == OLD_BUILD_COPIES_KIND)
+            .unwrap_or_else(|| panic!("no old build copies offered: {offered:?}"));
+        assert_eq!(part.path, debug.display().to_string());
+        assert_eq!(part.shown, "web-main/tree/target/debug");
+        let want: Vec<String> = gone.iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(part.parts, want, "the wrong parts");
+        assert!(part.bytes >= 4 * 8192, "{part:?}");
+        assert!(
+            box_cleanables("web-main")
+                .unwrap()
+                .iter()
+                .all(|c| c.kind != OLD_BUILD_COPIES_KIND),
+            "the box's settings list old build copies beside the whole directory"
+        );
+
+        let done = clean_box_given("web-main", std::slice::from_ref(&part.path), Some(false))
+            .expect("a stopped box cleans");
+        assert_eq!(done.removed, vec![part.path.clone()], "{done:?}");
+        assert!(done.failed.is_empty(), "{done:?}");
+        for p in &gone {
+            assert!(
+                std::fs::symlink_metadata(p).is_err(),
+                "{} is still there",
+                p.display()
+            );
+        }
+        for p in &kept {
+            assert!(p.exists(), "the clean removed {}", p.display());
+        }
+        assert!(b.join("tree/target/.rustc_info.json").exists());
+    }
+
+    /// **A clean reports what it measured freeing, not what the list said** (SKEIN-1609): a box
+    /// was told "0.1G" for a `node_modules` whose removal freed 1M. `freed` is the free space
+    /// after less before; it is never more than the removed items held, since other work on the
+    /// disk can free space meanwhile; and it is 0 when free space cannot be read. `listed` keeps
+    /// the list's figure.
+    ///
+    /// What would make it fail: `freed` summed from the list (the first assertion reads 16K, not
+    /// 4K); no cap (the second reads 10G). Watched: see the report of the lane that wrote it.
+    #[test]
+    fn a_clean_reports_what_it_measured_freeing() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let (_root, b, _pins) = planted(&dir);
+        let pip = b.join("home/.cache/pip").display().to_string();
+        let free_after = |after: Option<u64>| {
+            let reads = std::cell::Cell::new(0);
+            move || {
+                reads.set(reads.get() + 1);
+                match reads.get() {
+                    1 => Some(1 << 30),
+                    _ => after,
+                }
+            }
+        };
+        let listed = box_cleanables("web-main")
+            .unwrap()
+            .into_iter()
+            .find(|c| c.path == pip)
+            .unwrap()
+            .bytes;
+        assert!(listed >= 16 * 1024, "{listed}");
+        let done = clean_box_between(
+            "web-main",
+            std::slice::from_ref(&pip),
+            Some(true),
+            &|| {},
+            &free_after(Some((1 << 30) + 4096)),
+        )
+        .unwrap();
+        assert_eq!((done.freed, done.listed), (4096, listed), "{done:?}");
+
+        let wheels = b.join("home/.cache/pip/wheels/w.whl");
+        put(&wheels);
+        let held = tree_bytes(&b.join("home/.cache/pip"), None);
+        let done = clean_box_between(
+            "web-main",
+            std::slice::from_ref(&pip),
+            Some(true),
+            &|| {},
+            &free_after(Some((1 << 30) + (10 << 30))),
+        )
+        .unwrap();
+        assert_eq!(done.freed, held, "more than the item held: {done:?}");
+
+        put(&wheels);
+        let done = clean_box_between(
+            "web-main",
+            std::slice::from_ref(&pip),
+            Some(true),
+            &|| {},
+            &|| None,
+        )
+        .unwrap();
+        assert_eq!(done.freed, 0, "{done:?}");
+        assert_eq!(done.removed, vec![pip.clone()]);
+    }
+
+    /// **The real reading moves with a removal**: the free space `free_bytes_at` reads on a
+    /// fixture's own filesystem goes up after a 64 MiB file is removed, and the measured figure is
+    /// within reach of it. Loose on purpose: other work writes to this disk too.
+    #[test]
+    fn free_space_is_read_from_the_filesystem() {
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let f = base.join("big");
+        std::fs::write(&f, vec![1u8; 64 << 20]).unwrap();
+        let before = free_bytes_at(base).expect("statvfs reads a real directory");
+        std::fs::remove_file(&f).unwrap();
+        let after = free_bytes_at(base).unwrap();
+        let got = measured(Some(before), Some(after), 64 << 20);
+        assert!(
+            got > 0,
+            "removing 64 MiB freed nothing: {before} -> {after}"
+        );
+        assert_eq!(free_bytes_at(&base.join("missing")), None);
+    }
+
+    /// **No Node install is offered, wherever it is, and no browsers, even the box's own**
+    /// (SKEIN-1609). Node unpacked by nvm and npm's global prefix (where `npm install -g` puts the
+    /// tools a box runs) are each a `lib/node_modules` beside a `bin`; removing one broke a box's
+    /// CI with exit 127. `~/.cache/ms-playwright` holding only the box's own download is not
+    /// fetched again by any build or test. A project's `node_modules` is still offered, so the
+    /// walk ran.
+    ///
+    /// What would make it fail: `is_node_install` dropped (both installs are offered), or
+    /// ms-playwright back on [`DOWNLOAD_CACHES`]. Watched: see the report of the lane that wrote it.
+    #[test]
+    fn no_node_install_and_no_browsers_are_offered() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let base: &Path = dir.as_ref();
+        let root = base.join("fleet");
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", &root);
+        pins.set("SKEIN_HOME", base.join("skein"));
+        let home = root.join("web-main/home");
+        put(&home.join(".nvm/versions/node/v22.11.0/bin/node"));
+        put(&home.join(".nvm/versions/node/v22.11.0/lib/node_modules/npm/index.js"));
+        put(&home.join(".npm-global/bin/claude"));
+        put(&home.join(".npm-global/lib/node_modules/@anthropic-ai/claude-code/cli.js"));
+        put(&home.join(".cache/ms-playwright/chromium-1140/chrome-linux/chrome"));
+        put(&root.join("web-main/tree/web/lib/node_modules/left-pad/index.js"));
+        put(&root.join("web-main/vartmp/lane/node_modules/left-pad/index.js"));
+        let offered: Vec<String> = box_cleanables("web-main")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.shown)
+            .collect();
+        assert_eq!(
+            offered,
+            vec![
+                "web-main/tree/web/lib/node_modules".to_string(),
+                "web-main/vartmp/lane/node_modules".to_string(),
+            ],
+            "a Node install or the browsers were offered"
+        );
+    }
+
+    /// **An item holding a queued or running skein-job's working directory is in use**, named as
+    /// the job (SKEIN-1609): removing it pulls the directory out from under a command the box has
+    /// queued. The job's directory is spelled as the box spells it and looked up through its
+    /// wrapper's root. A finished job, and a job whose pid is not one of this box's processes,
+    /// hold nothing.
+    ///
+    /// What would make it fail: the queue not read (`tree/app` is not held), a finished job or
+    /// another box's pid counted. Watched: see the report of the lane that wrote it.
+    #[test]
+    fn an_item_holding_a_queued_jobs_directory_is_in_use() {
+        let f = FakeProc::new();
+        let app = f.item("tree/app");
+        let lane = f.item("vartmp/lane");
+        let done = f.item("vartmp/done");
+        let elsewhere = f.item("vartmp/elsewhere");
+        f.process(4242, IN_BOX, "/usr/bin/python3", "/home/agent", &[]);
+        f.process(5151, "/skein/other-main/box", "/usr/bin/python3", "/", &[]);
+        let job = |pid: u32, cwd: &str, state: &str| crate::jobs::Job {
+            id: format!("j-{pid}-{state}"),
+            box_name: "web-main".into(),
+            command: "cargo test".into(),
+            cwd: cwd.into(),
+            pid,
+            state: state.into(),
+            ..Default::default()
+        };
+        let jobs = vec![
+            job(
+                4242,
+                &format!("{}/tree/app/crates/x", f.box_dir.display()),
+                "waiting",
+            ),
+            job(4242, "/var/tmp/lane", "granted"),
+            job(4242, "/var/tmp/done", "done"),
+            job(5151, "/var/tmp/elsewhere", "waiting"),
+        ];
+        let held = box_processes_under(&f.proc)
+            .with_jobs(jobs)
+            .holders("web-main", &[&app, &lane, &done, &elsewhere]);
+        assert_eq!(
+            held.into_iter().collect::<Vec<_>>(),
+            vec![
+                (
+                    app.clone(),
+                    "a skein-job waiting to run in it (cargo test)".to_string()
+                ),
+                (
+                    lane.clone(),
+                    "a skein-job running in it (cargo test)".to_string()
+                ),
+            ]
+        );
     }
 }

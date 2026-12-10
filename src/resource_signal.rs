@@ -5667,11 +5667,14 @@ mod tests {
     /// **A carried list drops what the box has removed, on the next tick, and that tick measures
     /// the disk afresh**, rather than waiting out the five minutes until the box is listed again.
     ///
+    /// The list is also walked again on that tick rather than carried (SKEIN-1609): what is left
+    /// after a clean, and its size, is not what the carried list says.
+    ///
     /// What would make it fail: the carried list kept whole (it names the removed cache);
-    /// `measure_afresh` not looking at the items (the figure stays up to five minutes old). The
-    /// gate it clears is `fleet::DISK_GATE`, which `cfg!(test)` turns off, so what is asserted is
-    /// the decision to clear it. Watched: with `drop_gone` not called, the second list still
-    /// named ~/.cache/pip and this failed.
+    /// `measure_afresh` not looking at the items (the figure stays up to five minutes old); the
+    /// list carried after a removal (`at` unchanged). The gate it clears is `fleet::DISK_GATE`,
+    /// which `cfg!(test)` turns off, so what is asserted is the decision to clear it. Watched:
+    /// with `drop_gone` not called, the second list still named ~/.cache/pip and this failed.
     #[test]
     fn a_removed_item_leaves_the_list_and_the_disk_is_measured_afresh() {
         let _lock = crate::testutil::env_lock();
@@ -5704,10 +5707,85 @@ mod tests {
             "a removal kept the old figure"
         );
         let second = list(Some(&first), 1);
-        assert_eq!(
+        assert_ne!(
             second.at, first.at,
-            "listed again, so the carried list is not what ran"
+            "the list was carried after the box removed something on it"
         );
         assert!(second.items.is_empty(), "{:?}", second.items);
+    }
+
+    /// **A box is told about its build's old copies, with the parts its clean removes, and
+    /// removing one of them refreshes the list and the disk figure** (SKEIN-1609). The item's
+    /// `path`, the profile directory, stays after such a clean, so only its parts can show it ran.
+    ///
+    /// What would make it fail: the signal listing `box_cleanables` (no such item), `parts` not
+    /// carried into the file, or `any_gone` reading `path` alone (nothing is gone, the list is
+    /// carried). Watched: see the report of the lane that wrote it.
+    #[test]
+    fn a_box_is_told_its_builds_old_copies_and_a_partial_clean_refreshes() {
+        let _lock = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let _pins = repo_fleet(dir.as_ref());
+        let base: &Path = dir.as_ref();
+        let target = base.join("fleet/web-main/vartmp/lane/target");
+        let deps = target.join("debug/deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+        let old = deps.join("libapp-00000000000000aa.rlib");
+        for f in [
+            "libapp-00000000000000aa.rlib",
+            "libapp-00000000000000bb.rlib",
+        ] {
+            std::fs::write(deps.join(f), vec![7u8; 16 * 1024]).unwrap();
+        }
+        std::fs::create_dir_all(target.join("debug/incremental/app-1x")).unwrap();
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(5 * 3600))
+            .unwrap();
+        let list = |prev: Option<&CleanList>, minute: i64| {
+            clean_list(
+                "web-main",
+                prev,
+                &std::collections::HashMap::new(),
+                at(minute),
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+                &mut Some(crate::fleet::BoxProcesses::default()),
+            )
+            .unwrap()
+        };
+        let first = list(None, 0);
+        let part = first
+            .items
+            .iter()
+            .find(|i| i.kind == crate::fleet::OLD_BUILD_COPIES_KIND)
+            .unwrap_or_else(|| panic!("no old build copies: {:?}", first.items));
+        assert_eq!(part.parts, vec![old.display().to_string()]);
+        let json = serde_json::to_value(&first).unwrap();
+        assert!(json.to_string().contains("\"parts\""), "{json}");
+        let file = Signals {
+            clean: Some(first.clone()),
+            ..Default::default()
+        };
+        assert!(!measure_afresh([Some(&file)]), "nothing is gone yet");
+        std::fs::remove_file(&old).unwrap();
+        assert!(
+            measure_afresh([Some(&file)]),
+            "a partial clean kept the old figure"
+        );
+        let second = list(Some(&first), 1);
+        assert_ne!(
+            second.at, first.at,
+            "the list was carried after a partial clean"
+        );
+        assert!(
+            second
+                .items
+                .iter()
+                .all(|i| i.kind != crate::fleet::OLD_BUILD_COPIES_KIND),
+            "{:?}",
+            second.items
+        );
     }
 }
