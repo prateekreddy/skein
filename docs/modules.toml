@@ -565,7 +565,11 @@ depends_on = ["secret", "util"]
 # `health`.
 # `dockerd` for one reading: whether the watchdog's last restart of the daemon failed, and why,
 # which the self-repair check reports (SKEIN-1591).
-depends_on = ["ai", "board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "prq", "registry", "repos", "resource_signal", "runtime", "sbx", "util", "warden_client"]
+# `signals` for one reading: the box's engine signal, whose `seen` after a box's boot record says
+# its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
+# reader the board uses, so the check and the row cannot disagree about whether the mod reported.
+# Nothing in `signals` depends on `health`.
+depends_on = ["ai", "board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "prq", "registry", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
 
 [current.kit]
 # `repos` and `util` went with local-path repos. `kit` reached for `Repo` to read a checkout
