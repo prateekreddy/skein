@@ -274,13 +274,11 @@ pub fn fleet_mounts() -> Vec<String> {
     let mut mounts = vec![workspace.clone(), box_state_root()];
     for repo in load_repos() {
         // The store, and NOT the checkout. A repo's working tree used to be mounted so that boxes
-        // could clone from it and read the gitignored files `shared-paths.txt` names; they clone
-        // from the mirror now (which is under the workspace above), and what the manifest names is
-        // surfaced out of the store's own `shared-rw/` by `sandbox-bootstrap.sh`. Nothing on the
-        // host seeds that directory any more — the two calls that did went with local-path repos,
-        // and `start_box` records why. Nothing left in a box has any use for the tree its user
-        // works in, so it is not in the sandbox at all — which is a stronger statement than the
-        // read-only bind it replaces.
+        // could clone from it and read a list of gitignored files out of it; they clone from the
+        // mirror now (which is under the workspace above), and that list is gone (SKEIN-1619): a
+        // file a project keeps out of git goes in the repo's `~/shared`. Nothing left in a box has
+        // any use for the tree its user works in, so it is not in the sandbox at all — which is a
+        // stronger statement than the read-only bind it replaces.
         for path in [repo.store.clone()] {
             let path = path.trim().to_string();
             if path.is_empty() {
@@ -1629,9 +1627,9 @@ mod tests {
     /// workspace.
     ///
     /// The mount was there for two jobs and has neither left: a box cloned from the checkout (it
-    /// clones from the mirror now) and read the gitignored files `shared-paths.txt` names (the box's
-    /// own bootstrap surfaces those out of the store). Leaving it would have left every box able to
-    /// read the working tree its user is typing in, for nothing.
+    /// clones from the mirror now) and read a list of gitignored files out of it (the list is gone,
+    /// SKEIN-1619). Leaving it would have left every box able to read the working tree its user is
+    /// typing in, for nothing.
     #[test]
     fn a_repo_puts_its_store_in_the_sandbox_and_not_its_checkout() {
         let _g = env_lock();

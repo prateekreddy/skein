@@ -503,11 +503,11 @@ Two consequences to state rather than discover:
   and refusing the path removes the asymmetry instead of documenting it.
 - **Three host-side features read the working checkout directly** — `diff`, `moduledocs`,
   `codeowners`. They repoint at the mirror. That is a refactor, not a deletion, and it is budgeted
-  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:278`), and one thing had to be
-  separated to do it: the files a repo keeps **out of git** are not in any mirror, so what
-  `shared-paths.txt` names is surfaced into a box out of the store's own `shared-rw/` by
-  `sandbox-bootstrap.sh` rather than read off a checkout. Nothing on the host seeds that directory
-  any more — the two calls that did went with local-path repos (`src/fleet/create.rs:279`).
+  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:277`), and one thing had to be
+  separated to do it: the files a repo keeps **out of git** are not in any mirror. A list in the
+  store, `shared-paths.txt`, once named them and each box's start put them in its checkout; that is
+  gone (SKEIN-1619, `docs/decisions/project-files-go-in-shared.md`). Such a file goes in the repo's
+  `~/shared`, and the agent copies it into its checkout.
 
 ---
 
@@ -973,25 +973,25 @@ moved — so what it says now is narrower than what it said, and the narrowing i
 
 What is mounted was the first half, and this document had it wrong. `fleet_mounts()` mounts
 `~/.skein/repos`, the box-state parent, and **every repo's `store` and nothing else** — the loop is
-literally `for path in [repo.store.clone()]` (`src/fleet/create.rs:284`). It used to mount the host's own
+literally `for path in [repo.store.clone()]` (`src/fleet/create.rs:282`). It used to mount the host's own
 working checkout as well, for a repo adopted in place; there are no such repos (§6), and the code
 says in as many words that the tree its user works in "is not in the sandbox at all", which is
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/box-session.sh:2488`) and binds back only the one store this box is entitled to
-(`src/box-session.sh:2496`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/box-session.sh:2487`) and binds back only the one store this box is entitled to
+(`src/box-session.sh:2495`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
   and status are under a tmpfs. It does not hold for an **uncovered** one: a launcher already
   installed in a running sandbox predates the mount set and passes none, and that is deliberately
   read as "no cover" rather than "cover with nothing bound back", which would take every box's store
-  away (`src/box-session.sh:2463`). A fleet that has not had its boxes restarted onto a current
+  away (`src/box-session.sh:2462`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
   — module notes and a repo pull. Neither exists: the module notes, the diff and CODEOWNERS read the
-  mirror through `repos::Tree` (`src/repos/mirror.rs:278`), and `pull_repo` fetches the mirror and does
+  mirror through `repos::Tree` (`src/repos/mirror.rs:277`), and `pull_repo` fetches the mirror and does
   nothing else (`src/repos/add.rs:364`). What has not changed is that skein still runs git **on the
   host** against a tree inside `~/.skein/repos` — the mirror, via `fetch_mirror` — so a box that
   could write that mirror's `config` would still get execution as the host user at the next fetch.

@@ -76,22 +76,8 @@ What you *optionally* add is your own project content:
                    box. BESIDE this folder, not in it. (A store kept elsewhere with --store keeps it here, as
                    shared-home/.) Real $HOME remains box-private. Writes are live across the
                    repo's boxes; coordinate concurrent edits (last-writer-wins).
-    shared-paths.txt   one repo-relative path per line of GITIGNORED files the box
-                   needs (CLAUDE.md, .env, local config, …). A --clone carries only
-                   tracked files, so the bootstrap symlinks each of these from the
-                   read-only host mirror into the box. Without this, CLAUDE.md and
-                   .env are absent in the box. Lines starting with # are comments.
-                   Every box of the repo can write this list, so only a regular file
-                   at a relative path with no `..` and no hidden or .git directory on
-                   the way is surfaced; a directory, a link, or anything under a
-                   dot-directory is refused, and the box's start says so (SKEIN-1256).
-                   There is no exception (`.codex/memory` was one; Codex keeps its
-                   memories in its own home). Add ` rw` after a path (e.g.
-                   `LOCAL_DEV.md rw`) to make it editable: the file is seeded once into
-                   shared-rw/ (a writable store dir), and in the fleet every box binds
-                   that copy into its checkout at start, so the agent edits it in place —
-                   edits persist there and are shared live across the project's boxes.
-                   Default (no suffix) is read-only.
+                   A file the project keeps out of git (a .env, local config) goes here
+                   too, and the agent copies it into its checkout.
     settings.json  NOT loaded as a box's settings. Every box of the repo can write this
                    folder, so a hook or status line set here could run in every other
                    box; each box's settings are its own `.claude/settings.local.json`
@@ -130,7 +116,9 @@ Managed by skein (don't edit):
                    how .claude was linked (linked | merged | no-store | failed), what that start
                    changed in .claude if anything (claude_note), whether shared-home
                    and durable agent guidance were installed, jq/tmux presence, and branch.
-    shared-rw/     the writable copies of `rw`-flagged shared-paths.txt entries.
+    shared-paths.txt, shared-rw/   no longer read or made (SKEIN-1619). They once put
+                   gitignored files into every checkout. Ones left in an old store are yours:
+                   move what you still want from shared-rw/ to ../shared-home/.
 
 Everything under `journals/`, `diffs/`, `tasks/`, and `telemetry/` deliberately **outlives** the box
 that wrote it — skein's box-teardown path only ever cleans up *live* state (turn-status, launch

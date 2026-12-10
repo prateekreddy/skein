@@ -331,9 +331,9 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   into the agent's live terminal**, then cleared. That is *why* "commenting is an Act against a box"
   is true rather than aspirational.
 - **The shared toolchain and build cache** across boxes (see §7).
-- **`shared-paths.txt`** — surfacing a repo's gitignored essentials into every box's clone, RO by
-  symlink from the mirror, `rw` seeded once and live fleet-wide, with surfaced paths excluded from git
-  so `git add -A` cannot stage a host-absolute symlink.
+- **`shared-paths.txt`** — removed by the owner's decision (SKEIN-1619,
+  `docs/decisions/project-files-go-in-shared.md`). It put a repo's gitignored files into every
+  box's checkout. Such a file goes in `$HOME/shared` now, and the agent copies it into its checkout.
 - **`$HOME/shared`** — a project-scoped durable workspace symlinked into every box, failing loudly.
 - **The health banner** — always-on, every check the report carries (`CHECK_LABELS`, counted in the
   block at the top of this document) plus dark and stale box counts, showing the first failure's own
@@ -408,7 +408,7 @@ nothing to fetch from, and would differ from a URL repo in nothing a box could o
 repo has no server needs a server — a bare repo reachable over `ssh://` is enough.
 
 One consequence the old entry listed as "must be built, not assumed" was in fact built: `diff`,
-`moduledocs` and `codeowners` read the repo's mirror through `repos::Tree` (`src/repos/mirror.rs:278`)
+`moduledocs` and `codeowners` read the repo's mirror through `repos::Tree` (`src/repos/mirror.rs:277`)
 rather than a working checkout.
 
 **The fleet-wide GitHub secret is no longer seeded, and the control that did it is gone.** Skein
