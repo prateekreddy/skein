@@ -2946,13 +2946,23 @@ mod tests {
                 "{ships:?}: {local}"
             );
             // The person's own rule kept, and the tracker's read-only `held` and `why` added once,
-            // after two starts (SKEIN-1404). What would make it fail: the merge leaving `allow`
-            // alone, adding them on every start, or allowing any other tracker tool, a wildcard
-            // over the sync server included.
-            let [held, why] = crate::probes::TRACKER_READ_TOOLS;
+            // after two starts (SKEIN-1404), each under both names a box can list it by: the sync
+            // plugin's own server, and the `sync` server a box with a placed token has in its
+            // place (SKEIN-1666). What would make it fail: the merge leaving `allow` alone, adding
+            // them on every start, allowing any other tracker tool, a wildcard over the sync
+            // server included, or the list losing either server's pair, which leaves that kind of
+            // box asking for `held`.
+            let tracker_tools = [
+                "mcp__plugin_sync_sync__held",
+                "mcp__plugin_sync_sync__why",
+                "mcp__sync__held",
+                "mcp__sync__why",
+            ];
+            let mut want_allow = vec!["Bash(ls)"];
+            want_allow.extend(tracker_tools);
             assert_eq!(
                 local["permissions"]["allow"],
-                serde_json::json!(["Bash(ls)", held, why]),
+                serde_json::json!(want_allow),
                 "{ships:?}: {local}"
             );
             let tracker: Vec<&str> = local["permissions"]["allow"]
@@ -2963,8 +2973,7 @@ mod tests {
                 .filter(|t| t.contains("sync__") || t.contains('*'))
                 .collect();
             assert_eq!(
-                tracker,
-                ["mcp__plugin_sync_sync__held", "mcp__plugin_sync_sync__why"],
+                tracker, tracker_tools,
                 "{ships:?}: a box allows a tracker tool other than held and why: {local}"
             );
 
