@@ -198,12 +198,24 @@
   <div id="addrepo" aria-hidden="true">
     <div class="nb-card" style="max-width:520px">
       <div class="nb-head"><b>Add a repository</b><button type="button" class="x" aria-label="Close" onclick="closeAddRepo()">✕</button></div>
-      <label class="nb-lbl">git URL</label>
+      <label class="nb-lbl" id="ar-src-lbl">git URL</label>
       <div class="path-row">
         <input id="ar-src" placeholder="https://github.com/org/repo.git   ·   git@github.com:org/repo.git" autocomplete="off" spellcheck="false" />
         <span class="pathnote" id="ar-src-note"></span>
       </div>
       <div class="ar-derived" id="ar-derived"></div>
+      <!-- A repo that lives only on this machine (SKEIN-1674), added through the same `POST
+           /api/repos` with `local` as the new cockpit's dialog, by the same body builder
+           (`addRepoLocalTarget`, `addRepoLocalBody` in cockpit/src/addrepo.mjs). Chosen after the
+           URL rather than before it, because the URL is still what it starts from when there is
+           one: a one-time copy. A folder is not offered here; the new cockpit uploads one. -->
+      <label class="nb-lbl">where it lives</label>
+      <select id="ar-where" onchange="arWhereChanged()"><option value="remote" selected>On its git remote — skein clones it</option><option value="local">Only on this machine — git tracks it, nothing leaves</option></select>
+      <div class="ar-group" id="ar-local" hidden>
+        <label class="nb-lbl">name</label>
+        <input id="ar-lname" placeholder="notes" autocomplete="off" spellcheck="false" />
+        <div class="ar-derived">Kept on this machine and nowhere else: its boxes clone from a master copy skein keeps, push to it, and get no GitHub token. It starts empty, with a first commit, or as a one-time copy of the URL above. To start it from a folder, use the add dialog on /next, which uploads one.</div>
+      </div>
       <!-- **No agent picker here** (the owner, 2026-09-27). A repo used to carry its own runtime,
            copied from the fleet default when it was added and never editable afterwards, and it
            outranked the default for every box of that repo — so changing the default changed
@@ -236,14 +248,17 @@
            of it. The choice is drawn only when there is a stored token to share, so a first run's
            dialog is no taller than it was (onboarding.mjs clicks the Add button below). -->
       <div class="ar-sec">this repository</div>
+      <div class="ar-group" id="ar-tokrow">
       <label class="nb-lbl">write token <span class="ar-opt">optional</span></label>
       <select id="ar-tokwhich" style="display:none" onchange="arUpdateDerived()"></select>
       <input id="ar-token" type="password" placeholder="github_pat_… — leave blank if a GitHub App covers it" autocomplete="off" />
       <div class="ar-derived" id="ar-tokhint">a fine-grained GitHub token covering only this repo, which its boxes push with. On the App path you need none. Later, it is changed on the repo's card under Settings → Repositories.</div>
+      </div>
       <label class="nb-lbl">work tracking</label>
       <select id="ar-conn"></select>
       <label class="nb-lbl">Plane project <span class="ar-opt">optional</span></label>
       <input id="ar-plane" placeholder="https://plane…/projects/&lt;uuid&gt;/issues" autocomplete="off" spellcheck="false" />
+      <div class="ar-group" id="ar-reviewrow">
       <label class="nb-lbl">review queue</label>
       <!-- Off first and selected: a watched repo costs a GitHub request per refresh, and eight of
            them exhausted the owner's rate limit and emptied the one queue actually being read
@@ -251,6 +266,7 @@
            control — this dialog is already as tall as the viewport, and a line added here pushes
            its own Add button off screen. -->
       <select id="ar-review"><option value="false" selected>Off — skein never asks GitHub about it</option><option value="true">On — a GitHub request per refresh, per repo</option></select>
+      </div>
 
       <div class="ar-msg" id="ar-msg" style="display:none"></div>
       <div class="nb-foot"><span class="hint">clones the remote into <code>~/.skein/repos</code></span><button class="primary" id="ar-go">Add →</button></div>

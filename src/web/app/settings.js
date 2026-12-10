@@ -1499,6 +1499,10 @@ function openAddRepo() {
   // Off, matching `repos::add`. A new repo is a repo nobody has said they review yet, and the
   // queue is the one setting here that spends something on its own every three minutes.
   document.getElementById("ar-review").value = "false";
+  // A remote first, as the dialog always was: a repo that lives only here is chosen, never fallen into.
+  document.getElementById("ar-where").value = "remote";
+  document.getElementById("ar-lname").value = "";
+  arWhereChanged();
   // The connection list is whatever Work tracking currently knows about — fetched here rather than
   // read from whatever the last Settings visit left behind, because this dialog opens from the
   // header too, and offering "Not tracked" as the only choice would be a lie about the fleet.
@@ -1513,6 +1517,24 @@ function openAddRepo() {
   setTimeout(() => src.focus(), 0);
 }
 function closeAddRepo() { arModal().classList.remove("open"); }
+// Is the dialog adding a repo that lives only on this machine (SKEIN-1674)?
+function arLocal() { return document.getElementById("ar-where").value === "local"; }
+// Shows what one kind of repo takes and hides what it does not: a repo that lives only here has no
+// token and no review queue, since it has no GitHub side, and its URL is only a one-time copy's
+// source. The review queue goes back to Off, so a choice made for a remote is not sent for it.
+function arWhereChanged() {
+  const local = arLocal();
+  document.getElementById("ar-local").hidden = !local;
+  document.getElementById("ar-tokrow").hidden = local;
+  document.getElementById("ar-reviewrow").hidden = local;
+  if (local) document.getElementById("ar-review").value = "false";
+  document.getElementById("ar-src-lbl").textContent = local ? "copy once from (optional)" : "git URL";
+  document.querySelector("#addrepo .nb-foot .hint").innerHTML = local
+    ? "makes its master copy in <code>~/.skein/repos</code>"
+    : "clones the remote into <code>~/.skein/repos</code>";
+  arSetMsg("");
+  arUpdateDerived();
+}
 // Re-drawn rather than patched, so the late fetch can replace an empty list without disturbing a
 // choice already made: whatever was selected is restored if it still exists.
 function arRenderConns() {
@@ -1539,6 +1561,11 @@ function arRenderTokens() {
 }
 function arUpdateDerived() {
   const source = document.getElementById("ar-src").value;
+  if (arLocal()) {
+    const name = document.getElementById("ar-lname").value.trim();
+    document.getElementById("ar-derived").innerHTML = name ? `box names will be <b>${esc(name)}</b>-&lt;branch&gt;` : "";
+    return;
+  }
   const id = deriveRepoId(source);
   const d = document.getElementById("ar-derived");
   d.innerHTML = id ? `box names will be <b>${esc(id)}</b>-&lt;branch&gt;` : "";
@@ -1568,6 +1595,7 @@ function arUpdateDerived() {
 // the "anyway" (SKEIN-812). Cleared when the dialog opens, so a new visit asks again.
 let arWarnedHost = "";
 function submitAddRepo() {
+  if (arLocal()) { submitAddLocalRepo(); return; }
   const src = document.getElementById("ar-src").value.trim();
   if (!src) { arSetMsg("Paste the repo's git URL.", "err"); return; }
   if (DEMO) { arSetMsg("Adding repos is disabled in demo.", "warn"); return; }
@@ -1647,6 +1675,32 @@ function submitAddRepo() {
       );
       go.textContent = "Add →";
     });
+}
+// A repo that lives only on this machine: empty, or a one-time copy of the URL given (SKEIN-1674).
+// What the new cockpit's dialog sends, built by the same two functions, so the two pages cannot
+// disagree about what is refused before anything is sent. The settings below the token apply as
+// for any repo, once it exists.
+function submitAddLocalRepo() {
+  if (DEMO) { arSetMsg("Adding repos is disabled in demo.", "warn"); return; }
+  const from = document.getElementById("ar-src").value.trim();
+  const target = addRepoLocalTarget({ name: document.getElementById("ar-lname").value, start: from ? "copy" : "empty", from });
+  if (target.problem) { arSetMsg(target.problem, "err"); return; }
+  const go = document.getElementById("ar-go");
+  go.textContent = from ? "Copying…" : "Adding…"; go.disabled = true; arSetMsg("");
+  if (from) arSetMsg("copying every branch and tag once — a large repo takes minutes. Leave this open.", "warn");
+  fetch("/api/repos", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(addRepoLocalBody(target)) })
+    .then(async r => { if (!r.ok) throw await refused(r); return r.json(); })
+    .then(res => {
+      go.disabled = false; go.textContent = "Setting up…";
+      const repo = Object.assign({}, res.repo || res, { slug: "" });
+      return arApplySettings(repo).then(problems => {
+        loadRepos();
+        const notes = [res.kept, ...problems].filter(Boolean);
+        if (notes.length) { arSetMsg(notes.join(" · "), "warn"); go.textContent = "Done"; go.onclick = closeAddRepo; }
+        else { closeAddRepo(); toast(`added ${repo.id}`); }
+      });
+    })
+    .catch(e => { go.disabled = false; go.textContent = "Add →"; arSetMsg(`Couldn't add it: ${e.message}`, "err"); });
 }
 // The repo-specific settings, applied to a repo that now exists. Resolves to a list of things that
 // did not take — never rejects, and never unmakes the repo. The clone is the expensive, irreversible
@@ -1824,6 +1878,7 @@ nbBranch.addEventListener("keydown", e => {
 });
 document.getElementById("ar-go").addEventListener("click", submitAddRepo);
 document.getElementById("ar-src").addEventListener("input", arUpdateDerived);
+document.getElementById("ar-lname").addEventListener("input", arUpdateDerived);
 nbRepo.addEventListener("change", fillRepoSelect);
 // **Nothing on this page asks the server about a typed path, and nothing can** (SKEIN-947). The
 // probe's last field was the SSH key path, which named a file on the host that skein in the fleet
