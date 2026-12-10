@@ -15,11 +15,10 @@ Since `6e3f703` the sync repo is its own single-plugin marketplace (`plugin mark
 prateekreddy/sync`, `plugin install sync@sync`). The plugin carries the MCP server, the skill, a
 lease **monitor**, and session **hooks** — none of which skein has any other source for.
 
-`sync-install.sh` installs it, and **no longer registers the `sync` MCP server itself** for Claude
-Code. The plugin declares that same server, and a hand-added entry *wins* over a plugin's — so
-skein's registration would shadow the plugin it had just installed, leaving a box with working tools
-and a dead monitor beside them. The old entry is actively removed, because every box wired before
-this change still carries one.
+`sync-install.sh` installs it. Whether the plugin's `sync` server is the one a box uses depends on
+whether skein placed a token in the box (SKEIN-1650, below): without one it is, and the entry skein
+used to write — a long-lived token in the config itself — is actively removed, because a hand-added
+entry at the same URL *wins* over a plugin's.
 
 The gateway URL still comes from the same place — the connection configured in Settings — and lands
 as `SYNC_MCP_URL`, which is the seam the plugin declares (`${SYNC_MCP_URL:-…}`) and the only one that
@@ -45,12 +44,28 @@ The URL is not a credential — it is the same string the settings screen shows 
 live in a store shared by every box of the repo, while the OAuth grant that authenticates against it
 stays box-private.
 
-Authentication moves with it: the plugin signs in over OAuth rather than carrying a minted token.
-That is upstream's primary path, and the sync repo's own box already runs this way.
+## How a box signs in: the token skein mints into it (SKEIN-1650)
 
-`sync-install.sh` needs no token: a URL alone wires a box up. `sync_provision_box` still mints one
-and writes it into the box, where nothing reads it now that Codex is gone (SKEIN-1511); what it
-minted is still tracked so that it can be revoked.
+The plugin's own server signs in over OAuth, and finishing that needs a browser. A box has none, so
+a box wired after it started came up with the plugin and no tools. The owner chose (2026-12-10) that
+a box signs in with the token `sync_provision_box` mints and writes into its box-private
+`~/.config/sync/env` (0600) instead.
+
+So where that file holds a token, `sync-install.sh` registers a user-scope `sync` server whose
+`headersHelper` reads the file each time Claude Code connects, and prints `Authorization: Bearer …`
+(and `X-Sync-Session`, when it can see the session's id) as a JSON object on stdout. The token never
+enters a config: the entry holds the command, not its output. A rotated token is read at the next
+connect. A user-scope helper runs with no trust dialog; only a project-scope one asks.
+
+That entry and the plugin's are never both live. Claude Code skips a plugin's server whose **URL**
+matches a server configured by hand — it compares the URL, not the name — and both are written from
+the same gateway URL in the same run. Measured against the pinned build: equal URLs give one `sync`
+in `claude mcp list`, different ones give two. The plugin keeps everything else: its hooks match
+`mcp__.*sync__claim`, which the entry's tool names still match, and its lease monitor keeps a claim
+alive through the watch URL a claim returns, not through the credential.
+
+Without a placed token nothing changes: a URL alone wires a box up, and the plugin's OAuth is how it
+signs in. What `sync_provision_box` minted is tracked so that it can be revoked.
 
 **So the vendored skill below is only for a box without the plugin.** The plugin ships this skill and
 keeps it current; skein's copy is pinned to whatever commit was last pulled here, and two copies of
@@ -132,8 +147,9 @@ UI smoke test asserts nothing here leaks a credential.
 
 - **`skills/README.md`** upstream — install instructions for a human. Skein's installer does it.
 - **OAuth sign-in** (`claude mcp login sync`). Upstream's recommended path for a human at a terminal;
-  useless to skein, whose boxes are headless. Skein mints a `sync_agent_…` token and installs it as a
-  header, which is upstream's documented headless route and stays supported.
+  useless to skein, whose boxes are headless. Skein mints a `sync_agent_…` token and supplies it as a
+  header through a `headersHelper`, which is upstream's documented headless route (`sync-connect`
+  writes the same header, with the token in the config).
 - **Anything in `deploy/`.** Standing up the gateway is the operator's job, not a box's.
 
 ## If you change the skill
