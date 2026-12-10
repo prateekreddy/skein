@@ -1191,7 +1191,71 @@ fn a_running_job_the_owner_stops_is_killed_and_its_wrapper_says_so() {
         "the job's command survived the stop",
         || (!Path::new(&format!("/proc/{pid}")).exists()).then_some(()),
     );
+    // A few of the scheduler's 100 ms ticks, so the `done` the wrapper wrote as it exited has
+    // been read.
+    std::thread::sleep(Duration::from_millis(500));
     let q = fleet.queue();
     let stopped = q.jobs.iter().find(|j| j.id == job.id).unwrap();
     assert_eq!(stopped.state, "stopped", "{q:#?}");
+    // Its wrapper wrote `done` with 137 as it exited, after the stop had ended the job: a stop is
+    // never read as a command that failed (SKEIN-1633).
+    assert_eq!(stopped.exit, None, "{q:#?}");
+}
+
+/// **A finished job's queue entry says the status its command exited with** (SKEIN-1633): `true`
+/// ends with 0, `exit 3` with 3, and a command that killed itself with SIGKILL with 137, as a
+/// shell says it, still `done`. That one is a failure of its command, not the owner's stop, which
+/// ends `stopped` with no status (the test above, and `jobs`'
+/// `a_finished_job_says_whether_its_command_passed_and_a_stop_is_not_a_failure`).
+///
+/// What would make it fail: the wrapper not writing `exit` beside `done` (every status `None`),
+/// or writing Python's negative status for a signal (`-9`, which the queue does not take as a
+/// status, so the SIGKILL row reads `None`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_finished_job_says_the_status_its_command_exited_with() {
+    let fleet = Fleet::new(
+        "skein-job-exit",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        4,
+    );
+    let runs: [(&[&str], i32); 3] = [
+        (&["true"], 0),
+        (&["sh", "-c", "exit 3"], 3),
+        (&["sh", "-c", "kill -9 $$"], 137),
+    ];
+    for (argv, code) in runs {
+        let child = fleet
+            .wrapper()
+            .args(["run", "--cores", "1", "--"])
+            .args(argv)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let (got, err) = ended(child, Duration::from_secs(20));
+        assert_eq!(got, Some(code), "{err}");
+    }
+    let exits: Vec<(String, String, Option<u8>)> =
+        eventually(Duration::from_secs(10), "not every job ended", || {
+            let q = fleet.queue();
+            let all: Vec<_> = q
+                .jobs
+                .iter()
+                .map(|j| (j.command.clone(), j.state.clone(), j.exit))
+                .collect();
+            (all.len() == 3 && all.iter().all(|(_, s, _)| s == "done")).then_some(all)
+        });
+    assert_eq!(
+        exits,
+        vec![
+            ("true".to_string(), "done".to_string(), Some(0)),
+            ("sh -c exit 3".to_string(), "done".to_string(), Some(3)),
+            (
+                "sh -c kill -9 $$".to_string(),
+                "done".to_string(),
+                Some(137)
+            ),
+        ]
+    );
 }
