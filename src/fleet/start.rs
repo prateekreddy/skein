@@ -142,8 +142,9 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
 /// launcher would bind back a directory nobody named.
 ///
 /// **Empty when skein cannot name the box's repo**, which leaves the box uncovered rather than
-/// covered-with-nothing-back. `repo_for_box` resolves by longest id prefix, so a box named after
-/// its repo resolves and a box someone named themselves may not — and a box whose entitlements
+/// covered-with-nothing-back. `repo_for_box` reads the repo recorded at creation, else the longest
+/// id prefix, so a box made in a repo or named after it resolves and a box someone named themselves
+/// outside one may not — and a box whose entitlements
 /// skein cannot compute is exactly the box that must not have them computed as "none": it would
 /// come up with no store, and provisioning gates startup. Said out loud, because a cover that
 /// silently did not apply is the failure this whole mechanism exists to prevent.
@@ -1030,7 +1031,15 @@ fn start_box_inner(
     // the create route admitted already has it; one made with `skein start` alone, or made before
     // the record existed, gets the answer it is starting under — the prefix rule's — so a repo with
     // a longer matching id registered later cannot take it over.
-    if super::names::recorded_repo(name).is_none() {
+    //
+    // Only when the prefix rule's answer IS the repo being started, because the record is what
+    // `repos::repo_for_box` reads first (SKEIN-1649) and so decides the box's cover. A box whose
+    // name matches no repo was just let through `refuse_if_uncovered` as UNCOVERED, by somebody's
+    // `--uncovered`; recording the repo it was handed here would turn it into a covered box of
+    // that repo behind the check that was asked, and make the refusal and the box disagree.
+    if super::names::recorded_repo(name).is_none()
+        && repo_for_box(name).is_some_and(|by_name| by_name.id == repo.id)
+    {
         super::names::record_repo(name, &repo.id)?;
     }
     starting.reached(name, StartStep::Fleet);
