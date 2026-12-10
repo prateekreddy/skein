@@ -173,11 +173,27 @@ const LOGIN_BEATS_PLACEHOLDER: &str =
 /// The store is `box-self.sh`'s answer, as it is for every script skein ships into a box
 /// (SKEIN-1174): a box whose store cannot be found says the guide could not be refreshed, rather
 /// than reading the checkout's own `.claude` as the store.
-pub(crate) fn agent_instruction_setup(runtime: &RuntimeAdapter) -> String {
+///
+/// **`plugin` is the plugin the session about to start is given** ([`box_plugin`], read once by
+/// the caller and used for both), so the helper can tell whether that session's hooks module will
+/// load, and write the box guide into the instruction file only when it will not (SKEIN-1661).
+/// `guide` is the file it writes, the full variant's shipped [`BOX_GUIDE`] ([`box_guide_under`]),
+/// the one `hooks/guide.ts` reads, whichever variant the session gets. A runtime whose start takes
+/// no plugin passes neither, and the helper leaves the guide block as it is.
+pub(crate) fn agent_instruction_setup(
+    runtime: &RuntimeAdapter,
+    plugin: &str,
+    guide: &str,
+) -> String {
     let instruction = sh_quote(runtime.instruction_file);
     let override_ = sh_quote(runtime.instruction_override);
+    let (plugin, guide) = if runtime.interactive_start.contains("{plugin}") {
+        (sh_quote(plugin), sh_quote(guide))
+    } else {
+        ("''".to_string(), "''".to_string())
+    };
     format!(
-        r#"root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; helper="${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/agent-guide.sh"; if [ -r "$helper" ] && . "${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/box-self.sh" 2>/dev/null; then store="$(skein_box_store "$root")" && bash "$helper" "$store" {instruction} {override_} || echo 'skein: durable agent guidance could not be refreshed' >&2; else echo 'skein: agent guide helper is unavailable; restart the host server to refresh this store' >&2; fi"#
+        r#"root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; helper="${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/agent-guide.sh"; if [ -r "$helper" ] && . "${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/box-self.sh" 2>/dev/null; then store="$(skein_box_store "$root")" && bash "$helper" "$store" {instruction} {override_} {plugin} {guide} || echo 'skein: durable agent guidance could not be refreshed' >&2; else echo 'skein: agent guide helper is unavailable; restart the host server to refresh this store' >&2; fi"#
     )
 }
 
@@ -196,18 +212,28 @@ pub(crate) fn agent_instruction_setup(runtime: &RuntimeAdapter) -> String {
 /// **And `{plugin}` names the narrower of the plugin's two variants when the fleet's switch is
 /// off** ([`box_plugin_on`]): the one with the turn-state hooks and nothing else.
 pub(crate) fn for_box(command: &str, name: &str) -> String {
-    // The Settings switch's read site (SKEIN-1058). The plugin carries skein's turn-state hooks as
-    // well as the resource holds and the `skein_*` tools (SKEIN-1062), and **the owner's rule** is
-    // that off drops only the holds and the tools: turn state keeps loading. So off does not remove
-    // the flag; it points it at [`turn_state_plugin_dir`], which carries the turn-state hooks alone.
-    // Exactly one `--plugin-dir` either way, and both variants are the one plugin named `skein`.
-    let plugin = match box_plugin_on() {
-        true => plugin_dir(),
-        false => turn_state_plugin_dir(),
-    };
+    for_box_with(command, name, &box_plugin())
+}
+
+/// [`for_box`] with the plugin already chosen, for a caller that hands the same choice to
+/// [`agent_instruction_setup`]: two reads of the switch could straddle a change to it.
+pub(crate) fn for_box_with(command: &str, name: &str, plugin: &str) -> String {
     command
         .replace("{box}", name)
-        .replace("{plugin}", &sh_quote(&plugin))
+        .replace("{plugin}", &sh_quote(plugin))
+}
+
+/// The plugin a box's next session is given: the Settings switch's read site (SKEIN-1058). The
+/// plugin carries skein's turn-state hooks as well as the resource holds and the `skein_*` tools
+/// (SKEIN-1062), and **the owner's rule** is that off drops only the holds and the tools: turn
+/// state keeps loading. So off does not remove the flag; it points it at [`turn_state_plugin_dir`],
+/// which carries the turn-state hooks alone. Exactly one `--plugin-dir` either way, and both
+/// variants are the one plugin named `skein`.
+pub(crate) fn box_plugin() -> String {
+    match box_plugin_on() {
+        true => plugin_dir(),
+        false => turn_state_plugin_dir(),
+    }
 }
 
 /// Whether the fleet loads skein's plugin into agents' sessions: the Settings switch
@@ -242,6 +268,12 @@ pub fn plugin_dir_under(fleet_root: &str) -> String {
 /// load the other with it.
 pub(crate) fn turn_state_plugin_dir() -> String {
     turn_state_plugin_dir_under(&fleet_root())
+}
+
+/// The box guide the full variant ships under a fleet root: what `agent-guide.sh` writes into a
+/// box whose session will load no hooks module (SKEIN-1661).
+pub fn box_guide_under(fleet_root: &str) -> String {
+    format!("{}/{BOX_GUIDE}", plugin_dir_under(fleet_root))
 }
 
 /// [`turn_state_plugin_dir`] under a fleet root the caller names.
@@ -307,11 +339,13 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
     ("hooks/wake.ts", include_str!("plugin/hooks/wake.ts")),
     // What `hooks/guide.ts` puts in the system prompt (SKEIN-1365): the box guide, whose one
     // source this is (SKEIN-1615).
-    (
-        "guide/box-guide.md",
-        include_str!("plugin/guide/box-guide.md"),
-    ),
+    (BOX_GUIDE, include_str!("plugin/guide/box-guide.md")),
 ];
+
+/// Where the plugin ships the box guide, under its root: the file `hooks/guide.ts` reads
+/// (`GUIDE_FILE` there), and the one `agent-guide.sh` copies into a box whose hooks module will
+/// not load (SKEIN-1661).
+pub(crate) const BOX_GUIDE: &str = "guide/box-guide.md";
 
 pub(crate) fn agent_session_name(name: &str, runtime: &str) -> String {
     if runtime == agent_for_box(name) {
@@ -582,8 +616,9 @@ mod tests {
     /// SKEIN-1458 named the first two, no box used either: the question tool is deferred, so an
     /// agent saw only its name.
     ///
-    /// And the kit no longer writes a copy: `agent-guide.sh` carries no guide text of its own, and
-    /// the kit spec has no `memory:` block, the two places the guide was said again.
+    /// And the kit says it nowhere else: `agent-guide.sh` carries no guide text of its own (for a
+    /// session with no hooks module it copies this same file, SKEIN-1661), and the kit spec has no
+    /// `memory:` block, the two places the guide was said again.
     ///
     /// What would make it fail: a section deleted or a name reworded out of the guide; a second
     /// `guide/` file shipped, or the guide not shipped; a block of text put back into the kit's
@@ -629,6 +664,37 @@ mod tests {
                 .lines()
                 .any(|l| l.starts_with("memory:")),
             "the kit spec carries a `memory:` block, a second copy of the guide"
+        );
+    }
+
+    /// **The guide refresh tells the helper which plugin the session gets, and where the guide is**
+    /// (SKEIN-1661): the plugin the caller chose, which is the one the start command is given, and
+    /// the full variant's shipped [`BOX_GUIDE`], whichever variant that is. Without them the helper
+    /// cannot tell a session with no hooks module from one with, and writes no guide for either.
+    ///
+    /// What would make it fail: the refresh dropping either argument, or naming another plugin than
+    /// the one it was handed.
+    #[test]
+    fn the_guide_refresh_names_the_sessions_plugin_and_the_shipped_guide() {
+        let _lock = crate::testutil::env_lock();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
+        let claude = resolve_runtime("claude");
+        let narrow = turn_state_plugin_dir_under("/fleet-root-example");
+        let guide = box_guide_under("/fleet-root-example");
+        let setup = agent_instruction_setup(claude, &narrow, &guide);
+        let guide = sh_quote(&format!("/fleet-root-example/.skein/plugin/{BOX_GUIDE}"));
+        assert!(
+            setup.contains(&format!(
+                "{} {} {guide} ||",
+                sh_quote(claude.instruction_override),
+                sh_quote(&narrow)
+            )),
+            "{setup}"
+        );
+        assert!(
+            for_box_with(claude.interactive_start, "b", &narrow).contains(&sh_quote(&narrow)),
+            "the session is not given the plugin the refresh was told of"
         );
     }
 
