@@ -497,6 +497,49 @@ try {
     }
   }
 
+  // 9. **A suite's server reads the harness's roomy disk, not the machine's, and a suite can still
+  //    ask for either** (SKEIN-1637). A `df` on the server's PATH reports every disk 95% full. It
+  //    stands in for a nearly full machine, so the question is the same on every machine, as the
+  //    credential set above is. An ambient `$SKEIN_TEST_DISK` is also set, at 1%, so a harness
+  //    that passed the runner's value through would fail too. The reading is the fleet-disk row's
+  //    own sentence about the volume, from `/api/health`, which is what a banner draws from.
+  //
+  //    **What makes it fail:** the pin in `startServer` deleted, or moved after the spread (the
+  //    first arm reads 95% or 1%, the third arm reads 50%), or the removal of `""` deleted (the
+  //    second arm's server panics in `util::test_disk` instead of reading the `df`).
+  {
+    const dfBin = path.join(fx.root, "full-df");
+    fs.mkdirSync(dfBin, { recursive: true });
+    writeExecutable(path.join(dfBin, "df"), [
+      "#!/bin/sh",
+      "# Written by tests/ui/hatches.mjs: every disk is 95% full.",
+      'case "$1" in',
+      '  -Pk) printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nfull 102400000 97280000 5120000 95%% /\\n" ;;',
+      '  *) printf "Filesystem 1048576-blocks Used Available Capacity Mounted on\\nfull 100000 95000 5000 95%% /\\n" ;;',
+      "esac",
+      "",
+    ].join("\n"));
+    process.env.SKEIN_TEST_DISK = "100000 1000 99000";
+    try {
+      const fullPath = { PATH: `${dfBin}:${common.PATH}` };
+      const volumePct = async extra => {
+        const { port } = await serverWith({ ...fullPath, ...extra });
+        const detail = String((await ask(port, "/api/health")).disk?.detail || "");
+        const m = detail.match(/the disk holding skein's volume \([^)]*\) is (\d+)% full/);
+        return m ? Number(m[1]) : `no volume reading in ${JSON.stringify(detail)}`;
+      };
+      t.check(
+        "a suite's server reads the harness's half-full disk, a suite may pin its own, and an empty pin reads the real df",
+        { whenTheSuiteSaysNothing: await volumePct({}),
+          whenTheSuiteAsksForTheRealDf: await volumePct({ SKEIN_TEST_DISK: "" }),
+          whenTheSuitePinsItsOwn: await volumePct({ SKEIN_TEST_DISK: "1000 900 100" }) },
+        { whenTheSuiteSaysNothing: 50, whenTheSuiteAsksForTheRealDf: 95, whenTheSuitePinsItsOwn: 90 },
+      );
+    } finally {
+      delete process.env.SKEIN_TEST_DISK;
+    }
+  }
+
   // Two further checks were here, and they are gone rather than retargeted. They asserted a
   // `$SKEIN_IN_FLEET` pin the same way checks 1 and 2 assert the credential one: a server started
   // without it answered `lifecycle_refusal: null` and a server started with it answered a sentence,
