@@ -6,15 +6,18 @@
 # token and opens no socket: it reads a handful of files, writes into the box's own request
 # drop-boxes, and answers on stdin/stdout. Three tools read:
 #
-#   skein_resources   the box's signal file, `$SKEIN_STATE/signals/resources.json`, as skein wrote it.
+#   skein_resources   what this box is using and what skein asks it to give back: the box's signal
+#                     file, `$SKEIN_STATE/signals/resources.json`, as skein wrote it. With `by`, also
+#                     under `top` its largest processes by memory or CPU, or by disk what the box is
+#                     charged for: skein's list of its caches, build output and scratchpads, its
+#                     checkout's largest directories, and the repo's shared cache and its CI build
+#                     output on lines of their own. It never offers to stop anything: the kernel's
+#                     limits are the ceiling, and this is only how the agent sees what it is holding.
 #                     With `restart`, it also writes the box's one ask about itself: restart me onto
 #                     the rolled-out versions once this turn ends (SKEIN-1372), into its own
 #                     package drop-box.
-#   skein_top         this box's largest processes by memory or CPU, or by disk what the box is
-#                     charged for: skein's list of its caches, build output and scratchpads, its
-#                     checkout's largest directories, and the repo's shared cache and its CI build
-#                     output on lines of their own. It never offers to stop anything: the kernel's limits are the ceiling,
-#                     and this is only how the agent sees what it is holding.
+#   skein_top         the old name of `skein_resources` with `by` (SKEIN-1611): the same listing on
+#                     its own, and a line pointing at the new name. It answers for one release.
 #   skein_requests    the box's own package, git-write and disk requests and questions, and the
 #                     owner's answers. `skein-mcp requests` answers the same on the command line, which is
 #                     how the hooks module's band and compaction keeper read it (SKEIN-1362,
@@ -142,7 +145,11 @@ def read_signals():
 
 
 def resources(args):
-    """The signal file, and, with `restart`, this box's say in when it moves onto a rollout.
+    """The signal file; with `by`, this box's largest users of it under `top`; and, with `restart`,
+    this box's say in when it moves onto a rollout.
+
+    `by` is `top`'s (SKEIN-1611): one tool answers what the box is using and what it is asked to
+    give back. A `by` it does not know is refused before anything is written.
 
     `updates` in the file lists the agent CLI and Rust toolchain versions rolled out since this box
     started (SKEIN-1372). `restart: "when-idle"` asks skein to restart the box onto them as soon
@@ -151,6 +158,18 @@ def resources(args):
     word and nothing more: skein restarts only a box that is behind on a version and idle at that
     moment, through its own restart path, and removes the file when it has.
     """
+    by = args.get("by")
+    if by is None:
+        return own_resources(args)
+    if by not in TOP_BY:
+        return {"error": "by-must-be-memory-cpu-or-disk"}
+    got = own_resources(args)
+    out = reply(got, getattr(got, "said", ""))
+    out["top"] = top(args)
+    return out
+
+
+def own_resources(args):
     restart = args.get("restart")
     if restart is None:
         return read_signals()
@@ -194,7 +213,7 @@ def resources(args):
 
 
 # ------------------------------------------------------------------------------------------------
-# skein_top
+# skein_resources by: this box's largest processes, or what its disk holds
 # ------------------------------------------------------------------------------------------------
 
 
@@ -330,7 +349,7 @@ def top_disk(n):
 
 
 def top_disk_all(n):
-    """`skein_top` by disk: what this box is charged for, and its repo's shared cache beside it.
+    """`skein_resources` by disk: what this box is charged for, and its repo's shared cache beside it.
 
     The checkout's largest directories as before, and from the signal file skein wrote: the box's
     disk against its allowance, its cleanable items by kind, and the repo's shared download cache on
@@ -379,9 +398,23 @@ def top_disk_all(n):
     return out
 
 
+TOP_BY = ("memory", "cpu", "disk")
+
+# What `skein_top` says after its answer while the old name still answers (SKEIN-1611).
+TOP_MOVED = (
+    "skein: skein_top is now skein_resources with by, which answers this under top beside what "
+    "skein asks of this box. skein_top goes in the next release."
+)
+
+
+def old_top(args):
+    """`skein_top`, kept for one release: the listing as it was, and the line naming its new home."""
+    return reply(top(args), TOP_MOVED)
+
+
 def top(args):
     by = args.get("by", "memory")
-    if by not in ("memory", "cpu", "disk"):
+    if by not in TOP_BY:
         return {"error": "by-must-be-memory-cpu-or-disk"}
     try:
         n = int(args.get("n", TOP_DEFAULT))
@@ -2078,28 +2111,35 @@ def lane_argv(argv):
 TOOLS = [
     {
         "name": "skein_resources",
-        "description": "This box's resource signal file as skein wrote it: its disk, memory, "
-        "throttle rate and process count against its limits, anything skein asks of it, and "
-        "under updates any agent CLI or Rust toolchain version a restart would give it. Pass "
-        "restart when-idle to be restarted onto those as soon as this turn ends (the "
-        "conversation is reopened), or cancel to take that back.",
+        "description": "What this box is using and what skein asks it to give back: its disk, "
+        "memory, throttle rate and process count against its limits, anything skein asks of it, "
+        "and under updates any agent CLI or Rust toolchain version a restart would give it. Pass "
+        "by memory or cpu to add, under top, its largest processes with each one's age and "
+        "whether it has no parent; by disk adds what this box is charged for, its download "
+        "caches, build output and scratchpads by size, its checkout's largest directories, and "
+        "on a line of its own the repo's shared download cache, which is not counted against "
+        "this box. n is how many to list. Pass restart when-idle to be restarted onto new "
+        "versions as soon as this turn ends (the conversation is reopened), or cancel to take "
+        "that back.",
         "inputSchema": {
             "type": "object",
-            "properties": {"restart": {"type": "string", "enum": ["when-idle", "cancel"]}},
+            "properties": {
+                "by": {"type": "string", "enum": list(TOP_BY)},
+                "n": {"type": "integer", "minimum": 1, "maximum": TOP_MAX},
+                "restart": {"type": "string", "enum": ["when-idle", "cancel"]},
+            },
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
         "name": "skein_top",
-        "description": "This box's largest processes by memory or CPU, with each one's age and "
-        "whether it has no parent. By disk: what this box is charged for, its download caches, "
-        "build output and scratchpads by size, and its checkout's largest directories; and on a "
-        "line of its own, the repo's shared download cache, which is not counted against this box.",
+        "description": "The old name of skein_resources with by, answering for one more "
+        "release: use skein_resources with by memory, cpu or disk instead.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "by": {"type": "string", "enum": ["memory", "cpu", "disk"]},
+                "by": {"type": "string", "enum": list(TOP_BY)},
                 "n": {"type": "integer", "minimum": 1, "maximum": TOP_MAX},
             },
             "additionalProperties": False,
@@ -2218,7 +2258,7 @@ TOOLS = [
 
 HANDLERS = {
     "skein_resources": resources,
-    "skein_top": top,
+    "skein_top": old_top,
     "skein_clean": clean,
     "skein_requests": requests,
     "skein_request_package": request_package,
