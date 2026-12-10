@@ -62,6 +62,7 @@ use std::time::Duration;
 pub mod cgroup;
 pub mod history;
 pub mod machine;
+pub mod pulse;
 
 /// How often the queue is looked at: fast enough that freed cores are taken within a couple of
 /// seconds. Its own loop, apart from the resource signal's minute, because a job waiting a minute
@@ -1664,9 +1665,14 @@ pub async fn watch_jobs() {
     // and the cockpit's averages need the last 15 minutes of them.
     let mut rates = cgroup::Rates::default();
     let mut machine = machine::MachineBusy::default();
+    // Said at once rather than kept to the change-only line below: the stall and its end are two
+    // different lines, and each is said once by `pulse::timed` itself.
+    let mut say = |line: String| eprintln!("{line}");
     loop {
         tick_every.tick().await;
-        let ran = tokio::task::spawn_blocking(move || {
+        // Bounded, and marked on `pulse::PULSE`, so a look the sandbox does not answer, and a gap
+        // in which the sandbox did not run, are both seen (SKEIN-1613).
+        let look = tokio::task::spawn_blocking(move || {
             let limits = limits();
             let now = Utc::now();
             let busy = machine.read(Path::new("/proc/stat"), limits.cores, now);
@@ -1680,8 +1686,8 @@ pub async fn watch_jobs() {
                 &busy,
             );
             (rates, machine, r.map(|_| ()))
-        })
-        .await;
+        });
+        let ran = pulse::timed(&pulse::PULSE, look, &mut say).await;
         let said = match ran {
             Ok((kept, read, r)) => {
                 rates = kept;

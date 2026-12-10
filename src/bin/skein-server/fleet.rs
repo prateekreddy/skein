@@ -142,12 +142,58 @@ pub(super) async fn api_fleet_load() -> Json<Vec<skein::fleet::BoxLoad>> {
 /// Every heavy job waiting or running in the fleet, and the cores, for the cockpit's jobs list
 /// (SKEIN-1422): what the queue's last tick wrote, with `running: false` when that tick is old.
 pub(super) async fn api_fleet_jobs() -> Response {
-    let (view, fresh) = skein::jobs::read_fleet_view(chrono::Utc::now());
+    static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let read = || skein::jobs::read_fleet_view(chrono::Utc::now());
+    Json(fleet_jobs_body(read, &READING, &skein::jobs::pulse::PULSE, JOBS_READ_WITHIN).await)
+        .into_response()
+}
+
+/// How long `/api/fleet/jobs` waits for the jobs list to be read before it answers without it.
+const JOBS_READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The jobs list, with what the sandbox's pulse says (SKEIN-1613), and **never held up by a
+/// sandbox that does not answer**. The list is a file the queue's look writes, on the disk the
+/// boxes share; a stalled disk makes that read hang, and the page asks every 5 s. So the read is
+/// given `within`, and past it the answer is an empty list with `running: false` and
+/// `answered: false`, beside the pulse, which is in memory. While one read is still out
+/// (`reading`), no other is started: a stall that lasts an hour must not pile up a blocked thread
+/// per ask.
+async fn fleet_jobs_body<F>(
+    read: F,
+    reading: &'static std::sync::atomic::AtomicBool,
+    pulse: &skein::jobs::pulse::Pulse,
+    within: std::time::Duration,
+) -> serde_json::Value
+where
+    F: FnOnce() -> (skein::jobs::FleetView, bool) + Send + 'static,
+{
+    use std::sync::atomic::Ordering;
+    let got = match reading.swap(true, Ordering::AcqRel) {
+        true => None,
+        false => {
+            let job = tokio::task::spawn_blocking(move || {
+                let got = read();
+                reading.store(false, Ordering::Release);
+                got
+            });
+            tokio::time::timeout(within, job)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+        }
+    };
+    let answered = got.is_some();
+    let (view, fresh) = got.unwrap_or_default();
     let mut body = serde_json::to_value(view).unwrap_or_default();
     if let Some(map) = body.as_object_mut() {
-        map.insert("running".into(), fresh.into());
+        map.insert("running".into(), (fresh && answered).into());
+        map.insert("answered".into(), answered.into());
+        map.insert(
+            "sandbox".into(),
+            serde_json::to_value(pulse.seen(skein::jobs::pulse::Clocks::now())).unwrap_or_default(),
+        );
     }
-    Json(body).into_response()
+    body
 }
 
 /// Stop one job, waiting or running, as the owner (SKEIN-1422). The token gate is what makes this
@@ -411,6 +457,120 @@ pub(super) struct ResizeReq {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skein::jobs::pulse::{Clocks, Pulse};
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    type Held = std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>;
+    type Count = std::sync::Arc<std::sync::atomic::AtomicUsize>;
+
+    /// A read of the jobs list that does not answer until `wait`'s sender is dropped.
+    fn ask(
+        reads: Count,
+        wait: Held,
+    ) -> impl FnOnce() -> (skein::jobs::FleetView, bool) + Send + 'static {
+        move || {
+            reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = wait.lock().unwrap().recv();
+            (skein::jobs::FleetView::default(), true)
+        }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// **`/api/fleet/jobs` answers in bounds when the sandbox does not**, and does not start a
+    /// second read while the first is still out (SKEIN-1613).
+    ///
+    /// What would make it fail: the read awaited without a bound (the request hangs as long as the
+    /// fake does), a second read started per ask, or the unanswered body still claiming the queue
+    /// runs.
+    #[test]
+    fn the_jobs_list_answers_in_bounds_when_its_read_never_does() {
+        static READING: AtomicBool = AtomicBool::new(false);
+        let rt = runtime();
+        let pulse = Pulse::new(
+            Duration::from_secs(2),
+            Duration::from_secs(10),
+            Duration::from_secs(30),
+        );
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // A read that does not answer until the test ends: its sender is dropped last.
+        let (hold, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+        let began = Instant::now();
+        let first = rt.block_on(fleet_jobs_body(
+            ask(reads.clone(), wait.clone()),
+            &READING,
+            &pulse,
+            Duration::from_millis(200),
+        ));
+        let second = rt.block_on(fleet_jobs_body(
+            ask(reads.clone(), wait.clone()),
+            &READING,
+            &pulse,
+            Duration::from_millis(200),
+        ));
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "two asks took {:?}",
+            began.elapsed()
+        );
+        for body in [&first, &second] {
+            assert_eq!(body["answered"], false, "{body}");
+            assert_eq!(body["running"], false, "{body}");
+            assert!(body["sandbox"].is_object(), "{body}");
+        }
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a second read was started while the first was still out"
+        );
+        drop(hold);
+        rt.shutdown_timeout(Duration::from_secs(5));
+    }
+
+    /// What the queue's pulse has seen rides on the jobs list, and a read that answers is the list.
+    ///
+    /// What would make it fail: `sandbox` left off the body, or read from somewhere that can lag
+    /// what the pulse knows.
+    #[test]
+    fn the_jobs_list_carries_what_the_pulse_saw() {
+        static READING: AtomicBool = AtomicBool::new(false);
+        let rt = runtime();
+        let pulse = Pulse::new(
+            Duration::from_secs(2),
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+        );
+        let now = Clocks::now();
+        pulse.began(Clocks {
+            mono: now.mono,
+            wall: now.wall - chrono::Duration::seconds(1),
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        let view = skein::jobs::FleetView {
+            cores: 8,
+            ..Default::default()
+        };
+        let body = rt.block_on(fleet_jobs_body(
+            move || (view, true),
+            &READING,
+            &pulse,
+            Duration::from_secs(2),
+        ));
+        assert_eq!(body["answered"], true, "{body}");
+        assert_eq!(body["running"], true, "{body}");
+        assert_eq!(body["cores"], 8, "{body}");
+        assert!(
+            body["sandbox"]["stalled_secs"].is_u64(),
+            "the look now out is past its bound, and the body does not say so: {body}"
+        );
+    }
 
     /// **Neither lifecycle route can do its work by a path that skips the check**, and this keeps
     /// it so — but the two checks are no longer the same check (SKEIN-576).

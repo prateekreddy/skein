@@ -1423,6 +1423,65 @@ function fleetJobs(view) {
   return { head, running, waiting, finished, stale: v.running === false };
 }
 
+// What the sandbox's pulse says, from `/api/fleet/jobs` (`sandbox`, `answered`; SKEIN-1613):
+// `null` while there is nothing to say, else `{ tone, title, text, todo }`. `tone` is "attn" while
+// the sandbox is not answering and "" for what happened and is over. A stall still going outranks
+// a pause that ended; one pause is said as itself, several in the hour are counted, because a
+// sandbox paused again and again is running slowly rather than asleep.
+function fleetSandbox(view) {
+  const v = view && typeof view === "object" ? view : {};
+  const s = v.sandbox && typeof v.sandbox === "object" ? v.sandbox : {};
+  const recent = Array.isArray(s.recent) ? s.recent.filter(h => h && flNum(h.secs)) : [];
+  if (flNum(s.stalled_secs)) {
+    return {
+      tone: "attn",
+      title: "The sandbox is not answering",
+      text: `skein looks at the sandbox every 2 seconds to start and end heavy jobs, and its last look has not come back for ${fleetSpan(s.stalled_secs)}. `
+        + "Until it does, no job starts or ends, and what this page shows may be out of date.",
+      todo: "If it lasts more than a few minutes, check on your computer that the sandbox is still running (sbx ls).",
+    };
+  }
+  if (v.answered === false) {
+    return {
+      tone: "attn",
+      title: "The sandbox did not answer",
+      text: "skein could not read the heavy jobs from the sandbox within 2 seconds, so this page may be out of date. It asks again in a few seconds.",
+      todo: "",
+    };
+  }
+  const pauses = recent.filter(h => h.kind === "paused");
+  const stalls = recent.filter(h => h.kind === "stalled");
+  if (pauses.length > 1) {
+    const total = pauses.reduce((n, h) => n + h.secs, 0);
+    return {
+      tone: "",
+      title: `The sandbox was paused ${pauses.length} times in the last hour`,
+      text: `${fleetSpan(total)} in all, most recently for ${fleetSpan(pauses[0].secs)}, ${fleetSpan(pauses[0].ago_secs)} ago. `
+        + "Nothing in it ran while it was paused, so boxes and jobs took that much longer.",
+      todo: "If your computer was not asleep, it may be short of memory or saving energy; either can pause the sandbox.",
+    };
+  }
+  if (pauses.length === 1) {
+    const h = pauses[0];
+    return {
+      tone: "",
+      title: `The sandbox was paused for ${fleetSpan(h.secs)}, ${fleetSpan(h.ago_secs)} ago`,
+      text: "Nothing in it ran meanwhile; boxes and jobs carried on where they were when it came back.",
+      todo: "Usually this is your computer sleeping. If it was not, it may be short of memory or saving energy.",
+    };
+  }
+  if (stalls.length) {
+    const h = stalls[0];
+    return {
+      tone: "",
+      title: `The sandbox did not answer for ${fleetSpan(h.secs)}, ${fleetSpan(h.ago_secs)} ago`,
+      text: "No job started or ended meanwhile. It answers again now.",
+      todo: "",
+    };
+  }
+  return null;
+}
+
 // ── fleetsize.mjs ──
 // The size the fleet sandbox has, measured, for the Fleet pane (the owner, 2026-09-27, R1).
 //

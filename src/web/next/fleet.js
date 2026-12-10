@@ -1,7 +1,7 @@
 // ---------- Fleet (SKEIN-1594) ----------
 //
 // Every box with what it uses now, and the heavy jobs running, waiting and finished. What each row
-// and line says is cockpit/src/fleet.mjs (`fleetRows`, `fleetJobs`, `fleetSummary`); this draws it
+// and line says is cockpit/src/fleet.mjs (`fleetRows`, `fleetJobs`, `fleetSummary`, `fleetSandbox`); this draws it
 // and asks for it.
 //
 // `/api/fleet/load` measures every box over half a second inside the sandbox, so it is asked for only
@@ -52,11 +52,18 @@ function renderFleet() {
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   const measuring = NX.boxes.length && FL.loads === null ? `<div class="note fmeasure">Measuring each box…</div>` : "";
 
+  // What the sandbox's pulse says (SKEIN-1613), over the boxes, since it is about all of them.
+  const ps = fleetSandbox(NX.jobs);
+  const pulse = ps
+    ? `<div class="fpulse${ps.tone ? ` ${ps.tone}` : ""}" role="status"><b>${esc(ps.title)}</b>`
+      + `<span>${esc(ps.text)}</span>${ps.todo ? `<span class="dim">${esc(ps.todo)}</span>` : ""}</div>`
+    : "";
+
   const j = fleetJobs(NX.jobs);
   const sub = (t, n) => `<div class="fsub"><span class="lab">${t}</span><span class="dim fcount">${n}</span></div>`;
   const none = t => `<div class="note">${t}</div>`;
   const jobs = `<div class="fjhead"><span class="fjtitle">Heavy jobs</span><span class="dim">${esc(j.head)}</span></div>`
-    + (j.stale ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
+    + (j.stale && !(ps && ps.tone) ? `<div class="note fstale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "")
     + sub("Running", j.running.length)
     + (j.running.length ? j.running.map(l => flJobLine(l, flStop(l, "Stop"))).join("") : none("Nothing running."))
     + sub("Waiting", j.waiting.length)
@@ -65,7 +72,7 @@ function renderFleet() {
     + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
     + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`;
 
-  list.innerHTML = `<div class="fpage"><div class="fmain"><div class="fscroll">${head}${boxes}</div>${measuring}</div>`
+  list.innerHTML = `<div class="fpage"><div class="fmain">${pulse}<div class="fscroll">${head}${boxes}</div>${measuring}</div>`
     + `<aside class="fjobs" aria-label="Heavy jobs">${jobs}</aside></div>`;
 }
 
