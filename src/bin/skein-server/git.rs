@@ -193,19 +193,14 @@ pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response
 /// the token could still be on disk and nobody would be told. Skein's boxes only — a sandbox skein
 /// did not place has none of this mounted.
 ///
-/// **Not an archived repo's boxes** (SKEIN-1657): they are stopped and may not start, so nothing
-/// is placed in them; a box started again after its repo is unarchived is given its tokens by its
-/// start, as every box is.
+/// **An archived repo's boxes too** (SKEIN-1667): `refresh_tokens` places nothing in one and takes
+/// out what it holds, so a server that stopped between the archive and its withdrawal leaves
+/// nothing behind for longer than a tick. Skipping them here (SKEIN-1657) left the tokens already
+/// placed on disk until they expired, and a stored token does not expire.
 pub(super) fn refresh_every_box() -> Vec<String> {
-    let archived: Vec<String> = skein::repos::load_repos()
-        .into_iter()
-        .filter(|r| r.archived)
-        .map(|r| r.id)
-        .collect();
     load_views()
         .iter()
         .filter(|v| !v.foreign)
-        .filter(|v| !archived.contains(&v.repo))
         .flat_map(|view| {
             skein::gitgate::refresh_tokens(&view.name)
                 .into_iter()
