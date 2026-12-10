@@ -409,9 +409,21 @@ cited_by = ["docs/recovery-survey.md"]
 line = "None => Err(\"usage: skein add <git-url> [--id <id>] [--store <path>]\".into()),"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein.rs:175"]
+line = "\"attach\" => match rest.first() {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:195"]
+line = "other => Err(format!(\"unknown command {other:?} (try: skein help)\")),"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/bin/skein.rs:199"]
 line = "eprintln!(\"{DIM}skein:{RESET} {e}\");"
 window = "if let Err(e) = result {\u000beprintln!(\"{DIM}skein:{RESET} {e}\");\u000bstd::process::exit(1);"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:313"]
+line = "\"unknown shared action {action:?}; usage: skein shared import <box>\""
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:625"]
@@ -485,10 +497,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "if !c.fix.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1104"]
-line = "// **Unreachable, and kept for that reason.** `load_config` repairs a blank `fleet_sandbox`"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/bin/skein.rs:1033"]
 line = "println!(\"{WARN} kit {DIM}not written yet (server startup / `skein add` installs it){RESET}\");"
 cited_by = ["docs/recovery-survey.md"]
@@ -504,10 +512,6 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1040"]
 line = "println!(\"{BAD} settings unreadable — {why}\");"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:1129"]
-line = "_ => println!("
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1066"]
@@ -527,6 +531,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "if fleet.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein.rs:1104"]
+line = "// **Unreachable, and kept for that reason.** `load_config` repairs a blank `fleet_sandbox`"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/bin/skein.rs:1109"]
 line = "println!("
 window = "// line names the invariant rather than telling somebody to set a value they did not unset.\u000bprintln!(\u000b\"\\n{BAD} fleet no sandbox named, which load_config is supposed to make \\"
@@ -534,6 +542,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1118"]
 line = "// (SKEIN-777). `fleet_exists` is `(sandbox == fleet_sandbox()).then_some(true)`, and"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:1129"]
+line = "_ => println!("
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1181"]
@@ -1713,6 +1725,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/sandbox.rs:783"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/sandbox.rs:840"]
+line = "// Same as `stop_box`: no placement record means there is no box here to tear down, and the"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/sandbox.rs:1077"]
