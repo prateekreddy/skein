@@ -3519,9 +3519,6 @@ if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]; then
       printf 'skein_gh=%q\n' "$root/bin/gh.real"
       printf 'skein_gh_helper=%q\n' "${SKEIN_FLEET_ROOT:-/boxes}/.skein/git-credential-skein"
       printf 'skein_gh_own=%q\n' "${SKEIN_BOX_REPO-}"
-      # The directory itself, not `$SKEIN_GIT_TOKENS` at call time: a crossing does not carry that
-      # variable, and `gh` in a crossing must answer as it does in the session.
-      printf 'skein_gh_tokens=%q\n' "$SKEIN_GIT_TOKENS"
       cat <<'GHSHIM'
 # A GH_TOKEN set on purpose (skein exports none in a scoped box): use it unchanged.
 [ -n "${GH_TOKEN-}" ] && exec "$skein_gh" "$@"
@@ -3566,8 +3563,7 @@ GH_TOKEN=''
 case "$skein_gh_repo" in
   */*)
     [ -x "$skein_gh_helper" ] && GH_TOKEN=$(printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' \
-      "$skein_gh_repo" | SKEIN_GIT_TOKENS="$skein_gh_tokens" "$skein_gh_helper" get 2>/dev/null \
-      | sed -n 's/^password=//p') ;;
+      "$skein_gh_repo" | "$skein_gh_helper" get 2>/dev/null | sed -n 's/^password=//p') ;;
 esac
 unset skein_gh_repo skein_gh_prev skein_gh_arg
 if [ -n "$GH_TOKEN" ]; then
@@ -4151,6 +4147,16 @@ exec bwrap \
     # Exported HERE for the reason the paragraph above gives about PATH, and it reaches the agent
     # down the same tmux chain.
     export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1
+    # How this box reaches GitHub, named again so a crossing carries it (SKEIN-1644). The launcher
+    # set all three above, in the GitHub block, and they are already in this shell environment, so
+    # this export changes nothing for the session. What it changes is a crossing: a crossing takes
+    # from the anchor every name this block exports (place::session_exports), and these were
+    # exported only outside it, so a crossing into a scoped box had no SKEIN_GIT_TOKENS (git asked
+    # the credential helper and got nothing, the git shim took its unscoped path, gh found no
+    # token) and the NO_PROXY of skein-server, which sends GitHub back through the sandbox proxy
+    # that never sees this box token. The values are the session own, read from the anchor, and a
+    # name the launcher did not set (an unscoped box has no SKEIN_GIT_TOKENS) is in neither.
+    export SKEIN_GIT_TOKENS NO_PROXY no_proxy
     # The fleet shared Rust toolchain, whose bin is already on box_path (SKEIN-1337). Exported here
     # for the same reason as the two above. CARGO_HOME is the box own, unless the repo download
     # cache below takes it.
