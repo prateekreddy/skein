@@ -1607,14 +1607,6 @@ mod cockpit_routes {
                 "asked by `skein doctor` and by the host, not by a page",
             ),
             (
-                "/api/fleet/git-grants/:name/:repo",
-                "DELETE",
-                "`revokeGitq` DOES call it. The scanner cannot see that: the page builds this one \
-                 by concatenation — `\"/api/fleet/git-grants/\" + encodeURIComponent(box) + \"/\" \
-                 + …` — so the literal is a prefix with no idea two segments follow. A miss, not \
-                 an unasked handler",
-            ),
-            (
                 "/api/acts/:id/stream",
                 "GET",
                 "an EventSource, not a fetch — this scanner reads fetch calls",

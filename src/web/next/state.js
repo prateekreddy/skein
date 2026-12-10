@@ -17,6 +17,7 @@ const NX = {
   limits: null,       // /api/fleet/claude-limits
   place: "inbox",     // inbox | fleet | settings | box
   box: null,          // the box on screen when place is "box"
+  setting: "cost",    // which of Settings' pages: cost | identities (identities.js)
   repo: "",           // the repo on screen when place is "repo" (repo.js)
   repoSlugs: [],      // every registered repo's GitHub slug, for the add dialog's "Already added"
   tabs: [],           // box names open in a tab, in strip order
@@ -33,7 +34,7 @@ const NX_SAVED = "skein.next.view";
 function saveView() {
   try {
     localStorage.setItem(NX_SAVED, JSON.stringify({
-      tabs: NX.tabs, place: NX.place, box: NX.box, repo: NX.repo, folds: NX.folds,
+      tabs: NX.tabs, place: NX.place, box: NX.box, repo: NX.repo, folds: NX.folds, setting: NX.setting,
     }));
   } catch { /* a convenience */ }
 }
@@ -44,6 +45,7 @@ function loadView() {
     if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
     if (["inbox", "fleet", "settings", "box", "repo"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
+    if (v.setting === "identities") NX.setting = v.setting;
     if (typeof v.box === "string") NX.box = v.box;
     if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
   } catch { /* a convenience */ }
@@ -57,7 +59,7 @@ function go(place, box) {
   for (const el of document.querySelectorAll(".place")) el.classList.toggle("on", el.id === `place-${place}`);
   for (const el of document.querySelectorAll(".navi[data-place]")) el.classList.toggle("on", el.dataset.place === place);
   if (place === "box") showTerm(box);
-  if (place === "settings") renderCost();
+  if (place === "settings") showSetting();
   renderTabs();
   renderRail();
   saveView();

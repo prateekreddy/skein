@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 28] = [
+const BROWSER_SUITES: [&str; 29] = [
     "actfail",
     // Adding a private repository from the add dialog, with a pasted token and with the token
     // another repo has: the clone uses the token chosen, a refused one is never saved, a share
@@ -196,6 +196,12 @@ const BROWSER_SUITES: [&str; 28] = [
     // listing an identity's repos, adding one, and carrying on after a failed clone without making
     // the repository twice (SKEIN-1604, SKEIN-1603).
     "next-repo",
+    // Settings → GitHub identities at /next: one identity open at a time with a filter, a token's
+    // repos searched and paged, a tick sent without a token and the last one refused, Replace
+    // keeping the ticks with nothing typed left on the page, an organisation's refusal named,
+    // Remove listing the boxes that lose push before the real route removes it, a token added, the
+    // probe, each repo's identity, and a box's access ended (SKEIN-1602).
+    "next-identities",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts
