@@ -560,7 +560,7 @@ pub fn read_box_rules(name: &str) -> Result<BoxRules, String> {
 // answered or keep an answered one waiting. Everything else in the file is the box's, as the ask
 // in its own log is.
 
-/// The shape tag the keeper files an ask in (`RULE_ASK_SHAPE` in keeper.ts). Another is not read.
+/// The shape tag the keeper files an ask in (keeper.ts writes the same). Another is not read.
 pub const ASK_SHAPE: &str = "rule-ask-1";
 
 /// The subdirectory of a box's asks drop-box the keeper files its rule asks in.
