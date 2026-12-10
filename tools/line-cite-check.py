@@ -1298,20 +1298,39 @@ def renumber(cite, new, target=None):
 
 
 def rewrite_line(text, cite, new, target=None):
-    """`text` with ONE occurrence of `cite.text` renumbered to `new`.
+    """`text` with ONE occurrence of `cite.text` renumbered to `new`. See `rewrite_row`."""
+    return rewrite_row(text, [(cite, new, target)])
 
-    Anchored on the exact citation text, so a line carrying two citations has each replaced once
-    and neither replacement can eat the other. Split out of `relocate` so that `self_check` can
-    run the real substitution over a fixture line and read the result back with
-    `prose.citations()` — the check that the document and the ledger agree on the new key has to
-    exercise the code that writes the document, or it is only asking the rekey about itself.
+
+def rewrite_row(text, edits):
+    """`text` with each `(cite, new, target)` in `edits` renumbered IN PLACE, all at once.
+
+    Every citation is found in the ORIGINAL line and replaced by its position there, right to
+    left, so no replacement can be read by another. Applied one after the other as text
+    substitutions, two citations in one cell swapped whenever the first one's new number was the
+    second one's old one: `start.rs:1245`, `start.rs:1253` moved by eight became `1261, 1253`,
+    because the second substitution found the first one's output (SKEIN-1653).
+
+    Anchored on the exact citation text, with the boundaries `prose.citations` reads at, so a tail
+    such as `fleet.rs:10` is not found inside `src/fleet.rs:10` and `foo.rs:10` is not found
+    inside `foo.rs:100`. The same text written twice on one line is matched in order, one edit
+    per occurrence. Split out of `relocate` so that `self_check` can run the real substitution
+    over a fixture line and read the result back with `prose.citations()` — the check that the
+    document and the ledger agree on the new key has to exercise the code that writes the
+    document, or it is only asking the rekey about itself.
     """
-    return re.sub(
-        r"(?<![A-Za-z0-9_./\\-])" + re.escape(cite.text) + r"(?![0-9])",
-        renumber(cite, new, target),
-        text,
-        count=1,
-    )
+    spans = []
+    # Longest text first, so a range `foo.rs:10-14` claims its own characters before a plain
+    # `foo.rs:10` on the same line could be matched inside it.
+    for cite, new, target in sorted(edits, key=lambda e: -len(e[0].text)):
+        pattern = r"(?<![A-Za-z0-9_./\\-])" + re.escape(cite.text) + r"(?![0-9])"
+        for m in re.finditer(pattern, text):
+            if all(m.end() <= a or m.start() >= b for a, b, _ in spans):
+                spans.append((m.start(), m.end(), renumber(cite, new, target)))
+                break
+    for start, end, replacement in sorted(spans, reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
 
 
 def under(path, roots):
@@ -1337,17 +1356,35 @@ def relocate(findings, write=False, root=None, select=None):
     ]
     if not write:
         return moves, []
+    for doc, items in planned(moves).items():
+        path = os.path.join(ROOT if root is None else root, doc)
+        lines = open(path, encoding="utf-8").read().split("\n")
+        open(path, "w", encoding="utf-8").write("\n".join(rewrite_doc(lines, items)))
+    return moves, []
+
+
+def planned(moves):
+    """`{doc: [(cite, new_line, new_target)]}` — what `relocate --write` will do to each document."""
     edits = {}
     for cite, detail in moves:
         target, new = detail.rsplit(":", 1)
         edits.setdefault(cite.doc, []).append((cite, int(new), target))
-    for doc, items in edits.items():
-        path = os.path.join(ROOT if root is None else root, doc)
-        lines = open(path, encoding="utf-8").read().split("\n")
-        for cite, new, target in items:
-            lines[cite.doc_line - 1] = rewrite_line(lines[cite.doc_line - 1], cite, new, target)
-        open(path, "w", encoding="utf-8").write("\n".join(lines))
-    return moves, []
+    return edits
+
+
+def rewrite_doc(lines, items):
+    """`lines` (one document) with every `(cite, new, target)` in `items` applied.
+
+    Split out of `relocate` so that `self_check` runs the very function that writes a document,
+    over a fixture, without touching the filesystem.
+    """
+    by_line = {}
+    for cite, new, target in items:
+        by_line.setdefault(cite.doc_line, []).append((cite, new, target))
+    out = list(lines)
+    for doc_line, edits in by_line.items():
+        out[doc_line - 1] = rewrite_row(out[doc_line - 1], edits)
+    return out
 
 
 def rekey(ledger, cites, moves):
@@ -1631,6 +1668,32 @@ def self_check():
         after = prose.citations(rewrite_line(line, cite, int(detail.rsplit(":", 1)[1])), True)
         if [f"{t[1]}:{t[2]}" for t in after] != [detail]:
             bad.append(f"the document was left citing {after} where the ledger says {detail}")
+
+    # 7b. THE SAME TWO MOVES IN ONE CELL (SKEIN-1653). A survey row cited
+    #    `src/fleet/start.rs:1245`, `src/fleet/start.rs:1253` and eight lines went in above both:
+    #    1245 -> 1253 and 1253 -> 1261. Applied one after the other as text replacements, the
+    #    second found the FIRST one's output (now also `:1253`) and moved it again, so the row
+    #    read `1261, 1253` — and the gate stayed green, since both still name a recorded anchor.
+    #    Every citation's new number has to be placed by where it stood in the ORIGINAL line.
+    cell = [
+        Cite("docs/one.md", 1, "src/fake.rs:4", "src/fake.rs", 4),
+        Cite("docs/one.md", 1, "src/fake.rs:10", "src/fake.rs", 10),
+    ]
+    one_cell = {
+        "src/fake.rs:4": {"line": norm(SELF_APART[3]), "cited_by": ["docs/one.md"]},
+        "src/fake.rs:10": {"line": norm(SELF_APART[9]), "cited_by": ["docs/one.md"]},
+    }
+    moves, _ = relocate(check(cell, one_cell, FakeTree(shifted_apart)))
+    row = "| mirror | `src/fake.rs:4`, `src/fake.rs:10` | token |"
+    for items in (planned(moves)["docs/one.md"], list(reversed(planned(moves)["docs/one.md"]))):
+        after = prose.citations(rewrite_doc([row], items)[0], True)
+        if [f"{t[1]}:{t[2]}" for t in after] != ["src/fake.rs:10", "src/fake.rs:16"]:
+            bad.append(
+                "two citations in one cell, the first moving onto the second's old line, were "
+                f"rewritten to {[f'{t[1]}:{t[2]}' for t in after]} where both should have moved "
+                "by six, in place (SKEIN-1653)"
+            )
+            break
 
     # 8. TWO ANCHORS ONTO ONE LINE, which is the collision that CANNOT be resolved: one of a
     #    duplicated line was deleted, so both entries now match the survivor and the ledger has
