@@ -309,7 +309,8 @@ depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fenc
 # decision inbox (SKEIN-1425).
 # `fence` because a server that does not own the volume serves only the take-over (`fenced.rs`).
 # `box_rules` for one route: a box's standing rules, read-only, on its Rules tab (SKEIN-1593).
-depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "moduledocs", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "shape", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `permask` for one route: the owner's answer to a box's permission prompt (SKEIN-1592).
+depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "moduledocs", "permask", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "shape", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -375,6 +376,14 @@ depends_on = ["answer", "place", "sbx", "source", "util"]
 # (the one `settings` uses for the box's own config). `sbx` for the box's name check, `util` for
 # the shell quoting. Read-only, and nothing below it depends on it.
 depends_on = ["place", "sbx", "util"]
+
+[current.permask]
+# A box's permission prompt, offered in the Inbox (SKEIN-1592). `boxfile` and `asks` to read the
+# prompt from the box's own drop-box, so the folder it is in names the box that asked; `fleet` for
+# the box's state directory, where the answer is written read-only to the box; `signals` for the
+# engine's session, so a prompt from a session that is gone is not offered; `util` for the atomic
+# write.
+depends_on = ["asks", "boxfile", "fleet", "signals", "util"]
 
 [current.fence]
 # Its own module, below `fleet` and `volume`, because both must ask it and `fleet` depending on
@@ -586,7 +595,8 @@ depends_on = ["config", "gitgate", "github", "repos", "secret", "util"]
 # them is written from here.
 # `diskask` for the fourth (SKEIN-1425): a box's ask for a bigger disk allowance, read through
 # `diskask::fleet_asks` and shown only while it waits and is above the box's allowance.
-depends_on = ["asks", "board", "diskask", "gitgate", "health", "prq", "repos", "substrate"]
+# `permask` for one source: a box's permission prompt is an Inbox row of its own (SKEIN-1592).
+depends_on = ["asks", "board", "diskask", "gitgate", "health", "permask", "prq", "repos", "substrate"]
 
 [current.registry]
 depends_on = ["mailbox", "repos", "sbx", "util"]
@@ -716,7 +726,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:76` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:77` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -734,7 +744,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:76`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:77`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 
