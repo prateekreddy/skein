@@ -1,0 +1,32 @@
+/* A repo's memory files (SKEIN-1648): the list on the left, the file open on the right. */
+  .mmpage { flex:1 1 auto; min-height:0; display:flex; flex-wrap:wrap; overflow:auto; }
+  .mmlist { flex:1 1 260px; max-width:360px; min-width:0; border-right:1px solid var(--line); overflow:auto; }
+  .mmrow { display:flex; flex-direction:column; gap:2px; width:100%; padding:8px 16px; border:0; border-bottom:1px solid var(--line);
+    background:transparent; color:var(--text); text-align:left; cursor:pointer; }
+  .mmrow:hover { background:var(--panel); }
+  .mmrow.on { background:var(--accent-bg); }
+  .mmrow.gone .mmn { color:var(--dim); text-decoration:line-through; }
+  .mmn { font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+  .mmm { font-size:11px; }
+  .mmfile { flex:999 1 480px; min-width:0; display:flex; flex-direction:column; }
+  .mmhead { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-height:44px; padding:6px 16px; border-bottom:1px solid var(--line); }
+  .mmhead h2 { margin:0; font-size:13px; font-weight:650; overflow-wrap:anywhere; }
+  .mmsaid { font-size:12px; padding:0 16px; color:var(--text-2); }
+  .mmsaid:not(:empty) { padding:8px 16px; border-bottom:1px solid var(--line); }
+  .mmsaid.ok { color:var(--done); }
+  .mmsaid.bad { color:var(--attn); }
+  .mmwarn { color:var(--waiting); border-bottom:1px solid var(--line); }
+  .mmtext { flex:1 1 auto; min-height:240px; margin:0; padding:12px 16px; box-sizing:border-box; border:0; border-bottom:1px solid var(--line);
+    background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; line-height:1.5; white-space:pre-wrap;
+    overflow:auto; overflow-wrap:anywhere; resize:vertical; }
+  textarea.mmtext:focus { outline:1px solid var(--accent); outline-offset:-1px; }
+  .mmwas { font-size:11px; padding:8px 16px 4px; }
+  .mmdel { display:flex; flex-direction:column; gap:6px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel);
+    color:var(--text-2); font-size:12px; }
+  .mmdelb { display:flex; flex-wrap:wrap; gap:8px; padding-top:4px; }
+  .mmhist { display:flex; flex-direction:column; padding:10px 0 16px; }
+  .mmhist .lab { padding:0 16px 6px; }
+  .mmstep { display:flex; flex-wrap:wrap; align-items:baseline; gap:10px; width:100%; padding:5px 16px; border:0; background:transparent;
+    color:var(--text-2); font-size:12px; text-align:left; cursor:pointer; }
+  .mmstep:hover, .mmstep.on { background:var(--accent-bg); color:var(--text); }
+  .mmhw { flex:1 1 240px; min-width:0; }

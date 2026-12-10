@@ -18,6 +18,7 @@ function palCommands() {
     sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),
   }));
   const repos = [...NX.repos].sort().map(id => ({ sec: "Repos", label: id, run: () => openRepo(id) }));
+  repos.push(...memoryCommands());
   const acts = [
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },

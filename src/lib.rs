@@ -51,6 +51,7 @@ pub mod kit;
 pub mod knock;
 pub mod machine;
 pub mod mailbox;
+pub mod memories;
 pub mod moduledocs;
 pub mod operation;
 pub mod permask;

@@ -100,6 +100,7 @@ renderGauges();
 renderAll();
 if (NX.place === "repo" && NX.repo) openRepo(NX.repo);
 else go(NX.place === "box" && !NX.tabs.includes(NX.box) || NX.place === "repo" ? "inbox" : NX.place, NX.box);
+if (NX.place === "memories") openMemories(NX.repo);
 document.getElementById("addrepobtn").addEventListener("click", () => openAddRepo());
 loadBoxes();
 loadQueue();

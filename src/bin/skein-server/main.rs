@@ -46,6 +46,7 @@ mod fenced;
 mod fleet;
 mod git;
 mod health;
+mod memories;
 mod repos;
 mod review;
 mod set_aside;
@@ -64,6 +65,7 @@ use events::*;
 use fleet::*;
 use git::*;
 use health::*;
+use memories::*;
 use repos::*;
 use review::*;
 use set_aside::*;
@@ -421,6 +423,13 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos/:id/pull", post(api_pull_repo))
         .route("/api/repos/:id/settings", post(api_set_repo_settings))
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
+        .route("/api/repos/:id/memory", get(api_memory))
+        .route(
+            "/api/repos/:id/memory/file",
+            get(api_memory_file)
+                .post(api_write_memory)
+                .delete(api_delete_memory),
+        )
         .route("/api/repos/:id/box-name", get(api_suggest_box_name))
         .route(
             "/api/repos/:id/cache",
