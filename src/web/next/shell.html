@@ -56,7 +56,16 @@
       </section>
       <section class="place" id="place-box" aria-label="Box">
         <div class="phead bhead" id="boxhead"></div>
-        <div id="terms"></div>
+        <div class="btabs" id="boxtabs" role="tablist" aria-label="This box"></div>
+        <div class="bbody">
+          <div class="bpanes">
+            <div id="terms"></div>
+            <div class="bpane" id="bp-files" aria-label="Files"></div>
+            <div class="bpane" id="bp-transcript" aria-label="Transcript"></div>
+            <div class="bpane" id="bp-rules" aria-label="Rules"></div>
+          </div>
+          <aside class="bset" id="boxset" hidden aria-label="This box's settings"></aside>
+        </div>
       </section>
     </div>
   </main>
@@ -72,6 +81,7 @@
 
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/addon-fit.js"></script>
+<script src="/vendor/marked.js"></script>
 <script src="/vendor/cockpit.js"></script>
 <script>
 <!-- include state.js -->
@@ -80,6 +90,10 @@
 <!-- include inbox.js -->
 <!-- include fleet.js -->
 <!-- include box.js -->
+<!-- include box-files.js -->
+<!-- include box-transcript.js -->
+<!-- include box-rules.js -->
+<!-- include box-settings.js -->
 <!-- include palette.js -->
 <!-- include boot.js -->
 </script>
