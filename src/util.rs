@@ -1589,6 +1589,69 @@ pub fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// **The disk a test says it has**, in place of the real `df` (SKEIN-1632).
+///
+/// Every disk reading skein takes is `df` on a path, and a test's paths are temp directories on the
+/// real filesystem of whatever machine runs it. So the readings were that machine's: with the
+/// fleet's shared disk at 85-91%, the disk check said "full" inside unit tests that wanted
+/// "unmeasured", a fixture server mailed a real fleet-disk warning into its fixture box, and the
+/// migrate plan said "does not fit" where its test expected "cannot say". Nothing in the code was
+/// wrong; the verdict was a reading of somebody else's free space.
+///
+/// `$SKEIN_TEST_DISK` is `<total> <used> <available>`, in MiB, and when it is set every reading
+/// answers with it, about every path: [`crate::health`]'s volume disk, the fleet's own two
+/// filesystems in [`crate::fleet::fleet_resources`] (through [`df_pm`]), and the free space a
+/// migration measures (`volume::available_kb`). An environment variable rather than an in-process
+/// stand-in like `place::seam`, because two of the three are read by a skein a test SPAWNS — the
+/// `skein` binary under `tests/migrate_*.rs` and the `skein-server` of a browser suite.
+///
+/// **It can only lie about a reading, never choose what runs**, which is the line `place::seam`
+/// draws for an environment hook. And a shipped skein cannot be told it at all: it needs
+/// `debug_assertions`, which `bootstrap.sh`'s release build turns off, as well as the test
+/// marker — so a box that sets both on a process of its own fools only a debug build it runs itself.
+///
+/// A value that does not read as three numbers with a non-zero total is a panic, not a fallback to
+/// the real `df`: a test that pinned its disk and silently got the machine's is this defect again.
+pub const TEST_DISK: &str = "SKEIN_TEST_DISK";
+
+/// The disk [`TEST_DISK`] pins, as MiB `(total, used, available)`, or `None` when no test pinned
+/// one and the real `df` answers.
+pub fn test_disk() -> Option<(u64, u64, u64)> {
+    if !cfg!(debug_assertions) || !in_test() {
+        return None;
+    }
+    let said = env::var(TEST_DISK).ok()?;
+    let nums: Vec<u64> = said
+        .split_whitespace()
+        .map(|n| n.parse::<u64>())
+        .collect::<Result<_, _>>()
+        .unwrap_or_default();
+    match nums[..] {
+        [total, used, avail] if total > 0 => Some((total, used, avail)),
+        _ => panic!(
+            "${TEST_DISK} is {said:?}; it must be `<total> <used> <available>` in MiB with a \
+             non-zero total. Refusing to fall back to the real df, whose answer is the fullness of \
+             the machine running this test (SKEIN-1632)."
+        ),
+    }
+}
+
+/// The shell words that print `df -Pm <path>`: the real command, or under [`TEST_DISK`] the same
+/// two lines spelled from the pinned figures, so the awk that reads them is the production one.
+pub fn df_pm(path: &str) -> String {
+    match test_disk() {
+        None => format!("df -Pm {}", sh_quote(path)),
+        Some((total, used, avail)) => format!(
+            "printf '%s\\n' 'Filesystem 1048576-blocks Used Available Capacity Mounted on' \
+             {}",
+            sh_quote(&format!(
+                "skein-test-disk {total} {used} {avail} {}% {path}",
+                used * 100 / total
+            ))
+        ),
+    }
+}
+
 /// Reading the kernel's process table, for tests that assert a process is or is not there.
 ///
 /// At file scope rather than inside `mod tests` because `act`'s tests need the same answer about

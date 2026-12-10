@@ -291,6 +291,11 @@ pub fn remember_here(home: &Path) -> Result<(), String> {
 /// than as "there is room" — §5 asks for a free-space precondition on every write, and a
 /// precondition that passes when it could not be evaluated is not one.
 pub fn available_kb(dir: &Path) -> Option<u64> {
+    // A test's paths are on the real disk, so its plan and its send's floor read that machine's
+    // free space unless it pinned one (SKEIN-1632).
+    if let Some((_, _, avail_mib)) = crate::util::test_disk() {
+        return Some(avail_mib * 1024);
+    }
     let out = Command::new("df").arg("-Pk").arg(dir).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     // `Filesystem 1024-blocks Used Available Capacity Mounted on` — the last line, 4th column.

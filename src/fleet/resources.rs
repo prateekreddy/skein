@@ -309,20 +309,20 @@ fn resource_script() -> String {
         "awk '/^MemTotal:/{{t=$2}} /^MemAvailable:/{{a=$2}} \
          END{{print \"mem_total\", int(t/1024); print \"mem_used\", int((t-a)/1024)}}' /proc/meminfo; \
          echo \"cpus $(nproc 2>/dev/null || echo 0)\"; \
-         df -Pm {root} 2>/dev/null \
+         {root} 2>/dev/null \
          | awk 'NR==2{{print \"disk_dev\", $1; print \"disk_total\", $2; print \"disk_used\", $3; print \"disk_avail\", $4}}'; \
-         df -Pm {docker} 2>/dev/null \
+         {docker} 2>/dev/null \
          | awk 'NR==2{{print \"images_dev\", $1; print \"images_total\", $2; print \"images_used\", $3; print \"images_avail\", $4}}'; \
          for c in skein skein/containers docker; do \
          awk -v c=$c '/^anon /{{print c, int($2/1048576)}}' \
          /sys/fs/cgroup/$c/memory.stat 2>/dev/null; done",
-        root = sh_quote(&fleet_root()),
+        root = crate::util::df_pm(&fleet_root()),
         // Where dockerd's data actually is, not where it conventionally lives. With one pool,
         // `/var/lib/docker` is still a mounted disk — it is simply the one nothing writes to any
         // more, so measuring it would draw a gauge for an empty disk while the disk that filled up
         // went unreported. Pointed at the pool instead, `disk_dev` and `images_dev` come back as the
         // same device, which is exactly how the strip already knows to draw one row rather than two.
-        docker = sh_quote(&effective_docker_root()),
+        docker = crate::util::df_pm(&effective_docker_root()),
     )
 }
 
