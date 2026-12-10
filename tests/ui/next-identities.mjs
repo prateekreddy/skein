@@ -155,9 +155,10 @@ await page.route("**/api/fleet/git-probe", route => {
   probes++;
   route.fulfill(json([{ repo: "alpha", ok: true, detail: "work-pat" }, { repo: "beta", ok: false, detail: "infra cannot write acme/beta — expired, revoked, or scoped to another repository" }]));
 });
-await page.route("**/api/health", route => route.fulfill(json({
+let healthAsks = 0;      // only this page reads the health report at /next, so it counts the page's own loads
+await page.route("**/api/health", route => { healthAsks++; route.fulfill(json({
   token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13", recipe: "regenerate it" },
-})));
+})); });
 
 const base = `http://127.0.0.1:${door.port}`;
 const until = async (f, ms = 8000) => {
@@ -178,11 +179,11 @@ await check("identities are asked for only when their page is opened", async () 
   await page.locator("#nav-settings").click();
   if (!(await visible("#cost"))) throw new Error("Settings did not open on Cost");
   await page.waitForTimeout(400);
-  if (grantsAsks !== 0) throw new Error(`the identities were asked for ${grantsAsks} times with Cost on screen`);
+  if (healthAsks !== 0) throw new Error(`the identities page read ${healthAsks} times with Cost on screen`);
   await page.locator('.setnav [data-setting="identities"]').click();
   if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error("the three identities were not listed");
   if (await visible("#cost")) throw new Error("Cost is still on screen");
-  if (grantsAsks < 1) throw new Error("the identities were never asked for");
+  if (!(await until(() => grantsAsks >= 1 && healthAsks === 1, 3000))) throw new Error(`opening it asked for the identities ${grantsAsks} times and the expiry ${healthAsks}`);
   const rows = await names("#identities .idrow");
   if (!rows[0].includes("Me <me@example.org>") || !rows[0].includes("GitHub App") || !rows[0].includes("No repo uses it yet")) throw new Error(`personal reads ${rows[0]}`);
   if (!rows[1].includes("2 tokens") || !rows[1].includes("2 repos use it") || !rows[1].includes("Working")) throw new Error(`work reads ${rows[1]}`);
@@ -214,15 +215,15 @@ console.log("\na token's repos");
 const ticks = '[data-ticks="work-pat"]';
 await check("a token's repos are searched and shown a page at a time", async () => {
   if (!(await until(async () => (await page.locator(`${ticks} [data-tick]`).count()) === 24))) throw new Error(`the first page has ${await page.locator(`${ticks} [data-tick]`).count()} repos`);
-  if (await text(`${ticks} #idspage`) !== "Page 1 of 2 · 32 repos") throw new Error(`the pager says ${await text(`${ticks} #idspage`)}`);
+  if (await text(`${ticks} .idpg`) !== "Page 1 of 2 · 32 repos") throw new Error(`the pager says ${await text(`${ticks} .idpg`)}`);
   const first = await page.locator(`${ticks} [data-tick]`).evaluateAll(els => els.slice(0, 3).map(e => [e.dataset.tick, e.checked]));
   if (JSON.stringify(first) !== JSON.stringify([["acme/alpha", true], ["acme/beta", true], ["acme/handbook", false]])) throw new Error(`it starts ${JSON.stringify(first)}`);
   if (!(await page.locator(`${ticks} [data-tick="acme/handbook"]`).isDisabled())) throw new Error("a repo the token can only read can be ticked");
   await page.locator(`${ticks} [data-ids="page"][data-to="1"]`).click();
   if (!(await until(async () => (await page.locator(`${ticks} [data-tick]`).count()) === 8))) throw new Error("the second page is not the last eight");
-  await page.locator("#idsq").fill("web");
+  await page.locator("#idsq-work-pat").fill("web");
   if (!(await until(async () => (await page.locator(`${ticks} [data-tick]`).count()) === 1))) throw new Error("the search did not narrow the repos");
-  if (await page.evaluate(() => document.activeElement && document.activeElement.id) !== "idsq") throw new Error("typing lost the search field's focus");
+  if (await page.evaluate(() => document.activeElement && document.activeElement.id) !== "idsq-work-pat") throw new Error("typing lost the search field's focus");
 });
 await check("a tick sends the id, the label and the repos, and no token", async () => {
   posts.length = 0;
@@ -230,7 +231,7 @@ await check("a tick sends the id, the label and the repos, and no token", async 
   if (!(await until(() => posts.length === 1))) throw new Error("the tick was not sent");
   if (JSON.stringify(posts[0]) !== JSON.stringify({ id: "work-pat", label: "work-pat", repos: ["acme/alpha", "acme/beta", "acme/web"] })) throw new Error(`it sent ${JSON.stringify(posts[0])}`);
   if (!(await until(async () => (await said("work-pat")).startsWith("Ticked acme/web.")))) throw new Error(`it says ${await said("work-pat")}`);
-  await page.locator("#idsq").fill("");
+  await page.locator("#idsq-work-pat").fill("");
   if (!(await until(async () => (await page.locator(`${ticks} [data-tick]:checked`).count()) === 3))) throw new Error("the new tick was not read back");
 });
 await check("the last tick is refused in words and nothing is sent", async () => {

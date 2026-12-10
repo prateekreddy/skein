@@ -20,7 +20,8 @@
 // GitHub App added from this page, and a repo moved to another identity.
 const IDS = {
   grants: null, repos: [], health: null, error: "", asked: false,
-  open: "", filter: "", listing: {}, listErr: {}, q: "", page: 0,
+  open: "", filter: "", listing: {}, listErr: {},
+  q: {}, page: {},  // each token's own search and page, by credential id
   form: null,       // { kind: "replace" | "remove" | "add", cred, repos: [] }
   said: {},         // by credential id, and "top" for the page: { text, tone }
   busy: "", probe: null, probing: false,
@@ -110,21 +111,21 @@ function idsForm(c) {
 }
 function idsTicks(c) {
   const listing = IDS.listing[IDS.open];
-  const t = idnTicks(c, idsDetail(c.id), listing, IDS.repos, NX.boxes, IDS.q, IDS.page);
+  const t = idnTicks(c, idsDetail(c.id), listing, IDS.repos, NX.boxes, IDS.q[c.id], IDS.page[c.id]);
   const notes = [
     listing === null ? "Asking GitHub what this identity reaches…" : "",
     IDS.listErr[IDS.open] ? `GitHub could not be asked what it reaches, so only what is ticked is listed: ${idnRefusal(IDS.listErr[IDS.open])}` : "",
     ...((listing && listing.notes) || []),
     listing && listing.cut ? "GitHub lists more than the 300 most recently pushed, and the rest are not shown here." : "",
   ].filter(Boolean);
-  return `<div class="idticks" data-ticks="${esc(c.id)}"><div class="idtline"><input type="search" id="idsq" value="${esc(IDS.q)}" placeholder="Search this token's repos" autocomplete="off" spellcheck="false" aria-label="Search this token's repos">`
+  return `<div class="idticks" data-ticks="${esc(c.id)}"><div class="idtline"><input type="search" id="idsq-${esc(c.id)}" data-q="${esc(c.id)}" value="${esc(IDS.q[c.id] || "")}" placeholder="Search this token's repos" autocomplete="off" spellcheck="false" aria-label="Search this token's repos">`
     + `<span class="dim">Replacing keeps these ticks. Removing first lists the boxes that would lose push access.</span></div>`
     + `<div class="idgrid">${t.rows.map(r => `<label class="idtick${r.can ? "" : " off"}"><input type="checkbox" data-tick="${esc(r.slug)}"${r.on ? " checked" : ""}${r.can && IDS.busy !== c.id ? "" : " disabled"}>`
       + `<span class="mono idslug">${esc(r.slug)}</span><span class="idnote">${esc(r.note)}</span></label>`).join("")
-      || `<div class="dim">${IDS.q ? "No repo matches." : "Nothing is ticked and GitHub lists nothing it reaches."}</div>`}</div>`
-    + (t.pages > 1 ? `<div class="idpager"><button type="button" class="btn quiet" data-ids="page" data-to="${t.page - 1}" aria-label="Earlier repos"${t.page ? "" : " disabled"}>‹</button>`
-      + `<span class="dim" id="idspage">Page ${t.page + 1} of ${t.pages} · ${t.total} repos</span>`
-      + `<button type="button" class="btn quiet" data-ids="page" data-to="${t.page + 1}" aria-label="Later repos"${t.page + 1 < t.pages ? "" : " disabled"}>›</button></div>` : "")
+      || `<div class="dim">${IDS.q[c.id] ? "No repo matches." : "Nothing is ticked and GitHub lists nothing it reaches."}</div>`}</div>`
+    + (t.pages > 1 ? `<div class="idpager"><button type="button" class="btn quiet" data-ids="page" data-cred="${esc(c.id)}" data-to="${t.page - 1}" aria-label="Earlier repos"${t.page ? "" : " disabled"}>‹</button>`
+      + `<span class="dim idpg">Page ${t.page + 1} of ${t.pages} · ${t.total} repos</span>`
+      + `<button type="button" class="btn quiet" data-ids="page" data-cred="${esc(c.id)}" data-to="${t.page + 1}" aria-label="Later repos"${t.page + 1 < t.pages ? "" : " disabled"}>›</button></div>` : "")
     + notes.map(n => `<div class="dim idlnote">${esc(n)}</div>`).join("") + `</div>`;
 }
 function idsAddForm(row) {
@@ -313,7 +314,7 @@ if (idsEl) {
     const row = e.target.closest("[data-identity]");
     if (row) {
       IDS.open = IDS.open === row.dataset.identity ? "" : row.dataset.identity;
-      IDS.q = ""; IDS.page = 0; IDS.form = null;
+      IDS.q = {}; IDS.page = {}; IDS.form = null;
       drawIds();
       if (IDS.open) loadIdsListing(IDS.open);
       return;
@@ -338,12 +339,12 @@ if (idsEl) {
     } else if (what === "replace-go") idsReplace(cred);
     else if (what === "remove-go") idsRemove(cred);
     else if (what === "add-go") idsAdd();
-    else if (what === "page") { IDS.page = +act.dataset.to || 0; drawIds(); }
+    else if (what === "page") { IDS.page[act.dataset.cred] = +act.dataset.to || 0; drawIds(); }
     else if (what === "end") idsEndGrant(act.dataset.box, act.dataset.repo);
   });
   idsEl.addEventListener("input", e => {
     if (e.target.id === "idsfilter") { IDS.filter = e.target.value; drawIds(); }
-    else if (e.target.id === "idsq") { IDS.q = e.target.value; IDS.page = 0; drawIds(); }
+    else if (e.target.dataset.q) { IDS.q[e.target.dataset.q] = e.target.value; IDS.page[e.target.dataset.q] = 0; drawIds(); }
   });
   idsEl.addEventListener("change", e => {
     const t = e.target;
