@@ -2313,8 +2313,8 @@ exit 0
         // And the installer's own clean-up of skein's old entry did not take this one away.
         let last_sync_call = calls
             .lines()
-            .filter(|l| l.starts_with("mcp ") && l.contains(" sync"))
-            .last()
+            .rev()
+            .find(|l| l.starts_with("mcp ") && l.contains(" sync"))
             .unwrap_or("");
         assert!(
             last_sync_call.starts_with("mcp add-json"),
