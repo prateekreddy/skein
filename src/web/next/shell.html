@@ -10,6 +10,7 @@
 <!-- include next.css -->
 <!-- include cost.css -->
 <!-- include repo.css -->
+<!-- include identities.css -->
 </style>
 </head>
 <body>
@@ -56,9 +57,11 @@
       <section class="place" id="place-settings" aria-label="Settings">
         <div class="setpage">
           <nav class="setnav" aria-label="Settings"><span class="lab">Settings</span>
-            <button type="button" class="navi on" aria-current="page"><span class="t">Cost</span></button>
+            <button type="button" class="navi on" data-setting="cost" aria-current="page"><span class="t">Cost</span></button>
+            <button type="button" class="navi" data-setting="identities"><span class="t">GitHub identities</span></button>
             <div class="note">The other settings are on <a href="/">the current cockpit</a>.</div></nav>
           <div class="setbody" id="cost" aria-label="Cost"></div>
+          <div class="setbody" id="identities" aria-label="GitHub identities" hidden></div>
         </div>
       </section>
       <section class="place" id="place-box" aria-label="Box">
@@ -104,6 +107,7 @@
 <!-- include box-settings.js -->
 <!-- include repo.js -->
 <!-- include repo-add.js -->
+<!-- include identities.js -->
 <!-- include palette.js -->
 <!-- include boot.js -->
 </script>

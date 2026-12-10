@@ -1,0 +1,204 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import {
+  IDN_PAGE, idnAddBody, idnAddable, idnCredential, idnExpiry, idnGrants, idnNewId, idnOrgToAuthorise, idnProbe,
+  idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
+} from "../src/identities.mjs";
+
+// The shapes are `GET /api/fleet/git-grants`'s. No token is in it, and none is in this file.
+const GRANTS = {
+  identities: [
+    { id: "personal", name: "personal", login: "me", commit_name: "Me", commit_email: "me@example.org",
+      credentials: [{ id: "app", kind: "app", repos: [] }] },
+    { id: "work", name: "work", login: "wk", commit_name: "W K", commit_email: "wk@example.com",
+      credentials: [
+        { id: "work-pat", kind: "fine_grained", repos: ["acme/synapse", "acme/slate"] },
+        { id: "infra-pat", kind: "fine_grained", repos: ["acme/slate", "acme/infra"] },
+        { id: "read", kind: "fine_grained", repos: [], reads_only: true },
+      ] },
+    { id: "lab", name: "", login: "", commit_name: "", commit_email: "", credentials: [] },
+  ],
+  credentials: [
+    { id: "work-pat", label: "work-pat", has_token: true, reaches_more: ["acme/billing"] },
+    { id: "infra-pat", label: "", has_token: true, turned_down: "GitHub rejected it for acme/infra (403: Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.)" },
+  ],
+  grants: [{ box: "synapse-amber", repo: "acme/docs", expires: "2026-12-10T13:00:00Z" }, { box: "slate-one", repo: "acme/docs" }],
+};
+const REPOS = [
+  { id: "synapse", slug: "acme/synapse", identity: "work" },
+  { id: "slate", slug: "acme/slate", identity: "work" },
+  { id: "infra", slug: "Acme/Infra", identity: "work" },
+  { id: "skein", slug: "me/skein", identity: "personal" },
+  { id: "notes", slug: "", identity: null },
+  { id: "oyster", slug: "acme/oyster", identity: null, identity_candidates: ["work", "personal"] },
+];
+const BOXES = [
+  { name: "synapse-amber", repo: "synapse" }, { name: "synapse-zed", repo: "synapse" },
+  { name: "slate-one", repo: "slate" }, { name: "infra-a", repo: "infra" }, { name: "skein-x", repo: "skein" },
+];
+const work = GRANTS.identities[1];
+
+// Broken by: the worst credential not deciding the line (work reads Working); the filter not
+// reading the login; the count of repos taken from every repo.
+test("each identity is one line with who it commits as, what it holds, its repos and its worst state", () => {
+  const rows = idnRows(GRANTS, REPOS, "");
+  assert.deepEqual(rows.map(r => r.name), ["personal", "work", "lab"]);
+  assert.equal(rows[0].who, "Me <me@example.org>");
+  assert.equal(rows[0].holds, "GitHub App");
+  assert.equal(rows[0].used, "1 repo uses it");
+  assert.equal(rows[0].state, "Working");
+  assert.equal(rows[1].holds, "2 tokens");
+  assert.equal(rows[1].used, "3 repos use it");
+  assert.equal(rows[1].state, "Authorise it for acme");
+  assert.equal(rows[1].tone, "bad");
+  assert.equal(rows[2].who, "the fleet's own committer");
+  assert.equal(rows[2].state, "Nothing stored");
+  assert.equal(rows[2].used, "No repo uses it yet");
+  assert.deepEqual(idnRows(GRANTS, REPOS, "WK").map(r => r.id), ["work"]);
+  assert.deepEqual(idnRows(GRANTS, REPOS, "nobody"), []);
+});
+
+// Broken by: a token with no file read as Working; an unchecked token read as refused; the App
+// offered Replace.
+test("a credential says what state it is in, and only a token can be replaced, removed or ticked", () => {
+  const app = idnCredential({ id: "app", kind: "app", repos: [] }, null);
+  assert.equal(app.token, false);
+  assert.equal(app.ticks, false);
+  const ok = idnCredential(work.credentials[0], GRANTS.credentials[0]);
+  assert.equal(ok.title, "Token work-pat");
+  assert.equal(ok.state, "Working");
+  assert.match(ok.says, /^Fine-grained\. GitHub also lets it push to 1 repo not ticked here; skein may use it for the 2 repos ticked\.$/);
+  assert.equal(idnCredential({ id: "t", kind: "classic", repos: ["a/b"] }, { has_token: true }).says,
+    "Classic. It reaches every repo the account can push to; skein may use it for the one repo ticked.");
+  assert.equal(idnCredential({ id: "t", kind: "fine_grained", repos: ["a/b"] }, { has_token: false }).state, "No token stored");
+  const unchecked = idnCredential({ id: "t", kind: "fine_grained", repos: ["a/b"] }, { has_token: true, unchecked: "the network was down" });
+  assert.equal(unchecked.state, "Not checked yet");
+  assert.equal(unchecked.tone, "wait");
+  const refused = idnCredential({ id: "t", kind: "fine_grained", repos: ["a/b"] }, { has_token: true, turned_down: "GitHub rejected it for a/b (401: Bad credentials)" });
+  assert.equal(refused.state, "Refused by GitHub");
+  assert.match(refused.says, /Bad credentials/);
+  assert.equal(idnCredential({ id: "read", kind: "fine_grained", repos: [], reads_only: true }, null).token, false);
+});
+
+// Broken by: every 403 read as an organisation's; the organisation not taken from the repo named.
+test("a token an organisation has not authorised says which organisation, and any other refusal is GitHub's words alone", () => {
+  const sso = GRANTS.credentials[1].turned_down;
+  assert.equal(idnOrgToAuthorise(sso), "acme");
+  assert.match(idnRefusal(sso), /^Authorise this token for acme: /);
+  assert.ok(idnRefusal(sso).includes(sso));
+  const other = "GitHub rejected it for acme/infra (403: Resource not accessible by personal access token)";
+  assert.equal(idnOrgToAuthorise(other), "");
+  assert.equal(idnRefusal(other), other);
+});
+
+// Broken by: a repo reached by another credential listed for this one; unticked sorted first; the
+// search ignored; the page size ignored; a repo the token can only read made tickable.
+test("a token's repos are the ticked ones and the ones GitHub says it reaches, ticked first, searched and paged", () => {
+  const listing = { repos: [
+    { slug: "acme/web", push: true, credential: "work-pat" },
+    { slug: "acme/handbook", push: false, credential: "work-pat" },
+    { slug: "acme/synapse", push: true, credential: "work-pat" },
+    { slug: "acme/other", push: true, credential: "infra-pat" },
+  ] };
+  const t = idnTicks(work.credentials[0], GRANTS.credentials[0], listing, REPOS, BOXES, "", 0);
+  assert.deepEqual(t.rows.map(r => r.slug), ["acme/slate", "acme/synapse", "acme/billing", "acme/handbook", "acme/web"]);
+  assert.deepEqual(t.rows.map(r => r.on), [true, true, false, false, false]);
+  assert.equal(t.rows[1].note, "2 boxes");
+  assert.equal(t.rows[0].note, "1 box");
+  assert.deepEqual(t.rows.find(r => r.slug === "acme/handbook"), { slug: "acme/handbook", on: false, can: false, note: "read only" });
+  assert.equal(t.rows.find(r => r.slug === "acme/web").can, true);
+  assert.deepEqual(idnTicks(work.credentials[0], GRANTS.credentials[0], listing, REPOS, BOXES, "WEB", 0).rows.map(r => r.slug), ["acme/web"]);
+  // A classic token reaches whatever the identity can push to, whichever credential listed it.
+  const classic = idnTicks({ id: "c", kind: "classic", repos: [] }, null, listing, REPOS, BOXES, "", 0);
+  assert.deepEqual(classic.rows.map(r => r.slug), ["acme/other", "acme/synapse", "acme/web"]);
+  const many = { repos: Array.from({ length: IDN_PAGE * 2 + 3 }, (_, i) => ({ slug: `acme/r${String(i).padStart(3, "0")}`, push: true, credential: "c" })) };
+  const p0 = idnTicks({ id: "c", kind: "fine_grained", repos: [] }, null, many, [], [], "", 0);
+  assert.equal(p0.rows.length, IDN_PAGE);
+  assert.equal(p0.pages, 3);
+  assert.equal(p0.total, IDN_PAGE * 2 + 3);
+  const p2 = idnTicks({ id: "c", kind: "fine_grained", repos: [] }, null, many, [], [], "", 2);
+  assert.deepEqual(p2.rows.map(r => r.slug), ["acme/r048", "acme/r049", "acme/r050"]);
+  assert.equal(idnTicks({ id: "c", kind: "fine_grained", repos: [] }, null, many, [], [], "", 9).page, 2);
+});
+
+// Broken by: the tick body carrying a token field; the label dropped (the server would blank it);
+// the last tick sent, which the server refuses.
+test("a tick sends the id, the label as it was and the new repos, never a token, and the last tick is refused in words", () => {
+  const c = work.credentials[0];
+  assert.deepEqual(idnTickBody(c, GRANTS.credentials[0], "acme/web", true), { body: { id: "work-pat", label: "work-pat", repos: ["acme/synapse", "acme/slate", "acme/web"] } });
+  assert.deepEqual(idnTickBody(c, GRANTS.credentials[0], "ACME/Slate", false), { body: { id: "work-pat", label: "work-pat", repos: ["acme/synapse"] } });
+  assert.deepEqual(Object.keys(idnTickBody(c, GRANTS.credentials[0], "acme/web", true).body), ["id", "label", "repos"]);
+  const last = idnTickBody({ id: "t", repos: ["a/b"] }, null, "a/b", false);
+  assert.equal(last.body, undefined);
+  assert.match(last.problem, /Remove the token instead/);
+});
+
+// Broken by: an id with a capital or a space; an id an identity already has; "app" handed out.
+test("a new token's id is its name in the server's alphabet, and none already taken", () => {
+  assert.equal(idnNewId("Work PAT (2026)", []), "work-pat-2026");
+  assert.equal(idnNewId("work pat", ["work-pat", "work-pat-2"]), "work-pat-3");
+  assert.equal(idnNewId("App", []), "app-2");
+  assert.equal(idnNewId("  ", []), "");
+  assert.deepEqual(idnAddable("work", REPOS), ["acme/synapse", "acme/slate", "Acme/Infra"]);
+  assert.deepEqual(idnAddable("lab", REPOS), []);
+  assert.match(idnAddBody({ label: "", repos: ["a/b"], hasToken: true }, []).problem, /name/);
+  assert.match(idnAddBody({ label: "x", repos: ["a/b"], hasToken: false }, []).problem, /Paste the token/);
+  assert.match(idnAddBody({ label: "x", repos: [], hasToken: true }, []).problem, /Tick at least one/);
+  assert.deepEqual(idnAddBody({ label: " New one ", repos: ["a/b"], hasToken: true }, ["new-one"]), { body: { id: "new-one-2", label: "New one", repos: ["a/b"] } });
+});
+
+// Broken by: boxes of a repo another token also covers listed as losing push; the boxes of every
+// repo listed; a repo matched by case.
+test("removing a token lists the boxes of the repos ticked on it alone", () => {
+  const r = idnRemoval(work.credentials[0], work, REPOS, BOXES);
+  assert.deepEqual(r.lines, [{ box: "synapse-amber", slug: "acme/synapse" }, { box: "synapse-zed", slug: "acme/synapse" }]);
+  assert.equal(r.says, "2 boxes would have nothing to push with:");
+  assert.equal(r.button, "Remove it, and 2 boxes stop pushing");
+  assert.ok(r.notes.some(n => n === "acme/slate stays ticked on another token."));
+  const infra = idnRemoval(work.credentials[1], work, REPOS, BOXES);
+  assert.deepEqual(infra.lines, [{ box: "infra-a", slug: "acme/infra" }]);
+  assert.equal(infra.button, "Remove it, and 1 box stops pushing");
+  const none = idnRemoval({ id: "x", repos: ["acme/slate"] }, { credentials: [{ id: "x", repos: ["acme/slate"] }, work.credentials[0]] }, REPOS, BOXES);
+  assert.deepEqual(none.lines, []);
+  assert.match(none.says, /no box loses push access/);
+  assert.equal(none.button, "Remove token");
+  const idle = idnRemoval({ id: "x", repos: ["acme/gone"] }, { credentials: [{ id: "app", kind: "app" }] }, REPOS, BOXES);
+  assert.equal(idle.says, "No box pushes with this token now.");
+  assert.ok(idle.notes.some(n => n.startsWith("acme/gone has no box here")));
+  assert.ok(idle.notes.some(n => n.includes("GitHub App")));
+});
+
+// Broken by: a repo with no identity drawn as the first identity's; the token named for a repo it
+// is not ticked for.
+test("each repo says which identity it uses and with what, and one with none says why", () => {
+  const u = Object.fromEntries(idnUses(REPOS, GRANTS).map(x => [x.repo, x]));
+  assert.equal(u.synapse.who, "work · work-pat");
+  assert.equal(u.infra.who, "work · infra-pat");
+  assert.equal(u.skein.who, "personal · App");
+  assert.equal(u.skein.why, "Through the App, so no token is used.");
+  assert.equal(u.notes.who, "no identity");
+  assert.equal(u.notes.why, "Not on GitHub, so it needs none.");
+  assert.match(u.oyster.why, /^2 identities reach it/);
+  const bare = idnUses([{ id: "x", slug: "o/x", identity: "work" }], GRANTS)[0];
+  assert.equal(bare.who, "work · nothing ticked");
+  assert.equal(bare.tone, "bad");
+});
+
+// Broken by: the time left read from the wrong clock; a grant with no expiry given one.
+test("access given for a while says how long is left, and a probe and the expiry reading say what was found", () => {
+  const now = Date.parse("2026-12-10T12:12:00Z");
+  assert.deepEqual(idnGrants(GRANTS, now), [
+    { box: "synapse-amber", repo: "acme/docs", left: "48 min left" },
+    { box: "slate-one", repo: "acme/docs", left: "Until you end it" },
+  ]);
+  assert.equal(idnProbe([{ repo: "a", ok: true, detail: "app" }, { repo: "b", ok: true, detail: "t" }]).tone, "ok");
+  const bad = idnProbe([{ repo: "a", ok: true, detail: "app" }, { repo: "b", ok: false, detail: "no credential" }]);
+  assert.equal(bad.text, "1 repo of 2 cannot be pushed to just now:");
+  assert.deepEqual(bad.lines, ["b: no credential"]);
+  assert.equal(idnExpiry(null).text, "");
+  const soon = idnExpiry({ token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13", recipe: "regenerate it" } });
+  assert.equal(soon.tone, "bad");
+  assert.match(soon.text, /^Work-pat expires in 3 day\(s\), on 2026-12-13\. Replace token/);
+  assert.equal(idnExpiry({ token_expiry: { level: "satisfied", detail: "the nearest deadline is work-pat in 40 day(s), on 2027-01-19" } }).text,
+    "Expiry: the nearest deadline is work-pat in 40 day(s), on 2027-01-19.");
+});
