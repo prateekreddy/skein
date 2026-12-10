@@ -327,7 +327,8 @@ await check("adding a picked repo sends its identity, and no credential for one 
   if (!(await until(() => boxCreates.length === 1))) throw new Error("no box was made");
   if (boxCreates[0].box !== "web-quiet-lynx" || JSON.stringify(boxCreates[0].body) !== JSON.stringify({ repo: "web" })) throw new Error(`the box made was ${JSON.stringify(boxCreates[0])}`);
   if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
-  if (!(await page.evaluate(() => NX.tabs.includes("web-quiet-lynx") && NX.place === "box"))) throw new Error("the new box was not opened");
+  // The dialog closes first, then the boxes are read again, then the new one is opened.
+  if (!(await until(() => page.evaluate(() => NX.tabs.includes("web-quiet-lynx") && NX.place === "box")))) throw new Error("the new box was not opened");
 });
 await check("a failed clone says why, and carrying on does not make the repository twice", async () => {
   await page.locator("#addrepobtn").click();
