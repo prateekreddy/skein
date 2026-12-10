@@ -5673,8 +5673,8 @@ mod tests {
     /// What would make it fail: the carried list kept whole (it names the removed cache);
     /// `measure_afresh` not looking at the items (the figure stays up to five minutes old); the
     /// list carried after a removal (`at` unchanged). The gate it clears is `fleet::DISK_GATE`,
-    /// which `cfg!(test)` turns off, so what is asserted is the decision to clear it. Watched:
-    /// with `drop_gone` not called, the second list still named ~/.cache/pip and this failed.
+    /// which `cfg!(test)` turns off, so what is asserted is the decision to clear it. Watched
+    /// (SKEIN-1609): with the list carried after a removal, the `at` assertion failed.
     #[test]
     fn a_removed_item_leaves_the_list_and_the_disk_is_measured_afresh() {
         let _lock = crate::testutil::env_lock();
@@ -5720,7 +5720,7 @@ mod tests {
     ///
     /// What would make it fail: the signal listing `box_cleanables` (no such item), `parts` not
     /// carried into the file, or `any_gone` reading `path` alone (nothing is gone, the list is
-    /// carried). Watched: see the report of the lane that wrote it.
+    /// carried). Watched: with the signal on `box_cleanables`, this failed (no such item); with `any_gone` reading `path` alone, it failed at the refresh.
     #[test]
     fn a_box_is_told_its_builds_old_copies_and_a_partial_clean_refreshes() {
         let _lock = crate::testutil::env_lock();

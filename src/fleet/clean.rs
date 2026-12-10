@@ -2556,7 +2556,7 @@ mod tests {
     ///
     /// What would make it fail: old copies of every crate (serde's goes); the newest session not
     /// kept, or a working one listed; the clean removing `path` whole (the new build goes); the
-    /// item on the settings' list too. Watched: see the report of the lane that wrote it.
+    /// item on the settings' list too. Watched: with the workspace filter dropped, the newest session not kept, the `-working` filter dropped or the parts' arm skipped (the whole directory removed), each in turn, this failed.
     #[test]
     fn a_builds_old_copies_are_offered_and_cleaned_without_its_newest_build() {
         let _lock = env_lock();
@@ -2604,7 +2604,7 @@ mod tests {
     /// the list's figure.
     ///
     /// What would make it fail: `freed` summed from the list (the first assertion reads 16K, not
-    /// 4K); no cap (the second reads 10G). Watched: see the report of the lane that wrote it.
+    /// 4K); no cap (the second reads 10G). Watched: with `freed` set to `listed`, the first assertion read 24576; with the cap dropped, the second read 10G.
     #[test]
     fn a_clean_reports_what_it_measured_freeing() {
         let _lock = env_lock();
@@ -2692,7 +2692,7 @@ mod tests {
     /// walk ran.
     ///
     /// What would make it fail: `is_node_install` dropped (both installs are offered), or
-    /// ms-playwright back on [`DOWNLOAD_CACHES`]. Watched: see the report of the lane that wrote it.
+    /// ms-playwright back on [`DOWNLOAD_CACHES`]. Watched: with `is_node_install` always false, and with ms-playwright back on the list, each in turn, this failed.
     #[test]
     fn no_node_install_and_no_browsers_are_offered() {
         let _lock = env_lock();
@@ -2732,7 +2732,7 @@ mod tests {
     /// hold nothing.
     ///
     /// What would make it fail: the queue not read (`tree/app` is not held), a finished job or
-    /// another box's pid counted. Watched: see the report of the lane that wrote it.
+    /// another box's pid counted. Watched: with `job_holders` not called, with every state counted, and with the pid check dropped, each in turn, this failed.
     #[test]
     fn an_item_holding_a_queued_jobs_directory_is_in_use() {
         let f = FakeProc::new();
