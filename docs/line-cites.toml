@@ -839,6 +839,14 @@ cited_by = ["docs/threat-model.md"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
+["src/box-session.sh:4167"]
+line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
+cited_by = ["docs/threat-model.md"]
+
+["src/box-session.sh:4197"]
+line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
+cited_by = ["docs/threat-model.md"]
+
 ["src/box-session.sh:4263"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
@@ -1574,9 +1582,17 @@ cited_by = ["docs/inventory.md"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
 
+["src/place/argv.rs:189"]
+line = "\"{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\\"$@\\\"\","
+cited_by = ["docs/threat-model.md"]
+
 ["src/place/argv.rs:350"]
 line = "gone and so is everything else that was running in it — start them again with: skein \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/place/argv.rs:421"]
+line = "\"export HOME={} SKEIN_BOX={} PATH={} && cd {} && {script}\","
+cited_by = ["docs/threat-model.md"]
 
 ["src/place/record.rs:131"]
 line = "/// `CAP_SYS_ADMIN` in its own user namespace, so it can mount over its view of `/proc` and answer"
