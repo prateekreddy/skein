@@ -93,7 +93,10 @@ export function register(on: On): void {
   on('command.run', { command: 'skein-rule-review' }, async $ => {
     const now = await current($)
     if (now.rules.every(r => r.state !== 'active')) return { text: 'no standing rules are recorded for this box, so there is nothing to review.' }
-    void $.prompt.submit({ text: reviewPrompt(now) }).catch(() => {})
+    // Not from this hook: a submit here would wait on the turn the command is holding, and the
+    // engine refuses it. A timer runs after the command has answered, as wake.ts's tick does.
+    const prompt = reviewPrompt(now)
+    $.clock.after(0, () => void $.prompt.submit({ text: prompt }).catch(() => {}))
 
     return { text: 'asked the agent to review the standing rules: it changes its own and asks you about yours.' }
   })

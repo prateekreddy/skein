@@ -112,6 +112,7 @@ function records(w: World, path: string): Record<string, unknown>[] {
 // id, `listed` lost "(a-".
 test('/skein-rule records a rule in the box log, lists it with its id, and the next compaction keeps it', async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
   compactor(on)
 
   await start($)
@@ -142,6 +143,7 @@ test('/skein-rule records a rule in the box log, lists it with its id, and the n
 // forged o-9 was listed.
 test("nothing in the box's own log changes a rule the owner set", async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
   compactor(on)
   w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never force-push', at: '2026-12-01T00:00:00Z' }))
   w.files.set(
@@ -160,6 +162,7 @@ test("nothing in the box's own log changes a rule the owner set", async ($, on) 
 // last record was a `retract`, not a `propose`.
 test("change_rule changes the box's own rules at once and asks the owner about theirs", async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
   const owner = line({ op: 'add', id: 'o-1', text: 'never push on Fridays', at: 't0' })
   w.files.set(OWNER_RULES, owner)
   w.files.set(
@@ -191,6 +194,7 @@ test("change_rule changes the box's own rules at once and asks the owner about t
 // Watched: with the scope ignored, the repo-wide rule was added as the box's own and listed.
 test('a rule for every box of the repo is asked of the owner, and the compaction says it waits', async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
+  mock.clock(on, { now: NOW })
   compactor(on)
 
   await start($)
@@ -208,6 +212,7 @@ test('a rule for every box of the repo is asked of the owner, and the compaction
 // src/box_rules.rs `legacy_records` does not give them.
 test('a rules file from before the logs is imported once, as rules set in the box', async ($, on) => {
   const w = world(on)
+  mock.clock(on, { now: NOW })
   w.files.set(RULES, '- never push to main\n\n- ask before deleting a branch\n')
 
   await start($)
@@ -225,12 +230,15 @@ test('a rules file from before the logs is imported once, as rules set in the bo
 // Watched: with the command returning before `$.prompt.submit`, `prompts` was empty.
 test('/skein-rule-review asks the agent to review the rules, with every active one in front of it', async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
+  const clock = mock.clock(on, { now: NOW })
   w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push to main', at: 't0' }))
 
   await start($)
   const said = await $.command.run({ command: 'skein-rule-review', ...TYPED })
 
   expect(said.text).toContain('asked the agent')
+  // Submitted after the command has answered, as a turn of its own.
+  await clock.advance(1)
   expect(w.prompts).toHaveLength(1)
   expect(w.prompts[0]).toContain('change_rule')
   expect(w.prompts[0]).toContain('- never push to main (o-1, set by the owner)')
