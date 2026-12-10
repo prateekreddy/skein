@@ -1661,8 +1661,9 @@ function submitAddRepo() {
   // host clones with the token chosen and saves it only if that clone worked.
   const share = document.getElementById("ar-tokwhich").value;
   const token = share ? "" : (document.getElementById("ar-token").value || "").trim();
+  // A stored token is reused by its credential id, never pasted again (SKEIN-1599).
   const body = { source: src };
-  if (share) body.share = share;
+  if (share) body.credential = share;
   else if (token) body.token = token;
   fetch("/api/repos", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) })
     .then(async r => { if (!r.ok) throw await refused(r); return r.json(); })

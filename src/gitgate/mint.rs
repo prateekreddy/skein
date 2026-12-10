@@ -66,7 +66,7 @@ pub fn jwt_claim(app_id: &str, now: i64) -> String {
 /// Shelling out rather than adding an RSA crate, for the same reason as [`b64url`]: this is one
 /// `dgst` invocation, and openssl is on every machine skein runs on. The key is read by openssl
 /// directly and never passes through skein's memory or a command line.
-fn sign_jwt(claim: &str, key_path: &str) -> Result<Secret, String> {
+pub(super) fn sign_jwt(claim: &str, key_path: &str) -> Result<Secret, String> {
     use std::io::Write;
     let mut child = Command::new("openssl")
         .args(["dgst", "-sha256", "-sign", key_path, "-binary"])

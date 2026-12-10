@@ -5,50 +5,37 @@ use super::*;
 
 // ───────────────────────────── stored fine-grained PATs ─────────────────────────────
 
-/// A fine-grained PAT its owner minted by hand: for **one** repository, unless they chose to share it.
+/// One credential of a GitHub identity ([`Identity`]): a token its owner minted by hand, or the
+/// GitHub App, and **the repositories it is ticked for** — the ones skein may hand it out for.
 ///
 /// The alternative to the App, for someone who would rather not install one across their account at
-/// all: a token they created themselves, scoped in GitHub's own UI to the repositories they chose.
-/// The token *is* the scope, whatever skein stores it for: one made for "All repositories", or a
-/// classic token, can push wherever GitHub lets it — which is why skein asks ([`reach_beyond`]).
+/// all, or cannot (a work organisation): a token they created themselves, scoped in GitHub's own UI
+/// to the repositories they chose. The token *is* the scope, whatever skein ticks it for: one made
+/// for "All repositories", or a classic token, can push wherever GitHub lets it — which is why
+/// skein asks ([`reach_beyond`]).
 ///
-/// **One repository per token, unless the person shares it on purpose — and sharing has a cost that
-/// is stated before it is made.** A token that reaches several repositories hands every one of them
-/// to whichever box receives it: the credential helper offers it only when git asks about the box's
-/// own repo, but the helper runs *inside* the box as the same uid as the agent, so anything it can
-/// read the agent can read. A helper routes; it cannot contain. So a box of `owner/a` holding a
-/// token shared with `owner/b` can push to `owner/b`, and nothing skein does inside the box changes
-/// that.
+/// **Ticks, not one repository per token** (the owner, 2026-12-09, decision D). Until then a stored
+/// token covered exactly one repository unless the person "shared" it, and a token already covering
+/// a repository could not be reused for it without being pasted again — so the owner minted a new
+/// token per repository. Now a token is entered once and ticked for every repository skein may use
+/// it for, at any time. What did not change, and is why the ticks are kept at all:
 ///
-/// Until 2026-09-29 that was the whole rule: exactly one repository, refused otherwise. The owner
-/// decided then (SKEIN-1231: "Allow sharing, with a warning") that a person may reuse one token for
-/// several repositories, provided they do it deliberately and are told the cost first. What that
-/// means in the code:
+/// * **A token wider than its ticks is never handed out for an unticked repository.** The
+///   credential helper offers it only when git asks about a ticked repository, and [`covers`] is
+///   the check at the last point before a token is placed in a box, read from the file every time,
+///   so a hand-edited file is held to the same rule as the cockpit.
+/// * **Every box that holds it can still push wherever GitHub lets it.** The helper runs *inside*
+///   the box as the agent's uid, so anything it can read the agent can read: a box of `owner/a`
+///   holding a token ticked for `owner/a` and `owner/b` can push to both. The owner accepted that
+///   (decision D: "a token wider than its ticked repos is acceptable"); the cockpit says it.
 ///
-/// * **Sharing is the only way to a multi-repo entry.** It happens when a repo is added and the
-///   person picks "use the token another repo has", or when an existing repo's card is pointed at
-///   another repo's token ([`join_share`], SKEIN-1241, which amended "only when adding"). Either
-///   way the page says, before they confirm, that the boxes of every repo sharing it can push to
-///   all of them, and GitHub must say the token can push to the repository joining before the
-///   share is saved ([`check_token`]). The entry is then marked [`WriteCredential::shared`].
-/// * **Anything else still covers exactly one.** [`set_write_credential`] refuses a list of several,
-///   and an entry naming several that is not marked shared — a hand edit, or a file from before
-///   sharing existed — is listed with its problem and never used.
-/// * **Leaving a share takes only that repository's coverage.** Removing a repo, or storing a token
-///   for one repo alone ([`store_repo_token`]), drops it from the shared entry; the token file stays
-///   for as long as any repository is left on it.
+/// The ticks are a **claim**, not the enforcement: GitHub enforces what the token can reach. So the
+/// claim is checked against GitHub both ways. A tick added by reusing a stored token is saved only
+/// once GitHub says the token can push to that repository ([`check_token`]). What else it can push
+/// to is asked when it is saved and on the twenty-minute tick ([`reach_beyond`], [`recheck_reach`]),
+/// kept as [`WriteCredential::reaches_more`] and shown on its cards — warned about, not refused.
 ///
-/// The repository names here are a **claim**, not the enforcement. GitHub enforces what the token
-/// can reach; this is only how skein knows which repo to hand it to. A claim naming a repo the token
-/// cannot reach costs a token that does not work there. A claim narrower than the token costs one
-/// that works too well: the credential helper offers it to git for the claimed repos alone, but the
-/// box's `gh` shim exports it for every call and anything in the box can read its file, so every
-/// box holding it can push wherever GitHub lets it. So the claim is checked against GitHub both
-/// ways. A share is saved only once GitHub says the token can push to the repository joining
-/// ([`check_token`]). What else it can push to is asked when it is saved and on the
-/// twenty-minute tick ([`reach_beyond`], [`recheck_reach`]), kept as
-/// [`WriteCredential::reaches_more`] and shown on its cards — warned about, not refused, since
-/// its boxes push with it today.
+/// [`covers`]: WriteCredential::covers
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WriteCredential {
     #[serde(default)]
@@ -56,14 +43,19 @@ pub struct WriteCredential {
     /// What its owner calls it, for the cockpit. Never used as a path.
     #[serde(default)]
     pub label: String,
-    /// `owner/name`, each. One, unless [`WriteCredential::shared`] says the person chose more.
+    /// The repositories it is ticked for, `owner/name` each: the only ones skein hands it out for.
     #[serde(default)]
     pub repos: Vec<String>,
-    /// The person shared this token with another repository on purpose, from the add dialog or a
-    /// repo card, having been told what that lets each repo's boxes do. The only thing that lets
-    /// `repos` hold more than one. Absent in every file written before sharing existed, which reads
-    /// as `false`.
+    /// What it is: the App, a fine-grained token or a classic one ([`token_kind`]).
+    #[serde(default)]
+    pub kind: CredentialKind,
+    /// The read-only token (`github-read-token`): placed for reading, never handed out to push.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_only: bool,
+    /// More than one repository is ticked. Derived, never written: in `github-pats.json` it was
+    /// the mark of a token shared on purpose, the one way to more than one repository then, and
+    /// it is read from there by the migration only.
+    #[serde(default, skip_serializing)]
     pub shared: bool,
     /// Saved while GitHub could not be asked whether this token can push (SKEIN-1239), and why not
     /// — the network's words or GitHub's, never the token. Empty once a check has answered: the
@@ -117,23 +109,16 @@ impl WriteCredential {
 
     /// Why this credential must not be handed to a box, or `None` if it may be.
     ///
-    /// Checked when read and not only when written, because `github-pats.json` is an ordinary file
-    /// on the host: it can be hand-edited, and a credential naming three repos would otherwise be
-    /// refused at the form and accepted by the code that actually places tokens.
+    /// Checked when read and not only when written, because `identities.json` is an ordinary file
+    /// on the host: it can be hand-edited, and an entry the form would refuse must not be accepted
+    /// by the code that actually places tokens. Several ticks are not a problem (2026-12-09); none
+    /// is, since there is then nothing it may be handed out for.
     pub fn problem(&self) -> Option<String> {
         if !valid_credential_id(&self.id) {
             return Some(format!("{:?} is not a credential id", self.id));
         }
-        match (self.repos.len(), self.shared) {
-            (0, _) => return Some("names no repository".into()),
-            (1, _) | (_, true) => {}
-            (n, false) => {
-                return Some(format!(
-                    "names {n} repositories without having been shared; a stored token covers \
-                     one repository unless its owner shares it, because every box that gets it can \
-                     write all {n}"
-                ))
-            }
+        if self.repos.is_empty() {
+            return Some("is ticked for no repository".into());
         }
         self.repos
             .iter()
@@ -141,31 +126,29 @@ impl WriteCredential {
             .map(|bad| format!("{bad:?} is not a repository"))
     }
 
-    /// The first repository this token covers — the only one unless it is shared — or empty if it
-    /// is not usable.
+    /// The first repository this token is ticked for, or empty if it is not usable.
     pub fn repo(&self) -> &str {
         match self.problem() {
-            None => &self.repos[0],
+            None => self.repos.first().map(String::as_str).unwrap_or_default(),
             Some(_) => "",
         }
     }
 
-    /// May this credential be handed to a box of `slug`? Only when it is usable and names it.
+    /// May this credential be handed to a box of `slug`? Only when it is a usable write token and
+    /// `slug` is ticked on it.
     pub fn covers(&self, slug: &str) -> bool {
-        self.problem().is_none() && self.repos.iter().any(|r| same_repo(r, slug))
+        is_write_token(self)
+            && self.problem().is_none()
+            && self.repos.iter().any(|r| same_repo(r, slug))
     }
-}
-
-fn credentials_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("github-pats.json")
 }
 
 /// The token file for one credential — 0600, and never in the JSON above.
 ///
-/// Same split, and the same reason, as [`crate::tracking::connection_token_path`]: `github-pats.json` is read
+/// Same split, and the same reason, as [`crate::tracking::connection_token_path`]: `identities.json` is read
 /// by the settings screen, so a token in it would be handed to every browser tab that opens Settings.
 /// The cockpit only ever learns *whether* one is set.
-fn credential_token_path(id: &str) -> std::path::PathBuf {
+pub(super) fn credential_token_path(id: &str) -> std::path::PathBuf {
     crate::config::skein_home().join("github-pats").join(id)
 }
 
@@ -180,7 +163,7 @@ pub fn valid_credential_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// Every stored credential, without their tokens.
+/// Every stored write token, across every identity, without the tokens themselves.
 ///
 /// Unusable ones are returned too, so the cockpit can say *why* a repo has no token rather than
 /// showing a list that silently omits the entry someone is looking at.
@@ -190,16 +173,16 @@ pub fn valid_credential_id(id: &str) -> bool {
 /// through [`crate::util::update_json`], which refuses rather than replacing a list it could not
 /// read (SKEIN-359).
 pub fn write_credentials() -> Vec<WriteCredential> {
-    match crate::util::read_json_or_why::<Vec<WriteCredential>>(&credentials_path()) {
-        Ok(found) => found.unwrap_or_default(),
+    match load_identities() {
+        Ok(found) => flat_write_tokens(&found),
         Err(why) => {
             static TOLD: std::sync::Once = std::sync::Once::new();
             TOLD.call_once(|| {
                 eprintln!(
-                    "skein: cannot read your stored GitHub tokens ({why}) — Settings will show \
-                     none, no box will be given one, and skein will refuse to write over that \
+                    "skein: cannot read your GitHub identities ({why}) — Settings will show \
+                     no token, no box will be given one, and skein will refuse to write over that \
                      file. The tokens themselves are in `github-pats/` and are untouched; fix or \
-                     move `github-pats.json`."
+                     move `identities.json`."
                 );
             });
             Vec::new()
@@ -214,14 +197,14 @@ pub fn credential_has_token(id: &str) -> bool {
 
 /// The credential for `slug`, if one is stored and usable.
 ///
-/// First match wins, in the order its owner arranged them. A repo named twice is a preference, not
-/// a conflict — both tokens write the same one repo, so either answer is correct.
+/// First match wins, in the order its owner arranged them: identity by identity, and in each in
+/// the order of its credentials. A repo ticked on two tokens is a preference, not a conflict — both
+/// write it, so either answer is correct.
 pub fn credential_for(slug: &str) -> Option<(WriteCredential, Secret)> {
     write_credentials().into_iter().find_map(|c| {
-        // A credential with a problem is skipped rather than used. This is the check that actually
-        // holds: the form refuses a multi-repo entry and only a share from the add dialog makes
-        // one, but the file behind it can be hand-edited, and this is the last point before a token
-        // is placed inside a box.
+        // A credential is handed out for exactly the repositories ticked on it, and one with a
+        // problem for none. This is the check that actually holds: the file behind it can be
+        // hand-edited, and this is the last point before a token is placed inside a box.
         if !c.covers(slug) {
             return None;
         }
@@ -260,19 +243,22 @@ pub fn any_user_pat() -> Option<Secret> {
     })
 }
 
-/// Store or replace a credential's description. Its token is set separately.
+/// Store or replace a credential's description and its ticks — the repositories it may be used
+/// for, any number of them, changed at any time (decision D, 2026-12-09). Its token is set
+/// separately. An entry that already exists keeps what GitHub was last measured to say about it,
+/// less the repositories now ticked, which are no longer reach beyond its ticks.
 ///
-/// **Read-modify-write over the whole list, so it is done under the list's own lock and refuses on
-/// a file it could not read** ([`crate::util::update_json`], SKEIN-359). Both halves were missing.
-/// There was no lock at all, so two credentials stored from two cockpit tabs was last-write-wins
-/// and one of them simply never happened; and the read answered "no credentials" for a file that
-/// was merely unparseable, so storing one credential over a corrupt `github-pats.json` deleted the
-/// description of every other one. That is not a cosmetic loss: the tokens live in `github-pats/`
-/// keyed by id, and an entry that is gone from this file is a token skein can no longer match to a
+/// **Read-modify-write over the whole list, so it is done under the file's own lock and refuses on
+/// a file it could not read** ([`crate::util::update_json`], SKEIN-359). Both halves were missing
+/// once. There was no lock at all, so two credentials stored from two cockpit tabs was
+/// last-write-wins and one of them simply never happened; and the read answered "no credentials"
+/// for a file that was merely unparseable, so storing one credential over a corrupt list deleted
+/// the description of every other one. That is not a cosmetic loss: the tokens live in
+/// `github-pats/` keyed by id, and an entry that is gone is a token skein can no longer match to a
 /// repository — a live secret on disk that nothing will ever use again or name to the person who
 /// put it there.
 pub fn set_write_credential(id: &str, label: &str, repos: &[String]) -> Result<(), String> {
-    if !valid_credential_id(id) {
+    if !valid_credential_id(id) || [APP_CREDENTIAL_ID, READ_CREDENTIAL_ID].contains(&id) {
         return Err(format!(
             "{id:?} is not a credential id (lowercase letters, digits and dashes)"
         ));
@@ -283,30 +269,20 @@ pub fn set_write_credential(id: &str, label: &str, repos: &[String]) -> Result<(
         repos: repos.to_vec(),
         ..Default::default()
     };
-    if next.repos.len() > 1 {
-        return Err(format!(
-            "this token names {} repositories; a token stored here covers exactly one. To use one \
-             token for several, add each further repo with \"use the token another repo has\", \
-             which says what sharing lets their boxes do before it is saved",
-            next.repos.len()
-        ));
-    }
     if let Some(why) = next.problem() {
         return Err(format!("this token {why}"));
     }
-    crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
-        // Writing over a shared entry would take the token away from every other repo on it, with
-        // nothing on their cards to say so (SKEIN-1231).
-        if let Some(sharing) = all.iter().find(|c| c.id == id && c.repos.len() > 1) {
-            return Err(format!(
-                "{id} is the token {} share, and replacing it here would take it from all but one \
-                 of them. Replace it for all of them from any of their cards, or use a token for \
-                 one repo alone from that repo's card",
-                sharing.repos.join(", ")
-            ));
+    update_credentials(|all: &mut Vec<WriteCredential>| {
+        match all.iter_mut().find(|c| c.id == id) {
+            Some(c) => {
+                c.label = next.label;
+                c.repos = next.repos;
+                let ticked = c.repos.clone();
+                c.reaches_more
+                    .retain(|r| !ticked.iter().any(|t| same_repo(t, r)));
+            }
+            None => all.push(next),
         }
-        all.retain(|c| c.id != id);
-        all.push(next);
         Ok(())
     })
 }
@@ -352,7 +328,7 @@ fn store_repo_token_marked(slug: &str, token: &str, checked: &Checked) -> Result
     }
     let own = repo_credential_id(slug);
     let mut emptied = Vec::new();
-    let id = crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
+    let id = update_credentials(|all: &mut Vec<WriteCredential>| {
         emptied = leave_shares(all, slug);
         let taken = |id: &str| {
             all.iter()
@@ -383,6 +359,7 @@ fn store_repo_token_marked(slug: &str, token: &str, checked: &Checked) -> Result
     })?;
     forget_tokens(&emptied);
     set_credential_token(&id, token)?;
+    record_repo_identity(slug, &id);
     Ok(id)
 }
 
@@ -481,7 +458,7 @@ pub fn share_credential(id: &str, slug: &str) -> Result<(), String> {
     if !slug_is_nameable(slug) {
         return Err(format!("{slug:?} is not a repository"));
     }
-    crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
+    update_credentials(|all: &mut Vec<WriteCredential>| {
         let Some(c) = all.iter_mut().find(|c| c.id == id) else {
             return Err(format!("there is no stored token called {id:?} any more"));
         };
@@ -499,10 +476,7 @@ pub fn share_credential(id: &str, slug: &str) -> Result<(), String> {
 /// taken off; the token stays for the repositories still on it (SKEIN-1231). A token `slug` holds
 /// alone is left as it always was: removing a repo does not forget its token.
 pub fn release_shared_coverage(slug: &str) -> Result<(), String> {
-    let emptied =
-        crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
-            Ok(leave_shares(all, slug))
-        })?;
+    let emptied = update_credentials(|all: &mut Vec<WriteCredential>| Ok(leave_shares(all, slug)))?;
     forget_tokens(&emptied);
     Ok(())
 }
@@ -527,7 +501,7 @@ pub fn join_share(id: &str, slug: &str) -> Result<(), String> {
     }
     drop(shareable_token(id, slug)?);
     let mut emptied = Vec::new();
-    crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
+    update_credentials(|all: &mut Vec<WriteCredential>| {
         if !all.iter().any(|c| c.id == id) {
             return Err(format!("there is no stored token called {id:?} any more"));
         }
@@ -550,6 +524,7 @@ pub fn join_share(id: &str, slug: &str) -> Result<(), String> {
         Ok(())
     })?;
     forget_tokens(&emptied);
+    record_repo_identity(slug, id);
     Ok(())
 }
 
@@ -720,10 +695,7 @@ pub fn reach_beyond(token: &Secret, claimed: &[String]) -> Reach {
         complete: true,
         ..Reach::default()
     };
-    if ["ghp_", "gho_"]
-        .iter()
-        .any(|p| token.expose().starts_with(p))
-    {
+    if token_kind(token, false) == CredentialKind::Classic {
         reach.all = true;
         return reach;
     }
@@ -820,37 +792,36 @@ pub fn recheck_reach() -> Vec<String> {
             continue;
         }
         let mut now = None;
-        let wrote =
-            crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
-                let same = asked_about.is_some() && written(&path) == asked_about;
-                if let Some(entry) = all.iter_mut().find(|e| e.id == c.id).filter(|_| same) {
-                    let before = (entry.reaches_all, entry.reaches_more.clone());
-                    let found = reach
-                        .more
-                        .iter()
-                        .filter(|r| !entry.repos.iter().any(|own| same_repo(own, r)));
-                    match reach.complete || reach.all {
-                        true => {
-                            entry.reaches_all = reach.all;
-                            entry.reaches_more = match reach.all {
-                                true => Vec::new(),
-                                false => found.cloned().collect(),
-                            };
-                        }
-                        false => {
-                            for r in found {
-                                if !entry.reaches_more.iter().any(|m| same_repo(m, r)) {
-                                    entry.reaches_more.push(r.clone());
-                                }
+        let wrote = update_credentials(|all: &mut Vec<WriteCredential>| {
+            let same = asked_about.is_some() && written(&path) == asked_about;
+            if let Some(entry) = all.iter_mut().find(|e| e.id == c.id).filter(|_| same) {
+                let before = (entry.reaches_all, entry.reaches_more.clone());
+                let found = reach
+                    .more
+                    .iter()
+                    .filter(|r| !entry.repos.iter().any(|own| same_repo(own, r)));
+                match reach.complete || reach.all {
+                    true => {
+                        entry.reaches_all = reach.all;
+                        entry.reaches_more = match reach.all {
+                            true => Vec::new(),
+                            false => found.cloned().collect(),
+                        };
+                    }
+                    false => {
+                        for r in found {
+                            if !entry.reaches_more.iter().any(|m| same_repo(m, r)) {
+                                entry.reaches_more.push(r.clone());
                             }
                         }
                     }
-                    if (entry.reaches_all, entry.reaches_more.clone()) != before {
-                        now = entry.reach_warning();
-                    }
                 }
-                Ok(())
-            });
+                if (entry.reaches_all, entry.reaches_more.clone()) != before {
+                    now = entry.reach_warning();
+                }
+            }
+            Ok(())
+        });
         match wrote {
             Err(why) => said.push(format!("the token {} uses: {why}", repos_phrase(&c.repos))),
             Ok(()) => said.extend(now),
@@ -953,7 +924,7 @@ pub fn replace_token_checked(id: &str, token: &str) -> Result<String, String> {
 /// or "" — and forget any earlier `turned_down`, which was about the token being replaced. Written
 /// before the token, so a new token never sits behind an older "checked".
 pub fn mark_checked(id: &str, checked: &Checked) -> Result<(), String> {
-    crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
+    update_credentials(|all: &mut Vec<WriteCredential>| {
         if let Some(c) = all.iter_mut().find(|c| c.id == id) {
             c.unchecked = checked.unchecked.clone();
             c.cannot_read = checked.cannot_read.clone();
@@ -1006,28 +977,27 @@ pub fn recheck_unchecked() -> Vec<String> {
         };
         let cannot_read = answers.cannot_read.join("; ");
         let all_answered = answers.turned_down.is_empty() && answers.not_asked.is_empty();
-        let wrote =
-            crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
-                // Told by when the file was written and what the entry still says, rather than by
-                // comparing tokens, so the bytes never leave their type here.
-                let same = asked_about.is_some() && written(&path) == asked_about;
-                if let Some(entry) = all
-                    .iter_mut()
-                    .find(|e| {
-                        e.id == c.id && e.unchecked == c.unchecked && e.cannot_read == c.cannot_read
-                    })
-                    .filter(|_| same)
-                {
-                    if was_unchecked {
-                        entry.unchecked = unchecked.clone();
-                        entry.turned_down = turned_down.clone();
-                        entry.cannot_read = cannot_read.clone();
-                    } else if all_answered {
-                        entry.cannot_read = cannot_read.clone();
-                    }
+        let wrote = update_credentials(|all: &mut Vec<WriteCredential>| {
+            // Told by when the file was written and what the entry still says, rather than by
+            // comparing tokens, so the bytes never leave their type here.
+            let same = asked_about.is_some() && written(&path) == asked_about;
+            if let Some(entry) = all
+                .iter_mut()
+                .find(|e| {
+                    e.id == c.id && e.unchecked == c.unchecked && e.cannot_read == c.cannot_read
+                })
+                .filter(|_| same)
+            {
+                if was_unchecked {
+                    entry.unchecked = unchecked.clone();
+                    entry.turned_down = turned_down.clone();
+                    entry.cannot_read = cannot_read.clone();
+                } else if all_answered {
+                    entry.cannot_read = cannot_read.clone();
                 }
-                Ok(())
-            });
+            }
+            Ok(())
+        });
         if let Err(why) = wrote {
             said.push(format!("the token {} uses: {why}", repos_phrase(&c.repos)));
         } else if was_unchecked && !turned_down.is_empty() {
@@ -1056,7 +1026,23 @@ pub fn set_credential_token(id: &str, token: &str) -> Result<(), String> {
     }
     let dir = crate::config::skein_home().join("github-pats");
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    crate::secret::write(&path, &Secret::new(token))
+    let token = Secret::new(token);
+    crate::secret::write(&path, &token)?;
+    // What kind of token it is, read off the token and recorded beside its ticks. Only an entry
+    // that exists is touched, so a token written before its description stays without one.
+    let kind = token_kind(&token, false);
+    let known = write_credentials()
+        .iter()
+        .any(|c| c.id == id && c.kind != kind);
+    match known {
+        false => Ok(()),
+        true => update_credentials(|all: &mut Vec<WriteCredential>| {
+            if let Some(c) = all.iter_mut().find(|c| c.id == id) {
+                c.kind = kind;
+            }
+            Ok(())
+        }),
+    }
 }
 
 /// Forget a credential entirely — its description and its token.
@@ -1074,7 +1060,7 @@ pub fn remove_write_credential(id: &str) -> Result<(), String> {
         return Err(format!("not a credential id: {id:?}"));
     }
     let _ = set_credential_token(id, "");
-    crate::util::update_json(&credentials_path(), |all: &mut Vec<WriteCredential>| {
+    update_credentials(|all: &mut Vec<WriteCredential>| {
         all.retain(|c| c.id != id);
         Ok(())
     })
@@ -1216,10 +1202,12 @@ pub fn set_read_pat(token: &str) -> Result<(), String> {
     let path = home.join("github-read-token");
     let token = token.trim();
     if token.is_empty() {
-        return crate::secret::forget(&path);
+        crate::secret::forget(&path)?;
+        return note_read_token(false);
     }
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-    crate::secret::write(&path, &Secret::new(token))
+    crate::secret::write(&path, &Secret::new(token))?;
+    note_read_token(true)
 }
 
 // ───────────────────────────── which of your credentials reaches a repository ─────────────────────────────
@@ -1611,67 +1599,79 @@ mod tests {
         );
     }
 
+    /// **A token is handed out for exactly its ticked repositories, hand-edited file included**
+    /// (SKEIN-1599, decision D). What replaced "one repository per token unless shared": a token is
+    /// entered once and ticked for as many repositories as the owner chooses, and the ticks are
+    /// the rule — at the form, and at the point a token is placed, read from whatever the file says.
+    ///
+    /// What fails it: `covers` reading anything but the ticks — ignoring them hands the token out
+    /// for `a/three`, which is not ticked; `problem()` refusing several ticks again fails the first
+    /// `credential_for`; and `set_write_credential` no longer replacing ticks fails the narrowing.
     #[test]
-    fn a_token_pasted_for_more_than_one_repo_is_refused_outright() {
-        // What stays forbidden after sharing was allowed (SKEIN-1231, 2026-09-29): a token STORED
-        // for several repositories at once. A token covering three repos hands all three to
-        // whichever box receives it — the helper offers it for one, but the helper runs inside the
-        // box as the agent's own uid, so anything it can read the agent can read. The one way to a
-        // multi-repo entry is a share from the add dialog, which states that cost first.
-        //
-        // What fails it: dropping the `repos.len() > 1` refusal in `set_write_credential`. The entry
-        // is then still refused, by `problem()`, but in words that never tell the person sharing
-        // exists — the first assertion, on the refusal's wording, is the one that fails.
-        let (_lock, _home, _env) = fresh_home();
-        let why = set_write_credential("three", "", &["a/one".into(), "a/two".into()]).unwrap_err();
-        assert!(
-            why.contains("covers exactly one") && why.contains("use the token another repo has"),
-            "{why}"
-        );
-        assert!(
-            write_credentials().is_empty(),
-            "it must not have been stored"
-        );
-
-        assert!(
-            set_write_credential("none", "", &[]).is_err(),
-            "a credential naming no repository is not a credential"
-        );
-    }
-
-    #[test]
-    fn a_multi_repo_credential_hand_edited_into_the_file_is_still_never_used() {
-        // The check that actually holds. `github-pats.json` is an ordinary host file: refusing this
-        // only at the form would leave the code that places tokens accepting what the form rejects.
-        // An entry naming several repositories is used only when it is marked `shared`, which only
-        // the add dialog's share writes (SKEIN-1231) — so an unmarked one, a hand edit or a file
-        // from before sharing existed, is still refused. What fails it: `problem()` accepting any
-        // length again, or ignoring the marker.
+    fn a_token_is_handed_out_for_exactly_its_ticked_repos_hand_edited_file_included() {
         let (_lock, home, _env) = fresh_home();
-        std::fs::write(
-            home.join("github-pats.json"),
-            r#"[{"id":"wide","label":"","repos":["a/one","a/two"]}]"#,
-        )
-        .unwrap();
-        set_credential_token("wide", "skein-test-t").unwrap();
+        set_write_credential("two", "", &["a/one".into(), "a/two".into()])
+            .expect("a token ticked for two repositories was refused");
+        set_credential_token("two", "skein-test-two").unwrap();
+        for slug in ["a/one", "A/Two"] {
+            let (c, token) =
+                credential_for(slug).unwrap_or_else(|| panic!("not handed out for ticked {slug}"));
+            assert_eq!((c.id.as_str(), token.expose()), ("two", "skein-test-two"));
+        }
+        assert!(
+            credential_for("a/three").is_none(),
+            "handed out for a repository that is not ticked"
+        );
+        assert!(can_issue_write_tokens() && any_user_pat().is_some());
 
+        // Ticks change at any time, and the token goes with them.
+        set_write_credential("two", "", &["a/two".into()]).unwrap();
         assert!(
             credential_for("a/one").is_none(),
-            "a hand-edited multi-repo token was handed out anyway"
+            "an unticked repo kept the token"
         );
-        assert!(credential_for("a/two").is_none());
+        assert!(credential_for("a/two").is_some());
+
+        // A hand edit is held to the same rule: three ticks, a token for each, nothing else.
+        let identities = home.join("identities.json");
+        std::fs::write(
+            &identities,
+            r#"{"identities":[{"id":"me","name":"me","credentials":[
+                {"id":"wide","label":"","repos":["b/one","b/two","b/three"]}]}]}"#,
+        )
+        .unwrap();
+        set_credential_token("wide", "skein-test-wide").unwrap();
+        for slug in ["b/one", "b/two", "b/three"] {
+            assert!(
+                credential_for(slug).is_some(),
+                "hand-edited tick {slug} not honoured"
+            );
+        }
+        assert!(credential_for("b/four").is_none());
         assert!(
-            any_user_pat().is_none(),
-            "nor lent out as the person's own PAT"
+            credential_for("a/two").is_none(),
+            "the file is what is read"
         );
-        assert!(
-            !can_issue_write_tokens(),
-            "and it must not count as a way to issue tokens, or boxes scope with nothing to push with"
-        );
-        // Still listed, so the cockpit can say why rather than silently omitting it.
+
+        // And an entry that ticks nothing, or something that is not a repository, is listed with
+        // its problem and never used.
+        std::fs::write(
+            &identities,
+            r#"{"identities":[{"id":"me","name":"me","credentials":[
+                {"id":"wide","label":"","repos":[]},
+                {"id":"bad","label":"","repos":["../../etc"]}]}]}"#,
+        )
+        .unwrap();
+        set_credential_token("bad", "skein-test-bad").unwrap();
+        assert!(credential_for("b/one").is_none() && any_user_pat().is_none());
+        assert!(!can_issue_write_tokens());
         let listed = write_credentials();
-        assert_eq!(listed.len(), 1);
-        assert!(listed[0].problem().is_some());
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|c| c.problem().is_some()));
+        assert!(
+            set_write_credential("none", "", &[]).is_err(),
+            "a write token ticked for nothing was stored as one"
+        );
     }
 
     /// **A token shared on purpose covers every repository on it** (SKEIN-1231), from the one file
@@ -1768,14 +1768,10 @@ mod tests {
         );
         assert!(!c.shared);
 
-        // Writing over a shared entry through the card's ordinary route is refused, not obeyed.
+        // Ticking another repository on it later keeps the token for the ones already ticked.
         share_credential(&shared, "a/three").unwrap();
-        let why = set_write_credential(&shared, "", &["a/two".into()]).unwrap_err();
-        assert!(why.contains("a/two, a/three"), "{why}");
-        assert!(
-            credential_for("a/three").is_some(),
-            "the refused write took a/three's token"
-        );
+        let (c, _) = credential_for("a/three").expect("a/three was not ticked");
+        assert_eq!(c.repos, ["a/two", "a/three"]);
     }
 
     /// **A share is checked against GitHub first** (SKEIN-1231): only a token GitHub says can push
@@ -1910,7 +1906,7 @@ mod tests {
         set_write_credential("alpha", "one", &["a/one".into()]).unwrap();
         set_write_credential("beta", "two", &["b/two".into()]).unwrap();
         set_credential_token("alpha", "skein-test-alpha").unwrap();
-        let path = home.join("github-pats.json");
+        let path = home.join("identities.json");
 
         for corrupt in [&b""[..], &b"[{\"id\":\"alpha\""[..]] {
             std::fs::write(&path, corrupt).unwrap();
@@ -1918,7 +1914,7 @@ mod tests {
             let why = set_write_credential("gamma", "three", &["c/three".into()])
                 .expect_err("storing a credential over an unreadable list reported success");
             assert!(
-                why.contains("cannot read") && why.contains("github-pats.json"),
+                why.contains("cannot read") && why.contains("identities.json"),
                 "the refusal has to name the file and say it could not be read: {why}"
             );
             assert_eq!(
@@ -1941,7 +1937,8 @@ mod tests {
         // And it recovers the moment the file parses again — the entries were never destroyed.
         std::fs::write(
             &path,
-            b"[{\"id\":\"alpha\",\"label\":\"one\",\"repos\":[\"a/one\"]}]",
+            br#"{"identities":[{"id":"me","credentials":[
+                {"id":"alpha","label":"one","repos":["a/one"]}]}]}"#,
         )
         .unwrap();
         set_write_credential("gamma", "three", &["c/three".into()]).unwrap();

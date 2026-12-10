@@ -170,10 +170,15 @@ pub(super) struct AddRepoReq {
     /// that clone has worked (SKEIN-1231). Never echoed: no response or log carries it.
     #[serde(default)]
     token: String,
-    /// Or: the id of a stored credential to share with this repo as well — "use the token another
-    /// repo has". Checked for push access to this repo before the clone uses it, and saved as
-    /// coverage only after the clone works (SKEIN-1231). Wins over `token` when both are sent: the
-    /// page sends one, and a share is the choice that states its cost before it is made.
+    /// Or: the id of a stored credential to reuse for this repo — a token entered once, never
+    /// pasted again (SKEIN-1599). Checked for push access to this repo before the clone uses it,
+    /// and ticked for it only after the clone works. Wins over `token` when both are sent: the
+    /// page sends one, and reuse is the choice that states its cost before it is made.
+    #[serde(default)]
+    credential: String,
+    /// What `credential` was called before identities (SKEIN-1231's "share"), still read so a
+    /// page loaded before the upgrade adds its repo rather than adding it with no token. Ignored
+    /// when `credential` is sent.
     #[serde(default)]
     share: String,
 }
@@ -215,7 +220,10 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
     // warned that such a repo cannot push, and pressed Add anyway.
     let source = r.source.trim().to_string();
     let token = r.token.trim().to_string();
-    let share = r.share.trim().to_string();
+    let share = match r.credential.trim() {
+        "" => r.share.trim().to_string(),
+        chosen => chosen.to_string(),
+    };
     let chose = !token.is_empty() || !share.is_empty();
     let token_note = match chose && skein::gitgate::slug_from_url(&source).is_none() {
         true => "no token was saved for it: this is not a GitHub repository, and skein files a \
@@ -231,7 +239,7 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
         let id = (!r.id.trim().is_empty()).then(|| r.id.trim().to_string());
         // `None`, always: the only way past the refusal above is not to have named a store.
         let chosen = match (share.is_empty(), token.is_empty()) {
-            (false, _) => skein::repos::AddToken::Share(&share),
+            (false, _) => skein::repos::AddToken::Credential(&share),
             (true, false) => skein::repos::AddToken::Paste(&token),
             (true, true) => skein::repos::AddToken::None,
         };

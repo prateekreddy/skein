@@ -1389,10 +1389,10 @@ mod tests {
         assert_eq!(status(Some(&grants())), "granted");
 
         // Fails if `shown_access` drops what GitHub said about the stored token.
-        let pats = home.join("github-pats.json");
+        let pats = home.join("identities.json");
         let kept = std::fs::read_to_string(&pats).unwrap();
         let mut described: serde_json::Value = serde_json::from_str(&kept).unwrap();
-        described[0]["turned_down"] = "401 Bad credentials".into();
+        described["identities"][0]["credentials"][0]["turned_down"] = "401 Bad credentials".into();
         std::fs::write(&pats, described.to_string()).unwrap();
         assert_eq!(status(Some(&grants())), "token_refused");
         std::fs::write(&pats, kept).unwrap();

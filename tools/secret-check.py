@@ -147,7 +147,7 @@ EXPOSED = {
     "waits for the owner (SKEIN-516)",
     "src/gitgate/credentials.rs::gh_login": "the remembered `gh` login copied into a fresh Secret "
     "per caller, because Secret has no Clone; it never becomes a String",
-    "src/gitgate/credentials.rs::reach_beyond": "read only to compare its first four bytes with "
+    "src/gitgate/identities.rs::token_kind": "read only to compare its first four bytes with "
     "the classic-token prefixes; nothing is copied, logged or passed on",
     "src/github.rs::git_config": "git's Basic credential for `github.com`, in curl's config fed over "
     "stdin like `config` above, so it never reaches argv",
