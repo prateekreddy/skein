@@ -207,6 +207,52 @@ never reaches the `env` and `nsenter` in front of it. `HOME`, `LD_*`, `BASH_ENV`
 `a_crossing_into_a_box_carries_its_sessions_tool_variables` (`tests/fleet_launch/environment.rs`)
 and `the_names_a_crossing_takes_from_the_session_are_every_export` (`src/place/crossing.rs`).
 
+**A crossing also carries where the box's git tokens, state and model scratch are, and how it
+reaches GitHub** (SKEIN-1644, SKEIN-1663). The launcher sets five names outside the session block,
+so `place::session_exports` did not read them and a crossing had none. The block now exports each
+again by name and with no value (`src/box-session.sh:4167`, `src/box-session.sh:4197`), which
+changes nothing for the session and puts the name in the list a crossing takes from the anchor:
+
+- `SKEIN_GIT_TOKENS` is the path of the directory the host places the box's tokens in, not a token.
+  The directory is bound read-only into the box (`src/box-session.sh:2436`), and git and `gh` read
+  the file on every call, as the next paragraph says. Without the name, git in a crossing into a
+  scoped box presented no token. An unscoped box's launcher never sets it, so its crossings have
+  none.
+- `NO_PROXY` and `no_proxy` name the GitHub hosts a scoped box reaches directly. Without them a
+  crossing kept skein-server's, and sent GitHub through the sandbox proxy, which never sees the
+  box's token.
+- `SKEIN_STATE` is the state directory only the host writes, bound read-only by the same line.
+  Without it `skein-job`, the hooks and the mailbox in a crossing had no directory to read.
+- `CLAUDE_CODE_TMPDIR` is where the box's agent keeps model scratch, under the box's own home.
+  Without it an agent run through a crossing used the `/tmp` path the launcher moved the session
+  off. A box whose launcher was passed no scratch path has no such name, and neither do its
+  crossings.
+
+Each value is a path or a host list the box's own session already holds, so a crossing gains
+nothing the box did not have. Each is read from the anchor's environment, which is the box's own
+process, so a box can arrange a different value. What that buys is a crossing that runs inside
+that same box with a path the box chose: `as_the_session_holds` hands the value to `export` as one
+word, and the `env` and `nsenter` in front of the hop read none of the five. What it does not buy
+is a write to the state directory, which stays read-only whatever the name says. But a program in
+the box that trusts `$SKEIN_STATE` trusts a name, in a crossing as in the session, and the name is
+only as good as the box that holds it.
+
+Three names the launcher exports are deliberately not taken this way, and the comment at
+`src/box-session.sh:4197` is where the reasons are kept. `PATH` is read and not carried, as the
+paragraph above says. `SKEIN_BOX` says which box a signal is filed under, so it has to be what
+skein recorded and not what a process in the box holds: `Place::wrap` sets it from the placement
+(`src/place/argv.rs:421`). `SKEIN_IN_BOX` is what `apiauth::off_switch_refused` reads, so
+`Place::enter` sets it on the `exec` itself (`src/place/argv.rs:189`), where it holds even when
+the anchor's environment cannot be read and a box that unset it in its own server changes nothing.
+`GH_TOKEN` is carried, by the other route: it is one of `place::session_decides`, in the paragraph
+on the scoped box's token above. Tests
+`git_in_a_crossing_into_a_scoped_box_presents_its_placed_token`,
+`a_crossing_into_a_box_has_its_sessions_state_directory`,
+`a_crossing_into_a_box_keeps_model_scratch_where_its_session_does` and
+`a_crossing_into_a_box_with_no_model_scratch_set_has_none` (`tests/fleet_launch/environment.rs`);
+`the_names_a_crossing_takes_from_the_session_are_every_export` (`src/place/crossing.rs`) pins the
+five in the list.
+
 **A box's own-repo token is read from its file on every call, never held in its environment**
 (SKEIN-1240, SKEIN-1332). The host rewrites the placed file the moment a key is replaced and removes
 it when one is forgotten or a share ends. git reads it through the credential helper, and a scoped
