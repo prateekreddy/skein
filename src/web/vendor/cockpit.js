@@ -1290,6 +1290,7 @@ const INBOX_KINDS = {
   "disk": "Disk",
   "setup": "Failed check",
   "permission": "Permission",
+  "rule": "Standing rule",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -1316,6 +1317,8 @@ function inboxItems(rows) {
     } else if (r.source === "permission" && !(r.id && r.permission && typeof r.permission === "object")) {
       // Nothing to echo back, so nothing an answer could be built from.
       continue;
+    } else if (r.source === "rule" && !(r.id && r.rule && typeof r.rule === "object")) {
+      continue;
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
@@ -1340,6 +1343,7 @@ function inboxItems(rows) {
       secs: r.waiting_secs === undefined ? null : r.waiting_secs,
       disk: r.disk || null,
       permission: r.source === "permission" ? r.permission : null,
+      rule: r.source === "rule" ? r.rule : null,
     });
   }
   return out;
@@ -1369,6 +1373,31 @@ function inboxPermission(item) {
     what,
     agent: String(p.agent || ""),
     saves: Array.isArray(p.rule_lines) ? p.rule_lines.filter(l => typeof l === "string" && l) : [],
+  };
+}
+
+// What a box's ask to change a standing rule would change, for its panel (SKEIN-1646): what kind
+// of change, the rule text before (one per rule it is about, as they read now) and after, and
+// whether it reaches every box of the repo. Every text is the box's or the owner's own words,
+// escaped by the page.
+const INBOX_RULE_CHANGES = {
+  "add": "Add a rule",
+  "edit": "Change a rule",
+  "retract": "Retract a rule",
+  "merge": "Merge rules into one",
+};
+function inboxRule(item) {
+  const r = item && item.rule;
+  if (!r) return null;
+  const strings = v => (Array.isArray(v) ? v : []).filter(t => typeof t === "string");
+  const change = String(r.change || "");
+  return {
+    change,
+    what: INBOX_RULE_CHANGES[change] || `Change its rules (${change})`,
+    before: strings(r.before),
+    // A retract leaves nothing after it, which is said rather than drawn as an empty rule.
+    after: change === "retract" ? "" : String(r.text || ""),
+    repoWide: change === "add" && r.scope === "repo",
   };
 }
 
@@ -1430,6 +1459,21 @@ function inboxAnswers(item, record) {
       // Only when the engine offered rules to save: "always" saves exactly those.
       ...(saves.length ? [{ label: "Always allow", note: `Also saves ${saves.join("; ")}`, send: send("always") }] : []),
       { label: "Deny", note: "It does not run", send: send("deny") },
+    ] };
+  }
+  if (item.source === "rule") {
+    if (!item.rule || !item.id || !item.box) return none;
+    // The ask's id is all either answer sends: an ask is one record in the box's log that nothing
+    // rewrites, so the id names exactly what the panel showed.
+    const send = action => ({ url: `/api/boxes/${enc(item.box)}/rules`, method: "POST", body: { action, id: item.id } });
+    const r = inboxRule(item);
+    const does = r.repoWide ? "Every box of its repo keeps the rule from now on"
+      : r.change === "retract" ? "The rule is retracted, and no longer kept"
+      : r.change === "add" ? "The box keeps the rule from now on"
+      : "The rule reads as the box asked, from now on";
+    return { ...none, choices: [
+      { label: "Accept", note: does, send: send("accept") },
+      { label: "Decline", note: "The rules stay as they are", send: send("decline") },
     ] };
   }
   if (item.source === "disk") {
