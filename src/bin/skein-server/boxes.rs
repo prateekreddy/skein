@@ -372,6 +372,7 @@ pub(super) async fn api_unpushed(Path(name): Path<String>) -> Response {
 
 /// List a directory in a box's host-side workspace (`?path=rel/dir`, default root). Traversal,
 /// absolute paths, and symlink escapes are rejected in the lib (resolve_in_workspace).
+/// `?scope=box` lists the whole box from its own `/`, inside the box (SKEIN-1593).
 pub(super) async fn api_files(
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
@@ -380,9 +381,11 @@ pub(super) async fn api_files(
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
     }
     let rel = q.get("path").cloned().unwrap_or_default();
-    let res = tokio::task::spawn_blocking(move || skein::files::list_box_files(&name, &rel))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
+    let scope = skein::files::Scope::from_query(q.get("scope").map(String::as_str));
+    let res =
+        tokio::task::spawn_blocking(move || skein::files::list_box_files_in(scope, &name, &rel))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
     match res {
         Ok(listing) => Json(listing).into_response(),
         Err(e) => (StatusCode::NOT_FOUND, e).into_response(),
@@ -392,6 +395,7 @@ pub(super) async fn api_files(
 /// Read a file in a box's host-side workspace (`?path=rel/file`). Text-ish types are served as
 /// text/plain (the UI renders markdown itself), images with their own type so <img> works, and
 /// anything else as octet-stream. `X-Truncated: 1` marks a read capped at FILE_READ_CAP.
+/// `?scope=box` reads from the whole box, as the listing does.
 pub(super) async fn api_file(
     Path(name): Path<String>,
     Query(q): Query<HashMap<String, String>>,
@@ -401,9 +405,11 @@ pub(super) async fn api_file(
     }
     let rel = q.get("path").cloned().unwrap_or_default();
     let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    let res = tokio::task::spawn_blocking(move || skein::files::read_box_file(&name, &rel))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
+    let scope = skein::files::Scope::from_query(q.get("scope").map(String::as_str));
+    let res =
+        tokio::task::spawn_blocking(move || skein::files::read_box_file_in(scope, &name, &rel))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
     let (bytes, truncated) = match res {
         Ok(v) => v,
         Err(e) => return (StatusCode::NOT_FOUND, e).into_response(),
@@ -762,5 +768,18 @@ mod tests {
             "the hold outlived the restart that took it, so this box can never be restarted again"
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+/// The box's own standing rules (SKEIN-1593): the file the keeper re-reads into every compaction,
+/// read inside the box. Read-only until phase 4.
+pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
+    if !skein::util::valid_name(&name) {
+        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+    }
+    match tokio::task::spawn_blocking(move || skein::box_rules::read_box_rules(&name)).await {
+        Ok(Ok(rules)) => Json(rules).into_response(),
+        Ok(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
