@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 23] = [
+const BROWSER_SUITES: [&str; 25] = [
     "actfail",
     // Adding a private repository from the add dialog, with a pasted token and with the token
     // another repo has: the clone uses the token chosen, a refused one is never saved, a share
@@ -175,6 +175,11 @@ const BROWSER_SUITES: [&str; 23] = [
     // waiting with a rough start, and finished, Stop, the By repo order, and the rail's CPU gauge
     // drawn from the cores in use now (SKEIN-1594, SKEIN-1588).
     "next-fleet",
+    // The Inbox at /next: the question and the package in the server's order, the selected one in
+    // the box's words with what led up to it read from its transcript, an answer pressed and in
+    // the box's inbox, a key that denies, the item as a panel over the list in a narrow window, and
+    // the calm page with what was answered today (SKEIN-1589).
+    "next-inbox",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts

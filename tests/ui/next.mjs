@@ -120,7 +120,8 @@ await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" }
 console.log("\nthe rail");
 await check("the token is exchanged and the visitor lands back on /next", async () => {
   if (new URL(page.url()).pathname !== "/next") throw new Error(`landed on ${page.url()}`);
-  if (await page.title() !== "skein") throw new Error(`the page is titled ${await page.title()}`);
+  // The title carries the Inbox's count when something waits (SKEIN-1589).
+  if (!/^(\(\d+\) )?skein$/.test(await page.title())) throw new Error(`the page is titled ${await page.title()}`);
 });
 await check("the rail shows Inbox, Fleet and Settings", async () => {
   for (const sel of ["#nav-inbox", "#nav-fleet", "#nav-settings", "#rfilter", "#gauges"]) {
@@ -148,10 +149,13 @@ await check("the stopped box sits in its own folded line", async () => {
   if (!(await until(() => visible('#railbody .rbox[data-box="beta-old"]')))) throw new Error("unfolding it shows no box");
   await line.click();
 });
-await check("the Inbox count is the queue's", async () => {
-  const want = await page.evaluate(() => fetch("/api/queue").then(r => r.json()).then(b => b.waiting.length));
+// The count is what the Inbox lists, not every row of the queue: a working box is a row there too
+// (SKEIN-1589). Fails on the rail counting `/api/queue`'s rows.
+await check("the Inbox count is what the Inbox lists", async () => {
+  await until(async () => (await page.locator("#inboxlist .qrow").count()) > 0);
+  const want = await page.locator("#inboxlist .qrow").count();
   const shown = await page.locator("#inboxcount").isVisible() ? Number(await page.locator("#inboxcount").innerText()) : 0;
-  if (shown !== want) throw new Error(`the rail says ${shown}, the queue has ${want}`);
+  if (shown !== want) throw new Error(`the rail says ${shown}, the Inbox lists ${want}`);
 });
 await check("the filter shows every match unfolded", async () => {
   await page.keyboard.press("/");

@@ -36,8 +36,14 @@
     <div id="tabs" role="tablist" aria-label="Open boxes"></div>
     <div id="view">
       <section class="place" id="place-inbox" aria-label="Inbox">
-        <div class="phead"><h1>Inbox</h1><span class="dim" id="inboxsub"></span></div>
-        <div class="pbody" id="inboxlist"></div>
+        <div class="inbox" id="inbox">
+          <div class="ilist">
+            <div class="phead"><h1>Inbox</h1><span class="dim" id="inboxsub"></span></div>
+            <div class="ikeys" id="inboxkeys"><span><kbd>j</kbd> <kbd>k</kbd> move</span><span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> answer</span><span><kbd>r</kbd> reply</span><span><kbd>↵</kbd> open box</span></div>
+            <div class="pbody" id="inboxlist"></div>
+          </div>
+          <div class="idetail" id="inboxdetail" aria-label="The selected item"></div>
+        </div>
       </section>
       <section class="place" id="place-fleet" aria-label="Fleet">
         <div class="phead"><h1>Fleet</h1><span class="dim" id="fleetsub"></span><span class="pgrow"></span>
