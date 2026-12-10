@@ -74,6 +74,7 @@
 "/home/.cache" = "a box's own `<box>/home/.cache` under the fleet root in the clean tests and the disk notice's test (SKEIN-1356), not a person's home"
 "/home/.claude" = "the `$HOME/.claude` store, written with the variable already expanded away"
 "/home/.config" = "the same, for `$HOME/.config`, in a launch test"
+"/home/.local" = "the same, for a box's `$HOME/.local` (its Node install and tool caches) in the clean tool's tests (SKEIN-1640)"
 "/home/.skein" = "the same, for `$HOME/.skein`"
 "/home/.skein-warden" = "the same, for the warden's own state directory"
 "/home/agent" = "the uid-1000 account every box runs as; the fleet's own fixed path"
