@@ -959,11 +959,7 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
 
     // One heredoc-free write: the shell reads the file body from its own stdin, so nothing about
     // the token appears in any argument list on either side of the boundary.
-    let env_file = format!(
-        "# written by skein — box-private, never the shared store\nexport SYNC_GATEWAY_URL={}\nexport SYNC_AGENT_TOKEN={}\n",
-        sh_quote(&gateway),
-        sh_quote(&minted.token)
-    );
+    let env_file = placed_env_file(&gateway, &minted.token);
     let script = "umask 077; mkdir -p \"$HOME/.config/sync\"; cat > \"$HOME/.config/sync/env\"; \
                   chmod 600 \"$HOME/.config/sync/env\"";
     located(name)?.write(script, env_file.as_bytes(), Duration::from_secs(30))?;
@@ -1001,6 +997,17 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
             sync_mcp_url(&gateway)
         ))
     }
+}
+
+/// The body of a box's `~/.config/sync/env`: the gateway and the token minted for the box. Sourced
+/// by `sync-install.sh`, and by the `headersHelper` it registers, which prints the token to Claude
+/// Code as the `sync` server's `Authorization` header and nowhere else (SKEIN-1650).
+pub(crate) fn placed_env_file(gateway: &str, token: &str) -> String {
+    format!(
+        "# written by skein — box-private, never the shared store\nexport SYNC_GATEWAY_URL={}\nexport SYNC_AGENT_TOKEN={}\n",
+        sh_quote(gateway),
+        sh_quote(token)
+    )
 }
 
 /// Does this repo's store hold work-tracking documents newer than the ones installed from it?
