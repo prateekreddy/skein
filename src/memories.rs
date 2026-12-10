@@ -146,12 +146,16 @@ pub struct Memory {
 impl Memory {
     /// The memory of the repo `repo`, whose store is at `store`.
     pub fn of(repo: &str, store: &str) -> Memory {
+        Memory::at(repo, Path::new(store), &crate::config::skein_home())
+    }
+
+    /// The same, with skein's home named: the files under the store, the history under the home
+    /// and never under the store, which a box can write.
+    fn at(repo: &str, store: &Path, home: &Path) -> Memory {
         Memory {
             repo: repo.to_string(),
-            dir: Path::new(store).join("memory"),
-            history: crate::config::skein_home()
-                .join("memory-history")
-                .join(repo),
+            dir: store.join("memory"),
+            history: home.join("memory-history").join(repo),
         }
     }
 
@@ -551,11 +555,7 @@ mod tests {
         for (name, text) in files {
             std::fs::write(dir.join(name), text).unwrap();
         }
-        let m = Memory {
-            repo: "web".into(),
-            dir,
-            history: root.join("history/web"),
-        };
+        let m = Memory::at("web", &root.join("store"), &root.join("home"));
         (root, m)
     }
 
@@ -652,11 +652,7 @@ mod tests {
         std::fs::write(root.join("elsewhere/other.md"), "another repo's\n").unwrap();
         std::fs::create_dir_all(root.join("store")).unwrap();
         std::os::unix::fs::symlink(root.join("elsewhere"), root.join("store/memory")).unwrap();
-        let m = Memory {
-            repo: "web".into(),
-            dir: root.join("store/memory"),
-            history: root.join("history/web"),
-        };
+        let m = Memory::at("web", &root.join("store"), &root.join("home"));
         assert!(
             matches!(m.list(), Err(Refused::Failed(_))),
             "{:?}",
@@ -756,26 +752,41 @@ mod tests {
         assert_eq!(told(&late.history), vec![("outside", "added")]);
     }
 
-    /// **A git directory planted in the memory directory is not the one skein uses.** The history
-    /// lives outside the store; a `.git` a box writes there, with a hook in it, is never run.
+    /// **The history is not kept where a box can write, and no hook is ever run for it.** A
+    /// `.git` a box plants in the memory directory is not used, and a hook that did reach the
+    /// history's own directory is not run either.
     ///
-    /// Fails if the history moves into the directory a box can write: the hook leaves its mark.
+    /// Fails if `Memory::at` puts the history in the memory directory (the planted directory
+    /// becomes the repository), or if git is run without its hooks turned off (the hook in the
+    /// history's own directory leaves its mark).
     #[test]
-    fn a_hook_planted_in_the_memory_directory_is_never_run() {
+    fn the_history_is_outside_the_store_and_no_hook_runs_for_it() {
         let (root, m) = memory(&[("note.md", "one\n")]);
         let mark = root.join("ran");
-        let hooks = root.join("store/memory/.git/hooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        for hook in ["pre-commit", "post-commit"] {
-            let path = hooks.join(hook);
-            std::fs::write(&path, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        let plant = |hooks: PathBuf| {
+            std::fs::create_dir_all(&hooks).unwrap();
+            for hook in ["pre-commit", "post-commit"] {
+                let path = hooks.join(hook);
+                std::fs::write(&path, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
+                std::fs::set_permissions(
+                    &path,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )
                 .unwrap();
-        }
+            }
+        };
+        let planted = root.join("store/memory/.git");
+        plant(planted.join("hooks"));
         m.list().unwrap();
+        assert!(
+            !planted.join("HEAD").exists(),
+            "the history was begun in the directory a box writes"
+        );
+        assert!(!m.history.starts_with(root.join("store")));
+        assert!(m.history.join("HEAD").is_file());
+        plant(m.history.join("hooks"));
         let seen = m.read("note.md", "").unwrap();
         m.write("note.md", "two\n", &seen.rev).unwrap();
-        assert!(!mark.exists(), "a hook from the memory directory ran");
-        assert!(root.join("history/web/HEAD").is_file());
+        assert!(!mark.exists(), "a hook ran");
     }
 }
