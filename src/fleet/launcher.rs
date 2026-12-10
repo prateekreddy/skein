@@ -61,7 +61,7 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     }
     if !record
         .telemetry
-        .is_none_or(|born| born == crate::repos::box_allows_the_telemetry_plugin(name))
+        .is_none_or(|born| born == crate::config::telemetry_plugin_allowed())
     {
         stale.push("telemetry");
     }

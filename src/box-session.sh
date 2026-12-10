@@ -1765,7 +1765,7 @@ except Exception:
 PY
 fi
 
-# Claude Code's built-in `telemetry` plugin, off unless this box's repo turned it on (SKEIN-1225).
+# Claude Code's built-in `telemetry` plugin, off unless the fleet's setting turned it on (SKEIN-1225).
 #
 # The plugin is how other built-in plugins log analytics rows (`$.telemetry.log`, `$.telemetry.mark`)
 # and how those rows are batched to Anthropic's event-logging endpoint. `enabledPlugins` set to false
@@ -1839,7 +1839,7 @@ except Exception:
 PY
   if [ "$telemetry_rc" -ne 0 ]; then
     if [ "$skein_telemetry" = "1" ]; then
-      echo "skein: ${SKEIN_BOX:-this box}'s ~/.claude/settings.json could not be read or is not JSON this can change — it is left exactly as it is, so if it turns Claude Code's built-in telemetry plugin off, the plugin stays off though this repo allows it" >&2
+      echo "skein: ${SKEIN_BOX:-this box}'s ~/.claude/settings.json could not be read or is not JSON this can change — it is left exactly as it is, so if it turns Claude Code's built-in telemetry plugin off, the plugin stays off though skein's setting allows it" >&2
     else
       echo "skein: ${SKEIN_BOX:-this box}'s ~/.claude/settings.json could not be read or is not JSON this can change — it is left exactly as it is, so Claude Code's built-in telemetry plugin may still run in this box" >&2
     fi

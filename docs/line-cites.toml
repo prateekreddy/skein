@@ -842,11 +842,11 @@ cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/config.rs:489"]
+["src/config.rs:519"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:570"]
+["src/config.rs:600"]
 line = "let mut current = read_config()"
 cited_by = ["docs/recovery-survey.md"]
 

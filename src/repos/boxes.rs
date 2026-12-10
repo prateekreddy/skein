@@ -26,19 +26,6 @@ pub fn repo_for_box(name: &str) -> Option<Repo> {
         .max_by_key(|r| r.id.len())
 }
 
-/// May Claude Code's built-in `telemetry` plugin run in this box — [`Repo::anthropic_telemetry`]
-/// for the repo it belongs to?
-///
-/// The question `fleet::session_script` asks to decide `SKEIN_BOX_TELEMETRY`, shaped like
-/// `fleet::box_is_privileged` so the answer lives beside the field rather than in the launcher's
-/// caller. A box belonging to no registered repo runs without it, which is the ship default: there
-/// is no repo whose switch could have said yes.
-pub fn box_allows_the_telemetry_plugin(name: &str) -> bool {
-    repo_for_box(name)
-        .map(|r| r.anthropic_telemetry)
-        .unwrap_or(false)
-}
-
 /// The branch skein recorded for a box in its repo's launch spec (`<store>/skein/launch/<name>.json`).
 /// Host-readable and authoritative for a clone-mode box (whose private clone isn't on the host), so
 /// the board can show the box's real branch — including a slashed one the name slug would have flattened.

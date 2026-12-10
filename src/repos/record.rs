@@ -46,24 +46,9 @@ pub struct Repo {
     /// products in different Plane instances cannot share a claim namespace.
     #[serde(default)]
     pub sync_connection: String,
-    /// **May Claude Code's built-in `telemetry` plugin run in this repo's boxes?** (SKEIN-1225.)
-    ///
-    /// **Off unless it is switched on, per repo** (the owner, 2026-09-29: "Plugin only"). Off,
-    /// every box of the repo has `enabledPlugins["telemetry@builtin"] = false` in its user
-    /// settings, so Claude Code does not load the plugin that batches other built-in plugins'
-    /// analytics rows to Anthropic. That is all it turns off: Claude Code's own usage statistics
-    /// still go to Anthropic and its feature flags still evaluate, which is why this is not
-    /// `DISABLE_TELEMETRY`. skein's own per-turn telemetry is a different thing again: it is
-    /// written into the repo's store and goes nowhere else. Absent from the file is off, so a repo
-    /// registered before the switch existed gets the new default at its boxes' next start.
-    ///
-    /// **The enforcement point is the launcher**:
-    /// [`crate::fleet::session_script`] carries it as `SKEIN_BOX_TELEMETRY`, and `box-session.sh`
-    /// writes the setting into the box's own user settings, the one file every Claude session in
-    /// the box reads whatever directory it starts in. Flipping it reaches a box at its next start
-    /// and not before.
-    #[serde(default)]
-    pub anthropic_telemetry: bool,
+    // No `anthropic_telemetry` (SKEIN-1607). Whether Claude Code's telemetry plugin runs is one
+    // fleet setting now (`config::Config::anthropic_telemetry`); an old `repos.json` that still
+    // carries the key reads fine and drops it on its next write.
     /// Does this repo have a review queue, and may the badge poll it?
     ///
     /// **On by default**, and separate from whether summaries are allowed: this is about *this*
@@ -245,6 +230,30 @@ mod tests {
         let written = serde_json::to_value(&from_before).unwrap();
         assert!(
             written.get("peer_messaging").is_none(),
+            "the retired switch is written back into repos.json: {written}"
+        );
+    }
+
+    /// **A `repos.json` that still carries the per-repo telemetry switch is read, and the switch
+    /// is dropped** (SKEIN-1607).
+    ///
+    /// `anthropic_telemetry` was a per-repo field until the owner's product review made it one
+    /// fleet setting (`config::Config::anthropic_telemetry`). Files written before still have the
+    /// key, `true` where someone hand-edited it on. Such a file must go on loading, or one retired
+    /// key would cost the fleet its whole repo list, and what is written back must not carry it.
+    ///
+    /// **What would make this fail:** `#[serde(deny_unknown_fields)]` on [`Repo`] (the old file
+    /// stops parsing), or the field coming back.
+    #[test]
+    fn a_repos_json_that_still_carries_the_telemetry_switch_is_read_and_the_switch_is_dropped() {
+        let from_before: Repo = serde_json::from_str(
+            r#"{"id":"web","source":"git@x:web","store":"/s","anthropic_telemetry":true}"#,
+        )
+        .expect("a repos.json entry written before the switch went fleet-wide no longer parses");
+        assert_eq!(from_before.id, "web");
+        let written = serde_json::to_value(&from_before).unwrap();
+        assert!(
+            written.get("anthropic_telemetry").is_none(),
             "the retired switch is written back into repos.json: {written}"
         );
     }

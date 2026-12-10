@@ -1,4 +1,4 @@
-//! Claude Code's built-in `telemetry` plugin is off in a box unless its repo turned it on.
+//! Claude Code's built-in `telemetry` plugin is off in a box unless the fleet's setting turned it on.
 
 use super::*;
 
@@ -8,9 +8,9 @@ use super::*;
 // -------------------------------------------------------------------------------------------------
 //
 // The launcher writes `enabledPlugins["telemetry@builtin"] = false` into the box's own
-// `~/.claude/settings.json` unless `$SKEIN_BOX_TELEMETRY` says the box's repo allows the plugin,
+// `~/.claude/settings.json` unless `$SKEIN_BOX_TELEMETRY` says the fleet allows the plugin,
 // and takes that value out again when it does. That the variable reaches the launcher from the
-// repo's switch, and that a really started and a really relaunched box carry the result, are
+// fleet's setting, and that a really started and a really relaunched box carry the result, are
 // asserted in `start.rs` and in `fleet::start`'s own tests; this is the block's judgement over
 // files a real start rarely meets.
 
@@ -61,21 +61,21 @@ fn settings_of(home: &Path) -> Option<serde_json::Value> {
     Some(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
 }
 
-/// **Off unless the repo says on, and only skein's own value is ever taken back out.**
+/// **Off unless the fleet says on, and only skein's own value is ever taken back out.**
 ///
 /// **What makes each assertion fail**, planted and watched before this was believed:
 ///
 ///   * the block not writing the key (`plugins[key] = False` deleted) — `runs Claude Code's
-///     telemetry plugin although its repo never allowed it` fails, for the off cases;
+///     telemetry plugin although the fleet never allowed it` fails, for the off cases;
 ///   * the block ignoring `$SKEIN_BOX_TELEMETRY` (reading `allowed` as always false) — `still has
-///     skein's telemetry@builtin: false although its repo allowed the plugin` fails;
+///     skein's telemetry@builtin: false although the fleet allowed the plugin` fails;
 ///   * replacing `enabledPlugins` rather than adding to it (`plugins = {}` always) — `the
 ///     enabledPlugins entry ... was there and is gone` fails, naming the entry;
 ///   * taking out any value on, not only `false` (the `is not False` guard removed) — `somebody's
 ///     own value ... was taken out` fails;
 ///   * writing over an unparseable file — `left exactly as it was` fails on the byte comparison.
 #[test]
-fn a_box_runs_without_the_telemetry_plugin_unless_its_repo_allows_it() {
+fn a_box_runs_without_the_telemetry_plugin_unless_the_fleet_allows_it() {
     if !have("python3") {
         return skip("the launcher writes this key with python3, and there is none here");
     }
@@ -104,7 +104,7 @@ fn a_box_runs_without_the_telemetry_plugin_unless_its_repo_allows_it() {
             Some(serde_json::Value::Bool(true)),
         ),
         (
-            "a repo switched on, over skein's value and other plugins",
+            "switched on, over skein's value and other plugins",
             Some("1"),
             Some(
                 r#"{"crossSessionInbound":"accept","enabledPlugins":{"telemetry@builtin":false,"sync@sync":true}}"#,
@@ -112,23 +112,18 @@ fn a_box_runs_without_the_telemetry_plugin_unless_its_repo_allows_it() {
             None,
         ),
         (
-            "a repo switched on, over skein's value alone",
+            "switched on, over skein's value alone",
             Some("1"),
             Some(r#"{"enabledPlugins":{"telemetry@builtin":false}}"#),
             None,
         ),
         (
-            "a repo switched on, over somebody's own value",
+            "switched on, over somebody's own value",
             Some("1"),
             Some(r#"{"enabledPlugins":{"telemetry@builtin":"no"}}"#),
             Some(serde_json::Value::String("no".into())),
         ),
-        (
-            "a repo switched on, no settings file",
-            Some("1"),
-            None,
-            None,
-        ),
+        ("switched on, no settings file", Some("1"), None, None),
         (
             "a file that is not JSON",
             Some("0"),
@@ -196,7 +191,7 @@ fn a_box_runs_without_the_telemetry_plugin_unless_its_repo_allows_it() {
                 assert_eq!(
                     got.as_ref(),
                     want.as_ref(),
-                    "`{case}`: this box runs Claude Code's telemetry plugin although its repo never \
+                    "`{case}`: this box runs Claude Code's telemetry plugin although the fleet never \
                      allowed it: {after_text:?}"
                 );
                 switched_off += 1;
@@ -204,8 +199,8 @@ fn a_box_runs_without_the_telemetry_plugin_unless_its_repo_allows_it() {
             None => {
                 assert_eq!(
                     got, None,
-                    "`{case}`: this box still has skein's telemetry@builtin: false although its \
-                     repo allowed the plugin: {after_text:?}"
+                    "`{case}`: this box still has skein's telemetry@builtin: false although the \
+                     fleet allowed the plugin: {after_text:?}"
                 );
                 if before.is_none() {
                     assert!(

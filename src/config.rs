@@ -142,6 +142,28 @@ pub struct Config {
     /// with. `$SKEIN_BOX_PLUGIN=off` holds it off ([`env_holds_off`]).
     #[serde(default = "default_true")]
     pub box_plugin: bool,
+    /// **May Claude Code's built-in `telemetry` plugin run in the fleet's boxes?** (SKEIN-1225,
+    /// fleet-wide since SKEIN-1607.)
+    ///
+    /// **Off unless it is switched on** (the owner, 2026-09-29: "Plugin only"). Off, every box has
+    /// `enabledPlugins["telemetry@builtin"] = false` in its user settings, so Claude Code does not
+    /// load the plugin that batches other built-in plugins' analytics rows to Anthropic. That is
+    /// all it turns off: Claude Code's own usage statistics still go to Anthropic and its feature
+    /// flags still evaluate, which is why this is not `DISABLE_TELEMETRY`. skein's own per-turn
+    /// telemetry is a different thing again: it is written into the repo's store and goes nowhere
+    /// else.
+    ///
+    /// **One setting for the fleet** (the owner's product review, 2026-11-24, A1). It was a switch
+    /// per repo in `repos.json`, which nothing but a hand edit could turn on; a `repos.json` that
+    /// still carries `anthropic_telemetry` loads and drops it on its next write.
+    ///
+    /// **The enforcement point is the launcher**: [`crate::fleet::session_script`] carries it as
+    /// `SKEIN_BOX_TELEMETRY` ([`telemetry_plugin_allowed`]), and `box-session.sh` writes the
+    /// setting into the box's own user settings, the one file every Claude session in the box
+    /// reads whatever directory it starts in. Changing it reaches a box at its next start and not
+    /// before.
+    #[serde(default)]
+    pub anthropic_telemetry: bool,
 
     /// The one sbx sandbox that hosts every box. **Naming it is the only supported shape.**
     ///
@@ -473,6 +495,14 @@ pub fn held_by_env() -> std::collections::BTreeMap<&'static str, &'static str> {
     held
 }
 
+/// May Claude Code's built-in `telemetry` plugin run in a box ([`Config::anthropic_telemetry`])?
+///
+/// The question `fleet::session_script` asks to decide `SKEIN_BOX_TELEMETRY`, and the one the
+/// cover check asks to tell whether a running box was born with the answer skein gives now.
+pub fn telemetry_plugin_allowed() -> bool {
+    load_config().anthropic_telemetry
+}
+
 /// Load skein's app settings (defaults if the file is absent or unreadable).
 pub fn load_config() -> Config {
     let mut cfg = read_or_default();
@@ -646,6 +676,7 @@ impl Default for Config {
             ai_enrichment: false,
             review_summaries: default_true(),
             box_plugin: default_true(),
+            anthropic_telemetry: false,
             fleet_sandbox: default_fleet_sandbox(),
             fleet_memory: default_fleet_memory(),
             fleet_cpus: String::new(),

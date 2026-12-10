@@ -77,8 +77,8 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
         // Whether Claude Code's built-in `telemetry` plugin may run in this box, which the launcher
         // turns into `enabledPlugins["telemetry@builtin"]` in the box's own user settings
         // (SKEIN-1225). In the environment for the same reason as everything above it. `0` unless
-        // the box's repo switched it on (`repos::box_allows_the_telemetry_plugin`).
-        telemetry_q = sh_quote(if crate::repos::box_allows_the_telemetry_plugin(name) {
+        // the fleet's setting switched it on (`config::telemetry_plugin_allowed`).
+        telemetry_q = sh_quote(if crate::config::telemetry_plugin_allowed() {
             "1"
         } else {
             "0"
@@ -2729,8 +2729,8 @@ mod tests {
         );
     }
 
-    /// **A box's launcher is told its repo's telemetry-plugin switch, and it is off unless the repo
-    /// said on** (SKEIN-1225).
+    /// **A box's launcher is told the fleet's telemetry-plugin setting, and it is off unless it was
+    /// switched on** (SKEIN-1225; fleet-wide since SKEIN-1607).
     ///
     /// The launcher is where the switch takes effect, and this variable is the only way it hears
     /// of it. What would make this fail: `session_script` passing a constant, or reading the
@@ -2739,7 +2739,7 @@ mod tests {
     /// settings after a real start and relaunch, is
     /// `tests/fleet_launch/start.rs::start_box_leaves_a_box_that_is_actually_usable`.
     #[test]
-    fn a_box_start_carries_its_repos_telemetry_plugin_switch_and_it_is_off_unless_switched_on() {
+    fn a_box_start_carries_the_fleets_telemetry_plugin_setting_and_it_is_off_unless_switched_on() {
         let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
@@ -2753,14 +2753,18 @@ mod tests {
         let script = session_script("web-main", "skein-agent", "claude");
         assert!(
             script.contains("SKEIN_BOX_TELEMETRY='0'"),
-            "a box of a repo that never allowed the telemetry plugin is not told to keep it off: \
+            "a box of a fleet that never allowed the telemetry plugin is not told to keep it off: \
              {script}"
         );
-        crate::repos::set_anthropic_telemetry("web", true).unwrap();
+        crate::config::update_config(|c| {
+            c.anthropic_telemetry = true;
+            Ok(())
+        })
+        .unwrap();
         let script = session_script("web-main", "skein-agent", "claude");
         assert!(
             script.contains("SKEIN_BOX_TELEMETRY='1'"),
-            "a repo that allowed the telemetry plugin does not tell its box's launcher so: {script}"
+            "a fleet that allowed the telemetry plugin does not tell its box's launcher so: {script}"
         );
     }
 

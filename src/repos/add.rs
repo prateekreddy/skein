@@ -178,9 +178,6 @@ pub fn add_repo_with_token(
         // have its queue turned off by an upgrade — that would be skein deciding, silently, that
         // the thing you were watching yesterday is not worth watching today.
         review_queue: false,
-        // **Off**, as its serde default is: a new repo's boxes run without Claude Code's built-in
-        // telemetry plugin until somebody turns it on for that repo (SKEIN-1225).
-        anthropic_telemetry: false,
         // Set below, once the token it is added with is saved: the identity holding that token;
         // or, added with none, the one identity that reaches it (SKEIN-1638).
         identity: None,
