@@ -26,8 +26,9 @@
 // - `loadMemories` without its "is this still the repo on screen" return: "a late answer for the
 //   repo just left is not drawn under the next repo's name".
 // - `memoryIsFor` answering true for any repo: "an answer that names another repo is not drawn".
-// - `valid_file_name` accepting `..` (src/memories.rs): "the route refuses a name that leaves the
-//   memory directory".
+// - `valid_file_name` without its separator and `..` clauses (src/memories.rs): "the route refuses
+//   a name that leaves the memory directory". The answer was then a 404, not the file: the name is
+//   still opened through the directory without following a link, which the Rust tests assert.
 //
 //   node tests/ui/next-memories.mjs
 import { chromium } from "playwright";
