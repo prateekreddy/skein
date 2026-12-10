@@ -1170,6 +1170,44 @@ mod tests {
         }
     }
 
+    /// The box view on `/next` (SKEIN-1593) asks the server's own routes in the server's words.
+    ///
+    /// Fails on renaming either side: the shell is the terminal route's `shell=1` (terminal.rs),
+    /// the whole box is `/files` and `/file` with `scope=box` (`files::Scope::from_query`), the
+    /// rules are their own route, and the header reads the row's `failure` and `engine_seen`
+    /// (`board::BoxView`) through the bundle's `boxHeadState`.
+    #[test]
+    fn the_next_box_view_asks_the_routes_the_server_serves() {
+        for asked in [
+            "/terminal?shell=1",
+            "/files?scope=box&path=",
+            "/file?scope=box&path=",
+            "/transcript?bytes=",
+            "/rules`",
+            "/settings`",
+            "\"/api/sync\"",
+            "boxHeadState(",
+            "boxSettingWrite(",
+            "boxSettingRows(",
+        ] {
+            assert!(
+                NEXT.contains(asked),
+                "/next's box view does not ask {asked}"
+            );
+        }
+        for field in [
+            "box.failure",
+            "box.engine_seen",
+            "places.checkout",
+            "places.home",
+        ] {
+            assert!(
+                BUNDLE.contains(field),
+                "the box view does not read `{field}`"
+            );
+        }
+    }
+
     /// `/next` is one self-contained document that takes its decisions from the bundle.
     ///
     /// Fails on: a `<script>` left open, a CDN, the fence banner's script dropped, or the rail's

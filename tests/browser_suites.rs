@@ -175,6 +175,11 @@ const BROWSER_SUITES: [&str; 25] = [
     // waiting with a rough start, and finished, Stop, the By repo order, and the rail's CPU gauge
     // drawn from the cores in use now (SKEIN-1594, SKEIN-1588).
     "next-fleet",
+    // A box at /next: the Agent and the Shell as two real terminals over the terminal route, Files
+    // of the whole box from its own root, the Transcript's tail, the box's standing rules with
+    // their count, its settings beside them saved one at a time with when each applies, and the
+    // header saying starting, failed, compacting and not reporting (SKEIN-1593, SKEIN-1629).
+    "next-box",
     // The Inbox at /next: the question and the package in the server's order, the selected one in
     // the box's words with what led up to it read from its transcript, an answer pressed and in
     // the box's inbox, a key that denies, the item as a panel over the list in a narrow window, and
