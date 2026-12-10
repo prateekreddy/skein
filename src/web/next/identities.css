@@ -40,6 +40,9 @@
   .idsays { font-size:12px; color:var(--text-2); }
   .idform { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:1px solid var(--border-2); border-radius:8px; background:var(--bg); font-size:12px; color:var(--text-2); }
   .idopen > .idform { margin:0 16px 10px; }
+  #identities > .idform { margin:8px 16px 0; }
+  .iduse > .idform { margin-top:6px; }
+  .idform select { width:min(260px, 100%); height:28px; border:1px solid var(--border-2); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
   .idform label, .idfields label { display:flex; flex-direction:column; gap:4px; }
   .idform input[type=password] { width:min(420px, 100%); }
   .idfields { display:flex; flex-wrap:wrap; gap:12px; }

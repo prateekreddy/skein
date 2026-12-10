@@ -179,12 +179,42 @@ pub(super) fn update_credentials<R>(
     update_identities(|ids| {
         let mut flat = flat_write_tokens(ids);
         let out = f(&mut flat)?;
-        put_back(ids, flat);
+        put_back(ids, flat, None);
         Ok(out)
     })
 }
 
-fn put_back(ids: &mut Identities, flat: Vec<WriteCredential>) {
+/// [`update_credentials`] for a write to token `credential` that names the identity it is for: the
+/// identities page adds a token to the identity the owner has open (SKEIN-1668), which may be one
+/// no repository uses yet. New, the token is filed there. Already stored under another identity,
+/// the write is refused before `f` runs: one token answering for two accounts is what identities
+/// exist to prevent.
+pub(super) fn update_credentials_under<R>(
+    identity: &str,
+    credential: &str,
+    f: impl FnOnce(&mut Vec<WriteCredential>) -> Result<R, String>,
+) -> Result<R, String> {
+    update_identities(|ids| {
+        let Some(home) = ids.identities.iter().position(|i| i.id == identity) else {
+            return Err(format!("there is no identity {identity:?} any more"));
+        };
+        if let Some(held) = ids.holding(credential).filter(|i| i.id != identity) {
+            return Err(format!(
+                "the token {credential} belongs to {}, and a token belongs to one identity. \
+                 Give this one another name",
+                identity_named(held)
+            ));
+        }
+        let mut flat = flat_write_tokens(ids);
+        let out = f(&mut flat)?;
+        put_back(ids, flat, Some(home));
+        Ok(out)
+    })
+}
+
+/// Put the write tokens back where each came from. One that is new goes to `home` when the caller
+/// named an identity for it, and otherwise where [`home_for`] says.
+fn put_back(ids: &mut Identities, flat: Vec<WriteCredential>, home: Option<usize>) {
     let owner: Vec<(String, usize)> = ids
         .identities
         .iter()
@@ -203,7 +233,10 @@ fn put_back(ids: &mut Identities, flat: Vec<WriteCredential>) {
         settle(&mut c);
         let n = match owner.iter().find(|(id, _)| *id == c.id) {
             Some((_, n)) => *n,
-            None => home_for(ids, &c),
+            None => match home {
+                Some(n) => n,
+                None => home_for(ids, &c),
+            },
         };
         ids.identities[n].credentials.push(c);
     }
@@ -758,16 +791,210 @@ pub(super) fn record_repo_identity(slug: &str, credential: &str) {
             .iter_mut()
             .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
         {
-            r.identity = Some(identity.clone());
-            // Chosen now, so whatever skein said at add about not choosing is no longer true.
-            r.identity_candidates.clear();
-            r.identity_note.clear();
+            answer_identity(r, &identity);
         }
         Ok(())
     });
     if let Err(why) = wrote {
         eprintln!("skein: could not record {slug} under identity {identity}: {why}");
     }
+}
+
+/// Write `identity` as the one that acts for `r`, which is also the answer to the Inbox's question
+/// about it ([`identity_questions`]): chosen now, so who reached it and whatever skein said at add
+/// about not choosing are no longer true. The one place this is written, for a token given to a
+/// repo ([`record_repo_identity`]) and for the owner's own choice on the identities page
+/// ([`set_repo_identity`]).
+fn answer_identity(r: &mut crate::repos::Repo, identity: &str) {
+    r.identity = Some(identity.to_string());
+    r.identity_candidates.clear();
+    r.identity_note.clear();
+}
+
+/// Move registered repository `repo_id` to identity `identity`: the owner's "Change" beside a repo
+/// on the identities page (SKEIN-1668). Answers the repository as it is recorded now.
+///
+/// Refused for an identity that does not exist, since a repository recorded under one is given
+/// nothing at all ([`RepoIdentity::Unknown`]). What follows is the caller's: the tokens in the
+/// repo's boxes are re-placed from the new identity at the next refresh, and a box that is running
+/// keeps committing as the identity it started under until it restarts
+/// (`fleet::box_identity` is read when a box starts).
+pub fn set_repo_identity(repo_id: &str, identity: &str) -> Result<crate::repos::Repo, String> {
+    let identity = identity.trim();
+    let known = load_identities()?
+        .identities
+        .iter()
+        .any(|i| i.id == identity);
+    if !known {
+        return Err(format!(
+            "{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had"
+        ));
+    }
+    crate::repos::update_repos(|repos| {
+        let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
+            return Err(format!("{repo_id} is not registered any more"));
+        };
+        answer_identity(r, identity);
+        Ok(r.clone())
+    })
+}
+
+/// What the owner may change about an identity. A field left out is left as it is.
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
+pub struct IdentityEdit {
+    /// The name it is listed under. Not its id: see [`edit_identity`].
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Who its repos' boxes commit as. Both empty is the fleet's own committer.
+    #[serde(default)]
+    pub commit_name: Option<String>,
+    #[serde(default)]
+    pub commit_email: Option<String>,
+}
+
+/// A name an identity may be listed under, trimmed: something to read, on one line, that no other
+/// identity is already called. `except` is the identity being renamed, which may keep its own.
+fn identity_name(ids: &Identities, name: &str, except: Option<&str>) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("give the identity a name, so you can tell it from the others".into());
+    }
+    if name.chars().count() > 60 || name.chars().any(char::is_control) {
+        return Err("an identity's name is one line of at most 60 characters".into());
+    }
+    let taken = ids.identities.iter().any(|i| {
+        Some(i.id.as_str()) != except
+            && (identity_named(i).eq_ignore_ascii_case(name) || i.id.eq_ignore_ascii_case(name))
+    });
+    match taken {
+        true => Err(format!(
+            "you already have an identity called {name}; give this one another name"
+        )),
+        false => Ok(name.to_string()),
+    }
+}
+
+/// A committer's name and email, trimmed, or why git could not use them. Both may be empty.
+fn committer(name: &str, email: &str) -> Result<(String, String), String> {
+    let (name, email) = (name.trim(), email.trim());
+    let odd = |s: &str| s.chars().any(|c| c.is_control() || c == '<' || c == '>');
+    if odd(name) || name.chars().count() > 100 {
+        return Err(
+            "a commit name is one line of at most 100 characters, without < or >".to_string(),
+        );
+    }
+    let plain = !odd(email) && !email.chars().any(char::is_whitespace);
+    if !email.is_empty() && !(plain && email.contains('@') && email.chars().count() <= 200) {
+        return Err(format!("{email:?} is not an email address"));
+    }
+    Ok((name.to_string(), email.to_string()))
+}
+
+/// Make an identity that holds nothing yet: "Add an identity" on the identities page (SKEIN-1668).
+///
+/// Its id is derived from the name once and never changes ([`edit_identity`]). `commit_name` and
+/// `commit_email` are who its repos' boxes commit as, and both empty means the fleet's own
+/// committer.
+pub fn create_identity(edit: &IdentityEdit) -> Result<Identity, String> {
+    update_identities(|ids| {
+        let name = identity_name(ids, edit.name.as_deref().unwrap_or_default(), None)?;
+        let (commit_name, commit_email) = committer(
+            edit.commit_name.as_deref().unwrap_or_default(),
+            edit.commit_email.as_deref().unwrap_or_default(),
+        )?;
+        let base = match repo_credential_id(&name) {
+            id if id.is_empty() => "github".to_string(),
+            id => id,
+        };
+        let id = std::iter::once(base.clone())
+            .chain((2..).map(|n| format!("{base}-{n}")))
+            .find(|id| !ids.identities.iter().any(|i| i.id == *id))
+            .unwrap_or(base);
+        let made = Identity {
+            id,
+            name,
+            commit_name,
+            commit_email,
+            ..Default::default()
+        };
+        ids.identities.push(made.clone());
+        Ok(made)
+    })
+}
+
+/// Rename identity `id` or change who it commits as: "Edit" on the identities page (SKEIN-1668).
+///
+/// **The id does not change, and that is what makes a rename safe.** Everything that belongs to an
+/// identity is tied to its id or to a credential's: a repository records the identity's id, a
+/// token is a file named for its credential, and what is placed in a box is named for the
+/// repository. So a rename orphans none of them, and a running box does not see it at all. A
+/// changed committer is read when a box starts (`fleet::box_identity`), so a running box commits
+/// as before until it restarts.
+pub fn edit_identity(id: &str, edit: &IdentityEdit) -> Result<Identity, String> {
+    update_identities(|ids| {
+        let name = match &edit.name {
+            Some(name) => Some(identity_name(ids, name, Some(id))?),
+            None => None,
+        };
+        let Some(i) = ids.identities.iter_mut().find(|i| i.id == id) else {
+            return Err(format!("there is no identity {id:?} any more"));
+        };
+        let (commit_name, commit_email) = committer(
+            edit.commit_name.as_deref().unwrap_or(&i.commit_name),
+            edit.commit_email.as_deref().unwrap_or(&i.commit_email),
+        )?;
+        if let Some(name) = name {
+            i.name = name;
+        }
+        i.commit_name = commit_name;
+        i.commit_email = commit_email;
+        Ok(i.clone())
+    })
+}
+
+/// Put the GitHub App under identity `id`: "Use the GitHub App" on the identities page
+/// (SKEIN-1668). The App is one credential ([`APP_CREDENTIAL_ID`]) and belongs to one identity, so
+/// it leaves whichever held it, and that identity's repos then push with their tokens alone.
+///
+/// Only the App already set up on this machine: its id is in the settings and its key beside them
+/// ([`app_credentials`]). Making one on GitHub and installing it is done on GitHub.
+pub fn set_app_identity(id: &str) -> Result<Identity, String> {
+    let app_id = crate::config::load_config()
+        .github_app_id
+        .trim()
+        .to_string();
+    if app_id.is_empty() {
+        return Err(
+            "skein has no GitHub App set up yet. Make one on GitHub, put its numeric id in \
+             the settings as the GitHub App ID and its private key at github-app.pem in skein's \
+             home, then choose this again"
+                .into(),
+        );
+    }
+    update_identities(|ids| {
+        if !ids.identities.iter().any(|i| i.id == id) {
+            return Err(format!("there is no identity {id:?} any more"));
+        }
+        let mut app = None;
+        for i in ids.identities.iter_mut() {
+            if let Some(at) = i.credentials.iter().position(|c| c.id == APP_CREDENTIAL_ID) {
+                app = Some(i.credentials.remove(at));
+            }
+        }
+        let app = app.unwrap_or_else(|| WriteCredential {
+            id: APP_CREDENTIAL_ID.into(),
+            label: format!("GitHub App {app_id}"),
+            kind: CredentialKind::App,
+            ..Default::default()
+        });
+        match ids.identities.iter_mut().find(|i| i.id == id) {
+            Some(i) => {
+                i.credentials.push(app);
+                Ok(i.clone())
+            }
+            None => Err(format!("there is no identity {id:?} any more")),
+        }
+    })
 }
 
 /// Record that the read token is set, or that it is gone, in the identities — the token itself is

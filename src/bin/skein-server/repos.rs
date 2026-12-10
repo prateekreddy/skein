@@ -20,6 +20,9 @@ pub(super) struct RepoSettingsReq {
     /// owner's choice, `[]` included
     #[serde(default, deserialize_with = "present")]
     kinds: Option<Option<Vec<String>>>,
+    /// The GitHub identity that acts for it: "Change" on the identities page (SKEIN-1668).
+    #[serde(default)]
+    identity: Option<String>,
 }
 
 /// A field that is present, `null` or not, as `Some`: so `kinds` can tell "leave it alone" (absent,
@@ -47,6 +50,14 @@ pub(super) async fn api_set_repo_settings(
         if let Err(error) = skein::repos::set_repo_kinds(&id, kinds.as_deref()) {
             return (StatusCode::BAD_REQUEST, error).into_response();
         }
+    }
+    // Whose repo it is, by the writer a token given to it uses. Its boxes' tokens are re-placed
+    // from the new identity behind the answer; a running box commits as before until it restarts.
+    if let Some(identity) = &req.identity {
+        if let Err(error) = skein::gitgate::set_repo_identity(&id, identity) {
+            return (StatusCode::BAD_REQUEST, error).into_response();
+        }
+        refresh_every_box_behind();
     }
     match skein::repos::set_repo_settings(
         &id,

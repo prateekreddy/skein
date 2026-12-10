@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  IDN_PAGE, idnAddBody, idnAddable, idnCredential, idnExpiry, idnGrants, idnNewId, idnOrgToAuthorise, idnProbe,
+  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnOrgToAuthorise, idnProbe,
   idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
 } from "../src/identities.mjs";
 
@@ -139,8 +139,6 @@ test("a new token's id is its name in the server's alphabet, and none already ta
   assert.equal(idnNewId("work pat", ["work-pat", "work-pat-2"]), "work-pat-3");
   assert.equal(idnNewId("App", []), "app-2");
   assert.equal(idnNewId("  ", []), "");
-  assert.deepEqual(idnAddable("work", REPOS), ["acme/synapse", "acme/slate", "Acme/Infra"]);
-  assert.deepEqual(idnAddable("lab", REPOS), []);
   assert.match(idnAddBody({ label: "", repos: ["a/b"], hasToken: true }, []).problem, /name/);
   assert.match(idnAddBody({ label: "x", repos: ["a/b"], hasToken: false }, []).problem, /Paste the token/);
   assert.match(idnAddBody({ label: "x", repos: [], hasToken: true }, []).problem, /Tick at least one/);
@@ -201,4 +199,60 @@ test("access given for a while says how long is left, and a probe and the expiry
   assert.match(soon.text, /^Work-pat expires in 3 day\(s\), on 2026-12-13\. Replace token/);
   assert.equal(idnExpiry({ token_expiry: { level: "satisfied", detail: "the nearest deadline is work-pat in 40 day(s), on 2027-01-19" } }).text,
     "Expiry: the nearest deadline is work-pat in 40 day(s), on 2027-01-19.");
+});
+
+// Broken by: only the identity's own repos offered (an identity no repo uses can then be given no
+// token); a repo GitHub lists as read-only offered; the identity left out of the body (the server
+// then files the token under the identity of its first repo); a typed word that is no repo sent.
+test("a token is added to the identity that is open, for repos offered or typed", () => {
+  const listing = { repos: [{ slug: "acme/Synapse", push: true }, { slug: "acme/web", push: true }, { slug: "acme/handbook", push: false }] };
+  assert.deepEqual(idnAddOffer("work", REPOS, listing), ["acme/synapse", "acme/slate", "Acme/Infra", "acme/web"]);
+  assert.deepEqual(idnAddOffer("lab", REPOS, null), []);
+  assert.deepEqual(idnSlugs(" acme/one, acme/two.js\nnot-a-repo https://github.com/a/b "), { slugs: ["acme/one", "acme/two.js"], bad: ["not-a-repo", "https://github.com/a/b"] });
+  assert.deepEqual(idnAddBody({ label: "Lab", repos: [], typed: "lab/one LAB/One lab/two", hasToken: true, identity: "lab" }, []),
+    { body: { id: "lab", label: "Lab", repos: ["lab/one", "lab/two"], identity: "lab" } });
+  assert.match(idnAddBody({ label: "Lab", repos: ["a/b"], typed: "one two/", hasToken: true, identity: "lab" }, []).problem, /^one, two\/ are not a repo on GitHub/);
+  assert.match(idnAddBody({ label: "Lab", repos: [], typed: "  ", hasToken: true, identity: "lab" }, []).problem, /or type one as owner\/name/);
+});
+
+// Broken by: an edit sending every field (a committer the owner did not touch is then rewritten);
+// an identity made with no name; an edit that changes nothing sent anyway.
+test("an identity is made with what was typed, and an edit sends only what changed", () => {
+  assert.deepEqual(idnIdentityBody({ name: " Client A ", commitName: "Pat", commitEmail: " pat@a.example " }),
+    { body: { name: "Client A", commit_name: "Pat", commit_email: "pat@a.example" } });
+  assert.match(idnIdentityBody({ name: " " }).problem, /Give the identity a name/);
+  assert.match(idnIdentityBody({ name: "x", commitEmail: "pat" }).problem, /pat is not an email address/);
+  assert.deepEqual(idnIdentityBody({ name: "Day job", commitName: "W K", commitEmail: "wk@example.com" }, work), { body: { name: "Day job" } });
+  assert.deepEqual(idnIdentityBody({ name: "work", commitName: "W K", commitEmail: "" }, work), { body: { commit_email: "" } });
+  assert.equal(idnIdentityBody({ name: "work", commitName: "W K", commitEmail: "wk@example.com" }, work).problem, "Nothing is changed.");
+  // An identity with no name is listed by its id, and saving that back is not a rename.
+  assert.equal(idnIdentityBody({ name: "lab" }, GRANTS.identities[2]).problem, "Nothing is changed.");
+});
+
+// Broken by: the App offered to the identity that holds it; the identity it leaves not named; a
+// button offered while this machine has no App set up.
+test("using the GitHub App says which identity it leaves, and is not offered where it is", () => {
+  const ready = { ...GRANTS, app_id: "123" };
+  assert.deepEqual(idnApp("personal", ready), { can: false, says: "", button: "" });
+  const a = idnApp("work", ready);
+  assert.equal(a.ready, true);
+  assert.equal(a.button, "Use the App here");
+  assert.match(a.says, /^work's repos will push through GitHub App 123/);
+  assert.match(a.says, /It leaves personal, whose repos then push with their tokens alone\./);
+  assert.doesNotMatch(idnApp("lab", { identities: [GRANTS.identities[2]], app_id: "123" }).says, /It leaves/);
+  assert.match(idnApp("work", { ...ready, app_problem: "the GitHub App key is not at /x" }).says, /cannot make tokens just now: the GitHub App key is not at \/x\./);
+  const none = idnApp("work", GRANTS);
+  assert.equal(none.ready, false);
+  assert.equal(none.button, "");
+  assert.match(none.says, /^skein has no GitHub App set up on this machine yet/);
+});
+
+// Broken by: the identity a repo already has offered as somewhere to move it; a repo that is not on
+// GitHub offered Change.
+test("a repo can be moved to every identity but its own, and one not on GitHub is not offered it", () => {
+  assert.deepEqual(idnMove(REPOS[0], GRANTS).options, [{ id: "personal", name: "personal" }, { id: "lab", name: "lab" }]);
+  assert.equal(idnMove(REPOS[5], GRANTS).options.length, 3);
+  assert.match(idnMove(REPOS[0], GRANTS).says, /commits as before until it restarts/);
+  const u = Object.fromEntries(idnUses(REPOS, GRANTS).map(x => [x.repo, x.movable]));
+  assert.deepEqual(u, { synapse: true, slate: true, infra: true, skein: true, notes: false, oyster: true });
 });

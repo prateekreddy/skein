@@ -1,8 +1,12 @@
 // Settings → GitHub identities at /next (SKEIN-1602), in a real browser against a real `skein-server`.
 //
 // Real: the repo records (`repos.json`, two repos recorded under the identity `work`) as
-// `GET /api/repos` serves them, and `DELETE /api/fleet/git-credentials/<id>`, whose answer the page
-// reads. Faked in the BROWSER: the identities and their credentials (`GET /api/fleet/git-grants`),
+// `GET /api/repos` serves them, `DELETE /api/fleet/git-credentials/<id>`, whose answer the page
+// reads, and every write of SKEIN-1668: `POST /api/fleet/identities` and `/<id>` and `/<id>/app`
+// against a real `identities.json` holding the same three identities with no credential, and
+// `POST /api/repos/<id>/settings`, whose move is read back through the real `GET /api/repos`. Each
+// passes through the browser's route so what was sent is seen, and the fake list below is changed
+// only by what the real server answered. Faked in the BROWSER: the identities and their credentials (`GET /api/fleet/git-grants`),
 // because a real one needs a token GitHub answers for; GitHub's listing; the writes to
 // `POST /api/fleet/git-credentials`, which the real route answers only after asking GitHub about the
 // token; the probe; the grant's end; the box list; and the health report, of which the page reads the
@@ -33,7 +37,17 @@
 // - Remove's button deleting at once: "Remove first lists the boxes that lose push access, and
 //   removes only when confirmed".
 // - `idsAdd` sending the label as the id: "a token is added under a name with the repos ticked for it".
-// - `idnAddable` offering every repo: "an identity no repo uses says why a token cannot be added to it".
+// - `idsAdd` not sending the identity that is open: "a token is added under a name with the repos
+//   ticked for it" and "an identity no repo uses is given a token for a repo that is typed".
+// - `idnSlugs` taking any word as a repo: the second of those.
+// - `idsSaveIdentity` posting an empty name instead of saying so: "an identity is made from the
+//   page, and a name already taken is refused in the server's words".
+// - `idnIdentityBody` sending every field of an edit: "Edit renames an identity and sends only what
+//   changed, and its tokens and repos stay".
+// - the App's button posting at once, with nothing said first: "the GitHub App is put under another
+//   identity only after saying which one it leaves".
+// - `idnMove` offering the identity a repo already has, and `idsMoveRepo` sending the identity's
+//   name for its id: "Change moves a repo to another identity through the real route".
 // - `idnProbe` reading every answer as a pass: "Check all now says which repo cannot be pushed to".
 // - `idnUses` naming an identity's first token whatever it is ticked for: "each repo says which
 //   identity it uses and with what".
@@ -57,7 +71,9 @@ const home = path.join(root, "home");
 const fleet = path.join(root, "fleet");
 fs.mkdirSync(home, { recursive: true });
 fs.mkdirSync(fleet, { recursive: true });
-fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({}));
+// An App id and no key: enough for the App to be put under an identity, and nothing can be minted.
+fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ github_app_id: "123" }));
+fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: ["personal", "work", "lab"].map(id => ({ id, name: id })) }));
 fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
@@ -111,6 +127,7 @@ const held = {
 };
 const grantsBody = () => ({
   identities: held.identities,
+  app_id: "123",
   credentials: held.identities.flatMap(i => i.credentials).filter(c => c.kind !== "app").map(c => ({
     id: c.id, label: held.labels[c.id] || "", kind: c.kind, repos: c.repos, has_token: true, unchecked: "", turned_down: "", cannot_read: "", reaches_more: [], reaches_all: false, problem: "",
   })),
@@ -130,12 +147,34 @@ await page.route("**/api/fleet/git-credentials", route => {
   const body = JSON.parse(route.request().postData() || "null");
   posts.push(body);
   if (refuse) { const why = refuse; refuse = ""; return route.fulfill({ status: 400, contentType: "text/plain", body: why }); }
-  const work = held.identities[1];
-  const c = work.credentials.find(x => x.id === body.id);
+  const c = held.identities.flatMap(i => i.credentials).find(x => x.id === body.id);
   if (c && body.repos && body.repos.length) c.repos = body.repos;
-  else if (!c) { work.credentials.push({ id: body.id, kind: "fine_grained", repos: body.repos }); held.labels[body.id] = body.label; }
+  else if (!c) { (held.identities.find(i => i.id === body.identity) || held.identities[1]).credentials.push({ id: body.id, kind: "fine_grained", repos: body.repos }); held.labels[body.id] = body.label; }
   route.fulfill({ status: 204, body: "" });
 });
+// The identity writes and the repo move go to the real server; `held` follows its answers.
+const writes = [];
+const passThrough = after => async route => {
+  const req = route.request();
+  const real = await route.fetch();
+  const text = await real.text();
+  const w = { method: req.method(), path: new URL(req.url()).pathname, body: JSON.parse(req.postData() || "null"), status: real.status(), text };
+  writes.push(w);
+  if (real.ok() && after) after(w, text ? JSON.parse(text) : null);
+  route.fulfill({ response: real, body: text });
+};
+await page.route("**/api/fleet/identities", passThrough((w, made) => {
+  held.identities.push({ id: made.id, name: made.name, login: "", commit_name: made.commit_name, commit_email: made.commit_email, credentials: [] });
+}));
+await page.route("**/api/fleet/identities/**", passThrough(w => {
+  const [id, what] = w.path.split("/api/fleet/identities/")[1].split("/");
+  const i = held.identities.find(x => x.id === decodeURIComponent(id));
+  if (what === "app") {
+    for (const o of held.identities) o.credentials = o.credentials.filter(c => c.kind !== "app");
+    i.credentials.unshift({ id: "app", kind: "app", repos: [] });
+  } else Object.assign(i, w.body);
+}));
+await page.route("**/api/repos/*/settings", passThrough());
 const deletes = [];
 await page.route("**/api/fleet/git-credentials/*", async route => {
   const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
@@ -306,21 +345,33 @@ await check("a token is added under a name with the repos ticked for it", async 
   if (await page.locator("#idslabel").inputValue() !== "Work PAT 2" || await page.locator("#idstoken").inputValue() !== TYPED) throw new Error("what was typed was lost when the page said so");
   if (posts.length) throw new Error("it was sent with no repo ticked");
   const offered = await page.locator('[data-form="add"] [data-addrepo]').evaluateAll(els => els.map(e => e.dataset.addrepo));
-  if (JSON.stringify(offered) !== JSON.stringify(["acme/alpha", "acme/beta"])) throw new Error(`it offers ${JSON.stringify(offered)}`);
+  if (offered[0] !== "acme/alpha" || offered[1] !== "acme/beta" || !offered.includes("acme/web") || offered.includes("acme/handbook") || offered.length !== 31) throw new Error(`it offers ${JSON.stringify(offered)}`);
   await page.locator('[data-form="add"] [data-addrepo="acme/alpha"]').check();
   await page.locator('[data-ids="add-go"]').click();
   if (!(await until(() => posts.length === 1))) throw new Error("the token was not sent");
-  if (JSON.stringify(posts[0]) !== JSON.stringify({ id: "work-pat-2", label: "Work PAT 2", repos: ["acme/alpha"], token: TYPED })) throw new Error("the add did not send the id, the name, the repos and the token");
+  if (JSON.stringify(posts[0]) !== JSON.stringify({ id: "work-pat-2", label: "Work PAT 2", repos: ["acme/alpha"], identity: "work", token: TYPED })) throw new Error("the add did not send the id, the name, the repos, the identity that is open and the token");
   if (!(await until(async () => (await said("add")).startsWith("Added as work-pat-2.")))) throw new Error(`it says ${await said("add")}`);
   if (!(await until(async () => (await page.locator('#identities [data-cred="work-pat-2"]').count()) >= 1))) throw new Error("the new token is not listed");
   if (await tokenOnPage()) throw new Error("what was typed is in the page");
 });
-await check("an identity no repo uses says why a token cannot be added to it", async () => {
+await check("an identity no repo uses is given a token for a repo that is typed", async () => {
+  posts.length = 0;
   await page.locator('#identities [data-identity="lab"]').click();
   await page.locator('#identities [data-ids="add"]').click();
-  if (!(await until(async () => await visible("#idsaddnone")))) throw new Error("it offers a form");
-  if (!(await text("#idsaddnone")).startsWith("No repo uses lab yet")) throw new Error(`it says ${await text("#idsaddnone")}`);
-  if (await page.locator('[data-form="add"] input').count()) throw new Error("it still takes a token");
+  if (!(await until(async () => await visible('[data-form="add"] #idsmore')))) throw new Error("it offers no form");
+  if (!(await text('[data-form="add"]')).includes("no repo uses lab yet, so type the first")) throw new Error(`it says ${await text('[data-form="add"]')}`);
+  await page.locator("#idslabel").fill("Lab");
+  await page.locator("#idstoken").fill(TYPED);
+  await page.locator("#idsmore").fill("lab/one nonsense");
+  await page.locator('[data-ids="add-go"]').click();
+  if (!(await until(async () => (await said("add")).startsWith("nonsense is not a repo on GitHub.")))) throw new Error(`with a word that is no repo it says ${await said("add")}`);
+  if (posts.length) throw new Error("it was sent with a word that is no repo");
+  await page.locator("#idsmore").fill("lab/one, lab/two");
+  await page.locator("#idsmore").press("Enter");
+  if (!(await until(() => posts.length === 1))) throw new Error("the token was not sent");
+  if (JSON.stringify(posts[0]) !== JSON.stringify({ id: "lab", label: "Lab", repos: ["lab/one", "lab/two"], identity: "lab", token: TYPED })) throw new Error("the add did not send the typed repos under the identity that is open");
+  if (!(await until(async () => (await page.locator('#identities [data-open="lab"] .idcred[data-cred="lab"]').count()) === 1))) throw new Error("the new token is not listed under lab");
+  if (await tokenOnPage()) throw new Error("what was typed is in the page");
 });
 
 console.log("\nbeside the list");
@@ -346,9 +397,105 @@ await check("ending a box's access names the box and the repo", async () => {
   if (!(await until(async () => (await said("top")) === "alpha-main can no longer push to acme/docs."))) throw new Error(`it says ${await said("top")}`);
   if (!(await until(async () => (await text("#idsgrants")).includes("No box has write access to another repo.")))) throw new Error("the ended grant is still listed");
 });
+console.log("\nmaking and changing identities");
+await check("an identity is made from the page, and a name already taken is refused in the server's words", async () => {
+  writes.length = 0;
+  await page.locator("#idsnew").click();
+  await page.locator('[data-ids="new-go"]').click();
+  if (!(await until(async () => (await said(":new")).includes("Give the identity a name")))) throw new Error(`with nothing typed it says ${await said(":new")}`);
+  await page.locator("#idsname").fill("Client A");
+  await page.locator("#idscname").fill("Pat");
+  await page.locator("#idscemail").fill("pat");
+  await page.locator('[data-ids="new-go"]').click();
+  if (!(await until(async () => (await said(":new")) === "pat is not an email address."))) throw new Error(`with no address it says ${await said(":new")}`);
+  if (await page.locator("#idsname").inputValue() !== "Client A") throw new Error("what was typed was lost when the page said so");
+  if (writes.length) throw new Error(`it was sent anyway: ${JSON.stringify(writes[0])}`);
+  await page.locator("#idscemail").fill("pat@a.example");
+  await page.locator('[data-ids="new-go"]').click();
+  if (!(await until(() => writes.length === 1))) throw new Error("nothing was sent");
+  const w = writes[0];
+  if (w.method !== "POST" || w.path !== "/api/fleet/identities") throw new Error(`it sent ${w.method} ${w.path}`);
+  if (JSON.stringify(w.body) !== JSON.stringify({ name: "Client A", commit_name: "Pat", commit_email: "pat@a.example" })) throw new Error(`it sent ${JSON.stringify(w.body)}`);
+  if (w.status !== 200 || JSON.parse(w.text).id !== "client-a") throw new Error(`the server answered ${w.status} ${w.text}`);
+  if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 4))) throw new Error("the new identity is not listed");
+  if (!(await until(async () => (await page.locator('#identities [data-open="client-a"]').count()) === 1))) throw new Error("the new identity did not open");
+  if (!(await said("top")).startsWith("Client A is added.")) throw new Error(`it says ${await said("top")}`);
+  if (!(await text('#identities [data-identity="client-a"]')).includes("Pat <pat@a.example>")) throw new Error("its committer is not on its line");
+  await page.locator("#idsnew").click();
+  await page.locator("#idsname").fill("client a");
+  await page.locator("#idsname").press("Enter");
+  if (!(await until(async () => (await said(":new")).includes("already have an identity called client a")))) throw new Error(`a second of the same name says ${await said(":new")}`);
+  if (writes[1].status !== 400) throw new Error(`the server answered ${writes[1].status}`);
+  if (await page.locator("#idsname").inputValue() !== "client a") throw new Error("a refused name has to be typed again");
+  if (await page.locator("#identities .idrow").count() !== 4) throw new Error("a refused identity is listed");
+  await page.locator('[data-form="new"] [data-ids="cancel"]').click();
+});
+await check("Edit renames an identity and sends only what changed, and its tokens and repos stay", async () => {
+  writes.length = 0;
+  await page.locator('#identities [data-identity="work"]').click();
+  await until(async () => (await page.locator('#identities [data-open="work"]').count()) === 1);
+  const creds = await page.locator('#identities [data-open="work"] .idcred').evaluateAll(els => els.map(e => e.dataset.cred));
+  await page.locator('#identities [data-open="work"] [data-ids="edit"]').click();
+  if (await page.locator("#idsname").inputValue() !== "work" || await page.locator("#idscname").inputValue() !== "W K" || await page.locator("#idscemail").inputValue() !== "wk@example.com") throw new Error("the form does not start as what the identity has");
+  await page.locator('[data-ids="edit-go"]').click();
+  if (!(await until(async () => (await said(":edit")) === "Nothing is changed."))) throw new Error(`with nothing changed it says ${await said(":edit")}`);
+  if (writes.length) throw new Error("an edit that changes nothing was sent");
+  await page.locator("#idsname").fill("Day job");
+  await page.locator('[data-ids="edit-go"]').click();
+  if (!(await until(() => writes.length === 1))) throw new Error("nothing was sent");
+  const w = writes[0];
+  if (w.method !== "POST" || w.path !== "/api/fleet/identities/work") throw new Error(`it sent ${w.method} ${w.path}`);
+  if (JSON.stringify(w.body) !== JSON.stringify({ name: "Day job" })) throw new Error(`it sent ${JSON.stringify(w.body)}`);
+  if (w.status !== 200 || JSON.parse(w.text).id !== "work") throw new Error(`the server answered ${w.status} ${w.text}`);
+  if (!(await until(async () => (await said(":edit")).startsWith("Saved. Its repos and tokens are as they were")))) throw new Error(`it says ${await said(":edit")}`);
+  if (!(await until(async () => (await text('#identities [data-identity="work"] .idname')) === "Day job"))) throw new Error("the new name is not on its line");
+  if (!(await text('#identities [data-identity="work"]')).includes("W K <wk@example.com>")) throw new Error("the committer it was not sent changed");
+  const after = await page.locator('#identities [data-open="work"] .idcred').evaluateAll(els => els.map(e => e.dataset.cred));
+  if (JSON.stringify(after) !== JSON.stringify(creds) || !creds.length) throw new Error(`its tokens were ${JSON.stringify(creds)} and are ${JSON.stringify(after)}`);
+  if (!(await text('#idsuses [data-use="alpha"]')).includes("Day job · work-pat-2")) throw new Error(`alpha reads ${await text('#idsuses [data-use="alpha"]')}`);
+});
+await check("the GitHub App is put under another identity only after saying which one it leaves", async () => {
+  writes.length = 0;
+  await page.locator('#identities [data-open="work"] [data-ids="app"]').click();
+  if (!(await until(async () => await visible("#idsappsays")))) throw new Error("nothing was said first");
+  const says = await text("#idsappsays");
+  if (!says.startsWith("Day job's repos will push through GitHub App 123") || !says.includes("It leaves personal, whose repos then push with their tokens alone.")) throw new Error(`it says ${says}`);
+  await page.waitForTimeout(300);
+  if (writes.length) throw new Error("the App was moved before anything was pressed");
+  await page.locator('[data-ids="app-go"]').click();
+  if (!(await until(() => writes.length === 1))) throw new Error("nothing was sent");
+  const w = writes[0];
+  if (w.method !== "POST" || w.path !== "/api/fleet/identities/work/app" || w.body !== null) throw new Error(`it sent ${w.method} ${w.path} ${JSON.stringify(w.body)}`);
+  if (w.status !== 200) throw new Error(`the server answered ${w.status} ${w.text}`);
+  if (!(await until(async () => (await said(":app")).startsWith("The GitHub App is under this identity now.")))) throw new Error(`it says ${await said(":app")}`);
+  if (!(await until(async () => (await page.locator('#identities [data-open="work"] .idcred[data-cred="app"]').count()) === 1))) throw new Error("the App is not listed under it");
+  if (await page.locator('#identities [data-open="work"] [data-ids="app"]').count()) throw new Error("the identity that holds the App is still offered it");
+  if ((await text('#identities [data-identity="personal"]')).includes("GitHub App")) throw new Error("personal still lists the App");
+});
+await check("Change moves a repo to another identity through the real route", async () => {
+  writes.length = 0;
+  if (await page.locator('#idsuses [data-use="alpha"] [data-ids="move"]').count() !== 1) throw new Error("alpha is not offered Change");
+  await page.locator('#idsuses [data-use="alpha"] [data-ids="move"]').click();
+  if (!(await until(async () => await visible("#idsmoveto")))) throw new Error("Change showed nothing");
+  const offered = await page.locator("#idsmoveto option").evaluateAll(els => els.map(e => e.value));
+  if (JSON.stringify(offered) !== JSON.stringify(["personal", "lab", "client-a"])) throw new Error(`it offers ${JSON.stringify(offered)}`);
+  if (!(await text('[data-form="move"]')).includes("A box that is running commits as before until it restarts.")) throw new Error("it does not say what a running box keeps");
+  await page.locator("#idsmoveto").selectOption("client-a");
+  await page.waitForTimeout(200);
+  if (writes.length) throw new Error("it moved before Move was pressed");
+  await page.locator('[data-ids="move-go"]').click();
+  if (!(await until(() => writes.length === 1))) throw new Error("nothing was sent");
+  const w = writes[0];
+  if (w.method !== "POST" || w.path !== "/api/repos/alpha/settings") throw new Error(`it sent ${w.method} ${w.path}`);
+  if (JSON.stringify(w.body) !== JSON.stringify({ identity: "client-a" })) throw new Error(`it sent ${JSON.stringify(w.body)}`);
+  if (w.status !== 200 || JSON.parse(w.text).identity !== "client-a") throw new Error(`the server answered ${w.status} ${w.text}`);
+  if (!(await until(async () => (await said("move:alpha")).startsWith("alpha now uses Client A.")))) throw new Error(`it says ${await said("move:alpha")}`);
+  if (!(await until(async () => (await text('#idsuses [data-use="alpha"] .idwhoo')) === "Client A · nothing ticked"))) throw new Error(`alpha reads ${await text('#idsuses [data-use="alpha"]')}`);
+  if (!(await text('#idsuses [data-use="beta"] .idwhoo')).startsWith("Day job")) throw new Error("beta moved too");
+});
 await check("a reload comes back to the identities, and a repo's name there opens its page", async () => {
   await page.reload({ waitUntil: "domcontentloaded" });
-  if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error("the identities are not on screen after a reload");
+  if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 4))) throw new Error("the identities are not on screen after a reload");
   if (await visible("#cost")) throw new Error("Cost is on screen");
   await page.locator('#idsuses [data-repo="alpha"]').click();
   if (!(await until(async () => await visible("#repopage")))) throw new Error("the repo's name did not open its page");

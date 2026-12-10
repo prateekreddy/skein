@@ -158,21 +158,82 @@ export function idnNewId(label, taken) {
   for (let n = 2; ; n++) if (!have.has(`${base}-${n}`)) return `${base}-${n}`;
 }
 
-// The repos a new token of identity `id` can be ticked for when it is added: the ones recorded
-// under that identity. skein files a new token under the identity of the first repo it is ticked
-// for (`gitgate`'s `home_for`), so a repo of another identity would put it there instead.
-export function idnAddable(id, repos) {
-  return (repos || []).filter(r => r.identity === id && r.slug).map(r => r.slug);
+// The repos a new token of identity `id` is offered ticks for when it is added: the ones recorded
+// under that identity, then what GitHub lists the identity as able to push to. The token is filed
+// under the identity the page names (`identity` in the body), so any repo may be ticked; one this
+// list does not hold is typed (`idnSlugs`).
+export function idnAddOffer(id, repos, listing) {
+  const out = [];
+  const put = s => { if (s && !out.some(o => idnSame(o, s))) out.push(s); };
+  for (const r of repos || []) if (r.identity === id) put(r.slug);
+  for (const r of (listing && listing.repos) || []) if (r.push) put(r.slug);
+  return out;
 }
 
-// The body that adds a token, or why it cannot be sent yet. `hasToken` is whether the token field
-// holds anything: the token itself is read from the field when the request is made and nowhere else.
-export function idnAddBody({ label = "", repos = [], hasToken = false } = {}, taken) {
+// The repos typed beside the ticks, as `owner/name` apart by spaces or commas, and the words typed
+// that are not one.
+export function idnSlugs(typed) {
+  const words = String(typed || "").split(/[\s,]+/).filter(Boolean);
+  const ok = w => /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/.test(w);
+  return { slugs: words.filter(ok), bad: words.filter(w => !ok(w)) };
+}
+
+// The body that adds a token to identity `identity`, or why it cannot be sent yet. `hasToken` is
+// whether the token field holds anything: the token itself is read from the field when the request
+// is made and nowhere else.
+export function idnAddBody({ label = "", repos = [], typed = "", hasToken = false, identity = "" } = {}, taken) {
   const id = idnNewId(label, taken);
   if (!id) return { problem: "Give the token a name, so you can tell it from the others later." };
   if (!hasToken) return { problem: "Paste the token." };
-  if (!repos.length) return { problem: "Tick at least one repo it is for." };
-  return { body: { id, label: label.trim(), repos } };
+  const more = idnSlugs(typed);
+  if (more.bad.length) return { problem: `${more.bad.join(", ")} ${more.bad.length === 1 ? "is" : "are"} not a repo on GitHub. Write each as owner/name.` };
+  const all = [...repos];
+  for (const s of more.slugs) if (!all.some(a => idnSame(a, s))) all.push(s);
+  if (!all.length) return { problem: "Tick at least one repo it is for, or type one as owner/name." };
+  return { body: { id, label: label.trim(), repos: all, ...(identity ? { identity } : {}) } };
+}
+
+// The body that makes an identity (`was` absent) or edits one, or why it cannot be sent. An edit
+// carries only what changed: the route leaves alone a field it is not sent.
+export function idnIdentityBody({ name = "", commitName = "", commitEmail = "" } = {}, was) {
+  const now = { name: name.trim(), commit_name: commitName.trim(), commit_email: commitEmail.trim() };
+  if (!now.name) return { problem: "Give the identity a name, so you can tell it from the others." };
+  if (now.commit_email && !/^[^\s<>@]+@[^\s<>@]+$/.test(now.commit_email)) return { problem: `${now.commit_email} is not an email address.` };
+  if (!was) return { body: now };
+  const had = { name: (was.name || "").trim() || was.id, commit_name: was.commit_name || "", commit_email: was.commit_email || "" };
+  const body = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== had[k]));
+  if (!Object.keys(body).length) return { problem: "Nothing is changed." };
+  return { body };
+}
+
+// What putting the GitHub App under identity `id` would do, said before it is done. `can` is
+// whether there is anything to press: the identity does not hold it already.
+export function idnApp(id, grants) {
+  const g = grants || {};
+  const ids = g.identities || [];
+  const holds = i => (i.credentials || []).some(c => c.kind === "app");
+  const mine = ids.find(i => i.id === id);
+  if (!mine || holds(mine)) return { can: false, says: "", button: "" };
+  const from = ids.find(holds);
+  const name = i => (i.name || "").trim() || i.id;
+  if (!String(g.app_id || "").trim()) {
+    return { can: true, ready: false, button: "", says: "skein has no GitHub App set up on this machine yet. Make one on GitHub, then put its numeric id in the settings as the GitHub App ID and its private key at github-app.pem in skein's home. After that it can be used here." };
+  }
+  return {
+    can: true, ready: true, button: "Use the App here",
+    says: `${name(mine)}'s repos will push through GitHub App ${g.app_id} wherever it is installed on them, with a token as the fallback.`
+      + (from ? ` It leaves ${name(from)}, whose repos then push with their tokens alone.` : "")
+      + (g.app_problem ? ` It cannot make tokens just now: ${g.app_problem}.` : ""),
+  };
+}
+
+// What "Change" beside repo `r` offers: every identity but the one it has, and what moving does.
+export function idnMove(r, grants) {
+  const ids = ((grants && grants.identities) || []);
+  return {
+    options: ids.filter(i => i.id !== r.identity).map(i => ({ id: i.id, name: (i.name || "").trim() || i.id })),
+    says: "Its boxes are given the new identity's token within moments, if one is ticked for it. A box that is running commits as before until it restarts.",
+  };
 }
 
 // What removing one token takes away, said before it is removed: every box of every repo ticked
@@ -212,7 +273,7 @@ export function idnUses(repos, grants) {
     if (!i) {
       const asked = (r.identity_candidates || []).length;
       return {
-        repo: r.id, who: "no identity", tone: "bad",
+        repo: r.id, who: "no identity", tone: "bad", movable: !!r.slug,
         why: asked ? `${asked} identities reach it and none is chosen yet: it is asked in the Inbox.`
           : r.identity_note || (r.slug ? "Its boxes get no GitHub access until it has one." : "Not on GitHub, so it needs none."),
       };
@@ -224,6 +285,7 @@ export function idnUses(repos, grants) {
     const with_ = [app ? "App" : "", token ? token.id : ""].filter(Boolean);
     return {
       repo: r.id,
+      movable: true,
       who: `${name} · ${with_.length ? with_.join(", then ") : "nothing ticked"}`,
       tone: with_.length ? "" : "bad",
       why: !with_.length ? `No token of ${name} is ticked for ${r.slug || r.id}, so its boxes cannot push.`
