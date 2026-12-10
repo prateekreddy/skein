@@ -164,8 +164,8 @@ async function deleteBox(name) {
   boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
   if (boxSetOpen) toggleBoxSettings();
   closeBox(name);
-  await loadBoxes();
   notice(destroyNotice(name, d), "warn");
+  await loadBoxes();
 }
 // The safe step: the request typed into the agent's session and not sent, on the Agent tab, so
 // the person reads what it will be asked and presses Enter. Check again reads the loss afresh.
