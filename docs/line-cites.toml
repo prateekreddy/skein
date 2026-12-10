@@ -272,19 +272,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:637"]
+["src/bin/skein-server/main.rs:642"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:647"]
+["src/bin/skein-server/main.rs:652"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:738"]
+["src/bin/skein-server/main.rs:743"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:744"]
+["src/bin/skein-server/main.rs:749"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1386,26 +1386,26 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{name}'s anchor pid has been reused by a different process since skein recorded it; \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:210"]
+["src/gitgate/credentials.rs:234"]
 line = "pub fn credential_for(slug: &str) -> Option<(WriteCredential, Secret)> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/credentials.rs:284"]
+["src/gitgate/credentials.rs:308"]
 line = "return Err(format!("
 window = "if !valid_credential_id(id) || [APP_CREDENTIAL_ID, READ_CREDENTIAL_ID].contains(&id) {\u000breturn Err(format!(\u000b\"{id:?} is not a credential id (lowercase letters, digits and dashes)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1125"]
+["src/gitgate/credentials.rs:1330"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1166"]
+["src/gitgate/credentials.rs:1371"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1494"]
+["src/gitgate/credentials.rs:1699"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 

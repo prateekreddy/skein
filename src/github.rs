@@ -816,6 +816,81 @@ pub(crate) fn get_json_and_headers(
     json((status, body)).map(|v| (v, headers))
 }
 
+/// A refusal, with what GitHub put beside its words: the address where a token an organisation's
+/// single sign-on has not been told to trust is authorised ([`sso_url_in_headers`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Refused {
+    /// The sentence [`get_json_within`] would have answered with.
+    pub why: String,
+    /// From the `X-GitHub-SSO` header of a 403, when there was one this module will pass on.
+    pub sso_url: Option<String>,
+}
+
+/// [`get_json_within`], keeping what only the headers say: on an answer, the header block (the
+/// token's expiry is in it, [`expiry_in_headers`]); on a 403, the single sign-on address GitHub
+/// names. The words of a refusal are [`get_json_within`]'s, so a caller that reads them reads the
+/// same sentence from either.
+pub(crate) fn get_json_or_refusal(
+    path: &str,
+    token: &crate::secret::Secret,
+    timeout: Duration,
+) -> Result<(serde_json::Value, String), Refused> {
+    let url = format!("{}{path}", api_base());
+    let asked = ask_twice(|| {
+        call_reading_headers(
+            "GET",
+            &url,
+            token,
+            None,
+            "application/vnd.github+json",
+            timeout,
+            true,
+        )
+    });
+    let (status, body, headers) = asked.map_err(|why| Refused { why, sso_url: None })?;
+    match json((status, body)) {
+        Ok(v) => Ok((v, headers)),
+        Err(why) => Err(Refused {
+            why,
+            sso_url: match status {
+                403 => sso_url_in_headers(&headers),
+                _ => None,
+            },
+        }),
+    }
+}
+
+/// Where GitHub says a token is authorised for an organisation that enforces single sign-on: the
+/// `url=` of `X-GitHub-SSO: required; url=https://github.com/orgs/<org>/sso?authorization_request=…`,
+/// which GitHub sends with the 403 "Resource protected by organization SAML enforcement".
+///
+/// **A header is whatever the far end wrote, and this one becomes a link a person is shown**, so
+/// only an address on `https://github.com/` is passed on ([`is_github_page`]): anything else is
+/// dropped, and the refusal is then said without a link. skein never opens the address itself.
+/// The other form of the header, `partial-results; organizations=…`, names no address and reads
+/// as none.
+pub(crate) fn sso_url_in_headers(headers: &str) -> Option<String> {
+    let value = header_in(headers, "x-github-sso")?;
+    value
+        .split(';')
+        .filter_map(|part| part.trim().strip_prefix("url="))
+        .map(str::trim)
+        .find(|url| is_github_page(url))
+        .map(str::to_string)
+}
+
+/// Is `url` a page on github.com itself, written so that nothing else can be read into it?
+/// `https://github.com/` and then only printable ASCII with no space, quote, angle bracket or
+/// backslash, and no more than 600 bytes. The slash after the host is what keeps
+/// `https://github.com.example.net/` and `https://github.com@example.net/` out.
+pub(crate) fn is_github_page(url: &str) -> bool {
+    url.len() <= 600
+        && url.starts_with("https://github.com/")
+        && url.bytes().all(|b| {
+            b.is_ascii_graphic() && !matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'`')
+        })
+}
+
 /// A header's value out of a raw header block, by case-insensitive name, trimmed of its `\r`.
 pub(crate) fn header_in(headers: &str, name: &str) -> Option<String> {
     headers.lines().find_map(|line| {
@@ -1604,6 +1679,56 @@ mod tests {
             None,
             "absent means absent: there is no header here to mistake for one"
         );
+    }
+
+    /// **The single sign-on address is passed on only when it is a page on github.com**
+    /// (SKEIN-1669). It is a header, so it is whatever the far end wrote, and it is drawn as a link.
+    ///
+    /// What fails it: `is_github_page` checking `starts_with("https://github.com")` without the
+    /// slash (the two look-alike hosts are passed on); reading the header's whole value as the
+    /// address (the first case answers `required; url=…`); matching the name case-sensitively.
+    #[test]
+    fn the_sso_address_is_passed_on_only_when_it_is_a_page_on_github() {
+        let with = |value: &str| format!("HTTP/2 403\r\nX-GitHub-SSO: {value}\r\n\r\n");
+        let real =
+            "https://github.com/orgs/acme/sso?authorization_request=AZSCKtL4U8yX1H3sCQIVnVgm";
+        assert_eq!(
+            sso_url_in_headers(&with(&format!("required; url={real}"))).as_deref(),
+            Some(real)
+        );
+        assert_eq!(
+            sso_url_in_headers(&format!(
+                "HTTP/2 403\r\nx-github-sso: required; url={real}\r\n"
+            ))
+            .as_deref(),
+            Some(real),
+            "header names are case-insensitive"
+        );
+        for elsewhere in [
+            "https://github.com.example.net/orgs/acme/sso",
+            "https://github.com@example.net/orgs/acme/sso",
+            "http://github.com/orgs/acme/sso",
+            "javascript:alert(1)",
+            "https://github.com/orgs/acme/sso\" onclick=\"x",
+            "https://github.com/orgs/acme/sso?a=<script>",
+            "https://github.com/orgs/acme/sso and more",
+        ] {
+            assert_eq!(
+                sso_url_in_headers(&with(&format!("required; url={elsewhere}"))),
+                None,
+                "{elsewhere}"
+            );
+        }
+        assert_eq!(
+            sso_url_in_headers(&with("partial-results; organizations=21955855,20582480")),
+            None,
+            "the form that names no address"
+        );
+        assert_eq!(sso_url_in_headers("HTTP/2 403\r\n\r\n"), None);
+        assert!(!is_github_page(&format!(
+            "https://github.com/{}",
+            "a".repeat(600)
+        )));
     }
 
     /// The credential every stub GitHub below is called with.

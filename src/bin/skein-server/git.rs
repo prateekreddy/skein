@@ -111,6 +111,17 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
             // token, or the repos found — so each card can say what its boxes can reach with it.
             "reaches_more": c.reaches_more,
             "reaches_all": c.reaches_all,
+            // When GitHub says it stops working, as GitHub spelled it, and when skein was told
+            // (SKEIN-1669). No count of days: the page subtracts from its own clock, so a page
+            // left open overnight is not a day behind. `expiry_asked` set and `expires` empty is
+            // GitHub naming no date.
+            "expires": c.expires,
+            "expiry_asked": c.expiry_asked,
+            // Where GitHub said to authorise it for an organisation's single sign-on, and when.
+            // Served only if it is a page on github.com, though only such an address is ever
+            // stored: the file is the owner's to edit, and the page draws this as a link.
+            "sso_url": skein::gitgate::sso_url_to_show(&c.sso_url),
+            "sso_asked": c.sso_asked,
             // Carried so an unusable entry can explain itself. One hand-edited to tick something
             // that is not a repository is listed and refused, and a list that silently omitted it
             // would leave someone staring at a repo whose token "is configured" and does not work.
@@ -146,6 +157,11 @@ pub(super) struct CredentialReq {
 /// repository it is to cover, or nothing is written and the token before it goes on working. A
 /// GitHub out of reach saves it marked unchecked, for the next tick to ask
 /// ([`skein::gitgate::recheck_unchecked`]).
+///
+/// **A refusal is 400 with the reason as its text, and, when GitHub turned the token down for an
+/// organisation's single sign-on, the address GitHub gave in [`SSO_HEADER`]** (SKEIN-1669). A
+/// header beside the text, so the callers that read the body as the sentence it has always been
+/// still do. skein does not open the address: the page shows it as a link.
 pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response {
     let token = r
         .token
@@ -159,11 +175,11 @@ pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response
                 .iter()
                 .any(|c| c.id == r.id);
             if !known || token.is_empty() {
-                return Err(
+                return Err(skein::gitgate::Refusal::from(
                     "name the repository this token is for, or replace the token of one \
                             that is already stored"
                         .to_string(),
-                );
+                ));
             }
             return skein::gitgate::replace_token_checked(&r.id, &token).map(|_| ());
         }
@@ -191,13 +207,24 @@ pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response
         Ok(())
     })
     .await
-    .unwrap_or_else(|e| Err(e.to_string()));
+    .unwrap_or_else(|e| Err(e.to_string().into()));
     if let Err(e) = saved {
-        return (StatusCode::BAD_REQUEST, e).into_response();
+        let mut refused = (StatusCode::BAD_REQUEST, e.why).into_response();
+        // Checked again where it leaves: only a page on github.com, and only if it is a header
+        // value at all.
+        let sso = skein::gitgate::sso_url_to_show(&e.sso_url);
+        if let (false, Ok(url)) = (sso.is_empty(), axum::http::HeaderValue::from_str(sso)) {
+            refused.headers_mut().insert(SSO_HEADER, url);
+        }
+        return refused;
     }
     refresh_every_box_behind();
     StatusCode::NO_CONTENT.into_response()
 }
+
+/// The response header a refused `POST /api/fleet/git-credentials` names GitHub's single sign-on
+/// address in. Lowercase, as HTTP/2 spells every header name.
+pub(super) const SSO_HEADER: &str = "x-skein-sso-url";
 
 /// What a write to an identity answers with: what the page lists it by, and nothing of its
 /// credentials, which `GET /api/fleet/git-grants` describes.

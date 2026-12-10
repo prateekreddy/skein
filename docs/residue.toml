@@ -49,6 +49,7 @@
 "git.example.com" = "a synthetic remote in the cockpit's gitgate suite"
 "github.com" = "the code host skein reads and writes, and Cargo.lock's crate registry index"
 "gitlab.com" = "not used — recognised, so a GitLab remote is parsed and then refused by name"
+"github.com.example.net" = "a look-alike of github.com under an RFC 2606 name: the address a single sign-on header must NOT be believed from, in the tests of `github::is_github_page` and the identities page's `idnSsoUrl`"
 "gitlab.example.com" = "a synthetic GitLab remote, for the refusal path"
 "host" = "the placeholder in the doc comment that shows the SSH-to-HTTPS URL rewrite"
 "host.docker.internal" = "how a container reaches the sandbox host — the documented Docker name"

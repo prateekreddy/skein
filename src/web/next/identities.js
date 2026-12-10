@@ -14,6 +14,10 @@
 // GitHub; `POST /api/fleet/git-credentials` to add a token, to replace one, and to change its ticks;
 // `DELETE /api/fleet/git-credentials/<id>`; `POST /api/fleet/git-probe` for "Check all now";
 // `DELETE /api/fleet/git-grants/<box>/<repo>`; and `GET /api/health` for the expiry reading.
+// Each token's own expiry is in `git-grants` as GitHub spelled it (`expires`, `expiry_asked`), and
+// the days left are counted here against this browser's clock (SKEIN-1669). An address GitHub
+// gave for authorising a token for an organisation (`sso_url`, or the `x-skein-sso-url` header of
+// a refused write) is drawn as a link the owner opens; the page never fetches it.
 // The identity's own writes (SKEIN-1668): `POST /api/fleet/identities` makes one,
 // `POST /api/fleet/identities/<id>` renames it or changes its committer, sending only what changed,
 // `POST /api/fleet/identities/<id>/app` puts the App under it, and `POST /api/repos/<id>/settings`
@@ -28,7 +32,7 @@ const IDS = {
   open: "", filter: "", listing: {}, listErr: {},
   q: {}, page: {},  // each token's own search and page, by credential id
   form: null,       // { kind: "replace" | "remove" | "add" | "new" | "edit" | "app" | "move", cred, repos: [], repo, to }
-  said: {},         // by credential id, and "top" for the page: { text, tone }
+  said: {},         // by credential id, and "top" for the page: { text, tone, link }
   busy: "", probe: null, probing: false,
 };
 const idsEl = document.getElementById("identities");
@@ -94,8 +98,15 @@ const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credent
 // identity's own writes a key no credential id can be (":new", ":edit", ":app", "move:<repo>").
 const idsSaid = key => {
   const s = IDS.said[key];
-  return `<div class="idsaid${s && s.tone ? ` ${s.tone}` : ""}" data-said="${esc(key)}" aria-live="polite">${esc((s && s.text) || "")}</div>`;
+  return `<div class="idsaid${s && s.tone ? ` ${s.tone}` : ""}" data-said="${esc(key)}" aria-live="polite">${esc((s && s.text) || "")}${s && s.link ? ` ${idsLink(s.link)}` : ""}</div>`;
 };
+// A link to GitHub the owner opens, in a new tab that cannot reach back into this page. `link` is
+// `idnSsoLink`'s, so its address has passed `idnSsoUrl`; a link that has not is not drawn.
+const idsLink = link => (link && idnSsoUrl(link.href)
+  ? `<a class="idlink" data-sso href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(link.text)}</a>` : "");
+// What a refused write says, from the error `idsSend` threw: its words, and the link when GitHub
+// gave an address with the refusal.
+const idsRefused = (e, before = "") => ({ text: `${before}${e.message}`, tone: "bad", link: e.link || null });
 function idsForm(c) {
   const f = IDS.form;
   if (!f || f.cred !== c.id) return "";
@@ -199,7 +210,7 @@ function drawIds() {
   const focus = document.activeElement && idsEl.contains(document.activeElement) ? document.activeElement.id : "";
   const caret = focus ? (() => { try { return document.activeElement.selectionStart; } catch { return null; } })() : null;
 
-  const rows = idnRows(IDS.grants, IDS.repos, IDS.filter);
+  const rows = idnRows(IDS.grants, IDS.repos, IDS.filter, Date.now());
   const n = ((IDS.grants && IDS.grants.identities) || []).length;
   const exp = idnExpiry(IDS.health);
   let html = `<div class="phead"><h1>GitHub identities</h1><span class="dim" id="idssub">${IDS.grants ? `${n} identit${n === 1 ? "y" : "ies"}. ` : ""}A box acts as exactly one. Tokens are entered only here.</span>`
@@ -229,7 +240,9 @@ function drawIds() {
     for (const c of r.creds) {
       html += `<div class="idcred" data-cred="${esc(c.id)}"><div class="idcl"><span class="idct">${esc(c.title)}</span><span class="idstate ${c.tone}">${esc(c.state)}</span><span class="pgrow"></span>`
         + (c.token ? `<button type="button" class="btn" data-ids="replace" data-cred="${esc(c.id)}">Replace token</button><button type="button" class="btn danger" data-ids="remove" data-cred="${esc(c.id)}">Remove</button>` : "")
-        + `</div><span class="idsays">${esc(c.says)}</span>${idsForm(c)}${idsSaid(c.id)}`
+        + `</div><span class="idsays">${esc(c.says)}</span>`
+        + (c.link ? `<span class="idsso">${idsLink(c.link)} <span class="dim">${esc(c.link.note)}</span></span>` : "")
+        + `${idsForm(c)}${idsSaid(c.id)}`
         + (c.ticks ? idsTicks(idsCred(c.id)) : "") + `</div>`;
     }
     html += `</div>`;
@@ -258,7 +271,15 @@ function drawIds() {
 async function idsSend(url, opts) {
   const r = await fetch(url, opts);
   const text = await r.text();
-  if (!r.ok) throw new Error(idnRefusal(text.trim() || r.statusText));
+  if (!r.ok) {
+    // GitHub's address for authorising the token, when the refusal came with one. Read here and
+    // drawn as a link; never fetched.
+    const said = text.trim() || r.statusText;
+    const sso = idnSsoUrl(r.headers.get("x-skein-sso-url"));
+    const e = new Error(idnRefusal(said, sso));
+    e.link = idnSsoLink(said, sso, "", Date.now());
+    throw e;
+  }
   try { return JSON.parse(text); } catch { return null; }
 }
 async function idsTick(credId, slug, on) {
@@ -273,7 +294,7 @@ async function idsTick(credId, slug, on) {
     await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
     IDS.said[credId] = { text: on ? `Ticked ${slug}. Its boxes are being given the token.` : `Unticked ${slug}. The token is being taken back from its boxes.`, tone: "ok" };
   } catch (e) {
-    IDS.said[credId] = { text: `Not saved: ${e.message}`, tone: "bad" };
+    IDS.said[credId] = idsRefused(e, "Not saved: ");
   }
   IDS.busy = "";
   await loadIds();
@@ -289,7 +310,7 @@ async function idsReplace(credId) {
     IDS.form = null;
     IDS.said[credId] = { text: "Replaced. Its ticks are as they were.", tone: "ok" };
   } catch (e) {
-    IDS.said[credId] = { text: e.message, tone: "bad" };
+    IDS.said[credId] = idsRefused(e);
   }
   IDS.busy = "";
   await loadIds();
@@ -327,7 +348,7 @@ async function idsAdd() {
     IDS.said.add = { text: `Added as ${made.body.id}. Its repos' boxes are being given it.`, tone: "ok" };
     delete IDS.listing[IDS.open];
   } catch (e) {
-    IDS.said.add = { text: e.message, tone: "bad" };
+    IDS.said.add = idsRefused(e);
   }
   IDS.busy = "";
   await loadIds();

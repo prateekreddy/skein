@@ -38,6 +38,8 @@
   .idcl { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
   .idct { font-weight:600; }
   .idsays { font-size:12px; color:var(--text-2); }
+  .idsso { font-size:12px; }
+  .idlink { text-decoration:underline; overflow-wrap:anywhere; }
   .idform { display:flex; flex-direction:column; gap:8px; padding:10px 12px; border:1px solid var(--border-2); border-radius:8px; background:var(--bg); font-size:12px; color:var(--text-2); }
   .idopen > .idform { margin:0 16px 10px; }
   #identities > .idform { margin:8px 16px 0; }
