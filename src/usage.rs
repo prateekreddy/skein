@@ -480,83 +480,6 @@ pub struct SiteRow {
     pub calls: u64,
 }
 
-/// What skein's pull-request readings cost, and how many there were to divide it by (SKEIN-1076).
-///
-/// `cost` and `tokens` are every S1–S5 call in this reading — the narrow fallback and the readings
-/// that did not finish included — so dividing by `finished` charges an unfinished reading to the
-/// ones that finished, rather than dropping it. The span is the headline total's: everything this
-/// reading counted.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Readings {
-    pub finished: u64,
-    pub unfinished: u64,
-    pub cost: f64,
-    pub tokens: u64,
-    /// `cost / finished`, or `None` when no reading finished and there is nothing to divide by.
-    pub per_finished: Option<f64>,
-    /// `tokens / finished`, rounded, beside it.
-    pub tokens_per_finished: Option<u64>,
-    /// Readings the ledger holds with no time (SKEIN-1630). They are in `finished` and
-    /// `unfinished` for all time and in no period; while any exist, a period's two per-reading
-    /// figures are `None`, since the period's cost may be theirs and its count is not.
-    #[serde(default)]
-    pub undated: u64,
-}
-
-/// The readings that ended on one UTC day, as the ledger dates them (SKEIN-1630).
-///
-/// Counts and a date, nothing else. A period's `finished` and `unfinished` are a sum over these,
-/// as its cost is a sum over [`Cell`]s, so the per-reading figure divides the period's spend by the
-/// period's readings and never by all time's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadingDay {
-    /// `YYYY-MM-DD`, UTC; `None` for a ledger line that carries no time.
-    pub day: Option<String>,
-    pub finished: u64,
-    pub unfinished: u64,
-}
-
-/// The ledger's reading outcomes, one row per UTC day, undated first then oldest first.
-fn reading_days(outcomes: &[crate::ai::ReadingOutcome]) -> Vec<ReadingDay> {
-    let mut by_day: BTreeMap<Option<String>, (u64, u64)> = BTreeMap::new();
-    for o in outcomes {
-        let day = o.at_ms.and_then(|ms| {
-            chrono::DateTime::from_timestamp_millis(ms).map(|d| d.format("%Y-%m-%d").to_string())
-        });
-        let n = by_day.entry(day).or_default();
-        if o.finished {
-            n.0 += 1;
-        } else {
-            n.1 += 1;
-        }
-    }
-    by_day
-        .into_iter()
-        .map(|(day, (finished, unfinished))| ReadingDay {
-            day,
-            finished,
-            unfinished,
-        })
-        .collect()
-}
-
-impl Readings {
-    /// Divide by the readings that **finished**, never by the attempts: an unfinished reading's
-    /// spend is charged to the ones that did, because a cheaper call that has to be made twice is
-    /// not cheaper (token-spend.md, the owner's answer 1).
-    fn divide(&mut self) {
-        let (per, tokens) = match self.finished {
-            0 => (None, None),
-            n => (
-                Some(self.cost / n as f64),
-                Some((self.tokens as f64 / n as f64).round() as u64),
-            ),
-        };
-        self.per_finished = per;
-        self.tokens_per_finished = tokens;
-    }
-}
-
 /// skein's own model calls, apart from the boxes' work (SKEIN-1074, SKEIN-1076).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OwnSpend {
@@ -565,7 +488,9 @@ pub struct OwnSpend {
     pub calls: u64,
     /// One row per call site that made a call, most expensive first.
     pub sites: Vec<SiteRow>,
-    pub readings: Readings,
+    // What a pull-request reading cost, divided by the readings the ledger recorded, was retired
+    // with the review engine (SKEIN-1652): nothing records a reading any more. The S1–S5 sites'
+    // spend is still in `sites`.
     // The per-tracker-item figure belongs here, fleet-wide, once SKEIN-1139 gives skein a record of
     // when a box held and finished an item. Nothing stands in for it until then.
     /// A box holds a session skein derived that the ledger does not know: a call made before skein
@@ -608,11 +533,6 @@ pub struct UsageReport {
     /// from these alone, so any period is a sum over them rather than a second reading.
     #[serde(default)]
     pub cells: Vec<Cell>,
-    /// When the pull-request readings ended, by UTC day, inside the same period as
-    /// [`cells`](Self::cells): what [`Readings::finished`] and [`Readings::unfinished`] are summed
-    /// from (SKEIN-1630).
-    #[serde(default)]
-    pub reading_days: Vec<ReadingDay>,
 }
 
 /// One UTC day of one box's work, or of one of skein's own call sites, on one model (SKEIN-1622).
@@ -700,7 +620,6 @@ struct Scan {
     bytes_read: u64,
     read_at: String,
     unlabelled_in_boxes: bool,
-    reading_days: Vec<ReadingDay>,
 }
 
 impl UsageReport {
@@ -730,7 +649,6 @@ impl UsageReport {
             bytes_read: self.bytes_read,
             read_at: self.read_at.clone(),
             unlabelled_in_boxes: self.own.unlabelled_in_boxes,
-            reading_days: self.reading_days.clone(),
         };
         let mut out = summarise(self.cells.clone(), scan, &period);
         out.fresh = self.fresh;
@@ -1080,9 +998,9 @@ const CACHE_VERSION: u32 = 2;
 /// The shape of `usage.json` alone, apart from [`CACHE_VERSION`] so that a new report shape costs
 /// the 0.11 s re-summing of the digests rather than the 5.2 s re-reading of every transcript.
 /// 3 is the first with [`UsageReport::cells`]: a report without them cannot answer for a period.
-/// 4 is the first with [`UsageReport::reading_days`]: one without them would answer any period
-/// with no readings at all (SKEIN-1630).
-const REPORT_VERSION: u32 = 4;
+/// 4 added the pull-request readings by day (SKEIN-1630); 5 takes them and the per-reading figure
+/// out again (SKEIN-1652), so a stored 4 is re-summed rather than served with fields no page reads.
+const REPORT_VERSION: u32 = 5;
 
 /// The per-transcript digests. Large, and read only by [`refresh`].
 fn digest_path() -> PathBuf {
@@ -1411,7 +1329,6 @@ pub fn refresh() -> Result<UsageReport, String> {
         bytes_read: bytes,
         read_at: unix_to_rfc3339(read_at_unix),
         unlabelled_in_boxes,
-        reading_days: reading_days(&ledger.readings),
     };
     let own: Vec<OwnTurn> = own.into_values().collect();
     let report = summarise(
@@ -1524,7 +1441,6 @@ fn aggregate(
         bytes_read: bytes,
         read_at: unix_to_rfc3339(read_at_unix),
         unlabelled_in_boxes: false,
-        reading_days: Vec::new(),
     };
     summarise(cells_of(per_box, own, |_| None), scan, &Period::default())
 }
@@ -1599,10 +1515,6 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
             row.cost += cost;
             row.tokens += t.total();
             row.calls += cell.calls;
-            if crate::ai::Site::from_code(code).is_some_and(|s| s.is_reading()) {
-                mine.readings.cost += cost;
-                mine.readings.tokens += t.total();
-            }
         }
     }
 
@@ -1621,30 +1533,6 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
     mine.sites = sites.into_values().collect();
     mine.sites.sort_by(|a, b| b.cost.total_cmp(&a.cost));
     mine.unlabelled_in_boxes = scan.unlabelled_in_boxes;
-    // The readings that ended inside the period, by the ledger's own time on each (SKEIN-1630).
-    // An undated one belongs to all time and to no narrower period, and is kept in the report so a
-    // narrower reading of this one still knows it exists.
-    let mut reading_days = Vec::new();
-    for d in scan.reading_days {
-        let counted = match &d.day {
-            Some(day) => period.holds(day),
-            None => {
-                mine.readings.undated += d.finished + d.unfinished;
-                period.is_all()
-            }
-        };
-        if counted {
-            mine.readings.finished += d.finished;
-            mine.readings.unfinished += d.unfinished;
-        }
-        if counted || d.day.is_none() {
-            reading_days.push(d);
-        }
-    }
-    if period.is_all() || mine.readings.undated == 0 {
-        mine.readings.divide();
-    }
-
     let mut unpriced = Vec::new();
     let mut models = Vec::new();
     for (model, (tokens, records)) in &by_model {
@@ -1705,7 +1593,6 @@ fn summarise(cells: Vec<Cell>, scan: Scan, period: &Period) -> UsageReport {
         from: period.from.clone(),
         to: period.to.clone(),
         cells,
-        reading_days,
     }
 }
 
@@ -2489,18 +2376,6 @@ echo "$id"
         }
     }
 
-    /// A reading that ended at `at`, an RFC3339 instant, as the ledger would hold it.
-    fn outcome(finished: bool, at: &str) -> crate::ai::ReadingOutcome {
-        crate::ai::ReadingOutcome {
-            finished,
-            at_ms: Some(
-                chrono::DateTime::parse_from_rfc3339(at)
-                    .unwrap()
-                    .timestamp_millis(),
-            ),
-        }
-    }
-
     /// Two boxes over three days and one of skein's calls that runs across midnight.
     fn three_days() -> UsageReport {
         let mut per_box: BTreeMap<String, HashMap<u64, Turn>> = BTreeMap::new();
@@ -2531,12 +2406,6 @@ echo "$id"
             bytes_read: 0,
             read_at: "2026-11-04T00:00:00Z".into(),
             unlabelled_in_boxes: false,
-            // Two readings finished, on the 1st and the 3rd, and one gave up on the 2nd.
-            reading_days: reading_days(&[
-                outcome(true, "2026-11-03T08:00:00Z"),
-                outcome(false, "2026-11-02T23:59:59Z"),
-                outcome(true, "2026-11-01T00:00:00Z"),
-            ]),
         };
         let repo = |name: &str| name.starts_with("acme-").then(|| "acme".to_string());
         summarise(cells_of(&per_box, &own, repo), scan, &Period::default())
@@ -2546,9 +2415,7 @@ echo "$id"
     /// span** (SKEIN-1622).
     ///
     /// Fails if a figure is left at its all-time value under a period, if a day on either bound is
-    /// dropped, if a call running across midnight is counted on both days, or if the per-reading
-    /// figure divides a period's cost by all time's readings (SKEIN-1630: a reading that ended
-    /// outside the period is not counted in it).
+    /// dropped, or if a call running across midnight is counted on both days.
     #[test]
     fn a_period_restricts_every_figure_and_periods_add_up() {
         let all = three_days();
@@ -2588,41 +2455,7 @@ echo "$id"
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
         assert!(close(first.totals.cost + rest.totals.cost, all.totals.cost));
         assert_eq!(first.totals.tokens + rest.totals.tokens, all.totals.tokens);
-        assert!(close(
-            first.own.readings.cost + rest.own.readings.cost,
-            all.own.readings.cost
-        ));
-
-        assert_eq!(
-            all.own.readings.per_finished,
-            Some(all.own.readings.cost / 2.0)
-        );
-        assert_eq!(
-            (all.own.readings.finished, all.own.readings.unfinished),
-            (2, 1)
-        );
-        assert_eq!(
-            (first.own.readings.finished, first.own.readings.unfinished),
-            (1, 0),
-            "only the reading that ended on the 1st is the 1st's"
-        );
-        assert_eq!(
-            (rest.own.readings.finished, rest.own.readings.unfinished),
-            (1, 1),
-            "the 2nd's and the 3rd's, the bound day included"
-        );
-        assert_eq!(
-            first.own.readings.per_finished,
-            Some(first.own.readings.cost),
-            "the 1st's reading cost divided by the 1st's one reading"
-        );
-        assert_eq!(rest.own.readings.per_finished, Some(rest.own.readings.cost));
-        let again = rest.within(&p("2026-11-03", "2026-11-03"));
-        assert_eq!(
-            (again.own.readings.finished, again.own.readings.unfinished),
-            (1, 0),
-            "a period of a period is summed from what the first one kept"
-        );
+        assert!(close(first.own.cost + rest.own.cost, all.own.cost));
         assert_eq!(
             (first.from.as_deref(), first.to.as_deref()),
             (Some("2026-11-01"), Some("2026-11-01"))
@@ -2632,39 +2465,6 @@ echo "$id"
             "the reading's own facts are kept"
         );
         assert_eq!(first.transcripts_read, 3);
-    }
-
-    /// **A reading with no time is all time's and no period's** (SKEIN-1630).
-    ///
-    /// Fails if an undated line is counted in a period, dropped from all time, or lets a period
-    /// divide its cost by a count it cannot vouch for.
-    #[test]
-    fn an_undated_reading_counts_for_all_time_and_withholds_a_periods_figure() {
-        let mut all = three_days();
-        all.reading_days.insert(
-            0,
-            ReadingDay {
-                day: None,
-                finished: 1,
-                unfinished: 0,
-            },
-        );
-        let all = all.within(&Period::default());
-        assert_eq!(
-            (all.own.readings.finished, all.own.readings.undated),
-            (3, 1)
-        );
-        assert_eq!(
-            all.own.readings.per_finished,
-            Some(all.own.readings.cost / 3.0)
-        );
-        let first = all.within(&Period::parse(Some("2026-11-01"), Some("2026-11-01")).unwrap());
-        assert_eq!(
-            (first.own.readings.finished, first.own.readings.undated),
-            (1, 1)
-        );
-        assert_eq!(first.own.readings.per_finished, None);
-        assert_eq!(first.own.readings.tokens_per_finished, None);
     }
 
     /// **A cell keeps what the page needs to sum any way it likes**: the box or call site, the

@@ -22,7 +22,7 @@
 // - the chart's click reading `data-kind` as "day": "a bar of the chart is a period, and clicking it shows that period".
 // - the days list not switching kind: "a day of the week shows that day alone".
 // - `loadCost` keeping an answer whose ticket is old: "an answer for a period no longer chosen is not drawn".
-// - the readings caveat dropped from `costOwn`: "the per-reading figure says it is about old readings".
+// - `costOwn` drawing `own.readings.per_finished` as the old panel did: "no per-reading figure is drawn".
 // - Refresh not sending `refresh=1`: "Refresh asks for a new reading".
 // - the error left undrawn: "a failed answer is said, not drawn as no spend".
 //
@@ -98,6 +98,8 @@ function answer(from, to) {
     b.cost += c.cost; b.tokens += 1000; b.days.add(c.day); b.models[c.model] = (b.models[c.model] || 0) + c.cost;
   }
   const own = cells.filter(c => c.site);
+  // The retired per-reading fields, as a report stored before SKEIN-1652 still has them: the page
+  // must not draw them, and with them here a page that did would fail "no per-reading figure".
   const readingDays = [{ day: "2026-09-20", finished: 2, unfinished: 0 }].filter(d => inside(d.day));
   const finished = readingDays.reduce((s, d) => s + d.finished, 0);
   return {
@@ -196,10 +198,9 @@ await check("the figures are the chosen period's answer", async () => {
   const days = await page.locator("#costdays [data-day]").count();
   if (days !== 7) throw new Error(`${days} days listed for the week, want 7`);
 });
-await check("the per-reading figure says it is about old readings", async () => {
+await check("no per-reading figure is drawn (SKEIN-1652)", async () => {
   const own = await text("#costown");
-  want(own, "No pull-request reading ended in this period.", "skein's own calls");
-  want(own, "skein no longer reads pull requests, so this is about readings it made before that, the last on 2026-09-20. It is not a current cost.", "skein's own calls");
+  if (/pull-request reading|nothing to divide by/.test(own)) throw new Error(`the retired figure is on the page: ${JSON.stringify(own)}`);
 });
 await check("Earlier asks for the week before, and Later stops at today's", async () => {
   await page.locator("#costearlier").click();

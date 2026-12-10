@@ -239,8 +239,6 @@ const OWN = {
     { site: "S1", cost: 3.1, tokens: 900000, calls: 150 },
     { site: "S3", cost: 38.1, tokens: 8900000, calls: 62 },
   ],
-  readings: { finished: 38, unfinished: 4, cost: 35.72, tokens: 8071200,
-              per_finished: 0.94, tokens_per_finished: 212400 },
   unlabelled_in_boxes: true,
 };
 
@@ -262,18 +260,13 @@ test("the breakdown names each call site in the owner's words, most expensive fi
   assert.doesNotMatch(html, />S[0-9]+</, "a call-site code reached the page as text");
 });
 
-test("the per-reading figure divides by finished readings and says the unfinished are counted in", () => {
-  // Fails if the figure or its parenthesis drift from the approved text.
-  const html = visible(usageHtml({ ...READING, own: OWN }, NOW, esc));
-  assert.match(html, /\$0\.94 per completed pull-request reading · 212\.4K tokens\s+\(38 readings; 4 that did not finish are counted in\)/);
-});
-
-test("with no finished reading there is nothing to divide by, and the page says what went on the rest", () => {
-  // Fails if a zero divisor renders a figure (Infinity, NaN, $0.00) instead of the sentence.
-  const own = { ...OWN, readings: { finished: 0, unfinished: 3, cost: 4.2, tokens: 10, per_finished: null } };
-  const html = visible(usageHtml({ ...READING, own }, NOW, esc));
-  assert.match(html, /no reading finished in this span, so there is nothing to divide by — \$4\.20 went on 3 that did not/);
-  assert.doesNotMatch(html, /per completed pull-request reading/);
+test("no per-reading figure is drawn, even from a payload that still carries one (SKEIN-1652)", () => {
+  // Fails if the retired dollars per pull-request reading come back on the page: a stored report
+  // from before the retirement still has `readings` with a figure in it.
+  const old = { ...OWN, readings: { finished: 38, unfinished: 4, cost: 35.72, per_finished: 0.94, tokens_per_finished: 212400 } };
+  const html = visible(usageHtml({ ...READING, own: old }, NOW, esc));
+  assert.doesNotMatch(html, /per completed pull-request reading|nothing to divide by/);
+  assert.match(html, /summarising a pull request/, "the sites' spend is still drawn");
 });
 
 test("no tracker line of any kind is drawn until skein has a source for it (SKEIN-1139)", () => {
@@ -281,7 +274,7 @@ test("no tracker line of any kind is drawn until skein has a source for it (SKEI
   // renders — the old "not connected" reason, a placeholder, or a per-item figure — in any state
   // of the payload, including one that still carries the retired `tracker_connected` field.
   for (const own of [OWN, { ...OWN, tracker_connected: true }, { ...OWN, tracker_connected: false },
-                     { calls: 0, sites: [], readings: {} }]) {
+                     { calls: 0, sites: [] }]) {
     const html = visible(usageHtml({ ...READING, own }, NOW, esc));
     assert.doesNotMatch(html, /tracker|work tracking|per completed tracker item/i);
   }
@@ -297,7 +290,7 @@ test("old unlabelled calls are said to be under their box", () => {
 
 test("with no call of its own the section says so rather than vanishing", () => {
   // Fails if an empty section disappears, which reads the same as a page that does not look.
-  const html = visible(usageHtml({ ...READING, own: { calls: 0, sites: [], readings: {} } }, NOW, esc));
+  const html = visible(usageHtml({ ...READING, own: { calls: 0, sites: [] } }, NOW, esc));
   assert.match(html, /skein made no model calls of its own in this reading/);
   const old = visible(usageHtml(READING, NOW, esc));
   assert.match(old, /skein made no model calls of its own in this reading/);
@@ -448,8 +441,6 @@ const ALL = {
     { day: "2026-12-09", cost: 40, by_box: { "a-box": 10, "b-box": 30 } },
   ],
   boxes: [{ box: "a-box", cost: 230 }, { box: "b-box", cost: 70 }, { box: "old-box", cost: 0 }],
-  own: { readings: { finished: 4, unfinished: 1, undated: 0 } },
-  reading_days: [{ day: "2026-09-02", finished: 3, unfinished: 1 }, { day: "2026-09-20", finished: 1, unfinished: 0 }],
 };
 const WEEK = {
   read_at: ALL.read_at, fresh: true, from: "2026-12-07", to: "2026-12-13",
@@ -466,9 +457,7 @@ const WEEK = {
   ],
   models: [{ model: "haiku-5", cost: 35, tokens: 300, priced: true }, { model: "opus-5", cost: 65, tokens: 700, priced: true },
     { model: "future-6", cost: 0, tokens: 5, priced: false }],
-  own: { cost: 1, calls: 1, sites: [{ site: "S9", cost: 1, calls: 1, tokens: 10 }],
-    readings: { finished: 0, unfinished: 0, undated: 0, per_finished: null, cost: 0 } },
-  reading_days: [],
+  own: { cost: 1, calls: 1, sites: [{ site: "S9", cost: 1, calls: 1, tokens: 10 }] },
 };
 const WEEK_P = { kind: "week", from: "2026-12-07", to: "2026-12-13" };
 
@@ -593,23 +582,12 @@ test("the days of a running week are listed up to today, a day with no spend at 
   assert.deepEqual(costDays(WEEK, costPeriod("day", TODAY), TODAY).rows, []);
 });
 
-test("skein's own calls name each site, and the per-reading figure says it is about old readings", () => {
-  const o = costOwn(WEEK, ALL, WEEK_P);
-  assert.equal(o.rows[0].words, "summarising what a box just did");
-  // No reading ended this week, and the page says so and says why: readings no longer run.
-  // Fails if the history caveat is dropped, or the day of the last reading is not the last dated one.
-  assert.deepEqual(o.lines, [
-    "No pull-request reading ended in this period.",
-    "skein no longer reads pull requests, so this is about readings it made before that, the last on 2026-09-20. It is not a current cost.",
-  ]);
-  const sep = { ...WEEK, own: { ...WEEK.own, readings: { finished: 4, unfinished: 1, undated: 0, cost: 20, per_finished: 5, tokens_per_finished: 2000 } } };
-  const lines = costOwn(sep, ALL, costPeriod("month", "2026-09-01")).lines;
-  assert.equal(lines[0], "$5.00 per completed pull-request reading · 2.0K tokens (4 readings; 1 that did not finish are counted in).");
-  assert.match(lines[1], /^skein no longer reads pull requests/);
-  // Undated readings: the server gives no figure for a period, and the page says why.
-  const undated = { ...WEEK, own: { ...WEEK.own, readings: { finished: 0, unfinished: 0, undated: 3, per_finished: null } } };
-  assert.match(costOwn(undated, ALL, WEEK_P).lines[0], /cannot say what a pull-request reading cost in this period: 3 readings have no date/);
-  // A fleet that never had a reading has no reading lines at all.
-  const never = { ...ALL, own: { readings: { finished: 0, unfinished: 0 } }, reading_days: [] };
-  assert.deepEqual(costOwn(WEEK, never, WEEK_P).lines, []);
+test("skein's own calls name each site in the owner's words, and give no per-reading figure", () => {
+  const o = costOwn(WEEK);
+  assert.deepEqual(o.rows.map(r => [r.words, r.cost, r.calls]), [["summarising what a box just did", 1, 1]]);
+  // Fails if the retired figure is drawn from a payload that still carries it (SKEIN-1652).
+  const old = { ...WEEK, own: { ...WEEK.own, readings: { finished: 4, unfinished: 1, cost: 20, per_finished: 5 } } };
+  assert.deepEqual(costOwn(old).lines, []);
+  assert.deepEqual(costOwn({ ...WEEK, own: { ...WEEK.own, unlabelled_in_boxes: true } }).lines,
+    ["Calls made before skein labelled its own are counted under the box they ran in."]);
 });

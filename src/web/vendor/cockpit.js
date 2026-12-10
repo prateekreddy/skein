@@ -2847,14 +2847,9 @@ function ownHtml(own, esc) {
   const e = esc || (s => String(s));
   const o = own || {};
   const lines = [];
-  const r = o.readings || {};
-  if (Number(r.finished) > 0) {
-    lines.push(`${usd(r.per_finished)} per completed pull-request reading · ${fmtTok(r.tokens_per_finished)} tokens`
-      + `   (${plural(r.finished, "reading", "readings")}${
-        Number(r.unfinished) > 0 ? `; ${fmtExact(r.unfinished)} that did not finish are counted in` : ""})`);
-  } else if (Number(r.unfinished) > 0) {
-    lines.push(`no reading finished in this span, so there is nothing to divide by — ${usd(r.cost)} went on ${fmtExact(r.unfinished)} that did not`);
-  }
+  // The dollars per completed pull-request reading were drawn here until the owner retired them
+  // (SKEIN-1652): nothing records a reading since the review engine left, and the report no longer
+  // carries the count. What those sites spent is still in the breakdown below.
   // The dollars per completed tracker item return here, fleet-wide only, once SKEIN-1139 gives skein
   // a record of when a box held and finished an item. Until then the owner's decision (2026-09-24)
   // is that no tracker line of any kind is drawn — not a reason, not a placeholder.
@@ -3336,15 +3331,9 @@ function costTokenMix(cur) {
   ].map(x => ({ ...x, n: Number(x.n) || 0, share: usagePct(x.n, all), width: all > 0 ? ((Number(x.n) || 0) / all) * 100 : 0 }));
 }
 
-/** skein's own calls in the period: each call site in the owner's words with its cost and calls,
- *  and what the pull-request readings cost.
- *
- *  **The readings are history.** skein no longer reads pull requests (the review engine left in
- *  3b7a5c4f), so a per-reading figure describes readings made before that, and the page says so
- *  with the day of the last one — taken from the all-time answer's `reading_days`, since a period
- *  may hold none. While some readings carry no date a period cannot count its own, and the server
- *  gives no figure (`per_finished: null`); the page says why rather than show nothing. */
-function costOwn(cur, all, sel) {
+/** skein's own calls in the period: each call site in the owner's words with its cost and calls.
+ *  No per-reading figure: the owner retired it (SKEIN-1652), and the report no longer has one. */
+function costOwn(cur) {
   const o = cur && cur.own ? cur.own : {};
   const sites = (Array.isArray(o.sites) ? o.sites : []).slice().sort((a, b) => b.cost - a.cost);
   const top = Math.max(0, ...sites.map(s => Number(s.cost) || 0));
@@ -3352,26 +3341,7 @@ function costOwn(cur, all, sel) {
     site: s.site, words: OWN_SITES[s.site] || s.site, cost: s.cost, calls: s.calls, tokens: s.tokens,
     pct: top > 0 ? Math.max(1, Math.round((s.cost / top) * 100)) : 0,
   }));
-  const r = o.readings || {};
-  const ever = all && all.own && all.own.readings ? all.own.readings : r;
-  const anyEver = Number(ever.finished) + Number(ever.unfinished) > 0;
-  const dated = (all && Array.isArray(all.reading_days) ? all.reading_days : []).map(d => d && d.day).filter(Boolean).sort();
-  const last = dated[dated.length - 1];
   const lines = [];
-  if (anyEver) {
-    const span = sel && sel.kind !== "all";
-    if (r.per_finished !== null && r.per_finished !== undefined && Number(r.finished) > 0) {
-      lines.push(`${usd(r.per_finished)} per completed pull-request reading · ${fmtTok(r.tokens_per_finished)} tokens (${plural(r.finished, "reading", "readings")}${
-        Number(r.unfinished) > 0 ? `; ${fmtExact(r.unfinished)} that did not finish are counted in` : ""}).`);
-    } else if (span && Number(r.undated) > 0) {
-      lines.push(`skein cannot say what a pull-request reading cost in this period: ${plural(r.undated, "reading has", "readings have")} no date, so the period's own count is not known.`);
-    } else if (Number(r.finished) === 0 && Number(r.unfinished) > 0) {
-      lines.push(`No pull-request reading finished${span ? " in this period" : ""}, so there is nothing to divide by: ${usd(r.cost)} went on ${fmtExact(r.unfinished)} that did not.`);
-    } else if (span) {
-      lines.push("No pull-request reading ended in this period.");
-    }
-    lines.push(`skein no longer reads pull requests, so this is about readings it made before that${last ? `, the last on ${last}` : ""}. It is not a current cost.`);
-  }
   if (o.unlabelled_in_boxes) lines.push("Calls made before skein labelled its own are counted under the box they ran in.");
   return { cost: Number(o.cost) || 0, calls: Number(o.calls) || 0, rows, lines };
 }

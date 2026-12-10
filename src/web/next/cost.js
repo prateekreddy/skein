@@ -131,7 +131,7 @@ function drawCost() {
   const boxes = costBoxes(u, CO.all, shown, today);
   const busiest = boxes.rows[0];
   const mix = costTokenMix(u);
-  const own = costOwn(u, CO.all, shown);
+  const own = costOwn(u);
   const stats = `<div class="cstats">`
     + coStat("spent", spentTitle, usd(t.cost), "At list prices")
     + (cmp ? coStat("against", cmp.title, cmp.value, cmp.note) : "")
