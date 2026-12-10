@@ -4,7 +4,7 @@
 // (`tests/isolation_bwrap/walls.rs` reads them from inside one).
 
 import { expect, test } from 'claude-code/testing'
-import type { EngineInterface, On } from 'claude-code'
+import type { On, ToolCallInput, ToolCallResult } from 'claude-code'
 
 import { start, world } from './world'
 
@@ -16,9 +16,11 @@ function answers(on: On, text: string, ok = false): void {
 }
 
 /** One call of `tool`, and the lines the plugin added after its result. */
-async function run($: EngineInterface, tool = 'Bash'): Promise<readonly string[] | undefined> {
-  const input = { tool, command: 'touch x', file_path: '/work/x' }
-  const got = await $.tool.call(input as unknown as Parameters<EngineInterface['tool']['call']>[0])
+async function run(
+  $: { tool: { call: (e: ToolCallInput) => Promise<ToolCallResult> } },
+  tool = 'Bash',
+): Promise<readonly string[] | undefined> {
+  const got = await $.tool.call({ tool, command: 'touch x', file_path: '/work/x' } as unknown as ToolCallInput)
 
   return got.deny === undefined && got.context !== undefined && got.context.length > 0 ? got.context : undefined
 }
