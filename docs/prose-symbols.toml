@@ -39,7 +39,6 @@ MAX_IMSGSIZE = "OpenBSD's imsg framing limit, which is what sbx's control channe
 SD_LISTEN_FDS_START = "systemd's socket-activation constant, spelled in its headers. `src/doorway.rs:53` uses the number and names the constant rather than taking a crate dependency for it."
 permission_suggestions = "a field of Claude Code's PermissionRequest hook input: the rules the engine offers to save with an ask. `src/permask.rs` names it because an 'always' answer saves exactly those rules and no others (SKEIN-1592)."
 tool_use_id = "a field of Claude Code's hook input that names one tool call. `src/permask.rs` names it because a permission prompt is filed under that id, so an answer can only reach the call it was given for (SKEIN-1592)."
-change_rule = "a tool the skein plugin registers through $.tool.register in src/plugin/hooks/keeper.ts (a string name there, not a symbol prose-check finds); src/box_rules.rs names it as how a box changes its own rules (SKEIN-1614)."
 ANY_TIME = "a list in src/plugin/bin/skein-mcp (Python, which prose-check does not read): the kinds a box may clean while anything runs. tests/plugin_tools.rs names it in the old-build-copies sabotage notes (SKEIN-1640)."
 remove_listed = "a function in src/plugin/bin/skein-mcp (Python, unread by prose-check) that removes one listed path or part. tests/plugin_tools.rs names it in the same sabotage notes (SKEIN-1640)."
 SO_REUSEPORT = "a POSIX socket option. `src/doorway.rs:14` names it to bound what the separate uid does and does not protect."
