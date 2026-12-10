@@ -135,6 +135,25 @@ function fixtureBase(env) {
  */
 export const LIVE_COCKPIT_PORT = 7878;
 
+/**
+ * The disk every suite's server reads unless the suite pins its own: `$SKEIN_TEST_DISK`, as
+ * `<total> <used> <available>` in MiB (`util::test_disk`, SKEIN-1632). It is half full, with
+ * about 470 GB available.
+ *
+ * **Unpinned, a suite's server measures the machine running the suite** (SKEIN-1637). A fixture
+ * is a directory on the real disk (`/var/tmp/skein-uifix`), so `df` on it gives that machine's
+ * fullness. Every path reads it: the health report's fleet-disk row, the fleet's resource
+ * figures, and the free space a migration measures. On a machine past 85% the server's disk watch
+ * mailed a real fleet-disk warning into a fixture box's inbox, and the health banner of any suite
+ * that loads `/api/health` showed the disk failing. Whether such a suite passed depended on how
+ * full the machine was.
+ *
+ * Honoured only by a debug build under the test marker, which `lift.mjs` sets on every suite
+ * process, so a server built for release ignores it. To read the real `df` again, a suite passes
+ * `SKEIN_TEST_DISK: ""`, and `hatches.mjs` checks both cases.
+ */
+export const ROOMY_TEST_DISK = "1000000 500000 480000";
+
 /** A loopback port nothing was listening on a moment ago, asked of the kernel. */
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -394,7 +413,15 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // port its doorway is stamped with and has to win; the refusal after the spread is what stops any
   // suite, or the runner's own environment, putting the live port back.
   childEnv.SKEIN_SERVER_PORT = String(await freePort());
+  // **The disk every reading answers with is [`ROOMY_TEST_DISK`], unless the suite pins its own**
+  // (SKEIN-1637). Before the spread, because `diskask.mjs` pins figures of its own and has to win.
+  // Empty means the real `df`, and the line after the spread is what makes that true.
+  childEnv.SKEIN_TEST_DISK = ROOMY_TEST_DISK;
   const spawnEnv = { ...childEnv, ...env };
+  // `util::test_disk` panics on a value that is not three numbers, rather than falling back to the
+  // real `df`. So the empty value a suite passes to ask for the real disk is removed here instead of
+  // handed to the server.
+  if (spawnEnv.SKEIN_TEST_DISK === "") delete spawnEnv.SKEIN_TEST_DISK;
   if (!/^[1-9][0-9]*$/.test(spawnEnv.SKEIN_SERVER_PORT || "") || Number(spawnEnv.SKEIN_SERVER_PORT) === LIVE_COCKPIT_PORT) {
     throw new Error(
       `startServer will not start a server whose fleet doorway would listen on ` +

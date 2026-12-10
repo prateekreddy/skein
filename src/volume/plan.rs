@@ -108,6 +108,17 @@ fn holds_credentials(name: &OsStr, parent: &Path) -> bool {
 
 /// What never leaves this machine in a bundle: [`holds_credentials`] and the other secrets a box
 /// or a volume keeps under a fixed name.
+///
+/// **A secret, not a file about secrets.** `identities.json` (SKEIN-1599) says which credential
+/// serves which repository and holds no secret of its own, so it is not here and travels with the
+/// rest of the settings (`send.rs`'s `SETTINGS`), as `config.json` travels naming an App key that
+/// stays behind (SKEIN-1635). Leaving it would break what does travel: `repos.json` names each
+/// repository's identity by id, and with no `identities.json` beside it every one of them reads as
+/// an identity that does not exist, which hands out no credential at all. A restored skein instead
+/// shows each token credential as having no token stored, and the person pastes the tokens back
+/// into identities that are still there. The match here is on a bare name anywhere in the walk,
+/// which is a second reason to keep a non-secret off it: a repository's own `identities.json`
+/// would be left out too.
 pub(super) fn never_moves(name: &OsStr, parent: &Path) -> bool {
     if holds_credentials(name, parent) {
         return true;
@@ -1133,5 +1144,21 @@ mod tests {
         assert_eq!(docker_kb("2kB"), Some(2));
         assert_eq!(docker_kb("1.5GB"), Some(1_464_844));
         assert_eq!(docker_kb("N/A"), None);
+    }
+
+    /// SKEIN-1635: the file that says which credential serves which repository travels, and the
+    /// credentials it names do not.
+    #[test]
+    fn the_record_of_identities_moves_and_the_tokens_it_names_do_not() {
+        let home = Path::new("/v/skein");
+        let moves = |name: &str, parent: &Path| !never_moves(OsStr::new(name), parent);
+        // Fails if `identities.json` is added to the list: `repos.json` travels naming its ids.
+        assert!(moves("identities.json", home));
+        assert!(moves("identities.json", &home.join("repos/proj/store")));
+        assert!(moves("config.json", home));
+        // The secrets beside it, so the test is not satisfied by a list that matches nothing.
+        assert!(!moves("github-pats", home));
+        assert!(!moves("github-read-token", home));
+        assert!(!moves("api-token", home));
     }
 }

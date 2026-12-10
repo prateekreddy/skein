@@ -149,6 +149,12 @@ fn fixture(tag: &str) -> Fixture {
 
     write(&home.join("VERSION"), "1\n");
     write(&home.join("config.json"), "{}\n");
+    // Not a secret: which credential serves which repository, named by id from repos.json
+    // (SKEIN-1635). The token it names, `github-pats/acct`, is planted by `plant_credentials`.
+    write(
+        &home.join("identities.json"),
+        "{\"identities\":[{\"id\":\"work\",\"credentials\":[{\"id\":\"acct\"}]}]}\n",
+    );
     write(&home.join("places/box-one.json"), "{}\n");
     write(
         &home.join("boxes/box-one/claude-projects/-t/session.jsonl"),
@@ -327,6 +333,7 @@ fn a_round_trip_keeps_every_kind_of_work_identical() {
         "home/boxes/box-one/claude-projects/-t/session.jsonl",
         "home/repos/proj/store/data/notes.md",
         "home/config.json",
+        "home/identities.json",
         "fleet/box-one/home/.cache/skein/claude/session/notes",
         "fleet/no-tree-dir/leftover.txt",
         "fleet/stray-file",

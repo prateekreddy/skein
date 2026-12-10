@@ -32,6 +32,9 @@ const SETTINGS: &[&str] = &[
     "connections.json",
     "substrate.json",
     "git-grants.json",
+    // Which credential serves which repository, and no secret: `plan::never_moves` says why it
+    // travels while `github-pats/` and `github-read-token` stay behind (SKEIN-1635).
+    "identities.json",
     "usage.json",
     "usage-own.jsonl",
     "usage-digests.json",
