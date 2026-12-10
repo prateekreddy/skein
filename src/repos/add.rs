@@ -353,30 +353,6 @@ pub(super) fn store_refusal(store: &Path, id: &str) -> Option<String> {
     ))
 }
 
-/// Bring a repo up to date: **the mirror, which is the whole of the job.**
-///
-/// The mirror is what every box clones from, so advancing it is the part that changes what a new box
-/// starts with — and a repo is a remote, so there is nothing else on this machine to advance.
-///
-/// There used to be a second step for a repo adopted from a local path: `git -C <source_tree> pull
-/// --ff-only` on somebody else's working tree. It went with local-path repos, and nothing about
-/// what a box gets went with it.
-pub fn pull_repo(id: &str) -> Result<String, String> {
-    let repo = load_repos()
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| format!("no repo with id {id:?}"))?;
-    // The mirror always has somewhere to fetch from: its `origin` is the remote the repo was
-    // registered by, and that is the whole of what `pull` means now. There used to be a second half
-    // here — fast-forward the user's own checkout — which only ever applied to an adopted repo and
-    // could only run on a host.
-    //
-    // For a repo that lives only on this machine the mirror's origin is its master copy, so this
-    // brings the mirror up to what its boxes have pushed.
-    fetch_mirror(&repo)?;
-    Ok("Mirror updated.".into())
-}
-
 /// The token `gh` is logged in with here, or `None` if it has none.
 ///
 /// **The review queue's last resort, and now its only caller.** It was extracted for the fleet-wide

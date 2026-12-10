@@ -232,8 +232,8 @@ fn clone_mirror(
 /// `remote update --prune` the same three are deleted.
 ///
 /// Errors are returned rather than swallowed, and the callers decide. A box created while the
-/// network is down should still be created — from a mirror that is a day old — and a `skein pull`
-/// that could not reach the remote should say so.
+/// network is down should still be created — from a mirror that is a day old — and says so, with
+/// the reason this returns.
 pub fn fetch_mirror(repo: &Repo) -> Result<(), String> {
     // A repo that lives only on this machine is fetched from its master copy, which its boxes
     // push to (`Repo::machine_only`). Said first when that copy is gone: git's own words for it

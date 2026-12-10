@@ -41,7 +41,7 @@ use axum::http::{HeaderMap, StatusCode};
 /// The cookie the browser carries. `HttpOnly`, so page script cannot read it back out and hand it
 /// somewhere; `SameSite=Strict`, which closes the cross-site POSTs the API was open to — the JSON
 /// routes were protected only by axum's content-type check and preflight, and the bodyless ones
-/// (`/api/fleet/git-probe`, `/api/repos/:id/pull`) were not protected at all.
+/// (`/api/fleet/git-probe`, and the repo pull since removed) were not protected at all.
 pub const COOKIE: &str = "skein_api";
 
 fn token_path() -> std::path::PathBuf {

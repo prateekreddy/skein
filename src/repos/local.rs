@@ -579,7 +579,6 @@ mod tests {
         );
         fetch_mirror(&repo).expect("fetching the mirror from the master copy");
         assert_eq!(in_bare(&mirror, &["rev-list", "--count", "main"]), "2");
-        assert_eq!(pull_repo("notes").unwrap(), "Mirror updated.");
 
         // Where it pushes is skein's record, whatever the master copy's config is made to say:
         // the repo's boxes can write that config. And it is no GitHub repository to anything.

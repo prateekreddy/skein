@@ -198,13 +198,9 @@
   .group[data-sid="needs"] .ghead { color:var(--text-2); }
   .group[data-sid="needs"] .glabel { color:var(--text); }
   .group[data-sid="needs"] .gc { color:var(--attn); }
-  /* the repo header's right-side controls: sync-to-remote then new-box. gpull carries the auto margin
-     so both sit together at the right edge (gadd-only sections don't exist — both show iff repoId). */
-  .ghead .gpull, .ghead .gadd { color:var(--dim); font-weight:400; text-transform:none; padding:0 4px;
-                 border-radius:5px; }
-  .ghead .gpull { margin-left:auto; }
-  .ghead .gpull:hover { color:var(--accent); background:var(--line); }
-  .ghead .gpull.busy { color:var(--dim); cursor:default; }
+  /* the repo header's right-side control, new-box, at the right edge (shown iff repoId). */
+  .ghead .gadd { color:var(--dim); font-weight:400; text-transform:none; padding:0 4px;
+                 border-radius:5px; margin-left:auto; }
   .ghead .gadd:hover { color:var(--text); background:var(--line); }
   /* the skein: a faint thread runs down each section behind the cards; the status dots sit on it as
      beads (visible in the 6px gaps between cards), so the fleet reads as strands you're holding.
@@ -1525,7 +1521,7 @@
   /* ---------- narrow widths (SKEIN-1263, SKEIN-1297, SKEIN-1300) ---------- */
   /* A board row is a control: Tab reaches it, and it shows where focus is. */
   .row:focus-visible { outline:2px solid color-mix(in srgb,var(--accent) 75%,transparent); outline-offset:1px; }
-  .ghead .gpull, .ghead .gadd { background:none; border:0; font:inherit; cursor:pointer;
+  .ghead .gadd { background:none; border:0; font:inherit; cursor:pointer;
                                 display:inline-flex; align-items:center; justify-content:center; }
   .ghead .gadd .ic { width:13px; height:13px; }
   /* A long file name is cut with an ellipsis, and its size is never what is pushed out. */
@@ -1577,5 +1573,5 @@
   }
   /* A finger needs a target near 40px; these were 15–24px (SKEIN-1300). */
   @media (pointer: coarse) {
-    .ghead .gpull, .ghead .gadd, .fsbtn { min-width:40px; min-height:40px; }
+    .ghead .gadd, .fsbtn { min-width:40px; min-height:40px; }
   }

@@ -404,9 +404,9 @@ try {
                  dir: r.querySelector(".dir").getBoundingClientRect().width }; }, row("web-feat-auth")),
       { branch: true, dir: 0 });
     // SKEIN-1300. **What would make this fail:** the section controls at their old 15–24px.
-    value("on a touch screen, the section's sync and ＋ are a thumb's size",
-      await page.evaluate(() => [".gpull", ".gadd"].map(s => { const r = document.querySelector('.group[data-sid="repo:web"] ' + s).getBoundingClientRect();
-        return r.width >= 40 && r.height >= 40; })), [true, true]);
+    value("on a touch screen, the section's ＋ is a thumb's size",
+      await page.evaluate(() => [".gadd"].map(s => { const r = document.querySelector('.group[data-sid="repo:web"] ' + s).getBoundingClientRect();
+        return r.width >= 40 && r.height >= 40; })), [true]);
 
     // SKEIN-1300: an agent tab and a shell tab of one box can be told apart on a narrow tab strip.
     // **What would make this fail:** the kind inside the truncated name (`.tl`), where the ellipsis

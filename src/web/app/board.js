@@ -204,24 +204,21 @@ function ensureSection(id, repoId) {
     // Buttons, so Tab reaches them; and the ＋ is drawn, because the fullwidth glyph is missing from
     // the fonts a phone falls back to and rendered as an empty box (SKEIN-1300).
     head.innerHTML = `<span class="gcaret"></span><span class="glabel"></span><span class="gc"></span>`
-      + `<button type="button" class="gpull" title="Sync to remote (git pull --ff-only)" aria-label="Sync to remote">⟳</button>`
       + `<button type="button" class="gadd" title="New box in this repo" aria-label="New box in this repo">`
       + `<svg class="ic" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>`;
     const rows = document.createElement("div"); rows.className = "grows";
     section.append(head, rows); fleet.append(section);
-    const add = head.querySelector(".gadd"), pull = head.querySelector(".gpull");
+    const add = head.querySelector(".gadd");
     // clicking the header toggles collapse — except on the per-repo action controls.
-    head.addEventListener("click", e => { if (!e.target.closest(".gadd, .gpull")) toggleCollapse(id); });
+    head.addEventListener("click", e => { if (!e.target.closest(".gadd")) toggleCollapse(id); });
     s = { section, head, label: head.querySelector(".glabel"), count: head.querySelector(".gc"),
-          caret: head.querySelector(".gcaret"), rows, add, pull };
+          caret: head.querySelector(".gcaret"), rows, add };
     sectionEls.set(id, s);
   }
   if (repoId) {
     s.add.style.display = ""; s.add.onclick = e => { e.stopPropagation(); openNewBoxFor(repoId); };
-    s.pull.style.display = ""; s.pull.dataset.id = repoId;
-    s.pull.onclick = e => { e.stopPropagation(); pullRepo(s.pull); };
   } else {
-    s.add.style.display = "none"; s.pull.style.display = "none";
+    s.add.style.display = "none";
   }
   return s;
 }

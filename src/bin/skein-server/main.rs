@@ -414,7 +414,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             "/api/github/repos",
             get(api_identity_repos).post(api_create_github_repo),
         )
-        .route("/api/repos/:id/pull", post(api_pull_repo))
         .route("/api/repos/:id/settings", post(api_set_repo_settings))
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
         .route("/api/repos/:id/memory", get(api_memory))

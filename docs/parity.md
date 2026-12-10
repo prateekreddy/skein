@@ -30,9 +30,9 @@ or says which commit the number was true at. A new count that matters goes in th
 its check in `tests/parity_numbers.rs`.
 
 ```sh
-grep -c '\.route('  src/bin/skein-server/main.rs               # 120  (NOT '.route("' — that gives 105, missing every entry whose path is on the line below)
+grep -c '\.route('  src/bin/skein-server/main.rs               # 119  (NOT '.route("' — that gives 104, missing every entry whose path is on the line below)
 grep -oE 'id="[a-zA-Z0-9_-]+"' src/web/index.html | sort -u | wc -l   # 175 unique, 180 occurrences
-grep -c 'function ' src/web/index.html                          # 457
+grep -c 'function ' src/web/index.html                          # 456
 grep -c 'CheckLabel::named(' src/health/report.rs              # 15 checks on the health banner
 sed -n '16,184p' src/bin/skein.rs                               # the dispatch: subcommands and flags
 ```
@@ -53,7 +53,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 ## 1. Triage
 
 - The board, its ranking, and **collapsible per-repo grouping** with counts, persisted collapse
-  state, and per-group pull and new-box actions.
+  state, and a per-group new-box action (the per-group pull is in §7).
 - Live updates over the event stream; the live/reconnecting pip and a manual reconnect action.
 - Attention states with four decision kinds — permission · question · trust · auth-or-quota — and
   the four-way pause classification (needs-input / fork / proceed / statement) with its ranking.
@@ -378,6 +378,13 @@ now answered from its terminal, or by the voice "continue" verb, one box at a ti
 fork-detector itself, which still ranks the board, labels a real question `asks` and feeds the away
 digest, and the per-box `POST /api/boxes/:name/resume`, which the voice verbs use. AI enrichment
 now does one thing, the narration of a box with no journal.
+
+**Pull is removed: the repo header's ⟳, its route and `skein pull`** (the owner's product review,
+2026-11-24, A1; rebuild plan 2.10, SKEIN-1607). Each refreshed the mirror a repo's boxes clone from,
+through `POST /api/repos/:id/pull` or the CLI verb. Starting a box already refreshes that mirror
+before it clones (`src/fleet/start.rs`, the `fetch_mirror` call in `start_box_inner`), and an agent
+pulls from GitHub itself, so nothing is lost but a way to refresh a mirror no box is about to use.
+A mirror that cannot be made now says the next box start tries again, where it named the verb.
 
 **Repin is removed** (rebuild plan 0.2, SKEIN-1581). `POST /api/boxes/:name/repin` rewrote a
 box's launch spec to another branch without relaunching it, so a reconnect would stop putting the

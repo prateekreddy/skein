@@ -29,7 +29,7 @@
 //!
 //! skein keeps a mirror of its own repo and comparing against that would cost no network at all —
 //! and it would answer a different question: *is the mirror ahead of me*, where the mirror is only
-//! as fresh as the last `skein pull`. The owner asked for GitHub directly, and the reason holds:
+//! as fresh as the last box start. The owner asked for GitHub directly, and the reason holds:
 //! "there is a newer skein" must not be able to go stale for the same reason the fleet did.
 //!
 //! **Asked on skein's own clock, never on a poller's.** The rule is [`crate::health`]'s, about its

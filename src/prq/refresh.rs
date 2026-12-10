@@ -412,8 +412,8 @@ pub fn queue_within(repo: &Repo, max_age: Duration) -> Result<Queue, String> {
     // Everything skein reads ABOUT a pull request that is not the diff comes out of the mirror —
     // CODEOWNERS through `repos::Tree::open_telling`, and whether a module note is still current
     // through `moduledocs::is_fresh`, which compares a note's recorded sha against the sha the
-    // mirror holds. Nothing on the reading path fetched one: `repos::fetch_mirror` is called by
-    // `skein pull` and by starting a box, and by nothing else. So a fleet that reads pull requests
+    // mirror holds. Nothing on the reading path fetched one: `repos::fetch_mirror` was called by
+    // `skein pull` (since removed) and by starting a box, and by nothing else. So a fleet that reads pull requests
     // without doing either was answering from whenever it last did.
     //
     // Nothing failed, which is why it survived. A stale mirror does not refuse — it attributes
@@ -788,8 +788,8 @@ mod tests {
     /// Everything skein says about a pull request that is not the diff comes out of the mirror:
     /// CODEOWNERS through `repos::Tree`, and whether a module note is still current through
     /// `moduledocs::is_fresh`, which compares the note's recorded sha against the sha the mirror
-    /// holds. Nothing on the reading path ever fetched one — `repos::fetch_mirror` is called by
-    /// `skein pull` and by starting a box, and by nothing else.
+    /// holds. Nothing on the reading path ever fetched one — `repos::fetch_mirror` was called by
+    /// `skein pull` (since removed) and by starting a box, and by nothing else.
     ///
     /// The harm is silent and it points the WRONG WAY: a stale mirror does not report a note as
     /// missing, it reports it as **fresh**, because the module's commit has not moved *there*. So

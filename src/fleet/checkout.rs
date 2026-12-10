@@ -137,8 +137,8 @@ pub(crate) fn clone_source(repo: &Repo) -> String {
         Err(why) => {
             eprintln!(
                 "skein: {} has no mirror ({why}), so its boxes clone from the remote instead — \
-                 `skein pull {}` makes one",
-                repo.id, repo.id
+                 the next box start tries to make one again",
+                repo.id
             );
             repo.source.clone()
         }

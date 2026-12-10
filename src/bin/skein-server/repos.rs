@@ -557,17 +557,6 @@ pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -
     }
 }
 
-/// Pull the latest code into a repo's working clone (fast-forward only). `git pull` hits the network,
-/// so run the blocking work off the async runtime.
-pub(super) async fn api_pull_repo(Path(id): Path<String>) -> Response {
-    let res = tokio::task::spawn_blocking(move || skein::repos::pull_repo(&id)).await;
-    match res {
-        Ok(Ok(summary)) => Json(serde_json::json!({ "summary": summary })).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
-    }
-}
-
 /// A repo's tools area and its old download cache, measured, and which of its boxes are running
 /// (SKEIN-1350, SKEIN-1435). Walks both, so it is asked for when the repo's card opens and never on
 /// the board's tick. `"tools"` is the area, its size and its unused tool versions
