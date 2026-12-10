@@ -338,8 +338,8 @@ pub fn used_kb(dir: &Path) -> Option<u64> {
 /// comes up fine while announcing a failure at every start. Nothing written today does that: a store
 /// holds no hook command, its default status line names `${SKEIN_FLEET_ROOT:-/boxes}/.skein/…`,
 /// resolved inside the box, and `a_store_holds_no_path_into_the_volume_it_was_written_on` searches a
-/// built store, so that stays true rather than being a claim about the writers. The exception is the
-/// two markers a store can be old enough to hold — see [`markers`] — and those are rewritten too.
+/// built store, so that stays true rather than being a claim about the writers. An old store's
+/// `skein/source` and `skein/mirror` travel unchanged too: since SKEIN-1619 nothing reads them.
 /// The deepest ancestor of `path` that exists — the filesystem that will hold it.
 fn nearest_existing(path: &Path) -> PathBuf {
     let mut walk = path.to_path_buf();
@@ -726,56 +726,7 @@ fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {
         let bytes = serde_json::to_vec_pretty(&repos).map_err(|e| e.to_string())?;
         write_atomic(&file, target, &bytes)?;
     }
-    // After the rewrite above, so the store paths it reads are the ones on **this** volume. Reading
-    // the file from disk again would have been worse than redundant: when nothing needed rewriting,
-    // the stores still name the old home, and "fixing" a marker there would write into the volume
-    // this command promises not to touch.
-    Ok(moved + markers(&old, &new, &repos, apply))
-}
-
-/// The same rewrite, for the two path markers a store can be *old enough* to hold.
-///
-/// Nothing skein writes today puts a volume path inside a store — it holds no hook command, and its
-/// default status line names `${SKEIN_FLEET_ROOT:-/boxes}/.skein/…`, resolved inside the box — and
-/// `a_store_holds_no_path_into_the_volume_it_was_written_on` is what keeps that true. But
-/// `sandbox-bootstrap.sh` still *reads* `skein/source` and `skein/mirror`, "for stores seeded before
-/// the two things had separate names", and `skein/mirror` named a path under the volume. A store
-/// that old travels bit-for-bit — correctly, for its contents — and then a box in the new
-/// installation works from a mirror in the **old** one.
-///
-/// Bounded to the store directories the repo list names, and to a single line whose content is under
-/// the old home. A marker pointing somewhere else is somebody's deliberate choice, exactly as in
-/// [`repoint`].
-fn markers(old: &str, new: &str, repos: &[serde_json::Value], apply: bool) -> usize {
-    let mut moved = 0usize;
-    for repo in repos {
-        let Some(store) = repo.get("store").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        // Only stores on the new volume. One outside it is shared with the old installation, and one
-        // still naming the old home is the old installation's own — neither is this move's to edit.
-        if below(store, new).is_none_or(|rest| rest.is_empty()) {
-            continue;
-        }
-        for name in ["skein/source", "skein/mirror"] {
-            let file = Path::new(store).join(name);
-            let Ok(body) = fs::read_to_string(&file) else {
-                continue;
-            };
-            let line = body.lines().next().unwrap_or("").trim().to_string();
-            if line.is_empty() {
-                continue;
-            }
-            let Some(rest) = below(&line, old) else {
-                continue;
-            };
-            let rewritten = format!("{new}{rest}\n");
-            if !apply || fs::write(&file, rewritten).is_ok() {
-                moved += 1;
-            }
-        }
-    }
-    moved
+    Ok(moved)
 }
 
 /// Kilobytes as something a person reads.
@@ -1043,32 +994,6 @@ mod tests {
         )
         .unwrap();
 
-        // A store old enough to hold the marker `sandbox-bootstrap.sh` still reads "for stores
-        // seeded before the two things had separate names". It names the mirror under this volume,
-        // and travelling bit-for-bit is exactly what makes it wrong afterwards.
-        let legacy = home.join("repos/inside/store/.claude/skein");
-        fs::create_dir_all(&legacy).unwrap();
-        fs::write(
-            legacy.join("mirror"),
-            format!("{}\n", home.join("repos/inside/mirror").display()),
-        )
-        .unwrap();
-        // And one that points somewhere else entirely, which is somebody's deliberate choice.
-        // A sibling that SHARES the volume's prefix: `~/.skein-old` beside `~/.skein` is a
-        // different installation, and a prefix test without the separator would move it.
-        let kept = std::path::PathBuf::from(format!("{}-elsewhere", home.display()))
-            .join("their-own-checkout");
-        fs::write(legacy.join("source"), format!("{}\n", kept.display())).unwrap();
-        // A store outside the volume, whose marker names the OLD volume: it is shared with the
-        // installation being left behind, so editing it would reach into what this move must not
-        // touch.
-        fs::create_dir_all(outside.join("skein")).unwrap();
-        fs::write(
-            outside.join("skein/mirror"),
-            format!("{}\n", home.join("repos/elsewhere/mirror").display()),
-        )
-        .unwrap();
-
         let elsewhere_dir = tempdir();
         let target = elsewhere_dir.join("volume");
         let report = carry_to(&target).unwrap();
@@ -1120,30 +1045,6 @@ mod tests {
             "a store outside the volume was rewritten"
         );
         assert!(report.contains("Repointed"), "{report}");
-
-        // The legacy markers: the one that named this volume now names the new one, the one that
-        // named somewhere else is untouched, and the store outside the volume was never opened.
-        let moved_marker =
-            fs::read_to_string(target.join("repos/inside/store/.claude/skein/mirror")).unwrap();
-        assert_eq!(
-            crate::util::resolved(moved_marker.trim()),
-            crate::util::resolved(&target.join("repos/inside/mirror").to_string_lossy()),
-            "a box in the new installation would work from a mirror in the old one"
-        );
-        assert_eq!(
-            fs::read_to_string(target.join("repos/inside/store/.claude/skein/source"))
-                .unwrap()
-                .trim(),
-            kept.to_string_lossy(),
-            "a marker pointing outside the volume is somebody's deliberate choice \u{2014} and is \
-             compared verbatim on purpose: it was never rewritten, so it must still read exactly \
-             as it was written"
-        );
-        assert_eq!(
-            fs::read_to_string(outside.join("skein/mirror")).unwrap().trim(),
-            home.join("repos/elsewhere/mirror").to_string_lossy(),
-            "a store shared with the old installation was written to by a move that promises not to"
-        );
     }
 
     /// Every refusal, and each one names a state somebody can be in for a good reason.
