@@ -29,8 +29,10 @@ pub(super) struct RolloutReq {
     entry: String,
 }
 
-/// The owner's "Roll out": the entry becomes what every box of the component starts on. Running
-/// boxes are not touched; each moves when it is idle.
+/// "Roll out": the entry becomes what every box of the component starts on. Running boxes are not
+/// touched; each moves when it is idle. Claude Code also rolls out on its own, to the newest version
+/// that passes skein's test of its mod (`fleet::versions::roll_forward`), which supersedes a press
+/// of an older one at the next watch pass.
 pub(super) async fn api_versions_rollout(Json(r): Json<RolloutReq>) -> Response {
     match tokio::task::spawn_blocking(move || {
         skein::fleet::versions::rollout(&r.component, &r.entry)
@@ -68,9 +70,10 @@ pub(super) async fn api_versions_clean(Json(r): Json<VersionsCleanReq>) -> Respo
 const FETCH_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_FETCH_AFTER: Duration = Duration::from_secs(10 * 60);
 
-/// **New versions, fetched and tested on skein's own clock** (the owner's decision 1): the npm
-/// registry is asked for each CLI's newest version, a missing one is filled and tested, and a repo
-/// toolchain a box needs is fetched. Nothing is rolled out here.
+/// **New versions, fetched, tested and rolled out on skein's own clock** (the owner's decisions 1
+/// and A9): the npm registry is asked for each CLI's newest version, a missing one is filled and
+/// tested, the newest Claude Code that passes is rolled out, and a repo toolchain a box needs is
+/// fetched. A Rust toolchain is still rolled out only by a press.
 pub(super) async fn watch_versions() {
     tokio::time::sleep(FIRST_FETCH_AFTER).await;
     let mut tick = tokio::time::interval(Duration::from_secs(5 * 60));
@@ -99,10 +102,11 @@ pub(super) async fn watch_versions() {
 
 static IDLE: std::sync::OnceLock<skein::fleet::versions::IdleMemory> = std::sync::OnceLock::new();
 
-/// **Boxes behind a rollout move when they are idle** (the owner's decision 2), once a minute, by
-/// `fleet::versions::restart_onto_rollouts`: the box's engine state and its process
-/// (`board::engine_state`), read again at the restart, and the cockpit's own whole-box restart hold, so
-/// a person's press and this never restart one box twice at once.
+/// **Boxes behind a rollout move when they are truly idle** (the owner's decisions 2 and A9), once
+/// a minute, by `fleet::versions::restart_onto_rollouts`: the box's engine state and its process
+/// (`board::engine_state`) and whether anything it asked of the owner waits
+/// (`fleet::idle::waits_on_owner`), each read again at the restart, and the cockpit's own whole-box
+/// restart hold, so a person's press and this never restart one box twice at once.
 pub(super) async fn watch_rollout_restarts() {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     loop {
@@ -125,6 +129,7 @@ pub(super) async fn watch_rollout_restarts() {
                         .unwrap_or_default()
                 },
                 |name| skein::fleet::idle::idle(None, &skein::board::engine_state(name)),
+                skein::fleet::idle::waits_on_owner,
                 |name| {
                     let _held = Restarting::take(name)
                         .ok_or_else(|| format!("{name} is already being restarted"))?;
