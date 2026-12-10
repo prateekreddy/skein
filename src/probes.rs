@@ -51,6 +51,10 @@ const PROBE_STATUS_SH: &str = include_str!("probe/box-status.sh");
 // prompt before any session exists, a dialog dismissed with esc — are exactly the ones where no
 // hook will ever fire. Its output is the level half of turn-state (see read_pane/classify_pane).
 pub(crate) const PROBE_PANE_SH: &str = include_str!("probe/box-pane.sh");
+// box-launch.sh: run by the shell that runs the agent (`runtime::guarded_agent_command`), before
+// the agent's command and when it returns: an agent that never started or exited has no session
+// to fire a hook (SKEIN-1678).
+pub(crate) const PROBE_LAUNCH_SH: &str = include_str!("probe/box-launch.sh");
 const PROBE_TASK_SH: &str = include_str!("probe/box-task.sh");
 // box-diff.sh: wired from Stop — writes branch-vs-base patch + shortstat JSON + commit list to
 // <store>/diffs/<vmid>.{patch,json,commits} so the host can show them for clone-mode boxes where
@@ -146,12 +150,13 @@ fn statusline_cmd() -> String {
 /// the turn-state variant's [`PLUGIN_PROBE_DIR`]. A helper left in the store is one a
 /// sibling box can rewrite and this box then runs as it starts.
 /// `every_start_helper_runs_from_the_read_only_plugin` holds every caller to this list.
-fn start_helpers() -> [(&'static str, &'static str); 4] {
+fn start_helpers() -> [(&'static str, &'static str); 5] {
     [
         ("sync-install.sh", SYNC_INSTALL_SH),
         ("sync-refresh.sh", SYNC_REFRESH_SH),
         ("statusline-command.sh", STATUSLINE_SH),
         ("box-pane.sh", PROBE_PANE_SH),
+        ("box-launch.sh", PROBE_LAUNCH_SH),
     ]
 }
 
@@ -163,6 +168,9 @@ fn start_helpers() -> [(&'static str, &'static str); 4] {
 pub fn start_invocations() -> Vec<(&'static str, String)> {
     start_invocations_under(&crate::util::fleet_root())
 }
+
+/// What stands for the agent's command in [`start_invocations`]' guard: a command that exits 3.
+pub const LAUNCH_STAND_IN: &str = "sh -c 'exit 3'";
 
 /// [`start_invocations`] under a fleet root the caller names, for the isolation tests' fixture
 /// fleets. The guide refresh is the one a session given the full plugin gets, the fleet switch's
@@ -181,6 +189,12 @@ pub fn start_invocations_under(fleet_root: &str) -> Vec<(&'static str, String)> 
         (
             "the attach shell's screen observer",
             crate::runtime::pane_observer_start("skein-agent", ""),
+        ),
+        // The guard itself, around a stand-in for the agent's command that fails as an agent that
+        // cannot start does: the guard is what runs `box-launch.sh`, whatever it is wrapped round.
+        (
+            "the shell the agent runs in",
+            crate::runtime::guarded_agent_command("claude", LAUNCH_STAND_IN),
         ),
         (
             "the tracker's install",

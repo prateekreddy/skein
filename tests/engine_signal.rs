@@ -51,6 +51,8 @@ fn signal(state: &str, seen_ago: i64) -> serde_json::Value {
         "stop": "",
         "agent": "",
         "limit": null,
+        // Which heartbeat the file beats on (SKEIN-1677), which nothing here reads.
+        "heart": { "since": now.to_rfc3339(), "by": "session.start", "why": "", "arms": 1 },
     })
 }
 
@@ -689,4 +691,223 @@ fn mod_not_loaded_is_said_of_a_running_claude_box_only() {
         "",
         "a box that is not running has no session to load a mod into"
     );
+}
+
+/// What `probe/box-launch.sh` writes for [`NAME`], or for `name`: `event` is `started` or `exited`,
+/// `code` the exit status of an exit, written `ago` seconds ago.
+fn write_launch(status: &Path, agent: &str, event: &str, code: Option<i64>, ago: i64) {
+    write_launch_of(status, NAME, agent, event, code, ago)
+}
+
+fn write_launch_of(
+    status: &Path,
+    name: &str,
+    agent: &str,
+    event: &str,
+    code: Option<i64>,
+    ago: i64,
+) {
+    let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+    fs::write(
+        status.join(format!("{name}.agent.json")),
+        serde_json::json!({
+            "box": name,
+            "from": "launch",
+            "agent": agent,
+            "event": event,
+            "code": code,
+            "ts": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn write_edge(status: &Path, state: &str, ago: i64) {
+    let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+    fs::write(
+        status.join(format!("{NAME}.json")),
+        serde_json::json!({ "status": state, "ts": at.to_rfc3339(), "box": NAME }).to_string(),
+    )
+    .unwrap();
+}
+
+/// **An agent process its own shell says is gone is `ended` on the board, with its exit status,
+/// and no screen is read for it** (SKEIN-1678): the launch guard writes
+/// `<store>/status/<box>.agent.json` when the agent's command returns, and `signals::turn_state`
+/// reads it before the engine and before the screen.
+///
+/// The screen in every case but one is a real capture of a box mid-turn, sampled now, so wherever
+/// the row says `ended` the screen was not asked, and wherever it says `working` from the screen
+/// the record did not decide.
+///
+/// What would make each line fail is said beside it. Every one is checked before the test fails.
+#[test]
+fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-launch");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
+    let pane = status.join(format!("{NAME}.pane.json"));
+    let screen = || write_pane(&status, NAME, 0, &format!("_ {NAME}"), 46923, &busy_tail());
+    let said = |r: &skein::board::BoxView| {
+        format!(
+            "{} from {} ({})",
+            r.state,
+            r.status_from,
+            r.headline.as_deref().unwrap_or("")
+        )
+    };
+    let mut wrong: Vec<String> = Vec::new();
+    let mut hold = |what: &str, got: String, want: &str| {
+        if got != want {
+            wrong.push(format!("{what}: `{got}`, not `{want}`"));
+        }
+    };
+
+    // The control: a hook edge from a minute ago, the busy screen, and no record. The screen's.
+    write_edge(&status, "working", 60);
+    screen();
+    let r = row();
+    hold(
+        "with no launch record (the control: every `ended` below is the record's doing)",
+        format!("{} from {}", r.state, r.status_from),
+        "working from screen",
+    );
+
+    // The agent exited 3, after everything a session of it wrote.
+    // Fails without `launch_decides` in `turn_state` (the screen's `working`), and without
+    // `launch_line` on the row (the headline is not the exit status).
+    write_launch(&status, "claude", "exited", Some(3), 0);
+    hold(
+        "an exit of 3 under a busy screen",
+        said(&row()),
+        "ended from launcher (claude exited with status 3. Its session is a shell now: read the \
+         error there, then stop and start the box.)",
+    );
+    // With no observation at all: nothing was ever read off a screen.
+    fs::remove_file(&pane).unwrap();
+    let r = row();
+    hold(
+        "an exit of 3 with no status/<box>.pane.json written",
+        format!("{} from {}", r.state, r.status_from),
+        "ended from launcher",
+    );
+    screen();
+    write_launch(&status, "claude", "exited", Some(0), 0);
+    hold(
+        "an exit of 0",
+        said(&row()),
+        "ended from launcher (claude exited.)",
+    );
+
+    // A `started` record decides nothing: a running process says its own state.
+    // Fails if `launch_decides` takes any record for an exit.
+    write_launch(&status, "claude", "started", None, 0);
+    let r = row();
+    hold(
+        "a record that says the agent is running",
+        format!("{} from {}", r.state, r.status_from),
+        "working from screen",
+    );
+
+    // Another runtime's record is not this row's agent.
+    // Fails if `launch_decides` does not compare the record's agent with the box's.
+    write_launch(&status, "codex", "exited", Some(3), 0);
+    let r = row();
+    hold(
+        "another runtime's exit",
+        format!("{} from {}", r.state, r.status_from),
+        "working from screen",
+    );
+
+    // A hook edge written after the exit is a session the record knows nothing of: somebody
+    // typed the agent's command into the shell the exit left.
+    // Fails if `launch_decides` ignores the edge's time. And an edge too old to be believed as
+    // `working` is still something written after the exit: fails if it reads `status_edge`, which
+    // drops such an edge, in place of the edge as written.
+    write_launch(&status, "claude", "exited", Some(3), 120);
+    write_edge(&status, "working", 60);
+    let r = row();
+    hold(
+        "an exit two minutes ago and a hook edge a minute ago",
+        format!("{} from {}", r.state, r.status_from),
+        "working from screen",
+    );
+    write_launch(&status, "claude", "exited", Some(3), 2 * 3600);
+    write_edge(&status, "working", 3600);
+    let r = row();
+    hold(
+        "an exit two hours ago and a `working` edge an hour ago, too old to be believed",
+        format!("{} from {}", r.state, r.status_from),
+        "working from screen",
+    );
+    // `done` is a person's verdict, which nothing here overrules.
+    // Fails if `launch_decides` does not leave a `done` edge alone. With no screen, so that the
+    // edge is all there is besides the record.
+    write_launch(&status, "claude", "exited", Some(3), 0);
+    write_edge(&status, "done", 60);
+    fs::remove_file(&pane).unwrap();
+    let r = row();
+    hold(
+        "an exit after a person marked the box done",
+        format!("{} from {}", r.state, r.status_from),
+        "done from edge",
+    );
+    write_edge(&status, "working", 60);
+    screen();
+
+    // The engine, with the hooks' last word older than the exit, so that it is the engine's time
+    // alone that is read. Beating since the exit, it is a later session's, and decides.
+    // Fails if `launch_decides` ignores `seen`.
+    write_edge(&status, "working", 600);
+    write_launch(&status, "claude", "exited", Some(3), 120);
+    write_mod(&status, signal("waiting", 0));
+    let r = row();
+    hold(
+        "an exit two minutes ago and an engine beating now",
+        format!("{} from {}", r.state, r.status_from),
+        "waiting from engine",
+    );
+    // Silent since before the exit, it is the process that exited: `ended`, where the engine
+    // alone could only say it had stopped reporting.
+    // Fails if the record is read after the engine in `turn_state`.
+    write_mod(&status, signal("working", 300));
+    let r = row();
+    hold(
+        "an engine silent for five minutes whose process exited two minutes ago",
+        format!("{} from {}", r.state, r.status_from),
+        "ended from launcher",
+    );
+    fs::remove_file(status.join(format!("{NAME}.agent.json"))).unwrap();
+    let r = row();
+    hold(
+        "the same silent engine with no record (the control for the line above)",
+        format!("{} from {}", r.state, r.status_from),
+        "not-reporting from engine",
+    );
+
+    // And a box the record decides carries no caveat about its screen: a running Claude box with
+    // no observation says `none` (the control), and not once its agent is on record as gone.
+    // Fails without `StatusFrom::Launcher` beside `Engine` where the board asks `screen_health`.
+    const RUNNING: &str = "thing-launched";
+    place_a_running_box(RUNNING);
+    skein::fleet::forget_fleet_liveness();
+    hold(
+        "the screen caveat of a running box with no signal at all (the control)",
+        row_of(RUNNING).screen_health.clone(),
+        "none",
+    );
+    write_launch_of(&status, RUNNING, "claude", "exited", Some(3), 0);
+    let r = row_of(RUNNING);
+    hold(
+        "the screen caveat of a running box whose agent is on record as gone",
+        format!(
+            "{} from {}, caveat `{}`",
+            r.state, r.status_from, r.screen_health
+        ),
+        "ended from launcher, caveat ``",
+    );
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

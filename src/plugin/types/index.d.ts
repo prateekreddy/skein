@@ -84,6 +84,21 @@ export type SkeinAttentionLimit = {
 }
 
 /** The attention feature's session: where it writes, and what it last wrote. */
+/**
+ * Which heartbeat a signal file is beating on (`hooks/attention.ts`, SKEIN-1677). Not held in the
+ * session's state: it is the environment's, and a reload starting it over is what it is there to show.
+ */
+export type SkeinAttentionHeart = {
+  /** When this heartbeat was started, ISO 8601. */
+  since: string
+  /** The event that started it: `session.start`, or the one that found it missing. */
+  by: string
+  /** Empty for a session's start; `unarmed` when there was none, `silent` when one had stopped. */
+  why: '' | 'unarmed' | 'silent'
+  /** How many this environment has started. */
+  arms: number
+}
+
 export type SkeinAttention = {
   /** `<store>/status/<box>.mod.json`, from `probe/box-self.sh`. */
   file: string

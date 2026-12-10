@@ -145,8 +145,15 @@ pub(crate) fn pane_observer_start(tmux_name: &str, sock: &str) -> String {
 /// window alive as a shell with the provider's error still on screen. Without it the window exits
 /// instantly and the attach right behind it dies on tmux's own "can't find session", the real cause
 /// already scrolled away — the shape a failed start kept taking.
-/// Contains no `$`: this string is embedded double-quoted in the outer shell, which would expand a
-/// variable itself instead of leaving it for tmux's shell.
+/// Embedded single-quoted in the outer shell ([`crate::util::sh_quote`], in `agent_session_shell`),
+/// so every word of it reaches tmux's shell as written here. It was embedded double-quoted until
+/// SKEIN-1678, and so could hold no `$`: the outer shell would have expanded it first.
+///
+/// **It says what became of the agent's process** (SKEIN-1678): `box-launch.sh started` before the
+/// command and `exited <status>` once it returns, into `<store>/status/<box>.agent.json`
+/// (`signals::agent_launch`). An agent that never came up, or exited and left this shell, has no
+/// session to say so, and the board used to learn it from the screen alone. A box whose plugin has
+/// no `box-launch.sh` says nothing and starts its agent all the same.
 ///
 /// **It also drops the sandbox's placeholder API key when the box has a login** (SKEIN-1334). The
 /// launcher makes that choice once, at box start (`src/box-session.sh`, "A login the user made must
@@ -154,13 +161,16 @@ pub(crate) fn pane_observer_start(tmux_name: &str, sock: &str) -> String {
 /// box that started with no login kept `ANTHROPIC_API_KEY=proxy-managed` after a login was placed,
 /// every agent session made in it afterwards inherited it, and the runtime, which prefers an API
 /// key to a stored login, failed with "Invalid API key". So the same rule is asked again here, every
-/// time an agent session is made: a restart picks up a login placed since the box started. `~` and
-/// not `$HOME`, for the `$` rule above; tmux's shell expands it to the box's own home.
-pub(crate) fn guarded_agent_command(agent: &str, command: &str) -> String {
+/// time an agent session is made: a restart picks up a login placed since the box started.
+pub fn guarded_agent_command(agent: &str, command: &str) -> String {
     format!(
-        "{LOGIN_BEATS_PLACEHOLDER}{command} || {{ echo; echo 'skein: {agent} could not start — see the error above; keeping this session as a shell'; exec bash -li; }}"
+        "{LOGIN_BEATS_PLACEHOLDER}{LAUNCH_NOTE}skein_launch started {agent}; {command}; skein_rc=$?; skein_launch exited {agent} \"$skein_rc\"; [ \"$skein_rc\" = 0 ] || {{ echo; echo 'skein: {agent} could not start — see the error above; keeping this session as a shell'; exec bash -li; }}"
     )
 }
+
+/// The function [`guarded_agent_command`] reports through: `box-launch.sh` from the read-only
+/// plugin (`probes::start_helpers`), with no terminal to read and nothing to print into the pane.
+const LAUNCH_NOTE: &str = "skein_launch() { bash \"${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-launch.sh\" \"$@\" </dev/null >/dev/null 2>&1; }; ";
 
 /// The launcher's "login beats the placeholder key" rule, asked when an agent session is made
 /// rather than only when the box started — see [`guarded_agent_command`]. Same files, same names.
@@ -364,8 +374,7 @@ mod tests {
     /// runs on API keys works.
     ///
     /// Run through both shells the guard really passes through: the outer one that embeds it
-    /// double-quoted (the attach shell's `tmux new-session … {command:?}`), and the one tmux runs it
-    /// with. The probe is `env`, so no `$` is in it for the outer shell to expand early.
+    /// single-quoted (the attach shell's `tmux new-session …`), and the one tmux runs it with.
     ///
     /// What would make it fail: dropping `LOGIN_BEATS_PLACEHOLDER` from `guarded_agent_command`
     /// (the `claude login` row keeps the key), spelling it with `$HOME` (the outer shell
@@ -385,7 +394,7 @@ mod tests {
             // real keys under these names and their neighbours.
             let out = std::process::Command::new("sh")
                 .arg("-c")
-                .arg(format!("sh -c {probe:?}"))
+                .arg(format!("sh -c {}", crate::util::sh_quote(&probe)))
                 .env_clear()
                 .env("PATH", "/usr/local/bin:/usr/bin:/bin")
                 .env("HOME", home)

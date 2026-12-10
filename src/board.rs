@@ -26,9 +26,9 @@ use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
     classify_message, current_status_detail, current_task, engine_health, engine_names_its_turn,
-    engine_stop_line, engine_task, hook_health, is_generic_wait, read_pane, screen_health,
-    session_signal, title_activity, title_is_fresh, turn_state, EngineRead, Pause, Screen,
-    StatusFrom, TurnState,
+    engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, read_pane,
+    screen_health, session_signal, title_activity, title_is_fresh, turn_state, EngineRead, Pause,
+    Screen, StatusFrom, TurnState,
 };
 use crate::tracking::sync_docs_available;
 use crate::util::{first_line, shorten};
@@ -125,6 +125,7 @@ pub fn load_views() -> Vec<BoxView> {
                 pane,
                 level,
                 engine,
+                launch,
             } = turn_state(&name, &agent);
             let sb = Sandbox {
                 branch: branch.clone(),
@@ -257,6 +258,11 @@ pub fn load_views() -> Vec<BoxView> {
                     headline = Some(d);
                 }
             }
+            // An agent process its own shell says is gone: the exit status is the reason, and the
+            // hooks' last detail is the session before it (SKEIN-1678).
+            if let Some(line) = launch_line(status_from, launch.as_ref()) {
+                headline = Some(line);
+            }
             // A refused turn reads as waiting on you, and says why: the engine's stop reason.
             if let Some(line) = engine_stop_line(&engine) {
                 headline = Some(line.to_string());
@@ -281,9 +287,10 @@ pub fn load_views() -> Vec<BoxView> {
             // its own screen (no observer, an observer that stopped, a screen we can't parse), which
             // is invisible unless we say it. Not for a box the engine decides: its screen is not
             // read at all, so there is no half to be missing, and "no observer" said of it would
-            // send somebody to reattach a box that is reporting perfectly (SKEIN-1583).
+            // send somebody to reattach a box that is reporting perfectly (SKEIN-1583). Nor for one
+            // the launch record decides: its agent is gone, and no screen was asked (SKEIN-1678).
             let screen = match status_from {
-                StatusFrom::Engine => "",
+                StatusFrom::Engine | StatusFrom::Launcher => "",
                 _ => screen_health(
                     &agent,
                     &name,

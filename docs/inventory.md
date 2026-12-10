@@ -352,13 +352,44 @@ Everything below describes what is left, and it is left because the engine does 
 | --- | --- | --- |
 | Every state of a Claude session with no mod (the account's `tengu_plugin_hooks_modules` off, an older CLI) | nothing in the session writes the engine file | a decision on what such a box shows, and a way to see that it is such a box before its first turn |
 | The folder-trust dialog, the login and quota screens (`Blocked::Trust`, `Blocked::Auth`) | they come before the mod's `session.start` | SKEIN-1628: both reported as failed health checks |
-| An agent that never started, or exited to a shell (`Screen::Dead`) | no session, so no mod | the launcher reporting the agent process's exit |
+| An agent that exited to a shell in a session made before the launch record below, and one whose CLI was never found (`Screen::Dead`) | no session, so no mod, and no guard ran to say so | every agent session remade since SKEIN-1678; the attach shell recording a CLI it never found |
 | A runtime other than Claude: a gone window only, since `classify_pane` has no other grammar | no mod | nothing while Codex is on hold |
 | A state from a newer mod than this build, and a hook edge of `done` | left to `fuse_status` by `engine_decides` | nothing: the edge alone would answer both |
 | The task line of a session on a mod from before the prompt line (the terminal title, read in `load_views`) | that mod does not write `prompt` | every running session restarted onto the current mod |
 
 The observer itself still starts beside every agent (`pane_observer_start`), because whether a
 session will load the mod is not known when its tmux session is made.
+
+**An agent process that is gone is said by the shell that ran it, and then neither the engine nor
+the screen is asked** (SKEIN-1678). The shell skein gives an agent session
+(`guarded_agent_command`, `src/runtime.rs`) runs `src/probe/box-launch.sh` before the agent's
+command and again when it returns, and that writes `<store>/status/<box>.agent.json`: the box, the
+runtime, `started` or `exited`, and the exit status. `turn_state` reads it first (`agent_launch`,
+`launch_decides`): an exit with nothing written by a session since, no hook edge and no engine
+beat later than it, is `ended`, and the row says the status (`launch_line`). That covers the agent
+that could not start, the one that crashed, and the one that was killed, whose engine file would
+otherwise read `working` and then `not-reporting` about a process that is not there. Anything
+written after the exit is a session the record knows nothing of, a person who typed the agent's
+command into the shell the exit left, and then the record is history and the rest of this section
+applies as before. A `started` record decides nothing. A start removes the record with the last
+session's other words (`forget_turn_state`, `src/fleet/start.rs`). One record per box: a second
+runtime's session in the same box writes over the first's, which the reader notices only as a
+record that is not this row's runtime.
+
+**The engine's heartbeat is kept by every event of the session, not only started with it**
+(SKEIN-1677). The mod rewrites its file every 30s and the board believes it for 90s
+(`ENGINE_FRESH_SECS`, `src/signals.rs`), so a session that writes each change and never beats reads
+`not-reporting` from 90s into every turn. One live box did: its file had `seen` equal to `at`,
+minutes old, turn after turn, while its screen moved every second. The state a session holds is the
+engine's and outlives a reload; the timer is the module's and does not. So `keep`
+(`src/plugin/hooks/attention.ts`) runs at every turn's start and end, every tool call's return, every
+usage measure and every start, and starts the heartbeat again when the environment has none or
+when it has not ticked for two beats. Three ways to a held state with no timer are each a test in
+`src/plugin/tests/attention.test.ts`: an interval the engine ended, a later start that could not
+find the box, and an end the process outlived (a resume, which like a `/clear` is followed by no
+`session.start`). Which of them the live box met was not established: the file now carries `heart`
+(when its heartbeat was started, by which event, and why), which nothing reads, so the next stale
+file says. A session with no event for 90s and no timer is still stale until its next event.
 
 **The observer records; the host classifies.** `src/probe/box-pane.sh` runs in the box, `nice`d
 and single-instance, and writes activity age, title and the visible tail to

@@ -151,12 +151,37 @@ pub(crate) struct TurnState {
     /// What the box's own engine last said, through skein's mod ([`engine_signal`]), and whether
     /// it is still being said. [`engine_health`] needs it to say "mod not loaded".
     pub engine: EngineRead,
+    /// What the shell that ran the agent last said of its process ([`agent_launch`]), whether or
+    /// not it decided the status: the row's headline says the exit status when it did.
+    pub launch: Option<AgentLaunch>,
 }
 
 /// See [`TurnState`]. `agent` is the box's runtime, which decides the screen grammar.
 pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     let edge = status_edge(name);
     let engine = engine_signal(name);
+    // The agent's process, from the shell that ran it (SKEIN-1678): gone, with nothing of a later
+    // session written since, is `ended` whatever the engine last said and whatever is on the
+    // screen. Before the engine, because a process that was killed never said `ended`, and its
+    // engine file would read `working` and then `not-reporting` about a process that is not there.
+    let launch = agent_launch(name);
+    if launch_decides(
+        launch.as_ref(),
+        agent,
+        &engine,
+        edge_as_written(name).as_ref(),
+    ) {
+        return TurnState {
+            status: Some("ended".to_string()),
+            blocked_kind: "",
+            from: StatusFrom::Launcher,
+            raw_pane: None,
+            pane: None,
+            level: None,
+            engine,
+            launch,
+        };
+    }
     // The engine's own word first: it is the one half that saw the moment rather than inferring it
     // (SKEIN-1360), and since SKEIN-1580 it decides every state it writes and its own silence. For
     // such a box the screen is not read: `<store>/status/<name>.pane.json` is not opened, so there
@@ -171,6 +196,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
             pane: None,
             level: None,
             engine,
+            launch,
         };
     }
     // **Why the screen is still read below** (SKEIN-1583 left it, on purpose). The engine's signal
@@ -180,8 +206,10 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     //     has: the hook edges, and a gone window through `Screen::Dead`);
     //   · everything before the mod's `session.start`: Claude Code's folder-trust dialog, its login
     //     and quota screens (`Blocked::Trust`, `Blocked::Auth`; SKEIN-1628 is the replacement and
-    //     is not built), and an agent that never started and dropped to a shell (`Screen::Dead`).
-    //     A start removes the last session's engine file, so these are read here as `Absent`;
+    //     is not built). A start removes the last session's engine file, so these are read here
+    //     as `Absent`. An agent that never started, or exited to a shell, is decided above from
+    //     the launch record, and reaches `Screen::Dead` only in a session made before the guard
+    //     wrote one, or whose CLI was never found (`agent_session_shell`'s own shell, no guard);
     //   · a state from a newer mod than this build, and a hook edge of `done`, a person's verdict
     //     the engine does not overrule: both are left to the same fusion.
     // What has to exist before this branch can go is in docs/inventory.md §9.1.
@@ -211,7 +239,107 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
         pane,
         level,
         engine,
+        launch,
     }
+}
+
+/// **What became of a box's agent process, said by the shell that ran it** —
+/// `<store>/status/<box>.agent.json`, written by `probe/box-launch.sh` from
+/// [`crate::runtime::guarded_agent_command`] before the agent's command and when it returns
+/// (SKEIN-1678).
+///
+/// The signal's six things (docs/architecture.md §2.2):
+///
+/// * **subject** — the box, by name, and the runtime whose command it was. A file naming another
+///   box, or no box, is refused, as the engine's is.
+/// * **kind** — level: the last word only. A new start replaces the last exit, and a start
+///   (`fleet::start`'s `forget_turn_state`) removes the file.
+/// * **source** — `file`, in the repo's store, which every box of the repo can write: requested
+///   state, never authoritative (§2.1). It decides only what the board shows.
+/// * **observed_at** — `ts`, when the shell wrote it: after the process returned, for an exit.
+/// * **cost** — one file read per box per board tick, no fork.
+/// * **cadence** — written twice per agent process, read ungated on the tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLaunch {
+    /// The runtime whose command the shell ran: `claude`.
+    pub agent: String,
+    /// The exit status the command returned, or `None` while the record says it is running.
+    pub exited: Option<i64>,
+    /// When the shell wrote this, epoch seconds.
+    pub at: i64,
+}
+
+/// Read [`AgentLaunch`] for `name`. `None` for no record, one this build cannot read, and one
+/// that is not this box's.
+pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
+    let store = valid_name(name).then(|| store_for_box(name)).flatten()?;
+    let path = store.join("status").join(format!("{name}.agent.json"));
+    let v: serde_json::Value = serde_json::from_str(&read_signal(&path).ok()?).ok()?;
+    // Named, and named this box: the script always writes the name box-self.sh gave it.
+    if v.get("from")?.as_str()? != "launch" || v.get("box")?.as_str()? != name {
+        return None;
+    }
+    let exited = match v.get("event")?.as_str()? {
+        "started" => None,
+        "exited" => Some(v.get("code")?.as_i64()?),
+        _ => return None,
+    };
+    Some(AgentLaunch {
+        agent: v.get("agent")?.as_str()?.to_string(),
+        exited,
+        at: DateTime::parse_from_rfc3339(v.get("ts")?.as_str()?)
+            .ok()?
+            .timestamp(),
+    })
+}
+
+/// Whether the launch record says this box's agent process is gone and nothing has run since.
+///
+/// It does when the record is this runtime's and an exit, and neither the hooks nor the engine
+/// wrote anything after it. Something written later is a session the record knows nothing of: a
+/// person who typed the agent's command into the shell the exit left. Then the record is history,
+/// and the engine or the screen decides as before. A `started` record decides nothing: a process
+/// that is running says its own state, or has its screen read. And `done` on the hook edge is a
+/// person's verdict, left to [`fuse_status`] as [`engine_decides`] leaves it.
+///
+/// The edge is taken as written ([`edge_as_written`]), not as [`status_edge`] believes it: an
+/// old `working` is not believed as a state, and is still something written after the exit.
+fn launch_decides(
+    launch: Option<&AgentLaunch>,
+    agent: &str,
+    engine: &EngineRead,
+    edge: Option<&(String, i64)>,
+) -> bool {
+    let Some(launch) = launch else {
+        return false;
+    };
+    if launch.agent != agent || launch.exited.is_none() {
+        return false;
+    }
+    if edge.is_some_and(|(status, at)| status == "done" || *at > launch.at) {
+        return false;
+    }
+    let beaten_since = match engine {
+        EngineRead::Fresh(sig) | EngineRead::Stale(sig) => {
+            DateTime::parse_from_rfc3339(&sig.seen).is_ok_and(|seen| seen.timestamp() > launch.at)
+        }
+        EngineRead::Absent => false,
+    };
+    !beaten_since
+}
+
+/// The line a row says for an agent process the launch record says is gone: its exit status, and
+/// that the session it left is a shell when it failed. `None` unless the record decided the row.
+pub fn launch_line(from: StatusFrom, launch: Option<&AgentLaunch>) -> Option<String> {
+    let launch = launch.filter(|_| from == StatusFrom::Launcher)?;
+    Some(match launch.exited? {
+        0 => format!("{} exited.", launch.agent),
+        code => format!(
+            "{} exited with status {code}. Its session is a shell now: read the error there, \
+             then stop and start the box.",
+            launch.agent
+        ),
+    })
 }
 
 /// The shape of skein's mod signal this build reads: the shape tag `src/plugin/hooks/attention.ts`
@@ -520,6 +648,25 @@ pub fn engine_health(agent: &str, engine: &EngineRead, running: bool) -> &'stati
 /// The same edge signal with the timestamp it was written at (epoch seconds), which the level/edge
 /// fusion needs to decide which of the two is fresher. `ts` is 0 when the probe wrote none.
 pub(crate) fn status_edge(name: &str) -> Option<(String, i64)> {
+    let (status, at) = edge_as_written(name)?;
+    // A *busy* status is a claim of current activity — trust it only while fresh. If the agent
+    // process dies mid-turn (crash/OOM: no hook fires again), "working" would otherwise stick to a
+    // Running sandbox forever and the user would dutifully leave it alone. Past the threshold,
+    // fall back to liveness ("live": sandbox up, no agent claim) — the next real turn event
+    // rewrites the file and the state snaps back. Outcome states (waiting/needs-input/error/
+    // ended/done) stay sticky: they describe how the turn ENDED, and age is expected.
+    // `at` is 0 for an edge with no readable time, which is believed as it always was.
+    let busy = matches!(status.as_str(), "working" | "running" | "compacting");
+    if busy && at != 0 && Utc::now().timestamp() - at > 45 * 60 {
+        return None;
+    }
+    Some((status, at))
+}
+
+/// The hook edge as the probe wrote it, with no judgement of its age: what [`status_edge`]
+/// believes or not, and what [`launch_decides`] reads to tell whether anything was written after
+/// an agent's exit. `ts` is 0 when the probe wrote none.
+fn edge_as_written(name: &str) -> Option<(String, i64)> {
     if !valid_name(name) {
         return None;
     }
@@ -544,21 +691,6 @@ pub(crate) fn status_edge(name: &str) -> Option<(String, i64)> {
         .and_then(|s| s.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())?;
-    // A *busy* status is a claim of current activity — trust it only while fresh. If the agent
-    // process dies mid-turn (crash/OOM: no hook fires again), "working" would otherwise stick to a
-    // Running sandbox forever and the user would dutifully leave it alone. Past the threshold,
-    // fall back to liveness ("live": sandbox up, no agent claim) — the next real turn event
-    // rewrites the file and the state snaps back. Outcome states (waiting/needs-input/error/
-    // ended/done) stay sticky: they describe how the turn ENDED, and age is expected.
-    if matches!(status.as_str(), "working" | "running" | "compacting") {
-        if let Some(ts) = v.get("ts").and_then(|t| t.as_str()) {
-            if let Ok(t) = DateTime::parse_from_rfc3339(ts) {
-                if (Utc::now() - t.with_timezone(&Utc)).num_seconds() > 45 * 60 {
-                    return None;
-                }
-            }
-        }
-    }
     Some((status, at))
 }
 
@@ -1204,6 +1336,10 @@ pub enum StatusFrom {
     /// the engine's silence: a signal that stopped beating is `ended` or `not-reporting` by what it
     /// last said ([`engine_decides`]).
     Engine,
+    /// The shell that ran the box's agent said its process is gone ([`agent_launch`]), and nothing
+    /// has been written by a session since ([`launch_decides`]). Neither the engine nor the screen
+    /// was asked.
+    Launcher,
 }
 
 impl StatusFrom {
@@ -1213,6 +1349,7 @@ impl StatusFrom {
             StatusFrom::Edge => "edge",
             StatusFrom::EdgeAheadOfScreen => "edge-ahead",
             StatusFrom::Engine => "engine",
+            StatusFrom::Launcher => "launcher",
         }
     }
 }
