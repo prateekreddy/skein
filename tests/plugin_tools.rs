@@ -635,6 +635,16 @@ fn a_decision_is_the_answer_skein_requests_reports() {
         state: "pending".into(),
         ..Default::default()
     };
+    // The box's own repository, with an identity: a box of no repository has no GitHub identity to
+    // act as, and `gitgate::decide` refuses every grant for it (SKEIN-1643).
+    b.put(
+        "home/repos.json",
+        r#"[{"id":"example","source":"https://github.com/thing/own.git","store":"/nonexistent","agent":"claude","identity":"me"}]"#,
+    );
+    b.put(
+        "home/identities.json",
+        r#"{"identities":[{"id":"me","name":"Personal","credentials":[]}]}"#,
+    );
     // A stored token for the repository, so the write has something to place: with none and no
     // GitHub App, `gitgate::decide` refuses to grant it.
     skein::gitgate::store_repo_token("thing/example", "skein-test-pat").expect("a stored token");
