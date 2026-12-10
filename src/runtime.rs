@@ -176,18 +176,19 @@ const LOGIN_BEATS_PLACEHOLDER: &str =
 ///
 /// **`plugin` is the plugin the session about to start is given** ([`box_plugin`], read once by
 /// the caller and used for both), so the helper can tell whether that session's hooks module will
-/// load, and write the box guide into the instruction file only when it will not (SKEIN-1661). The
-/// guide it writes is the full variant's shipped [`BOX_GUIDE`], the file `hooks/guide.ts` reads,
-/// whichever variant the session gets. A runtime whose start takes no plugin passes neither, and
-/// the helper leaves the guide block as it is.
-pub(crate) fn agent_instruction_setup(runtime: &RuntimeAdapter, plugin: &str) -> String {
+/// load, and write the box guide into the instruction file only when it will not (SKEIN-1661).
+/// `guide` is the file it writes, the full variant's shipped [`BOX_GUIDE`] ([`box_guide_under`]),
+/// the one `hooks/guide.ts` reads, whichever variant the session gets. A runtime whose start takes
+/// no plugin passes neither, and the helper leaves the guide block as it is.
+pub(crate) fn agent_instruction_setup(
+    runtime: &RuntimeAdapter,
+    plugin: &str,
+    guide: &str,
+) -> String {
     let instruction = sh_quote(runtime.instruction_file);
     let override_ = sh_quote(runtime.instruction_override);
     let (plugin, guide) = if runtime.interactive_start.contains("{plugin}") {
-        (
-            sh_quote(plugin),
-            sh_quote(&format!("{}/{BOX_GUIDE}", plugin_dir())),
-        )
+        (sh_quote(plugin), sh_quote(guide))
     } else {
         ("''".to_string(), "''".to_string())
     };
@@ -267,6 +268,12 @@ pub fn plugin_dir_under(fleet_root: &str) -> String {
 /// load the other with it.
 pub(crate) fn turn_state_plugin_dir() -> String {
     turn_state_plugin_dir_under(&fleet_root())
+}
+
+/// The box guide the full variant ships under a fleet root: what `agent-guide.sh` writes into a
+/// box whose session will load no hooks module (SKEIN-1661).
+pub fn box_guide_under(fleet_root: &str) -> String {
+    format!("{}/{BOX_GUIDE}", plugin_dir_under(fleet_root))
 }
 
 /// [`turn_state_plugin_dir`] under a fleet root the caller names.
@@ -674,7 +681,8 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", "/fleet-root-example");
         let claude = resolve_runtime("claude");
         let narrow = turn_state_plugin_dir_under("/fleet-root-example");
-        let setup = agent_instruction_setup(claude, &narrow);
+        let guide = box_guide_under("/fleet-root-example");
+        let setup = agent_instruction_setup(claude, &narrow, &guide);
         let guide = sh_quote(&format!("/fleet-root-example/.skein/plugin/{BOX_GUIDE}"));
         assert!(
             setup.contains(&format!(

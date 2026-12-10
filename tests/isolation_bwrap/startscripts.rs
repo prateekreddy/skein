@@ -117,19 +117,20 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; 
 rm -f /tmp/skein-pane.web-two.lock
 "#;
     let names: Vec<String> = START_FILES.iter().map(|n| n.to_string()).collect();
-    let invocations: Vec<String> = skein::probes::start_invocations()
-        .into_iter()
-        .map(|(_, shell)| shell)
-        .collect();
-    assert_eq!(
-        invocations.len(),
-        5,
-        "the start invocations are not the set this test runs"
-    );
 
     for born in [Born::Covered, Born::Workshop] {
         let fleet = Fleet::make("startscripts");
         let root = fleet.fleet_root.to_string_lossy().into_owned();
+        // Under this fleet's root: the guide refresh names the plugin the session gets there.
+        let invocations: Vec<String> = skein::probes::start_invocations_under(&root)
+            .into_iter()
+            .map(|(_, shell)| shell)
+            .collect();
+        assert_eq!(
+            invocations.len(),
+            5,
+            "the start invocations are not the set this test runs"
+        );
         let kit = fs::read_to_string(script("kit/skein-startup.sh")).unwrap();
         let mut install = skein::probes::plugin_install_under(&root);
         install.push((format!("{root}/.skein/skein-startup.sh"), kit));

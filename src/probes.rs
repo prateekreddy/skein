@@ -161,11 +161,22 @@ fn start_helpers() -> [(&'static str, &'static str); 4] {
 /// `every_start_helper_runs_from_the_read_only_plugin` and the isolation test that runs them in a
 /// box are reading what a box is given rather than a copy.
 pub fn start_invocations() -> Vec<(&'static str, String)> {
+    start_invocations_under(&crate::util::fleet_root())
+}
+
+/// [`start_invocations`] under a fleet root the caller names, for the isolation tests' fixture
+/// fleets. The guide refresh is the one a session given the full plugin gets, the fleet switch's
+/// default; the switch itself is read only where a session is started (`sandbox.rs`).
+pub fn start_invocations_under(fleet_root: &str) -> Vec<(&'static str, String)> {
     let claude = crate::runtime::resolve_runtime("claude");
     vec![
         (
             "the attach shell's guide refresh",
-            crate::runtime::agent_instruction_setup(claude, &crate::runtime::box_plugin()),
+            crate::runtime::agent_instruction_setup(
+                claude,
+                &crate::runtime::plugin_dir_under(fleet_root),
+                &crate::runtime::box_guide_under(fleet_root),
+            ),
         ),
         (
             "the attach shell's screen observer",

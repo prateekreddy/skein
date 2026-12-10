@@ -1010,7 +1010,11 @@ fn agent_session_shell(
         String::new()
     };
     let plugin = crate::runtime::box_plugin();
-    let instruction = agent_instruction_setup(runtime, &plugin);
+    let instruction = agent_instruction_setup(
+        runtime,
+        &plugin,
+        &crate::runtime::box_guide_under(&crate::util::fleet_root()),
+    );
     let command = crate::runtime::for_box_with(command, name, &plugin);
     let command = guarded_agent_command(agent, &command);
     // Every `tmux` below is this box's server, socket-qualified because the sandbox is shared: session
