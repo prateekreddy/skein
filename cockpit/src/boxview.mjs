@@ -327,3 +327,13 @@ export function destroyArmed(name, typed) {
 // What the agent is asked, typed into its session and not sent, when the person takes the safe
 // step: they read it and press Enter themselves.
 export const DESTROY_PUSH_ASK = "Before this box is deleted: commit what is worth keeping, push every branch that has commits no remote has, and tell me what you pushed and what you left.";
+
+// What the page says after a delete the server accepted, or "" when there is nothing to say. A
+// `warning` on the answer is something left for the person to do (a work-tracking token not
+// revoked, a failed start's clone left in the fleet), and the box's view is gone by then, so the
+// sentence names the box and is drawn by the page, where it stays until closed (SKEIN-1651). A
+// delete with no warning says nothing: the box leaving the rail is the answer.
+export function destroyNotice(name, answer) {
+  const warning = answer && typeof answer.warning === "string" ? answer.warning.trim() : "";
+  return warning ? `${name} is deleted, but ${warning}` : "";
+}

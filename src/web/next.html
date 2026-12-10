@@ -578,6 +578,12 @@
     .rpdisk, .rprow.rphead > :nth-child(4) { display:none; }
     .rpside, .arside { border-left:0; border-top:1px solid var(--line); max-width:none; }
   }
+  /* Notices: what outlives the view it happened in, above whichever place is showing (SKEIN-1651). */
+  #notices { flex:none; display:flex; flex-direction:column; border-bottom:1px solid var(--line); background:var(--panel); }
+  .notice { display:flex; align-items:center; gap:12px; padding:6px 8px 6px 16px; font-size:12px; border-left:2px solid var(--border-3); }
+  .notice + .notice { border-top:1px solid var(--line); }
+  .notice.warn { border-left-color:var(--waiting); }
+  .notice .ntext { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
@@ -721,6 +727,47 @@ function go(place, box) {
   renderTabs();
   renderRail();
   saveView();
+}
+// ---------- Notices (SKEIN-1651) ----------
+//
+// Something the page has to say that outlives the view it happened in: a box deleted with
+// something left for the person to do, said after the box's view is gone. A notice is drawn above
+// whichever place is showing and stays until it is closed; it is never a browser alert, which
+// blocks the page and leaves nothing to read afterwards. Lost on a reload, like the rest of what
+// the page was told and did not store.
+//
+// The strip is made here rather than written into the shell, so a page with nothing to say has
+// no element for it.
+const notices = [];
+let noticeSeq = 0;
+function notice(text, tone) {
+  if (!text) return;
+  notices.push({ id: ++noticeSeq, text: String(text), tone: tone || "" });
+  renderNotices();
+}
+function closeNotice(id) {
+  const i = notices.findIndex(n => n.id === id);
+  if (i < 0) return;
+  notices.splice(i, 1);
+  renderNotices();
+}
+function renderNotices() {
+  let el = document.getElementById("notices");
+  if (!notices.length) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "notices";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-label", "Notices");
+    el.addEventListener("click", e => {
+      const b = e.target.closest("button[data-notice]");
+      if (b) closeNotice(Number(b.dataset.notice));
+    });
+    document.getElementById("main").insertBefore(el, document.getElementById("view"));
+  }
+  el.innerHTML = notices.map(n => `<div class="notice${n.tone ? ` ${n.tone}` : ""}" data-notice="${n.id}">`
+    + `<span class="ntext">${esc(n.text)}</span>`
+    + `<button type="button" class="btn quiet" data-notice="${n.id}" aria-label="Close this notice">Close</button></div>`).join("");
 }
 // ---------- the rail ----------
 //
@@ -2108,12 +2155,12 @@ async function deleteBox(name) {
     return;
   }
   // Gone. A warning is something left for the person to do (a token not revoked, a clone left
-  // behind), so it stays on screen where they were rather than going with the box's view.
+  // behind), so it is a notice the page draws, which outlives the box's view (SKEIN-1651).
   boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
   if (boxSetOpen) toggleBoxSettings();
   closeBox(name);
   await loadBoxes();
-  if (d.warning) alert(`${name} is deleted, but ${d.warning}`);
+  notice(destroyNotice(name, d), "warn");
 }
 // The safe step: the request typed into the agent's session and not sent, on the Agent tab, so
 // the person reads what it will be asked and presses Enter. Check again reads the loss afresh.

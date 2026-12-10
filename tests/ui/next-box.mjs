@@ -27,6 +27,11 @@
 //   first types the request into the Agent and does not send it"); `deleteBox` sending `{}` (the
 //   arming check again, and "a delete the server accepts"); the loss sentence drawn empty ("Delete
 //   says what the box would lose before it asks for the name").
+// - SKEIN-1651: `deleteBox` back to `alert()` ("a delete that left something to do says so in the
+//   page"); `notice()` called without the `destroyNotice` guard, so a clean delete drew an empty
+//   one ("a delete the server accepts closes the box"); `closeNotice` not removing ("... until it
+//   is closed"); the strip inserted into `#place-box` (the same check, at "went when the place
+//   changed").
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
@@ -280,11 +285,15 @@ let loss = { known: true, commits: 3, changes: 1, stashes: 0, from: "box" };
 const destroys = [];
 const stops = [];
 let refuseDestroy = "";
+let destroyWarning = "";
+// A browser alert is what SKEIN-1651 removed: playwright dismisses one unseen, so they are counted.
+const dialogs = [];
+page.on("dialog", d => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
 await page.route(`**/api/boxes/${BOX}/unpushed`, route => { seen(route); route.fulfill(json(loss)); });
 await page.route(`**/api/boxes/${BOX}/destroy`, route => {
   destroys.push(JSON.parse(route.request().postData() || "null"));
   if (refuseDestroy) return route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ ok: false, error: refuseDestroy }) });
-  route.fulfill(json({ ok: true }));
+  route.fulfill(json(destroyWarning ? { ok: true, warning: destroyWarning } : { ok: true }));
 });
 await page.route(`**/api/boxes/${BOX}/stop`, route => { stops.push(route.request().method()); route.fulfill(json({ ok: true })); });
 const openDelete = async () => {
@@ -357,6 +366,28 @@ await check("a delete the server accepts closes the box", async () => {
   await page.locator("#bsdelgo").click();
   if (!(await until(async () => !NXtabsHas(await page.evaluate(() => NX.tabs), BOX)))) throw new Error("the deleted box's tab is still open");
   if (destroys.length !== 2 || destroys[1].name !== "alpha-main") throw new Error(`sent ${JSON.stringify(destroys)}`);
+  if (await page.locator("#notices").count()) throw new Error(`a delete with nothing left to do said ${JSON.stringify(await text("#notices"))}`);
+  await page.evaluate(n => openBox(n), BOX);
+});
+await check("a delete that left something to do says so in the page, until it is closed", async () => {
+  destroyWarning = "its work-tracking token was not revoked: revoke it by hand";
+  await openDelete();
+  await until(async () => (await page.locator("#bstyped").count()) === 1);
+  await page.locator("#bstyped").fill("alpha-main");
+  await page.locator("#bsdelgo").click();
+  const want = "alpha-main is deleted, but its work-tracking token was not revoked: revoke it by hand";
+  if (!(await until(async () => (await page.locator("#notices .ntext").count()) === 1))) throw new Error("the page drew no notice for the warning");
+  if ((await text("#notices .ntext")) !== want) throw new Error(`the notice says ${JSON.stringify(await text("#notices .ntext"))}`);
+  if (dialogs.length) throw new Error(`the warning came as a browser alert: ${JSON.stringify(dialogs)}`);
+  // The box's view is gone, and the notice is not in it: it is still there in another place.
+  if (NXtabsHas(await page.evaluate(() => NX.tabs), BOX)) throw new Error("the deleted box's tab is still open");
+  if (await page.locator("#place-box #notices").count()) throw new Error("the notice is inside the box's view");
+  await page.locator("#nav-fleet").click();
+  await page.waitForTimeout(300);
+  if (!(await page.locator("#notices .ntext").isVisible())) throw new Error("the notice went when the place changed");
+  await page.locator("#notices button[data-notice]").click();
+  if (!(await until(async () => (await page.locator("#notices").count()) === 0))) throw new Error("Close left the notice on screen");
+  destroyWarning = "";
   await page.evaluate(n => openBox(n), BOX);
 });
 

@@ -5,7 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
-  boxCanStop, destroyArmed, destroyLoss,
+  boxCanStop, destroyArmed, destroyLoss, destroyNotice,
 } from "../src/boxview.mjs";
 
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -202,4 +202,14 @@ test("Delete is armed by the box's own name typed, and nothing else", () => {
   assert.equal(destroyArmed("web-main", " web-main "), true);
   for (const typed of ["", "web", "Web-Main", "web-main2", undefined]) assert.equal(destroyArmed("web-main", typed), false, typed);
   assert.equal(destroyArmed("", ""), false);
+});
+
+// SKEIN-1651: the warning outlives the box's view, so the sentence has to carry the box's name.
+test("a delete that left something to do says so by the box's name, and a clean one says nothing", () => {
+  assert.equal(destroyNotice("web-main", { ok: true, warning: "its work-tracking token was not revoked: 503" }),
+    "web-main is deleted, but its work-tracking token was not revoked: 503");
+  assert.equal(destroyNotice("web-main", { ok: true, warning: "  a clone was left behind.\n" }), "web-main is deleted, but a clone was left behind.");
+  for (const answer of [{ ok: true }, { ok: true, warning: "" }, { ok: true, warning: "  " }, { ok: true, warning: null }, { ok: true, warning: 3 }, null, undefined]) {
+    assert.equal(destroyNotice("web-main", answer), "", JSON.stringify(answer));
+  }
 });

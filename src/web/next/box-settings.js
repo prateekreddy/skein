@@ -160,12 +160,12 @@ async function deleteBox(name) {
     return;
   }
   // Gone. A warning is something left for the person to do (a token not revoked, a clone left
-  // behind), so it stays on screen where they were rather than going with the box's view.
+  // behind), so it is a notice the page draws, which outlives the box's view (SKEIN-1651).
   boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
   if (boxSetOpen) toggleBoxSettings();
   closeBox(name);
   await loadBoxes();
-  if (d.warning) alert(`${name} is deleted, but ${d.warning}`);
+  notice(destroyNotice(name, d), "warn");
 }
 // The safe step: the request typed into the agent's session and not sent, on the Agent tab, so
 // the person reads what it will be asked and presses Enter. Check again reads the loss afresh.
