@@ -8,6 +8,8 @@
 // unpushed answer (it lives inside a box), the settings write, the identities, GitHub's listing and
 // the create, the add, the box create and its act. The shapes faked are the ones the Rust tests and
 // routes pin (`api_unpushed`, `gitgate::Listing`, `gitgate::Created`, `api_add_repo`, `act::Look`).
+// The add of a repo that lives only on this machine is NOT faked: its `POST /api/repos` and each
+// `POST /api/repo-folders/<ticket>` reach the server, and the master copy it makes is read with git.
 // What is under test is what the PAGE asks, in what order, and what it shows.
 //
 // # How each check was made to fail
@@ -28,6 +30,14 @@
 //   for one the App reached".
 // - repo-add.js clearing `AR.made` on a failed clone: "a failed clone says why, and carrying on does
 //   not make the repository twice".
+// - `addRepoLocalTarget` without its name check: "a repo only on this machine is armed by a name the
+//   server takes, and a copy by a git URL".
+// - `addRepoLocalBody` also sending the dialog's identity: "adding it empty sends `local` and no
+//   identity, the server makes it, and its first box is made" (the server's 400 is the step's words).
+// - `addRepoFolderFiles` keeping what is under a .git: "a folder's files go to skein a file at a
+//   time, without its .git, and the repo is made from them".
+// - repo.js drawing the identity row for every repo: "its page says it lives only on this machine,
+//   asks for no identity, and Remove says its master copy stays".
 //
 //   node tests/ui/next-repo.mjs
 import { chromium } from "playwright";
@@ -39,6 +49,7 @@ import { erring, ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
+import { execFileSync } from "node:child_process";
 
 const API_TOKEN = "c".repeat(64);
 const FLEET = "skein-next-repo";
@@ -163,9 +174,18 @@ await page.route("**/api/repos", async route => {
   }
   const body = JSON.parse(req.postData() || "null");
   addPosts.push(body);
+  // A repo that lives only on this machine is added by the real server: nothing of it is GitHub's.
+  if (body && body.local) return route.continue();
   if (refuseAdd > 0) { refuseAdd--; return route.fulfill({ status: 400, contentType: "text/plain", body: "git clone failed: could not resolve host github.com" }); }
   const id = String((body && body.source) || "").includes("fresh") ? "fresh" : "web";
   route.fulfill(json({ repo: { id, source: body.source }, warning: "", slug: "", token_note: "" }));
+});
+// A folder's files, on their way to the real server: which went, and under which ticket.
+const folderSends = [];
+await page.route("**/api/repo-folders/*", route => {
+  const req = route.request();
+  folderSends.push({ ticket: decodeURIComponent(new URL(req.url()).pathname.split("/")[3]), name: decodeURIComponent(req.headers()["x-skein-name"] || ""), method: req.method() });
+  route.continue();
 });
 await page.route("**/api/repos/*/box-name", route => {
   const id = new URL(route.request().url()).pathname.split("/")[3];
@@ -188,6 +208,7 @@ const until = async (f, ms = 8000) => {
   return !!(await f());
 };
 const text = sel => page.locator(sel).innerText();
+const git = args => execFileSync("git", args, { encoding: "utf8" }).trim();
 const visible = async sel => (await page.locator(sel).count()) > 0 && page.locator(sel).first().isVisible();
 
 await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
@@ -347,16 +368,84 @@ await check("a failed clone says why, and carrying on does not make the reposito
   if (JSON.stringify(addPosts.at(-1)) !== JSON.stringify({ source: "https://github.com/wk/fresh.git", identity: "work", credential: "work-pat" })) throw new Error(`the add sent ${JSON.stringify(addPosts.at(-1))}`);
   if (boxCreates[1].box !== "fresh-first") throw new Error(`the box made was ${boxCreates[1].box}`);
 });
-await check("a repo only on this machine is said to be out of reach, with the nearest thing offered", async () => {
+await check("a repo only on this machine is armed by a name the server takes, and a copy by a git URL", async () => {
   await until(async () => !(await visible("#addrepo .rpcard")), 10000);
   await page.locator("#addrepobtn").click();
   await page.locator('#arseg [data-armode="local"]').click();
-  if (!(await text("#arlocal")).includes("cannot keep a repo only on this machine yet")) throw new Error(`it says ${await text("#arlocal")}`);
-  if (!(await page.locator("#argo").isDisabled())) throw new Error("Add is pressable for something skein cannot do");
-  await page.locator('#addrepo .armain [data-armode="create"]').click();
-  if (!(await visible("#arname"))) throw new Error("the offer does not lead to making one");
+  if (!(await text("#arlocal")).includes("Kept on this machine and nowhere else")) throw new Error(`it says ${await text("#arlocal")}`);
+  if (!(await page.locator("#argo").isDisabled())) throw new Error("Add is pressable with no name");
+  await page.locator("#arlname").fill(".hidden");
+  if (!(await text("#arlocalprob")).includes("does not start with")) throw new Error(`a name the server refuses reads ${await text("#arlocalprob")}`);
+  if (!(await page.locator("#argo").isDisabled())) throw new Error("Add is pressable with a name the server refuses");
+  await page.locator("#arlname").fill("notes");
+  if (await page.locator("#argo").isDisabled()) throw new Error("Add is off for an empty repo with a good name");
+  await page.locator('#arstart [data-arstart="copy"]').click();
+  if (!(await page.locator("#argo").isDisabled())) throw new Error("a copy is armed with nothing to copy");
+  await page.locator("#arcopy").fill("/home/agent/code");
+  if (!(await text("#arlocalprob")).includes("path on a machine")) throw new Error(`a path reads ${await text("#arlocalprob")}`);
+  await page.locator("#arcopy").fill("https://github.com/acme/web.git");
+  if (await page.locator("#argo").isDisabled()) throw new Error("a copy of a git URL is not armed");
+  await page.locator('#arstart [data-arstart="folder"]').click();
+  if (!(await page.locator("#argo").isDisabled())) throw new Error("a folder start is armed with no folder chosen");
+  await page.locator('#arstart [data-arstart="empty"]').click();
+});
+await check("adding it empty sends `local` and no identity, the server makes it, and its first box is made", async () => {
+  if (await text("#arsummary") !== "notes · only on this machine · no GitHub token") throw new Error(`the summary reads ${await text("#arsummary")}`);
+  const steps = await page.locator("#addrepo .arstep").evaluateAll(els => els.map(e => e.dataset.step));
+  if (JSON.stringify(steps) !== JSON.stringify(["clone", "box", "agent"])) throw new Error(`the steps are ${steps}`);
+  if (!(await text('#addrepo [data-step="clone"]')).includes("Make it on this machine")) throw new Error(`the first step reads ${await text('#addrepo [data-step="clone"]')}`);
+  const posts = addPosts.length, creates = boxCreates.length;
+  await page.locator("#argo").click();
+  if (!(await until(() => addPosts.length === posts + 1))) throw new Error("nothing was added");
+  if (JSON.stringify(addPosts.at(-1)) !== JSON.stringify({ local: { name: "notes", start: "empty" } })) throw new Error(`it sent ${JSON.stringify(addPosts.at(-1))}`);
+  if (!(await until(() => boxCreates.length === creates + 1, 15000))) throw new Error(`no box was made: ${await text("#addrepo .arside").catch(() => "")}`);
+  if (boxCreates.at(-1).box !== "notes-quiet-lynx" || JSON.stringify(boxCreates.at(-1).body) !== JSON.stringify({ repo: "notes" })) throw new Error(`the box made was ${JSON.stringify(boxCreates.at(-1))}`);
+  const rec = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "notes"));
+  if (!rec || rec.machine_only !== true || rec.source !== "" || rec.slug !== "") throw new Error(`the server has ${JSON.stringify(rec)}`);
+  if (git(["--git-dir", path.join(home, "repos", "notes", "master"), "rev-list", "--count", "main"]) !== "1") throw new Error("its master copy has no first commit");
+  if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
+});
+await check("a folder's files go to skein a file at a time, without its .git, and the repo is made from them", async () => {
+  const picked = path.join(root, "pick", "site");
+  fs.mkdirSync(path.join(picked, "src"), { recursive: true });
+  fs.mkdirSync(path.join(picked, ".git"));
+  fs.writeFileSync(path.join(picked, "README.md"), "hello\n");
+  fs.writeFileSync(path.join(picked, "src", "main.rs"), "fn main() {}\n");
+  fs.writeFileSync(path.join(picked, ".git", "config"), "[core]\n");
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  await page.locator("#arlname").fill("site");
+  await page.locator('#arstart [data-arstart="folder"]').click();
+  await page.locator("#arfolder").setInputFiles(picked);
+  if (!(await until(async () => (await text("#arfoldersays")).startsWith("2 files")))) throw new Error(`the folder reads ${JSON.stringify(await text("#arfoldersays"))}`);
+  if (!(await text("#arfoldersays")).includes("1 under .git left out")) throw new Error(`the folder reads ${JSON.stringify(await text("#arfoldersays"))}`);
+  const steps = await page.locator("#addrepo .arstep").evaluateAll(els => els.map(e => e.dataset.step));
+  if (steps[0] !== "upload") throw new Error(`the steps are ${steps}`);
+  const posts = addPosts.length, creates = boxCreates.length;
+  await page.locator("#argo").click();
+  if (!(await until(() => addPosts.length === posts + 1, 15000))) throw new Error(`nothing was added: ${await text("#addrepo .arside").catch(() => "")}`);
+  const sent = addPosts.at(-1);
+  if (!sent.local || sent.local.name !== "site" || sent.local.start !== "folder" || !sent.local.upload || Object.keys(sent).length !== 1) throw new Error(`it sent ${JSON.stringify(sent)}`);
+  if (JSON.stringify(folderSends.map(f => f.name).sort()) !== JSON.stringify(["README.md", "src/main.rs"])) throw new Error(`the files sent were ${JSON.stringify(folderSends)}`);
+  if (folderSends.some(f => f.ticket !== sent.local.upload)) throw new Error("the add names a ticket the files did not go up under");
+  if (!(await until(() => boxCreates.length === creates + 1, 15000))) throw new Error(`no box was made: ${await text("#addrepo .arside").catch(() => "")}`);
+  const files = git(["--git-dir", path.join(home, "repos", "site", "master"), "ls-tree", "-r", "--name-only", "main"]).split("\n").sort();
+  if (JSON.stringify(files) !== JSON.stringify(["README.md", "src/main.rs"])) throw new Error(`its first commit holds ${JSON.stringify(files)}`);
+  if (fs.existsSync(path.join(home, "repo-folders", sent.local.upload))) throw new Error("the uploaded files were kept after the repo was made");
+  if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error("the dialog did not close when the box was up");
+});
+await check("its page says it lives only on this machine, asks for no identity, and Remove says its master copy stays", async () => {
+  if (!(await until(async () => (await railHas('.rrepo[data-repo="notes"] .rn')) > 0))) throw new Error("the rail does not list notes");
+  await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
+  if (!(await until(async () => (await visible("#rplocalsays")) && (await text("#rpsub")).includes("only on this machine")))) throw new Error(`the page reads ${JSON.stringify(await text("#rpsub").catch(() => ""))}`);
+  if ((await text("#rpsub")).includes("identity")) throw new Error(`it speaks of an identity: ${await text("#rpsub")}`);
+  if (await page.locator('#repopage [data-row="identity"]').count()) throw new Error("it has a GitHub identity row");
+  if (await page.locator("#repopage .phead a").count()) throw new Error("it offers Open on GitHub");
+  await page.locator("#rprm").click();
+  if (!(await until(() => visible("#rprmbox .rpcard")))) throw new Error("no Remove dialog");
+  if (!(await text("#rprmsays")).endsWith("Its master copy, with everything its boxes pushed, stays on this machine.")) throw new Error(`Remove says ${JSON.stringify(await text("#rprmsays"))}`);
   await page.keyboard.press("Escape");
-  if (await visible("#addrepo .rpcard")) throw new Error("Escape did not close it");
+  if (await visible("#rprmbox .rpcard")) throw new Error("Escape did not close it");
 });
 
 await check("the page raised no errors", () => {

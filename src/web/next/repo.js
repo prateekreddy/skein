@@ -90,7 +90,9 @@ function renderRepo() {
   }
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
   const slug = rec && rec.slug;
-  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
+  // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
+  const local = !!(rec && rec.machine_only);
+  const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + (rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
@@ -107,10 +109,15 @@ function renderRepo() {
   html += `</div><aside class="rpside" aria-label="Settings for this repo"><div class="rpshead">Settings for this repo</div>`;
   if (!rec) html += `<div class="note">asking for ${esc(id)}'s settings…</div>`;
   else {
-    html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-      `<span class="rphint dim">Chosen by the token you give it, on its card in <a href="/">the current cockpit</a>.</span>`);
+    if (local) {
+      html += `<div class="rpset" data-row="machine_only"><div class="rpsk"><span class="rpsl">Lives</span><span class="mono">only on this machine</span></div>`
+        + `<span class="rpwhen" id="rplocalsays">Its boxes clone from a master copy skein keeps and push to it. They get no GitHub token, and nothing leaves this machine.</span></div>`;
+    } else {
+      html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
+        `<span class="rphint dim">Chosen by the token you give it, on its card in <a href="/">the current cockpit</a>.</span>`);
+    }
     html += repoSettingRow("base_branch", "New boxes branch from",
-      `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="the remote's default" spellcheck="false" aria-label="Branch new boxes start from">`);
+      `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
@@ -139,7 +146,7 @@ function renderRepoRemove() {
   }
   const id = RP.id;
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
-  const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug) });
+  const r = repoRemoval(id, rows, RP.losses, { github: !!(RP.rec && RP.rec.slug), machineOnly: !!(RP.rec && RP.rec.machine_only) });
   const armed = repoRemoveArmed(id, RP.rm.typed) && !RP.rm.busy;
   el.innerHTML = `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
     + `<div class="rpchead"><h2>Remove ${esc(id)} from skein</h2><span class="grow"></span><button type="button" class="btn quiet" data-rm="close" aria-label="Close">×</button></div>`

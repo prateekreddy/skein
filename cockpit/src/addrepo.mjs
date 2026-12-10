@@ -1,6 +1,7 @@
 // Adding a repo at /next is a dialog over the app (SKEIN-1603, screen 5): pick a repo an identity
-// can reach on GitHub, or make a new one there, or paste a URL; then the repo is added and its
-// first box made, each step said as it happens. Pure: the page (src/web/next/repo-add.js) asks the
+// can reach on GitHub, or make a new one there, or paste a URL, or make one that lives only on
+// this machine (SKEIN-1660); then the repo is added and its first box made, each step said as it
+// happens. Pure: the page (src/web/next/repo-add.js) asks the
 // routes and draws what these say.
 
 // The identities the "As" menu offers, from `GET /api/fleet/git-grants`'s `identities`: each with
@@ -104,15 +105,97 @@ export function addRepoBody(pick, identity) {
   return body;
 }
 
+// ---------- a repo that lives only on this machine (SKEIN-1660) ----------
+
+// The three things such a repo can start from, as the dialog offers them and the server takes them
+// (`repos::LocalStart`), each with what it says under itself before anything is pressed.
+export const ADD_REPO_LOCAL_STARTS = [
+  { key: "empty", label: "Empty", says: "It starts with one empty commit on main, so its first box has a branch to work on." },
+  { key: "folder", label: "From a folder", says: "The folder's files become its first commit. What its .gitignore ignores is left out, a .git inside it is not read, and file permissions are not kept: mark scripts executable again in the box." },
+  { key: "copy", label: "A one-time copy", says: "Every branch and tag of a git repo, copied once with whatever credential skein holds that can read it. Nothing is fetched from it again and no box pushes to it." },
+];
+
+// The name of a repo with no URL to take one from, checked as the server checks a repo id
+// (`util::valid_name`). "" when it will do.
+export function addRepoLocalNameProblem(name) {
+  const n = String(name || "").trim();
+  if (!n) return "Name the repo.";
+  if (n.length > 128 || /^[-.]/.test(n) || n.includes("..") || !/^[A-Za-z0-9._-]+$/.test(n)) {
+    return "A repo's name is letters, digits, '.', '-' and '_', and does not start with '.' or '-'.";
+  }
+  return "";
+}
+
+// The files of a folder picked with a directory input (each a File with `webkitRelativePath`,
+// "folder/sub/file"), as they will be sent: the path inside the folder, the picked folder's own
+// name dropped. Anything under a .git is left out and counted, since the server refuses it
+// (`repos::folder_upload_file`): the files are taken, not a history.
+export function addRepoFolderFiles(files) {
+  const out = { root: "", files: [], bytes: 0, skipped: 0 };
+  for (const f of Array.from(files || [])) {
+    const parts = String(f.webkitRelativePath || f.name || "").split("/").filter(Boolean);
+    if (parts.length > 1 && !out.root) out.root = parts[0];
+    const rel = (parts.length > 1 ? parts.slice(1) : parts);
+    if (!rel.length) continue;
+    if (rel.some(p => p.toLowerCase() === ".git")) { out.skipped += 1; continue; }
+    out.files.push({ rel: rel.join("/"), file: f });
+    out.bytes += f.size || 0;
+  }
+  return out;
+}
+
+// "3 files, 1.2 MB from site", for the line under the folder button; says what was left out.
+export function addRepoFolderSays(picked) {
+  if (!picked || !picked.files.length) return picked && picked.skipped ? "That folder holds only a .git directory, which is not read." : "No folder chosen yet.";
+  const n = picked.files.length;
+  const mb = picked.bytes / (1024 * 1024);
+  const size = mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(picked.bytes / 1024))} KB`;
+  return `${n} file${n === 1 ? "" : "s"}, ${size}${picked.root ? ` from ${picked.root}` : ""}`
+    + (picked.skipped ? `. ${picked.skipped} under .git left out.` : "");
+}
+
+// What the local choice will add, or why Add stays off: `{ name, start, from }` when it can go
+// ahead, `problem` otherwise. `files` is how many files the picked folder holds.
+export function addRepoLocalTarget({ name = "", start = "empty", from = "", files = 0 } = {}) {
+  const problem = addRepoLocalNameProblem(name);
+  if (problem) return { problem };
+  if (start === "folder" && !files) return { problem: "Choose the folder to start it from." };
+  if (start === "copy") {
+    const p = addRepoPasted(from);
+    if (p.problem) return { problem: p.problem };
+    return { name: name.trim(), start, from: p.source };
+  }
+  return { name: name.trim(), start, from: "" };
+}
+
+// The body of `POST /api/repos` for a repo that lives only on this machine: `local` in place of
+// `source`, and no identity or credential, which the server refuses beside it. `upload` is the
+// ticket the folder's files went up under.
+export function addRepoLocalBody(target, upload = "") {
+  const local = { name: target.name, start: target.start };
+  if (target.start === "folder") local.upload = upload;
+  if (target.start === "copy") local.from = target.from;
+  return { local };
+}
+
 // The steps the add goes through, each with what it is doing. `at` is the step under way (its
 // key), `done` the keys finished, `failed` the reason the step under way stopped. Making it on
 // GitHub is a step only when the repo is new.
-export function addRepoSteps({ create = false, slug = "", identity = "", box = "", branch = "", at = "", done = [], failed = "" } = {}) {
+export function addRepoSteps({ create = false, local = "", slug = "", identity = "", box = "", branch = "", at = "", done = [], failed = "", sent = "" } = {}) {
   const where = slug || "the repo";
   const as = identity ? ` as ${identity}` : "";
+  // A repo that lives only on this machine is made here: `local` is what it starts from. Nothing
+  // is made on GitHub and no access is checked, except a copy's source, read once.
+  const made = {
+    empty: `${where}, kept only on this machine, with a first commit`,
+    folder: `${where}, kept only on this machine, with the folder's files as its first commit`,
+    copy: `${where}, kept only on this machine. skein copies every branch and tag once; a large repo takes minutes.`,
+  }[local];
   const steps = [
     create ? { key: "create", title: "Make it on GitHub", note: `${where}, with a first commit${as}` } : null,
-    { key: "clone", title: "Check access and clone", note: `skein checks it can reach ${where}${as}, then copies it here. A large repo takes minutes.` },
+    local === "folder" ? { key: "upload", title: "Send the folder to skein", note: sent || "Its files go to skein on this machine, and nowhere else" } : null,
+    made ? { key: "clone", title: "Make it on this machine", note: made }
+      : { key: "clone", title: "Check access and clone", note: `skein checks it can reach ${where}${as}, then copies it here. A large repo takes minutes.` },
     { key: "box", title: box ? `Create the box ${box}` : "Create its first box", note: `Its own checkout${branch ? ` on branch ${branch}` : " on the repo's default branch"}` },
     { key: "agent", title: "Start the agent", note: "It opens here when it is ready for you" },
   ].filter(Boolean);
@@ -123,8 +206,9 @@ export function addRepoSteps({ create = false, slug = "", identity = "", box = "
 }
 
 // The footer's one line, saying what pressing Add will do.
-export function addRepoSummary({ slug = "", identity = "", push = true, box = "", branch = "" } = {}) {
+export function addRepoSummary({ slug = "", identity = "", push = true, box = "", branch = "", local = false } = {}) {
   if (!slug) return "";
-  const parts = [identity ? `as ${identity}` : "", push ? "can push" : "read only", box ? `box ${box}${branch ? ` from ${branch}` : ""}` : ""];
+  const what = local ? ["only on this machine", "no GitHub token"] : [identity ? `as ${identity}` : "", push ? "can push" : "read only"];
+  const parts = [...what, box ? `box ${box}${branch ? ` from ${branch}` : ""}` : ""];
   return `${slug} · ${parts.filter(Boolean).join(" · ")}`;
 }
