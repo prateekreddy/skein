@@ -330,7 +330,9 @@ await check("a prompt shows what it would run and what Always allow would save",
   await page.locator("#inboxlist .qrow").nth(1).click();
   if (!(await until(async () => (await detail.locator(".opt").count()) === 2))) throw new Error(`a prompt with no rule offers ${await detail.locator(".opt").count()} answers`);
   if (await detail.locator(".idsaves").count()) throw new Error("a prompt with no rule says what Always would save");
-  if (!(await detail.locator(".idperm .lab").innerText()).includes("explore")) throw new Error("the subagent is not named");
+  // `.lab` is drawn in capitals, which innerText reports.
+  const asker = (await detail.locator(".idperm .lab").innerText()).toLowerCase();
+  if (asker !== "read · asked by its subagent explore") throw new Error(`the prompt is labelled ${JSON.stringify(asker)}`);
 });
 // What would make this fail: the route's 400 swallowed, or shown as a bare status rather than the
 // server's reason.
