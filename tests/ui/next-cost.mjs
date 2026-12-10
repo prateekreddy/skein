@@ -98,10 +98,9 @@ function answer(from, to) {
     b.cost += c.cost; b.tokens += 1000; b.days.add(c.day); b.models[c.model] = (b.models[c.model] || 0) + c.cost;
   }
   const own = cells.filter(c => c.site);
-  // The retired per-reading fields, as a report stored before SKEIN-1652 still has them: the page
-  // must not draw them, and with them here a page that did would fail "no per-reading figure".
-  const readingDays = [{ day: "2026-09-20", finished: 2, unfinished: 0 }].filter(d => inside(d.day));
-  const finished = readingDays.reduce((s, d) => s + d.finished, 0);
+  // The retired per-reading fields, with a figure in every period, as a report stored before
+  // SKEIN-1652 could carry them: the page must not draw them, and with them here a page that did
+  // would fail "no per-reading figure is drawn".
   return {
     prices_as_of: "2026-11-30", read_at: "2026-12-14T02:40:00Z", fresh: true, age_secs: 1200,
     boxes_read: 2, transcripts_read: 9, bytes_read: 1,
@@ -118,10 +117,9 @@ function answer(from, to) {
     notes: {},
     own: { cost: own.reduce((s, c) => s + c.cost, 0), tokens: own.length * 1000, calls: own.length,
       sites: own.length ? [{ site: "S9", cost: own.reduce((s, c) => s + c.cost, 0), tokens: 1000, calls: own.length }] : [],
-      readings: { finished, unfinished: 0, cost: finished ? 10 : 0, tokens: 0, undated: 0,
-        per_finished: finished ? 10 / finished : null, tokens_per_finished: finished ? 500 : null },
+      readings: { finished: 2, unfinished: 0, cost: 10, tokens: 1000, undated: 0, per_finished: 5, tokens_per_finished: 500 },
       unlabelled_in_boxes: false },
-    from: from || null, to: to || null, cells, reading_days: readingDays,
+    from: from || null, to: to || null, cells, reading_days: [{ day: "2026-09-20", finished: 2, unfinished: 0 }],
   };
 }
 
