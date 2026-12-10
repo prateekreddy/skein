@@ -1,9 +1,9 @@
 //! A repo's memory files (SKEIN-1648): listed, opened with their history, edited and deleted by
 //! the owner. The files and the history are `skein::memories`; this names the repo and turns a
-//! refusal into its status.
+//! refusal into its status. It also runs the history's own clock ([`watch_memories`], SKEIN-1672).
 
 use super::*;
-use skein::memories::{Memory, Refused};
+use skein::memories::{Memory, Refused, Watch, LOOK_EVERY};
 
 /// The memory of the repo in the URL, or `None` for a repo skein does not have. The repo is looked up by its id and the directory
 /// taken from its own record, so no request can name a directory.
@@ -12,6 +12,39 @@ fn memory_of(id: &str) -> Option<Memory> {
         .into_iter()
         .find(|r| r.id == id)
         .map(|r| Memory::of(&r.id, &r.store))
+}
+
+/// **Every repo's memory history, taken every [`LOOK_EVERY`] with no cockpit open** (SKEIN-1672).
+/// The repos are read again at each pass, so one added while the server runs is watched from the
+/// next. A pass that finds nothing moved runs no git and says nothing; a repo whose history
+/// cannot be kept is named once per reason. Never returns.
+pub(super) async fn watch_memories() {
+    let mut tick = tokio::time::interval(LOOK_EVERY);
+    // A pass that ran long is not made up for: the next look is one interval after it.
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut watch = Watch::default();
+    loop {
+        tick.tick().await;
+        let mut held = std::mem::take(&mut watch);
+        let ran = tokio::task::spawn_blocking(move || {
+            let memories: Vec<Memory> = skein::repos::load_repos()
+                .iter()
+                .map(|r| Memory::of(&r.id, &r.store))
+                .collect();
+            let pass = held.pass(&memories);
+            (held, pass)
+        })
+        .await;
+        match ran {
+            Ok((held, pass)) => {
+                watch = held;
+                for (repo, why) in pass.failed {
+                    eprintln!("skein: no history is being kept of {repo}'s memory files: {why}");
+                }
+            }
+            Err(e) => eprintln!("skein: the memory history pass did not run: {e}"),
+        }
+    }
 }
 
 fn no_repo() -> Response {

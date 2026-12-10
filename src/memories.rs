@@ -11,11 +11,19 @@
 //! `hooks/` a box could write, which is the box choosing what the fleet runs. Git is run with no
 //! system or user configuration and no hooks for the same reason.
 //!
-//! **A change is committed when skein sees it**, and skein looks whenever the cockpit lists the
-//! files or opens, edits or deletes one. So an edit made here is its own commit, by the owner, and
-//! everything that changed outside the cockpit since the last look is one commit before it, said
-//! to be from outside: a box's agent, or a person at a shell. Two changes a box made to one file
-//! between two looks are one step in its history, not two.
+//! **A change is committed when skein sees it**, and skein looks on its own clock: every
+//! [`LOOK_EVERY`], for every repo with a memory directory, whether or not a cockpit is open
+//! ([`Watch`], SKEIN-1672). It also looks whenever the cockpit lists the files or opens, edits or
+//! deletes one. So an edit made here is its own commit, by the owner, and what changed outside the
+//! cockpit is committed as from outside: a box's agent, or a person at a shell. Two changes a box
+//! made to one file more than [`LOOK_EVERY`] apart are two steps in its history. What is still
+//! lost is what happens inside one interval: two changes less than that apart are one step, a
+//! file written and deleted between two looks leaves no trace, and a step is dated when skein saw
+//! the change, up to one interval after it was made.
+//!
+//! **A look that finds nothing new costs no git**: the scheduled look reads each file's size and
+//! times and runs git only for a directory where one of them moved since its last look
+//! ([`Mark`]). The work of one pass is bounded: see [`GIT_PER_PASS`] and [`ENTRIES_MAX`].
 //!
 //! **The directory is a box's to write, so it is read the way `boxfile` reads**: opened once
 //! without following a link, and each file reached through that open directory, as a regular file
@@ -23,10 +31,37 @@
 
 use crate::boxfile;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+/// How often skein looks at every repo's memory directory without being asked.
+///
+/// Thirty seconds. The look is a directory listing and one `lstat` per file, and git runs only
+/// for a directory where something moved, so the interval is not set by cost: a few seconds
+/// would be affordable. It is set by what a step should be. An agent that rewrites a note does it
+/// in several edits a few seconds apart, and those are one thought, not several versions worth
+/// keeping; two writes in different turns are rarely less than half a minute apart. Longer than
+/// this and a note written and then corrected in the next turn is one step again, which is the
+/// loss this exists to end.
+pub const LOOK_EVERY: Duration = Duration::from_secs(30);
+
+/// The most repos one pass runs git for. The rest keep their place and go first in the next pass,
+/// so a fleet where every repo's memory changed at once is spread over a few passes, not paid for
+/// in one.
+pub const GIT_PER_PASS: usize = 4;
+
+/// The most directory entries one pass reads the size and times of, per repo. A memory directory
+/// holds tens of notes; one holding more than this is not compared file by file, and git is run
+/// for it once every [`MANY_EVERY`] passes instead.
+pub const ENTRIES_MAX: usize = 2000;
+
+/// How many passes go by between two git runs for a directory with more than [`ENTRIES_MAX`]
+/// entries: ten minutes at [`LOOK_EVERY`].
+pub const MANY_EVERY: u32 = 20;
 
 /// The most of one memory file shown or accepted as text.
 pub const TEXT_MAX: u64 = 256 * 1024;
@@ -245,9 +280,9 @@ impl Memory {
     }
 
     /// Bring the history level with the directory: begin it if it has not begun, then commit what
-    /// changed outside the cockpit since the last look.
-    fn see(&self) -> Result<(), String> {
-        if !self.history.join("HEAD").is_file() {
+    /// changed outside the cockpit since the last look. Answers whether a commit was made.
+    fn see(&self) -> Result<bool, String> {
+        if !self.begun() {
             std::fs::create_dir_all(&self.history)
                 .map_err(|e| format!("mkdir {}: {e}", self.history.display()))?;
             self.run(&["init", "--quiet"])?;
@@ -262,10 +297,54 @@ impl Memory {
                 "what was here when skein began keeping history",
                 &author,
             ])?;
-            return Ok(());
+            return Ok(true);
         }
-        self.commit(BY_OUTSIDE, "changed outside the cockpit")?;
-        Ok(())
+        self.commit(BY_OUTSIDE, "changed outside the cockpit")
+    }
+
+    /// Whether a history has been begun for this repo.
+    fn begun(&self) -> bool {
+        self.history.join("HEAD").is_file()
+    }
+
+    /// The sizes and times of everything in the directory, read without opening a file or
+    /// following a link, or [`Mark::Many`] past [`ENTRIES_MAX`] entries.
+    fn mark(&self, dir: &boxfile::Dir) -> Mark {
+        let mut seen: Vec<(String, [i64; 7])> = Vec::new();
+        let mut todo: Vec<(PathBuf, String)> = vec![(dir.path(""), String::new())];
+        while let Some((at, prefix)) = todo.pop() {
+            let Ok(read) = std::fs::read_dir(&at) else {
+                continue;
+            };
+            for entry in read.flatten() {
+                if seen.len() >= ENTRIES_MAX {
+                    return Mark::Many;
+                }
+                let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+                let path = entry.path();
+                // `lstat`: a link is its own entry, never what it points at.
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    todo.push((path, format!("{name}/")));
+                }
+                seen.push((
+                    name,
+                    [
+                        meta.size() as i64,
+                        meta.mtime(),
+                        meta.mtime_nsec(),
+                        meta.ctime(),
+                        meta.ctime_nsec(),
+                        meta.ino() as i64,
+                        meta.mode() as i64,
+                    ],
+                ));
+            }
+        }
+        seen.sort();
+        Mark::Files(seen)
     }
 
     /// The commit that last changed `name`, or empty when it has no history.
@@ -542,6 +621,136 @@ impl Memory {
     }
 }
 
+/// What a memory directory looked like at a look: each entry's path under it, with its size, its
+/// two times, its inode and its mode. Two equal marks are a directory git would find unchanged,
+/// so git is not run for it.
+#[derive(Debug, Clone, PartialEq)]
+enum Mark {
+    Files(Vec<(String, [i64; 7])>),
+    /// More than [`ENTRIES_MAX`] entries: not compared.
+    Many,
+}
+
+/// What [`Watch`] remembers of one repo between passes.
+#[derive(Debug, Default)]
+struct Kept {
+    /// The directory as it was just before git last ran for it and succeeded.
+    mark: Option<Mark>,
+    /// Passes since git last ran for it while it has been waiting for one.
+    waited: u32,
+    /// What the last failure said, so the same one is reported once.
+    failed: String,
+}
+
+/// What one [`Watch::pass`] did, by repo.
+#[derive(Debug, Default, PartialEq)]
+pub struct Pass {
+    /// Git was run for these.
+    pub looked: Vec<String>,
+    /// A commit was made for these: a change from outside, or the history's beginning.
+    pub recorded: Vec<String>,
+    /// Something moved in these and git was not run this pass: over [`GIT_PER_PASS`], or a
+    /// directory past [`ENTRIES_MAX`] between two of its runs.
+    pub put_off: Vec<String>,
+    /// No history could be kept for these, and why. A repo is named when the reason is new.
+    pub failed: Vec<(String, String)>,
+}
+
+/// **The history taken on skein's own clock** (SKEIN-1672): the server calls [`Watch::pass`] every
+/// [`LOOK_EVERY`] with every repo's [`Memory`], and what a box changed since the pass before is a
+/// commit from outside, with no cockpit open.
+///
+/// It holds only what makes an idle pass cheap. Losing it (a server restart) costs one git run
+/// per repo and loses nothing: git is what decides whether there is a commit to make.
+#[derive(Debug, Default)]
+pub struct Watch {
+    kept: HashMap<String, Kept>,
+}
+
+impl Watch {
+    /// Look at each of `memories` once. A repo with no memory directory is passed over and gets no
+    /// history. A directory whose [`Mark`] has not moved since git last ran for it is left alone.
+    /// Of the rest, the [`GIT_PER_PASS`] that have waited longest have git run for them, under the
+    /// same lock the cockpit's own look takes, so an owner's edit is never committed as a box's.
+    pub fn pass(&mut self, memories: &[Memory]) -> Pass {
+        let mut pass = Pass::default();
+        self.kept
+            .retain(|repo, _| memories.iter().any(|m| &m.repo == repo));
+        // (how long it has waited, its place in `memories`, the mark it had)
+        let mut moved: Vec<(u32, usize, Mark)> = Vec::new();
+        for (i, m) in memories.iter().enumerate() {
+            let dir = match m.open() {
+                Ok(Some(dir)) => dir,
+                Ok(None) => {
+                    self.kept.remove(&m.repo);
+                    continue;
+                }
+                Err(e) => {
+                    self.fail(m, e.words().to_string(), &mut pass);
+                    continue;
+                }
+            };
+            let mark = m.mark(&dir);
+            let kept = self.kept.entry(m.repo.clone()).or_default();
+            let due = match (&mark, &kept.mark) {
+                // Not comparable, so on a slower clock of its own.
+                (Mark::Many, Some(Mark::Many)) => kept.waited + 1 >= MANY_EVERY,
+                (now, Some(was)) => now != was,
+                (_, None) => true,
+            };
+            if mark == Mark::Many && !due {
+                kept.waited += 1;
+                pass.put_off.push(m.repo.clone());
+            } else if due || !m.begun() {
+                moved.push((kept.waited, i, mark));
+            }
+        }
+        // Longest wait first, then the order given.
+        moved.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (n, (_, i, mark)) in moved.into_iter().enumerate() {
+            let m = &memories[i];
+            if n >= GIT_PER_PASS {
+                if let Some(kept) = self.kept.get_mut(&m.repo) {
+                    kept.waited += 1;
+                }
+                pass.put_off.push(m.repo.clone());
+                continue;
+            }
+            pass.looked.push(m.repo.clone());
+            let seen = m.lock().and_then(|_lock| m.see());
+            match seen {
+                Ok(recorded) => {
+                    if recorded {
+                        pass.recorded.push(m.repo.clone());
+                    }
+                    // The mark read before git ran: a write that landed while it ran moves the
+                    // next pass's mark off this one, and is looked at then.
+                    self.kept.insert(
+                        m.repo.clone(),
+                        Kept {
+                            mark: Some(mark),
+                            ..Kept::default()
+                        },
+                    );
+                }
+                Err(e) => self.fail(m, e, &mut pass),
+            }
+        }
+        pass
+    }
+
+    /// No history for `m` this pass: it is tried again at the next, behind any repo that waited.
+    fn fail(&mut self, m: &Memory, why: String, pass: &mut Pass) {
+        let kept = self.kept.entry(m.repo.clone()).or_default();
+        kept.mark = None;
+        kept.waited = 0;
+        if kept.failed != why {
+            pass.failed.push((m.repo.clone(), why.clone()));
+            kept.failed = why;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,5 +997,235 @@ mod tests {
         let seen = m.read("note.md", "").unwrap();
         m.write("note.md", "two\n", &seen.rev).unwrap();
         assert!(!mark.exists(), "a hook ran");
+    }
+
+    /// Who each commit in `m`'s history is from, newest first.
+    fn authors(m: &Memory) -> Vec<String> {
+        let out = m.run(&["log", "--format=%an"]).unwrap();
+        out.lines().map(str::to_string).collect()
+    }
+
+    /// **A box's changes are steps without the cockpit ever asking** (SKEIN-1672): two writes to
+    /// one file with a pass between them are two steps from outside, and a file changed and then
+    /// changed back is two steps, not none. Nothing here calls `list`, `read`, `write` or `delete`
+    /// until the history is read back at the end.
+    ///
+    /// Fails if `Watch::pass` stops calling `see` for a directory that moved: the history has no
+    /// steps, because it was never begun.
+    #[test]
+    fn a_pass_records_each_change_a_box_made_with_no_cockpit_looking() {
+        let (root, m) = memory(&[("note.md", "one\n")]);
+        let file = root.join("store/memory/note.md");
+        let mut watch = Watch::default();
+        let all = [m];
+
+        let first = watch.pass(&all);
+        assert_eq!(first.recorded, vec!["web"], "{first:?}");
+        std::fs::write(&file, "two, from a box\n").unwrap();
+        let second = watch.pass(&all);
+        assert_eq!(second.recorded, vec!["web"], "{second:?}");
+        std::fs::write(&file, "one\n").unwrap();
+        let third = watch.pass(&all);
+        assert_eq!(third.recorded, vec!["web"], "{third:?}");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(watch.pass(&all).recorded, vec!["web"]);
+
+        assert_eq!(authors(&all[0]), ["outside", "outside", "outside", "start"]);
+        let seen = all[0].read("note.md", "").unwrap();
+        assert_eq!(
+            told(&seen.history),
+            vec![
+                ("outside", "deleted"),
+                ("outside", "changed"),
+                ("outside", "changed"),
+                ("start", "added")
+            ]
+        );
+        let was = all[0].read("note.md", &seen.history[2].commit).unwrap();
+        assert_eq!(was.text.as_deref(), Some("two, from a box\n"));
+    }
+
+    /// **A pass over a directory nothing touched runs no git.** Shown by breaking the history so
+    /// that any git run for it fails: the idle pass neither looks nor fails, and the pass after a
+    /// file is touched does fail, which is git having been run only then.
+    ///
+    /// Fails if `Watch::pass` stops comparing the mark it kept: the idle pass looks, and reports
+    /// the broken history.
+    #[test]
+    fn a_pass_runs_no_git_for_a_directory_whose_sizes_and_times_have_not_moved() {
+        let (root, m) = memory(&[("note.md", "one\n"), ("other.md", "x\n")]);
+        let mut watch = Watch::default();
+        let all = [m];
+        assert_eq!(watch.pass(&all).looked, vec!["web"]);
+
+        // An index git cannot read: `git add` fails on it.
+        std::fs::write(root.join("home/memory-history/web/index"), "not an index").unwrap();
+        for _ in 0..3 {
+            assert_eq!(watch.pass(&all), Pass::default());
+        }
+
+        std::fs::write(root.join("store/memory/note.md"), "two\n").unwrap();
+        let after = watch.pass(&all);
+        assert_eq!(after.looked, vec!["web"], "{after:?}");
+        assert_eq!(after.failed.len(), 1, "{after:?}");
+        assert!(after.recorded.is_empty(), "{after:?}");
+        // The same failure is said once, and tried again each pass.
+        let again = watch.pass(&all);
+        assert_eq!(again.looked, vec!["web"]);
+        assert!(again.failed.is_empty(), "{again:?}");
+    }
+
+    /// **A file rewritten with the text it already had is looked at and is not a step**: its time
+    /// moved, so git is asked, and git finds nothing to commit.
+    ///
+    /// Fails if `commit` stops asking whether anything is staged: the rewrite is a commit that
+    /// changes nothing (git refuses an empty one, so the pass reports a failure instead).
+    #[test]
+    fn a_pass_makes_no_commit_when_what_moved_did_not_change_any_text() {
+        let (root, m) = memory(&[("note.md", "one\n")]);
+        let file = root.join("store/memory/note.md");
+        let mut watch = Watch::default();
+        let all = [m];
+        watch.pass(&all);
+        std::fs::write(&file, "two\n").unwrap();
+        watch.pass(&all);
+
+        std::fs::write(&file, "two\n").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let pass = watch.pass(&all);
+        assert_eq!(pass.looked, vec!["web"], "{pass:?}");
+        assert!(
+            pass.recorded.is_empty() && pass.failed.is_empty(),
+            "{pass:?}"
+        );
+        assert_eq!(authors(&all[0]), ["outside", "start"]);
+        // And the mark was kept, so the next pass is idle again.
+        assert_eq!(watch.pass(&all), Pass::default());
+    }
+
+    /// **The owner's edit stays the owner's.** A pass before it commits what a box did as from
+    /// outside, the edit is its own commit by the owner, and the pass after it finds the file
+    /// moved, asks git, and adds nothing: the edit is not said twice or said to be a box's.
+    ///
+    /// Fails if `write` stops committing as the owner (the pass after it commits the edit as from
+    /// outside), or if a pass commits under another name.
+    #[test]
+    fn a_pass_leaves_the_owners_edit_as_the_owners_and_a_boxes_as_from_outside() {
+        let (root, m) = memory(&[("note.md", "one\n")]);
+        let file = root.join("store/memory/note.md");
+        let mut watch = Watch::default();
+        let all = [m];
+        watch.pass(&all);
+        std::fs::write(&file, "two, from a box\n").unwrap();
+        watch.pass(&all);
+
+        let seen = all[0].read("note.md", "").unwrap();
+        all[0]
+            .write("note.md", "three, the owner's\n", &seen.rev)
+            .unwrap();
+        let pass = watch.pass(&all);
+        assert_eq!(pass.looked, vec!["web"], "{pass:?}");
+        assert!(pass.recorded.is_empty(), "{pass:?}");
+        assert_eq!(authors(&all[0]), ["owner", "outside", "start"]);
+    }
+
+    /// **One pass runs git for at most [`GIT_PER_PASS`] repos, and none waits for ever**: with two
+    /// more than that all changed at once, the first pass takes the first [`GIT_PER_PASS`] and
+    /// puts two off, and the second pass takes those two first although every repo changed again.
+    ///
+    /// Fails if the limit goes (the first pass looks at all of them), or if the repos that waited
+    /// stop going first (the second pass puts the same two off again).
+    #[test]
+    fn a_pass_runs_git_for_a_bounded_number_of_repos_and_the_ones_put_off_go_first() {
+        let root = tempdir();
+        let ids: Vec<String> = (0..GIT_PER_PASS + 2).map(|i| format!("r{i}")).collect();
+        let all: Vec<Memory> = ids
+            .iter()
+            .map(|id| {
+                let store = root.join("stores").join(id);
+                std::fs::create_dir_all(store.join("memory")).unwrap();
+                std::fs::write(store.join("memory/note.md"), "one\n").unwrap();
+                Memory::at(id, &store, &root.join("home"))
+            })
+            .collect();
+        let mut watch = Watch::default();
+
+        let first = watch.pass(&all);
+        assert_eq!(first.looked, ids[..GIT_PER_PASS]);
+        assert_eq!(first.put_off, ids[GIT_PER_PASS..]);
+
+        for id in &ids {
+            std::fs::write(root.join("stores").join(id).join("memory/note.md"), "two\n").unwrap();
+        }
+        let second = watch.pass(&all);
+        assert_eq!(second.looked.len(), GIT_PER_PASS);
+        assert_eq!(second.looked[..2], ids[GIT_PER_PASS..]);
+        assert_eq!(second.put_off, ids[2..GIT_PER_PASS]);
+        let third = watch.pass(&all);
+        assert_eq!(third.looked, ids[2..GIT_PER_PASS]);
+        assert!(third.put_off.is_empty(), "{third:?}");
+        assert_eq!(watch.pass(&all), Pass::default());
+    }
+
+    /// **A directory with more entries than [`ENTRIES_MAX`] is not read entry by entry at every
+    /// pass**: its history is begun, then git is run for it once in [`MANY_EVERY`] passes, and a
+    /// change made meanwhile is recorded at that run.
+    ///
+    /// Fails if `mark` stops stopping at [`ENTRIES_MAX`]: the pass after the change looks at once.
+    #[test]
+    fn a_directory_too_full_to_compare_is_looked_at_on_a_slower_clock() {
+        let (root, m) = memory(&[]);
+        let dir = root.join("store/memory");
+        for i in 0..=ENTRIES_MAX {
+            std::fs::write(dir.join(format!("n{i}.md")), "").unwrap();
+        }
+        let mut watch = Watch::default();
+        let all = [m];
+        assert_eq!(watch.pass(&all).recorded, vec!["web"]);
+
+        std::fs::write(dir.join("n0.md"), "changed\n").unwrap();
+        for n in 1..MANY_EVERY {
+            let pass = watch.pass(&all);
+            assert!(pass.looked.is_empty(), "pass {n}: {:?}", pass.looked);
+            assert_eq!(pass.put_off, vec!["web"], "pass {n}");
+        }
+        let due = watch.pass(&all);
+        assert_eq!(due.recorded, vec!["web"], "{:?}", due.failed);
+        assert_eq!(authors(&all[0]), ["outside", "start"]);
+    }
+
+    /// **A repo with no memory directory gets no history**, and one whose directory is a link is
+    /// reported and not followed.
+    ///
+    /// Fails if `Watch::pass` begins a history without a directory (the history directory
+    /// appears), or opens the directory by following a link (the linked files are committed).
+    #[test]
+    fn a_pass_begins_no_history_without_a_memory_directory_and_follows_no_link_to_one() {
+        let root = tempdir();
+        std::fs::create_dir_all(root.join("stores/none")).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        std::fs::write(root.join("elsewhere/secret.md"), "secret\n").unwrap();
+        std::fs::create_dir_all(root.join("stores/linked")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("stores/linked/memory"))
+            .unwrap();
+        let all = [
+            Memory::at("none", &root.join("stores/none"), &root.join("home")),
+            Memory::at("linked", &root.join("stores/linked"), &root.join("home")),
+        ];
+        let mut watch = Watch::default();
+        let pass = watch.pass(&all);
+        assert!(
+            pass.looked.is_empty() && pass.recorded.is_empty(),
+            "{pass:?}"
+        );
+        assert_eq!(pass.failed.len(), 1, "{pass:?}");
+        assert_eq!(pass.failed[0].0, "linked");
+        assert!(!root.join("home/memory-history").exists());
     }
 }
