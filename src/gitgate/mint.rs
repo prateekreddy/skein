@@ -1343,7 +1343,7 @@ mod tests {
     /// sent: [`b64url`]'s alphabet with the two characters it changes put back.
     fn base64(bytes: &[u8]) -> String {
         let mut out = b64url(bytes).replace('-', "+").replace('_', "/");
-        while out.len() % 4 != 0 {
+        while !out.len().is_multiple_of(4) {
             out.push('=');
         }
         out

@@ -298,6 +298,10 @@ pub(crate) const PLUGIN_FILES: &[(&str, &str)] = &[
         "hooks/attention.ts",
         include_str!("plugin/hooks/attention.ts"),
     ),
+    (
+        "hooks/permask.ts",
+        include_str!("plugin/hooks/permask.ts"),
+    ),
     ("hooks/band.tsx", include_str!("plugin/hooks/band.tsx")),
     ("hooks/keeper.ts", include_str!("plugin/hooks/keeper.ts")),
     ("hooks/guide.ts", include_str!("plugin/hooks/guide.ts")),
