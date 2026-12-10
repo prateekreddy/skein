@@ -152,7 +152,7 @@ pub struct Row {
     pub rule: Option<RuleRef>,
 }
 
-/// The ask a rule row was drawn from (`box_rules::WaitingAsk`). Its Accept and Decline send back
+/// The ask a rule row was drawn from (`box_rules::RuleAsk`). Its Accept and Decline send back
 /// only the ask's id (`POST /api/boxes/:name/rules`): an ask is one record in the box's log that
 /// nothing rewrites, so the id is the whole of what the owner saw.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -312,7 +312,7 @@ pub fn who_needs_you() -> Vec<Row> {
     // The decision inbox: every request a box made of you, in the same list and ranked by the same
     // comparator. Each of the three reads its queue through the function its own panel reads, so
     // the inbox and the panel cannot disagree about what is waiting.
-    let (asks, packages, writes, disks, prompts) =
+    let (asks, packages, writes, disks, prompts, rule_asks) =
         lock_decision_lists().get(Instant::now(), DECISIONS_FRESH, || {
             (
                 crate::asks::fleet_asks(),
@@ -320,15 +320,12 @@ pub fn who_needs_you() -> Vec<Row> {
                 crate::gitgate::fleet_requests(),
                 crate::diskask::with_figures(crate::diskask::fleet_asks()),
                 crate::permask::fleet_prompts(),
+                crate::box_rules::fleet_rule_asks(),
             )
         });
     rows.extend(decisions(asks, packages, writes, &repo_of));
     rows.extend(disk_decisions(disks, &repo_of));
     rows.extend(permission_decisions(prompts, &repo_of));
-    let names: Vec<String> = views.iter().map(|v| v.name.clone()).collect();
-    let rule_asks = lock_rule_asks().get(Instant::now(), RULE_ASKS_FRESH, || {
-        crate::box_rules::fleet_waiting_asks(&names)
-    });
     rows.extend(rule_decisions(rule_asks, &repo_of));
 
     for repo in crate::repos::load_repos() {
@@ -394,6 +391,7 @@ type DecisionLists = (
     Vec<crate::gitgate::Request>,
     Vec<DiskAsk>,
     Vec<crate::permask::Prompt>,
+    Vec<crate::box_rules::RuleAsk>,
 );
 
 /// A disk ask with the two figures its row prints (`diskask::with_figures`).
@@ -464,13 +462,15 @@ pub(crate) fn permission_decisions(
 }
 
 /// One row per box's ask to change a standing rule that the owner has not answered
-/// (`box_rules::fleet_waiting_asks`, which read only the running boxes). [`Need::You`]: nothing
-/// changes until the owner answers, though the box works on meanwhile, as it does on a question.
+/// (`box_rules::fleet_rule_asks`, the asks every box filed, read off the host; an answered one is
+/// not a row). [`Need::You`]: nothing changes until the owner answers, though the box works on
+/// meanwhile, as it does on a question.
 pub(crate) fn rule_decisions(
-    asks: Vec<crate::box_rules::WaitingAsk>,
+    asks: Vec<crate::box_rules::RuleAsk>,
     repo_of: &HashMap<String, String>,
 ) -> Vec<Row> {
     asks.into_iter()
+        .filter(|a| a.proposal.state == "waiting")
         .map(|a| {
             let repo = repo_of.get(&a.box_name).cloned().unwrap_or_default();
             let p = a.proposal;
@@ -516,19 +516,6 @@ fn rule_headline(change: &str, scope: &str, text: &str, before: &[String], of: u
     }
 }
 
-/// How long the boxes' rule asks read for the Inbox stay good.
-///
-/// Longer than [`DECISIONS_FRESH`] because the read is one exec into each running box rather than
-/// one into the sandbox, and an ask to change a rule holds nothing up: the box works on while it
-/// waits. An answer recorded through the cockpit clears it at once ([`forget_decisions`]).
-pub const RULE_ASKS_FRESH: Duration = Duration::from_secs(30);
-
-static RULE_ASKS: Mutex<Fresh<Vec<crate::box_rules::WaitingAsk>>> = Mutex::new(Fresh::new());
-
-fn lock_rule_asks() -> std::sync::MutexGuard<'static, Fresh<Vec<crate::box_rules::WaitingAsk>>> {
-    RULE_ASKS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// One value, read at most once per window.
 ///
 /// The lock is held across the read, deliberately: two surfaces asking at once then share one read
@@ -570,7 +557,6 @@ fn lock_decision_lists() -> std::sync::MutexGuard<'static, Fresh<DecisionLists>>
 /// that records a decision on one of them.
 pub fn forget_decisions() {
     lock_decision_lists().forget();
-    lock_rule_asks().forget();
 }
 
 /// A box's row, carrying which dialog holds it.
@@ -1273,12 +1259,13 @@ mod tests {
     ///
     /// What would make it fail: the row drawn as another source or a need other than `You`, the
     /// id, reason or box in the wrong field, `rule` missing the text before or after, or the
-    /// headline saying another change than the one asked.
+    /// headline saying another change than the one asked; or an answered ask drawn as a row.
     #[test]
     fn a_rule_ask_is_one_row_with_the_rule_before_and_after() {
         let ask = |change: &str, ids: &[&str], text: &str, scope: &str, before: &[&str]| {
-            crate::box_rules::WaitingAsk {
+            crate::box_rules::RuleAsk {
                 box_name: "web-main".into(),
+                decided: String::new(),
                 proposal: crate::box_rules::Proposal {
                     id: "p-1".into(),
                     change: change.into(),
@@ -1355,6 +1342,12 @@ mod tests {
             )),
             "Merge 2 standing rules into: one rule"
         );
+
+        // Answered, it is no row: it waits on nobody (SKEIN-1664).
+        let mut done = ask("edit", &["o-1"], "x", "box", &["y"]);
+        done.proposal.state = "accepted".into();
+        done.decided = "2026-12-10T12:05:00Z".into();
+        assert!(rule_decisions(vec![done], &repo_of).is_empty());
     }
 
     impl Row {

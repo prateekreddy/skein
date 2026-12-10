@@ -385,8 +385,10 @@ depends_on = ["answer", "place", "sbx", "source", "util"]
 # the host beside the box's state (`fleet::box_state`, and `box_state_root` to fan a repo-wide rule
 # out to every box of the repo). `config` for skein's home, where repo-wide rules and their lock
 # live; `repos` for which repo a box is of. `sbx` for the box's name check, `util` for the shell
-# quoting. Nothing below it depends on it.
-depends_on = ["config", "fleet", "place", "repos", "sbx", "util"]
+# quoting. `boxfile` and `asks` to read the asks the keeper files in each box's own drop-box, so the
+# Inbox lists them without entering a box (SKEIN-1664), the folder naming the box as for `permask`.
+# Nothing below it depends on it.
+depends_on = ["asks", "boxfile", "config", "fleet", "place", "repos", "sbx", "util"]
 
 [current.permask]
 # A box's permission prompt, offered in the Inbox (SKEIN-1592). `boxfile` and `asks` to read the
@@ -613,7 +615,7 @@ depends_on = ["config", "gitgate", "github", "repos", "secret", "util"]
 # `diskask::fleet_asks` and shown only while it waits and is above the box's allowance.
 # `permask` for one source: a box's permission prompt is an Inbox row of its own (SKEIN-1592).
 # `box_rules` for another: a box's ask to change a standing rule, read through
-# `box_rules::fleet_waiting_asks`, one read inside each running box (SKEIN-1646).
+# `box_rules::fleet_rule_asks`, off the host from the box's drop-box (SKEIN-1646, SKEIN-1664).
 depends_on = ["asks", "board", "box_rules", "diskask", "gitgate", "health", "permask", "prq", "repos", "substrate"]
 
 [current.registry]
