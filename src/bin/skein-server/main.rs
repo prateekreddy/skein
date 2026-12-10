@@ -291,23 +291,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     if skein::warden_client::sighting().is_none() {
         eprintln!("skein: {}", skein::health::warden_report().detail);
     }
-    // Cross-project mailbox relay: a box only ever mounts its own project's store, so a message
-    // addressed "all-projects" / "project:<id>" / to a vmid living in another project can only be
-    // delivered by the host, which already reads every managed store. Its own standalone loop
-    // (not piggybacked on the per-connection SSE ticker below) so relay keeps running even when no
-    // browser tab has the cockpit open.
-    tokio::spawn(async {
-        let mut tick = tokio::time::interval(Duration::from_secs(5));
-        loop {
-            tick.tick().await;
-            if let Err(e) = skein::mailbox::relay_cross_project_mail() {
-                eprintln!("skein: mailbox relay: {e}");
-            }
-        }
-    });
     // The fleet's disk, said out loud rather than waited to be asked about (SKEIN-728, SKEIN-734).
     //
-    // **Its own loop, for the reason the relay above states about itself**: a warning that only
+    // **Its own loop, not piggybacked on the per-connection event stream**: a warning that only
     // renders when somebody has the cockpit open is not a warning. `stream.rs` starts its producer
     // at the first client and stops at the last — "a server nobody is watching does no work at
     // all" — and the day this exists for is the day the fleet reached 88% with nobody watching.
@@ -320,7 +306,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // what it cannot do: tell whether a running server ever delivers anything. In the library the
     // same loop is driven at a period a test chooses, against a fixture fleet, and what is left
     // here is the one claim a source read is the right tool for — that something in the server
-    // starts it at all. The relay above, a few file reads every five seconds, needs none of that.
+    // starts it at all.
     tokio::spawn(skein::announce::watch_fleet_disk());
     // Each box's resource signal file, which the box plugin's hooks read (SKEIN-1054).
     tokio::spawn(skein::resource_signal::watch_box_resources());

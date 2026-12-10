@@ -806,7 +806,7 @@ inherited_env=(
   # environment rather than as positionals so an older launcher ignores them. The launcher unsets
   # the ones a box has no use for as it reads them.
   SKEIN_FLEET_LIMITS SKEIN_FLEET_GUARANTEES SKEIN_BOX_REPO SKEIN_BOX_PRIVILEGED
-  SKEIN_MODEL_SCRATCH SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE SKEIN_BOX_PEERS SKEIN_FLEET_NAME
+  SKEIN_MODEL_SCRATCH SKEIN_FLEET_MOUNTS SKEIN_BOX_STORE SKEIN_FLEET_NAME
   # The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
   SKEIN_BOX_MASTER
   SKEIN_BOX_TELEMETRY SKEIN_BOX_VERSIONS SKEIN_BOX_KINDS
@@ -1224,8 +1224,8 @@ overlay_paths=(".local")
 #
 # Neither comment was careless; they were written months apart, each correct on its own, and never
 # read against each other. So the two halves are no longer decided in two places: see "the peer
-# network" beside the `/run` cover, which either binds BOTH the registry and the socket directory or
-# neither. Discovery without transport is the worst of the three states, because the registry says a
+# network" beside the `/run` cover, which binds BOTH the registry and the socket directory, or
+# neither when one cannot be prepared. Discovery without transport is the worst of the three states, because the registry says a
 # box is live, peers address it on that word, and nothing on either end reports the loss.
 
 for rel in "${seed_paths[@]}"; do
@@ -1846,8 +1846,9 @@ PY
   fi
   unset telemetry_rc
 fi
-# What this box was BORN with, reported the way `SKEIN_PEERS` is and for its reason: the setting is
-# written into the box only here, so a running box keeps it until it restarts (SKEIN-1331).
+# What this box was BORN with, reported the way the ceiling and the launcher revision are: the
+# setting is written into the box only here, so a running box keeps it until it restarts
+# (SKEIN-1331).
 case "$skein_telemetry" in 1|on|yes|true) printf 'SKEIN_TELEMETRY 1\n' ;; *) printf 'SKEIN_TELEMETRY 0\n' ;; esac
 unset skein_telemetry SKEIN_BOX_TELEMETRY
 
@@ -2792,7 +2793,7 @@ if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
   unset run_user
 fi
 
-# --- The peer network: discovery and transport, together or not at all (architecture §9.5 R11) ---
+# --- The peer network: discovery and transport, together, for every box (architecture §9.5 R11) ---
 #
 # Claude Code's session-to-session messaging is TWO shared paths, and skein controls them
 # separately: `ListAgents` finds a session by reading `~/.claude/sessions/<pid>.json` (DISCOVERY),
@@ -2801,57 +2802,51 @@ fi
 # `$HOME` this box gets, transport by the `/run` cover directly above — unless something binds them
 # back. This block is that something, and it is one block on purpose.
 #
-# **They are never independently switchable.** Skein ran the half-open configuration for months:
+# **Every box, of every repo, and no switch** (SKEIN-1618, the owner on 2026-12-09). Neither path
+# has a repo in it: the registry is the sandbox's and so is the socket directory, so a box of one
+# repo finds and reaches a running box of another exactly as it does one of its own. That is the
+# one thing that crosses the wall between repos, and the model says so in as many words: a box
+# does not see another repo's checkout, store, memory, `~/shared` or tokens, and "messaging between
+# boxes stays open" (docs/decisions/repos-are-the-trust-boundary.md). Nothing else comes through
+# with it: these two directories hold a registration and a socket per session and nothing of any
+# repo's, and `tests/isolation_bwrap/network.rs` asks a real namespace both questions at once.
+#
+# There was a per-repo switch here, `SKEIN_BOX_PEERS`, which took a repo's boxes off the network.
+# It had no control anywhere but a hand-edited file, and it is gone with its variable: an old host
+# that still sets it is not read.
+#
+# **They are never independently bound.** Skein ran the half-open configuration for months:
 # registry shared, sockets tmpfs'd away. Every box advertised an inbox nothing could reach, peers
 # addressed it because the registry said it was there, and neither end was told — the sender's
 # message went out over Anthropic's servers instead, needing a claude.ai login this fleet should not
 # need to talk to itself, unavailable on Bedrock, Vertex and Foundry, and offline for any box whose
 # connection had dropped. Half-open is worse than either whole state, because the cost lands on a
 # sender who did nothing wrong and has no way to find out why. Hence: both binds or neither, and a
-# failure to prepare either half turns the other one OFF rather than leaving it advertising.
+# failure to prepare either half leaves the other one unbound rather than advertising.
 #
 # **What an open peer network costs, stated here rather than discovered later.** Every box in a
 # fleet is the same uid, so the socket's own protection — the runtime restricts it to the operating
-# system user — separates nothing here. The mount is the only boundary and it is now deliberately
+# system user — separates nothing here. The mount is the only boundary and it is deliberately
 # open, and with `crossSessionInbound: accept` seeded above there is no approval gate left between
 # boxes: any box can put text of its choosing in front of any other box's agent, and that agent may
-# hold credentials the sender does not. What the receiving side still does is real but partial — it
-# says the message came from another session rather than from you, grants it no approval and no
-# configuration change, and never runs commands out of its text. That is why a relayed human review
-# travels as a NOTICE whose authoritative copy stays in the read-only owner inbox no box can write
-# (SKEIN-382), and why anything else delivered over this socket owes the same split.
+# hold credentials the sender does not, a token for another repo among them. What the receiving
+# side still does is real but partial — it says the message came from another session rather than
+# from you, grants it no approval and no configuration change, and never runs commands out of its
+# text. That is why a relayed human review travels as a NOTICE whose authoritative copy stays in
+# the read-only owner inbox no box can write (SKEIN-382), and why anything else delivered over this
+# socket owes the same split.
 #
-# **Off is full isolation, never a quiet half.** `SKEIN_BOX_PEERS=0` is set by the host from the
-# repo's own switch, which ships ON; anything else, an old host that never sets it included, is that
-# default. Off takes the discovery share AND covers the socket directory, so the repo's boxes
-# neither see peers nor are seen and `ListAgents` in them answers as it did before any of this
-# existed. Enforced by the MOUNT and not by a setting, because a box can edit its own
-# `settings.json`: `permissions.deny` and `crossSessionInbound: refuse` are advisory where this is
-# meant to be a boundary, and `refuse` would drop what skein sends the box too, which is not what
-# turning off box-to-box means.
-#
-# Deliberately NOT under the privileged check, unlike every cover above it. The workshop box is the
-# escape hatch for the FILE cover; making it the one box whose repo switch silently does nothing
-# would be the same class of bug this block exists to close.
+# Deliberately NOT under the privileged check, unlike every cover above it: the workshop box is on
+# the same network as every other box.
 peer_socks="$runtime_dir/cc-socks"
-peers=0
-case "${SKEIN_BOX_PEERS-1}" in
-  0|off|no|false) ;;
-  *)
-    # Both sources created before either is bound: bwrap resolves a source against the original
-    # filesystem and fails the whole namespace on one that is missing, so the first box to start in
-    # a fresh sandbox would otherwise get discovery and no transport — the exact half-state.
-    if mkdir -p "$HOME/.claude/sessions" 2>/dev/null && mkdir -p "$peer_socks" 2>/dev/null; then
-      binds+=(--bind "$HOME/.claude/sessions" "$HOME/.claude/sessions")
-      binds+=(--bind "$peer_socks" "$peer_socks")
-      peers=1
-    fi
-    ;;
-esac
-# A tmpfs rather than an omission, because omitting it only closes the transport for a box that is
-# already under the `/run` cover — the workshop box is not, and would keep a reachable socket
-# directory while its registry was private.
-[ "$peers" = "1" ] || binds+=(--tmpfs "$peer_socks")
+# Both sources created before either is bound: bwrap resolves a source against the original
+# filesystem and fails the whole namespace on one that is missing, so the first box to start in a
+# fresh sandbox would otherwise get discovery and no transport — the exact half-state.
+if mkdir -p "$HOME/.claude/sessions" 2>/dev/null && mkdir -p "$peer_socks" 2>/dev/null; then
+  binds+=(--bind "$HOME/.claude/sessions" "$HOME/.claude/sessions")
+  binds+=(--bind "$peer_socks" "$peer_socks")
+fi
+unset runtime_dir peer_socks
 
 # --- The file the sandbox has every bash source (SKEIN-1491) --------------------------------------
 #
@@ -2885,16 +2880,11 @@ unset shell_env_file
 
 # What this box was actually BORN with, reported the way the ceiling and the launcher revision are.
 #
-# The switch lives in `repos.json`, and flipping it changes not one byte of this script — so
+# Each is a switch in skein's own records, and flipping one changes not one byte of this script — so
 # `fleet::launcher_revision`, which hashes this file, stays identical and `fleet::cover_is_current`
-# keeps answering yes over a box still running the mount it started with. A flag whose effect is a
-# mount must therefore travel WITH the box rather than be re-read from config, or it is a switch
-# that silently does nothing until somebody happens to restart.
-printf 'SKEIN_PEERS %s\n' "$peers"
-unset runtime_dir peer_socks peers
-
-# And the two other decisions built only here, reported for the same reason (SKEIN-1331): which
-# cover the box got — the words are `fleet::Exposure::spelled` — and whether it is scoped to its own
+# would keep answering yes over a box still running what it started with. A decision made only here
+# must therefore travel WITH the box rather than be re-read from config (SKEIN-1331). Two of them:
+# which cover the box got — the words are `fleet::Exposure::spelled` — and whether it is scoped to its own
 # repository on GitHub — which every box is since the fleet-wide GitHub scope went (SKEIN-1643), so a
 # record that says `fleet` is a box started by an older launcher and not restarted since.
 exposure=covered
@@ -2954,7 +2944,7 @@ unset exposure
 # one of them is a stream.
 #
 # ONE LINE, no newlines in it: the stdout marker below is a line-oriented channel skein greps with
-# `strip_prefix`, the same shape as `SKEIN_ANCHOR` and `SKEIN_PEERS`, and a second line would be
+# `strip_prefix`, the same shape as `SKEIN_ANCHOR` and `SKEIN_LIMITS`, and a second line would be
 # read as a line the launcher did not write.
 announce=""
 if [ "${SKEIN_BOX_PRIVILEGED-}" = "1" ]; then

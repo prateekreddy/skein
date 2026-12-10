@@ -2200,7 +2200,7 @@ mod tests {
         fs::create_dir_all(&mail).unwrap();
         fs::write(
             mail.join("handover-check.json"),
-            r#"{"from":"beta","to":"alpha","kind":"note","branch":"main","body":"addressed to alpha","ts":"1","seenBy":[],"relayedTo":[],"originProject":""}"#,
+            r#"{"from":"beta","to":"alpha","kind":"note","branch":"main","body":"addressed to alpha","ts":"1","seenBy":[]}"#,
         )
         .unwrap();
         let out = run(

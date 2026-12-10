@@ -265,8 +265,9 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   *because a box reached the host cockpit*. In-fleet skein needs it more, not less.
 - **WebSocket Origin guard** (DNS rebinding), the Tailscale ULA allowance, `$SKEIN_ALLOWED_ORIGINS`,
   and the off-loopback bind warning.
-- The event stream; mailbox including **broadcast to all boxes** and the **cross-project relay**
-  (host-side, because a box only mounts its own project's store).
+- The event stream; mailbox including the owner's **broadcast to all boxes**. The cross-project
+  relay and the addresses it served are gone (SKEIN-1618): a running box of any repo is reached
+  live, and a box's mail goes to one box of its own repo.
 - Settings: a pane each for boxes, fleet, GitHub, keys, tracking, update, usage and diagnostics (the
   set-pane elements of the page), save-on-blur, unsaved-changes indicator,
   host-capacity measurement (of whichever machine skein stands on — see above), and refusal to

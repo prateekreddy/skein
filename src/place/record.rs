@@ -65,30 +65,17 @@ pub struct PlaceRecord {
     /// Empty where no launcher answered. Read as *unknown*, never as *capped*.
     #[serde(default)]
     pub ceiling: String,
-    /// Whether this box was BORN on the fleet's peer network — [`crate::repos::Repo::peer_messaging`]
-    /// for its repo, as it stood when the launcher ran.
-    ///
-    /// **`Option` is load-bearing.** `None` is "a launcher too old to say", and it must not read as
-    /// either position: `Some(false)` would put a box on the uncovered side of a switch nobody
-    /// flipped, and `Some(true)` would claim a network the box may not be on. `is_none_or` in
-    /// [`crate::fleet::cover_is_current`] is where that third answer is spent — an unanswerable
-    /// record is left alone rather than asked to restart.
-    ///
-    /// Recorded rather than re-read, and that is the whole item. The switch lives in `repos.json`
-    /// and flipping it changes **not one byte of `box-session.sh`** — so `fleet::launcher_revision`,
-    /// which hashes that file, stays identical and the cover keeps answering *current* over a box
-    /// still running the mount it started with. A flag whose effect is a mount has to travel WITH
-    /// the box, or it is a switch that silently does nothing until somebody happens to restart.
-    #[serde(default)]
-    pub peers: Option<bool>,
     /// Whether this box was BORN scoped to its own repository on GitHub — `SKEIN_SCOPE repo` from
     /// the launcher — or holding the fleet-wide credential (`fleet`), which a launcher from before
     /// that scope was removed (SKEIN-1643) could start a box with; every box starts scoped now, so
     /// `fleet` is a running box that has not restarted since. The rest of the start-time
-    /// decisions travel the way [`Self::peers`] does and for its reason: each is a switch in skein's
-    /// configuration whose effect the launcher builds once, so a running box keeps what it started
-    /// with until it restarts, and the host can only say so if the box said what it got
-    /// (SKEIN-1331). `None` for each is a launcher too old to say, read as neither answer.
+    /// decisions travel the same way and for one reason: each is a switch in skein's configuration
+    /// whose effect the launcher builds once, and flipping it changes not one byte of
+    /// `box-session.sh`, so `fleet::launcher_revision`, which hashes that file, cannot see it. A
+    /// running box keeps what it started with until it restarts, and the host can only say so if
+    /// the box said what it got (SKEIN-1331). `None` for each is a launcher too old to say, read as
+    /// neither answer: `is_none_or` in [`crate::fleet::cover_is_current`] is where that third
+    /// answer is spent, and an unanswerable record is left alone rather than asked to restart.
     #[serde(default)]
     pub scoped: Option<bool>,
     /// The mount cover the box was born under: `covered`, `workshop` or `uncovered` —
@@ -103,7 +90,7 @@ pub struct PlaceRecord {
     /// its Rust toolchains, as `SKEIN_VERSIONS` reported them (`fleet::versions`, SKEIN-1372).
     /// Each entry is immutable, so this is what the box runs until it restarts. A component absent
     /// from the map is one the box runs the sandbox's own copy of. `None` is a launcher too old to
-    /// say, read as neither current nor stale, as [`Self::peers`] is.
+    /// say, read as neither current nor stale, as [`Self::scoped`] is.
     #[serde(default)]
     pub versions: Option<std::collections::BTreeMap<String, String>>,
     /// Why this box exists — see [`Purpose`].

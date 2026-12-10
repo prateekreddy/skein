@@ -2,11 +2,17 @@
 //!
 //! A file per message in the shared store, so delivery survives a restart on either side and
 //! neither box has to be running when the other writes.
+//!
+//! **One box of one repo, by name** (SKEIN-1618). A box's mail stops at its repo's store, and
+//! nothing here carries it further: the relay that copied a message into another repo's mailbox,
+//! and the `broadcast`, `all-projects` and `project:<id>` addresses a box could write, are gone.
+//! A running box, of any repo, is reached live with Claude's own messaging (the peer network in
+//! `box-session.sh`). What is left for skein to send is its own: [`send_message`], into the
+//! inbox no box can write.
 
 use crate::registry::all_stores;
 use crate::registry::parse_registry;
 use crate::registry::Sandbox;
-use crate::repos::load_repos;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -14,7 +20,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The one lock every read-modify-write of a message in a store's `mailbox/` holds — `mailbox.sh`'s
-/// `$lock` and [`relay_cross_project_mail`] — and which nothing ever deletes (SKEIN-1284).
+/// `$lock` — and which nothing ever deletes (SKEIN-1284). Only the box's script takes it: skein
+/// reads the shared mailbox and writes nothing into it.
+#[cfg(test)]
 const MAILBOX_LOCK: &str = ".lock";
 
 /// The most of one message skein reads. A message is a few hundred bytes; this is room for a long
@@ -70,52 +78,14 @@ fn write_fresh(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     Err(format!("{}: no free temporary name", dir.display()))
 }
 
-/// How long the relay waits for the mailbox lock — `mailbox.sh`'s `flock -w 5`.
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Take the mailbox's one lock, or say why not — **within `wait`, and never through a link**.
-///
-/// `mailbox/` is written by every box, so what sits at `.lock` is whatever a box put there. A
-/// symlink is refused rather than followed and a FIFO is refused rather than waited on
-/// (`boxfile::open`, `O_NOFOLLOW | O_NONBLOCK`, regular files only); the file is only ever opened
-/// for reading, which is all `flock` needs, so nothing it names is written. And the wait is
-/// bounded: a box that holds the lock for ever must not stall the host's relay with it.
-/// A missing lock is created with `create_new`, which never follows a link either.
-fn lock_mailbox(dir: &Path, wait: std::time::Duration) -> Result<fs::File, String> {
-    use fs2::FileExt;
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = dir.join(MAILBOX_LOCK);
-    let _ = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path);
-    let (file, _) = crate::boxfile::open(&path)
-        .map_err(|e| format!("the mailbox lock is not a plain file, so it was not used: {e}"))?;
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        match file.try_lock_exclusive() {
-            Ok(()) => return Ok(file),
-            Err(_) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50))
-            }
-            Err(e) => {
-                return Err(format!(
-                    "the mailbox lock was held for more than {}s: {e}",
-                    wait.as_secs()
-                ))
-            }
-        }
-    }
-}
-
 /// One cross-box message in the shared `mailbox/` (written by mailbox.sh or skein).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Message {
     #[serde(default)]
     pub from: String,
+    /// One box's name. `broadcast` only on a message skein itself put in every box's inbox.
     #[serde(default)]
-    pub to: String, // a vmid, or "broadcast"
+    pub to: String,
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -126,15 +96,6 @@ pub struct Message {
     pub ts: String,
     #[serde(default, rename = "seenBy")]
     pub seen_by: Vec<String>,
-    /// Host-only bookkeeping: destination store paths this message has already been relayed to by
-    /// `relay_cross_project_mail`, so a repeat sweep doesn't re-deliver it. Empty for anything a box
-    /// itself wrote and skein hasn't touched yet.
-    #[serde(default, rename = "relayedTo")]
-    pub relayed_to: Vec<String>,
-    /// Set on a relayed *copy* to the source repo id (or store path, if unmanaged) so the receiving
-    /// side can show provenance across a project boundary. Empty for a box's own local messages.
-    #[serde(default, rename = "originProject")]
-    pub origin_project: String,
     /// **Where this message was found, not what it says about itself** (§9.5 R10).
     ///
     /// `you` for the box's own inbox under its state directory, which is bound read-only into the
@@ -152,7 +113,7 @@ pub struct Message {
     /// deleted: what a deleted box left behind is the owner's to clear, not skein's.
     ///
     /// Worked out when the message is read, like `arrived`, and never read from the file; written
-    /// out only when true, so a message skein writes back (the relay's `relayedTo`) never carries it.
+    /// out only when true.
     #[serde(
         default,
         rename = "recipientGone",
@@ -213,6 +174,10 @@ pub fn load_mailbox() -> Vec<Message> {
 }
 
 /// Flag each message addressed to one box the store's registry no longer has ([`Message::recipient_gone`]).
+///
+/// The addresses a box could once write and no reader delivers now (`broadcast`, `all-projects`,
+/// `project:<id>`, SKEIN-1618) name no box, so they are not flagged: `mailbox.sh prune` removes
+/// such a message with age, which is the opposite of what this flag says.
 ///
 /// Says nothing when the registry is empty: [`sandboxes_in`] reads an unreadable registry as empty,
 /// and "every box is gone" read off a file that could not be read would flag every message there.
@@ -326,8 +291,9 @@ pub fn send_question_answer(box_name: &str, id: &str, label: Option<&str>) -> Re
 }
 
 /// Post a message (from `skein`) in the shape mailbox.sh writes so each box's `inbox` picks it up.
-/// `to` is a vmid or "broadcast". Routed to the right store: a specific box → its repo's store; a
-/// broadcast → every store (so boxes of every repo see it).
+/// `to` is a box's name, or `broadcast` for every registered box of every repo: one copy in each
+/// box's own inbox. This fan-out is skein's and the owner's alone. A box has no such address
+/// (SKEIN-1618): what it can reach is one box of its repo by mail, or a running box live.
 pub fn send_message(to: &str, kind: &str, body: &str) -> Result<(), String> {
     // **Not into the shared mailbox.** That directory is writable from inside every box, so a
     // message left there is one any box could have written — including this one, claiming to be
@@ -363,8 +329,6 @@ pub fn send_message(to: &str, kind: &str, body: &str) -> Result<(), String> {
         body: body.into(),
         ts: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         seen_by: vec![],
-        relayed_to: vec![],
-        origin_project: String::new(),
         arrived: String::new(),
         recipient_gone: false,
     };
@@ -396,11 +360,8 @@ pub fn send_message(to: &str, kind: &str, body: &str) -> Result<(), String> {
 /// empty is only a loss when what it hands back is written to the same file, and this map cannot
 /// be: [`Sandbox`] derives `Deserialize` and not `Serialize`, so the compiler holds that property
 /// rather than this comment. `sandboxes.json` is written by `sandbox-bootstrap.sh` from inside the
-/// box; skein only ever reads it. The four call sites — twice in
-/// [`relay_cross_project_mail`], and `registry::all_sandboxes` / `registry::registry_entry_for_box`
-/// — ask it which store a vmid belongs to and nothing else. An unreadable registry costs a
-/// cross-project message its delivery *this sweep*; the relay marks `relayedTo` only on a message
-/// it actually copied, so the next sweep delivers it once the file parses.
+/// box; skein only ever reads it. Its callers — [`load_mailbox`], and `registry::all_sandboxes` /
+/// `registry::registry_entry_for_box` — ask it which boxes a store registers and nothing else.
 pub(crate) fn sandboxes_in(store: &Path) -> BTreeMap<String, Sandbox> {
     // Box-written, so read as one (SKEIN-1318): a link here would otherwise be followed.
     crate::boxfile::read_text(&store.join("sandboxes.json"), MESSAGE_CAP)
@@ -408,172 +369,6 @@ pub(crate) fn sandboxes_in(store: &Path) -> BTreeMap<String, Sandbox> {
         .and_then(|data| parse_registry(&data).ok())
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
-}
-
-/// Sweep every managed store's mailbox for box-authored messages addressed across a project
-/// boundary — `to: "all-projects"`, `to: "project:<repo-id>"`, or a bare vmid that belongs to a
-/// DIFFERENT project's registry than the one the message was found in — and copy them into the
-/// destination store(s)' mailbox, rewriting `to` to whatever that destination's own local delivery
-/// already matches (`broadcast`, or the specific vmid unchanged). This is the one hop a box itself
-/// cannot make: each box mounts only its own project's store (separate microVM kernels), so
-/// cross-project delivery can only happen host-side, where skein already reads every managed store
-/// (`all_stores`, `load_mailbox`, `send_message`).
-///
-/// Idempotent: marks the origin message's `relayedTo` with every destination store it has already
-/// copied into (locked the same way `mailbox.sh` locks a message file to mark `seenBy`), so a repeat
-/// sweep never re-delivers the same message twice. Host-only — never called from inside a box.
-/// Best-effort: a single unreadable/unwritable message is skipped, not fatal to the sweep.
-pub fn relay_cross_project_mail() -> Result<(), String> {
-    let stores = all_stores();
-    if stores.len() < 2 {
-        return Ok(()); // nothing to relay across when there's only one (or zero) managed project
-    }
-    let repos = load_repos();
-    let mut errs = Vec::new();
-
-    for origin in &stores {
-        let mailbox_dir = origin.join("mailbox");
-        let Ok(rd) = fs::read_dir(&mailbox_dir) else {
-            continue;
-        };
-        let origin_id = repos
-            .iter()
-            .find(|r| Path::new(&r.store) == origin.as_path())
-            .map(|r| r.id.clone())
-            .unwrap_or_else(|| origin.display().to_string());
-        let origin_registry = sandboxes_in(origin);
-
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let msg = match read_message(&path) {
-                Ok(Some(msg)) => msg,
-                Ok(None) => continue,
-                Err(e) => {
-                    errs.push(e);
-                    continue;
-                }
-            };
-
-            // Resolve destination stores this message hasn't already reached.
-            let mut targets: Vec<PathBuf> = Vec::new();
-            if msg.to == "all-projects" {
-                targets.extend(stores.iter().filter(|s| *s != origin).cloned());
-            } else if let Some(id) = msg.to.strip_prefix("project:") {
-                if let Some(r) = repos.iter().find(|r| r.id == id) {
-                    let p = PathBuf::from(&r.store);
-                    if p != *origin {
-                        targets.push(p);
-                    }
-                }
-                // an unresolved project id (not added yet) is left unmarked — retried next sweep.
-            } else if !msg.to.is_empty()
-                && msg.to != "broadcast"
-                && !origin_registry.contains_key(&msg.to)
-            {
-                // A bare vmid the ORIGIN project's own registry doesn't know — it may belong to
-                // another one (a box addressing a specific sibling in a different project).
-                for other in stores.iter().filter(|s| *s != origin) {
-                    if sandboxes_in(other).contains_key(&msg.to) {
-                        targets.push(other.clone());
-                    }
-                }
-            }
-            targets.retain(|t| {
-                let t_str = t.display().to_string();
-                !msg.relayed_to.contains(&t_str)
-            });
-            if targets.is_empty() {
-                continue;
-            }
-
-            // "all-projects" and "project:<id>" are both fan-out-to-a-whole-project addresses —
-            // the relayed copy in the destination project must read as THAT project's own
-            // broadcast (mailbox.sh's local match only ever recognizes "broadcast"/"all-projects"/
-            // its own vmid; a literal "project:b" would never locally match any box in project b).
-            // A bare cross-project vmid address is left as-is so it still targets that one box.
-            let new_to = if msg.to == "all-projects" || msg.to.starts_with("project:") {
-                "broadcast".to_string()
-            } else {
-                msg.to.clone()
-            };
-            let mut relayed_now: Vec<String> = Vec::new();
-            for target in &targets {
-                let dest_dir = target.join("mailbox");
-                if let Err(e) = fs::create_dir_all(&dest_dir) {
-                    errs.push(format!("{}: mkdir: {e}", target.display()));
-                    continue;
-                }
-                let copy = Message {
-                    from: msg.from.clone(),
-                    to: new_to.clone(),
-                    kind: msg.kind.clone(),
-                    branch: msg.branch.clone(),
-                    body: msg.body.clone(),
-                    ts: msg.ts.clone(),
-                    seen_by: vec![],
-                    relayed_to: vec![],
-                    origin_project: origin_id.clone(),
-                    // A relay is a copy of a box's message into another project's mailbox, so it
-                    // arrives exactly as its original did: as a box. Nothing about crossing a
-                    // project boundary makes it the owner's.
-                    arrived: String::new(),
-                    recipient_gone: false,
-                };
-                let Ok(json) = serde_json::to_string(&copy) else {
-                    continue;
-                };
-                // The origin filename (timestamp-vmid-pid) is already unique per message, and each
-                // target writes into its own store's mailbox dir, so "-relay" alone can't collide.
-                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("msg");
-                match write_fresh(&dest_dir, &format!("{stem}-relay.json"), json.as_bytes()) {
-                    Ok(()) => relayed_now.push(target.display().to_string()),
-                    Err(e) => errs.push(format!("{}: write: {e}", target.display())),
-                }
-            }
-            if relayed_now.is_empty() {
-                continue;
-            }
-
-            // Mark the origin message's relayedTo under the mailbox's one lock, the file mailbox.sh
-            // holds to mark seenBy — so a box's concurrent seenBy update can't race this update.
-            // Never removed: a lock file deleted by its holder is a lock the next writer cannot see
-            // (SKEIN-1284).
-            let lock = match lock_mailbox(&mailbox_dir, LOCK_WAIT) {
-                Ok(f) => f,
-                Err(e) => {
-                    errs.push(format!("{}: {e}", path.display()));
-                    continue;
-                }
-            };
-            let result = (|| -> Result<(), String> {
-                let mut cur: Message =
-                    read_message(&path)?.ok_or("no longer a message under the lock")?;
-                for t in &relayed_now {
-                    if !cur.relayed_to.contains(t) {
-                        cur.relayed_to.push(t.clone());
-                    }
-                }
-                let bytes = serde_json::to_vec_pretty(&cur).map_err(|e| e.to_string())?;
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default();
-                write_fresh(&mailbox_dir, name, &bytes)
-            })();
-            let _ = lock.unlock();
-            if let Err(e) = result {
-                errs.push(format!("{}: {e}", path.display()));
-            }
-        }
-    }
-    if errs.is_empty() {
-        Ok(())
-    } else {
-        Err(errs.join("; "))
-    }
 }
 
 #[cfg(test)]
@@ -772,7 +567,7 @@ mod tests {
             &[
                 "send",
                 "--to",
-                "broadcast",
+                "boxB",
                 "--kind",
                 "note",
                 "--body",
@@ -797,7 +592,9 @@ mod tests {
         let inbox2 = run("boxB", &["inbox"]);
         assert!(inbox2.status.success());
         assert!(String::from_utf8_lossy(&inbox2.stdout).trim().is_empty());
-        // The sender never sees its own broadcast.
+        // The sender never sees what it sent, and neither does a box it was not addressed to.
+        let inbox_c = run("boxC", &["inbox"]);
+        assert!(String::from_utf8_lossy(&inbox_c.stdout).trim().is_empty());
         let inbox_a = run("boxA", &["inbox"]);
         assert!(String::from_utf8_lossy(&inbox_a.stdout).trim().is_empty());
 
@@ -807,7 +604,7 @@ mod tests {
             &[
                 "send",
                 "--to",
-                "broadcast",
+                "boxC",
                 "--kind",
                 "note",
                 "--body",
@@ -868,10 +665,10 @@ mod tests {
                 &["send", "--to", to, "--kind", "note", "--body", body],
             );
         };
-        send("boxA", "broadcast", "to everyone");
         send("boxA", "boxB", "to B");
+        send("boxA", "boxB", "to B again");
         send("boxA", "boxC", "to C, not B");
-        send("boxB", "broadcast", "B's own");
+        send("boxB", "boxB", "B's own");
         let inbox = home.join(".box-script").join("state").join("inbox");
         fs::create_dir_all(&inbox).unwrap();
         fs::write(
@@ -883,7 +680,7 @@ mod tests {
         assert_eq!(run("boxB", &["unread"]), "3");
         assert_eq!(run("boxB", &["unread"]), "3", "the count marked mail seen");
         let delivered = run("boxB", &["inbox"]);
-        for body in ["to everyone", "to B", "from the owner"] {
+        for body in ["to B", "to B again", "from the owner"] {
             assert!(
                 delivered.contains(body),
                 "{body} was not delivered: {delivered}"
@@ -1008,7 +805,7 @@ mod tests {
         assert!(run("boxB", &["inbox"]).contains("read already"));
         send("boxA", "boxB", "to B");
         send("boxA", "boxC", "to C, not B");
-        send("boxB", "broadcast", "B's own");
+        send("boxB", "boxB", "B's own");
         send("boxA", "boxB", &"x".repeat(3000));
         let inbox = home.join(".box-script").join("state").join("inbox");
         fs::create_dir_all(&inbox).unwrap();
@@ -1055,150 +852,6 @@ mod tests {
             .unwrap_or_default()
             .lines()
             .any(|l| l == "1-skein.json"));
-    }
-
-    #[test]
-    fn relay_cross_project_mail_delivers_across_stores() {
-        let _g = env_lock();
-        let home = tempdir();
-        env::set_var("SKEIN_HOME", &home);
-        // Keep store_dir()'s legacy git-toplevel fallback from picking up this checkout's own
-        // store and adding a spurious third store to the sweep.
-        env::set_var(
-            "SKEIN_REGISTRY",
-            home.join("no-such-dir").join("sandboxes.json"),
-        );
-
-        let store_a = home.join("repos").join("a").join("store").join(".claude");
-        let store_b = home.join("repos").join("b").join("store").join(".claude");
-        fs::create_dir_all(store_a.join("mailbox")).unwrap();
-        fs::create_dir_all(store_b.join("mailbox")).unwrap();
-        save_repos(&[
-            Repo {
-                id: "a".into(),
-                source: "a".into(),
-                store: store_a.to_string_lossy().into_owned(),
-                plane_project: String::new(),
-                sync_connection: String::new(),
-                review_queue: true,
-                ..Default::default()
-            },
-            Repo {
-                id: "b".into(),
-                source: "b".into(),
-                store: store_b.to_string_lossy().into_owned(),
-                plane_project: String::new(),
-                sync_connection: String::new(),
-                review_queue: true,
-                ..Default::default()
-            },
-        ])
-        .unwrap();
-
-        // A box in project A writes an "all-projects" broadcast (as mailbox.sh would, once a
-        // box uses that keyword).
-        let msg = Message {
-            from: "boxA".into(),
-            to: "all-projects".into(),
-            kind: "note".into(),
-            branch: "master".into(),
-            body: "cross-project hello".into(),
-            ts: "2026-01-01T00:00:00Z".into(),
-            seen_by: vec![],
-            relayed_to: vec![],
-            origin_project: String::new(),
-            arrived: String::new(),
-            recipient_gone: false,
-        };
-        fs::write(
-            store_a.join("mailbox").join("1.json"),
-            serde_json::to_string(&msg).unwrap(),
-        )
-        .unwrap();
-
-        relay_cross_project_mail().unwrap();
-
-        // A copy landed in B's mailbox, rewritten to broadcast (B's own local match), tagged with
-        // provenance, and with a fresh (unrelayed) seenBy so B's boxes still see it as unread.
-        let b_files: Vec<_> = fs::read_dir(store_b.join("mailbox"))
-            .unwrap()
-            .flatten()
-            .collect();
-        assert_eq!(b_files.len(), 1, "expected exactly one relayed copy in B");
-        let copy: Message =
-            serde_json::from_str(&fs::read_to_string(b_files[0].path()).unwrap()).unwrap();
-        assert_eq!(copy.to, "broadcast");
-        assert_eq!(copy.body, "cross-project hello");
-        assert_eq!(copy.origin_project, "a");
-        assert!(copy.seen_by.is_empty());
-
-        // Idempotent: a second sweep doesn't duplicate the delivery.
-        relay_cross_project_mail().unwrap();
-        let b_files2: Vec<_> = fs::read_dir(store_b.join("mailbox"))
-            .unwrap()
-            .flatten()
-            .collect();
-        assert_eq!(
-            b_files2.len(),
-            1,
-            "relay must not duplicate on a repeat sweep"
-        );
-
-        // The origin message is marked relayedTo, which is what makes the sweep idempotent.
-        let origin: Message = serde_json::from_str(
-            &fs::read_to_string(store_a.join("mailbox").join("1.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(!origin.relayed_to.is_empty());
-        // Under the mailbox's one lock, which stays where it is: a holder that deletes its lock
-        // file on the way out hands the next writer a different file to lock (SKEIN-1284).
-        assert!(
-            store_a.join("mailbox").join(MAILBOX_LOCK).exists(),
-            "the relay must lock the file mailbox.sh locks, and leave it in place"
-        );
-        assert!(!store_a.join("mailbox").join("1.json.lock").exists());
-
-        // project:<id> direct addressing: only the named project gets a copy, also rewritten to
-        // that project's own broadcast (never delivered as a literal "project:b" no box matches).
-        let msg2 = Message {
-            from: "boxA".into(),
-            to: "project:b".into(),
-            kind: "note".into(),
-            branch: "master".into(),
-            body: "hi just b".into(),
-            ts: "2026-01-01T00:01:00Z".into(),
-            seen_by: vec![],
-            relayed_to: vec![],
-            origin_project: String::new(),
-            arrived: String::new(),
-            recipient_gone: false,
-        };
-        fs::write(
-            store_a.join("mailbox").join("2.json"),
-            serde_json::to_string(&msg2).unwrap(),
-        )
-        .unwrap();
-        relay_cross_project_mail().unwrap();
-        let b_files3: Vec<_> = fs::read_dir(store_b.join("mailbox"))
-            .unwrap()
-            .flatten()
-            .collect();
-        assert_eq!(
-            b_files3.len(),
-            2,
-            "the project:b message should also land in B"
-        );
-        let copy2 = b_files3
-            .iter()
-            .map(|e| {
-                serde_json::from_str::<Message>(&fs::read_to_string(e.path()).unwrap()).unwrap()
-            })
-            .find(|m| m.body == "hi just b")
-            .expect("project:b copy present");
-        assert_eq!(copy2.to, "broadcast");
-
-        env::remove_var("SKEIN_HOME");
-        env::remove_var("SKEIN_REGISTRY");
     }
 
     /// **Marking a message seen waits for the mailbox's one lock, and that lock is never
@@ -1275,14 +928,13 @@ mod tests {
         );
     }
 
-    /// **A message file a box planted is read only if it is a plain file** — by the relay and by
-    /// the mailbox view — and what the relay writes never goes through a link (SKEIN-1318).
+    /// **A message file a box planted is read only if it is a plain file** by the mailbox view
+    /// (SKEIN-1318).
     ///
     /// `mailbox/` is written by every box. A link named `*.json` pointing at a host file used to be
-    /// read, and relayed into other projects if it parsed; a FIFO stalled the sweep and the API; and
-    /// a link at the relay's destination name was written through. What would make it fail: reading
-    /// messages with `fs::read_to_string` again (the host file's body appears, or the FIFO stalls
-    /// past five seconds), or writing the copy with `fs::write` (the link's target is overwritten).
+    /// read, and a FIFO stalled the API. What would make it fail: reading messages with
+    /// `fs::read_to_string` again (the host file's body appears, or the FIFO stalls past five
+    /// seconds).
     #[cfg(target_os = "linux")]
     #[test]
     fn a_planted_message_is_never_followed_or_waited_on_and_the_control_still_travels() {
@@ -1296,20 +948,18 @@ mod tests {
             home.join("no-such-dir").join("sandboxes.json"),
         );
         let store_a = home.join("repos").join("a").join("store").join(".claude");
-        let store_b = home.join("repos").join("b").join("store").join(".claude");
         fs::create_dir_all(store_a.join("mailbox")).unwrap();
-        fs::create_dir_all(store_b.join("mailbox")).unwrap();
-        let repo = |id: &str, store: &Path| Repo {
-            id: id.into(),
-            source: id.into(),
-            store: store.to_string_lossy().into_owned(),
+        save_repos(&[Repo {
+            id: "a".into(),
+            source: "a".into(),
+            store: store_a.to_string_lossy().into_owned(),
             ..Default::default()
-        };
-        save_repos(&[repo("a", &store_a), repo("b", &store_b)]).unwrap();
+        }])
+        .unwrap();
 
         let message = |body: &str| {
             format!(
-                r#"{{"from":"boxA","to":"all-projects","kind":"note","branch":"main","body":"{body}","ts":"1","seenBy":[],"relayedTo":[],"originProject":""}}"#
+                r#"{{"from":"boxA","to":"boxB","kind":"note","branch":"main","body":"{body}","ts":"1","seenBy":[]}}"#
             )
         };
         let mailbox = store_a.join("mailbox");
@@ -1321,41 +971,6 @@ mod tests {
         // A FIFO under a message's name.
         let fifo = mailbox.join("3-fifo.json");
         crate::boxfile::plant_fifo(&fifo);
-        // And a link where the relay will write the control's copy in the other project.
-        let victim = home.join("victim");
-        fs::write(&victim, "keep").unwrap();
-        std::os::unix::fs::symlink(
-            &victim,
-            store_b.join("mailbox").join("1-control-relay.json"),
-        )
-        .unwrap();
-
-        let swept = crate::boxfile::within(&fifo, "the relay", relay_cross_project_mail);
-        let err = swept.expect_err("the planted files are named in the errors");
-        assert!(
-            err.contains("2-link.json") && err.contains("3-fifo.json"),
-            "{err}"
-        );
-        assert_eq!(
-            fs::read_to_string(&victim).unwrap(),
-            "keep",
-            "the relay wrote through a link at its destination"
-        );
-        let copy = store_b.join("mailbox").join("1-control-relay.json");
-        assert!(fs::symlink_metadata(&copy).unwrap().file_type().is_file());
-        let relayed: Vec<String> = fs::read_dir(store_b.join("mailbox"))
-            .unwrap()
-            .flatten()
-            .filter_map(|e| fs::read_to_string(e.path()).ok())
-            .collect();
-        assert!(
-            relayed.iter().any(|t| t.contains("control")),
-            "the control is relayed: {relayed:?}"
-        );
-        assert!(
-            !relayed.iter().any(|t| t.contains("HOST-SECRET")),
-            "a host file was relayed through a planted link: {relayed:?}"
-        );
 
         let listed = crate::boxfile::within(&fifo, "the mailbox view", load_mailbox);
         let bodies: Vec<&str> = listed.iter().map(|m| m.body.as_str()).collect();
@@ -1436,45 +1051,6 @@ mod tests {
         let clean = run("boxB", &["inbox"]);
         assert!(String::from_utf8_lossy(&clean.stdout).contains("planted"));
         assert!(fs::symlink_metadata(&lock).unwrap().file_type().is_file());
-    }
-
-    /// **The relay's lock refuses a link, and gives up on a lock held too long** (SKEIN-1284
-    /// review). A box can plant a link at `.lock`, or hold the lock for ever; the host's relay must
-    /// neither follow the first nor wait out the second. What would make it fail: opening the lock
-    /// through the link (the call succeeds), or an unbounded `lock_exclusive` (the second call does
-    /// not return within the test's deadline).
-    #[test]
-    fn the_relay_lock_refuses_a_link_and_gives_up_on_a_held_lock() {
-        use fs2::FileExt;
-        let dir = tempdir();
-        let victim = dir.join("victim");
-        fs::write(&victim, "keep").unwrap();
-        let linked = dir.join("linked");
-        fs::create_dir_all(&linked).unwrap();
-        std::os::unix::fs::symlink(&victim, linked.join(MAILBOX_LOCK)).unwrap();
-        assert!(
-            lock_mailbox(&linked, std::time::Duration::from_millis(100)).is_err(),
-            "a link at the lock was used"
-        );
-        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
-
-        let held = dir.join("held");
-        fs::create_dir_all(&held).unwrap();
-        let first = lock_mailbox(&held, std::time::Duration::from_millis(100)).expect("free lock");
-        let holder = fs::File::open(held.join(MAILBOX_LOCK)).unwrap();
-        drop(first);
-        holder.lock_exclusive().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let held_dir = held.clone();
-        std::thread::spawn(move || {
-            let _ =
-                tx.send(lock_mailbox(&held_dir, std::time::Duration::from_millis(300)).is_err());
-        });
-        let gave_up = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the relay waited on a held lock past its bound");
-        assert!(gave_up, "a held lock was taken");
-        holder.unlock().unwrap();
     }
 
     /// **Mail to a box that no longer exists is kept and said, not pruned** (SKEIN-1284).
@@ -1595,188 +1171,163 @@ mod tests {
         );
     }
 
-    /// **A broadcast is held open by a registry key that is not a box** (SKEIN-259).
+    /// **A box's mail goes to one box of its repo, by name, and to no wider address**
+    /// (SKEIN-1618). `broadcast`, `all-projects` and `project:<id>` were addresses a box could
+    /// write; the owner dropped them on 2026-12-09, because a running box is reached live and the
+    /// mailbox is for the one that is not.
     ///
-    /// Before SKEIN-224 the hooks' identity chain fell through to `SANDBOX_VM_ID` in a shared
-    /// sandbox, so a store can hold a registry key named after the SANDBOX. `prune_seen` reads the
-    /// registry's keys as a broadcast's recipients, and that key answers to nothing: it can never
-    /// mark a message seen, so every broadcast in that store stays for ever. Measured on the
-    /// owner's fleet — 7 of sync's 11 messages are broadcasts from one day, none of them
-    /// completable.
+    /// Four halves. `send` refuses each of them, and a `send` with no `--to`, writing nothing and
+    /// saying what to use. A message already lying at one of them (an older script wrote it, or a
+    /// box wrote the file by hand) is delivered to nobody: not counted, not shown, not woken on.
+    /// skein's own note to every box, which is `to: broadcast` in the box's OWN inbox, still
+    /// arrives. And the old mail does not stay for ever: `list` says what it is and `prune` takes
+    /// it with age.
     ///
-    /// The residue is data and cannot be reached from here, so the fix is on the READ side: it
-    /// makes every store already carrying that key correct without anybody editing a file.
+    /// What would make it fail, each watched: the refusal taken out of `send` (the file is
+    /// written); `for_me_unseen` matching `broadcast` again (boxB counts and is shown the old
+    /// broadcast); `owner_for_me` narrowed to the box's name (the owner's note is not delivered);
+    /// the retired branch taken out of `prune_seen` (the old mail is still there after it).
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_registry_key_named_after_the_sandbox_is_not_a_recipient() {
+    fn mail_goes_to_one_box_by_name_and_no_wider_address_is_sent_or_delivered() {
         let _g = env_lock();
         let home = tempdir();
-        // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
-        // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        std::env::set_var("SKEIN_HOME", &home);
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
         let store = home.join("store").join(".claude");
-        crate::kit::ensure_store(&store).unwrap();
+        ensure_store(&store).unwrap();
         let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
-
-        // A shared sandbox: what the identity chain turns on is the launcher's presence, so the
-        // guard turns on the same fact rather than a second one.
-        let fleet_root = home.join("boxes");
-        fs::create_dir_all(fleet_root.join(".skein")).unwrap();
-        fs::write(
-            fleet_root.join(".skein").join("box-session.sh"),
-            "#!/bin/sh\n",
-        )
-        .unwrap();
-
-        // Two real boxes and the residue, exactly as it sits on disk today.
         fs::write(
             store.join("sandboxes.json"),
-            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"},"the-shared-sandbox":{"at":"x"}}"#,
+            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"}}"#,
         )
         .unwrap();
-
         let run = |vmid: &str, args: &[&str]| -> std::process::Output {
             box_shell(&home)
                 .arg(&mailbox_sh)
                 .args(args)
                 .env("SKEIN_BOX", vmid)
                 .env("SANDBOX_VM_ID", "the-shared-sandbox")
-                .env("SKEIN_FLEET_ROOT", &fleet_root)
                 .output()
                 .expect("run mailbox.sh")
         };
+        let said = |out: &std::process::Output| String::from_utf8_lossy(&out.stdout).into_owned();
+        let mailbox = store.join("mailbox");
+        let on_disk = || -> usize {
+            fs::read_dir(&mailbox)
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
 
-        assert!(run(
-            "boxA",
-            &[
-                "send",
-                "--to",
-                "broadcast",
-                "--kind",
-                "note",
-                "--body",
-                "hello"
-            ]
-        )
-        .status
-        .success());
-        // The only recipient that is a box reads it. The sender is never its own recipient.
-        assert!(run("boxB", &["inbox"]).status.success());
-
-        // Older than the thirty-day floor, or nothing is eligible at all.
-        let msgs = store.join("mailbox");
-        let one = fs::read_dir(&msgs)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|x| x == "json"))
-            .expect("the broadcast is on disk");
-        assert!(Command::new("touch")
-            .arg("-d")
-            .arg("40 days ago")
-            .arg(&one)
-            .status()
-            .expect("touch")
-            .success());
-
-        assert!(run("boxB", &["prune"]).status.success());
-        assert!(
-            !one.exists(),
-            "a broadcast every BOX has seen was kept, because a registry key named after the \
-             sandbox was counted as a recipient it will never be: {}",
-            String::from_utf8_lossy(&run("boxB", &["list"]).stdout)
+        for to in ["broadcast", "all-projects", "project:other"] {
+            let refused = run("boxA", &["send", "--to", to, "--body", "to many"]);
+            assert_eq!(
+                refused.status.code(),
+                Some(2),
+                "send --to {to} was accepted"
+            );
+            let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+            assert!(
+                why.contains("nothing was sent") && why.contains("SendMessage"),
+                "the refusal of {to} does not say what to use instead: {why}"
+            );
+        }
+        let unaddressed = run("boxA", &["send", "--body", "to nobody"]);
+        assert_eq!(
+            unaddressed.status.code(),
+            Some(2),
+            "a send with no --to was accepted, and it used to mean every box"
         );
-        std::env::remove_var("SKEIN_HOME");
-    }
+        assert_eq!(on_disk(), 0, "a refused send left a message behind");
 
-    /// The other side of the same guard: **with no launcher this is a legacy box alone in its VM,
-    /// where `SANDBOX_VM_ID` IS its own name and a real recipient** (SKEIN-259).
-    ///
-    /// Two such boxes share one store — that is what a shared mount is for — so the registry holds
-    /// two VM names, each of them a box that answers. Excluding that name unconditionally would
-    /// empty the recipient set and keep every broadcast for ever, which is the bug the guard exists
-    /// to fix, arriving from the other direction.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_legacy_box_named_by_its_vm_is_still_a_recipient() {
-        let _g = env_lock();
-        let home = tempdir();
-        // Pinned, because `config::skein_home` refuses an unpinned test rather than answering
-        // with the real `~/.skein` — where this fixture's state would otherwise land (SKEIN-626).
-        std::env::set_var("SKEIN_HOME", &home);
-        let store = home.join("store").join(".claude");
-        crate::kit::ensure_store(&store).unwrap();
-        let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
-
-        // No launcher under the fleet root: the legacy world, and the fact the identity chain and
-        // the guard both turn on. The directory exists and the file does not, deliberately — an
-        // absent root would prove the same thing by accident.
-        let fleet_root = home.join("boxes");
-        fs::create_dir_all(fleet_root.join(".skein")).unwrap();
-
+        // What an older script left, and a box can still write by hand.
+        for (name, to) in [
+            ("1-old.json", "broadcast"),
+            ("2-old.json", "all-projects"),
+            ("3-old.json", "project:other"),
+        ] {
+            fs::write(
+                mailbox.join(name),
+                format!(
+                    r#"{{"from":"boxA","to":"{to}","kind":"note","branch":"main","body":"old {to}","ts":"1","seenBy":[]}}"#
+                ),
+            )
+            .unwrap();
+        }
+        // The control: mail by name still travels, so silence below is the address and not a
+        // mailbox that delivers nothing.
+        assert!(run("boxA", &["send", "--to", "boxB", "--body", "by name"])
+            .status
+            .success());
+        // skein's own note to every box, in the inbox only skein writes.
+        let inbox = home.join(".box-script").join("state").join("inbox");
+        fs::create_dir_all(&inbox).unwrap();
         fs::write(
-            store.join("sandboxes.json"),
-            r#"{"vmA":{"at":"x"},"vmB":{"at":"x"}}"#,
+            inbox.join("1-skein.json"),
+            r#"{"from":"skein","to":"broadcast","kind":"note","body":"from skein to every box","ts":"2"}"#,
         )
         .unwrap();
 
-        // SKEIN_BOX unset: the legacy chain falls to SANDBOX_VM_ID, which is this box's own name.
-        let run = |vmid: &str, args: &[&str]| -> std::process::Output {
-            box_shell(&home)
-                .arg(&mailbox_sh)
-                .args(args)
-                .env_remove("SKEIN_BOX")
-                .env("SANDBOX_VM_ID", vmid)
-                .env("SKEIN_FLEET_ROOT", &fleet_root)
-                .output()
-                .expect("run mailbox.sh")
-        };
-
-        assert!(run(
-            "vmA",
-            &[
-                "send",
-                "--to",
-                "broadcast",
-                "--kind",
-                "note",
-                "--body",
-                "hello"
-            ]
-        )
-        .status
-        .success());
-        assert!(run("vmB", &["inbox"]).status.success());
-
-        let msgs = store.join("mailbox");
-        let one = fs::read_dir(&msgs)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|x| x == "json"))
-            .expect("the broadcast is on disk");
-        assert!(Command::new("touch")
-            .arg("-d")
-            .arg("40 days ago")
-            .arg(&one)
-            .status()
-            .expect("touch")
-            .success());
-
-        assert!(run("vmB", &["prune"]).status.success());
-        assert!(
-            !one.exists(),
-            "a legacy box was struck from its own broadcast's recipients, so a message everybody \
-             read is kept for ever: {}",
-            String::from_utf8_lossy(&run("vmB", &["list"]).stdout)
+        assert_eq!(
+            said(&run("boxB", &["unread"])).trim(),
+            "2",
+            "the count is the mail by name and skein's note, and none of the old addresses"
         );
-        std::env::remove_var("SKEIN_HOME");
+        let delivered = said(&run("boxB", &["inbox"]));
+        assert!(delivered.contains("by name"), "{delivered}");
+        assert!(
+            delivered.contains("from you: from skein to every box"),
+            "skein's own note to every box was not delivered: {delivered}"
+        );
+        assert!(
+            !delivered.contains("old "),
+            "mail at an address no box has any more was delivered: {delivered}"
+        );
+        assert_eq!(
+            said(&run("boxB", &["wake"])).trim(),
+            "",
+            "an idle box was woken with mail at an address no box has any more"
+        );
+
+        let list = said(&run("boxB", &["list"]));
+        for to in ["broadcast", "all-projects", "project:other"] {
+            let line = list
+                .lines()
+                .find(|l| l.contains(&format!("old {to}")))
+                .unwrap_or("");
+            assert!(
+                line.contains("not an address any more"),
+                "list does not say the mail to {to} reaches nobody: {list}"
+            );
+        }
+        for entry in fs::read_dir(&mailbox).unwrap().flatten() {
+            if entry.path().extension().is_some_and(|x| x == "json") {
+                assert!(Command::new("touch")
+                    .arg("-d")
+                    .arg("40 days ago")
+                    .arg(entry.path())
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+        }
+        assert!(run("boxB", &["prune"]).status.success());
+        assert_eq!(
+            on_disk(),
+            0,
+            "mail nobody is delivered was kept past its age: {}",
+            said(&run("boxB", &["list"]))
+        );
     }
 
-    /// **The three tests above that run `mailbox.sh`, run from a lane's worktree, reach nothing
+    /// **Three of the tests above that run `mailbox.sh`, run from a lane's worktree, reach nothing
     /// behind the worktree's pointer** (SKEIN-1229).
     ///
-    /// They are the tests that delivered "hello" and "hello from A" from `boxA` and `vmA` to the
+    /// Tests of this kind delivered "hello" and "hello from A" from `boxA` and `vmA` to the
     /// owner's box, twice: a lane's worktree shares its clone's git directory, that directory
     /// carries a `skein-store` pointer to the live store, and `box-self.sh` reads it before anything
     /// in the environment, so pinning `$SKEIN_HOME` did nothing. This rebuilds that checkout under a
@@ -1807,8 +1358,8 @@ mod tests {
         let before = lane.snapshot();
         let ran = lane.rerun(&[
             "mailbox::tests::mailbox_turn_boundary_delivery_round_trip",
-            "mailbox::tests::a_registry_key_named_after_the_sandbox_is_not_a_recipient",
-            "mailbox::tests::a_legacy_box_named_by_its_vm_is_still_a_recipient",
+            "mailbox::tests::mailbox_unread_counts_without_marking",
+            "mailbox::tests::mail_goes_to_one_box_by_name_and_no_wider_address_is_sent_or_delivered",
         ]);
         let moved = moved(&before, &lane.snapshot());
         assert!(

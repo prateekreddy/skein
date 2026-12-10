@@ -979,20 +979,20 @@ says in as many words that the tree its user works in "is not in the sandbox at 
 stronger than the read-only bind it replaced.
 
 The cover was the second half, and it is built. The launcher is *given* the mount set, tmpfses every
-path in it (`src/box-session.sh:2487`) and binds back only the one store this box is entitled to
-(`src/box-session.sh:2495`) — the inversion §9.5.2 asks for, not an enumeration. So:
+path in it (`src/box-session.sh:2488`) and binds back only the one store this box is entitled to
+(`src/box-session.sh:2496`) — the inversion §9.5.2 asks for, not an enumeration. So:
 
 - **across repos, the file boundary holds for a covered box.** Another repo's store, launch specs
   and status are under a tmpfs. It does not hold for an **uncovered** one: a launcher already
   installed in a running sandbox predates the mount set and passes none, and that is deliberately
   read as "no cover" rather than "cover with nothing bound back", which would take every box's store
-  away (`src/box-session.sh:2462`). A fleet that has not had its boxes restarted onto a current
+  away (`src/box-session.sh:2463`). A fleet that has not had its boxes restarted onto a current
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
   — module notes and a repo pull. Neither exists: the module notes, the diff and CODEOWNERS read the
   mirror through `repos::Tree` (`src/repos/mirror.rs:278`), and `pull_repo` fetches the mirror and does
-  nothing else (`src/repos/add.rs:371`). What has not changed is that skein still runs git **on the
+  nothing else (`src/repos/add.rs:364`). What has not changed is that skein still runs git **on the
   host** against a tree inside `~/.skein/repos` — the mirror, via `fetch_mirror` — so a box that
   could write that mirror's `config` would still get execution as the host user at the next fetch.
   The cover above is what stops it, which means the cover is load-bearing for more than file
@@ -1073,8 +1073,11 @@ Decided: this **stays on**, because it is a real feature and boxes are already o
 change is that the architecture states it rather than implying files are the only axis of separation.
 **Control flows between boxes even though files do not.**
 
-Both halves are one switch, per repo, defaulting on, and R11 carries the whole of it. The two were
-briefly not one switch: the registry was shared here while the cover in R11 took the sockets away,
+Both halves are bound together, for every box of every repo, with no switch (SKEIN-1618, owner
+2026-12-09), and R11 carries the whole of it. This is the one thing that crosses the wall between
+repos: a box of one repo finds and reaches a running box of another, and sees nothing else of it.
+The two halves were briefly not one decision: the registry was shared here while the cover in R11
+took the sockets away,
 and for months this paragraph described a channel the fleet did not have — every box advertising an
 inbox nothing could reach, and messages silently detouring through Anthropic's servers.
 
@@ -1461,7 +1464,7 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    repo adopted in place; there is no `work` field on `Repo` and no adopted repo to have one (§6),
    and the argument survives its loss intact, because one arbitrary path is enough to defeat a rule
    written over a root. **Built**: the launcher is *given* the mount set rather than learning it, as
-   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:170`), and each box gets back only its
+   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:160`), and each box gets back only its
    own repo's store. `tmpfs` the whole of the state root and bind
    back the short list a box needs — which is what the launcher's `--tmpfs "$fleet_root_dir"`
    already does for the fleet root (`grep -n 'tmpfs "\$fleet_root_dir"' src/box-session.sh`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
@@ -1783,35 +1786,35 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    happened"* (owner). The sender did nothing wrong and is told nothing; the message goes out
    through Anthropic's servers instead, which needs a claude.ai login this fleet should not need to
    talk to itself, is unavailable on Bedrock, Vertex and Foundry, and reads offline for any box
-   whose connection has dropped. So both binds are decided in one block of `box-session.sh` from
-   one variable, and the invariant — **a box is never discoverable on a socket it cannot reach** —
-   is what the test asserts, in both switch positions rather than in one.
+   whose connection has dropped. So both binds are made in one block of `box-session.sh` under
+   one condition, and the invariant — **a box is never discoverable on a socket it cannot reach** —
+   is what the test asserts.
 
    **What that costs, said once here rather than found.** Every box in a fleet is the same uid, so
    the socket's own protection separates nothing: the mount was the only boundary and it is now
    deliberately open. With `crossSessionInbound: "accept"` seeded into each box (§9.2.2) **there is
    no approval gate left between boxes** — any box can put text of its choosing in front of any
-   other box's agent, and that agent may hold credentials the sender does not. The receiving side's
+   other box's agent, and that agent may hold credentials the sender does not, a token for another
+   repo among them. The receiving side's
    mitigations are real and partial: the runtime says the message came from another session rather
    than from you, grants it no approval and no configuration change, and never runs commands out of
    its text. That is why a relayed human review travels as a NOTICE whose authoritative copy stays
    in the read-only owner inbox no box can write (§9.5 R10), and any future feature delivering over
    this socket owes the same split.
 
-   **Per repo, defaulting on, and enforced by the mount.** `Repo::peer_messaging` ships ON;
-   `fleet::session_script` turns it into `SKEIN_BOX_PEERS` the way it turns a box's repository
-   into `SKEIN_BOX_REPO`. Off means **full isolation** — neither bind — so that repo's boxes
-   neither see peers nor are seen. Not a setting inside the box: a box owns its own
-   `settings.json`, so `permissions.deny` and `crossSessionInbound: "refuse"` are advisory where
-   this is a boundary, and `refuse` would drop what skein sends the box as well, which is not what
-   turning off box-to-box means. **And the switch travels with the box, not with the config**:
-   `launcher_revision` hashes `box-session.sh`, and a flag in `repos.json` changes not one byte of
-   it, so `cover_is_current` would keep calling a box current while it ran the opposite mount. The
-   launcher therefore reports what each box was **born with** on its own stdout — `SKEIN_PEERS`,
-   beside `SKEIN_LIMITS` and `SKEIN_LAUNCHER` — into `PlaceRecord::peers`, which
-   `fleet::cover_is_current` compares alongside the revision. Flipping the switch asks for a
-   restart on the board, and that assertion is the difference between the feature working and
-   looking as though it does.
+   **Every box, of every repo, and no switch** (SKEIN-1618, owner 2026-12-09). Neither path has a
+   repo in it: the registry is the sandbox's and so is the socket directory, so the block binds the
+   same two directories into every box and a box of one repo reaches a running box of another as it
+   does one of its own. That is level 2 of `docs/decisions/repos-are-the-trust-boundary.md` as it
+   was decided, "messaging between boxes stays open", and the bwrap test
+   `a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_repo` asks one
+   namespace both questions: the other repo's box is found and reached, and its checkout, store,
+   memory, `~/shared`, state and token are not. There was a per-repo switch, set only by editing
+   `repos.json` by hand; it is gone, with the variable that carried it and the record of which side
+   a box was born on. What a box can still address by mail is one box of its own repo, by name:
+   the `broadcast`, `all-projects` and `project:<id>` addresses and the host's relay between
+   repos' mailboxes went with the switch, since a running box is reached live and the mailbox is
+   for the one that is not.
 
    **The last one is a product decision, not an oversight, and it is stated here because it bounds
    everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload

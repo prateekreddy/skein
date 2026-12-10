@@ -529,7 +529,7 @@ pub struct BoxView {
     pub cover: String,
     /// Why [`Self::cover`] reads `"older"`: the start-time decisions this box was born with that are
     /// not the ones skein would make now — `fleet::why_cover_is_stale`'s keys (`"launcher"`,
-    /// `"peers"`, `"scope"`, `"workshop"`, `"exposure"`, `"telemetry"`), and `["launcher"]` for a running box
+    /// `"scope"`, `"workshop"`, `"exposure"`, `"telemetry"`), and `["launcher"]` for a running box
     /// with no placement record. Empty exactly when
     /// `cover` is. The cockpit's Restart restarts the whole box for a non-empty one and says which
     /// reason it is (SKEIN-1326).
@@ -1029,57 +1029,53 @@ mod tests {
             "a record too old to name a cover was read as naming the current one"
         );
 
-        // **The switch that changes no byte of the launcher** (SKEIN-572).
+        // **A switch that changes no byte of the launcher** (SKEIN-1331).
         //
-        // `peer_messaging` lives in `repos.json`, and flipping it leaves `box-session.sh` byte-for
-        // byte identical — so `launcher_revision`, which hashes that file, cannot see it. A box
-        // still running the mount it was born with therefore compared equal to the current cover
-        // and nobody was ever asked to restart it, which is a switch that silently does nothing.
+        // Whether a box may run Claude Code's telemetry plugin lives in `repos.json`, and flipping
+        // it leaves `box-session.sh` byte for byte identical — so `launcher_revision`, which hashes
+        // that file, cannot see it. A box still running what it was born with would compare equal
+        // to the current cover and nobody would be asked to restart it.
         //
         // **The launcher revision is deliberately the CURRENT one in both assertions below**, and
-        // that is what makes this a test of the new field rather than of the comparison above it:
-        // if `peers` were ignored, the first would still pass and the second would pass too, and
-        // the feature would be indistinguishable from not working.
-        crate::repos::save_repos(&[crate::repos::Repo {
-            id: "demo".into(),
-            peer_messaging: true,
-            ..Default::default()
-        }])
-        .unwrap();
-        let born_on_the_network = PlaceRecord {
-            peers: Some(true),
+        // that is what makes this a test of the recorded decision rather than of the comparison
+        // above it. (This walked the peer switch until SKEIN-1618 retired it.)
+        let born_without_telemetry = PlaceRecord {
+            telemetry: Some(false),
             ..place(&crate::fleet::launcher_revision())
         };
-        record_place("demo-task", &born_on_the_network).unwrap();
+        record_place("demo-task", &born_without_telemetry).unwrap();
         assert_eq!(
             cover_of(),
             "",
-            "a box born on the peer network, under this launcher, with the switch still on, was \
-             asked to restart for a cover it already has"
+            "a box born without the telemetry plugin, under this launcher, with the switch still \
+             off, was asked to restart for a cover it already has"
         );
-
-        // Flip it off for the repo. Same launcher, same revision, same running box — and the ONLY
-        // honest answer is that this box is not running what the config now describes.
-        crate::repos::set_peer_messaging("demo", false).unwrap();
-        assert_eq!(
-            cover_of(),
-            "older",
-            "the peer switch was flipped and the row said nothing, because `launcher_revision` \
-             hashes a script the switch does not touch — so the box keeps the mount it was born \
-             with and every surface reports it as current"
-        );
-        assert_eq!(
-            stale_of(),
-            vec!["peers".to_string()],
-            "a box whose only stale decision is the peer switch was given another reason"
-        );
-
-        // And a launcher too old to say which side it was born on is left alone rather than being
-        // read as either position: `None` is the third answer, not a quiet `false`.
         record_place(
             "demo-task",
             &PlaceRecord {
-                peers: None,
+                telemetry: Some(true),
+                ..place(&crate::fleet::launcher_revision())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            cover_of(),
+            "older",
+            "a box born with a decision skein would not make now said nothing on its row, because \
+             `launcher_revision` hashes a script the switch does not touch"
+        );
+        assert_eq!(
+            stale_of(),
+            vec!["telemetry".to_string()],
+            "a box whose only stale decision is the telemetry switch was given another reason"
+        );
+
+        // And a launcher too old to say what it decided is left alone rather than being read as
+        // either position: `None` is the third answer, not a quiet `false`.
+        record_place(
+            "demo-task",
+            &PlaceRecord {
+                telemetry: None,
                 ..place(&crate::fleet::launcher_revision())
             },
         )
@@ -1087,8 +1083,8 @@ mod tests {
         assert_eq!(
             cover_of(),
             "",
-            "a record from a launcher too old to report the peer switch was read as disagreeing \
-             with it, which asks for a restart that would tell nobody anything new"
+            "a record from a launcher too old to report its decisions was read as disagreeing \
+             with them, which asks for a restart that would tell nobody anything new"
         );
 
         // **A running box with no placement record at all** — every box started before records

@@ -789,7 +789,7 @@ fn a_fenced_server_shows_the_owner_and_writes_nothing_to_the_volume() {
         let (status, body) = http(d.port, method, path, Some(TOKEN), "{}");
         assert_eq!(status, 409, "{method} {path}: {body}");
     }
-    // Past the shortest background tick a normal server runs, the 5 s mailbox relay.
+    // Past five seconds, the shortest background tick a normal server has run.
     std::thread::sleep(std::time::Duration::from_secs(7));
     assert_eq!(
         manifest(&v.home),

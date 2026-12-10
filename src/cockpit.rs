@@ -878,12 +878,13 @@ mod tests {
     ///
     /// The mount test in `tests/isolation_bwrap/` is the real one — it runs bwrap and asks the
     /// kernel. This is the cheap guard beside it, and it asserts the thing that argv can actually
-    /// see: that both binds are decided **in one block**, from one variable, rather than 800 lines
+    /// see: that both binds are made **in one block**, under one condition, rather than 800 lines
     /// apart the way they were when a `--tmpfs` silently severed a channel a comment upstream still
-    /// described as shared.
+    /// described as shared. And that nothing switches the block off: every box, of every repo, is
+    /// on the peer network (SKEIN-1618).
     ///
-    /// **What would make this fail:** putting `.claude/sessions` back in `share_paths`, where it
-    /// would be bound whatever the switch says and nothing would tie it to the socket again.
+    /// **What would make this fail:** putting `.claude/sessions` back in `share_paths`, where
+    /// nothing would tie it to the socket again; or the block reading `SKEIN_BOX_PEERS` again.
     #[test]
     fn the_peer_networks_two_halves_are_decided_in_one_place() {
         let launcher = include_str!("box-session.sh");
@@ -896,7 +897,9 @@ mod tests {
             .find("peer_socks=")
             .expect("the peer network block is gone, so nothing binds the socket directory back");
         let block = &launcher[at..];
-        let end = block.find("printf 'SKEIN_PEERS").unwrap_or(block.len());
+        let end = block
+            .find("unset runtime_dir peer_socks")
+            .expect("the peer network block has no end");
         let block = &block[..end];
         for bind in [
             r#"binds+=(--bind "$HOME/.claude/sessions" "$HOME/.claude/sessions")"#,
@@ -908,13 +911,16 @@ mod tests {
                  drift apart again"
             );
         }
-        // And the box carries the answer out, because the switch lives in `repos.json` and changes
-        // no byte of this script — so `launcher_revision` cannot see it and `cover_is_current`
-        // would call a box current while it ran the mount it was born with.
+        // No switch: the per-repo one is gone, and a launcher that read it again would take a
+        // repo's boxes off a network every other box believes they are on. Looked for as code, so
+        // the comment that says the variable is no longer read does not trip it.
+        let reads_the_switch = launcher.lines().any(|l| {
+            let code = l.split('#').next().unwrap_or("");
+            code.contains("SKEIN_BOX_PEERS") || code.contains("SKEIN_PEERS")
+        });
         assert!(
-            launcher.contains(r#"printf 'SKEIN_PEERS %s\n' "$peers""#),
-            "nothing reports which side of the switch this box was born on, so flipping it would \
-             leave the board saying the box is under the current cover when it is not"
+            !reads_the_switch,
+            "the launcher reads or reports a peer switch again; every box is on the peer network"
         );
     }
 

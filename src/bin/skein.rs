@@ -491,12 +491,7 @@ fn cmd_migrate_receive(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_ls() -> Result<(), String> {
-    // Best-effort cross-project mailbox relay pass, so the plain CLI (no skein-server running)
-    // still makes progress on cross-project mail rather than only ever relaying when the web
-    // cockpit happens to be up.
-    if let Err(e) = skein::mailbox::relay_cross_project_mail() {
-        eprintln!("skein: mailbox relay: {e}");
-    }
+    // Read-only. It once relayed mail between repos on the way; no mail crosses a repo (SKEIN-1618).
     // Same sbx-sourced, "who-needs-me-first"-sorted fleet the web cockpit shows (sbx ∪ registry).
     let views = skein::board::load_views();
     if views.is_empty() {

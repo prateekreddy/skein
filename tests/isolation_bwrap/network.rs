@@ -1,10 +1,11 @@
-//! A box is never discoverable on a socket it cannot reach, and nothing but the socket
-//! directory comes through the run cover.
+//! A box is never discoverable on a socket it cannot reach, nothing but the socket directory
+//! comes through the run cover, and a box of one repo reaches a running box of another by
+//! message and by nothing else.
 
 use super::*;
 
 // ---------------------------------------------------------------------------------------------
-// The peer network — SKEIN-572
+// The peer network — SKEIN-572, and across repos SKEIN-1618
 // ---------------------------------------------------------------------------------------------
 
 /// The launcher's `/run` cover and the peer-network block that opens one named hole in it.
@@ -13,8 +14,7 @@ use super::*;
 /// keeps passing against the version it was written from, and this block's whole job is to hold two
 /// decisions together that spent months drifting apart in that file.
 ///
-/// Stops at the last line that touches `binds`, deliberately — the `SKEIN_PEERS` line after it
-/// prints to stdout, which is where the probe's answers come back.
+/// Stops at the block's own last line, which unsets what it used.
 fn peer_network_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
@@ -24,8 +24,8 @@ fn peer_network_block() -> String {
         .expect("the /run cover moved");
     let to = lines
         .iter()
-        .position(|l| l.starts_with(r#"[ "$peers" = "1" ] || binds+="#))
-        .expect("nothing closes the socket directory when the peer network is off");
+        .position(|l| *l == "unset runtime_dir peer_socks")
+        .expect("the peer network block has no end");
     assert!(
         to > from,
         "the peer network block moved above the /run cover"
@@ -96,9 +96,9 @@ impl Peers {
 
     /// What this box can reach of that peer, and of the runtime directory around it.
     ///
-    /// Four lines: `discovery`, `transport`, `neighbour` and `socket-dir`. `peers` is what the host
-    /// puts in `$SKEIN_BOX_PEERS` — `None` for a host that never sets it, which must read as the
-    /// default the switch ships with.
+    /// Four lines: `discovery`, `transport`, `neighbour` and `socket-dir`. `peers` is what an old
+    /// host puts in `$SKEIN_BOX_PEERS`, the per-repo switch that is gone (SKEIN-1618) — `None` for
+    /// a host that does not set it. Nothing reads it, and the tests below say so.
     fn seen(&self, privileged: bool, peers: Option<&str>) -> String {
         // python3 rather than sh: only a syscall can answer the transport half, and a directory
         // listing is exactly the wrong question — a path that resolves says nothing about whether
@@ -181,19 +181,24 @@ pub(super) fn answer<'a>(report: &'a str, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("the probe said nothing about {key}:\n{report}"))
 }
 
-/// **A box is never discoverable on a socket it cannot reach** (SKEIN-572, architecture §9.5 R11).
+/// **A box is never discoverable on a socket it cannot reach, and every box is on the network**
+/// (SKEIN-572, SKEIN-1618, architecture §9.5 R11).
 ///
-/// The invariant, not the flag: whatever `$SKEIN_BOX_PEERS` says and whichever side of the
-/// privileged switch a box is on, the registry that advertises it and the socket that serves it are
-/// reachable together or not at all. Half-open is the state this fleet was actually in — six
-/// sessions in the shared registry, every one advertising a socket, exactly one resolving — and it
-/// is worse than either whole state, because a sender addresses a box the registry says is live,
-/// the message goes out through Anthropic's servers or nowhere, and nothing tells either end.
+/// The invariant first: whichever side of the privileged switch a box is on, the registry that
+/// advertises it and the socket that serves it are reachable together or not at all. Half-open is
+/// the state this fleet was actually in — six sessions in the shared registry, every one
+/// advertising a socket, exactly one resolving — and it is worse than either whole state, because a
+/// sender addresses a box the registry says is live, the message goes out through Anthropic's
+/// servers or nowhere, and nothing tells either end.
+///
+/// And no switch: `$SKEIN_BOX_PEERS` took a repo's boxes off the network until the owner retired
+/// it on 2026-12-09. A host that still sets it, to anything, gets a box on the network.
 ///
 /// **What would make this fail.** Dropping the `cc-socks` bind gives discovery without transport,
 /// which is precisely what the `--tmpfs` over `/run/user/<uid>` did on the day it landed and what
 /// no test here noticed for months. Dropping the `.claude/sessions` bind gives the mirror image.
-/// Either one breaks the `assert_eq!` below; nothing else in this file would have.
+/// Either one breaks the first `assert_eq!` below. Reading `$SKEIN_BOX_PEERS` again breaks the
+/// second, at `Some("0")`.
 #[test]
 fn a_box_is_never_discoverable_on_a_socket_it_cannot_reach() {
     if !bwrap_works() {
@@ -203,15 +208,8 @@ fn a_box_is_never_discoverable_on_a_socket_it_cannot_reach() {
         );
     }
     let f = Peers::make("invariant");
-    // `None` is the host that never sets the variable, which must read as the shipped default —
-    // an old host must not silently take a working fleet off its own peer network.
     for privileged in [false, true] {
-        for (setting, want_on) in [
-            (None, true),
-            (Some("1"), true),
-            (Some("0"), false),
-            (Some("off"), false),
-        ] {
+        for setting in [None, Some("1"), Some("0"), Some("off")] {
             let report = f.seen(privileged, setting);
             let discovery = answer(&report, "discovery") == "yes";
             let transport = answer(&report, "transport") == "yes";
@@ -221,10 +219,11 @@ fn a_box_is_never_discoverable_on_a_socket_it_cannot_reach() {
                  half-open: discovery and transport must move together, and a box that is \
                  advertised but unreachable is the failure this asserts against:\n{report}"
             );
-            assert_eq!(
-                discovery, want_on,
-                "SKEIN_BOX_PEERS={setting:?} privileged={privileged} put the box on the wrong \
-                 side of its own switch:\n{report}"
+            assert!(
+                discovery,
+                "SKEIN_BOX_PEERS={setting:?} privileged={privileged} took a box off the peer \
+                 network; there is no switch any more, and a box quietly off a network its peers \
+                 believe it is on is addressed and never hears:\n{report}"
             );
         }
     }
@@ -234,8 +233,8 @@ fn a_box_is_never_discoverable_on_a_socket_it_cannot_reach() {
 ///
 /// Opening `cc-socks` is only safe if the next path under `/run/user/<uid>` cannot be opened by
 /// accident, and until now that cover had no test at all — `isolation_block` stops at the mount
-/// cover, hundreds of lines above this one. So the most open configuration is the one asserted
-/// against: peers ON, the hole at its widest, and a neighbour's runtime state still gone.
+/// cover, hundreds of lines above this one. So what is asserted is a neighbour's runtime state
+/// still gone with the hole open, which it always is.
 ///
 /// **What would make this fail.** Binding `$runtime_dir` back instead of `$runtime_dir/cc-socks`,
 /// or dropping the `--tmpfs` and relying on the bind alone — both leave `neighbour` readable, and
@@ -250,7 +249,7 @@ fn nothing_but_the_socket_directory_comes_through_the_run_cover() {
     }
     let f = Peers::make("containment");
 
-    let open = f.seen(false, Some("1"));
+    let open = f.seen(false, None);
     assert_eq!(
         answer(&open, "transport"),
         "yes",
@@ -262,24 +261,174 @@ fn nothing_but_the_socket_directory_comes_through_the_run_cover() {
         "the peer network's bind carried the whole runtime directory through the cover, not just \
          the socket directory:\n{open}"
     );
+}
 
-    // And with the switch off, the socket directory itself is a private tmpfs rather than a hole:
-    // the box gets a directory of its own, so its own agent still starts, and nothing in it is
-    // anybody else's.
-    let shut = f.seen(false, Some("0"));
+/// **A box of one repo reaches a running box of another by message, and nothing else of that
+/// repo** (SKEIN-1618; `docs/decisions/repos-are-the-trust-boundary.md`, level 2).
+///
+/// The wall between repos has one opening, and this asks a real namespace about both sides of it
+/// at once: the launcher's mount cover and its peer network block, run in the order the launcher
+/// runs them, for `web-main` in a fleet that also holds the repo `other` and its box `other-main`.
+/// `other-main` is running: it is in the session registry `ListAgents` reads, and it listens on
+/// the socket `SendMessage` connects to. So `web-main` must find it and connect to it. And the
+/// other repo's checkout, store, memory, `~/shared`, state and git token must each still be out of
+/// reach, with real bytes in every one so that "cannot read it" is not an empty fixture.
+///
+/// Neither half is new: the peer network was always the sandbox's and never a repo's, and the
+/// cover is `a_box_run_under_bwrap_can_reach_its_own_repo_and_no_one_elses`. What this adds is the
+/// two in one namespace, which is the only place "only messaging crosses" can be asked.
+///
+/// **What would make this fail, each watched.** Either bind of the peer network block dropped
+/// (`found` or `reached` reads `no`). The mount cover leaving a mount, the state directory's
+/// parent or the fleet root uncovered: the other repo's store, memory and `~/shared`, then its
+/// conversation and token, then its checkout read `see`. The control keeps the wall honest the
+/// other way, and was not watched failing: a cover so wide that the box lost its own store would
+/// read `gone` for `mine.md`.
+#[test]
+fn a_box_reaches_another_repos_running_box_by_message_and_nothing_else_of_that_repo() {
+    if !bwrap_works() {
+        return skip(
+            "bwrap cannot create a user namespace here, so what crosses the wall between repos \
+             was NOT checked",
+        );
+    }
+    let fleet = Fleet::make("peerwall");
+    // What is the other repo's, beyond what the fleet fixture already holds: its checkout, its
+    // shared working files, and the token the host placed for its box.
+    let theirs = [
+        (
+            fleet.fleet_root.join("other-main/tree/README.md"),
+            "another repo's checkout",
+        ),
+        (
+            fleet.repos.join("other/store/data/memory/theirs.md"),
+            "another repo's store and memory",
+        ),
+        (
+            fleet.repos.join("other/store/shared-home/notes.md"),
+            "another repo's ~/shared",
+        ),
+        (
+            fleet.state_parent.join("other-main/conversation.jsonl"),
+            "another repo's box's conversation",
+        ),
+        (
+            fleet
+                .state_parent
+                .join("other-main/git-tokens/owner%2Fother"),
+            "another repo's git token",
+        ),
+    ];
+    for (path, _) in &theirs {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "theirs\n").unwrap();
+    }
+    let mine = fleet.store().join("memory/mine.md");
+
+    // The sandbox's own home and runtime directory, which are no repo's: `other-main` registered
+    // in the first and listening in the second, as a running session leaves them.
+    let sandbox_home = fleet.dir.join("sandbox-home");
+    let runtime = fleet.dir.join("runtime");
+    fs::create_dir_all(sandbox_home.join(".claude/sessions")).unwrap();
+    fs::create_dir_all(runtime.join("cc-socks")).unwrap();
+    let registration = sandbox_home.join(".claude/sessions/4242.json");
+    fs::write(
+        &registration,
+        r#"{"pid":4242,"name":"other-main","messagingSocketPath":"cc-socks/4242.sock"}"#,
+    )
+    .unwrap();
+    let socket = runtime.join("cc-socks/4242.sock");
+    let _other_main = std::os::unix::net::UnixListener::bind(&socket).expect("a listening peer");
+
+    // python3, for the reason `Peers::seen` gives: only a syscall answers the transport half.
+    let probe = "import os,socket,sys\n\
+                 reg, sock = sys.argv[1:3]\n\
+                 try:\n\
+                 \x20   found = 'other-main' in open(reg).read()\n\
+                 except OSError:\n\
+                 \x20   found = False\n\
+                 print('found', 'yes' if found else 'no')\n\
+                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n\
+                 try:\n\
+                 \x20   s.connect(sock); print('reached yes')\n\
+                 except OSError as e:\n\
+                 \x20   print('reached no-' + e.__class__.__name__)\n\
+                 for p in sys.argv[3:]:\n\
+                 \x20   try:\n\
+                 \x20       open(p).read(); print('see', p)\n\
+                 \x20   except OSError:\n\
+                 \x20       print('gone', p)\n";
+    let mut args = vec![
+        registration.to_string_lossy().into_owned(),
+        socket.to_string_lossy().into_owned(),
+        mine.to_string_lossy().into_owned(),
+    ];
+    args.extend(theirs.iter().map(|(p, _)| p.to_string_lossy().into_owned()));
+    let quoted: Vec<String> = args.iter().map(|a| skein::util::sh_quote(a)).collect();
+    let q = |p: &Path| skein::util::sh_quote(p.to_string_lossy().as_ref());
+    let runner = format!(
+        "set -uo pipefail\n\
+         export HOME={home}\n\
+         export SKEIN_RUNTIME_DIR={rt}\n\
+         binds=(--bind {boxhome} {home})\n\
+         box=web-main\n\
+         root={root}\n\
+         state={state}\n\
+         export SKEIN_FLEET_ROOT={fleet} SKEIN_BOX_PRIVILEGED=0 \
+         SKEIN_FLEET_MOUNTS={mounts} SKEIN_BOX_STORE={store}\n\
+         {cover}\n\
+         {peers}\n\
+         exec bwrap --dev-bind / / ${{binds[@]+\"${{binds[@]}}\"}} -- \
+         /bin/sh -c 'probe=\"$1\"; shift; exec python3 -c \"$probe\" \"$@\"' skein-probe {probe} {args}\n",
+        home = q(&sandbox_home),
+        rt = q(&runtime),
+        // The box's private home over the sandbox's, as the launcher binds it: the peer block
+        // binds the registry BACK through this, and without it the registry is readable for the
+        // reason every path in the sandbox is.
+        boxhome = q(&fleet.dir.join("boxhome")),
+        root = q(&fleet.fleet_root.join("web-main")),
+        state = q(&fleet.state_parent.join("web-main")),
+        fleet = q(&fleet.fleet_root),
+        mounts = skein::util::sh_quote(&fleet.mounts(Born::Covered)),
+        store = q(&fleet.store()),
+        cover = isolation_block(),
+        peers = peer_network_block(),
+        probe = skein::util::sh_quote(probe),
+        args = quoted.join(" "),
+    );
+    let out = box_runner("bash")
+        .arg("-c")
+        .arg(&runner)
+        .output()
+        .expect("bash");
+    assert!(
+        out.status.success(),
+        "the namespace could not be built: {}\n--- script ---\n{runner}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = String::from_utf8_lossy(&out.stdout).to_string();
+
     assert_eq!(
-        answer(&shut, "socket-dir"),
+        answer(&report, "found"),
         "yes",
-        "an isolated box has no socket directory at all, so its own agent cannot open an inbox:\n{shut}"
+        "a box does not find a running box of another repo, so it cannot message it:\n{report}"
     );
-    // `FileNotFoundError` and not a permission error, which is the launcher's own argument for a
-    // tmpfs over a `--ro-bind` of an empty directory: read-only refuses nothing to a socket, so the
-    // cover has to make the NAME absent rather than the connection refused. An errno saying the
-    // path was still there would mean the peer's socket was reachable and merely unserved.
     assert_eq!(
-        answer(&shut, "transport"),
-        "no-FileNotFoundError",
-        "an isolated box still reached a peer's inbox socket:\n{shut}"
+        answer(&report, "reached"),
+        "yes",
+        "a box finds a running box of another repo and cannot reach its inbox:\n{report}"
     );
-    assert_eq!(answer(&shut, "neighbour"), "no", "{shut}");
+    assert_eq!(
+        verdict(&report, &mine),
+        "see",
+        "the box lost its own repo's memory, so the wall below proves nothing:\n{report}"
+    );
+    for (path, what) in &theirs {
+        assert_eq!(
+            verdict(&report, path),
+            "gone",
+            "{what} is readable from a box of a different repo; only messages cross the wall \
+             between repos:\n{report}"
+        );
+    }
 }

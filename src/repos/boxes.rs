@@ -26,26 +26,13 @@ pub fn repo_for_box(name: &str) -> Option<Repo> {
         .max_by_key(|r| r.id.len())
 }
 
-/// Is this box on the fleet's peer network — [`Repo::peer_messaging`] for the repo it belongs to?
-///
-/// The one question `fleet::session_script` asks to decide `SKEIN_BOX_PEERS`, shaped like
-/// `fleet::box_is_privileged` so the answer lives beside the field rather than in the launcher's
-/// caller. **The launcher is the enforcement point and this is only the input to it**: a value
-/// read anywhere inside a box is advisory, because a box owns its own `settings.json`.
-///
-/// A box belonging to no registered repo is ON, which is the ship default rather than a fallback
-/// chosen for safety. The alternative is the failure this whole switch exists to prevent, one
-/// level up: a box that is quietly off the network its peers believe it is on.
-pub fn box_is_on_the_peer_network(name: &str) -> bool {
-    repo_for_box(name).map(|r| r.peer_messaging).unwrap_or(true)
-}
-
 /// May Claude Code's built-in `telemetry` plugin run in this box — [`Repo::anthropic_telemetry`]
 /// for the repo it belongs to?
 ///
-/// The question `fleet::session_script` asks to decide `SKEIN_BOX_TELEMETRY`, beside
-/// [`box_is_on_the_peer_network`] for the same reason. A box belonging to no registered repo runs
-/// without it, which is the ship default: there is no repo whose switch could have said yes.
+/// The question `fleet::session_script` asks to decide `SKEIN_BOX_TELEMETRY`, shaped like
+/// `fleet::box_is_privileged` so the answer lives beside the field rather than in the launcher's
+/// caller. A box belonging to no registered repo runs without it, which is the ship default: there
+/// is no repo whose switch could have said yes.
 pub fn box_allows_the_telemetry_plugin(name: &str) -> bool {
     repo_for_box(name)
         .map(|r| r.anthropic_telemetry)

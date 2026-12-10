@@ -108,15 +108,22 @@ impl PointedWorktree {
         let home = dir.join("live-home");
         let state = dir.join("live-state");
         // A store is a directory holding `skein/` (`_skein_is_store` in box-self.sh), and this one
-        // already has mail in it: a broadcast nobody has read, which an `inbox` run against it
-        // would mark seen.
+        // already has mail in it: a note nobody has read for each box name the re-run tests read
+        // mail as, which an `inbox` run against it would mark seen. One a name, because mail is
+        // delivered to the one box it names and to no other (SKEIN-1618): a single note to
+        // everybody, which this was, is mail no `inbox` marks, so it would sit untouched under a
+        // test that did reach this store.
         std::fs::create_dir_all(store.join("skein/bin")).unwrap();
         std::fs::create_dir_all(store.join("mailbox")).unwrap();
-        std::fs::write(
-            store.join("mailbox/1-owner-box.json"),
-            r#"{"from":"another-box","to":"broadcast","kind":"note","branch":"main","body":"a real note","ts":"2026-01-01T00:00:00Z","seenBy":[],"relayedTo":[],"originProject":""}"#,
-        )
-        .unwrap();
+        for (n, to) in ["boxB", "boxC", "web-main"].iter().enumerate() {
+            std::fs::write(
+                store.join(format!("mailbox/{n}-owner-box.json")),
+                format!(
+                    r#"{{"from":"another-box","to":"{to}","kind":"note","branch":"main","body":"a real note","ts":"2026-01-01T00:00:00Z","seenBy":[]}}"#
+                ),
+            )
+            .unwrap();
+        }
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join(".skein-mail-seen"), "0-already-shown.json\n").unwrap();
         std::fs::create_dir_all(state.join("inbox")).unwrap();

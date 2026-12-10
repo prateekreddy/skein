@@ -259,17 +259,8 @@ vars = ["SKEIN_HOME"]
 [leaks."src/kit::shared_home_links_two_private_homes_and_refuses_real_path"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/mailbox::a_legacy_box_named_by_its_vm_is_still_a_recipient"]
-vars = ["SKEIN_HOME"]
-
-[leaks."src/mailbox::a_registry_key_named_after_the_sandbox_is_not_a_recipient"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/mailbox::mailbox_turn_boundary_delivery_round_trip"]
 vars = ["SKEIN_HOME"]
-
-[leaks."src/mailbox::relay_cross_project_mail_delivers_across_stores"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
 
 [leaks."src/place/argv::a_crossing_in_the_fleet_enters_the_box_without_sbx"]
 vars = ["SKEIN_HOME"]

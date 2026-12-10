@@ -40,9 +40,10 @@ skills, mailbox) and `~/shared`, live; boxes of other repos see none of it.
   than assume what you write there is kept.
 - Claude's memory tool writes into this repo's store, shared by this person's boxes on the repo and
   by no team. A settled project decision belongs in the repository (for example `docs/decisions/`).
-- Reach a running box with `SendMessage` (`ListAgents` names them). For a box that is not running,
-  `${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/mailbox.sh send` leaves mail it reads
-  at its next turn.
+- Reach a running box, of this repo or another, with `SendMessage` (`ListAgents` names them). For a
+  box of this repo that is not running,
+  `${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/mailbox.sh send --to <box>` leaves
+  mail it reads at its next turn.
 
 ## Heavy work
 

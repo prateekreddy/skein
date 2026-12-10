@@ -1,6 +1,6 @@
 //! The repo list on disk (`~/.skein/repos.json`): reading it, cached and not, writing it only
 //! under its lock, and every setting changed through it — per-pull-request triggers, reading,
-//! reviewer switches, the peer network, a rename followed, a repo removed.
+//! reviewer switches, a rename followed, a repo removed.
 
 use super::*;
 
@@ -539,30 +539,11 @@ pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
     })
 }
 
-/// Turn this repo's boxes on or off the peer network.
-///
-/// Its own function rather than a fifth argument to [`set_repo_settings`], because
-/// this is the only setting here that changes a **mount**, and a route that
-/// could flip it as a side effect of saving an unrelated field would change what a repo's boxes can
-/// reach without anybody having asked.
-///
-/// **Nothing here reaches a running box.** The value is read when a box is launched and travels
-/// with it from there ([`Repo::peer_messaging`]), so the honest surface after this returns is the
-/// board asking for a restart, not a claim that anything changed.
-pub fn set_peer_messaging(id: &str, on: bool) -> Result<(), String> {
-    update_repos(|repos| {
-        let Some(repo) = repos.iter_mut().find(|r| r.id == id) else {
-            return Err(format!("no repo called {id:?}"));
-        };
-        repo.peer_messaging = on;
-        Ok(())
-    })
-}
-
 /// Let Claude Code's built-in `telemetry` plugin run in this repo's boxes, or turn it off.
 ///
-/// Its own function for the reason [`set_peer_messaging`] is: it changes what a box does at launch,
-/// and a route that saved it as a side effect of an unrelated field would change that unasked.
+/// Its own function rather than a fifth argument to [`set_repo_settings`]: it changes what a box
+/// does at launch, and a route that saved it as a side effect of an unrelated field would change
+/// that unasked.
 ///
 /// **Nothing here reaches a running box.** The value is read when a box is launched
 /// ([`Repo::anthropic_telemetry`]), so a box started before this returns keeps what it started
@@ -840,66 +821,6 @@ mod tests {
             end.len(),
             EACH * 2,
             "repositories were lost between two writers"
-        );
-    }
-
-    /// **Off is per repo, and it reaches every box of that repo by name.**
-    ///
-    /// `box_is_on_the_peer_network` is the single input `fleet::session_script` reads to decide
-    /// `SKEIN_BOX_PEERS`, so this is the seam between the registry and the mount. A box belonging
-    /// to no registered repo stays ON: the ship default, not a safety fallback — a box quietly off
-    /// a network its peers believe it is on is the failure the whole switch exists to prevent.
-    ///
-    /// **What would make this fail:** `box_is_on_the_peer_network` returning a constant, or reading
-    /// the wrong repo for a box whose name is a longer id's prefix.
-    #[test]
-    fn a_repo_switched_off_takes_its_own_boxes_off_the_peer_network_and_no_others() {
-        let _g = env_lock();
-        let dir = tempdir();
-        // Pinned rather than set, and the fleet root is why. For as long as this test existed it
-        // set both and put back neither, and the root leaked forward into
-        // `a_repo_whose_checkout_is_gone_pushes_to_the_remote_its_mirror_names`, which pins none of
-        // its own — so a missing pin and a missing cleanup cancelled out and the pair read as
-        // health in every suite run. `alone-check` is what saw it, and no gate could (SKEIN-696).
-        //
-        // The trailing `remove_var` that first repaired it was not enough either: a failing
-        // assertion in the 40 lines below unwinds straight past the last line of the test, so the
-        // repair held only while the test passed. `env_pins` restores from `Drop` (SKEIN-701).
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir);
-        env.set("SKEIN_FLEET_ROOT", dir.join("boxes"));
-        save_repos(&[
-            Repo {
-                id: "web".into(),
-                store: dir.join("web").to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-            Repo {
-                id: "web-api".into(),
-                store: dir.join("api").to_string_lossy().into_owned(),
-                ..Default::default()
-            },
-        ])
-        .unwrap();
-
-        // The default every box starts under, asserted BEFORE the change — an absence that was
-        // never a presence proves nothing about what the switch did.
-        assert!(box_is_on_the_peer_network("web-main"));
-        assert!(box_is_on_the_peer_network("web-api-main"));
-
-        set_peer_messaging("web", false).unwrap();
-
-        assert!(
-            !box_is_on_the_peer_network("web-main"),
-            "the switch did not reach a box of the repo it was flipped on"
-        );
-        assert!(
-            box_is_on_the_peer_network("web-api-main"),
-            "longest-id-wins: `web-api-main` belongs to `web-api`, which nobody switched off"
-        );
-        assert!(
-            box_is_on_the_peer_network("unregistered-box"),
-            "a box of no registered repo is on the network, which is the ship default"
         );
     }
 

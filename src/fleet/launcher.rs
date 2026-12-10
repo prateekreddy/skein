@@ -25,8 +25,8 @@ pub fn cover_is_current(name: &str, record: &crate::place::PlaceRecord) -> bool 
 /// — empty when it is current, which is all [`cover_is_current`] asks.
 ///
 /// A list of reasons rather than a yes or no, because the cockpit says which one it is before it
-/// restarts a whole box (SKEIN-1326): "started before the last update" and "started before peer
-/// messaging was changed" are different things to have done to you. Each entry is a key the page
+/// restarts a whole box (SKEIN-1326): "started before the last update" and "started before its
+/// GitHub access was changed" are different things to have done to you. Each entry is a key the page
 /// has words for (`src/web/app/board.js`, `RESTART_REASONS`).
 ///
 /// **The pattern each entry follows**: the launcher reports a decision on stdout at start, the
@@ -39,20 +39,12 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     if record.launcher.is_empty() || record.launcher != launcher_revision() {
         stale.push("launcher");
     }
-    // **And the peer switch, which the revision cannot see.** `launcher_revision` hashes
-    // `box-session.sh`, and `peer_messaging` lives in `repos.json` — flipping it changes no byte of
-    // that script, so a box still running the mount it was born with looked exactly like one
+    // **And the decisions the revision cannot see** (SKEIN-1331). `launcher_revision` hashes
+    // `box-session.sh`, and each of these is a switch in skein's own records — flipping one changes
+    // no byte of that script, so a box still running what it was born with looked exactly like one
     // running the current cover. `is_none_or` is the third answer: a launcher too old to say leaves
-    // the box alone rather than being read as either position (SKEIN-572).
-    if !record
-        .peers
-        .is_none_or(|born| born == crate::repos::box_is_on_the_peer_network(name))
-    {
-        stale.push("peers");
-    }
-    // The rest of the start-time decisions a running box still holds (SKEIN-1331), each the same
-    // shape as the peer switch and with its third answer spent the same way. Every box is scoped
-    // now (SKEIN-1643), so a box born at fleet scope is one started before that, still running.
+    // the box alone rather than being read as either position. Every box is scoped now
+    // (SKEIN-1643), so a box born at fleet scope is one started before that, still running.
     if !record.scoped.is_none_or(|born| born) {
         stale.push("scope");
     }
@@ -193,27 +185,6 @@ pub fn limits_from_launch(out: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether the launcher put this box on the peer network — `Some(true)`, `Some(false)`, or **`None`
-/// for a launcher that did not say**.
-///
-/// Same shape as [`limits_from_launch`] and travelling the same way, for the same reason: the
-/// switch is in `repos.json` and flipping it changes no byte of `box-session.sh`, so nothing about
-/// the launcher's own revision can tell you which side a running box is on. It has to come from the
-/// box's birth.
-///
-/// The third answer is the point. `None` is a record from before this, or a launcher too old to
-/// print `SKEIN_PEERS`, and [`cover_is_current`] leaves such a box alone rather than reading the
-/// silence as either position — see [`crate::place::PlaceRecord::peers`].
-///
-/// **The first line, not the last**, for the reason [`launcher_from_launch`] gives: this answer
-/// feeds [`cover_is_current`], and a line after the launcher's own is one the box can print.
-pub fn peers_from_launch(out: &str) -> Option<bool> {
-    out.lines()
-        .filter_map(|l| l.trim().strip_prefix("SKEIN_PEERS "))
-        .next()
-        .map(|said| said.trim() == "1")
-}
-
 /// One start-time decision the launcher reported as `<key> <value>` — **the first line, not the
 /// last**, for the reason [`launcher_from_launch`] gives: a line after the launcher's own is one
 /// the box's `~/.bash_profile` can print. Empty is the same as unsaid.
@@ -249,7 +220,7 @@ pub fn telemetry_from_launch(out: &str) -> Option<bool> {
 /// nowhere: [`crate::place::Place::bytes`] pipes it and reads it only in its `!status.success()`
 /// branch, so every word of both banners was discarded by the one path that always runs. The
 /// launcher writes them on STDOUT now, as `SKEIN_NOTICE <one line>`, which is the channel skein
-/// already reads the anchor pid, the launcher revision, the ceiling and the peer flag off.
+/// already reads the anchor pid, the launcher revision and the ceiling off.
 ///
 /// All of them, in order, rather than one line like its neighbours: those parse a fact with one
 /// value, so a second line is either stale or not the launcher's. These are sentences, and a
@@ -546,10 +517,8 @@ mod tests {
     #[test]
     fn a_box_that_cannot_say_which_cover_it_has_is_not_taken_to_have_the_current_one() {
         let current = launcher_revision();
-        // A name no registered repo claims, so `box_is_on_the_peer_network` answers the ship
-        // default (`true`) and the peer half of the comparison is constant across these three.
-        // What varies is the launcher revision, which is what this test is about; the peer switch
-        // has its own walk-to-the-row in `board`.
+        // A name no registered repo claims. What varies is the launcher revision, which is what
+        // this test is about.
         assert!(
             cover_is_current(
                 "no-such-repo-box",
@@ -589,47 +558,33 @@ mod tests {
     }
 
     /// **Each stale decision is named by its own reason** (SKEIN-1326), because the cockpit says
-    /// which before it restarts a whole box. Same name as the test above uses, so the peer switch
-    /// reads as the ship default (`true`) for it.
+    /// which before it restarts a whole box. Same name as the test above uses.
     ///
-    /// What would make this fail: collapsing the reasons back to one (a peers-only box would then
-    /// read "launcher", or nothing), or dropping either comparison.
+    /// What would make this fail: collapsing the reasons back to one (a box stale only for its
+    /// scope would then read "launcher", or nothing), or dropping a comparison.
     #[test]
     fn every_stale_decision_is_named_by_its_own_reason() {
-        // Pinned: the peer half reads `repos.json`, and an unpinned `$SKEIN_HOME` is refused.
+        // Pinned: the comparisons read `repos.json`, and an unpinned `$SKEIN_HOME` is refused.
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        let record = |launcher: &str, peers: Option<bool>| crate::place::PlaceRecord {
+        let record = |launcher: &str| crate::place::PlaceRecord {
             launcher: launcher.to_string(),
-            peers,
             ..Default::default()
         };
         let current = launcher_revision();
-        let named = |launcher: &str, peers| {
-            why_cover_is_stale("no-such-repo-box", &record(launcher, peers))
-        };
+        let named = |launcher: &str| why_cover_is_stale("no-such-repo-box", &record(launcher));
         assert_eq!(
-            named(&current, Some(true)),
+            named(&current),
             Vec::<&str>::new(),
             "a current box has a reason to restart"
         );
+        assert_eq!(named("0000000000000000"), vec!["launcher"]);
         assert_eq!(
-            named(&current, None),
-            Vec::<&str>::new(),
-            "a launcher too old to say took a side"
-        );
-        assert_eq!(named("0000000000000000", Some(true)), vec!["launcher"]);
-        assert_eq!(
-            named("", Some(true)),
+            named(""),
             vec!["launcher"],
             "a silent record was read as current"
-        );
-        assert_eq!(named(&current, Some(false)), vec!["peers"]);
-        assert_eq!(
-            named("0000000000000000", Some(false)),
-            vec!["launcher", "peers"]
         );
 
         // SKEIN-1331: scope, exposure and telemetry, each against what this fixture's
@@ -697,7 +652,7 @@ mod tests {
     }
 
     /// **What the launcher says it decided is read off its first line** (SKEIN-1331), for the
-    /// reason `peers_from_launch` is: a later line is one the box's own login profile can print.
+    /// reason [`launcher_from_launch`] gives: a later line is one the box's own login profile can print.
     /// What would make this fail: reading the last line, or reading silence as an answer.
     #[test]
     fn a_launchers_start_time_decisions_are_its_first_word_on_each() {
@@ -745,41 +700,6 @@ mod tests {
             limits_from_launch("SKEIN_ANCHOR 42\n"),
             "",
             "a launcher too old to report was read as having reported something"
-        );
-    }
-
-    /// **Three answers, and the third one is why this returns an `Option`** (SKEIN-572).
-    ///
-    /// A launcher that did not print `SKEIN_PEERS` is not a box off the peer network — it is a box
-    /// whose birth nothing recorded. Collapsing that to `false` puts it on the uncovered side of a
-    /// switch nobody flipped; collapsing it to `true` claims a network it may not be on.
-    /// `cover_is_current` spends the third answer by leaving such a box alone.
-    ///
-    /// **What would make this fail**: giving `peers_from_launch` a `bool` return with
-    /// `unwrap_or(false)` or `unwrap_or(true)` — the last assertion names either.
-    #[test]
-    fn a_launcher_that_did_not_say_which_side_of_the_peer_switch_a_box_was_born_on_says_nothing() {
-        assert_eq!(
-            peers_from_launch("SKEIN_ANCHOR 42\nSKEIN_PEERS 1\n"),
-            Some(true)
-        );
-        assert_eq!(
-            peers_from_launch("SKEIN_ANCHOR 42\nSKEIN_PEERS 0\n"),
-            Some(false)
-        );
-        // The FIRST one wins (SKEIN-1326). The launcher prints this once, before the box's
-        // namespace exists; a second line can only come from the box's own login profile, which
-        // runs after it. What would make this fail: `next_back()`, which takes the box's line.
-        assert_eq!(
-            peers_from_launch("SKEIN_PEERS 1\nSKEIN_PEERS 0\n"),
-            Some(true),
-            "a line printed after the launcher's own, where the box's profile prints, decided \
-             which side of the peer switch the box was born on"
-        );
-        assert_eq!(
-            peers_from_launch("SKEIN_ANCHOR 42\n"),
-            None,
-            "a launcher too old to report the peer switch was read as taking a side on it"
         );
     }
 }

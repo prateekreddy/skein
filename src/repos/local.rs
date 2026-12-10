@@ -131,9 +131,8 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
         store: store.to_string_lossy().into_owned(),
         machine_only: true,
         // The same starting state `add_repo_with_token` decides for a repo with a remote, and for
-        // its reasons: no queue (there is no GitHub to poll), on the peer network, no telemetry.
+        // its reasons: no queue (there is no GitHub to poll), no telemetry.
         review_queue: false,
-        peer_messaging: true,
         anthropic_telemetry: false,
         sync_connection: match load_connections().as_slice() {
             [only] => only.id.clone(),
