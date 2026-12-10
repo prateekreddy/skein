@@ -98,6 +98,11 @@ export type SkeinAttention = {
   detail: string
   /** The last turn's `reason` (`answer`, `aborted`, `refusal`, `error`), or empty. */
   stop: string
+  /**
+   * The first line of the prompt that started the main loop's last turn, cut to one line of a
+   * row; empty before the first. Absent only in what a session held before the field existed.
+   */
+  prompt?: string
   /** The subagent whose call is waiting, or empty for the main loop. */
   agent: string
   /** The tool call a person is being asked about, so its return is seen to settle it. */

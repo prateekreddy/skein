@@ -102,9 +102,36 @@ test('an interactive session in a box says it is at the prompt, with the mod\'s 
     seen: '2026-10-30T12:00:00.000Z',
     detail: '',
     stop: '',
+    prompt: '',
     agent: '',
     limit: null,
   })
+})
+
+// What would make it fail: `onTurnStart` not carrying `e.text` into the signal (the cockpit's row
+// for a box at work then has no words for the work, now that it does not read the terminal's
+// title), the whole prompt written instead of its first line, or a subagent's prompt taking the
+// place of the box's.
+test('a turn says what it was started with: the first line of its prompt, cut to one row', async ($, on) => {
+  const box = engine(on)
+  await $.session.start(START)
+  expect(box.last().prompt).toBe('')
+
+  await $.turn.start({ text: '\n  fix   the flaky\tboard test \nand then the rest of it', turnId: 't1' })
+  expect(box.last().state).toBe('working')
+  expect(box.last().prompt).toBe('fix the flaky board test')
+
+  // A subagent's turn is not the box's: the box is still on what its person asked.
+  await $.turn.start({ text: 'search the tests directory', turnId: 's1', agentId: 'a1' })
+  expect(box.last().prompt).toBe('fix the flaky board test')
+
+  // Kept through the heartbeat and the turn's end, and replaced by the next turn's.
+  await box.clock.advance(30_000)
+  expect(box.last().prompt).toBe('fix the flaky board test')
+  await $.turn.complete({ ...TURN_END, reason: 'answer' })
+  expect(box.last().prompt).toBe('fix the flaky board test')
+  await $.turn.start({ text: 'x'.repeat(500), turnId: 't2' })
+  expect(box.last().prompt).toBe(`${'x'.repeat(120)}…`)
 })
 
 test('a session that is not interactive writes nothing: one writer per box', async ($, on) => {
