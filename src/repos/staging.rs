@@ -342,6 +342,28 @@ pub fn discard_folder_upload(ticket: &str) {
     }
 }
 
+/// Forget an uploaded folder the add dialog has given up on: closed, cancelled, refused, or
+/// another folder chosen in its place (SKEIN-1690). Its files are removed at once rather than by
+/// [`sweep_folder_uploads`] a day later. Refused while the ticket is in hand ([`FolderHold`]): an
+/// add reading it, or a file of it still arriving, is not pulled from under. A ticket with
+/// nothing uploaded is forgotten all the same, which is nothing to do.
+pub fn forget_folder_upload(ticket: &str) -> Result<(), String> {
+    let dir = folder_upload_dir(ticket)?;
+    let mut all = tickets();
+    if all.in_use.contains_key(&dir) {
+        return Err(
+            "this folder is still being used: a repo is being added from it, or a file of it is \
+             still arriving. Nothing was removed; it is removed when the add ends, or a day after \
+             its last file if no repo is made from it."
+                .to_string(),
+        );
+    }
+    remove_whatever(&dir);
+    remove_whatever(&folder_parts_dir(ticket));
+    all.held.remove(&dir);
+    Ok(())
+}
+
 /// Remove every upload nothing was added from within [`FOLDER_UPLOAD_KEPT`] of its last file
 /// arriving: a dialog closed part-way, or a folder chosen and then another. Each removal is
 /// said, for the server's log. A ticket in hand ([`FolderHold`]) is never touched, whatever its
@@ -682,6 +704,60 @@ mod tests {
         assert_eq!(files_under(&root), Vec::<String>::new());
         // What was counted for a removed ticket went with it: the name starts again from none.
         assert_eq!(take("left", "again.txt", b"xy"), Ok(2));
+    }
+
+    /// **A ticket the dialog gives up on is removed at once, unless it is in hand** (SKEIN-1690).
+    ///
+    /// Planted and watched to fail it, one at a time: `forget_folder_upload` without its look at
+    /// `in_use` (the add reading it, and the file arriving), and without its removal of the
+    /// ticket's `.parts-` directory (the cut-short file left behind).
+    #[test]
+    fn a_ticket_given_up_is_removed_at_once_unless_it_is_in_hand() {
+        let _g = env_lock();
+        let (home, _env) = home();
+        let root = home.join("repo-folders");
+        take("given-up", "src/a.txt", b"x").unwrap();
+        take("reading", "b.txt", b"x").unwrap();
+        let reading = hold_folder_upload("reading").unwrap();
+        let mut arriving = begin_folder_upload("arriving", "c.txt").unwrap();
+        arriving.write(b"half").unwrap();
+
+        assert_eq!(forget_folder_upload("given-up"), Ok(()));
+        assert!(!root.join("given-up").exists() && !root.join(".parts-given-up").exists());
+        // What was counted went with it: the name starts again from none.
+        assert_eq!(take("given-up", "again.txt", b"xy"), Ok(2));
+
+        let why = forget_folder_upload("reading").unwrap_err();
+        assert!(
+            why.contains("still being used") && why.contains("Nothing was removed"),
+            "{why}"
+        );
+        assert!(
+            root.join("reading/b.txt").is_file(),
+            "a ticket an add reads was removed"
+        );
+        let why = forget_folder_upload("arriving").unwrap_err();
+        assert!(why.contains("still being used"), "{why}");
+        assert!(
+            root.join(".parts-arriving").is_dir(),
+            "a file still arriving was removed"
+        );
+
+        drop(reading);
+        drop(arriving);
+        // A file cut short by a server stopped under it is left in `.parts-`, with no hold.
+        take("cut", "whole.txt", b"x").unwrap();
+        fs::write(root.join(".parts-cut/7-0"), b"half").unwrap();
+        for ticket in ["reading", "arriving", "cut"] {
+            assert_eq!(forget_folder_upload(ticket), Ok(()), "{ticket}");
+        }
+        assert_eq!(
+            files_under(&root),
+            Vec::<String>::new(),
+            "a ticket forgotten left bytes behind"
+        );
+        assert!(forget_folder_upload("../x").is_err());
+        assert_eq!(forget_folder_upload("never-sent"), Ok(()));
     }
 
     /// **The add dialog's two limits are the server's**: it refuses a folder before sending any

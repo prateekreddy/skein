@@ -41,8 +41,18 @@ async function openAddRepo(mode = "github") {
   renderAddRepo();
   loadArListing();
 }
+// A folder sent, or part-sent, that no repo was made from: forgotten by the server at once rather
+// than a day later (SKEIN-1690). The server keeps it while an add reads it and says so; that
+// refusal is not shown, since the 24-hour sweep still removes it.
+function arForgetFolder() {
+  const ticket = AR.local.ticket;
+  if (!ticket || AR.added) return;
+  AR.local.ticket = "";
+  fetch(`/api/repo-folders/${encodeURIComponent(ticket)}`, { method: "DELETE" }).catch(() => {});
+}
 function closeAddRepo() {
   if (AR.busy) return;
+  arForgetFolder();
   AR.open = false;
   arEl.hidden = true;
   arEl.innerHTML = "";
@@ -320,6 +330,7 @@ arEl.addEventListener("change", e => {
   else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; renderAddRepo(); }
   // A folder picked: what will be sent, and a new ticket, since it may not be the folder sent before.
   else if (e.target.id === "arfolder") {
+    arForgetFolder();
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
     renderAddRepo();
   }

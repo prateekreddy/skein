@@ -804,3 +804,88 @@ fn an_uploaded_folder_keeps_its_scripts_is_refused_past_its_limit_and_is_swept_w
         "the uploaded files were kept after the repo was made from them"
     );
 }
+
+/// **A folder the add dialog gives up on is removed by the server at once, unless a file of it is
+/// still arriving** (SKEIN-1690): `DELETE /api/repo-folders/:ticket`.
+///
+/// Planted and watched to fail it, one at a time: the route without its `.delete` (405, the
+/// removal), and `forget_folder_upload` without its look at `in_use` (the file still arriving).
+#[test]
+fn a_folder_given_up_on_is_removed_at_once_but_not_while_a_file_of_it_arrives() {
+    let home = token_home("folderforget");
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", home.to_path_buf().join("registry.json"))
+            .env_remove("SKEIN_SHARED")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let folders = home.to_path_buf().join("repo-folders");
+    let delete = |ticket: &str| {
+        let raw = format!(
+            "DELETE /api/repo-folders/{ticket} HTTP/1.1\r\nHost: {addr}\r\n\
+             Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\r\n"
+        );
+        send(&addr, &format!("DELETE {ticket}"), raw.as_bytes())
+    };
+
+    let (code, said) = http_post(
+        &addr,
+        "/api/repo-folders/left",
+        "x-skein-name: src%2Fa.txt\r\n",
+        b"sent before the dialog was closed\n",
+    );
+    assert_eq!(code, 200, "{said}");
+    assert!(folders.join("left/src/a.txt").is_file());
+    let (code, said) = delete("left");
+    assert_eq!(code, 200, "a folder given up on was not forgotten: {said}");
+    assert!(
+        !folders.join("left").exists() && !folders.join(".parts-left").exists(),
+        "the folder given up on is still on the server"
+    );
+
+    // A file of it still arriving: its headers and half its bytes sent, the rest held back.
+    let mut arriving = TcpStream::connect(&addr).unwrap();
+    arriving
+        .write_all(
+            format!(
+                "POST /api/repo-folders/busy HTTP/1.1\r\nHost: {addr}\r\n\
+                 Authorization: Bearer {API_TOKEN}\r\nConnection: close\r\n\
+                 x-skein-name: big.bin\r\nContent-Length: 1000\r\n\r\nhalf"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let began = Instant::now();
+    while !folders.join(".parts-busy").is_dir() && began.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        folders.join(".parts-busy").is_dir(),
+        "the arriving file never began, so nothing here is in hand"
+    );
+    let (code, why) = delete("busy");
+    assert_eq!(
+        code, 409,
+        "a folder with a file arriving was not kept: {why}"
+    );
+    assert!(
+        why.contains("still being used") && why.contains("Nothing was removed"),
+        "{why}"
+    );
+    assert!(
+        folders.join(".parts-busy").is_dir(),
+        "the arriving file was removed"
+    );
+    drop(arriving);
+
+    let (code, _) = delete("..");
+    assert_ne!(
+        code, 200,
+        "a ticket that is not a name was answered as forgotten"
+    );
+}

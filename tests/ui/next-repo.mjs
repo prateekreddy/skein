@@ -36,6 +36,10 @@
 //   is executable in the repo's first commit, and the dialog says which files are".
 // - `addRepoFolderProblem` answering "" for any folder: "a folder larger than skein takes is
 //   refused in the dialog with the limit, and none of it is sent".
+// - repo-add.js's `arForgetFolder` sending nothing: both "a folder part-sent and then …" checks;
+//   its call in the `change` handler removed: "… another chosen is removed from the server at
+//   once"; its call in `closeAddRepo` removed: "… the dialog closed is removed from the server at
+//   once".
 // - repo.js drawing the identity row for every repo: "its page says it lives only on this machine,
 //   asks for no identity, and Remove says its master copy stays".
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
@@ -184,10 +188,14 @@ await page.route("**/api/repos", async route => {
   route.fulfill(json({ repo: { id, source: body.source }, warning: "", slug: "", token_note: "" }));
 });
 // A folder's files, on their way to the real server: which went, and under which ticket.
+// `refuseFolderFile` names one file the server is made to refuse, so an upload stops part-way.
 const folderSends = [];
+let refuseFolderFile = "";
 await page.route("**/api/repo-folders/*", route => {
   const req = route.request();
-  folderSends.push({ ticket: decodeURIComponent(new URL(req.url()).pathname.split("/")[3]), name: decodeURIComponent(req.headers()["x-skein-name"] || ""), method: req.method() });
+  const sent = { ticket: decodeURIComponent(new URL(req.url()).pathname.split("/")[3]), name: decodeURIComponent(req.headers()["x-skein-name"] || ""), method: req.method() };
+  folderSends.push(sent);
+  if (sent.method === "POST" && sent.name === refuseFolderFile) return route.fulfill({ status: 400, contentType: "text/plain", body: "refused here, to stop the upload part-way" });
   route.continue();
 });
 await page.route("**/api/repos/*/box-name", route => {
@@ -486,6 +494,48 @@ await check("a folder larger than skein takes is refused in the dialog with the 
   if (!(await until(async () => !(await visible("#arfolderbig")) && !(await page.locator("#argo").isDisabled())))) throw new Error("a folder that fits did not arm Add");
   await page.keyboard.press("Escape");
   if (!(await until(async () => !(await visible("#addrepo .rpcard"))))) throw new Error("Escape did not close the dialog");
+});
+// A folder part-sent, then given up on: what was sent is gone from the server at once (SKEIN-1690).
+const partSent = async name => {
+  const picked = path.join(root, "pick", name);
+  fs.mkdirSync(picked, { recursive: true });
+  for (const f of ["a.txt", "b.txt", "c.txt"]) fs.writeFileSync(path.join(picked, f), `${f}\n`);
+  refuseFolderFile = "b.txt";
+  const from = folderSends.length;
+  await page.locator("#arfolder").setInputFiles(picked);
+  if (!(await until(async () => (await text("#arfoldersays")).startsWith("3 files")))) throw new Error(`the folder reads ${JSON.stringify(await text("#arfoldersays"))}`);
+  await page.locator("#argo").click();
+  // Waited for past the refused file, since a failure drawn before this one would read the same.
+  const stopped = async () => folderSends.slice(from).some(f => f.name === "b.txt") && !(await page.locator("#argo").isDisabled())
+    && (await page.locator('#addrepo .arstep.failed[data-step="upload"]').count()) === 1;
+  if (!(await until(stopped))) throw new Error(`the upload did not stop: ${await text("#addrepo .arside").catch(() => "")}`);
+  refuseFolderFile = "";
+  const ticket = folderSends[from].ticket;
+  if (!fs.existsSync(path.join(home, "repo-folders", ticket, "a.txt"))) throw new Error("the file sent before the refusal is not on the server, so nothing here tests its removal");
+  return { ticket, from };
+};
+const forgotten = async ({ ticket, from }) => {
+  if (!(await until(() => !fs.existsSync(path.join(home, "repo-folders", ticket))))) throw new Error(`the part-sent folder ${ticket} is still on the server`);
+  if (!folderSends.slice(from).some(f => f.method === "DELETE" && f.ticket === ticket)) throw new Error(`no DELETE was sent for ${ticket}: ${JSON.stringify(folderSends.slice(from))}`);
+};
+await check("a folder part-sent and then another chosen is removed from the server at once", async () => {
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  await page.locator("#arlname").fill("halfway");
+  await page.locator('#arstart [data-arstart="folder"]').click();
+  const sent = await partSent("halfway-one");
+  const other = path.join(root, "pick", "halfway-two");
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(other, "z.txt"), "z\n");
+  await page.locator("#arfolder").setInputFiles(other);
+  await forgotten(sent);
+});
+await check("a folder part-sent and then the dialog closed is removed from the server at once", async () => {
+  const sent = await partSent("halfway-three");
+  await page.locator('#addrepo .rpcfoot [data-ar="close"]').click();
+  if (!(await until(async () => !(await visible("#addrepo .rpcard"))))) throw new Error("Cancel did not close the dialog");
+  await forgotten(sent);
+  if (fs.existsSync(path.join(home, "repos", "halfway"))) throw new Error("a repo was made from a folder given up on");
 });
 await check("its page says it lives only on this machine, asks for no identity, and Remove says its master copy stays", async () => {
   if (!(await until(async () => (await railHas('.rrepo[data-repo="notes"] .rn')) > 0))) throw new Error("the rail does not list notes");
