@@ -3,8 +3,8 @@
 use super::*;
 
 /// The launcher's GitHub block, lifted out of `box-session.sh`: from the `if` that decides a box
-/// is scoped to the first `fi` at column 0 after the gitconfig edit, which is the block's own
-/// (the shims it writes carry `fi`s of their own in their heredocs, before that point).
+/// is scoped to the first `fi` at column 0 outside a here-document, which is the block's own. The
+/// shims it writes are here-documents with `fi`s of their own at column 0.
 fn github_block() -> String {
     let src = fs::read_to_string(script("box-session.sh")).unwrap();
     let lines: Vec<&str> = src.lines().collect();
@@ -12,17 +12,24 @@ fn github_block() -> String {
         .iter()
         .position(|l| *l == r#"if [ "${SKEIN_GIT_SCOPE-repo}" != "fleet" ]; then"#)
         .expect("the launcher's GitHub block moved");
-    let helper = from
-        + lines[from..]
-            .iter()
-            .position(|l| *l == "  unset helper")
-            .expect("the GitHub block's gitconfig edit moved");
-    let to = helper
-        + lines[helper..]
-            .iter()
-            .position(|l| *l == "fi")
-            .expect("the GitHub block has no end");
-    lines[from..=to].join("\n")
+    let mut heredoc: Option<String> = None;
+    let mut to = None;
+    for (i, line) in lines.iter().enumerate().skip(from + 1) {
+        match &heredoc {
+            Some(end) if line.trim() == end => heredoc = None,
+            Some(_) => {}
+            None if *line == "fi" => {
+                to = Some(i);
+                break;
+            }
+            None => {
+                if let Some((_, rest)) = line.split_once("<<'") {
+                    heredoc = rest.split('\'').next().map(str::to_string);
+                }
+            }
+        }
+    }
+    lines[from..=to.expect("the GitHub block has no end")].join("\n")
 }
 
 /// **A scoped box cannot reach the forwarded ssh-agent; a `fleet`-scoped one still can** (plan
