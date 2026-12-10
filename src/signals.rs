@@ -242,6 +242,10 @@ pub struct EngineSignal {
     /// Why the last turn ended: `answer`, `aborted`, `refusal` or `error`.
     #[serde(default)]
     pub stop: String,
+    /// The engine's session id: which session is the one beating. A permission prompt that session
+    /// did not file is a dead session's, and is not offered (`permask::list`).
+    #[serde(default)]
+    pub session: String,
 }
 
 /// The line a row says for a turn the engine says ended the way the person must read about:

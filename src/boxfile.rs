@@ -163,6 +163,36 @@ pub fn drop_box(root: &Path, flat: bool, cap: u64) -> Vec<Dropped> {
     out
 }
 
+/// [`drop_box`], one directory down: every `*.json` file in `<root>/<box>/<sub>/`, by the same
+/// rules. For a queue that keeps a second kind of request beside its own in each box's drop-box,
+/// as the asks queue keeps a box's permission prompts (`crate::permask`), so the box's own
+/// directory still says who filed it. `sub` is opened through the box's held directory, as a
+/// [`Dir`], so a `sub` the box replaced with a link is not walked into.
+pub fn drop_box_in(root: &Path, sub: &str, cap: u64) -> Vec<Dropped> {
+    let Ok(queue) = Dir::open(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for name in box_dirs(&queue) {
+        let Ok(held) = Dir::open(&queue.path(&name)) else {
+            continue;
+        };
+        let Ok(inner) = Dir::open(&held.path(sub)) else {
+            continue;
+        };
+        for file in names(&inner) {
+            if let Some(text) = read_named(&inner, &file, cap) {
+                out.push(Dropped {
+                    box_name: name.clone(),
+                    name: file,
+                    text,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// [`drop_box`], as the JSON objects its files hold, each stamped `"box"` with the directory it
 /// was found in, overwriting whatever the file said. This is the shape the three queues' `jq`
 /// listings printed, so their parsers take it unchanged.

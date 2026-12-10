@@ -53,6 +53,7 @@ pub mod machine;
 pub mod mailbox;
 pub mod moduledocs;
 pub mod operation;
+pub mod permask;
 pub mod place;
 pub mod probes;
 pub mod prq;
