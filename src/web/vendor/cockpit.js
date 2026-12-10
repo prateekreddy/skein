@@ -2752,7 +2752,9 @@ function paletteMatches(commands, q) {
 //   * every stopped box, whatever its repo, sits in one folded line at the end;
 //   * a person's own click on a repo or on the stopped line overrides the rule for that line;
 //   * a filter shows every match unfolded, the stopped ones too, because a search that answers
-//     "it is in there somewhere, folded" has not answered.
+//     "it is in there somewhere, folded" has not answered;
+//   * an archived repo (SKEIN-1657) is not in the rail at all, nor are its boxes, filter or no
+//     filter: only its name, in one line of archived repos at the very end, to reach its page.
 //
 // Leaf functions only, like every module here (cockpit/build.mjs concatenates them and refuses an
 // import): `groupOf` from groups.mjs is the caller's to pass, so the page and the tests use the one
@@ -2806,19 +2808,22 @@ function railMatches(box, filter) {
 // clicked, `{ [repo or RAIL_STOPPED]: true (folded) | false (unfolded) }`. `engineState` is
 // boxview.mjs's `boxEngineState`, the caller's to pass like `groupOf`, and gives a starting, failed
 // or quiet box its note ("step 3 of 7", "failed", "quiet 4 min"); `now` is what the quiet one is aged
-// against, in milliseconds since the epoch.
+// against, in milliseconds since the epoch. `archived` is the archived repos' ids: they and their
+// boxes are left out, and come back as `archived`, sorted.
 //
-// Returns `{ repos, stopped }`:
+// Returns `{ repos, stopped, archived }`:
 //   repos:   [{ repo, folded, running, dot, boxes: [{ name, state, dot, note, open, branch }] }],
 //            the open ones first and the folded ones after, each part in repo-name order;
 //   stopped: { folded, boxes: [...] } — `boxes` is every stopped box, folded or not.
-function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
+function railTree(boxes, { repos = [], archived = [], open = [], folds = {}, filter = "", groupOf, engineState, now = 0 } = {}) {
   const tabbed = new Set(open);
   const filtering = !!String(filter || "").trim();
+  const away = new Set(archived);
   const byRepo = new Map();
-  for (const id of repos) byRepo.set(id, []);
+  for (const id of repos) if (!away.has(id)) byRepo.set(id, []);
   const stopped = [];
   for (const b of boxes || []) {
+    if (away.has(b.repo || "")) continue;
     if (!railMatches(b, filter)) continue;
     const e = engineState ? engineState(b, now) : null;
     const row = {
@@ -2848,7 +2853,7 @@ function railTree(boxes, { repos = [], open = [], folds = {}, filter = "", group
   ];
   stopped.sort(byName);
   const stoppedFolded = filtering ? false : RAIL_STOPPED in folds ? !!folds[RAIL_STOPPED] : true;
-  return { repos: repoLines, stopped: { folded: stoppedFolded, boxes: stopped } };
+  return { repos: repoLines, stopped: { folded: stoppedFolded, boxes: stopped }, archived: [...away].sort() };
 }
 
 // What a folded repo's line says on its right.
@@ -2961,6 +2966,26 @@ function repoRemoval(id, rows, losses = {}, { github = true } = {}) {
 // checks it (`removal_refused`), spaces around it forgiven as there.
 function repoRemoveArmed(id, typed) {
   return !!id && String(typed || "").trim() === id;
+}
+
+// Archive's row on the page (SKEIN-1657), from the repo's record and its box rows: what it does
+// before it is pressed, and once archived, how to bring the repo back. The safe step beside Remove,
+// so it deletes nothing and says so; `running` is how many boxes it would stop.
+function repoArchive(rec, rows) {
+  const running = (rows || []).filter(r => r.running).length;
+  if (rec && rec.archived) {
+    return {
+      archived: true,
+      button: "Unarchive",
+      says: "Archived: its boxes are stopped and none can start. Unarchive lets them start again; it starts none.",
+    };
+  }
+  const stops = running ? `Stops its ${repoCount(running, "running box", "running boxes")} and keeps` : "Keeps";
+  return {
+    archived: false,
+    button: "Archive",
+    says: `${stops} everything: boxes, branches, conversations, mirror and store. No box starts until it is unarchived.`,
+  };
 }
 
 // ── saved.mjs ──

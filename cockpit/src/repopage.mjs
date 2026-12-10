@@ -95,3 +95,23 @@ export function repoRemoval(id, rows, losses = {}, { github = true } = {}) {
 export function repoRemoveArmed(id, typed) {
   return !!id && String(typed || "").trim() === id;
 }
+
+// Archive's row on the page (SKEIN-1657), from the repo's record and its box rows: what it does
+// before it is pressed, and once archived, how to bring the repo back. The safe step beside Remove,
+// so it deletes nothing and says so; `running` is how many boxes it would stop.
+export function repoArchive(rec, rows) {
+  const running = (rows || []).filter(r => r.running).length;
+  if (rec && rec.archived) {
+    return {
+      archived: true,
+      button: "Unarchive",
+      says: "Archived: its boxes are stopped and none can start. Unarchive lets them start again; it starts none.",
+    };
+  }
+  const stops = running ? `Stops its ${repoCount(running, "running box", "running boxes")} and keeps` : "Keeps";
+  return {
+    archived: false,
+    button: "Archive",
+    says: `${stops} everything: boxes, branches, conversations, mirror and store. No box starts until it is unarchived.`,
+  };
+}

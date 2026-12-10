@@ -1027,6 +1027,8 @@ fn start_box_inner(
     // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
     // already knows about its NAME, so the refusal costs nothing and leaves nothing half-made.
     refuse_if_uncovered(name)?;
+    // And on the repo it is started from, read as the registry has it now (SKEIN-1657).
+    crate::repos::refuse_if_archived(&repo.id, name)?;
     // The repo this box is started from, frozen the first time it is started (rebuild 0.3). A box
     // the create route admitted already has it; one made with `skein start` alone, or made before
     // the record existed, gets the answer it is starting under — the prefix rule's — so a repo with
@@ -1417,6 +1419,10 @@ pub fn ensure_box_session(name: &str) -> Result<(), String> {
     // that cycled — and re-launching it here would rebuild the uncovered namespace without anybody
     // having asked for one.
     refuse_if_uncovered(name)?;
+    // And an archived repo's box stays stopped however it is reached (SKEIN-1657).
+    if let Some(repo) = repo_for_box(name) {
+        crate::repos::refuse_if_archived(&repo.id, name)?;
+    }
     if let Err(e) = install_launcher(&record.sandbox) {
         eprintln!("skein: could not refresh the launcher in {} ({e}); {name} starts with whichever copy is already there", record.sandbox);
     }

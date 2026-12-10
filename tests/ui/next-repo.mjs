@@ -238,6 +238,27 @@ await check("changing the kinds saves them alone and offers a restart for each r
   if (!(await until(async () => (await text('#repopage [data-said="kinds"]')).includes("restarted")))) throw new Error("it does not say the box restarted");
 });
 
+console.log("\narchiving it");
+const railHas = sel => page.locator(`#railbody ${sel}`).count();
+await check("Archive says it keeps everything, the server records it, and the rail leaves the repo and its boxes out", async () => {
+  if (!(await text("#rparchivesays")).includes("keeps everything")) throw new Error(`Archive says ${JSON.stringify(await text("#rparchivesays"))}`);
+  await page.locator("#rparchive").click();
+  if (!(await until(async () => (await text('#repopage [data-said="archive"]')).startsWith("Archived.")))) throw new Error(`it says ${JSON.stringify(await text('#repopage [data-said="archive"]'))}`);
+  const rec = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "alpha"));
+  if (!rec || rec.archived !== true) throw new Error(`the server has ${JSON.stringify(rec)}`);
+  if (!(await until(async () => !(await railHas('.rrepo[data-repo="alpha"]')) && (await railHas("[data-archived]")) > 0))) throw new Error("the rail still lists alpha, or has no archived line");
+  if (await railHas(`[data-box="${BOX}"]`)) throw new Error("the rail still lists an archived repo's box");
+  if (await page.locator("#rpnew").count()) throw new Error("New box is offered on an archived repo");
+  if (await text("#rparchive") !== "Unarchive") throw new Error(`the button reads ${await text("#rparchive")}`);
+});
+await check("Unarchive brings the repo back to the rail", async () => {
+  await page.locator("#rparchive").click();
+  if (!(await until(async () => (await text('#repopage [data-said="archive"]')).startsWith("Unarchived.")))) throw new Error(`it says ${JSON.stringify(await text('#repopage [data-said="archive"]'))}`);
+  const rec = await page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "alpha"));
+  if (!rec || rec.archived) throw new Error(`the server has ${JSON.stringify(rec)}`);
+  if (!(await until(async () => (await railHas('.rrepo[data-repo="alpha"]')) > 0))) throw new Error("alpha did not come back to the rail");
+});
+
 console.log("\nremoving it");
 await check("Remove says what it deletes and what each box would lose before it asks for the name", async () => {
   await page.locator("#rprm").click();
@@ -250,6 +271,7 @@ await check("Remove says what it deletes and what each box would lose before it 
   if (!(await visible(`#rprmbox [data-push="${BOX}"]`))) throw new Error("no Push branch for the running box with work");
   if (await page.locator('#rprmbox [data-push="alpha-old"]').count()) throw new Error("Push branch offered for a stopped box with nothing to push");
   if (await text("#rprmgo") !== "Remove alpha and its 2 boxes") throw new Error(`the button reads ${await text("#rprmgo")}`);
+  if (!(await visible('#rprmbox [data-rm="archive"]'))) throw new Error("Remove does not offer Archive instead");
 });
 await check("Remove is armed only by the repo's name typed", async () => {
   if (!(await page.locator("#rprmgo").isDisabled())) throw new Error("armed with nothing typed");

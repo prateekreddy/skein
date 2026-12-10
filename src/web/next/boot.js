@@ -31,6 +31,7 @@ async function loadRepos() {
     const repos = await readJson("/api/repos");
     if (Array.isArray(repos)) {
       NX.repos = repos.map(r => r.id).filter(Boolean);
+      NX.archived = repos.filter(r => r.archived).map(r => r.id);
       NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
       renderRail();
     }
