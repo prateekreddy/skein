@@ -649,22 +649,22 @@ fn resize_fleet_inner(
     })?;
     let run = format!("resize-{}", Utc::now().format("%Y%m%dT%H%M%SZ"));
     for (name, _) in &boxes {
-        // The repo and the branch are not needed to *save* the box — the archive is the whole box —
-        // and nothing here starts anything again. They are checked because they are what says where
-        // a saved box came FROM: a box belonging to no registered repo, or on no recorded branch, is
-        // one nobody can be told how to put back, and an archive nobody can act on is not a save.
-        // Asked for every box before the first byte is written, because discovering it per box would
-        // leave a fleet half saved.
+        // The repo is not needed to *save* the box — the archive is the whole box — and nothing
+        // here starts anything again. It is checked because it is what says where a saved box came
+        // FROM: a box belonging to no registered repo is one nobody can be told how to put back, and
+        // an archive nobody can act on is not a save. Asked for every box before the first byte is
+        // written, because discovering it per box would leave a fleet half saved.
+        //
+        // **Not the branch**, which this used to refuse on too. The archive carries the box's tree,
+        // checkout and all, and a start of a box that has a tree keeps it and checks nothing out
+        // (`has_tree` in `fleet::start`), so the branch was never what brings a resized box back. The
+        // refusal was unreachable while `repos::branch_of` read a branch out of every box's name;
+        // with that gone (SKEIN-1649) it would have refused every box still on its repo's base
+        // branch, which is every box nobody has checked a branch out in yet.
         if repo_for_box(name).is_none() {
             return Err(format!(
                 "box {name} belongs to no registered repo, so nothing could say where its work \
                  came from or put it back — resize aborted with the sandbox untouched"
-            ));
-        }
-        if branch_of(name).unwrap_or_default().trim().is_empty() {
-            return Err(format!(
-                "box {name} has no recorded branch to come back on — resize aborted with the \
-                 sandbox untouched"
             ));
         }
         archive_box(&fleet, name, &run)

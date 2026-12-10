@@ -375,6 +375,11 @@ pub struct Tested {
     /// another, or none, is from before the pin it would be tested with now, and is tested again.
     #[serde(default)]
     pub typescript: Option<String>,
+    /// The skein plugin the mod's check ran against, as [`plugin_build`] names it, for a
+    /// claude-code entry. A pass against another plugin says nothing about the one boxes are given
+    /// now, so the entry is tested again and is not rolled out until it passes (SKEIN-1617).
+    #[serde(default)]
+    pub plugin: Option<String>,
 }
 
 /// skein's record of rollouts and tests: on the host, with skein's other declared state, never in a
@@ -411,10 +416,13 @@ fn update_rollouts<R>(f: impl FnOnce(&mut Rollouts) -> Result<R, String>) -> Res
     crate::util::update_json(&rollouts_path(), f)
 }
 
-/// Make `entry` the version every box of `component` starts on from now. The owner's press.
+/// Make `entry` the version every box of `component` starts on from now: the owner's press for a
+/// Rust toolchain, and for Claude Code what [`roll_forward`] does on its own (SKEIN-1617).
 ///
-/// Refused unless the entry is published, is of that component, and, for a CLI, passed its tests.
-/// A running box is not touched: it shows "restart to apply" and moves when it is idle.
+/// Refused unless the entry is published, is of that component, and, for a CLI, passes its tests
+/// now ([`passes_now`]); for Claude Code, also unless it is at or above the floor in
+/// `src/claude-code.version`. A running box is not touched: it shows "restart to apply" and moves
+/// when it is idle.
 pub fn rollout(component: &str, entry: &str) -> Result<Rolled, String> {
     let kind = kind_of(component).ok_or_else(|| format!("{component:?} is not a component"))?;
     if !depot::is_published(kind, entry) {
@@ -424,21 +432,21 @@ pub fn rollout(component: &str, entry: &str) -> Result<Rolled, String> {
         if cli.runtime != component {
             return Err(format!("{entry} is not a version of {component}"));
         }
-        if let Some(pin) = pinned(component).filter(|p| *p != version) {
+        if let Some(pin) = pinned(component).filter(|p| !at_or_above(version, p)) {
             return Err(format!(
-                "skein's mod is checked against {component} {pin}, so only {component}@{pin} can \
-                 be rolled out. To move to {version}, change src/claude-code.version in a \
-                 reviewed commit; its CI checks the mod against {version} first."
+                "{component} {pin} is the oldest version skein's mod is checked against in CI, so \
+                 {version} cannot be rolled out. The floor is src/claude-code.version, moved by a \
+                 reviewed commit."
             ));
         }
     } else if component != RUST {
         return Err(format!("{entry} is not a version of {component}"));
     }
     update_rollouts(|r| {
-        if kind.name == AGENT_CLI.name && !r.tested.get(entry).is_some_and(|t| t.ok) {
+        if kind.name == AGENT_CLI.name && !passes_now(&r.tested, entry) {
             return Err(format!(
-                "{entry} has not passed its tests, so it cannot be rolled out. Run its tests \
-                 first."
+                "{entry} has not passed its tests against the skein that runs now, so it cannot \
+                 be rolled out. Run its tests first."
             ));
         }
         let was = r.current.get(component).map(|c| c.entry.clone());
@@ -817,9 +825,114 @@ pub fn typescript_entry() -> String {
     format!("typescript@{}", TYPESCRIPT_PIN.trim())
 }
 
-/// The version `runtime` is pinned to, when it is: claude-code is.
+/// The floor of `runtime`, when it has one: claude-code does. `src/claude-code.version` is the
+/// oldest version the fleet may run, the one CI checks the mod against; any newer version that
+/// passes the fleet's own check of the mod rolls out without a press (SKEIN-1617, the owner's
+/// decision A9 of 2026-12-09, option (a) of plan 4.4).
 pub fn pinned(runtime: &str) -> Option<&'static str> {
     (runtime == "claude").then(|| CLAUDE_CODE_PIN.trim())
+}
+
+/// A plain `major.minor.patch` as numbers, for ordering. `None` for anything
+/// [`version_is_nameable`] refuses.
+fn version_order(v: &str) -> Option<(u32, u32, u32)> {
+    if !version_is_nameable(v) {
+        return None;
+    }
+    let mut n = v.split('.').map(|p| p.parse::<u32>().ok());
+    Some((n.next()??, n.next()??, n.next()??))
+}
+
+/// Is `v` the floor `floor` or newer? A version that cannot be ordered is not.
+fn at_or_above(v: &str, floor: &str) -> bool {
+    matches!((version_order(v), version_order(floor)), (Some(a), Some(b)) if a >= b)
+}
+
+/// **The skein plugin this build hands every box**, named by the SHA-256 of its files
+/// (`runtime::PLUGIN_FILES`, path and content). A claude-code entry's pass is a pass of this plugin
+/// only: a skein upgrade that changes the plugin makes every record from before it stale.
+pub fn plugin_build() -> String {
+    let mut h = crate::util::Sha256::new();
+    for (rel, body) in crate::runtime::PLUGIN_FILES {
+        h.update(rel.as_bytes());
+        h.update(&[0]);
+        h.update(body.as_bytes());
+        h.update(&[0]);
+    }
+    h.finish()[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Does `entry`'s record say it passed, **against what a test of it would use now**: for
+/// claude-code, the pinned TypeScript and this build's plugin. A pass from before either moved is
+/// not a pass.
+pub fn passes_now(tested: &BTreeMap<String, Tested>, entry: &str) -> bool {
+    let Some(t) = tested.get(entry).filter(|t| t.ok) else {
+        return false;
+    };
+    match cli_entry_parts(entry) {
+        Some((cli, _)) if cli.runtime == "claude" => {
+            t.typescript == typescript_for(cli) && t.plugin.as_deref() == Some(&plugin_build())
+        }
+        _ => true,
+    }
+}
+
+/// Does `entry` need testing: it has no record, or one made against a TypeScript or plugin other
+/// than a test would use now. A claude-code entry below the floor is never tested, since it can
+/// never be rolled out.
+fn needs_test(tested: &BTreeMap<String, Tested>, entry: &str) -> bool {
+    let Some((cli, version)) = cli_entry_parts(entry) else {
+        return false;
+    };
+    if pinned(cli.runtime).is_some_and(|floor| !at_or_above(version, floor)) {
+        return false;
+    }
+    match tested.get(entry) {
+        None => true,
+        Some(t) => {
+            t.typescript != typescript_for(cli)
+                || (cli.runtime == "claude" && t.plugin.as_deref() != Some(&plugin_build()))
+        }
+    }
+}
+
+/// **The Claude Code version every box should be on**: the newest published entry at or above the
+/// floor that [`passes_now`]. `None` when none does; then nothing moves.
+pub fn candidate(tested: &BTreeMap<String, Tested>, published: &[String]) -> Option<String> {
+    let floor = pinned("claude")?;
+    published
+        .iter()
+        .filter_map(|e| match cli_entry_parts(e) {
+            Some((cli, v)) if cli.runtime == "claude" && at_or_above(v, floor) => {
+                Some((version_order(v)?, e))
+            }
+            _ => None,
+        })
+        .filter(|(_, e)| passes_now(tested, e))
+        .max()
+        .map(|(_, e)| e.clone())
+}
+
+/// **The rollout without a press** (SKEIN-1617): make [`candidate`] the current Claude Code when it
+/// is not already. Each running box then moves onto it at its own idle moment
+/// ([`restart_onto_rollouts`]). Returns a line for the server's log when it did something.
+pub fn roll_forward() -> Option<String> {
+    let r = rollouts();
+    let current = r.current.get("claude").map(|c| c.entry.clone());
+    let Some(next) = candidate(&r.tested, &depot::published(&AGENT_CLI)) else {
+        return current.map(|c| {
+            format!("no Claude Code version passes skein's test of its mod now; boxes stay on {c}")
+        });
+    };
+    if current.as_deref() == Some(next.as_str()) {
+        return None;
+    }
+    Some(match rollout("claude", &next) {
+        Ok(_) => format!(
+            "rolled out {next}: it passed skein's test of its mod; each box moves when it is idle"
+        ),
+        Err(e) => format!("could not roll out {next}: {e}"),
+    })
 }
 
 /// A check run against a CLI entry before it may be rolled out.
@@ -951,11 +1064,13 @@ pub fn test_cli(sandbox: &str, entry: &str) -> Result<Tested, String> {
     }
     let ts_dir = depot::kind_dir(&TYPESCRIPT).join(typescript.as_deref().unwrap_or_default());
     let dir = depot::kind_dir(&AGENT_CLI).join(entry);
+    let plugin = (cli.runtime == "claude").then(plugin_build);
     let mut tested = Tested {
         ok: true,
         at: chrono::Utc::now().timestamp(),
         checks: Vec::new(),
         typescript,
+        plugin,
     };
     if let Err(why) = cli_entry_shape(&dir, cli) {
         tested.ok = false;
@@ -1051,10 +1166,10 @@ fn upstream_versions(sandbox: &str) -> BTreeMap<String, String> {
     found
 }
 
-/// **The automatic half of a CLI update** (the owner's decision 1): ask the registry, fill every
-/// newest version the depot lacks and the pinned TypeScript if it lacks that, and test every entry
-/// not yet tested ([`test_pass`]). Rolls nothing out.
-/// Returns a line for each thing it did, for the server's log.
+/// **A CLI update, start to finish** (the owner's decisions 1 and A9): ask the registry, fill each
+/// version [`fetched_versions`] names that the depot lacks and the pinned TypeScript if it lacks
+/// that, test every entry that needs it ([`test_pass`]), and roll out the newest Claude Code that
+/// passes ([`roll_forward`]). Returns a line for each thing it did, for the server's log.
 pub fn watch_pass(sandbox: &str) -> Vec<String> {
     let mut said = Vec::new();
     depot::sweep_staging(&AGENT_CLI);
@@ -1065,16 +1180,7 @@ pub fn watch_pass(sandbox: &str) -> Vec<String> {
         r.upstream.extend(upstream.clone());
         Ok(())
     });
-    // The version each CLI is fetched at: its pin when it has one (SKEIN-1380), npm's newest
-    // otherwise. A pinned CLI's newer releases are only shown.
-    let mut wanted: BTreeMap<String, String> = upstream.clone();
-    for c in CLIS {
-        if let Some(pin) = pinned(c.runtime) {
-            wanted.insert(c.runtime.to_string(), pin.to_string());
-        }
-    }
-    for (runtime, version) in &wanted {
-        let entry = format!("{runtime}@{version}");
+    for entry in fetched_versions(&upstream) {
         if depot::is_published(&AGENT_CLI, &entry) {
             continue;
         }
@@ -1099,22 +1205,40 @@ pub fn watch_pass(sandbox: &str) -> Vec<String> {
         }
     }
     said.extend(test_pass(sandbox));
+    said.extend(roll_forward());
     said
 }
 
-/// Test every published CLI entry that has no test record, or whose record is from a TypeScript
-/// other than the one it would be tested with now. Returns a line for each.
+/// The entries the watch fetches: for a CLI with a floor, the floor and npm's newest when it is
+/// newer; for any other, npm's newest. A release below the floor is never fetched.
+pub fn fetched_versions(upstream: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let mut wanted = BTreeSet::new();
+    for c in CLIS {
+        let newest = upstream.get(c.runtime);
+        match pinned(c.runtime) {
+            Some(floor) => {
+                wanted.insert(format!("{}@{floor}", c.runtime));
+                if let Some(v) = newest.filter(|v| at_or_above(v, floor)) {
+                    wanted.insert(format!("{}@{v}", c.runtime));
+                }
+            }
+            None => {
+                if let Some(v) = newest {
+                    wanted.insert(format!("{}@{v}", c.runtime));
+                }
+            }
+        }
+    }
+    wanted
+}
+
+/// Test every published CLI entry that [`needs_test`]: no record, or one from a TypeScript or a
+/// plugin other than the one it would be tested with now. Returns a line for each.
 pub fn test_pass(sandbox: &str) -> Vec<String> {
     let mut said = Vec::new();
     let tested = rollouts().tested;
     for entry in depot::published(&AGENT_CLI) {
-        let Some((cli, _)) = cli_entry_parts(&entry) else {
-            continue;
-        };
-        if tested
-            .get(&entry)
-            .is_some_and(|t| t.typescript == typescript_for(cli))
-        {
+        if !needs_test(&tested, &entry) {
             continue;
         }
         match test_cli(sandbox, &entry) {
@@ -1248,7 +1372,8 @@ pub struct ComponentView {
     pub previous: Option<String>,
     /// The newest version upstream, for a CLI.
     pub upstream: Option<String>,
-    /// The only version that can be rolled out, for a pinned CLI (`src/claude-code.version`).
+    /// The oldest version that can be rolled out, for a CLI with a floor
+    /// (`src/claude-code.version`).
     pub pinned: Option<String>,
     pub entries: Vec<EntryView>,
     /// Running boxes still on another entry, which move when they are idle.
@@ -1385,26 +1510,32 @@ pub struct BoxNow {
 #[derive(Debug, Default)]
 pub struct IdleMemory(std::sync::Mutex<BTreeMap<String, std::time::Instant>>);
 
-/// **The restart rule** (the owner's decision 2): a running box that is behind on a rolled-out
-/// version is restarted onto it when, and only when, it is idle (`fleet::idle`), at the moment of
+/// **The restart rule** (the owner's decisions 2 and A9): a running box that is behind on a
+/// rolled-out version is restarted onto it when, and only when, it is truly idle
+/// (`fleet::idle::truly`: its turn ended and nothing it asked of the owner waits), at the moment of
 /// the restart as well as before.
 ///
 /// A box that asked ([`restart_requested`]) is restarted at its first idle reading; one that did
-/// not, after [`IDLE_GRACE`] of continuous idleness. A box that is working, waiting on a person, or
-/// whose state skein cannot read is never restarted, and its idle stretch starts again.
+/// not, after [`IDLE_GRACE`] of continuous idleness. A box that is working, waiting on a person,
+/// waiting on an answer from the owner, or whose state or requests skein cannot read is never
+/// restarted, and its idle stretch starts again.
 ///
-/// `stale_of`, `idle_now` and `restart` are arguments so a test can stand in for the board and the
-/// box; the server hands it `why_cover_is_stale`, the board's state read again, and the whole-box
-/// restart (`skein restart`'s own path, then the agent reopened on its conversation). Returns what it did, for the server's log.
+/// `stale_of`, `idle_now`, `waits_on_owner` and `restart` are arguments so a test can stand in for
+/// the board and the box; the server hands it `why_cover_is_stale`, the board's state read again,
+/// `queue::waits_on_owner`, and the whole-box restart (`skein restart`'s own path, then the
+/// agent reopened on its conversation). `waits_on_owner` is read for a box only once it is behind
+/// and its turn is idle, and again at the moment of the restart. Returns what it did, for the
+/// server's log.
 pub fn restart_onto_rollouts(
     boxes: &[BoxNow],
     now: std::time::Instant,
     memory: &IdleMemory,
     stale_of: impl Fn(&str) -> Vec<&'static str>,
     idle_now: impl Fn(&str) -> super::idle::Idle,
+    waits_on_owner: impl Fn(&str) -> Result<bool, String>,
     restart: impl Fn(&str) -> Result<(), String>,
 ) -> Vec<String> {
-    use super::idle::Idle;
+    use super::idle::{truly, Idle};
     let mut said = Vec::new();
     let mut since = memory.0.lock().unwrap_or_else(|e| e.into_inner());
     since.retain(|n, _| boxes.iter().any(|b| &b.name == n));
@@ -1412,7 +1543,7 @@ pub fn restart_onto_rollouts(
         let behind = stale_of(&b.name)
             .into_iter()
             .any(|k| VERSION_KEYS.contains(&k));
-        if !behind || super::idle::idle(None, &b.state) != Idle::Idle {
+        if !behind || truly(None, &b.state, waits_on_owner(&b.name)) != Idle::Idle {
             since.remove(&b.name);
             continue;
         }
@@ -1423,7 +1554,7 @@ pub fn restart_onto_rollouts(
         }
         // Read again at the moment of the restart: the reading above is up to a minute old, and a
         // box that started working since is exactly the one this must not cut off.
-        if idle_now(&b.name) != Idle::Idle {
+        if idle_now(&b.name) != Idle::Idle || waits_on_owner(&b.name) != Ok(false) {
             since.remove(&b.name);
             continue;
         }
@@ -1895,12 +2026,31 @@ mod tests {
         depot::publish(&out, &depot::kind_dir(kind), &staged).unwrap();
     }
 
-    /// **A CLI is rolled out only once it has passed its tests, the version before it is kept as
-    /// the rollback, and a pinned CLI only at its pin.**
+    /// A record that passed against what a test would use now: the pinned TypeScript and this
+    /// build's plugin.
+    fn passing() -> Tested {
+        Tested {
+            ok: true,
+            typescript: Some(typescript_entry()),
+            plugin: Some(plugin_build()),
+            ..Default::default()
+        }
+    }
+
+    /// The version one patch above the floor.
+    fn above_floor() -> String {
+        let (a, b, c) = version_order(pinned("claude").unwrap()).unwrap();
+        format!("{a}.{b}.{}", c + 1)
+    }
+
+    /// **A CLI is rolled out only once it has passed its tests against the skein that runs now,
+    /// the version before it is kept as the rollback, and Claude Code never below its floor.**
     ///
     /// What would make it fail: `rollout` skipping the `tested` check (the untested entry rolls out),
-    /// not carrying `previous`, or not holding claude to `src/claude-code.version` (the tested
-    /// `claude@1.0.0` rolls out).
+    /// accepting a pass against another plugin (`stale` rolls out), not carrying `previous`, not
+    /// holding claude to the floor in `src/claude-code.version` (the tested `claude@1.0.0` rolls
+    /// out), or holding it to the pin exactly again (the passing version above the floor is
+    /// refused).
     #[test]
     fn an_untested_cli_is_not_rolled_out_and_the_last_one_is_kept() {
         let _g = env_lock();
@@ -1914,19 +2064,24 @@ mod tests {
         }
         let why = rollout("claude", &pin).expect_err("untested");
         assert!(why.contains("has not passed its tests"), "{why}");
+        let newer = format!("claude@{}", above_floor());
+        publish_fixture(&AGENT_CLI, &newer);
         update_rollouts(|r| {
             for e in ["claude@1.0.0", pin.as_str()] {
-                r.tested.insert(
-                    e.into(),
-                    Tested {
-                        ok: true,
-                        ..Default::default()
-                    },
-                );
+                r.tested.insert(e.into(), passing());
             }
+            r.tested.insert(
+                newer.clone(),
+                Tested {
+                    plugin: Some("another plugin".into()),
+                    ..passing()
+                },
+            );
             Ok(())
         })
         .unwrap();
+        let stale = rollout("claude", &newer).expect_err("passed against another plugin");
+        assert!(stale.contains("has not passed its tests"), "{stale}");
         // A runtime skein no longer manages cannot be rolled out, whatever the record says of it.
         assert!(rollout("codex", "codex@1.0.0").is_err());
         assert!(
@@ -1951,6 +2106,14 @@ mod tests {
         assert_eq!(rolled.previous.as_deref(), Some("claude@1.0.0"));
         let want = wanted_versions("web-main");
         assert_eq!(want.get("claude"), Some(&pin));
+        update_rollouts(|r| {
+            r.tested.insert(newer.clone(), passing());
+            Ok(())
+        })
+        .unwrap();
+        let rolled =
+            rollout("claude", &newer).expect("a passing version above the floor rolls out");
+        assert_eq!(rolled.previous.as_deref(), Some(pin.as_str()));
         depot::make_writable(&dir);
     }
 
@@ -2120,7 +2283,93 @@ mod tests {
     ///
     /// What would make it fail: dropping the idle check (the working box restarts); dropping the
     /// re-read at the press (`busy-at-press` restarts); restarting without the grace when nothing
-    /// was asked (`idle-not-asked` restarts on the first pass); counting a non-version key.
+    /// was asked (`idle-not-asked` restarts on the first pass); counting a non-version key;
+    /// restarting a box whose question waits on the owner (`asks-owner`), whose requests cannot be
+    /// read (`owner-unread`), or which asked the owner between the reading and the press
+    /// (`asks-at-press`).
+    /// **The newest Claude Code at or above the floor that passes now is the one every box should
+    /// be on; what is fetched and tested is the floor and anything newer, never older.**
+    ///
+    /// What would make it fail: `candidate` taking a failing entry (`failing`), one that passed
+    /// against another plugin or TypeScript (`old-plugin`, `old-ts`), one below the floor that
+    /// passed (`below`), or the lowest rather than the newest; `fetched_versions` dropping npm's
+    /// newest or fetching a release below the floor; `needs_test` not retesting a pass against an
+    /// old plugin, or testing an entry below the floor.
+    #[test]
+    fn the_newest_version_that_passes_now_is_the_candidate_and_the_pin_is_the_floor() {
+        let floor = pinned("claude").unwrap().to_string();
+        let (a, b, c) = version_order(&floor).unwrap();
+        let v = |n: u32| format!("claude@{a}.{b}.{}", c + n);
+        let below = format!("claude@{a}.{b}.{}", c.saturating_sub(1));
+        assert_ne!(
+            below,
+            v(0),
+            "the floor's patch is 0; this test needs one below it"
+        );
+        let mut tested = BTreeMap::new();
+        tested.insert(below.clone(), passing());
+        tested.insert(v(0), passing());
+        tested.insert(v(1), passing());
+        tested.insert(
+            v(2),
+            Tested {
+                ok: false,
+                ..passing()
+            },
+        );
+        tested.insert(
+            v(3),
+            Tested {
+                plugin: Some("old-plugin".into()),
+                ..passing()
+            },
+        );
+        tested.insert(
+            v(4),
+            Tested {
+                typescript: Some("typescript@0.0.1".into()),
+                ..passing()
+            },
+        );
+        let published: Vec<String> = [below.clone(), v(0), v(1), v(2), v(3), v(4), v(5)].into();
+        assert_eq!(candidate(&tested, &published), Some(v(1)));
+        // With nothing passing at or above the floor, nothing is chosen.
+        assert_eq!(candidate(&tested, &[below.clone(), v(2)]), None);
+
+        assert!(
+            needs_test(&tested, &v(3)),
+            "a pass against an old plugin was kept"
+        );
+        assert!(
+            needs_test(&tested, &v(4)),
+            "a pass against an old TypeScript was kept"
+        );
+        assert!(
+            needs_test(&tested, &v(5)),
+            "an untested entry was not tested"
+        );
+        assert!(!needs_test(&tested, &v(1)), "a pass now was tested again");
+        assert!(
+            !needs_test(&BTreeMap::new(), &below),
+            "an entry below the floor was tested"
+        );
+
+        let newest =
+            |n: u32| BTreeMap::from([("claude".to_string(), format!("{a}.{b}.{}", c + n))]);
+        assert_eq!(
+            fetched_versions(&newest(2)),
+            BTreeSet::from([v(0), v(2)]),
+            "the floor and npm's newest"
+        );
+        assert_eq!(fetched_versions(&BTreeMap::new()), BTreeSet::from([v(0)]));
+        let older = BTreeMap::from([("claude".to_string(), below[7..].to_string())]);
+        assert_eq!(
+            fetched_versions(&older),
+            BTreeSet::from([v(0)]),
+            "a release below the floor was fetched"
+        );
+    }
+
     #[test]
     fn only_an_idle_box_behind_on_a_version_is_restarted() {
         let _g = env_lock();
@@ -2139,6 +2388,9 @@ mod tests {
             ("unknown", ""),
             ("busy-at-press", "waiting"),
             ("launcher-only", "waiting"),
+            ("asks-owner", "waiting"),
+            ("owner-unread", "waiting"),
+            ("asks-at-press", "waiting"),
         ]
         .into_iter()
         .map(|(n, s)| BoxNow {
@@ -2146,8 +2398,27 @@ mod tests {
             state: s.into(),
         })
         .collect();
-        std::fs::create_dir_all(restart_request_path("busy-at-press").parent().unwrap()).unwrap();
-        std::fs::write(restart_request_path("busy-at-press"), "").unwrap();
+        for n in [
+            "busy-at-press",
+            "asks-owner",
+            "owner-unread",
+            "asks-at-press",
+        ] {
+            std::fs::create_dir_all(restart_request_path(n).parent().unwrap()).unwrap();
+            std::fs::write(restart_request_path(n), "").unwrap();
+        }
+        // `asks-at-press` reads nothing waiting the first time it is asked in a pass, and a
+        // question waiting the second, at the press.
+        let owner_reads = std::cell::RefCell::new(0u32);
+        let waits_on_owner = |n: &str| match n {
+            "asks-owner" => Ok(true),
+            "owner-unread" => Err("the queue cannot be read".to_string()),
+            "asks-at-press" => {
+                *owner_reads.borrow_mut() += 1;
+                Ok(owner_reads.borrow().is_multiple_of(2))
+            }
+            _ => Ok(false),
+        };
         let memory = IdleMemory::default();
         let restarted = std::cell::RefCell::new(Vec::<String>::new());
         let stale = |n: &str| {
@@ -2166,7 +2437,7 @@ mod tests {
         };
         let t0 = std::time::Instant::now();
         let pass = |at| {
-            restart_onto_rollouts(&boxes, at, &memory, stale, idle_now, |n| {
+            restart_onto_rollouts(&boxes, at, &memory, stale, idle_now, waits_on_owner, |n| {
                 restarted.borrow_mut().push(n.to_string());
                 Ok(())
             })

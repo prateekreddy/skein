@@ -612,7 +612,12 @@ depends_on = ["config", "gitgate", "github", "repos", "secret", "util"]
 # `diskask` for the fourth (SKEIN-1425): a box's ask for a bigger disk allowance, read through
 # `diskask::fleet_asks` and shown only while it waits and is above the box's allowance.
 # `permask` for one source: a box's permission prompt is an Inbox row of its own (SKEIN-1592).
-depends_on = ["asks", "board", "diskask", "gitgate", "health", "permask", "prq", "repos", "substrate"]
+# `box_rules` for another: a box's ask to change a standing rule, read through
+# `box_rules::fleet_waiting_asks`, one read inside each running box (SKEIN-1646).
+# `place` for `waits_on_owner`'s sandbox name: the rollout's "truly idle" (SKEIN-1617) reads what
+# a box waits on through these same filters, handed to `fleet` by skein-server, so `fleet` does not
+# read the queue itself.
+depends_on = ["asks", "board", "box_rules", "diskask", "gitgate", "health", "permask", "place", "prq", "repos", "substrate"]
 
 [current.registry]
 depends_on = ["mailbox", "repos", "sbx", "util"]
@@ -642,6 +647,11 @@ depends_on = ["mailbox", "repos", "sbx", "util"]
 # of registering a repo whose boxes silently come up with no store. A copy of the rule in `repos`
 # would have avoided the edge and reintroduced the defect, which was two rules drifting. `fleet` is
 # already in the eighteen-module component with `repos`, so the knot does not grow.
+#
+# And a second question over the same edge, SKEIN-1649: which repo was this box made in?
+# `repo_for_box` reads `fleet::recorded_repo` before it reads the box's name, because a box `api-x`
+# of repo `web` is keyed `web-api-x` and the name alone hands it to a repo `web-api`. The record is
+# written by `fleet::names` at creation, so the reader is beside the writer; no new edge.
 #
 # `secret` for the type alone, SKEIN-1231. Adding a repo now carries the token the person chose for
 # it — pasted, or shared from another repo — into the clone that adds it, and that token has to be a

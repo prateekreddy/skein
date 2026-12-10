@@ -110,12 +110,12 @@ bound read-only as a box binds it, and a stand-in `resources.json` asking for a 
 - The narrower plugin a fleet gets with its plugin switch off (`turn_state_plugin_dir`) carries no
   module.
 
-**The CLI version.** One number, `src/claude-code.version`, read by both sides (SKEIN-1380, the
-owner's option (a)). CI's `plugin` job installs that Claude Code and `tools/plugin-check.sh` refuses
-to run on any other; the fleet fetches that same version into its depot, tests it with the same
-script, and rolls out no other claude-code version to its boxes
-(`docs/decisions/versions-roll-out-when-idle.md`). So moving a box to a newer build is a reviewed
-commit to that file, whose CI checks the mod first, and then the owner's "Roll out".
+**The CLI version.** One number, `src/claude-code.version`, read by both sides (SKEIN-1380). CI's
+`plugin` job installs that Claude Code and `tools/plugin-check.sh` refuses to run on any other; the
+fleet treats it as the floor (SKEIN-1617): it fetches that version and npm's newer one, tests each
+with the same script against the plugin it hands its boxes, and rolls out the newest that passes,
+with no press (`docs/decisions/versions-roll-out-when-idle.md`). Moving the floor is a reviewed
+commit to that file, whose CI checks the mod first.
 
 **What the terminal draws (2026-11, the owner's decision 9, SKEIN-1512).** One line above the prompt
 saying what waits on the person, and nothing when nothing waits (`hooks/band.tsx`). Everything else
