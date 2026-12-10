@@ -340,6 +340,26 @@ agent dies, so a state set by an edge and cleared by nothing was shown for ever 
 answered at 13:27 still read `decision` at 13:47. The fusion rules that combine the two halves are
 architecture §2.2, "Fusion, defined"; this is the level half, from the code.
 
+**The screen is read only for a box its engine says nothing about** (SKEIN-1583). `turn_state`
+(`src/signals.rs`) asks the engine first (`engine_decides`: the file skein's mod writes from inside
+the session, `<store>/status/<box>.mod.json`), and when the engine has a word, or has gone quiet
+after having one, it returns without opening `<store>/status/<box>.pane.json`: there is no
+observation, no classification and no `screen_health` for that box. The task line of a box at work
+is then the first line of the prompt that started the turn, from the same file (`engine_task`).
+Everything below describes what is left, and it is left because the engine does not cover it:
+
+| What the screen still decides | Why the engine cannot | What has to exist first |
+| --- | --- | --- |
+| Every state of a Claude session with no mod (the account's `tengu_plugin_hooks_modules` off, an older CLI) | nothing in the session writes the engine file | a decision on what such a box shows, and a way to see that it is such a box before its first turn |
+| The folder-trust dialog, the login and quota screens (`Blocked::Trust`, `Blocked::Auth`) | they come before the mod's `session.start` | SKEIN-1628: both reported as failed health checks |
+| An agent that never started, or exited to a shell (`Screen::Dead`) | no session, so no mod | the launcher reporting the agent process's exit |
+| A runtime other than Claude: a gone window only, since `classify_pane` has no other grammar | no mod | nothing while Codex is on hold |
+| A state from a newer mod than this build, and a hook edge of `done` | left to `fuse_status` by `engine_decides` | nothing: the edge alone would answer both |
+| The task line of a session on a mod from before the prompt line (the terminal title, read in `load_views`) | that mod does not write `prompt` | every running session restarted onto the current mod |
+
+The observer itself still starts beside every agent (`pane_observer_start`), because whether a
+session will load the mod is not known when its tmux session is made.
+
 **The observer records; the host classifies.** `src/probe/box-pane.sh` runs in the box, `nice`d
 and single-instance, and writes activity age, title and the visible tail to
 `<store>/status/<box>.pane.json`, only when the screen's shape changes or on a 10s heartbeat. It

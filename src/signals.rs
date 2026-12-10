@@ -124,9 +124,9 @@ pub fn current_task(name: &str) -> Option<String> {
     journal_next(name)
 }
 
-/// **A box's turn state, as every surface shows it**: the hook edge from
-/// `<store>/status/<name>.json`, corrected by the level observation of the box's own screen
-/// ([`fuse_status`]).
+/// **A box's turn state, as every surface shows it**: the box's own engine while it has a word
+/// ([`engine_decides`]), and only without one the hook edge from `<store>/status/<name>.json`,
+/// corrected by the level observation of the box's own screen ([`fuse_status`]).
 ///
 /// One function because there were two readers and only one of them fused. The board applied
 /// `fuse_status`; the session digest read the edge alone, so `/api/boxes/:name/session` and the
@@ -134,14 +134,15 @@ pub fn current_task(name: &str) -> Option<String> {
 /// the board beside them said `working` — the exact case `fuse_status` exists for. An edge-only
 /// getter was the thing that made that mistake easy to write, so there is no longer one to call.
 pub(crate) struct TurnState {
-    /// The fused status key, or `None` when neither half says anything.
+    /// The status key, or `None` when nothing says anything.
     pub status: Option<String>,
-    /// The blocking kind when the screen shows one (`Screen::Blocked`), else empty.
+    /// The blocking kind when the engine or the screen names one, else empty.
     pub blocked_kind: &'static str,
     /// Where `status` came from; see [`StatusFrom`].
     pub from: StatusFrom,
     /// The last observation as written, refusals *not* applied — [`screen_health`] needs it to say
-    /// which refusal applied.
+    /// which refusal applied. `None`, with `pane` and `level`, whenever the engine decided: the
+    /// screen file is then not opened at all (SKEIN-1583).
     pub raw_pane: Option<PaneObs>,
     /// The usable observation (`pane_usable`), which is what was classified.
     pub pane: Option<PaneObs>,
@@ -154,6 +155,37 @@ pub(crate) struct TurnState {
 
 /// See [`TurnState`]. `agent` is the box's runtime, which decides the screen grammar.
 pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
+    let edge = status_edge(name);
+    let engine = engine_signal(name);
+    // The engine's own word first: it is the one half that saw the moment rather than inferring it
+    // (SKEIN-1360), and since SKEIN-1580 it decides every state it writes and its own silence. For
+    // such a box the screen is not read: `<store>/status/<name>.pane.json` is not opened, so there
+    // is no observation to classify, no screen verdict to disagree with, and nothing for
+    // `screen_health` to caveat (SKEIN-1583).
+    if let Some((status, blocked_kind)) = engine_decides(&engine, edge.as_ref()) {
+        return TurnState {
+            status: Some(status.to_string()),
+            blocked_kind,
+            from: StatusFrom::Engine,
+            raw_pane: None,
+            pane: None,
+            level: None,
+            engine,
+        };
+    }
+    // **Why the screen is still read below** (SKEIN-1583 left it, on purpose). The engine's signal
+    // is written from inside a Claude Code session by skein's mod, so it says nothing for:
+    //   · a session with no mod — the account's `tengu_plugin_hooks_modules` is off, the CLI is
+    //     too old, or the runtime is not Claude (Codex, which is on hold and keeps the reading it
+    //     has: the hook edges, and a gone window through `Screen::Dead`);
+    //   · everything before the mod's `session.start`: Claude Code's folder-trust dialog, its login
+    //     and quota screens (`Blocked::Trust`, `Blocked::Auth`; SKEIN-1628 is the replacement and
+    //     is not built), and an agent that never started and dropped to a shell (`Screen::Dead`).
+    //     A start removes the last session's engine file, so these are read here as `Absent`;
+    //   · a state from a newer mod than this build, and a hook edge of `done`, a person's verdict
+    //     the engine does not overrule: both are left to the same fusion.
+    // What has to exist before this branch can go is in docs/inventory.md §9.1.
+    //
     // Every reason `screen_health` can give for the screen half not contributing has to be applied
     // HERE too, or the row says "not reading the screen" in the badge and renders the screen's
     // verdict in the status anyway. The board once spelled out one of the three by hand and so was
@@ -170,14 +202,7 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     let raw_pane = read_pane_raw(name);
     let pane = raw_pane.clone().filter(|obs| pane_usable(obs, name));
     let level = pane.as_ref().map(|obs| (classify_pane(agent, obs), obs.ts));
-    let edge = status_edge(name);
-    let engine = engine_signal(name);
-    // The engine's own word first, while it is fresh: it is the one half that saw the moment
-    // rather than inferring it (SKEIN-1360). Otherwise the two halves, fused, exactly as before.
-    let (status, blocked_kind, from) = match engine_decides(&engine, edge.as_ref()) {
-        Some((status, kind)) => (Some(status.to_string()), kind, StatusFrom::Engine),
-        None => fuse_status(edge, level.clone()),
-    };
+    let (status, blocked_kind, from) = fuse_status(edge, level.clone());
     TurnState {
         status,
         blocked_kind,
@@ -246,6 +271,37 @@ pub struct EngineSignal {
     /// did not file is a dead session's, and is not offered (`permask::list`).
     #[serde(default)]
     pub session: String,
+    /// The first line of the prompt that started the main loop's last turn, as the mod cut it
+    /// (`onTurnStart` in attention.ts); empty before a session's first turn. `None` from a mod that
+    /// predates the field, which is how [`engine_names_its_turn`] tells the two apart.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+/// **What a box at work is working on, in its person's own words**: the first line of the prompt
+/// that started the turn now running, from the engine. `None` unless the engine is beating and says
+/// a turn is running (`working`, or `compacting` in the middle of one): once the turn is over the
+/// prompt is the last turn's, and a row that showed it would describe work that has stopped.
+///
+/// This is what the board's task line falls back to where it used to read the terminal title off
+/// the screen (SKEIN-1583).
+pub fn engine_task(engine: &EngineRead) -> Option<String> {
+    match engine {
+        EngineRead::Fresh(sig) if matches!(sig.state.as_str(), "working" | "compacting") => {
+            sig.prompt.as_deref().and_then(first_line)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the mod behind this signal reports the prompt at all: `false` for a session still
+/// running a mod from before [`EngineSignal::prompt`], and for no signal. The board reads the
+/// terminal title for such a session and for no other the engine decides.
+pub fn engine_names_its_turn(engine: &EngineRead) -> bool {
+    match engine {
+        EngineRead::Fresh(sig) | EngineRead::Stale(sig) => sig.prompt.is_some(),
+        EngineRead::Absent => false,
+    }
 }
 
 /// The line a row says for a turn the engine says ended the way the person must read about:
