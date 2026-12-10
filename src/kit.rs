@@ -614,7 +614,6 @@ mod tests {
             "skein/bin/sandbox-bootstrap.sh",
             "skein/bin/shared-home.sh",
             "skein/bin/agent-guide.sh",
-            "skein/SHARED-HOME.md",
             "skein/bin/mailbox.sh",
             "skein/bin/statusline-command.sh",
             // Work tracking rides the store, not the kit — that is what lets a box created before
@@ -1124,8 +1123,16 @@ mod tests {
         env::remove_var("SKEIN_HOME");
     }
 
+    /// **The kit's guide writer takes skein's old block out of a box's instruction files and leaves
+    /// the owner's own lines** (SKEIN-1615). The box guide has one source, which the plugin puts in
+    /// the system prompt; the block this helper used to write into `~/.claude/CLAUDE.md` was a
+    /// second copy, and a box that has it still carries it until the helper takes it out. Whatever
+    /// the owner wrote there is a rule the box must still read.
+    ///
+    /// What would make it fail: the helper writing a block again (the fresh file grows one), its
+    /// cut taking the owner's lines around the block, or leaving the block in the override file.
     #[test]
-    fn agent_guide_uses_native_instruction_files_without_prompt_hook_bloat() {
+    fn agent_guide_takes_the_old_block_out_and_keeps_the_owners_lines() {
         use std::os::unix::fs::symlink;
 
         // Same as its sibling above: `ensure_store` reads `repos.json` through the sync-gateway
@@ -1143,7 +1150,6 @@ mod tests {
         fs::create_dir_all(home.join(".claude")).unwrap();
         fs::create_dir_all(&work).unwrap();
         symlink(&store, work.join(".claude")).unwrap();
-        fs::write(home.join(".claude/CLAUDE.md"), "# My existing guidance\n").unwrap();
         let helper = store.join("skein/bin/agent-guide.sh");
         let run = |normal: &str, override_: &str| {
             box_shell(&work_tmp)
@@ -1156,33 +1162,41 @@ mod tests {
                 .unwrap()
         };
 
+        let fresh = "# My existing guidance\n";
+        fs::write(home.join(".claude/CLAUDE.md"), fresh).unwrap();
         assert!(run(".claude/CLAUDE.md", ".claude/CLAUDE.override.md")
             .status
             .success());
-        assert!(run(".claude/CLAUDE.md", ".claude/CLAUDE.override.md")
-            .status
-            .success());
-        let agents = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
-        assert!(agents.contains("My existing guidance"));
-        assert_eq!(agents.matches("skein:shared-home:start").count(), 1);
+        assert_eq!(
+            fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+            fresh,
+            "the helper wrote into a file that carried no block of skein's"
+        );
 
+        let old = "\n<!-- skein:shared-home:start -->\n## Skein shared working files\n\n- `$HOME/shared` is durable.\n<!-- skein:shared-home:end -->\n";
         fs::write(
-            home.join(".claude/CLAUDE.override.md"),
-            "# My temporary override\n",
+            home.join(".claude/CLAUDE.md"),
+            format!("# My existing guidance\n{old}\n- my rule, after it\n"),
         )
         .unwrap();
-        assert!(run(".claude/CLAUDE.md", ".claude/CLAUDE.override.md")
-            .status
-            .success());
-        let override_ = fs::read_to_string(home.join(".claude/CLAUDE.override.md")).unwrap();
-        assert!(override_.contains("My temporary override"));
-        assert_eq!(override_.matches("skein:shared-home:start").count(), 1);
-
-        fs::remove_file(home.join(".claude/CLAUDE.override.md")).unwrap();
-        assert!(run(".claude/CLAUDE.md", "").status.success());
-        assert!(fs::read_to_string(home.join(".claude/CLAUDE.md"))
-            .unwrap()
-            .contains("$HOME/shared"));
+        fs::write(
+            home.join(".claude/CLAUDE.override.md"),
+            format!("# My temporary override\n{old}"),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert!(run(".claude/CLAUDE.md", ".claude/CLAUDE.override.md")
+                .status
+                .success());
+        }
+        assert_eq!(
+            fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
+            "# My existing guidance\n\n- my rule, after it\n"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".claude/CLAUDE.override.md")).unwrap(),
+            "# My temporary override\n"
+        );
 
         // Without a real takeover, the turn-scoped handoff hook must emit no context at all.
         let handoff = box_shell(&work_tmp)

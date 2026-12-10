@@ -68,10 +68,8 @@ fn tracked_checkout(fleet: &Fleet) -> PathBuf {
     let handoffs = fleet.store().join("handoffs");
     fs::create_dir_all(&handoffs).unwrap();
     fs::write(handoffs.join("web-main.claude.pending.md"), "a brief\n").unwrap();
-    // What the bootstrap's shared-home helper and the guide refresh read: `ensure_store` puts it in
-    // every store, and without it the guide refresh fails whichever store it found.
+    // The store's own directory, which `ensure_store` makes in every store.
     fs::create_dir_all(fleet.store().join("skein")).unwrap();
-    fs::write(fleet.store().join("skein/SHARED-HOME.md"), "the guide\n").unwrap();
     tree
 }
 

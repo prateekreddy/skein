@@ -47,14 +47,10 @@ export type SkeinLeases = {
   hasTracker: boolean
 }
 
-/** skein's guidance as the system prompt carries it (SKEIN-1365). */
+/** skein's box guide as the system prompt carries it (SKEIN-1365, SKEIN-1615). */
 export type SkeinGuide = {
   /** The text added to the prompt's environment section; empty when there is none to add. */
   section: string
-  /** The shared-home rules, for a box whose instruction files do not already carry them. */
-  sharedHome: string
-  /** The heading the shared-home rules open with, which says an instruction file has them. */
-  sharedHomeHeading: string
 }
 
 /**
