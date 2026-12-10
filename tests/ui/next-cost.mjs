@@ -264,6 +264,9 @@ await check("an answer for a period no longer chosen is not drawn", async () => 
   await settle();
   release();
   await page.waitForTimeout(400);
+  // Drawn again from what the page now holds, so a late answer that was kept shows here even if
+  // nothing redrew when it landed.
+  await page.evaluate(() => drawCost());
   want(await text("#costperiod"), "30 Nov–6 Dec", "the picker");
   want(await stat("spent"), "$100.00", "the spent figure, after the late answer for the week before");
 });
