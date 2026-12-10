@@ -29,6 +29,52 @@ pub struct FileEntry {
 pub struct FileListing {
     pub path: String,
     pub entries: Vec<FileEntry>,
+    /// For a listing of the whole box, where its HOME and its checkout are, as paths under the
+    /// box's `/` — the two places a person opening a box's files usually wants. Asked of the box,
+    /// because neither is knowable from the host: a box's HOME is its private one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub places: Option<BoxPlaces>,
+}
+
+/// Where a box keeps its HOME and its checkout, relative to its own `/`.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct BoxPlaces {
+    pub home: String,
+    pub checkout: String,
+}
+
+/// What a listing or a read is relative to.
+///
+/// `Checkout` is the box's repository checkout, the tree the Files tab always showed. `Box` is the
+/// box's whole filesystem as the box sees it (SKEIN-1593): its `/`, read inside its own namespace,
+/// so the cockpit can never show more than the box itself can. There is no host copy of that tree
+/// to fall back to, so a `Box` read of a box that cannot be asked is a refusal, never a substitute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Checkout,
+    Box,
+}
+
+impl Scope {
+    /// The route's `?scope=` word: `box` for the whole box, anything else the checkout.
+    pub fn from_query(word: Option<&str>) -> Scope {
+        if word == Some("box") {
+            Scope::Box
+        } else {
+            Scope::Checkout
+        }
+    }
+
+    /// The guest shell's `root=` assignment. For the whole box it is empty, so `"$root/$rel"` is
+    /// `/<rel>` and the containment `case` below reads `""|/*`: every absolute path, which is every
+    /// path `realpath` can return. The guard then still decides the one thing left to decide, that
+    /// `rel` resolved at all.
+    fn root(self) -> &'static str {
+        match self {
+            Scope::Checkout => "root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"",
+            Scope::Box => "root=\"\"",
+        }
+    }
 }
 
 /// Cap on file bytes served to the cockpit — larger than any doc/source file a human reads,
@@ -39,7 +85,7 @@ pub const FILE_READ_CAP: usize = 2 * 1024 * 1024;
 ///
 /// The cheap half of confinement, and it was on only one of the two paths. The host reader had it
 /// inline; the reader that asks the **box** had nothing at all before the request left this
-/// process, and leaned entirely on the `realpath` + prefix guard [`guest_fs_preamble`] emits. That
+/// process, and leaned entirely on the `realpath` + prefix guard [`guest_fs_preamble_in`] emits. That
 /// is the guard that catches what inspection cannot — a symlink inside the tree pointing out of it
 /// — and it is the right place for that. It is the wrong place to be the *only* place, because it
 /// runs inside a box and its verdict comes back as a string.
@@ -97,11 +143,14 @@ pub(crate) fn resolve_in_workspace(name: &str, rel: &str) -> Result<(PathBuf, Pa
 /// parameter expansion — a shell expands the *result* of one no further, so nothing in `rel` can
 /// be a command, a word break, or an end quote. The `case` guard then decides what it was written
 /// to decide: whether the path, whatever it says, lands inside the root.
-pub(crate) fn guest_fs_preamble(rel: &str) -> String {
+///
+/// `scope` says what the root is: the checkout, or the whole box (see [`Scope::root`]).
+pub(crate) fn guest_fs_preamble_in(scope: Scope, rel: &str) -> String {
     format!(
-        "root=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"; rel={}; \
+        "{}; rel={}; \
          target=\"$(realpath -m \"$root/$rel\" 2>/dev/null)\"; \
          case \"$target\" in \"$root\"|\"$root\"/*) ;; *) echo 'SKEIN_FS ESCAPE'; exit 0 ;; esac; ",
+        scope.root(),
         sh_quote(rel)
     )
 }
@@ -153,29 +202,78 @@ pub(crate) fn sort_entries(entries: &mut [FileEntry]) {
 /// List a directory inside the box itself. `Err` when the box can't be asked — the caller then
 /// falls back to the host clone rather than showing nothing.
 pub(crate) fn list_files_in_box(name: &str, rel: &str) -> Result<FileListing, String> {
-    let script = format!(
-        "{}[ -d \"$target\" ] || {{ echo 'SKEIN_FS NOTDIR'; exit 0; }}; \
-         printf 'SKEIN_FS OK\\n'; \
+    list_files_in_box_in(Scope::Checkout, name, rel)
+}
+
+/// [`list_files_in_box`] relative to `scope`'s root. A whole-box listing also says where the box's
+/// HOME and checkout are, on its status line: `$HOME` and the checkout are the box's own answers,
+/// read in the same crossing as the listing.
+pub(crate) fn list_files_in_box_in(
+    scope: Scope,
+    name: &str,
+    rel: &str,
+) -> Result<FileListing, String> {
+    let raw = located(name)?.exec(&listing_script(scope, rel), Duration::from_secs(20))?;
+    listing_from_guest(scope, rel, &raw)
+}
+
+/// The guest script for one listing.
+pub(crate) fn listing_script(scope: Scope, rel: &str) -> String {
+    let ok = match scope {
+        Scope::Checkout => "printf 'SKEIN_FS OK\\n'".to_string(),
+        Scope::Box => "printf 'SKEIN_FS OK %s\\t%s\\n' \"$HOME\" \
+             \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\""
+            .to_string(),
+    };
+    format!(
+        "{}[ -d \"$target\" ] || {{ echo 'SKEIN_FS NOTDIR'; exit 0; }}; {ok}; \
          find \"$target\" -maxdepth 1 -mindepth 1 -printf '%y\\t%Y\\t%s\\t%f\\n' 2>/dev/null",
-        guest_fs_preamble(rel)
-    );
-    let raw = located(name)?.exec(&script, Duration::from_secs(20))?;
-    let (_, body) = split_guest_fs(&raw)?;
+        guest_fs_preamble_in(scope, rel)
+    )
+}
+
+/// What the guest's answer to [`listing_script`] says, as a listing.
+pub(crate) fn listing_from_guest(
+    scope: Scope,
+    rel: &str,
+    raw: &str,
+) -> Result<FileListing, String> {
+    let (detail, body) = split_guest_fs(raw)?;
     let mut entries = parse_guest_listing(&body);
     sort_entries(&mut entries);
+    // Under the box's `/`, so the page can open them with the same `path` it sends for anything
+    // else in the whole-box tree.
+    let places = (scope == Scope::Box).then(|| {
+        let (home, checkout) = detail.split_once('\t').unwrap_or((detail.as_str(), ""));
+        let under_root = |p: &str| p.trim().trim_start_matches('/').to_string();
+        BoxPlaces {
+            home: under_root(home),
+            checkout: under_root(checkout),
+        }
+    });
     Ok(FileListing {
         path: rel.trim_matches('/').to_string(),
         entries,
+        places,
     })
 }
 
 /// Read a file inside the box. The status line comes first as text, the file's raw bytes after it.
 pub(crate) fn read_file_in_box(name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
+    read_file_in_box_in(Scope::Checkout, name, rel)
+}
+
+/// [`read_file_in_box`] relative to `scope`'s root.
+pub(crate) fn read_file_in_box_in(
+    scope: Scope,
+    name: &str,
+    rel: &str,
+) -> Result<(Vec<u8>, bool), String> {
     let script = format!(
         "{}[ -f \"$target\" ] || {{ echo 'SKEIN_FS NOTFILE'; exit 0; }}; \
          printf 'SKEIN_FS OK %s\\n' \"$(wc -c <\"$target\")\"; \
          head -c {} \"$target\"",
-        guest_fs_preamble(rel),
+        guest_fs_preamble_in(scope, rel),
         FILE_READ_CAP
     );
     // `bytes`, not `exec`: images and PDFs come through here, and a lossy UTF-8 conversion would
@@ -223,7 +321,11 @@ pub(crate) fn list_host_files(name: &str, rel: &str) -> Result<FileListing, Stri
         .unwrap_or(Path::new(""))
         .to_string_lossy()
         .into_owned();
-    Ok(FileListing { path, entries })
+    Ok(FileListing {
+        path,
+        entries,
+        places: None,
+    })
 }
 
 /// Read a file from the box's HOST-side clone, capped at FILE_READ_CAP. Returns (bytes, truncated).
@@ -248,6 +350,35 @@ pub(crate) fn read_host_file(name: &str, rel: &str) -> Result<(Vec<u8>, bool), S
 /// isn't. Falling back is not a silent substitution — the listing says which tree answered, because
 /// for a clone-mode box those are different branches and one of them may have no working tree at all.
 pub fn list_box_files(name: &str, rel: &str) -> Result<Answer<FileListing>, String> {
+    list_box_files_in(Scope::Checkout, name, rel)
+}
+
+/// Why a whole-box read was not made, when the box cannot be asked. There is no host copy of a
+/// box's whole tree, so this is the answer rather than a fallback.
+pub(crate) const WHOLE_BOX_NEEDS_IT_RUNNING: &str =
+    "the whole box can be read only while it is running, from inside it — start it, or read its checkout";
+
+/// [`list_box_files`] relative to `scope`'s root. The whole box is read inside the box or not at
+/// all: the host clone is the checkout, and offering it as "the whole box" would be the silent
+/// substitution this module's header refuses.
+pub fn list_box_files_in(
+    scope: Scope,
+    name: &str,
+    rel: &str,
+) -> Result<Answer<FileListing>, String> {
+    if scope == Scope::Box {
+        if !valid_name(name) {
+            return Err("invalid box name".into());
+        }
+        if path_leaves_the_workspace(rel) {
+            return Err("invalid path".into());
+        }
+        if box_liveness(name) != Some(Liveness::Running) {
+            return Err(WHOLE_BOX_NEEDS_IT_RUNNING.into());
+        }
+        return list_files_in_box_in(Scope::Box, name, rel)
+            .map(|listing| Answer::from_box(listing, crate::source::Source::Enter));
+    }
     if !valid_name(name) {
         return Err("invalid box name".into());
     }
@@ -300,6 +431,23 @@ pub(crate) fn annotate(mut answer: Answer<FileListing>) -> Answer<FileListing> {
 
 /// Read a file for the cockpit, from the box when it's up and the host clone when it isn't.
 pub fn read_box_file(name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
+    read_box_file_in(Scope::Checkout, name, rel)
+}
+
+/// [`read_box_file`] relative to `scope`'s root; the whole box only from inside it.
+pub fn read_box_file_in(scope: Scope, name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
+    if scope == Scope::Box {
+        if !valid_name(name) {
+            return Err("invalid box name".into());
+        }
+        if path_leaves_the_workspace(rel) {
+            return Err("invalid path".into());
+        }
+        if box_liveness(name) != Some(Liveness::Running) {
+            return Err(WHOLE_BOX_NEEDS_IT_RUNNING.into());
+        }
+        return read_file_in_box_in(Scope::Box, name, rel);
+    }
     if !valid_name(name) {
         return Err("invalid box name".into());
     }
@@ -314,6 +462,13 @@ pub fn read_box_file(name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
         }
     }
     read_host_file(name, rel)
+}
+
+#[cfg(test)]
+impl FileListing {
+    fn value_names(&self) -> Vec<&str> {
+        self.entries.iter().map(|e| e.name.as_str()).collect()
+    }
 }
 
 #[cfg(test)]
@@ -370,7 +525,7 @@ mod tests {
         assert!(split_guest_fs("bash: sbx: command not found").is_err());
         // the preamble resolves the path and then refuses one that landed outside the root — in
         // that order, which is why nothing in `rel` may act while it is being resolved
-        let pre = guest_fs_preamble("../../etc");
+        let pre = guest_fs_preamble_in(Scope::Checkout, "../../etc");
         assert!(pre.contains("realpath -m") && pre.contains("SKEIN_FS ESCAPE"));
     }
 
@@ -382,7 +537,7 @@ mod tests {
     #[test]
     fn a_path_reaches_the_guest_script_only_inside_its_own_quotes() {
         let rel = "docs\"; touch /tmp/skein-pwned; :\"$(id)`id`";
-        let pre = guest_fs_preamble(rel);
+        let pre = guest_fs_preamble_in(Scope::Checkout, rel);
         let quoted = sh_quote(rel);
         assert!(
             pre.contains(&format!("rel={quoted};")),
@@ -411,7 +566,10 @@ mod tests {
         let marker = dir.join("pwned");
         let rel = format!("$(touch {})", marker.display());
         // The preamble alone: the caller's payload, if there is one, runs during it.
-        let script = format!("{}printf 'SKEIN_FS OK\\n'", guest_fs_preamble(&rel));
+        let script = format!(
+            "{}printf 'SKEIN_FS OK\\n'",
+            guest_fs_preamble_in(Scope::Checkout, &rel)
+        );
         let out = std::process::Command::new("sh")
             .arg("-c")
             .arg(&script)
@@ -445,6 +603,103 @@ mod tests {
         }
     }
 
+    /// The whole box is the box's own `/`, read by the box's shell, and it says where the box's
+    /// HOME and checkout are (SKEIN-1593).
+    ///
+    /// Run by a real shell standing in for the box: what the listing names is what `/` holds here,
+    /// and the places are this shell's `$HOME` and the checkout it stands in. Fails on the root
+    /// staying the checkout (the listing is the temp dir's, with no `tmp` in it) and on the status
+    /// line losing either place.
+    #[test]
+    fn the_whole_box_is_listed_from_its_own_root_with_its_home_and_checkout() {
+        let dir = crate::testutil::tempdir();
+        fs::write(dir.join("only-in-the-checkout"), "x").unwrap();
+        let run = |rel: &str| {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(listing_script(Scope::Box, rel))
+                .current_dir(&*dir)
+                .env("HOME", "/home/someone")
+                .output()
+                .expect("sh");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let root = listing_from_guest(Scope::Box, "", &run("")).unwrap();
+        let names: Vec<&str> = root.value_names();
+        assert!(
+            names.contains(&"tmp") && !names.contains(&"only-in-the-checkout"),
+            "the whole box's listing is its `/`, not the checkout: {names:?}"
+        );
+        let places = root
+            .places
+            .expect("a whole-box listing says where HOME and the checkout are");
+        assert_eq!(places.home, "home/someone");
+        let here = fs::canonicalize(&*dir).unwrap();
+        assert_eq!(
+            places.checkout,
+            here.to_string_lossy().trim_start_matches('/'),
+            "outside a git repo the checkout is where the box's shell stands"
+        );
+        // A directory under `/` opens by its path under `/`, and the checkout's own files are there.
+        let inside =
+            listing_from_guest(Scope::Box, &places.checkout, &run(&places.checkout)).unwrap();
+        assert!(inside.value_names().contains(&"only-in-the-checkout"));
+        // The checkout's listing is unchanged: its root, and no places on it.
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(listing_script(Scope::Checkout, ""))
+            .current_dir(&*dir)
+            .output()
+            .expect("sh");
+        let checkout =
+            listing_from_guest(Scope::Checkout, "", &String::from_utf8_lossy(&out.stdout)).unwrap();
+        assert_eq!(checkout.value_names(), vec!["only-in-the-checkout"]);
+        assert!(checkout.places.is_none());
+    }
+
+    /// The whole box has no host copy, so a box that cannot be asked is refused in words rather
+    /// than answered from the checkout's host clone. Fails on `list_box_files_in` falling through
+    /// to `list_host_files` for `Scope::Box`.
+    #[test]
+    fn the_whole_box_of_a_box_that_is_not_running_is_refused_not_substituted() {
+        let _g = env_lock();
+        let home = tempdir();
+        std::env::set_var("SKEIN_HOME", &home);
+        let ws = home.join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        fs::write(ws.join("README.md"), "# hi").unwrap();
+        let reg = home.join("sandboxes.json");
+        fs::write(
+            &reg,
+            format!(
+                r#"{{"bx":{{"branch":"b","dir":"{}","lastSeen":"","status":""}}}}"#,
+                ws.display()
+            ),
+        )
+        .unwrap();
+        env::set_var("SKEIN_REGISTRY", &reg);
+        env::set_var("SKEIN_LS_CMD", "false");
+        assert!(
+            list_box_files("bx", "").is_ok(),
+            "the checkout still falls back to the host clone"
+        );
+        assert_eq!(
+            list_box_files_in(Scope::Box, "bx", "").unwrap_err(),
+            WHOLE_BOX_NEEDS_IT_RUNNING
+        );
+        assert_eq!(
+            read_box_file_in(Scope::Box, "bx", "README.md").unwrap_err(),
+            WHOLE_BOX_NEEDS_IT_RUNNING
+        );
+        assert!(list_box_files_in(Scope::Box, "bx", "/etc").is_err());
+        assert_eq!(Scope::from_query(Some("box")), Scope::Box);
+        assert_eq!(Scope::from_query(Some("checkout")), Scope::Checkout);
+        assert_eq!(Scope::from_query(None), Scope::Checkout);
+        env::remove_var("SKEIN_REGISTRY");
+        env::remove_var("SKEIN_LS_CMD");
+        std::env::remove_var("SKEIN_HOME");
+    }
+
     #[test]
     fn an_empty_root_says_whether_the_checkout_is_the_problem() {
         // The bug this whole path exists for: a host clone holding nothing but `.git` listed as
@@ -452,6 +707,7 @@ mod tests {
         let empty = |path: &str| FileListing {
             path: path.into(),
             entries: vec![],
+            places: None,
         };
         let bare = annotate(Answer::from_host(empty(""), ""));
         assert_eq!(bare.note, "this workspace has no files in it");

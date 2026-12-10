@@ -1,0 +1,124 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { groupOf, labelOf } from "../src/groups.mjs";
+import { railDot } from "../src/rail.mjs";
+import {
+  BOX_PANES, BOX_SETTING_WHEN, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
+  filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
+} from "../src/boxview.mjs";
+
+const NOW = Date.parse("2026-12-10T12:00:00Z");
+const head = box => boxHeadState(box, NOW, { groupOf, labelOf, railDot });
+
+// The tabs are the drawn ones, in the drawn order (screen 2).
+test("a box has Agent, Shell, Files, Transcript and Rules, and a remembered tab that is gone opens the Agent", () => {
+  assert.deepEqual(BOX_PANES.map(p => p.label), ["Agent", "Shell", "Files", "Transcript", "Rules"]);
+  assert.equal(boxPane("files"), "files");
+  assert.equal(boxPane("diff"), "agent");
+  assert.equal(boxPane(undefined), "agent");
+});
+
+// SKEIN-1629 for the box view: the engine's four newer states are said as themselves. Every one of
+// them falls to `stale` in the rail's groups, so drawn through `railDot` and `labelOf` alone each
+// would read as a stopped box with its wire word.
+test("the header says starting, failed with its reason, compacting, and not reporting with its age", () => {
+  assert.deepEqual(head({ state: "starting" }), { dot: "work", word: "starting", tone: "work", detail: "" });
+  const failed = head({ state: "failed", failure: "sbx: no space left on device" });
+  assert.equal(failed.word, "failed to start");
+  assert.equal(failed.dot, "attn");
+  assert.equal(failed.detail, "sbx: no space left on device");
+  assert.match(head({ state: "failed" }).detail, /no reason/);
+  const compacting = head({ state: "compacting" });
+  assert.equal(compacting.word, "compacting");
+  assert.equal(compacting.dot, "work");
+  const quiet = head({ state: "not-reporting", engine_seen: "2026-12-10T11:56:00Z" });
+  assert.equal(quiet.word, "not reporting");
+  assert.match(quiet.detail, /last reported 4 min ago/);
+  assert.match(head({ state: "not-reporting", engine_seen: "" }).detail, /has not reported/);
+});
+
+test("every other state is the rail's word and dot", () => {
+  assert.deepEqual(head({ state: "needs-input" }), { dot: "wait", word: "needs you", tone: "wait", detail: "" });
+  assert.deepEqual(head({ state: "working" }), { dot: "work", word: "working", tone: "", detail: "" });
+  assert.equal(head({ state: "stale" }).dot, "stop");
+});
+
+test("the whole box's paths are walked from its root", () => {
+  assert.deepEqual(filesCrumbs(""), [{ label: "/", path: "" }]);
+  assert.deepEqual(filesCrumbs("home/agent/.local"), [
+    { label: "/", path: "" }, { label: "home", path: "home" },
+    { label: "agent", path: "home/agent" }, { label: ".local", path: "home/agent/.local" },
+  ]);
+  assert.equal(filesJoin("", "etc"), "etc");
+  assert.equal(filesJoin("home/agent", "notes.md"), "home/agent/notes.md");
+  assert.equal(filesDir("home/agent/notes.md"), "home/agent");
+  assert.equal(filesDir("README.md"), "");
+  assert.equal(filesResolve("work/repo/docs", "../README.md"), "work/repo/README.md");
+  assert.equal(filesResolve("", "../../etc/x"), "etc/x");
+  assert.equal(filesResolve("a", "./b/c.png"), "a/b/c.png");
+});
+
+test("the listing's places become shortcuts, the checkout first, without the root or a repeat", () => {
+  assert.deepEqual(filesPlaces({ home: "home/agent", checkout: "work/repo" }),
+    [{ label: "Checkout", path: "work/repo" }, { label: "Home", path: "home/agent" }]);
+  assert.deepEqual(filesPlaces({ home: "home/agent", checkout: "home/agent" }), [{ label: "Checkout", path: "home/agent" }]);
+  assert.deepEqual(filesPlaces({ home: "", checkout: "/" }), []);
+  assert.deepEqual(filesPlaces(undefined), []);
+});
+
+test("a file is shown as an image, as markdown or as text, by its extension", () => {
+  assert.equal(fileKind("a/b.PNG"), "image");
+  assert.equal(fileKind("docs/x.md"), "markdown");
+  assert.equal(fileKind("Makefile"), "text");
+  assert.equal(fileKind(".bashrc"), "text");
+  assert.equal(fileKind("x.svg"), "text", "an SVG is a document, never drawn inline");
+});
+
+// Screen 12: every setting says when it takes effect. The words are the readers' (see the comment
+// on BOX_SETTING_WHEN); disk is the one that applies at once.
+test("each setting says when it takes effect", () => {
+  const rows = boxSettingRows({ repo: "alpha", git_scope_available: true, effective_disk_mb: 12288 }, []);
+  const when = Object.fromEntries(rows.map(r => [r.key, r.when]));
+  assert.equal(when.disk, "Applies at once.");
+  for (const k of ["identity", "git-scope", "privileged"]) assert.equal(when[k], "From this box's next start.", k);
+  assert.match(when.tracking, /token/);
+  assert.equal(when.agent, "From the agent's next start.");
+  for (const r of rows) assert.equal(r.when, BOX_SETTING_WHEN[r.key]);
+  assert.equal(rows.find(r => r.key === "disk").placeholder, "12 GB");
+  assert.equal(rows.find(r => r.key === "git-scope").label, "May push only to alpha");
+});
+
+test("an inherited choice names what inheriting means, and tracking tells none from inherit", () => {
+  const conns = [{ id: "c1", label: "Plane", ready: true }, { id: "c2", label: "Other", ready: false }];
+  const inherit = boxSettingRows({ repo_connection: "Plane", effective_git_scope: "repo", has_tracking_override: false }, conns);
+  const track = inherit.find(r => r.key === "tracking");
+  assert.equal(track.value, "");
+  assert.equal(track.options[0].label, "Repo default: Plane");
+  assert.deepEqual(track.options.slice(2).map(o => o.label), ["Plane", "Other (not ready)"]);
+  assert.equal(inherit.find(r => r.key === "git-scope").options[0].label, "Fleet default: its own repo only");
+  const none = boxSettingRows({ connection: "", has_tracking_override: true }, conns);
+  assert.equal(none.find(r => r.key === "tracking").value, "none");
+  const noApp = boxSettingRows({ git_scope_available: false }, []);
+  assert.equal(noApp.find(r => r.key === "git-scope").disabled, true);
+});
+
+// One write per setting, and the absent/empty grammar each route reads.
+test("saving a setting sends that setting alone, with a cleared field inheriting again", () => {
+  assert.deepEqual(boxSettingWrite("tracking", ""), { path: "tracking", body: { connection: null } });
+  assert.deepEqual(boxSettingWrite("tracking", "none"), { path: "tracking", body: { connection: "" } });
+  assert.deepEqual(boxSettingWrite("tracking", "c1"), { path: "tracking", body: { connection: "c1" } });
+  assert.deepEqual(boxSettingWrite("identity", [" A Dev ", "a@x"]), { path: "identity", body: { name: "A Dev", email: "a@x" } });
+  assert.deepEqual(boxSettingWrite("identity", ["", " "]), { path: "identity", body: {} });
+  assert.deepEqual(boxSettingWrite("disk", " 10g "), { path: "disk", body: { limit: "10g" } });
+  assert.deepEqual(boxSettingWrite("disk", ""), { path: "disk", body: { limit: null } });
+  assert.deepEqual(boxSettingWrite("git-scope", ""), { path: "git-scope", body: { scope: null } });
+  assert.deepEqual(boxSettingWrite("git-scope", "repo"), { path: "git-scope", body: { scope: "repo" } });
+  assert.deepEqual(boxSettingWrite("privileged", true), { path: "privileged", body: { on: true } });
+  assert.equal(boxSettingWrite("agent", "codex"), null, "the agent has no route of its own here");
+});
+
+test("the Rules tab counts the rules once read", () => {
+  assert.equal(rulesCount(null), "");
+  assert.equal(rulesCount({ rules: [] }), "0");
+  assert.equal(rulesCount({ rules: ["a", "b", "c"] }), "3");
+});

@@ -1,0 +1,304 @@
+// A box's view at /next (SKEIN-1593, and SKEIN-1629 for its header), in a real browser against a
+// real `skein-server`.
+//
+// The box is real (placed, as in next.mjs) and so are both its terminals: the Agent is
+// `$SKEIN_ATTACH_CMD` and the Shell `$SKEIN_SHELL_CMD`, each a real PTY on the server behind its
+// own marker line, so a marker on screen is the route's `?agent=` or `?shell=1` answered by the
+// command it names. Files, the transcript, the rules and the settings are faked in the BROWSER:
+// what they read lives inside a box (its whole `/`, its private HOME), which this fixture has none
+// of. The shapes faked are the ones the Rust tests pin (`files::tests::the_whole_box_is_listed_…`,
+// `box_rules::tests::…`, `TranscriptView`, `api_box_settings`). What is under test is what the
+// PAGE asks and what it does with the answer. The header's states are the real `/api/boxes` row
+// with its `state`, `failure` and `engine_seen` rewritten, as the engine would send them.
+//
+// # How each check was made to fail
+//
+// Each was broken, the page rebuilt and the suite run; the check named went red:
+//
+// - the Shell socket sent `?agent=` like the Agent's: "the Shell is the box's shell, beside the
+//   agent's session".
+// - `showFiles` asking without `scope=box`: "Files opens the whole box at its checkout".
+// - `boxSettingWrite("disk")` sending the identity's body too: "a changed setting is saved alone".
+// - `boxHeadState` handing `failed` to `railDot`/`labelOf`: "a failed start says so, with its reason".
+//
+//   node tests/ui/next-box.mjs
+import { chromium } from "playwright";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { erring, ledger } from "./harness/browser.mjs";
+import { startServer } from "./harness/server.mjs";
+import { stopThenRemove } from "./harness/teardown.mjs";
+import { writeExecutable } from "./harness/executable.mjs";
+
+const API_TOKEN = "b".repeat(64);
+const FLEET = "skein-next-box";
+const AGENT_READY = "next-box-agent-ready";
+const SHELL_READY = "next-box-shell-ready";
+const BOX = "alpha-main";
+
+const root = freshFixture(fixtureRoot(), "skein-next-box-ui");
+const home = path.join(root, "home");
+const fleet = path.join(root, "fleet");
+fs.mkdirSync(path.join(home, "places"), { recursive: true });
+fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
+fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha"].map(id => ({
+  id, source: `/src/${id}`, work: path.join(root, "work", id), store: path.join(root, "store", id),
+  agent: "claude", check: "", plane_project: "", sync_connection: "", review_queue: false,
+}))));
+const bin = path.join(root, "bin");
+fs.mkdirSync(bin);
+const sbx = path.join(bin, "sbx");
+writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
+const listeners = [];
+fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
+fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
+{
+  const srv = net.createServer(c => c.destroy());
+  await new Promise(res => srv.listen(path.join(fleet, BOX, "session.sock"), res));
+  listeners.push(srv);
+}
+
+const { check, report } = ledger();
+const door = await openDoor();
+const { log } = await startServer({
+  door,
+  token: API_TOKEN,
+  env: {
+    SKEIN_HOME: home,
+    SKEIN_FLEET_ROOT: fleet,
+    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
+    SKEIN_LS_CMD: `${sbx} ls --json`,
+    SKEIN_ATTACH_CMD: `printf '${AGENT_READY}\\r\\n'; exec cat`,
+    SKEIN_SHELL_CMD: `printf '${SHELL_READY}\\r\\n'; exec cat`,
+    PATH: `${bin}:${process.env.PATH}`,
+    SKEIN_SELF: "",
+  },
+});
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+page.setDefaultTimeout(6000);
+page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
+const json = body => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+
+// The header's state, as the engine would send it: the real row with these fields over it.
+let rowOver = null;
+await page.route("**/api/boxes", async route => {
+  const real = await (await route.fetch()).json();
+  route.fulfill(json(rowOver ? real.map(b => (b.name === BOX ? { ...b, ...rowOver } : b)) : real));
+});
+const sockets = [];
+page.on("websocket", ws => sockets.push(new URL(ws.url()).search));
+
+const asked = [];   // every box-view request, "<path>?<query>"
+const seen = route => { const u = new URL(route.request().url()); asked.push(`${u.pathname}${u.search}`); return u; };
+const LIST = {
+  "": { path: "", entries: [{ name: "home", dir: true, size: 0 }, { name: "work", dir: true, size: 0 }, { name: "etc", dir: true, size: 0 }],
+    places: { home: "home/agent", checkout: "work/alpha" }, vantage: "box", reach: "enter", note: "" },
+  "work/alpha": { path: "work/alpha", entries: [{ name: "docs", dir: true, size: 0 }, { name: "README.md", dir: false, size: 40 }],
+    places: { home: "home/agent", checkout: "work/alpha" }, vantage: "box", reach: "enter", note: "" },
+  "home/agent": { path: "home/agent", entries: [{ name: ".bashrc", dir: false, size: 12 }],
+    places: { home: "home/agent", checkout: "work/alpha" }, vantage: "box", reach: "enter", note: "" },
+};
+await page.route(`**/api/boxes/${BOX}/files?*`, route => {
+  const u = seen(route);
+  const at = u.searchParams.get("path") || "";
+  if (LIST[at]) route.fulfill(json(LIST[at]));
+  else route.fulfill({ status: 404, contentType: "text/plain", body: "not a directory" });
+});
+await page.route(`**/api/boxes/${BOX}/file?*`, route => {
+  const u = seen(route);
+  const at = u.searchParams.get("path");
+  const body = at === "work/alpha/README.md" ? "# Alpha\n\nSee [the docs](docs/guide.md)." : at === "home/agent/.bashrc" ? "export X=1\n" : "";
+  route.fulfill({ status: 200, contentType: "text/plain", body });
+});
+let txAsks = [];
+await page.route(`**/api/boxes/${BOX}/transcript?*`, route => {
+  const u = seen(route);
+  txAsks.push(Number(u.searchParams.get("bytes")));
+  route.fulfill(json({
+    path: "/home/agent/.claude/projects/x/abc.jsonl", current: true, size: 4 * 1048576, scanned: 262144, from: 0,
+    complete: false, latest: true,
+    messages: [
+      { role: "user", ts: "2026-12-10T10:00:00Z", text: "add the attestation tests", tools: [], sidechain: false, at: 1 },
+      { role: "assistant", ts: "2026-12-10T10:01:00Z", text: "Added **14 cases**.", tools: ["Bash(cargo test)"], sidechain: false, at: 2 },
+    ],
+  }));
+});
+let rules = { rules: ["never push to main", "run the gates before every push"], path: "/home/agent/.local/state/skein/standing-rules.md", note: "" };
+await page.route(`**/api/boxes/${BOX}/rules`, route => { seen(route); route.fulfill(json(rules)); });
+let settings = {
+  name: BOX, repo: "alpha", connection: "", has_tracking_override: false, own_git_name: "", own_git_email: "",
+  git_scope: "", effective_git_scope: "repo", git_scope_available: true, privileged: false, exposure: "covered",
+  own_disk: "", effective_connection: "", effective_git_name: "A Dev", effective_git_email: "dev@example.com",
+  effective_disk_mb: 10240, wired: false, agent: "claude", repo_connection: "",
+};
+await page.route(`**/api/boxes/${BOX}/settings`, route => { seen(route); route.fulfill(json(settings)); });
+await page.route("**/api/sync", route => route.fulfill(json({ connections: [{ id: "c1", label: "Plane", ready: true }], ready: true })));
+const posts = [];
+let refuseDisk = false;
+for (const what of ["tracking", "identity", "disk", "git-scope", "privileged"]) {
+  await page.route(`**/api/boxes/${BOX}/${what}`, route => {
+    if (route.request().method() !== "POST") return route.continue();
+    posts.push({ what, body: JSON.parse(route.request().postData() || "null") });
+    if (what === "disk" && refuseDisk) return route.fulfill({ status: 400, contentType: "text/plain", body: "\"lots\" is not a size — try 10g, 512m, or `none` for unlimited" });
+    if (what === "disk") settings = { ...settings, own_disk: posts.at(-1).body.limit || "" };
+    route.fulfill({ status: 204, body: "" });
+  });
+}
+
+const base = `http://127.0.0.1:${door.port}`;
+const until = async (f, ms = 8000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await page.waitForTimeout(100); }
+  return !!(await f());
+};
+const screenOf = (map, name) => page.evaluate(([m, n]) => {
+  const s = (m === "shell" ? shells : terms).get(n);
+  if (!s) return "";
+  const buf = s.term.buffer.active, out = [];
+  for (let i = 0; i < buf.length; i++) out.push(buf.getLine(i)?.translateToString(true) ?? "");
+  return out.join("\n");
+}, [map, name]);
+const tab = key => page.locator(`#boxtabs .btab[data-pane="${key}"]`);
+const text = sel => page.locator(sel).innerText();
+
+await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
+await page.evaluate(n => openBox(n), BOX);
+
+console.log("\nthe tabs");
+await check("a box has Agent, Shell, Files, Transcript and Rules, and opens on the Agent", async () => {
+  const labels = await page.locator("#boxtabs .btab").evaluateAll(els => els.map(e => e.firstChild.textContent));
+  if (JSON.stringify(labels) !== JSON.stringify(["Agent", "Shell", "Files", "Transcript", "Rules"])) throw new Error(`the tabs are ${labels}`);
+  if ((await tab("agent").getAttribute("aria-selected")) !== "true") throw new Error("the Agent is not the open tab");
+  if (!(await until(async () => (await screenOf("agent", BOX)).includes(AGENT_READY)))) throw new Error(`the agent's terminal shows ${JSON.stringify(await screenOf("agent", BOX))}`);
+});
+await check("the Shell is the box's shell, beside the agent's session", async () => {
+  await tab("shell").click();
+  if (!(await until(async () => (await screenOf("shell", BOX)).includes(SHELL_READY)))) throw new Error(`the shell shows ${JSON.stringify(await screenOf("shell", BOX))}`);
+  if (!sockets.includes("?shell=1")) throw new Error(`the sockets opened were ${JSON.stringify(sockets)}`);
+  await page.locator("#place-box .thost.on .xterm").click();
+  await page.keyboard.type("in-the-shell");
+  await page.keyboard.press("Enter");
+  if (!(await until(async () => ((await screenOf("shell", BOX)).match(/in-the-shell/g) || []).length >= 2))) throw new Error("what is typed in the shell does not come back");
+  if ((await screenOf("agent", BOX)).includes("in-the-shell")) throw new Error("the shell's typing reached the agent");
+  await tab("agent").click();
+  const agentSockets = sockets.filter(s => s.startsWith("?agent=")).length;
+  if (agentSockets !== 1) throw new Error(`going back to the Agent opened ${agentSockets} agent sockets, want the one kept`);
+});
+
+console.log("\nFiles");
+await check("Files opens the whole box at its checkout, with the root above it", async () => {
+  await tab("files").click();
+  if (!(await until(async () => (await page.locator("#fents").count()) && (await text("#fents")).includes("README.md")))) throw new Error(`the pane says ${await text("#bp-files")}`);
+  const lists = asked.filter(a => a.startsWith(`/api/boxes/${BOX}/files`));
+  if (!lists.every(a => a.includes("scope=box"))) throw new Error(`a listing was asked without scope=box: ${lists}`);
+  if (!lists[0].endsWith("path=")) throw new Error(`the first listing is not the root's: ${lists[0]}`);
+  const crumbs = await text("#fcrumbs");
+  if (!/^\/\s*\/?\s*work\s*\/\s*alpha$/.test(crumbs.replace(/\n/g, " ").trim())) throw new Error(`the crumbs say ${JSON.stringify(crumbs)}`);
+});
+await check("a markdown file is drawn, and Home and the root are a click away", async () => {
+  await page.locator('#fents [data-file="work/alpha/README.md"]').click();
+  if (!(await until(async () => (await page.locator("#fview .fmd h1").count()) === 1))) throw new Error(`the view says ${await text("#fview")}`);
+  if (!asked.some(a => a.includes("/file?scope=box&path=work%2Falpha%2FREADME.md"))) throw new Error(`the read was ${asked.filter(a => a.includes("/file?"))}`);
+  await page.locator('#bp-files .fplace[data-dir="home/agent"]').click();
+  if (!(await until(async () => (await text("#fents")).includes(".bashrc")))) throw new Error(`Home lists ${await text("#fents")}`);
+  await page.locator('#fcrumbs .fcr[data-dir=""]').click();
+  if (!(await until(async () => (await text("#fents")).includes("etc/")))) throw new Error(`the root lists ${await text("#fents")}`);
+});
+await check("a directory the box refuses says why, in the box's words", async () => {
+  await page.evaluate(n => listDir(n, "nowhere"), BOX);
+  if (!(await until(async () => (await page.locator("#fnote").count()) && (await text("#fnote")).includes("not a directory")))) throw new Error(`the pane says ${await text("#bp-files")}`);
+});
+
+console.log("\nTranscript and Rules");
+await check("the Transcript is the record's tail, and Load older asks for more of it", async () => {
+  await tab("transcript").click();
+  if (!(await until(async () => (await page.locator("#bp-transcript .txmsg").count()) === 2))) throw new Error(`the pane says ${await text("#bp-transcript")}`);
+  if ((await page.locator("#bp-transcript .txmsg.assistant strong").innerText()) !== "14 cases") throw new Error("the agent's markdown is not drawn");
+  await page.locator("#txolder").click();
+  if (!(await until(() => txAsks.length >= 2))) throw new Error("Load older asked nothing");
+  if (!(txAsks.at(-1) > txAsks[0])) throw new Error(`asked ${txAsks}`);
+});
+await check("Rules lists the box's standing rules, with their count on the tab", async () => {
+  if (!(await until(async () => (await tab("rules").innerText()).replace(/\s/g, "") === "Rules2"))) throw new Error(`the tab says ${await tab("rules").innerText()}`);
+  await tab("rules").click();
+  if (!(await until(async () => (await page.locator("#ruleslist .rule").count()) === 2))) throw new Error(`the pane says ${await text("#bp-rules")}`);
+  if (!(await text("#ruleslist")).includes("never push to main")) throw new Error(await text("#ruleslist"));
+  if (!(await text("#bp-rules")).includes("standing-rules.md")) throw new Error("the pane does not say where the rules are read from");
+  rules = { rules: [], path: rules.path, note: "No standing rules are recorded for this box." };
+  await tab("agent").click();
+  await tab("rules").click();
+  if (!(await until(async () => (await page.locator("#rulesnote").count()) && (await text("#rulesnote")).includes("No standing rules")))) throw new Error(`the pane says ${await text("#bp-rules")}`);
+});
+
+console.log("\nSettings");
+await check("the settings open beside the tab, each saying when it takes effect", async () => {
+  await page.locator("#boxsetbtn").click();
+  if (!(await until(async () => (await page.locator("#boxset .bsrow").count()) >= 5))) throw new Error(`the panel says ${await text("#boxset")}`);
+  const disk = await text('#boxset .bsrow[data-row="disk"]');
+  if (!disk.includes("Applies at once.")) throw new Error(`disk: ${disk}`);
+  const scope = await text('#boxset .bsrow[data-row="git-scope"]');
+  if (!scope.includes("From this box's next start.") || !scope.includes("May push only to alpha")) throw new Error(`git scope: ${scope}`);
+  if (!(await page.locator("#bp-rules").isVisible())) throw new Error("the open tab went away when the settings opened");
+});
+await check("a changed setting is saved alone", async () => {
+  await page.locator('#boxset [data-set="disk"]').fill("10g");
+  await page.locator('#boxset [data-set="disk"]').blur();
+  if (!(await until(() => posts.length > 0))) throw new Error("nothing was saved");
+  if (JSON.stringify(posts) !== JSON.stringify([{ what: "disk", body: { limit: "10g" } }])) throw new Error(`sent ${JSON.stringify(posts)}`);
+  if (!(await until(async () => (await text('#boxset [data-said="disk"]')).includes("Saved")))) throw new Error(`the row says ${await text('#boxset .bsrow[data-row="disk"]')}`);
+});
+await check("a setting the server refuses says why, and the rest stay as they were", async () => {
+  refuseDisk = true;
+  await page.locator('#boxset [data-set="disk"]').fill("lots");
+  await page.locator('#boxset [data-set="disk"]').blur();
+  if (!(await until(async () => (await text('#boxset [data-said="disk"]')).includes("Not saved: \"lots\" is not a size")))) throw new Error(`the row says ${await text('#boxset .bsrow[data-row="disk"]')}`);
+  if (posts.some(p => p.what !== "disk")) throw new Error(`sent ${JSON.stringify(posts)}`);
+  await page.locator("#boxsetbtn").click();
+  if (await page.locator("#boxset").isVisible()) throw new Error("Settings did not close the panel");
+});
+
+console.log("\nthe header's states");
+const headSays = async (over, want, detail) => {
+  rowOver = over;
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(async () => (await text("#boxstate")) === want))) throw new Error(`the header says ${JSON.stringify(await text("#boxhead"))}`);
+  const d = (await page.locator("#boxdetail").count()) ? await text("#boxdetail") : "";
+  if (detail && !detail.test(d)) throw new Error(`under it: ${JSON.stringify(d)}`);
+};
+await check("a box being started says starting", () => headSays({ state: "starting" }, "starting"));
+await check("a failed start says so, with its reason", () =>
+  headSays({ state: "failed", failure: "sbx: no space left on device" }, "failed to start", /no space left on device/));
+await check("a compacting box says compacting", () => headSays({ state: "compacting" }, "compacting", /summarised/));
+await check("a box whose engine went quiet says not reporting, and for how long", () =>
+  headSays({ state: "not-reporting", engine_seen: new Date(Date.now() - 7 * 60000).toISOString() }, "not reporting", /last reported 7 min ago/));
+
+await check("the page raised no errors", () => {
+  page.seen.sayBlips();
+  if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
+});
+if (process.env.SKEIN_NEXT_SHOT) {
+  rowOver = null;
+  await page.evaluate(() => loadBoxes());
+  await tab("files").click();
+  await page.locator("#boxsetbtn").click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: process.env.SKEIN_NEXT_SHOT });
+  console.log(`screenshot: ${process.env.SKEIN_NEXT_SHOT}`);
+}
+
+const failed = report({ log });
+if (failed.length) {
+  const shot = path.join(root, "next-box-failure.png");
+  await page.screenshot({ path: shot }).catch(() => {});
+  console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
+}
+await browser.close();
+for (const srv of listeners) srv.close();
+const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
+process.exit(failed.length || leftRunning.length ? 1 : 0);

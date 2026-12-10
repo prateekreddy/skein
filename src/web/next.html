@@ -267,11 +267,26 @@
   .fbtn[disabled] { cursor:default; opacity:.6; }
   @media (max-width: 900px) { .fjobs { max-width:none; border-left:0; border-top:1px solid var(--line); } }
 
-  /* ---------- a box: one header line over its terminal ---------- */
+  /* ---------- a box: one header line, its tabs, the open tab beside its settings (screens 2, 12) ---------- */
   .bhead .bname { font-family:var(--mono); font-size:14px; font-weight:600; }
   .bhead .bstate { font-size:12px; color:var(--text-2); }
   .bhead .bstate.wait { color:var(--waiting); font-weight:600; }
-  #terms { flex:1 1 auto; min-height:0; position:relative; background:var(--inset); }
+  .bhead .bstate.work { color:var(--working); font-weight:600; }
+  .bhead .bstate.attn { color:var(--attn); font-weight:600; }
+  .bhead .bstate.dim { color:var(--dim); }
+  .bhead .btn.on { border-color:var(--accent); background:var(--accent-bg); }
+  .bdetail { flex:1 0 100%; font-size:12px; color:var(--text-2); padding:0 0 2px 16px; overflow-wrap:anywhere; }
+  .bdetail.bad { color:var(--attn); }
+  .btabs { flex:none; display:flex; flex-wrap:wrap; align-items:center; padding:0 8px; border-bottom:1px solid var(--line); }
+  .btab { display:flex; align-items:center; gap:6px; height:34px; padding:0 12px; border:0; background:transparent;
+          color:var(--text-2); font-size:13px; cursor:pointer; }
+  .btab:hover { color:var(--text); }
+  .btab.on { color:var(--text); font-weight:600; box-shadow:inset 0 -2px 0 var(--accent); }
+  .btab .btn-n { font-family:var(--mono); font-size:11px; color:var(--dim); font-weight:400; }
+  .bbody { flex:1 1 auto; min-height:0; display:flex; }
+  .bpanes { flex:1 1 auto; min-width:0; min-height:0; display:flex; flex-direction:column; position:relative; }
+  #terms { flex:1 1 auto; min-height:0; position:relative; background:var(--inset); display:none; }
+  #terms.on { display:block; }
   .thost { position:absolute; inset:0; padding:8px 0 0 10px; display:none; }
   .thost.on { display:block; }
   .thost .xterm { height:100%; }
@@ -281,6 +296,87 @@
   .disco-card { padding:12px 16px; border:1px solid var(--border-3); border-radius:var(--radius-sm); background:var(--overlay); text-align:center; }
   .disco-card .t { font-weight:600; }
   .disco-card .b { color:var(--dim); font-size:12px; }
+  .bpane { flex:1 1 auto; min-height:0; display:none; }
+  .bpane.on { display:flex; }
+  /* Files: the listing beside the open file */
+  #bp-files.on { flex-wrap:wrap; }
+  .flist { flex:1 1 300px; max-width:380px; min-width:0; min-height:0; display:flex; flex-direction:column; border-right:1px solid var(--line); }
+  .fbar { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:6px 10px; border-bottom:1px solid var(--line); }
+  .fcrumbs { display:flex; flex-wrap:wrap; align-items:center; gap:2px; min-width:0; }
+  .fcr { border:0; background:none; padding:2px 3px; color:var(--accent-2); font-family:var(--mono); font-size:12px; cursor:pointer; }
+  .fcr:hover { color:var(--accent); }
+  .fplace { height:24px; padding:0 8px; }
+  .fents { flex:1 1 auto; min-height:0; overflow:auto; }
+  .fent { display:flex; align-items:center; gap:8px; width:100%; height:26px; padding:0 12px; border:0; background:transparent;
+          color:var(--text-2); font-family:var(--mono); font-size:12px; text-align:left; cursor:pointer; }
+  .fent:hover { background:var(--elevated); }
+  .fent.on { background:var(--accent-bg); color:var(--text); }
+  .fent.fdir { color:var(--text); }
+  .fent .fnm { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .fent .fsz { color:var(--dim); font-size:11px; }
+  .fview { flex:999 1 420px; min-width:0; min-height:0; overflow:auto; padding:12px 18px; }
+  .fview img { max-width:100%; }
+  .fname { color:var(--dim); padding-bottom:8px; }
+  .ftrunc { color:var(--waiting); font-size:12px; padding-bottom:8px; }
+  .fraw { margin:0; font-family:var(--mono); font-size:12px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-2); }
+  .fmd { max-width:820px; line-height:1.55; }
+  .fmd pre, .txtext pre { background:var(--inset); padding:10px 12px; border-radius:6px; overflow:auto; font-size:12px; }
+  .fmd a[href=""], .txtext a[href=""] { pointer-events:none; color:var(--text-2); }
+  /* Transcript */
+  #bp-transcript.on { flex-direction:column; }
+  .txhead { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:6px 16px; border-bottom:1px solid var(--line); font-size:12px; }
+  .txconv { flex:1 1 auto; min-height:0; overflow:auto; padding:8px 16px 16px; display:flex; flex-direction:column; gap:10px; }
+  .txolder { display:flex; justify-content:center; padding:4px 0; font-size:12px; }
+  .txmsg { max-width:860px; display:flex; flex-direction:column; gap:4px; padding:8px 12px; border-radius:8px; border:1px solid var(--line); }
+  .txmsg.user { background:var(--panel); }
+  .txmsg.side { opacity:.8; }
+  .txwho { display:flex; gap:8px; font-size:11px; font-weight:600; color:var(--text-2); text-transform:uppercase; letter-spacing:.04em; }
+  .txwho .dim { font-weight:400; text-transform:none; letter-spacing:0; }
+  .txtext { overflow-wrap:anywhere; line-height:1.5; }
+  .txtext p { margin:0 0 6px; }
+  .txtool { font-size:11px; color:var(--dim); overflow-wrap:anywhere; }
+  /* Rules */
+  #bp-rules.on { flex-direction:column; overflow:auto; }
+  .rhd { display:flex; align-items:baseline; gap:10px; padding:16px 20px 6px; }
+  .rhd h2, .bshead h2 { margin:0; font-size:14px; font-weight:650; }
+  .rules { list-style:none; margin:6px 20px; padding:0; max-width:820px; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .rule { display:flex; gap:12px; padding:9px 14px; border-bottom:1px solid var(--line); }
+  .rule:last-child { border-bottom:0; }
+  .rule .rn { color:var(--dim); flex:none; width:18px; text-align:right; }
+  .rule .rt { flex:1 1 0; min-width:0; overflow-wrap:anywhere; }
+  .rfoot2 { padding:10px 20px; font-size:12px; max-width:860px; overflow-wrap:anywhere; }
+  /* Settings, beside the open tab */
+  .bset { flex:0 0 360px; max-width:42%; min-height:0; overflow:auto; border-left:1px solid var(--line); background:var(--panel);
+          display:flex; flex-direction:column; }
+  .bset[hidden] { display:none; }
+  .bshead { flex:none; display:flex; align-items:center; gap:10px; min-height:40px; padding:0 8px 0 16px; border-bottom:1px solid var(--line); }
+  .bsrows { display:flex; flex-direction:column; }
+  .bsrow { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  .bsk { flex:1 1 150px; min-width:0; display:flex; flex-direction:column; gap:2px; }
+  .bsl { font-size:13px; color:var(--text); }
+  .bswhen { font-size:11px; color:var(--dim); }
+  .bsv { flex:0 1 auto; min-width:0; }
+  .bsv select, .bsv input { height:28px; max-width:220px; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
+                            background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
+  .bsv input { width:120px; }
+  .bspair { display:flex; flex-direction:column; gap:4px; }
+  .bspair input { width:200px; }
+  .bsv select:focus, .bsv input:focus { outline:none; border-color:var(--accent); }
+  .sw { width:34px; height:20px; border-radius:10px; border:1px solid var(--border-3); background:var(--inset); padding:0; cursor:pointer; position:relative; }
+  .sw span { position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--dim); transition:left var(--dur); }
+  .sw.on { background:var(--accent-bg); border-color:var(--accent); }
+  .sw.on span { left:16px; background:var(--accent); }
+  .bshint { flex:1 0 100%; font-size:11px; }
+  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); }
+  .bssaid:empty { display:none; }
+  .bssaid.ok { color:var(--done); }
+  .bssaid.bad { color:var(--attn); }
+  .bsfoot { padding:10px 16px; font-size:12px; }
+  @media (max-width: 900px) {
+    .bbody { position:relative; }
+    .bset { position:absolute; top:0; right:0; bottom:0; width:min(380px, 92%); max-width:none; z-index:5; box-shadow:-18px 0 40px rgba(0,0,0,.5); }
+    .flist { max-width:none; border-right:0; border-bottom:1px solid var(--line); }
+  }
 
   /* ---------- palette ---------- */
   #pal { position:fixed; inset:0; z-index:60; display:none; padding-top:14vh; background:rgba(5,7,10,.55); backdrop-filter:blur(3px); }
@@ -352,7 +448,16 @@
       </section>
       <section class="place" id="place-box" aria-label="Box">
         <div class="phead bhead" id="boxhead"></div>
-        <div id="terms"></div>
+        <div class="btabs" id="boxtabs" role="tablist" aria-label="This box"></div>
+        <div class="bbody">
+          <div class="bpanes">
+            <div id="terms"></div>
+            <div class="bpane" id="bp-files" aria-label="Files"></div>
+            <div class="bpane" id="bp-transcript" aria-label="Transcript"></div>
+            <div class="bpane" id="bp-rules" aria-label="Rules"></div>
+          </div>
+          <aside class="bset" id="boxset" hidden aria-label="This box's settings"></aside>
+        </div>
       </section>
     </div>
   </main>
@@ -368,6 +473,7 @@
 
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/addon-fit.js"></script>
+<script src="/vendor/marked.js"></script>
 <script src="/vendor/cockpit.js"></script>
 <script>
 // ---------- what the page knows (SKEIN-1587) ----------
@@ -967,19 +1073,35 @@ document.getElementById("fleetby").addEventListener("click", e => {
   try { localStorage.setItem("skein.next.fleetby", FL.by); } catch { /* a convenience */ }
   renderFleet();
 });
-// ---------- a box: its header line and its terminal ----------
+// ---------- a box: its header line, its tabs, and its terminals (SKEIN-1593) ----------
+//
+// Screen 2: one header line, then the tabs Agent, Shell, Files, Transcript and Rules, and the box's
+// settings beside them when opened (screen 12). Which tab is which, and what the header says of a
+// state, is cockpit/src/boxview.mjs; this draws and acts.
 //
 // The terminal is the current cockpit's (`createSession`, src/web/app/board.js), moved rather than
-// redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`), the same binary PTY
-// frames one way and keystrokes the other, the same `{"resize":{"cols","rows"}}` frame the server's
-// terminal route parses, the same OSC 52 copy, and the same Shift+Enter that sends Ctrl+J to an
-// agent (SKEIN-1243). What is not carried yet is the old page's recovery machinery around it
-// (automatic retries, the waiting-for-a-slot strip); a dropped terminal says so and a click
-// reconnects it.
+// redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
+// box's shell), the same binary PTY frames one way and keystrokes the other, the same
+// `{"resize":{"cols","rows"}}` frame the server's terminal route parses, the same OSC 52 copy, and
+// the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243). What is not carried yet is the
+// old page's recovery machinery around it (automatic retries, the waiting-for-a-slot strip); a
+// dropped terminal says so and a click reconnects it.
 const NX_CLOSE_NOTHING_TO_RECONNECT = 4001;   // the server's close code for a session that ended
-const terms = new Map();                       // box name -> its terminal session
+const terms = new Map();                       // box name -> its agent's terminal session
+const shells = new Map();                      // box name -> its shell's terminal session
 const termsEl = document.getElementById("terms");
 let nxClipboard = "";
+
+// Which tab each box has open, kept across a reload as a convenience.
+const NX_BOX_PANES = "skein.next.boxpanes";
+const boxPanes = (() => {
+  try { return JSON.parse(localStorage.getItem(NX_BOX_PANES) || "{}") || {}; } catch { return {}; }
+})();
+const paneOf = name => boxPane(boxPanes[name]);
+function setPane(name, pane) {
+  boxPanes[name] = pane;
+  try { localStorage.setItem(NX_BOX_PANES, JSON.stringify(boxPanes)); } catch { /* a convenience */ }
+}
 
 function renderBoxHead() {
   const head = document.getElementById("boxhead");
@@ -988,26 +1110,52 @@ function renderBoxHead() {
   if (!b) {
     head.innerHTML = `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
       + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>`;
+    renderBoxTabs();
     return;
   }
-  const dot = railDot(b.state, groupOf);
-  head.innerHTML = `<span class="dot ${dot}"></span><span class="bname">${esc(b.name)}</span>`
+  const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot });
+  head.innerHTML = `<span class="dot ${st.dot}"></span><span class="bname">${esc(b.name)}</span>`
     + (b.repo ? `<span class="dim">${esc(b.repo)}</span>` : "")
     + (b.branch ? `<span class="mono" style="color:var(--text-2)">${esc(b.branch)}</span>` : "")
-    + `<span class="bstate${dot === "wait" || dot === "attn" ? " wait" : ""}">${esc(labelOf(b.state))}</span>`;
+    + `<span class="bstate${st.tone ? ` ${st.tone}` : ""}" id="boxstate">${esc(st.word)}</span>`
+    + `<span class="grow"></span>`
+    + `<button type="button" class="btn${boxSetOpen ? " on" : ""}" id="boxsetbtn" aria-pressed="${boxSetOpen}" title="This box's settings">Settings</button>`
+    + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "");
+  renderBoxTabs();
 }
+document.getElementById("boxhead").addEventListener("click", e => {
+  if (e.target.closest("#boxsetbtn")) toggleBoxSettings();
+});
 
-function createTerm(name) {
+function renderBoxTabs() {
+  const el = document.getElementById("boxtabs");
+  const name = NX.box;
+  const on = paneOf(name);
+  el.innerHTML = BOX_PANES.map(p => {
+    const n = p.key === "rules" ? rulesCount(rulesRead.get(name)) : "";
+    return `<button type="button" class="btab${p.key === on ? " on" : ""}" role="tab" aria-selected="${p.key === on}" data-pane="${p.key}">`
+      + `${esc(p.label)}${n ? `<span class="btn-n">${esc(n)}</span>` : ""}</button>`;
+  }).join("");
+}
+document.getElementById("boxtabs").addEventListener("click", e => {
+  const t = e.target.closest("[data-pane]");
+  if (!t || !NX.box) return;
+  setPane(NX.box, t.dataset.pane);
+  showBox(NX.box);
+});
+
+function createTerm(name, kind) {
   const b = boxNamed(name);
   const runtime = (b && b.agent) || "claude";
   const host = document.createElement("div");
   host.className = "thost";
   host.dataset.box = name;
+  host.dataset.kind = kind;
   termsEl.append(host);
   const disco = document.createElement("div");
   disco.className = "disco";
   disco.innerHTML = `<div class="disco-card"><div class="t">session not connected</div><div class="b">click to reconnect</div></div>`;
-  disco.addEventListener("click", () => reconnectTerm(name));
+  disco.addEventListener("click", () => reconnectTerm(name, kind));
   host.append(disco);
   // cursorBlink off, as on the current cockpit: a blinking cursor reads as typing lag.
   const term = new Terminal({ fontFamily: "ui-monospace,'JetBrains Mono','SF Mono',Menlo,monospace", fontSize: 13,
@@ -1031,11 +1179,15 @@ function createTerm(name) {
     return true;
   });
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`);
+  // The shell is the route's `?shell=1`: a plain shell in the box (`sandbox::shell_argv`, or
+  // `$SKEIN_SHELL_CMD`), beside the agent's session rather than in it.
+  const ws = kind === "shell"
+    ? new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`)
+    : new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`);
   ws.binaryType = "arraybuffer";
-  const s = { name, term, fit, ws, host, dead: false, ended: false };
-  terms.set(name, s);
-  ws.onopen = () => { if (NX.place === "box" && NX.box === name) fitTerm(s); };
+  const s = { name, kind, term, fit, ws, host, dead: false, ended: false };
+  (kind === "shell" ? shells : terms).set(name, s);
+  ws.onopen = () => { if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s); };
   ws.onmessage = e => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   // A session that ended (4001) is not covered: its last words are the explanation. Anything else
   // is a terminal that dropped, and the cover offers to reconnect it.
@@ -1068,17 +1220,42 @@ function fitTerm(s) {
   try { s.fit.fit(); } catch { /* not laid out yet */ }
   sendSize(s);
 }
-function reconnectTerm(name) {
-  const s = terms.get(name);
-  if (s) { try { s.ws.close(); } catch { /* already closed */ } s.term.dispose(); s.host.remove(); terms.delete(name); }
-  showTerm(name);
+function dropTerm(map, name) {
+  const s = map.get(name);
+  if (!s) return;
+  try { s.ws.close(); } catch { /* already closed */ }
+  s.term.dispose(); s.host.remove(); map.delete(name);
 }
-function showTerm(name) {
+function reconnectTerm(name, kind) {
+  dropTerm(kind === "shell" ? shells : terms, name);
+  showBox(name);
+}
+// The terminal on screen, if the open tab is one.
+function termOnScreen() {
+  if (NX.place !== "box" || !NX.box) return null;
+  const pane = paneOf(NX.box);
+  return pane === "agent" ? terms.get(NX.box) : pane === "shell" ? shells.get(NX.box) : null;
+}
+// Show a box with its open tab. A terminal is made the first time its tab is shown and kept, so
+// switching tabs never drops a session; the other tabs ask the box again each time they are shown.
+function showBox(name) {
   renderBoxHead();
-  const s = terms.get(name) || createTerm(name);
-  for (const t of terms.values()) t.host.classList.toggle("on", t === s);
-  requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
+  const pane = paneOf(name);
+  const isTerm = pane === "agent" || pane === "shell";
+  termsEl.classList.toggle("on", isTerm);
+  for (const el of document.querySelectorAll("#place-box .bpane")) el.classList.toggle("on", el.id === `bp-${pane}`);
+  let s = null;
+  if (isTerm) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
+  for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
+  if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
+  else if (pane === "files") showFiles(name);
+  else if (pane === "transcript") showTranscript(name);
+  else if (pane === "rules") showRules(name);
+  if (!rulesRead.has(name)) loadRules(name);
+  if (boxSetOpen) loadBoxSettings(name);
 }
+// The name the frame calls: going to a box shows it.
+const showTerm = showBox;
 // Open a box: a tab for it if it has none, then go to it.
 function openBox(name) {
   if (!NX.tabs.includes(name)) NX.tabs.push(name);
@@ -1088,8 +1265,8 @@ function closeBox(name) {
   const i = NX.tabs.indexOf(name);
   if (i < 0) return;
   NX.tabs.splice(i, 1);
-  const s = terms.get(name);
-  if (s) { try { s.ws.close(); } catch { /* already closed */ } s.term.dispose(); s.host.remove(); terms.delete(name); }
+  dropTerm(terms, name);
+  dropTerm(shells, name);
   if (NX.place === "box" && NX.box === name) {
     const next = NX.tabs[Math.min(i, NX.tabs.length - 1)];
     if (next) go("box", next); else go("inbox");
@@ -1098,7 +1275,7 @@ function closeBox(name) {
   }
 }
 new ResizeObserver(() => {
-  const s = NX.place === "box" ? terms.get(NX.box) : null;
+  const s = termOnScreen();
   if (s) fitTerm(s);
 }).observe(termsEl);
 document.addEventListener("copy", e => {
@@ -1106,6 +1283,319 @@ document.addEventListener("copy", e => {
   e.clipboardData.setData("text/plain", nxClipboard);
   e.preventDefault();
   nxClipboard = "";
+});
+// ---------- a box's Files: the whole box, from its own root (SKEIN-1593) ----------
+//
+// The current cockpit's Files pane (src/web/app/box.js), widened from the checkout to the box's
+// `/`. `/files?scope=box` lists inside the box's own namespace, so this can never show more than
+// the box itself can, and its root listing says where the box's checkout and HOME are; the pane
+// opens at the checkout, with both as shortcuts. A box that is not running cannot be read whole —
+// there is no host copy of a box's whole tree — and the server's words say so in the pane.
+//
+// Markdown is rendered with the vendored `marked` under the same two guards as the current
+// cockpit: raw HTML escaped, and every link and image href through `safeHref`
+// (cockpit/src/links.mjs), the security boundary `cockpit/test/links.test.mjs` tests.
+marked.use({
+  renderer: { html(t) { return esc(t.text ?? t.raw ?? ""); } },
+  walkTokens(token) {
+    if (token.type !== "link" && token.type !== "image") return;
+    const safe = safeHref(token.href, document.baseURI);
+    if (safe !== null) { token.href = safe; return; }
+    token.href = "";
+    token.title = `skein did not follow this ${token.type}: its address was not http, https or mailto`;
+  },
+});
+
+// The server's own words when it refuses, trimmed to one line; a plain sentence when nothing
+// answered at all.
+async function boxAsk(url) {
+  let r;
+  try { r = await fetch(url, { headers: { accept: "application/json" } }); }
+  catch { throw new Error("the host is not answering"); }
+  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 200));
+  return r.json();
+}
+const filesPane = document.getElementById("bp-files");
+const filesAt = new Map();   // box -> { dir, file, places }
+const fileUrl = (box, path) => `/api/boxes/${encodeURIComponent(box)}/file?scope=box&path=${encodeURIComponent(path)}`;
+const fmtSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const filesShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "files";
+
+async function showFiles(name) {
+  let st = filesAt.get(name);
+  if (!st) {
+    // First visit: the root, for the places it names, then the checkout.
+    st = { dir: "", file: null, places: [] };
+    filesAt.set(name, st);
+    filesPane.innerHTML = `<div class="note">asking the box…</div>`;
+    try {
+      const d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=`);
+      st.places = filesPlaces(d.places);
+      if (st.places[0]) st.dir = st.places[0].path;
+    } catch (e) {
+      filesAt.delete(name);
+      if (filesShown(name)) filesPane.innerHTML = `<div class="note" id="fnote">could not read the box's files: ${esc(e.message)}</div>`;
+      return;
+    }
+  }
+  listDir(name, st.dir);
+}
+async function listDir(name, dir) {
+  const st = filesAt.get(name);
+  let d;
+  try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/files?scope=box&path=${encodeURIComponent(dir)}`); }
+  catch (e) {
+    if (!filesShown(name)) return;
+    const note = `<div class="note" id="fnote">could not open /${esc(dir)}: ${esc(e.message)}</div>`;
+    const view = filesPane.querySelector(".fview");
+    if (view) view.innerHTML = note; else filesPane.innerHTML = note;
+    return;
+  }
+  if (!filesShown(name)) return;
+  st.dir = d.path || "";
+  if (d.places) st.places = filesPlaces(d.places);
+  const crumbs = filesCrumbs(st.dir).map(c => `<button type="button" class="fcr" data-dir="${esc(c.path)}">${esc(c.label)}</button>`).join(`<span class="dim">/</span>`);
+  const places = st.places.map(p => `<button type="button" class="btn quiet fplace" data-dir="${esc(p.path)}" title="/${esc(p.path)}">${esc(p.label)}</button>`).join("");
+  const rows = d.entries.map(e => {
+    const p = filesJoin(st.dir, e.name);
+    return e.dir
+      ? `<button type="button" class="fent fdir" data-dir="${esc(p)}"><span class="fnm">${esc(e.name)}/</span></button>`
+      : `<button type="button" class="fent${st.file === p ? " on" : ""}" data-file="${esc(p)}"><span class="fnm">${esc(e.name)}</span><span class="fsz">${fmtSize(e.size)}</span></button>`;
+  }).join("") || `<div class="note">empty</div>`;
+  filesPane.innerHTML = `<div class="flist"><div class="fbar"><div class="fcrumbs" id="fcrumbs">${crumbs}</div><span class="grow"></span>${places}</div>`
+    + `<div class="fents" id="fents">${rows}</div></div>`
+    + `<div class="fview" id="fview">${st.file && filesDir(st.file) === st.dir ? `<div class="note">loading…</div>` : `<div class="note">select a file</div>`}</div>`;
+  if (st.file && filesDir(st.file) === st.dir) readFile(name, st.file);
+}
+filesPane.addEventListener("click", e => {
+  const name = NX.box;
+  const st = filesAt.get(name);
+  if (!st) return;
+  const dir = e.target.closest("[data-dir]");
+  if (dir) { listDir(name, dir.dataset.dir); return; }
+  const f = e.target.closest("[data-file]");
+  if (f) openFile(name, f.dataset.file);
+});
+function openFile(name, path) {
+  const st = filesAt.get(name);
+  st.file = path;
+  if (filesDir(path) !== st.dir) { listDir(name, filesDir(path)); return; }
+  for (const el of filesPane.querySelectorAll(".fent[data-file]")) el.classList.toggle("on", el.dataset.file === path);
+  readFile(name, path);
+}
+async function readFile(name, path) {
+  const view = filesPane.querySelector("#fview");
+  if (!view) return;
+  const kind = fileKind(path);
+  if (kind === "image") { view.innerHTML = `<img src="${esc(fileUrl(name, path))}" alt="${esc(path)}">`; return; }
+  let text, cut;
+  try {
+    const r = await fetch(fileUrl(name, path));
+    text = await r.text();
+    if (!r.ok) throw new Error(text.trim().split("\n")[0] || r.statusText);
+    cut = r.headers.get("x-truncated") === "1";
+  } catch (e) {
+    if (filesShown(name)) view.innerHTML = `<div class="note">could not read /${esc(path)}: ${esc(e.message)}</div>`;
+    return;
+  }
+  if (!filesShown(name) || filesAt.get(name).file !== path) return;
+  const note = cut ? `<div class="ftrunc">cut at 2 MB: this is the beginning</div>` : "";
+  view.innerHTML = `<div class="fname mono">/${esc(path)}</div>` + note
+    + (kind === "markdown" ? `<div class="fmd">${marked.parse(text)}</div>` : `<pre class="fraw">${esc(text)}</pre>`);
+  if (kind !== "markdown") return;
+  // Relative links walk the box's files; absolute ones open beside the cockpit; relative images
+  // are read through the file route so they draw.
+  const base = filesDir(path);
+  for (const img of view.querySelectorAll(".fmd img")) {
+    const src = img.getAttribute("src") || "";
+    if (src && !/^(https?:|data:|\/)/i.test(src)) img.src = fileUrl(name, filesResolve(base, src));
+  }
+  for (const a of view.querySelectorAll(".fmd a")) {
+    const href = a.getAttribute("href") || "";
+    if (/^(https?:|mailto:)/i.test(href)) { a.target = "_blank"; a.rel = "noopener"; }
+    else if (href && !href.startsWith("#")) a.addEventListener("click", e => { e.preventDefault(); openFile(name, filesResolve(base, href)); });
+  }
+}
+// ---------- a box's Transcript: the conversation from the box's own record (SKEIN-1593) ----------
+//
+// The current cockpit's Transcript pane (src/web/app/box.js), on the same route
+// (`/api/boxes/<name>/transcript?bytes=`): the JSONL the runtime itself writes, so a box reboot
+// costs the colours and nothing else. Tail-first, because the record is megabytes; "load older"
+// doubles the window. Its search (`/transcript/search`) is not carried yet.
+const txPane = document.getElementById("bp-transcript");
+const TX_FIRST = 256 * 1024, TX_MOST = 8 * 1024 * 1024;
+const txBytes = new Map();   // box -> the window asked for
+const txShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "transcript";
+const txTime = ts => { const d = ts ? new Date(ts) : null; return d && !isNaN(d) ? d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : ""; };
+
+async function showTranscript(name, bytes) {
+  const want = bytes || txBytes.get(name) || TX_FIRST;
+  txBytes.set(name, want);
+  if (!txPane.querySelector(".txmsg")) txPane.innerHTML = `<div class="note">reading the record…</div>`;
+  let d;
+  try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/transcript?bytes=${want}`); }
+  catch (e) {
+    if (txShown(name)) txPane.innerHTML = `<div class="note" id="txnote">could not read the record: ${esc(e.message)}</div>`;
+    return;
+  }
+  if (!txShown(name)) return;
+  if (d.note && !(d.messages || []).length) { txPane.innerHTML = `<div class="note" id="txnote">${esc(d.note)}</div>`; return; }
+  const kb = n => n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+  const older = d.complete
+    ? `<div class="txend dim">the beginning of this record</div>`
+    : `<button type="button" class="btn quiet" id="txolder">Load older (${kb(d.scanned)} of ${kb(d.size)} read)</button>`;
+  const body = (d.messages || []).map(m => {
+    const text = m.text ? `<div class="txtext">${m.role === "assistant" ? marked.parse(m.text) : esc(m.text)}</div>` : "";
+    const tools = (m.tools || []).map(t => `<div class="txtool mono">${esc(t)}</div>`).join("");
+    return `<div class="txmsg ${m.role === "user" ? "user" : "assistant"}${m.sidechain ? " side" : ""}">`
+      + `<div class="txwho">${m.role === "user" ? "you" : "agent"}${m.sidechain ? " · subagent" : ""}<span class="dim">${esc(txTime(m.ts))}</span></div>`
+      + text + tools + `</div>`;
+  }).join("");
+  txPane.innerHTML = `<div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
+    + `<span class="dim">${(d.messages || []).length} messages · ${kb(d.size || 0)} on disk${d.current === false ? " · an earlier session" : ""}</span>`
+    + `<span class="grow"></span><button type="button" class="btn quiet" id="txagain" title="Read the record again">Read again</button></div>`
+    + `<div class="txconv" id="txconv"><div class="txolder">${older}</div>${body}</div>`;
+  for (const a of txPane.querySelectorAll(".txtext a")) { a.target = "_blank"; a.rel = "noopener"; }
+  const conv = txPane.querySelector("#txconv");
+  conv.scrollTop = conv.scrollHeight;   // newest last, like the terminal it stands beside
+}
+txPane.addEventListener("click", e => {
+  const name = NX.box;
+  if (e.target.closest("#txolder")) showTranscript(name, Math.min((txBytes.get(name) || TX_FIRST) * 4, TX_MOST));
+  else if (e.target.closest("#txagain")) showTranscript(name);
+});
+// ---------- a box's Rules: the standing rules it keeps (SKEIN-1593) ----------
+//
+// The box's own file, `~/.local/state/skein/standing-rules.md`, which `/skein-rule` and the
+// `remember_rule` tool add to and the keeper re-reads into every compaction
+// (src/plugin/hooks/keeper.ts). The server reads it inside the box (`/api/boxes/<name>/rules`,
+// src/box_rules.rs), since the HOME in that path is the box's private one. Read-only until phase 4
+// gives rules their own place.
+const rulesPane = document.getElementById("bp-rules");
+const rulesRead = new Map();   // box -> the last answer, for the tab's count
+const rulesShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "rules";
+
+async function loadRules(name) {
+  try {
+    rulesRead.set(name, await boxAsk(`/api/boxes/${encodeURIComponent(name)}/rules`));
+    return null;
+  } catch (e) {
+    rulesRead.delete(name);
+    return e.message;
+  } finally {
+    if (NX.place === "box" && NX.box === name) renderBoxTabs();
+  }
+}
+async function showRules(name) {
+  if (!rulesRead.has(name)) rulesPane.innerHTML = `<div class="note">asking the box…</div>`;
+  const failed = await loadRules(name);
+  if (!rulesShown(name)) return;
+  if (failed) { rulesPane.innerHTML = `<div class="note" id="rulesnote">could not read this box's rules: ${esc(failed)}</div>`; return; }
+  const r = rulesRead.get(name);
+  const list = r.rules.map((t, i) => `<li class="rule"><span class="rn mono">${i + 1}</span><span class="rt">${esc(t)}</span></li>`).join("");
+  rulesPane.innerHTML = `<div class="rhd"><h2>Standing rules</h2><span class="dim">kept across every compaction</span></div>`
+    + (list ? `<ol class="rules" id="ruleslist">${list}</ol>` : "")
+    + (r.note ? `<div class="note" id="rulesnote">${esc(r.note)}</div>` : "")
+    + `<div class="rfoot2 dim">Read from <span class="mono">${esc(r.path)}</span> in the box. Changing them from here comes later; for now the box records one when asked to remember it.</div>`;
+}
+// ---------- a box's settings, beside its tabs (screen 12, SKEIN-1593) ----------
+//
+// The existing routes: `GET /api/boxes/<name>/settings` for what is set and what is in force, and
+// one POST per setting (`tracking`, `identity`, `disk`, `git-scope`, `privileged`). Each change is
+// saved as it is made, alone, and its row says whether it saved or the server's reason it did not.
+// Each setting says when it takes effect; which is which is cockpit/src/boxview.mjs's
+// `BOX_SETTING_WHEN`, from the code that reads each one.
+//
+// Not here yet: renaming a box (no route renames one), starting the agent with the sandbox (no
+// setting holds it), and Stop and Delete, which are the Destroy and stop item's (plan 1.10).
+const boxSetEl = document.getElementById("boxset");
+let boxSetOpen = false;
+let boxSetTicket = 0;
+let boxSetFor = "";
+
+function toggleBoxSettings() {
+  boxSetOpen = !boxSetOpen;
+  boxSetEl.hidden = !boxSetOpen;
+  renderBoxHead();
+  if (boxSetOpen) loadBoxSettings(NX.box);
+  const s = termOnScreen();
+  if (s) requestAnimationFrame(() => fitTerm(s));
+}
+async function loadBoxSettings(name) {
+  if (!name) return;
+  const ticket = ++boxSetTicket;
+  if (boxSetFor !== name) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note">asking for this box's settings…</div>`;
+  boxSetFor = name;
+  let cur, sync;
+  try {
+    [cur, sync] = await Promise.all([
+      boxAsk(`/api/boxes/${encodeURIComponent(name)}/settings`),
+      boxAsk("/api/sync").catch(() => ({ connections: [] })),
+    ]);
+  } catch (e) {
+    if (ticket === boxSetTicket) boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2></div><div class="note" id="bsnote">could not read ${esc(name)}'s settings: ${esc(e.message)}</div>`;
+    return;
+  }
+  if (ticket !== boxSetTicket) return;
+  renderBoxSettings(name, boxSettingRows(cur, (sync && sync.connections) || []));
+}
+function settingControl(r) {
+  const dis = r.disabled ? " disabled" : "";
+  if (r.kind === "select") {
+    return `<select data-set="${r.key}"${dis}>${r.options.map(o => `<option value="${esc(o.value)}"${o.value === r.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
+  }
+  if (r.kind === "text") return `<input type="text" data-set="${r.key}" value="${esc(r.value)}" placeholder="${esc(r.placeholder)}" spellcheck="false"${dis}>`;
+  if (r.kind === "pair") {
+    return `<span class="bspair"><input type="text" data-set="${r.key}" data-i="0" value="${esc(r.value[0])}" placeholder="${esc(r.placeholder[0])}" spellcheck="false" aria-label="Name">`
+      + `<input type="text" data-set="${r.key}" data-i="1" value="${esc(r.value[1])}" placeholder="${esc(r.placeholder[1])}" spellcheck="false" aria-label="Email"></span>`;
+  }
+  if (r.kind === "switch") return `<button type="button" class="sw${r.value ? " on" : ""}" role="switch" aria-checked="${r.value}" data-set="${r.key}"${dis}><span></span></button>`;
+  return `<span class="mono">${esc(r.value)}</span>`;
+}
+function renderBoxSettings(name, rows) {
+  boxSetEl.innerHTML = `<div class="bshead"><h2>Settings</h2><span class="dim mono">${esc(name)}</span><span class="grow"></span>`
+    + `<button type="button" class="btn quiet" id="bsclose" aria-label="Close the settings">×</button></div>`
+    + `<div class="bsrows">${rows.map(r => `<div class="bsrow" data-row="${r.key}"><div class="bsk"><span class="bsl">${esc(r.label)}</span>`
+      + `<span class="bswhen">${esc(r.when)}</span></div><div class="bsv">${settingControl(r)}</div>`
+      + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
+      + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div></div>`).join("")}</div>`
+    + `<div class="bsfoot dim">Each change is saved as you make it.</div>`;
+}
+// Save one setting: its write alone, then the panel read again so it shows what is now in force.
+async function saveBoxSetting(name, key, value) {
+  const w = boxSettingWrite(key, value);
+  if (!w) return;
+  const said = boxSetEl.querySelector(`[data-said="${key}"]`);
+  if (said) { said.textContent = "saving…"; said.className = "bssaid"; }
+  let warning = "";
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${w.path}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+    if (r.status === 200) warning = ((await r.json().catch(() => ({}))).warning) || "";
+  } catch (e) {
+    if (said) { said.textContent = `Not saved: ${e.message}`; said.className = "bssaid bad"; }
+    return;
+  }
+  if (boxSetFor !== name) return;
+  await loadBoxSettings(name);
+  const again = boxSetEl.querySelector(`[data-said="${key}"]`);
+  if (again) { again.textContent = warning ? `Saved, but ${warning}` : "Saved."; again.className = `bssaid${warning ? " bad" : " ok"}`; }
+}
+boxSetEl.addEventListener("click", e => {
+  if (e.target.closest("#bsclose")) { toggleBoxSettings(); return; }
+  const sw = e.target.closest("button.sw[data-set]");
+  if (sw && !sw.disabled) saveBoxSetting(boxSetFor, sw.dataset.set, !sw.classList.contains("on"));
+});
+boxSetEl.addEventListener("change", e => {
+  const el = e.target.closest("[data-set]");
+  if (!el) return;
+  const key = el.dataset.set;
+  if (key === "identity") {
+    const [n, m] = boxSetEl.querySelectorAll('[data-set="identity"]');
+    saveBoxSetting(boxSetFor, key, [n.value, m.value]);
+  } else saveBoxSetting(boxSetFor, key, el.value);
 });
 // ---------- the command palette ----------
 //
@@ -1141,7 +1631,7 @@ function openPalette() {
 function closePalette() {
   pal.classList.remove("open");
   pal.setAttribute("aria-hidden", "true");
-  const s = NX.place === "box" ? terms.get(NX.box) : null;
+  const s = termOnScreen();
   if (s) s.term.focus();
 }
 function renderPal(q) {

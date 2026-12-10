@@ -32,7 +32,7 @@ function openPalette() {
 function closePalette() {
   pal.classList.remove("open");
   pal.setAttribute("aria-hidden", "true");
-  const s = NX.place === "box" ? terms.get(NX.box) : null;
+  const s = termOnScreen();
   if (s) s.term.focus();
 }
 function renderPal(q) {
