@@ -1622,13 +1622,6 @@ mod cockpit_routes {
                 "a WebSocket upgrade — xterm opens it, no fetch is involved",
             ),
             (
-                "/api/repos/:id/box-name",
-                "GET",
-                "the server half of short box names (SKEIN-1584) landed before the page half: the \
-                 create dialog is to ask this for the name it fills in. Remove this entry when it \
-                 does",
-            ),
-            (
                 "/api/fleet/resize",
                 "POST",
                 "nothing asks it and nothing may: a resize is a destroy followed by a create, and \

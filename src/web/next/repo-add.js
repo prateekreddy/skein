@@ -160,15 +160,17 @@ async function runAddRepo() {
   const t = arTarget();
   if (!t || AR.busy) return;
   AR.busy = true; AR.failed = "";
-  const post = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  // The method is written at each call, where the server's route scan can read it
+  // (`the_cockpit_never_asks_a_method_this_server_does_not_register`); this is the rest of a JSON post.
+  const json = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   try {
     let pick = t;
     if (t.create && !AR.made) {
       AR.at = "create"; renderAddRepo();
       try {
-        AR.made = (await arJson("/api/github/repos", post({
+        AR.made = (await arJson("/api/github/repos", { method: "POST", ...json({
           identity: AR.identity, owner: AR.create.owner.trim(), name: AR.create.name.trim(), private: AR.create.private,
-        }))).v;
+        }) })).v;
       } catch (e) { arFail("create", e.message); return; }
       AR.done.push("create");
     }
@@ -176,7 +178,7 @@ async function runAddRepo() {
     if (!AR.added) {
       AR.at = "clone"; renderAddRepo();
       try {
-        const res = (await arJson("/api/repos", post(addRepoBody(pick, AR.identity)))).v;
+        const res = (await arJson("/api/repos", { method: "POST", ...json(addRepoBody(pick, AR.identity)) })).v;
         AR.added = res.repo || res;
         AR.notes = [res.warning, res.token_note].filter(Boolean);
       } catch (e) { arFail("clone", e.message); return; }
@@ -192,7 +194,7 @@ async function runAddRepo() {
         AR.boxKey = key;
         const body = { repo: id };
         if (AR.branch.trim()) body.branch = AR.branch.trim();
-        AR.act = (await arJson(`/api/boxes/${encodeURIComponent(key)}/create`, post(body))).v.id;
+        AR.act = (await arJson(`/api/boxes/${encodeURIComponent(key)}/create`, { method: "POST", ...json(body) })).v.id;
       } catch (e) { arFail("box", `${e.message}. The repo is added; name the box differently and carry on, or close and make one from the repo's page.`); return; }
       AR.done.push("box");
     }
