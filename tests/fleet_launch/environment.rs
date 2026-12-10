@@ -942,7 +942,15 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
         let out = cmd.output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
-    let cases: &[(&str, &Path, &[(&str, &str)], &[&str], &str)] = &[
+    // (what the call is, where it runs, its environment, its arguments, the token it should get)
+    type Case<'a> = (
+        &'a str,
+        &'a Path,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        &'a str,
+    );
+    let cases: &[Case] = &[
         (
             "no repository named",
             &plain,
