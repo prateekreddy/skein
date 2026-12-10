@@ -826,23 +826,23 @@ cited_by = ["docs/threat-model.md"]
 line = "if [ \"${SKEIN_GIT_SCOPE-repo}\" != \"fleet\" ]; then"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3548"]
+["src/box-session.sh:3590"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3991"]
+["src/box-session.sh:4033"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4055"]
+["src/box-session.sh:4097"]
 line = "exec bwrap \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4107"]
+["src/box-session.sh:4149"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4173"]
+["src/box-session.sh:4215"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
@@ -1408,10 +1408,6 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/gitgate/credentials.rs:1397"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
-cited_by = ["docs/decisions/one-identity.md"]
-
-["src/gitgate/identities.rs:598"]
-line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
 cited_by = ["docs/decisions/one-identity.md"]
 
 ["src/gitgate/mint.rs:89"]

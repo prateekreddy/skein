@@ -3400,8 +3400,8 @@ unset browsers
 # GitHub DIRECT, the proxy never sees them, and each presents THIS box's own token and is bounded by
 # it server-side — which is the boundary that was missing. That closes the reach for the tools an
 # agent actually uses: a push to a repo this box was not granted is refused by GitHub against this
-# box's own token; `gh` is authenticated only for this box's own repo and unauthenticated elsewhere;
-# and the ssh-agent that would have signed for the whole account has a regular file bound over its
+# box's own token; `gh` is handed, per call, the token git would use for the repository it acts on,
+# and none where git has none; and the ssh-agent that would have signed for the whole account has a regular file bound over its
 # socket.
 #
 # **What it is still not.** It is not a hard isolation boundary. A process that deliberately routes

@@ -15,8 +15,10 @@
 //!   `refresh_tokens`/`token_file` here place them). It cannot write anywhere, which is the point.
 //!   It is deliberately NOT delivered as `GH_TOKEN`: a scoped box `unset`s `GH_TOKEN` in
 //!   `box-session.sh` so that nothing in the environment carries a credential. Its `gh` shim sets
-//!   `GH_TOKEN` to this box's own-repo WRITE token for one call, from the placed file, when one
-//!   exists (SKEIN-1240, SKEIN-1332).
+//!   `GH_TOKEN` for one call to what the credential helper answers for the repository the call is
+//!   about — that repository's write token, else these read files (SKEIN-1240, SKEIN-1332,
+//!   SKEIN-1601). Which read credentials a box is given is its own repository's identity's to say
+//!   ([`box_reads`]): the App's when that identity holds the App, the read PAT when it holds that.
 //! * **write** — a GitHub App installation token scoped to **one repository**, valid an hour,
 //!   minted by the host and dropped into the box's own host-mounted state directory. Or, for
 //!   someone who would rather not install an App across their account, or cannot, a token they
