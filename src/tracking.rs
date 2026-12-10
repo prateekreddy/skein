@@ -2181,6 +2181,244 @@ mod tests {
         assert_eq!(settings["env"]["SYNC_MCP_URL"], "https://gw.test/mcp");
     }
 
+    /// A box whose `~/.config/sync/env` holds a token, as `sync_provision_box` writes it.
+    ///
+    /// Its `claude` records every call and keeps `~/.claude.json` the way `mcp add-json -s user` and
+    /// `mcp remove -s user` do, so a second start can see what the first one registered.
+    fn token_box(home: &Path, token: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let store = home.join("store").join(".claude");
+        ensure_store(&store).unwrap();
+        let project = home.join("proj");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("CLAUDE.md"), "# proj\n").unwrap();
+        let bin = home.join("fakebin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = home.join("claude.log");
+        fs::write(
+            bin.join("claude"),
+            format!(
+                r#"#!/bin/sh
+printf '%s\n' "$*" >> {log}
+case "$1 $2 $3 $4 $5" in
+"mcp add-json -s user sync") printf '{{"mcpServers":{{"sync":%s}}}}' "$6" > "$HOME/.claude.json" ;;
+"mcp remove sync -s user") rm -f "$HOME/.claude.json" ;;
+esac
+exit 0
+"#,
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        let boxhome = home.join("boxhome");
+        fs::create_dir_all(boxhome.join(".config/sync")).unwrap();
+        fs::write(
+            boxhome.join(".config/sync/env"),
+            placed_env_file("https://gw.test/", token),
+        )
+        .unwrap();
+        (store, project, bin, log, boxhome)
+    }
+
+    /// One box start, with nothing about the token in the environment: only the placed file.
+    fn token_box_start(
+        home: &Path,
+        project: &Path,
+        bin: &Path,
+        boxhome: &Path,
+    ) -> std::process::Output {
+        box_shell(home)
+            .arg(home.join("store/.claude/skein/bin/sync-install.sh"))
+            .env("HOME", boxhome)
+            .env("WORKSPACE_DIR", project)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env_remove("SYNC_GATEWAY_URL")
+            .env_remove("SYNC_MCP_URL")
+            .env_remove("SYNC_AGENT_TOKEN")
+            .env_remove("SKEIN_SYNC_FORCE")
+            .output()
+            .unwrap()
+    }
+
+    /// The `sync` entry a token box ended up with at user scope.
+    fn user_sync_entry(boxhome: &Path) -> serde_json::Value {
+        let raw = fs::read_to_string(boxhome.join(".claude.json")).unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&raw).unwrap_or_default()["mcpServers"]["sync"]
+            .clone()
+    }
+
+    /// Run an entry's `headersHelper` the way Claude Code does: `sh -c`, the box's environment,
+    /// and the server's name beside it.
+    fn run_headers_helper(
+        entry: &serde_json::Value,
+        boxhome: &Path,
+        session: Option<&str>,
+    ) -> std::process::Output {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(
+                entry["headersHelper"]
+                    .as_str()
+                    .expect("the entry has a headersHelper"),
+            )
+            .env_clear()
+            .env("HOME", boxhome)
+            .env("PATH", "/usr/bin:/bin")
+            .env("CLAUDE_CODE_MCP_SERVER_NAME", "sync");
+        if let Some(s) = session {
+            cmd.env("CLAUDE_CODE_SESSION_ID", s);
+        }
+        cmd.output().unwrap()
+    }
+
+    /// SKEIN-1650: a box signs in to the tracker with the token skein minted into it, not by a
+    /// browser OAuth it cannot finish. The `sync` server is a user-scope entry whose
+    /// `headersHelper` reads `~/.config/sync/env`, at the same URL the plugin's entry expands —
+    /// which is what makes Claude Code skip the plugin's as a duplicate, so the box has one `sync`
+    /// server and not two. The token is in the placed file and in the helper's stdout, and nowhere
+    /// else: not in an argument, not in a config, not in anything the installer prints.
+    #[test]
+    fn a_box_with_a_placed_token_signs_in_with_it_through_a_headers_helper() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let token = "sync_agent_0fake0test0token0";
+        let (_store, project, bin, log, boxhome) = token_box(&home, token);
+
+        let out = token_box_start(&home, &project, &bin, &boxhome);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("work tracking ready"), "{said}");
+
+        // Registered at user scope, at exactly the URL the plugin's entry is pointed at.
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("mcp add-json -s user sync "), "{calls}");
+        let entry = user_sync_entry(&boxhome);
+        let settings: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(boxhome.join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(entry["type"], "http", "{entry}");
+        assert_eq!(entry["url"], "https://gw.test/mcp", "{entry}");
+        assert_eq!(
+            entry["url"], settings["env"]["SYNC_MCP_URL"],
+            "the entry and the plugin's server must share one URL, or Claude Code runs both"
+        );
+        // And the installer's own clean-up of skein's old entry did not take this one away.
+        let last_sync_call = calls
+            .lines()
+            .filter(|l| l.starts_with("mcp ") && l.contains(" sync"))
+            .last()
+            .unwrap_or("");
+        assert!(
+            last_sync_call.starts_with("mcp add-json"),
+            "the entry was removed after it was written: {calls}"
+        );
+
+        // The token went nowhere but the placed file.
+        assert!(!calls.contains(token), "a token in claude's argv: {calls}");
+        assert!(!said.contains(token), "the installer printed the token");
+        assert!(
+            !fs::read_to_string(boxhome.join(".claude.json"))
+                .unwrap()
+                .contains(token),
+            "the token was written into the config"
+        );
+
+        // The helper prints the header Claude Code wants — a JSON object of strings — and
+        // nothing on stderr, where a session would log it.
+        let helped = run_headers_helper(&entry, &boxhome, Some("sess-1234"));
+        assert!(helped.status.success(), "{helped:?}");
+        assert!(helped.stderr.is_empty(), "{helped:?}");
+        let headers: serde_json::Value = serde_json::from_slice(&helped.stdout).unwrap();
+        assert_eq!(
+            headers,
+            serde_json::json!({
+                "Authorization": format!("Bearer {token}"),
+                "X-Sync-Session": "sess-1234",
+            })
+        );
+        // Without the session's id it leaves `X-Sync-Session` to the static header beside it,
+        // which takes the id the way the plugin's own entry does, rather than sending it empty.
+        let helped = run_headers_helper(&entry, &boxhome, None);
+        let headers: serde_json::Value = serde_json::from_slice(&helped.stdout).unwrap();
+        assert_eq!(
+            headers,
+            serde_json::json!({ "Authorization": format!("Bearer {token}") })
+        );
+        assert_eq!(
+            entry["headers"]["X-Sync-Session"],
+            "${CLAUDE_CODE_SESSION_ID:-}"
+        );
+
+        // A rotated token is read at the next connect, with the entry untouched.
+        let rotated = "sync_agent_0fake0rotated0";
+        fs::write(
+            boxhome.join(".config/sync/env"),
+            placed_env_file("https://gw.test/", rotated),
+        )
+        .unwrap();
+        let headers: serde_json::Value =
+            serde_json::from_slice(&run_headers_helper(&entry, &boxhome, None).stdout).unwrap();
+        assert_eq!(headers["Authorization"], format!("Bearer {rotated}"));
+
+        // With the file gone the helper fails and prints nothing, which Claude Code reports as a
+        // helper that did not return a value — not a header with an empty bearer.
+        fs::remove_file(boxhome.join(".config/sync/env")).unwrap();
+        let helped = run_headers_helper(&entry, &boxhome, None);
+        assert!(!helped.status.success());
+        assert!(helped.stdout.is_empty(), "{helped:?}");
+    }
+
+    /// A start whose entry is already right reads one file and calls nothing: every box start
+    /// runs this, ahead of the stamp gate.
+    #[test]
+    fn a_token_box_whose_entry_is_current_is_not_registered_again() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let (_store, project, bin, log, boxhome) = token_box(&home, "sync_agent_0fake0");
+        assert!(token_box_start(&home, &project, &bin, &boxhome)
+            .status
+            .success());
+        fs::write(&log, "").unwrap();
+        assert!(token_box_start(&home, &project, &bin, &boxhome)
+            .status
+            .success());
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(
+            !calls.lines().any(|l| l.starts_with("mcp ")),
+            "a current entry was rewritten: {calls}"
+        );
+        assert_eq!(user_sync_entry(&boxhome)["url"], "https://gw.test/mcp");
+    }
+
+    /// When the plugin's URL could not be written, the entry is not written either: the two would
+    /// disagree, Claude Code would not take them for one server, and the box would get two.
+    #[test]
+    fn a_token_box_gets_no_entry_whose_url_the_plugin_does_not_share() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let (_store, project, bin, log, boxhome) = token_box(&home, "sync_agent_0fake0");
+        // A settings file the installer cannot parse is one it refuses to rewrite.
+        fs::create_dir_all(boxhome.join(".claude")).unwrap();
+        fs::write(boxhome.join(".claude/settings.json"), "{ not json").unwrap();
+        let out = token_box_start(&home, &project, &bin, &boxhome);
+        assert!(out.status.success());
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(!calls.contains("mcp add-json"), "{calls}");
+        assert!(user_sync_entry(&boxhome).is_null());
+    }
+
     /// A box wired up before the plugin existed still gets it.
     ///
     /// This is the whole reason the plugin sits ahead of the stamp gate. The stamp means "this box
