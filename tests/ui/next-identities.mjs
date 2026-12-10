@@ -18,22 +18,28 @@
 //
 // - `showSetting` loading the identities whatever page is chosen: "identities are asked for only
 //   when their page is opened".
-// - the row click not clearing the one already open: "one identity is open at a time, and the
-//   filter narrows the list".
+// - `idnExpiry` reading a deadline inside the week as a pass: "the expiry reading is said in the
+//   health report's own words".
+// - the filter field's typing thrown away: "one identity is open at a time, and the filter narrows
+//   the list".
 // - `idnTicks` without its page slice: "a token's repos are searched and shown a page at a time".
 // - `idsTick` sending the token field too: "a tick sends the id, the label and the repos, and no token".
 // - `idnTickBody` letting the last tick through: "the last tick is refused in words and nothing is sent".
 // - `idsReplace` sending the credential's repos with the token: "Replace sends the token alone, says
 //   the ticks are kept, and leaves no token on the page".
 // - `idnRefusal` returning the text as it came: "a token an organisation has not authorised says
-//   which organisation".
+//   which organisation". The same check went red when `drawIds` kept a typed token by writing it
+//   into the field's `value` attribute, which is the page's HTML.
 // - Remove's button deleting at once: "Remove first lists the boxes that lose push access, and
 //   removes only when confirmed".
 // - `idsAdd` sending the label as the id: "a token is added under a name with the repos ticked for it".
 // - `idnAddable` offering every repo: "an identity no repo uses says why a token cannot be added to it".
 // - `idnProbe` reading every answer as a pass: "Check all now says which repo cannot be pushed to".
+// - `idnUses` naming an identity's first token whatever it is ticked for: "each repo says which
+//   identity it uses and with what".
 // - `idsEndGrant` ending the grant by box alone: "ending a box's access names the box and the repo".
-// - `saveView` forgetting the setting: "a reload comes back to the identities".
+// - `saveView` forgetting the setting: "a reload comes back to the identities, and a repo's name
+//   there opens its page".
 //
 //   node tests/ui/next-identities.mjs
 import { chromium } from "playwright";
@@ -325,7 +331,7 @@ await check("Check all now says which repo cannot be pushed to", async () => {
   const t = await text("#idsprobe");
   if (!t.includes("1 repo of 2 cannot be pushed to just now:") || !t.includes("beta: infra cannot write acme/beta")) throw new Error(`it says ${t}`);
 });
-await check("each repo says which identity it uses, and its name opens its page", async () => {
+await check("each repo says which identity it uses and with what", async () => {
   const alpha = await text('#idsuses [data-use="alpha"]');
   if (!alpha.includes("work · work-pat-2") || !alpha.includes("With the token ticked for it.")) throw new Error(`alpha reads ${alpha}`);
   const beta = await text('#idsuses [data-use="beta"]');
@@ -340,7 +346,7 @@ await check("ending a box's access names the box and the repo", async () => {
   if (!(await until(async () => (await said("top")) === "alpha-main can no longer push to acme/docs."))) throw new Error(`it says ${await said("top")}`);
   if (!(await until(async () => (await text("#idsgrants")).includes("No box has write access to another repo.")))) throw new Error("the ended grant is still listed");
 });
-await check("a reload comes back to the identities", async () => {
+await check("a reload comes back to the identities, and a repo's name there opens its page", async () => {
   await page.reload({ waitUntil: "domcontentloaded" });
   if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error("the identities are not on screen after a reload");
   if (await visible("#cost")) throw new Error("Cost is on screen");
