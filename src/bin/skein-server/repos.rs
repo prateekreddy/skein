@@ -181,6 +181,13 @@ pub(super) struct AddRepoReq {
     /// when `credential` is sent.
     #[serde(default)]
     share: String,
+    /// The GitHub identity the owner picked in the add dialog, by id (SKEIN-1603). Recorded on
+    /// the repo when the add itself gave it none: a credential chosen above already names its
+    /// identity, and the one identity that alone reaches the repo is chosen by the add. What this
+    /// settles is the case the add leaves open, two identities that both reach it, because the
+    /// owner has just said which. Never over an identity the add did record.
+    #[serde(default)]
+    identity: String,
 }
 
 /// Register a repo: clone its remote, provision its store + kit, record it. A path is a 400, from
@@ -224,6 +231,7 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
         "" => r.share.trim().to_string(),
         chosen => chosen.to_string(),
     };
+    let picked = r.identity.trim().to_string();
     let chose = !token.is_empty() || !share.is_empty();
     let token_note = match chose && skein::gitgate::slug_from_url(&source).is_none() {
         true => "no token was saved for it: this is not a GitHub repository, and skein files a \
@@ -243,7 +251,8 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
             (true, false) => skein::repos::AddToken::Paste(&token),
             (true, true) => skein::repos::AddToken::None,
         };
-        skein::repos::add_repo_with_token(&source, id.as_deref(), None, chosen)
+        let repo = skein::repos::add_repo_with_token(&source, id.as_deref(), None, chosen)?;
+        Ok::<_, String>(record_picked_identity(repo, &picked))
     })
     .await;
     match res {
@@ -264,11 +273,166 @@ pub(super) async fn api_add_repo(Json(r): Json<AddRepoReq>) -> Response {
     }
 }
 
-/// Unregister a repo (files left on disk).
-pub(super) async fn api_remove_repo(Path(id): Path<String>) -> Response {
-    match skein::repos::remove_repo(&id) {
-        Ok(repo) => Json(repo).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+/// Give a just-added repo the identity the owner picked, when the add gave it none (see
+/// [`AddRepoReq::identity`]). Best effort, as the add's own record of a chosen token is: the repo
+/// is added and cloned either way, and a record that could not be written is said in the log.
+fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repos::Repo {
+    if picked.is_empty() || repo.identity.is_some() {
+        return repo;
+    }
+    let known = skein::gitgate::load_identities()
+        .map(|ids| ids.identities.iter().any(|i| i.id == picked))
+        .unwrap_or(false);
+    if !known {
+        eprintln!(
+            "skein: {} was added with no identity: the one picked, {picked:?}, is not one of yours",
+            repo.id
+        );
+        return repo;
+    }
+    let id = repo.id.clone();
+    let wrote = skein::repos::update_repos(|repos| {
+        let Some(r) = repos.iter_mut().find(|r| r.id == id) else {
+            return Err(format!("{id} is not registered any more"));
+        };
+        if r.identity.is_none() {
+            r.identity = Some(picked.to_string());
+            r.identity_candidates.clear();
+            r.identity_note.clear();
+        }
+        Ok(r.clone())
+    });
+    match wrote {
+        Ok(r) => r,
+        Err(why) => {
+            eprintln!("skein: could not record {id} under identity {picked}: {why}");
+            repo
+        }
+    }
+}
+
+/// **Why removing repo `id` must not go ahead**, if it must not (SKEIN-1604): a repo that still has
+/// boxes is removed with them, so it takes the repo's id typed exactly, as a box's delete takes
+/// the box's name (`sandbox::destroy_typed_name`). A repo with no box has nothing on this machine
+/// that the removal would lose but its registration, and is removed as before.
+fn removal_refused(id: &str, boxes: &[String], typed: Option<&str>) -> Option<String> {
+    if boxes.is_empty() {
+        return None;
+    }
+    let n = boxes.len();
+    let them = match n {
+        1 => format!("its box {}", boxes[0]),
+        _ => format!("its {n} boxes ({})", boxes.join(", ")),
+    };
+    match typed.map(str::trim) {
+        Some(t) if t == id => None,
+        None | Some("") => Some(format!(
+            "{id} still has {them}, which are deleted with it. Type the repo's name, {id}, to \
+             remove it and them"
+        )),
+        Some(t) => Some(format!(
+            "{t:?} is not {id}: type the repo's name exactly to remove it and {them}"
+        )),
+    }
+}
+
+/// Remove a repo from skein (SKEIN-1604): its boxes first, each deleted as a box's own Delete
+/// deletes it ([`skein::sandbox::destroy_box`]), then its registration. The repo on GitHub is not
+/// touched, and the mirror and store stay on disk, as they always have.
+///
+/// A repo with boxes needs its id typed, `{"name": "<repo>"}`, checked before anything is touched
+/// ([`removal_refused`]). The boxes go one at a time and the first that cannot be deleted stops
+/// it: the repo stays registered, so the boxes still left keep their repo and their tokens, and the
+/// answer says which went and which did not. Answers `{repo, deleted, warnings}`, or the reason
+/// with the status.
+pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::Bytes) -> Response {
+    let typed = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
+    let r = tokio::task::spawn_blocking(move || {
+        if !skein::repos::load_repos().iter().any(|r| r.id == id) {
+            return Err((StatusCode::NOT_FOUND, format!("no repo with id {id:?}")));
+        }
+        let boxes: Vec<String> = load_views()
+            .into_iter()
+            .filter(|v| v.repo == id)
+            .map(|v| v.name)
+            .collect();
+        if let Some(why) = removal_refused(&id, &boxes, typed.as_deref()) {
+            return Err((StatusCode::BAD_REQUEST, why));
+        }
+        let mut deleted: Vec<String> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+        for name in &boxes {
+            match skein::sandbox::destroy_box(name) {
+                Ok(None) => deleted.push(name.clone()),
+                Ok(Some(warning)) => {
+                    deleted.push(name.clone());
+                    warnings.push(format!("{name} is deleted, but {warning}"));
+                }
+                Err(why) => {
+                    let gone = match deleted.as_slice() {
+                        [] => String::new(),
+                        some => format!(" {} deleted first.", some.join(", ")),
+                    };
+                    return Err((
+                        StatusCode::CONFLICT,
+                        format!(
+                            "{name} could not be deleted ({why}), so {id} was not removed.{gone}"
+                        ),
+                    ));
+                }
+            }
+        }
+        let repo = skein::repos::remove_repo(&id).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        Ok(serde_json::json!({ "repo": repo, "deleted": deleted, "warnings": warnings }))
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((status, why))) => (status, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// The repositories a GitHub identity can reach, for the add dialog's list (SKEIN-1603):
+/// `?identity=<id>`, answered with `gitgate::Listing`. Asks GitHub, so it is asked when the dialog
+/// opens on an identity, never on a tick.
+pub(super) async fn api_identity_repos(Query(q): Query<HashMap<String, String>>) -> Response {
+    let id = q.get("identity").cloned().unwrap_or_default();
+    if id.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "name the identity: ?identity=<id>").into_response();
+    }
+    match tokio::task::spawn_blocking(move || skein::gitgate::identity_repos(id.trim())).await {
+        Ok(Ok(listing)) => Json(listing).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct CreateGithubRepoReq {
+    identity: String,
+    /// An organisation to make it in; empty is the identity's own account.
+    #[serde(default)]
+    owner: String,
+    name: String,
+    #[serde(default)]
+    private: bool,
+}
+
+/// Make a new repository on GitHub as an identity (SKEIN-1603), for the add dialog to add next:
+/// answers `gitgate::Created`, whose `credential` the add then reuses by id. Making it is all this
+/// does; nothing is registered until the add is sent.
+pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -> Response {
+    let made = tokio::task::spawn_blocking(move || {
+        skein::gitgate::create_repo(r.identity.trim(), &r.owner, r.name.trim(), r.private)
+    })
+    .await;
+    match made {
+        Ok(Ok(created)) => Json(created).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 
@@ -400,6 +564,27 @@ pub(super) async fn api_set_repo_ci_builds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A repo with boxes is removed only when its name is typed, and the refusal names the boxes
+    /// that would go with it** (SKEIN-1604).
+    ///
+    /// What fails it: [`removal_refused`] answering `None` whatever was typed — the first three
+    /// asserts; a refusal that does not name the boxes — the person is told to type a name without
+    /// being told what it deletes; a repo with no box being refused — the old page's Remove, which
+    /// sends no name, stops working for the one case it is still safe.
+    #[test]
+    fn a_repo_with_boxes_is_removed_only_by_its_typed_name() {
+        let boxes = vec!["acme-one".to_string(), "acme-two".to_string()];
+        let none = removal_refused("acme", &boxes, None).expect("removed with no name typed");
+        assert!(none.contains("acme-one") && none.contains("acme-two") && none.contains("2 boxes"));
+        let wrong = removal_refused("acme", &boxes, Some("acm")).expect("removed by a wrong name");
+        assert!(wrong.contains("\"acm\" is not acme"), "{wrong}");
+        assert!(removal_refused("acme", &boxes, Some("")).is_some());
+        assert_eq!(removal_refused("acme", &boxes, Some(" acme ")), None);
+        assert_eq!(removal_refused("acme", &[], None), None);
+        let one = removal_refused("acme", &boxes[..1], None).unwrap();
+        assert!(one.contains("its box acme-one"), "{one}");
+    }
 
     /// **A note meant for one repo is not written against another** (SKEIN-427).
     ///

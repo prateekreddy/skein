@@ -411,6 +411,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/runtimes", get(api_runtimes))
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
+        .route(
+            "/api/github/repos",
+            get(api_identity_repos).post(api_create_github_repo),
+        )
         .route("/api/repos/:id/pull", post(api_pull_repo))
         .route("/api/repos/:id/settings", post(api_set_repo_settings))
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
