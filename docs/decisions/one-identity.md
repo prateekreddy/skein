@@ -45,8 +45,10 @@ reverses, inside an identity, the order of 2026-09-27 below, in which a stored t
 App because storing one was a deliberate "reach this repo this way", often by someone who did not
 want the App. With identities that choice is made by which credentials an identity holds: an
 identity that has both was given both on purpose, and the App's token is the narrower and
-shorter-lived of the two. A repository in no identity (registered before identities and never
-assigned, or not registered at all) keeps the old order: a token ticked for it, then the App.
+shorter-lived of the two. A box of a repository in no identity (registered before identities and
+never assigned, or not registered at all) is given nothing since 2026-12-10 (below); the old order,
+a token ticked for it and then the App, is left only for skein's own question about such a
+repository on the host, "Test credentials".
 
 **Which identity a repository added with none belongs to.** Decided 2026-12-09 by the owner
 (decision D: "a repo's identity is picked automatically from which identity can reach it; asked
@@ -77,7 +79,7 @@ identity and the other:
 
 The refresher mints a granted repository's token by the same rule, so a grant recorded before it,
 or one whose repositories have changed identity since, is not served by another identity's token.
-A box whose own repository is in no identity keeps the order from before identities.
+A box whose own repository is in no identity is given no grant at all (below).
 
 **A box reads, runs `gh` and commits as its repository's identity.** Decided 2026-12-09 by the
 owner (decision D: "a box acts as one identity only"), SKEIN-1601. What a box holds beyond its write
@@ -90,8 +92,31 @@ its own repository or a grant, and only where it is ticked. `gh` in a box takes 
 same lookup git does, for the repository the call is about (the `gh` shim in `src/box-session.sh`
 asks `git-credential-skein`), so the two never disagree. A box commits as its identity's commit
 name and email unless the box was given a committer of its own (`identity_committer`,
-`fleet::box_identity`). A box whose repository is in no identity keeps what every box had before
-identities: every read credential, and the fleet's committer.
+`fleet::box_identity`). A box whose repository is in no identity commits as the fleet's committer
+and holds no read credential (below).
+
+**A box of a repository with no identity gets no GitHub access at all, and no box is unscoped.**
+Decided 2026-12-10 by the owner ("Remove it now"), SKEIN-1643. Until then a box could be started
+at the fleet scope — the fleet-wide switch `scope_git_to_repo` off, or `fleet` chosen for that box,
+or no way to issue a write token at all — and the launcher then skipped its GitHub block: the box
+kept the sandbox's account-wide `GH_TOKEN`, reached GitHub through the proxy, and could connect to
+the forwarded ssh-agent, which signs for whatever the host's key reaches. And a box whose
+repository was in no identity was given every read credential and the old token order. Both went:
+
+- every box runs the launcher's GitHub block (`src/box-session.sh`): `GH_TOKEN` dropped, GitHub
+  reached direct, a file over the forwarded ssh-agent's socket. There is no setting that skips it,
+  and skein no longer tells the launcher a scope;
+- a box whose own repository has no identity — or no GitHub repository at all — is given no write
+  token, no grant and no read credential (`grant_identity`, `box_reads`). It has no GitHub access
+  until the owner chooses an identity for the repository;
+- the Inbox asks the owner about every GitHub repository with no identity
+  (`identity_questions`, the GitHub scope check), not only one that several identities reach;
+- a box still running as it was started at the fleet scope keeps that until it restarts, and says
+  so: its row carries "restart" (`why_cover_is_stale`'s `scope`) and the refresher places it no
+  token meanwhile.
+
+The "Boxes push as this account" setting (`seed_gh_secret`) went with it: it described the
+credential an unscoped box held, and no box holds it now.
 
 **Which of your credentials, per repository, on the host.** Decided 2026-09-27 (SKEIN-953). A
 GitHub call skein makes on the host about repository X — never the App, whose installation token is
@@ -108,13 +133,15 @@ from the next call; only the `gh` login is asked once per process.
 per-repository order and the record of the identity setting that has since gone, 2026-12-09 with
 several identities of the person's own, 2026-12-10 with the App before the token inside an
 identity, 2026-12-10 again with the identity chosen for a repository added with none and write
-grants kept within the box's identity, and 2026-12-10 a third time with a box's reads, `gh` and
-committer taken from its identity.
+grants kept within the box's identity, 2026-12-10 a third time with a box's reads, `gh` and
+committer taken from its identity, and 2026-12-10 a fourth time with the fleet scope removed and
+no GitHub access for a box of a repository with no identity.
 
 **Decided by.** The project owner, who rejected a proposal that review sessions post under a GitHub
 App identity with "on behalf of" text, who later settled the per-repository order above, and who
 asked for several identities on 2026-12-09 and, the same day, for the App before the token inside
-an identity.
+an identity, and who chose on 2026-12-10 to remove the fleet scope at once rather than wait for
+every repository to have an identity.
 
 **Why.** skein is the person's hand: a review it posts is their review. An approval that is not the
 person's is also worth nothing on a protected branch, so the review path stays on the person's side
@@ -138,6 +165,8 @@ repo this way", which is why it outranks `$GH_TOKEN`.
 - Choosing between two identities that both reach a repository, rather than asking.
 - Giving a box write access to a repository its own identity cannot reach.
 - Giving a box a read credential of an identity other than its repository's.
+- Giving a box of a repository with no identity any GitHub credential, its own or the fleet's.
+- Starting a box that skips the launcher's GitHub block, by any setting.
 - Using the read token for anything that writes.
 
 This is about acts on pull requests, which run on the host. A box is narrowed differently: by
@@ -152,16 +181,20 @@ since 2026-10-15, SKEIN-1241).
 
 **Enforced at.**
 
-- `src/gitgate/mint.rs:397` — `mint_token_from`, which chooses a box's write token by the
+- `src/gitgate/mint.rs:403` — `mint_token_from`, which chooses a box's write token by the
   repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:210`
   — `credential_for`, which answers only with a token of the repository's own identity;
-  `src/gitgate/mint.rs:126` — `token_blocker`, which refuses a grant the same choice could not
-  serve; and `src/gitgate/mint.rs:221` — `grant_identity`, which keeps a grant, and the token the
+  `src/gitgate/mint.rs:123` — `token_blocker`, which refuses a grant the same choice could not
+  serve; and `src/gitgate/mint.rs:219` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:647` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs:645` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
-- `src/gitgate/identities.rs:515` — `box_reads`, which gives a box only the read credentials its
-  own repository's identity holds; `refresh_tokens` places and prunes by it.
+- `src/gitgate/identities.rs:517` — `box_reads`, which gives a box only the read credentials its
+  own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
+  prunes by it. `src/gitgate/mint.rs:219` — `grant_identity`, which refuses every token to a box
+  whose own repository has no identity. `src/gitgate/identities.rs:720` — `identity_questions`,
+  which puts every GitHub repository with no identity to the owner.
+- `src/box-session.sh:3422` — the launcher's GitHub block, a group every box runs.
 - `src/gitgate/credentials.rs:1397` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/prq/credentials.rs:57` — `token_for`, which every repository-scoped call asks. Its refusal
@@ -181,6 +214,10 @@ since 2026-10-15, SKEIN-1241).
   `two_identities_reaching_a_repo_ask_the_owner_until_it_is_given_one`,
   `a_write_grant_is_refused_when_the_boxs_identity_cannot_reach_the_repo`,
   `a_box_reads_and_commits_only_as_its_own_identity`,
+  `a_github_repo_with_no_identity_is_asked_about_and_a_local_one_is_not`,
+  `gitgate::credentials::tests::a_box_whose_repository_has_no_identity_is_given_nothing`,
+  `isolation_bwrap::sshagent::no_box_can_reach_the_forwarded_ssh_agent`,
+  `git_write_request::every_box_routes_github_direct_whatever_scope_an_old_host_passes`,
   `fleet_launch::environment::gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about`,
   and
   `repos::add::tests::a_repo_added_without_a_token_is_given_the_identity_that_reaches_it_or_the_owner_is_asked`.

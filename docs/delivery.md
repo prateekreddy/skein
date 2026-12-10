@@ -451,7 +451,7 @@ breaks, and none of it was in the first draft.
   token, and `fleet-home/` — the agent logins copied out of the sandbox.
 - **Grants and approvals as facts**: git-write grants and the approved-package manifest exist
   *because* the sandbox-side queues die with the VM. Drop them and every box re-asks.
-- **Per-box overrides**: privileged, tracking, git-scope, disk, identity.
+- **Per-box overrides**: privileged, tracking, disk, identity.
 - **Journals, diffs, mailbox, handoffs** — deliberately not deleted on box destroy, because for a
   clone-mode box they are the only durable record.
 - **The repo's shared store**, `repos/<id>/store/data` (`store/.claude` before SKEIN-1330) — and stores adopted from outside the state root via

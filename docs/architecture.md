@@ -424,7 +424,7 @@ outside the fleet, permanently, and that is a boundary rather than a limitation.
 | `VERSION`, `config.json`, `repos.json` | declared |
 | `credentials/` | declared — protected by the **mount cover**, not by a file mode (§9.5.2) |
 | `boxes/<name>/recorded/` — launch spec, conversation, transcript, notes | recorded |
-| `boxes/<name>/declared/` — `privileged`, `git-scope`, `disk`, `identity` | declared — **never bound into the box** (§9.5.2) |
+| `boxes/<name>/declared/` — `privileged`, `disk`, `identity` | declared — **never bound into the box** (§9.5.2) |
 | `places/<name>` — the box's placement, incl. `(generation, pid, starttime)` (§9.5.1) | declared |
 | `uids` — the box-uid allocation, if per-box uids are in use (§9.5.1) | declared |
 | `boxes/<name>/artifacts/` — `git-tokens/` | approved artifact — bound **read-only** |
@@ -1436,7 +1436,7 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    The last row is in the table because leaving it out is what made the earlier drafts read as a
    claim, and it is now a real one for the tools a box uses. The sandbox routes HTTP through a
    credential-injecting proxy, so a request left on the proxy is answered as the account and `git`
-   inherits it — so the launcher puts the GitHub hosts in `NO_PROXY` for a scoped box (§9.6), moving
+   inherits it — so the launcher puts the GitHub hosts in `NO_PROXY` for every box (§9.6), moving
    git and gh onto a direct path where they present the box's own token and GitHub enforces it. What
    the cover and the split still do not contain is a process that deliberately routes back through
    the proxy or out to the host ssh-agent gateway; that is the substrate's egress policy (SKEIN-926),
@@ -1455,7 +1455,7 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    repo adopted in place; there is no `work` field on `Repo` and no adopted repo to have one (§6),
    and the argument survives its loss intact, because one arbitrary path is enough to defeat a rule
    written over a root. **Built**: the launcher is *given* the mount set rather than learning it, as
-   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:169`), and each box gets back only its
+   `SKEIN_FLEET_MOUNTS` from `mount_manifest` (`src/fleet/start.rs:164`), and each box gets back only its
    own repo's store. `tmpfs` the whole of the state root and bind
    back the short list a box needs — which is what the launcher's `--tmpfs "$fleet_root_dir"`
    already does for the fleet root (`grep -n 'tmpfs "\$fleet_root_dir"' src/box-session.sh`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
@@ -1475,9 +1475,9 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    ```
 
    and at its next start that box is the workshop box: every isolation bind skipped, the fleet-agent
-   token readable, and that token runs scripts as root at fleet scope. `git-scope` is the same shape
-   — write `fleet` and keep the account-wide token and the forwarded ssh-agent. (And `repo`, the
-   other position, does not take GitHub away: see §9.6 and SKEIN-548.)
+   token readable, and that token runs scripts as root at fleet scope. `git-scope` was the same shape
+   — write `fleet` and keep the account-wide token and the forwarded ssh-agent — until the fleet
+   scope itself was removed (SKEIN-1643, §9.6).
 
    > **`boxes/<name>/` splits four ways** — `declared/` (never bound in), `recorded/` (bound
    > read-write), `artifacts/` (bound **read-only**) and `transitions` (recorded, **not bound in** — skein writes it, the box has no use for it). Only binding
@@ -1793,8 +1793,8 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    this socket owes the same split.
 
    **Per repo, defaulting on, and enforced by the mount.** `Repo::peer_messaging` ships ON;
-   `fleet::session_script` turns it into `SKEIN_BOX_PEERS` the way it already turns the git switch
-   into `SKEIN_GIT_SCOPE`. Off means **full isolation** — neither bind — so that repo's boxes
+   `fleet::session_script` turns it into `SKEIN_BOX_PEERS` the way it turns a box's repository
+   into `SKEIN_BOX_REPO`. Off means **full isolation** — neither bind — so that repo's boxes
    neither see peers nor are seen. Not a setting inside the box: a box owns its own
    `settings.json`, so `permissions.deny` and `crossSessionInbound: "refuse"` are advisory where
    this is a boundary, and `refuse` would drop what skein sends the box as well, which is not what
@@ -1863,8 +1863,8 @@ nothing for it, and a restart puts it under the current one. *uncapped no-cgroup
 **The forwarded ssh-agent does not change when skein moves in, and that is the answer rather than a
 gap.** §2 listed it as one of six things the move invalidates. It is not one: the forward is `sbx
 create`'s doing, from the host into the **sandbox**, so `$SSH_AUTH_SOCK` inside is the host's agent
-whether skein is beside it or outside it. The launcher's cover above is unaffected, and so is what
-`SKEIN_GIT_SCOPE=fleet` re-exposes (§9.6) — both act on the socket, which is in the same place.
+whether skein is beside it or outside it. The launcher's cover above is unaffected — it acts on the
+socket, which is in the same place — and every box gets it (§9.6).
 
 What does not travel is the key *file*. `~/.ssh/id_ed25519` names a path on the host, and the sandbox
 has its own `~`, so skein cannot load it from inside, and it no longer takes a key path at all
@@ -1877,23 +1877,20 @@ Corrected from an earlier draft: the cgroup control plane is **not** box-writabl
 in the launcher goes through `sudo` before `bwrap`, and the source is explicit that a write from
 inside a box "is not an option at all" — the userns maps only uid 1000 and cgroupfs is root-owned.
 
-**And in-fleet, two of the three paths work and the third cannot.** A GitHub App and per-repo stored
-tokens are skein's own — minted here, written into each box's `artifacts/git-tokens/`, flowing down
-only (R7). The account token is not: `gh auth token` reads the host's login and `sbx secret set`
-writes the host's keyring, and neither is reachable from inside the sandbox. So a fleet that has not
-been seeded before the move reads *nothing chosen* rather than *the account token* — the label is
-what the first-run checklist reads as "boxes can push", and a fleet told that when it cannot learns
-otherwise from a 403 inside a box, minutes later and three layers from the cause.
-
-A fleet seeded on the host and then moved in still has it: the secret lives in sbx's store, which
-outlives the volume, and `gh-secret-seeded` travels with the volume as the evidence
-(`docs/delivery.md` §4.1a, and a test on the migration).
+**And in-fleet, a box's credential is one of two paths, both skein's own.** A GitHub App and
+per-repo stored tokens are minted here, written into each box's `artifacts/git-tokens/`, flowing
+down only (R7). The account token was a third: `gh auth token` read the host's login and `sbx secret
+set` wrote the host's keyring, neither reachable from inside the sandbox, and only an unscoped box
+ever held it. With the fleet scope removed (SKEIN-1643) no box holds it, so it is no longer a path
+at all; `gh-secret-seeded` still travels with the volume (`docs/delivery.md` §4.1a), and nothing
+reads it to say what a box holds.
 
 ### 9.6 The agent credential cannot be scoped
 
-GitHub tokens can be scoped per repo, short-lived and revoked — with one caveat that belongs beside
-the credit: `SKEIN_GIT_SCOPE=fleet` is an opt-out restoring the account-wide token *and* re-exposing
-the forwarded ssh-agent. And the guard is the token, never the shim: *"The shim is the message, not
+GitHub tokens can be scoped per repo, short-lived and revoked, and every box's are: there was an
+opt-out, `SKEIN_GIT_SCOPE=fleet`, restoring the account-wide token *and* re-exposing the forwarded
+ssh-agent, and the owner removed it on 2026-12-10 (SKEIN-1643). A box of a repository with no
+GitHub identity gets no GitHub credential at all. And the guard is the token, never the shim: *"The shim is the message, not
 the boundary."*
 
 **The credit read narrower than it was, and SKEIN-548 is how it was made real.** Measured from
@@ -1908,7 +1905,7 @@ identical request with the proxy bypassed comes back `401`. Left on the proxy, a
 unset and its
 credential helper answering nothing still reads a private repository it was never granted.
 
-**So the launcher takes scoped boxes off the proxy for GitHub (SKEIN-548, closed for the git/gh
+**So the launcher takes every box off the proxy for GitHub (SKEIN-548, closed for the git/gh
 path).** `src/box-session.sh` puts the GitHub hosts the proxy MITMs — `api.github.com`, `github.com`,
 `raw.githubusercontent.com`, `gist.github.com`, `copilot.github.com`, confirmed by issuer
 (`O=Docker Sandboxes` through the proxy, a real CA direct; measured 2026-09-15) — into `NO_PROXY`,
@@ -1916,8 +1913,7 @@ which git (libcurl) and gh (Go) both honour. The request then never meets the pr
 present the token this box actually holds, and GitHub enforces it server-side, so the `401` above is
 what a box now gets for a private repo it was not granted. The server's own GitHub calls go the same
 way — `src/github.rs::call` passes `--noproxy` for the GitHub hosts, so the review queue reads as the
-person whose token was resolved rather than as the proxy's account. A `fleet`-scoped box is left on
-the proxy on purpose: that is the account-wide third mode, honest about being account-wide. **What is
+person whose token was resolved rather than as the proxy's account. **What is
 still not closed by this** is a process that deliberately re-routes through the proxy (re-exporting
 `$HTTPS_PROXY`, clearing `$NO_PROXY`) or wires `$SSH_AUTH_SOCK` to the host agent gateway above — the
 same "a variable anything can set again is not a containment" shape as the ssh-agent socket. Turning

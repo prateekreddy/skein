@@ -46,9 +46,8 @@ terminal instead of spawning a parallel `claude --continue`.
 named with a slug (`<repo>-feat-auth`, since sbx names can't contain `/`) while the box actually
 checks out the real `feat/auth` branch.
 
-**Settings** (⌘K → "Settings…", stored in `~/.skein/config.json`): whether an unscoped box falls
-back to the account token (`seed_gh_secret`, read by `box_credential`), the default agent, and
-confirm-before-Destroy. Where the table below lists a matching `$SKEIN_*` variable, that variable
+**Settings** (⌘K → "Settings…", stored in `~/.skein/config.json`): the default agent, among
+others. Where the table below lists a matching `$SKEIN_*` variable, that variable
 can hold the matching switch off, and never on. The branch a new box starts from is per repo, on its
 card (`base_branch` in `repos.json`), and `fleet::base_branch` checks it against what the remote
 actually has (`git ls-remote --symref`) before using it.
@@ -265,7 +264,8 @@ plus a forwarded ssh-agent signing for anything the host's key could reach. Ten 
 An agent that misread a remote could push to any of them, and `admin:public_key` let a box add a key
 to the account: access that outlives the sandbox and appears nowhere in skein.
 
-With **Settings → Scope each box's GitHub access to its own repo**, a box instead gets:
+Now every box is scoped to its own repository, with no setting that turns it off (SKEIN-1643), and
+a box whose repository has a GitHub identity gets:
 
 * a **write** token scoped to its own repository — `contents`, `pull_requests` and `issues` write,
   valid an hour, minted by the host and placed in the box's own state directory;
@@ -273,6 +273,11 @@ With **Settings → Scope each box's GitHub access to its own repo**, a box inst
 * nothing at all for anything else, so git falls through to whatever the network answers a request
   carrying no credential — every public repo still clones and fetches, and today more than that
   (the retraction below).
+
+A box whose repository has **no** identity gets none of these: no token, no read credential, and
+no fleet-wide token in their place, until you choose one. The Inbox asks, and the repository's card
+under Settings → Repositories is where it is answered, by giving it a token of the identity it
+belongs to ([`one-identity.md`](decisions/one-identity.md)).
 
 `gh` holds the write token, so `gh pr create` and `gh pr comment` work against the box's own repo.
 Remotes are rewritten to HTTPS with `insteadOf`, so existing `git@github.com:…` remotes keep working
@@ -289,11 +294,11 @@ the proxy for GitHub.** Measured inside a live box (2026-09-06, re-measured 2026
 the sandbox's HTTP through a credential-injecting proxy. Left on it, a request that carries *no*
 Authorization header is answered as the account — and one carrying a deliberately invalid token, or
 the box's own per-repo token, is too, because the proxy terminates TLS and replaces the credential.
-So skein routes a scoped box's GitHub traffic **direct**: startup adds the GitHub hosts to `NO_PROXY`,
+So skein routes every box's GitHub traffic **direct**: startup adds the GitHub hosts to `NO_PROXY`,
 and git and gh then present the token this box actually holds, which GitHub enforces server-side — a
-private repo the box was not granted comes back `401` rather than the account's `200`. A box in the
-account mode (`Scope … off`, `SKEIN_GIT_SCOPE=fleet`) stays on the proxy on purpose: that is the
-account-wide credential, honest about being account-wide.
+private repo the box was not granted comes back `401` rather than the account's `200`. There used to
+be an account mode (`SKEIN_GIT_SCOPE=fleet`) that stayed on the proxy with the account-wide
+credential; the owner removed it on 2026-12-10.
 
 So scoping now narrows **what a box's normal tools reach**, not only what its token can do. What it
 still does not contain is a process that deliberately routes back through the proxy or reaches the
@@ -521,8 +526,9 @@ can just run `skein` / `skein-server` with no prefix:
 > point them at trusted commands.
 
 **One credential, doing every job it can.** skein needs GitHub in two places: inside a box (push,
-open a PR) and on the host (the review queue, PR diffs, merges). The box side has always been a
-choice of three — a GitHub App, a per-repo PAT, or the account token. The host side used to be a
+open a PR) and on the host (the review queue, PR diffs, merges). The box side is a choice of
+two — a GitHub App or a per-repo PAT; the account token was a third until no box could hold it
+(SKEIN-1643). The host side used to be a
 fourth: it went through the `gh` CLI, which only knows its own login, so choosing a PAT still meant
 running `gh auth login` as well — and on Linux `gh` keeps that token in the system keyring, so a
 queue polling every three minutes asked for a password every three minutes.
