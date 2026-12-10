@@ -633,8 +633,8 @@ async function withTheNotesPanelOpen() {
   // for `notesWritten` to grow — the one above does, and correctly, since what it is about is the
   // press — ends with a 1200ms answer still on its way. That answer lands on whoever is on screen
   // when it arrives: `writeModule`'s success arm clears `revWriting` and repaints through
-  // `loadModules` (index.html:4268-4275), and with the notes panel open that paint is FORCED
-  // (`revModsPaint`, :4299) — so it rebuilds the pane and takes the caret out of it.
+  // `loadModules`, and with the notes panel open that paint is FORCED (`revModsPaint`; all three
+  // are in src/web/app/review.js) — so it rebuilds the pane and takes the caret out of it.
   //
   // Measured on this box: the stale answer was due 777ms after the next check's press, while that
   // check's held window closed at 461ms. A 316ms margin, and nothing in the suite was watching it.
@@ -727,7 +727,7 @@ await check("the written note reaches the panel with the caret still in the pane
   }
   await page.evaluate(p => writeModule(p), MODULE);
   // The press's own paint. `writeModule` sets `revWriting` and calls `renderReviewNow()` before it
-  // fetches (index.html:4259), so the chip is already saying so — waited for on the CHIP, which is
+  // fetches, so the chip is already saying so — waited for on the CHIP, which is
   // what a reader sees, rather than on the state behind it.
   await page.waitForFunction(() =>
     [...document.querySelectorAll("#revpane .revmod .revchip")].some(e => e.textContent.trim() === "writing…"),
@@ -741,8 +741,8 @@ await check("the written note reaches the panel with the caret still in the pane
     box.focus();
     if (!revRenderHeld()) return "focusing the pane did not hold the render";
     // Armed with the caret, so no answer can land between. `revModsPaint` is the
-    // notes panel's answer paint: `loadModules`' response handler (index.html:4231) and the write's
-    // own failure arms (:4270, :4276). Nothing polls it, so this latches the answer to THIS press.
+    // notes panel's answer paint: `loadModules`' response handler and the write's
+    // own failure arms. Nothing polls it, so this latches the answer to THIS press.
     window.__answerPaint = null;
     const real = revModsPaint;
     revModsPaint = function (...a) {
@@ -759,8 +759,8 @@ await check("the written note reaches the panel with the caret still in the pane
   if (!paint.held) {
     throw new Error("the pane was not holding the render when the answer painted — the case under test evaporated");
   }
-  // The answer that painted is THIS write's: `writeModule` clears `revWriting` before it repaints
-  // (index.html:4268), so a paint that still names a write in flight belongs to something else.
+  // The answer that painted is THIS write's: `writeModule` clears `revWriting` before it repaints,
+  // so a paint that still names a write in flight belongs to something else.
   if (paint.writing !== "") {
     throw new Error(`the paint that landed was not this write's answer — the pane was still writing ${JSON.stringify(paint.writing)}`);
   }
@@ -829,7 +829,7 @@ await check("a note nobody is watching does not take the caret out of the queue"
   // without the answer it is about ever having had the chance to break it.
   //
   // The two are the page's own state, not a duration. `revWriting` is cleared by the success arm
-  // (index.html:4275), and that arm paints through `loadModules` (:4281) — so the module list
+  // of `writeModule`, and that arm paints through `loadModules` — so the module list
   // carrying the "fresh" the route only serves after answering the write is the reload having
   // landed and been applied. Neither can be satisfied by anything this check did not cause.
   await page.waitForFunction(() => revWriting === ""

@@ -50,7 +50,7 @@ const { value: check, report } = ledger();
 
 // Fixed rather than read off the real repository (UI-3), so the checks below can assert an exact
 // value instead of "GitHub said something" — 40 hex characters, the shape `same_revision`
-// (src/update.rs:113) and the pane's abbreviation both expect a sha to have.
+// (src/update.rs) and the pane's abbreviation both expect a sha to have.
 const REMOTE_SHA = "deadbeef".repeat(5);
 
 const fx = makeFixture();

@@ -57,8 +57,8 @@ function makeFixture() {
   // `targetDir()` any more (SKEIN-603): a worktree path in this fleet is ~118 characters, so the
   // projection below could never fit under 108 from one, and every agent that touched this suite
   // spent the same twenty minutes discovering the same variable. Same rules either way — outside
-  // `/tmp` and outside the box's `$HOME`, because `src/box-session.sh:577` refuses a fleet root
-  // under either.
+  // `/tmp` and outside the box's `$HOME`, because `src/box-session.sh` refuses a box root under
+  // either ("is under a path this box binds over").
   const target = fixtureRoot();
   // **A unix socket path is 108 bytes, and this fixture builds one of the longest skein makes.**
   //

@@ -1122,7 +1122,7 @@ def check(cites, ledger, tree, blames=None, history=True):
             if len(hits) == 1:
                 crossing[cite.key] = hits[0]
             continue
-        if lines is None or cite.line > len(lines) or norm(lines[cite.line - 1]) == entry["line"]:
+        if lines is None or (cite.line <= len(lines) and norm(lines[cite.line - 1]) == entry["line"]):
             continue
         hits = where_now(entry["line"], entry.get("window", ""), lines)
         if len(hits) == 1:
@@ -1139,12 +1139,26 @@ def check(cites, ledger, tree, blames=None, history=True):
             findings.append(split_verdict(cite, entry, tree, words, landing, crossing, blames, history))
             continue
         lines = tree.now(cite.target)
-        past_end = lines is None or cite.line > len(lines)
+        # A LINE PAST THE END OF THE FILE HAS DRIFTED, and is judged like any other drift. It
+        # used to be left to `prose-check.py`, which reports it as "cannot be followed" and stops
+        # there — no anchor search, no `--relocate`. So a cut above a citation reported every
+        # citation the cut left inside the file as `moved` and repaired them, and said nothing of
+        # the ones it pushed past the end: SKEIN-1619's cut of 73 lines from `src/box-session.sh`
+        # and 214 from `src/store/sandbox-bootstrap.sh` relocated 60, printed "0 left", and left
+        # `src/box-session.sh:4268` and `src/store/sandbox-bootstrap.sh:365-383` to be moved by
+        # hand, with their anchors in the ledger the whole time (SKEIN-1687). Two gates now name
+        # such a citation, and only this one can say where its anchor went.
+        missing = lines is None
+        past_end = not missing and cite.line > len(lines)
         # THE ANCHOR'S OWN VERDICT IS WORKED OUT FIRST, so the two signals can be compared before
         # either is reported. `drifted` and `hits` are what the ledger half of this gate knows.
-        drifted = entry is not None and not past_end and norm(lines[cite.line - 1]) != entry["line"]
+        drifted = entry is not None and not missing and (
+            past_end or norm(lines[cite.line - 1]) != entry["line"]
+        )
         hits = where_now(entry["line"], entry.get("window", ""), lines) if drifted else []
-        mine = {} if past_end else unaccounted(cite, tree, words, landing)
+        # No second opinion for a citation past the end: `own_words` reads the cited line's
+        # region, and there is none. Its anchor's verdict is the whole of what can be said.
+        mine = {} if missing or past_end else unaccounted(cite, tree, words, landing)
         if mine:
             # WHERE WOULD THE MECHANICAL REPAIR LEAVE THIS CITATION? At the anchor's new line when
             # that resolves uniquely, and where it is otherwise. If the row's own words are in the
@@ -1177,9 +1191,9 @@ def check(cites, ledger, tree, blames=None, history=True):
         if entry is None:
             findings.append((cite, "unrecorded", ""))
             continue
-        if past_end:
-            # `prose-check.py` owns this finding; reporting it again would be two gates red for
-            # one defect and two things to fix it in.
+        if missing:
+            # A file that is not on disk is `prose-check.py`'s finding, and `scan` already counts
+            # it as unresolvable before it reaches here.
             continue
         if not drifted:
             continue
@@ -1610,6 +1624,23 @@ def self_check():
         bad.append(f"a citation whose line was deleted was not reported as `gone` — got {found}")
     if relocate(found)[0]:
         bad.append("a citation whose line was deleted was offered a relocation")
+
+    # 3b. A CUT ABOVE A CITATION THAT LEAVES ITS NUMBER PAST THE END OF THE FILE is a drift like
+    #    any other, and is relocated to where the anchor went — not left to `prose-check.py`,
+    #    which can only say the line is not there (SKEIN-1687). Twenty lines cut above `:22` of a
+    #    file that is now six lines long, and the anchor is at `:2`.
+    far = Cite("docs/fake.md", 1, "src/fake.rs:22", "src/fake.rs", 22)
+    far_anchor = {"src/fake.rs:22": {"line": 'warn("the disk is full");'}}
+    found = check([far], dict(far_anchor), FakeTree(SELF_TARGET))
+    if [(v, d) for _, v, d in found] != [("moved", "src/fake.rs:2")]:
+        bad.append(
+            f"a citation an edit pushed past the end of its file was not relocated to :2 — got {found}"
+        )
+    found = check([far], dict(far_anchor), FakeTree(deleted))
+    if [v for _, v, _ in found] != ["gone"]:
+        bad.append(
+            f"a citation past the end of its file, whose anchor is gone, was not `gone` — got {found}"
+        )
 
     # 4. A `historical` entry is skipped — with its reason — even though its line is gone.
     hist = {"src/fake.rs:2": {"historical": "the record of what was wrong before SKEIN-702"}}
