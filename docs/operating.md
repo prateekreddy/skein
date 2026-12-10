@@ -176,7 +176,11 @@ only way anyone would notice it coming back short of timing a box.
 depot, tests it against its own mod, and makes the newest version that passes the one boxes start
 on; `src/claude-code.version` is the floor, the oldest version allowed, moved by a reviewed commit.
 A running box keeps the CLI it started with, shows "restart to apply", and is restarted onto the
-new one only when it is truly idle, with its conversation reopened. Settings → Update shows each
+new one only when it is truly idle: its turn over with no subagent running, nothing it asked of
+you waiting, and no process in it but its agent's. Its conversation is reopened, and an agent that
+had shells or monitors running in the background is told which, so it can start them again. A box
+with anything else running (a command in its Shell tab, a dev server left running, a job) waits
+until that ends or you restart it. Settings → Update shows each
 version, its tests and the boxes waiting to move; it offers "Roll out" only for a Rust toolchain.
 The decision is `docs/decisions/versions-roll-out-when-idle.md`. Nothing installs a newer CLI into
 the sandbox's own npm prefix any more: the in-place update and its per-box restart button were
