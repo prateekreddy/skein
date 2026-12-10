@@ -1,6 +1,6 @@
 //! A repo that lives only on this machine: making its master copy, empty, from a folder skein
-//! was handed, or as a one-time copy of a remote, finding that copy again, and the folder upload
-//! it may start from.
+//! was handed, or as a one-time copy of a remote, and finding that copy again. The folder upload
+//! it may start from is `staging.rs`.
 
 use super::*;
 
@@ -386,6 +386,10 @@ fn start_from_folder(id: &str, at: &Path, folder: &Path) -> Result<(), String> {
                 "core.hooksPath=/dev/null",
                 "-c",
                 "core.autocrlf=false",
+                // The modes are the ones skein gave the files as they arrived
+                // (`FolderUpload::finish`), whatever this disk let `git init` conclude.
+                "-c",
+                "core.fileMode=true",
             ])
             .args(args)
             .current_dir(folder);
@@ -467,47 +471,6 @@ fn start_as_copy(id: &str, at: &Path, from: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// Where the files of a folder being handed to skein are kept until the repo is added from them:
-/// `~/.skein/repo-folders/<ticket>`, which is under neither directory a box is given. `ticket` is
-/// a name the page made up for one upload.
-pub fn folder_upload_dir(ticket: &str) -> Result<PathBuf, String> {
-    match valid_name(ticket) {
-        true => Ok(skein_home().join("repo-folders").join(ticket)),
-        false => Err(format!("{ticket:?} is not a name an upload can go by")),
-    }
-}
-
-/// Where one uploaded file of that folder goes, its directory made: `rel` is its path inside the
-/// folder, as the browser gives it. Refused unless every part of it is a plain name: nothing
-/// absolute, no `.` or `..`, and nothing under a `.git`, which is a history and not the folder's
-/// files ([`LocalStart::Folder`] takes the files).
-pub fn folder_upload_file(ticket: &str, rel: &str) -> Result<PathBuf, String> {
-    let dir = folder_upload_dir(ticket)?;
-    let parts: Vec<&str> = rel.split('/').collect();
-    let plain = |p: &&str| {
-        !p.is_empty() && *p != "." && *p != ".." && !p.contains(['\\', '\0']) && p.len() <= 255
-    };
-    if rel.len() > 4096 || !parts.iter().all(plain) {
-        return Err(format!("{rel:?} is not a path inside the folder"));
-    }
-    if parts.iter().any(|p| p.eq_ignore_ascii_case(".git")) {
-        return Err(format!(
-            "{rel:?} is inside a .git directory: the folder's files are taken, not its history"
-        ));
-    }
-    let at = parts.iter().fold(dir, |at, p| at.join(p));
-    let parent = at.parent().ok_or("no directory to write into")?;
-    fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-    Ok(at)
-}
-
-/// Forget an uploaded folder: once its repo is added, or when the add is given up.
-pub fn discard_folder_upload(ticket: &str) {
-    if let Ok(dir) = folder_upload_dir(ticket) {
-        let _ = fs::remove_dir_all(dir);
-    }
 }
 
 #[cfg(test)]
@@ -895,42 +858,5 @@ mod tests {
             "a machine-only repo's box holds a GitHub token"
         );
         assert!(crate::gitgate::identity_questions().is_empty());
-    }
-
-    /// **An uploaded file lands inside its own upload's folder or is refused.**
-    ///
-    /// Planted and watched to fail it: `folder_upload_file` without the plain-name check. The
-    /// `.git` arm was not broken.
-    #[test]
-    fn an_uploaded_file_lands_inside_its_upload_or_is_refused() {
-        let _g = env_lock();
-        let (home, _env) = home();
-        let at = folder_upload_file("t1", "src/deep/main.rs").unwrap();
-        assert_eq!(at, home.join("repo-folders/t1/src/deep/main.rs"));
-        assert!(at.parent().unwrap().is_dir());
-        for bad in [
-            "../x",
-            "a/../../x",
-            "/etc/passwd",
-            "a//b",
-            "",
-            "a/./b",
-            "a\\b",
-        ] {
-            assert!(
-                folder_upload_file("t1", bad).is_err(),
-                "a path climbed out of the upload: {bad:?}"
-            );
-        }
-        for history in [".git/config", "sub/.git/HEAD", ".GIT/config"] {
-            assert!(
-                folder_upload_file("t1", history).is_err(),
-                "a history was taken: {history:?}"
-            );
-        }
-        assert!(folder_upload_file("../t1", "a").is_err());
-        assert!(folder_upload_dir("").is_err());
-        discard_folder_upload("t1");
-        assert!(!home.join("repo-folders/t1").exists());
     }
 }

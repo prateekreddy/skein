@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  ADD_REPO_LOCAL_STARTS, addRepoBody, addRepoFolderFiles, addRepoFolderSays, addRepoIdentities,
+  ADD_REPO_FOLDER_MAX_BYTES, ADD_REPO_FOLDER_MAX_FILES, ADD_REPO_LOCAL_STARTS, addRepoBody, addRepoFolderFiles, addRepoFolderProblem, addRepoFolderSays, addRepoIdentities,
   addRepoLocalBody, addRepoLocalNameProblem, addRepoLocalTarget, addRepoNameProblem, addRepoPasted,
   addRepoPushed, addRepoRows, addRepoSlugOf, addRepoSteps, addRepoSummary,
 } from "../src/addrepo.mjs";
@@ -142,6 +142,24 @@ test("a picked folder is sent by each file's path inside it, without what is und
   assert.equal(addRepoFolderSays(addRepoFolderFiles([{ webkitRelativePath: "x/.git/HEAD", size: 1 }])),
     "That folder holds only a .git directory, which is not read.");
   assert.equal(addRepoFolderSays(addRepoFolderFiles([{ webkitRelativePath: "big/a.bin", size: 3 * 1024 * 1024 }])), "1 file, 3.0 MB from big");
+});
+
+// Broken by: `addRepoFolderProblem` answering "" for any folder (both refusals, and Add armed);
+// the folder start's `says` as it was, promising nothing about `#!`.
+test("a folder past what skein takes is refused before any of it is sent, and the dialog says what happens to executables (SKEIN-1673)", () => {
+  const of = (n, size) => ({ root: "site", files: Array.from({ length: n }, (_, i) => ({ rel: `f${i}` })), bytes: size, skipped: 0 });
+  assert.equal(addRepoFolderProblem(null), "");
+  assert.equal(addRepoFolderProblem(of(ADD_REPO_FOLDER_MAX_FILES, ADD_REPO_FOLDER_MAX_BYTES)), "");
+  const many = addRepoFolderProblem(of(ADD_REPO_FOLDER_MAX_FILES + 1, 10));
+  assert.equal(many, "This folder has 20001 files, and skein takes at most 20000 files and 2048 MB for a new repo, all its files together. "
+    + "Choose a folder without what need not be in the repo (build output, downloaded packages), or start the repo empty.");
+  const big = addRepoFolderProblem(of(2, ADD_REPO_FOLDER_MAX_BYTES + 1));
+  assert.match(big, /^This folder is 2049 MB, and skein takes at most 20000 files and 2048 MB /);
+  assert.equal(addRepoLocalTarget({ name: "site", start: "folder", files: 2, tooBig: big }).problem, big);
+  assert.equal(addRepoLocalTarget({ name: "site", start: "empty", files: 2, tooBig: big }).problem, undefined);
+  const says = ADD_REPO_LOCAL_STARTS.find(x => x.key === "folder").says;
+  assert.match(says, /A browser does not tell skein which files are executable: a file that starts with #! is made executable and no other is/);
+  assert.match(says, /At most 20000 files and 2048 MB\.$/);
 });
 
 // Broken by: the GitHub steps drawn for a repo with no GitHub side; the upload step drawn for a

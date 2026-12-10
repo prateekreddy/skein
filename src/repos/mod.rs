@@ -37,6 +37,7 @@ mod local;
 mod mirror;
 mod record;
 mod source;
+mod staging;
 #[cfg(test)]
 mod testkit;
 
@@ -49,3 +50,4 @@ pub use local::*;
 pub use mirror::*;
 pub use record::*;
 pub use source::*;
+pub use staging::*;

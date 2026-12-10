@@ -266,6 +266,14 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                     eprintln!("skein: {what}");
                 }
             }
+            // On the same tick: a folder uploaded for a repo that was never added is removed a
+            // day after its last file (SKEIN-1673). It says what it removed.
+            if let Ok(gone) = tokio::task::spawn_blocking(skein::repos::sweep_folder_uploads).await
+            {
+                for what in gone {
+                    eprintln!("skein: {what}");
+                }
+            }
         }
     });
     // **A box's browser request, answered without the owner** (SKEIN-1341, the owner's decision of
@@ -543,7 +551,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             post(api_upload).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         // The files of a folder a repo is to be started from, one a request, before the add
-        // that names their ticket (SKEIN-1660). Streamed to disk, so the same cap applies.
+        // that names their ticket (SKEIN-1660). Streamed to disk, under the ticket's own limits
+        // (`repos::FOLDER_MAX_BYTES`) as the bytes go past.
         .route(
             "/api/repo-folders/:ticket",
             post(api_upload_repo_folder).layer(axum::extract::DefaultBodyLimit::disable()),

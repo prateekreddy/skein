@@ -2769,6 +2769,7 @@ function arTarget() {
 // The local choice as it stands: what it would add, or why Add is off.
 const arLocalTarget = () => addRepoLocalTarget({
   name: AR.local.name, start: AR.local.start, from: AR.local.from, files: AR.local.picked ? AR.local.picked.files.length : 0,
+  tooBig: addRepoFolderProblem(AR.local.picked),
 });
 
 function arRows() {
@@ -2830,11 +2831,14 @@ function renderAddRepo() {
       body += `<div class="arline"><button type="button" class="btn" id="arfolderbtn"${locked}>Choose a folder…</button>`
         + `<input type="file" id="arfolder" webkitdirectory multiple hidden${locked}>`
         + `<span class="dim" id="arfoldersays">${esc(addRepoFolderSays(L.picked))}</span></div>`;
+      // Said under the folder itself, name or no name: it is the folder that has to change.
+      const big = addRepoFolderProblem(L.picked);
+      if (big) body += `<div class="rpsaid bad" id="arfolderbig">${esc(big)}</div>`;
     } else if (L.start === "copy") {
       body += `<div class="arfields"><label class="arwide">Git URL to copy once<input type="text" id="arcopy" value="${esc(L.from)}" placeholder="https://github.com/owner/repo or git@…" spellcheck="false"${locked}></label></div>`;
     }
     body += `<div class="dim" id="arstartsays">${esc(how.says)}</div>`
-      + ((L.name || L.from) && lt.problem ? `<div class="rpsaid bad" id="arlocalprob">${esc(lt.problem)}</div>` : "");
+      + ((L.name || L.from) && lt.problem && lt.problem !== addRepoFolderProblem(L.picked) ? `<div class="rpsaid bad" id="arlocalprob">${esc(lt.problem)}</div>` : "");
   }
   const t = arTarget();
   body += `<div class="arbox"><span class="lab">First box</span><div class="arfields">`
