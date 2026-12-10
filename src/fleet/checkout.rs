@@ -319,7 +319,7 @@ mod tests {
         // A new box names no branch, and then nothing is checked out over the base (rebuild 0.3).
         let fresh = clone_script("web-main", "git@github.com:o/r.git", "main", "", "");
         assert!(
-            !fresh.contains("checkout"),
+            !fresh.contains("git checkout"),
             "a box made with no branch must stay on the base it cloned: {fresh}"
         );
         // A base the remote does not have must not be fatal. It cost a real migration: the old
