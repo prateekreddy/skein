@@ -30,42 +30,73 @@ function boxSince(iso, now) {
   return `${Math.floor(s / 86400)} d`;
 }
 
-// The header's state: the dot, the word, its colour (`tone`), and a line under it when the word
-// alone does not say what to do. The four states the engine gives that the rail's groups do not
-// know (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629) are said here as what they
-// are, never folded into "stale"; every other state is the rail's word and dot.
+// What the board says of a box in one of the states the engine gives that the rail's groups do not
+// know (`starting`, `failed`, `compacting`, `not-reporting`, SKEIN-1629), or null for any other
+// state. One definition, read by the box's header, the rail and the Fleet page alike, so the three
+// never disagree, and none of them folds one of these into "stale" (which reads as a stopped box).
 //
-// `box` is an `/api/boxes` row: `state`, and for these states `failure` (why the last start failed)
-// and `engine_seen` (when the box's engine last beat). `now` is milliseconds since the epoch.
-export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
+// `box` is an `/api/boxes` row: `state`, and for these states `failure` (why the last start failed),
+// `start` (`{ step, doing, number, of, what_to_do? }`: where a start is, or where a failed one
+// stopped and what to do; null before the first step) and `engine_seen` (when the box's engine last
+// beat). `now` is milliseconds since the epoch. Each answer is
+//   word    the state in words;           tone    its colour ("work" | "attn" | "dim");
+//   detail  the line under the header;    step    where the start is or stopped, "" when unknown;
+//   todo    a failed start's what to do;  note    the rail's few words;
+//   doing   the Fleet page's "Doing now"; group   where the Fleet page sorts it.
+export function boxEngineState(box, now) {
   const state = (box && box.state) || "";
+  const st = box && box.start && typeof box.start === "object" && box.start.number > 0 ? box.start : null;
+  const at = st ? `step ${st.number} of ${st.of}` : "";
   if (state === "starting") {
-    return { dot: "work", word: "starting", tone: "work", detail: "" };
+    const step = st ? `Step ${st.number} of ${st.of}: ${st.doing || st.step}` : "";
+    return {
+      word: "starting", tone: "work", detail: "", step, todo: "",
+      note: at || "starting", doing: step || "Starting", group: "working",
+    };
   }
   if (state === "failed") {
     const why = String((box && box.failure) || "").trim();
     return {
-      dot: "attn", word: "failed to start", tone: "attn",
+      word: "failed to start", tone: "attn",
       detail: why || "skein kept no reason. Its Shell tab, or restarting it, will say more.",
+      step: st ? `Stopped at step ${st.number} of ${st.of}: ${st.doing || st.step}` : "",
+      todo: String((st && st.what_to_do) || "").trim(),
+      note: "failed", doing: why || "Failed to start", group: "error",
     };
   }
   if (state === "compacting") {
     return {
-      dot: "work", word: "compacting", tone: "work",
+      word: "compacting", tone: "work",
       detail: "Its conversation is being summarised. It answers again when that is done.",
+      step: "", todo: "", note: "compacting", doing: "", group: "working",
     };
   }
   if (state === "not-reporting") {
     const quiet = boxSince(box && box.engine_seen, now);
     return {
-      dot: "stop", word: "not reporting", tone: "dim",
+      word: "not reporting", tone: "dim",
       detail: quiet
         ? `Its agent last reported ${quiet} ago. The box is up, but skein cannot tell what it is doing.`
         : "Its agent has not reported. The box is up, but skein cannot tell what it is doing.",
+      step: "", todo: "",
+      note: quiet ? `quiet ${quiet}` : "not reporting",
+      doing: quiet ? `Its agent last reported ${quiet} ago` : "Its agent has not reported",
+      group: "idle",
     };
   }
+  return null;
+}
+
+// The header's state: the dot, the word, its colour (`tone`), a line under it when the word alone
+// does not say what to do, and for a start the step it is on or stopped at (`step`) and, for a
+// failed one, what to do (`todo`). The engine's states are `boxEngineState`'s; every other state is
+// the rail's word and dot.
+export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
+  const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
-  return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail: "" };
+  const e = boxEngineState(box, now);
+  if (e) return { dot, word: e.word, tone: e.tone, detail: e.detail, step: e.step, todo: e.todo };
+  return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail: "", step: "", todo: "" };
 }
 
 // ---------- Files: the whole box, from its `/` ----------

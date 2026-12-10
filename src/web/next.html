@@ -90,6 +90,7 @@
   .rbox.open .bn { color:var(--text); font-weight:600; }
   .rbox .bnote { font-size:11px; color:var(--dim); white-space:nowrap; }
   .rbox .bnote.wait { color:var(--waiting); }
+  .rbox .bnote.bad { color:var(--attn); }
   .rsep { height:1px; background:var(--line); margin:8px 6px 4px; flex:none; }
   .rempty { padding:10px; color:var(--dim); font-size:12px; }
 
@@ -98,6 +99,7 @@
   .dot.work { background:var(--working); }
   .dot.attn { background:var(--attn); }
   .dot.stop { width:6px; height:6px; background:transparent; border:1px solid var(--dim); }
+  .dot.quiet { background:var(--idle); }
 
   #gauges { display:flex; flex-direction:column; gap:7px; padding:12px 14px; border-top:1px solid var(--line); flex:none; }
   .gauge { display:flex; align-items:center; gap:8px; }
@@ -242,6 +244,7 @@
   .frow .fst.attn { color:var(--attn); }
   .frow .fst.stop { color:var(--dim); font-weight:400; }
   .frow .fs { font-size:12px; color:var(--text-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .frow .fs.fhint { color:var(--dim); }
   .frow .fa { font-family:var(--mono); font-size:11px; color:var(--dim); text-align:right; }
   .fuse { display:flex; flex-direction:column; gap:5px; min-width:0; }
   .fuse .fv { font-family:var(--mono); font-size:11px; color:var(--text-2); white-space:nowrap; }
@@ -261,6 +264,8 @@
   .fwhere { font-size:11px; color:var(--dim); white-space:nowrap; }
   .fjl { font-size:12px; color:var(--text-2); }
   .ffirst { color:var(--waiting); }
+  .fend.pass { color:var(--done); }
+  .fend.fail { color:var(--attn); font-weight:600; }
   .fago { font-size:11px; white-space:nowrap; }
   .fbtn { flex:none; border:1px solid var(--border-2); border-radius:var(--radius-sm); background:transparent; color:var(--text-2);
           font-size:12px; padding:3px 10px; cursor:pointer; }
@@ -542,10 +547,10 @@ function railBoxRow(b) {
   const on = NX.place === "box" && NX.box === b.name;
   return `<button type="button" class="rbox${b.open ? " open" : ""}${on ? " on" : ""}" data-box="${esc(b.name)}" title="${esc(b.branch ? `${b.name} · ${b.branch}` : b.name)}">`
     + `<span class="dot ${b.dot}"></span><span class="bn">${esc(b.name)}</span>`
-    + `<span class="bnote${b.dot === "wait" || b.dot === "attn" ? " wait" : ""}">${esc(b.note)}</span></button>`;
+    + `<span class="bnote${b.dot === "attn" ? " bad" : b.dot === "wait" ? " wait" : ""}">${esc(b.note)}</span></button>`;
 }
 function renderRail() {
-  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf });
+  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
   const open = tree.repos.filter(l => !l.folded);
   const folded = tree.repos.filter(l => l.folded);
   let html = "";
@@ -582,7 +587,7 @@ function renderRail() {
 railBody.addEventListener("click", e => {
   const box = e.target.closest("[data-box]");
   if (box) { openBox(box.dataset.box); return; }
-  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf });
+  const tree = railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() });
   if (e.target.closest("[data-stopped]")) {
     NX.folds[RAIL_STOPPED] = !tree.stopped.folded;
   } else {
@@ -600,7 +605,7 @@ railFilter.addEventListener("input", () => { NX.filter = railFilter.value; rende
 railFilter.addEventListener("keydown", e => {
   if (e.key === "Escape") { railFilter.value = ""; NX.filter = ""; renderRail(); railFilter.blur(); }
   if (e.key === "Enter") {
-    const first = railOrder(railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf }))[0];
+    const first = railOrder(railTree(NX.boxes, { repos: NX.repos, open: NX.tabs, folds: NX.folds, filter: NX.filter, groupOf, engineState: boxEngineState, now: Date.now() }))[0];
     if (first) openBox(first);
   }
 });
@@ -987,12 +992,15 @@ const flUse = c => c
   ? `<div class="fuse" title="${esc(c.hint)}"><span class="fv">${esc(c.text)}</span>`
     + `<span class="gbar"><span class="gfill${c.pct >= 85 ? " hot" : ""}" style="display:block;width:${c.pct.toFixed(1)}%"></span></span></div>`
   : `<span class="fuse none"></span>`;
-const FL_STATE = { attn: "wait", error: "attn", waiting: "wait", working: "work", stale: "stop" };
 
-function flJobLine(l, right) {
+// A finished job (`ended`) leads its line with how it ended, in that ending's colour.
+function flJobLine(l, right, ended) {
+  const said = ended
+    ? `<span class="fend${ended.tone ? ` ${ended.tone}` : ""}">${esc(ended.end)}</span> · ${esc(ended.rest)}`
+    : `${l.first ? `<span class="ffirst">${esc(l.first)}</span> · ` : ""}${esc(l.line)}`;
   return `<div class="fjob" data-job="${esc(l.key)}"><div class="fjt">`
     + `<span class="fjc"><span class="fcmd" title="${esc(l.command)}">${esc(l.cmd)}</span><span class="fwhere">${esc(l.where)}</span></span>`
-    + `<span class="fjl">${l.first ? `<span class="ffirst">${esc(l.first)}</span> · ` : ""}${esc(l.line)}</span></div>${right}</div>`;
+    + `<span class="fjl">${said}</span></div>${right}</div>`;
 }
 function flStop(l, word) {
   const busy = FL.stopping.has(l.key);
@@ -1007,14 +1015,15 @@ function renderFleet() {
   for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
   if (NX.place === "fleet" && FL.loads === null) loadFleet();
 
-  const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, by: FL.by });
+  const rows = fleetRows(NX.boxes, FL.loads || [], NX.res, { groupOf, labelOf, engineState: boxEngineState, now: Date.now(), by: FL.by });
   const head = `<div class="frow fhead">${["Box", "Doing now", "CPU cores", "Memory", "Disk", "For"]
     .map((t, i) => `<span class="lab"${i === 5 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
   const boxes = rows.length
     ? rows.map(r => `<div class="frow" data-row="${esc(r.name)}">`
       + `<div class="fcell"><button type="button" class="fn" data-box="${esc(r.name)}"><span class="dot ${railDot(NX.boxes.find(b => b.name === r.name)?.state, groupOf)}"></span>${esc(r.name)}</button>`
       + `<span class="fw">${esc(r.where)}</span></div>`
-      + `<div class="fcell"><span class="fst ${FL_STATE[r.group] || ""}">${esc(r.label)}</span><span class="fs">${esc(r.doing)}</span></div>`
+      + `<div class="fcell"><span class="fst ${r.tone}">${esc(r.label)}</span><span class="fs" title="${esc(r.doing)}">${esc(r.doing)}</span>`
+      + (r.hint ? `<span class="fs fhint">${esc(r.hint)}</span>` : "") + `</div>`
       + flUse(r.cpu) + flUse(r.mem) + flUse(r.disk)
       + `<span class="fa">${esc(r.age)}</span></div>`).join("")
     : `<div class="note">${NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
@@ -1030,7 +1039,7 @@ function renderFleet() {
     + sub("Waiting", j.waiting.length)
     + (j.waiting.length ? j.waiting.map(l => flJobLine(l, flStop(l, "Cancel"))).join("") : none("Nothing waiting."))
     + sub("Finished", "last hour")
-    + (j.finished.length ? j.finished.map(l => flJobLine(l, `<span class="dim fago">${esc(l.ago)}</span>`)).join("") : none("Nothing finished in the last hour."))
+    + (j.finished.length ? j.finished.map(l => flJobLine({ ...l, line: "" }, `<span class="dim fago">${esc(l.ago)}</span>`, l)).join("") : none("Nothing finished in the last hour."))
     + `<div class="note">A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>. A job never uses more than its grant; spare cores are lent while nobody waits.</div>`;
 
   list.innerHTML = `<div class="fpage"><div class="fmain"><div class="fscroll">${head}${boxes}</div>${measuring}</div>`
@@ -1124,7 +1133,10 @@ function renderBoxHead() {
     + `<span class="bstate${st.tone ? ` ${st.tone}` : ""}" id="boxstate">${esc(st.word)}</span>`
     + `<span class="grow"></span>`
     + `<button type="button" class="btn${boxSetOpen ? " on" : ""}" id="boxsetbtn" aria-pressed="${boxSetOpen}" title="This box's settings">Settings</button>`
-    + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "");
+    + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "")
+    // Where a start is, or where a failed one stopped and what that leaves to do.
+    + (st.step ? `<div class="bdetail" id="boxstep">${esc(st.step)}</div>` : "")
+    + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "");
   renderBoxTabs();
 }
 document.getElementById("boxhead").addEventListener("click", e => {

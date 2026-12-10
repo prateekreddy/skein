@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { groupOf } from "../src/groups.mjs";
 import { RAIL_STOPPED, foldedNote, railDot, railMatches, railOrder, railTree } from "../src/rail.mjs";
+import { boxEngineState } from "../src/boxview.mjs";
 
 // The sketch's own fleet, cut down: the repos it draws open and the ones it draws folded.
 const FLEET = [
@@ -45,6 +46,26 @@ test("stopped boxes leave their repo for one folded line at the end", () => {
   // A repo whose only box is stopped still has its line, and says none of them run.
   assert.equal(foldedNote(line(t, "notes")), "none running");
   assert.equal(foldedNote(line(t, "billing")), "2 running");
+});
+
+// SKEIN-1629 on the rail: the engine's states the groups do not know. Each falls to `stale` in the
+// groups, so without this a failed start, a start under way and a quiet box all sat folded away
+// under "Stopped boxes" with a hollow dot. Fails on: `railDot` not knowing them (they land in
+// `stopped`), the failed box not opening its repo, or the notes not read from `boxEngineState`.
+test("a starting, failed or quiet box stays under its repo, saying what it is", () => {
+  const NOW = Date.parse("2026-12-10T12:00:00Z");
+  const t = railTree([
+    { name: "new", repo: "r", state: "starting", start: { step: "clone", doing: "Cloning", number: 3, of: 7 } },
+    { name: "broke", repo: "r", state: "failed", failure: "no space" },
+    { name: "hush", repo: "q", state: "not-reporting", engine_seen: "2026-12-10T11:56:00Z" },
+    { name: "off", repo: "q", state: "stale" },
+  ], { groupOf, engineState: boxEngineState, now: NOW });
+  assert.deepEqual(t.stopped.boxes.map(b => b.name), ["off"], "only the stopped box is filed as stopped");
+  const r = line(t, "r");
+  assert.equal(r.folded, false, "a failed start needs you, so its repo opens");
+  assert.deepEqual(r.boxes.map(b => [b.name, b.dot, b.note]), [["broke", "attn", "failed"], ["new", "work", "step 3 of 7"]]);
+  assert.deepEqual(line(t, "q").boxes.map(b => [b.name, b.dot, b.note]), [["hush", "quiet", "quiet 4 min"]]);
+  assert.deepEqual(["starting", "failed", "not-reporting"].map(s => railDot(s, groupOf)), ["work", "attn", "quiet"]);
 });
 
 test("a registered repo with no box at all still has its line", () => {
