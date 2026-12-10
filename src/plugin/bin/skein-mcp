@@ -424,9 +424,15 @@ SIBLINGS_FRESH_SECONDS = 180
 # skein is not looking, and nothing on it is removed.
 LIST_STALE_SECONDS = 900
 
+# A build directory's old copies (`OLD_BUILD_COPIES_KIND` in `src/fleet/clean.rs`, SKEIN-1609):
+# the item is one cargo profile directory, `<target>/debug`, and its `parts` are the files and
+# directories under it that earlier builds left, every one of them inside it. A clean removes the
+# parts and never the item's own path, so the newest build stays and the next one is not cold.
+OLD_COPIES = "old build copies"
+
 # What this box's agent may remove at any time, because it knows what it is running (owner,
 # 2026-10-30). A scratchpad is listed and not removed here: it may be another session's.
-ANY_TIME = ("download cache", "build output")
+ANY_TIME = ("download cache", "build output", OLD_COPIES)
 
 # The repo's CI build output (`CI_OUTPUT_KIND` in `src/fleet/cibuild.rs`, SKEIN-1476): in this box,
 # counted against no box while the repo's cap covers it. Listed, and never safe to remove while a
@@ -495,6 +501,14 @@ def box_view(box_root):
 
 def under(path, root):
     return isinstance(path, str) and isinstance(root, str) and path.startswith(root.rstrip("/") + "/")
+
+
+def inside(path, root):
+    """Whether `path` is strictly inside `root` by plain components: never `root` itself, and
+    nothing in it, `.` or `..`, that could lead back out of it."""
+    if not under(path, root):
+        return False
+    return all(p not in ("", ".", "..") for p in path[len(root.rstrip("/")) + 1:].split("/"))
 
 
 def in_box(path, views):
@@ -663,18 +677,34 @@ def clean_rows(sig):
         if not exists(path):
             continue
         kind = str(it.get("kind", ""))
+        parts = None
+        if kind == OLD_COPIES:
+            parts = it.get("parts")
+            if not isinstance(parts, list) or not all(inside(p, path) for p in parts):
+                parts = False
+        # The build directory whose cargo lock says a build is running: an old copies item is a
+        # profile directory, so it is the directory above it, as skein reads it (`mark_live`).
+        lock_dir = path if kind in ("build output", CI_OUTPUT) else (
+            os.path.dirname(path) if kind == OLD_COPIES else None)
+        # skein's word on what holds it (`CleanItem::held_by`), from its last tick.
+        held_by = it.get("held_by") if isinstance(it.get("held_by"), str) and it.get("held_by") else None
         why = None
         if views is None:
             why = "skein listed a directory that is not this box's, so nothing on the list is removed"
         elif stale:
             why = "skein has not listed this box's disk lately; try again in a few minutes"
+        elif parts is False:
+            why = "skein listed parts of it that are not inside it, so none of it is removed"
         elif kind == CI_OUTPUT and jobs_busy(locks) is not None:
             why = jobs_busy(locks)
         elif kind not in ANY_TIME and kind != CI_OUTPUT:
             why = "a scratchpad may belong to a session still running in this box"
-        elif kind in ("build output", CI_OUTPUT) and locks is not None and build_running(path, locks):
+        elif lock_dir is not None and locks is not None and build_running(lock_dir, locks):
             why = "a build is running in it now"
             held.append(len(rows))
+        elif it.get("live") is True and held_by is not None and held_by.startswith("a skein-job"):
+            # A queued job holds no file in it yet, so only skein's word names it (SKEIN-1609).
+            why = "%s, and it stays until that job has run" % held_by
         elif it.get("live") is True:
             # skein's word, from its last tick: a build was running in it, or a process of this
             # box ran from it, worked in it or held a file in it open (SKEIN-1461). Whatever its
@@ -692,6 +722,10 @@ def clean_rows(sig):
             "safe_now": why is None,
             "why_not": why,
         }
+        if held_by is not None:
+            row["held_by"] = held_by
+        if parts:
+            row["parts"] = parts
         # skein's word on finished work (`fleet::tidy::classify`): what the item was left by, and
         # the worktree that can go with it, which this tool never removes.
         if it.get("class") == "dead" and isinstance(it.get("dead_because"), str):
@@ -703,6 +737,9 @@ def clean_rows(sig):
         named = holders([rows[i]["in_box"] for i in held])
         for i in held:
             who = named.get(rows[i]["in_box"])
+            # Nothing found holding it now: skein's own name for what held it, a tick ago.
+            if who is None and rows[i].get("held_by") not in (None, "a cargo build"):
+                who = rows[i]["held_by"]
             if who is None:
                 continue
             if rows[i]["why_not"] == "a build is running in it now":
@@ -968,10 +1005,13 @@ def remove_tree_at(parent, name, dev):
     return kept
 
 
-def remove_listed(root, path):
+def remove_listed(root, path, files_too=False):
     """Remove the listed directory `path` under `root`, walking down from `root` one directory at a
     time: never through a link, never off `root`'s filesystem. None when it was already gone, else
-    the mounts inside it that were left alone, as paths under `path`'s parent."""
+    the mounts inside it that were left alone, as paths under `path`'s parent.
+
+    With `files_too`, `path` may also be a regular file, which is unlinked: one part of an old
+    build copies item (`deps/libx-<hash>.rlib`). A link is refused either way."""
     if not under(path, root):
         raise Refused("not under the place skein listed it in")
     parts = path[len(root.rstrip("/")) + 1:].split("/")
@@ -993,6 +1033,11 @@ def remove_listed(root, path):
             st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             return None
+        if files_too and stat.S_ISREG(st.st_mode):
+            if st.st_dev != dev:
+                raise Refused("part of this path is on another filesystem, so skein left it alone")
+            os.unlink(parts[-1], dir_fd=fd)
+            return []
         if not stat.S_ISDIR(st.st_mode):
             raise Refused("this is now a link or a file, so skein left it alone")
         return remove_tree_at(fd, parts[-1], dev)
@@ -1008,6 +1053,100 @@ def human(n):
     return "%dM" % max(1, round(mib)) if n else "0M"
 
 
+# Free space as the tests make it read, a comma-separated list of byte counts, one per reading and
+# the last one repeated: the box's disk is shared with every other writer, so a fixture cannot
+# make the real figure hold still. Only ever what this box tells itself it freed.
+FAKE_FREE = [int(w) for w in os.environ.get("SKEIN_TOOLS_FAKE_FREE", "").split(",") if w.strip().isdigit()]
+FREE_READS = [0]
+
+
+def free_bytes(where):
+    """The free bytes on the filesystem holding the directory `where`, after `sync` so that a
+    filesystem which frees a removed file's blocks in the background has counted them (the host's
+    `free_bytes_at`). None when it cannot be read."""
+    if FAKE_FREE:
+        n = FREE_READS[0]
+        FREE_READS[0] += 1
+        return FAKE_FREE[min(n, len(FAKE_FREE) - 1)]
+    try:
+        os.sync()
+        st = os.statvfs(where)
+    except OSError:
+        return None
+    return st.f_bfree * st.f_frsize
+
+
+def allocated(path):
+    """The bytes `path` and everything under it hold on disk, on its own filesystem and never
+    through a link, each file once however many names it has here: the most removing it can free
+    (the host's `tree_bytes`)."""
+    try:
+        top = os.lstat(path)
+    except OSError:
+        return 0
+    total = top.st_blocks * 512
+    if not stat.S_ISDIR(top.st_mode):
+        return total
+    seen = {(top.st_dev, top.st_ino)}
+    stack = [path]
+    while stack:
+        d = stack.pop()
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_dev != top.st_dev or (st.st_dev, st.st_ino) in seen:
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            total += st.st_blocks * 512
+            if stat.S_ISDIR(st.st_mode):
+                stack.append(e.path)
+    return total
+
+
+def removable_now_bytes(rows):
+    """What the items safe to remove now hold together, an item inside another safe one counted
+    once, with the one it is in: a build directory's old copies are part of the build directory."""
+    safe = [r for r in rows if r["safe_now"]]
+    return sum(r["bytes"] for r in safe
+               if not any(o is not r and under(r["path"], o["path"]) for o in safe))
+
+
+def remove_row(r, listed_at):
+    """Remove one chosen item: what `remove_listed` returns for it, and its allocated bytes before
+    it went. An old build copies item is its parts, each removed as itself, and never its own
+    path; a part written since skein listed it belongs to a newer build and is kept."""
+    if r["kind"] != OLD_COPIES:
+        held = allocated(r["path"])
+        return remove_listed(r["root"], r["path"]), held
+    since = None
+    if isinstance(listed_at, str):
+        try:
+            since = datetime.strptime(listed_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            since = None
+    held = 0
+    kept = []
+    for part in r.get("parts") or []:
+        try:
+            st = os.lstat(part)
+        except OSError:
+            continue
+        if since is None or st.st_mtime > since + 1:
+            continue
+        held += allocated(part)
+        left = remove_listed(r["root"], part, files_too=True)
+        if left:
+            kept += [os.path.join(os.path.dirname(part[len(os.path.dirname(r["path"])) + 1:]), k)
+                     for k in left]
+    return kept, held
+
+
 def clean(args):
     paths = args.get("paths")
     sig = signal_file()
@@ -1019,11 +1158,18 @@ def clean(args):
                      "skein: skein has not listed this box's disk yet. Try again in a few minutes.")
     rows = listing["items"]
     if not paths:
-        visible = [{k: v for k, v in r.items() if k != "root"} for r in rows]
+        visible = []
+        for r in rows:
+            v = {k: x for k, x in r.items() if k not in ("root", "parts")}
+            if r["kind"] == OLD_COPIES:
+                v["old_copies"] = len(r.get("parts") or [])
+                v["what"] = ("the files and directories earlier builds left in it; the newest "
+                             "build stays, so the next one is not built from scratch")
+            visible.append(v)
         out = {
             "listed_at": listing["listed_at"],
             "items": visible,
-            "removable_now_bytes": sum(r["bytes"] for r in rows if r["safe_now"]),
+            "removable_now_bytes": removable_now_bytes(rows),
         }
         if "shared_repo_cache" in listing:
             out["shared_repo_cache"] = listing["shared_repo_cache"]
@@ -1054,10 +1200,30 @@ def clean(args):
     if not safe_removal_supported():
         return reply({"error": "unsafe-python"},
                      "skein: removed nothing. This Python cannot remove without following links.")
-    done = {"removed": [], "freed_bytes": 0, "failed": []}
+    # Freed is measured, as the host's clean measures it (`fleet::Cleaned::freed`, SKEIN-1609): the
+    # free space of each filesystem a removal is on, after the removals less before, never more
+    # than the removed items held. The list's sizes are kept beside it as `listed_bytes`: a pnpm
+    # `node_modules` listed at 0.1G freed 1M, its files being links into the store.
+    done = {"removed": [], "freed_bytes": 0, "listed_bytes": 0, "failed": []}
+    disks = {}
     for r in chosen:
         try:
-            kept = remove_listed(r["root"], r["path"])
+            key = os.stat(r["root"]).st_dev
+        except OSError:
+            key = r["root"]
+        if key not in disks:
+            disks[key] = {"at": r["root"], "before": free_bytes(r["root"]), "held": 0}
+        r["disk"] = key
+    # A build directory's old copies go after it: chosen with it, they went with it.
+    chosen.sort(key=lambda r: r["kind"] == OLD_COPIES)
+    gone = []
+    for r in chosen:
+        if any(r["path"] == g or under(r["path"], g) for g in gone):
+            done["removed"].append(r["in_box"])
+            continue
+        try:
+            kept, held = remove_row(r, listing["listed_at"])
+            disks[r["disk"]]["held"] += held
             if kept:
                 parent = os.path.dirname(r["in_box"])
                 done["failed"].append({
@@ -1069,12 +1235,24 @@ def clean(args):
                 })
             elif kept is not None:
                 done["removed"].append(r["in_box"])
-                done["freed_bytes"] += r["bytes"]
+                done["listed_bytes"] += r["bytes"]
+                if r["kind"] != OLD_COPIES:
+                    gone.append(r["path"])
         except Refused as e:
             done["failed"].append({"path": r["in_box"], "why": str(e)})
         except OSError as e:
             done["failed"].append({"path": r["in_box"], "why": e.strerror or str(e)})
-    said = "skein: removed %d, about %s." % (len(done["removed"]), human(done["freed_bytes"]))
+    for d in disks.values():
+        after = free_bytes(d["at"])
+        if d["before"] is not None and after is not None:
+            done["freed_bytes"] += min(max(0, after - d["before"]), d["held"])
+    freed, listed = human(done["freed_bytes"]), human(done["listed_bytes"])
+    if done["listed_bytes"] and freed != listed:
+        said = ("skein: removed %d, which freed about %s of the %s listed: the rest was files also "
+                "linked from outside it, or other work wrote to the disk meanwhile."
+                % (len(done["removed"]), freed, listed))
+    else:
+        said = "skein: removed %d, about %s." % (len(done["removed"]), freed)
     if done["failed"]:
         said += " Could not remove: %s." % "; ".join("%s (%s)" % (f["path"], f["why"]) for f in done["failed"])
     if any(r["where"] == "box" for r in chosen):
@@ -1931,12 +2109,13 @@ TOOLS = [
     {
         "name": "skein_clean",
         "description": "What in this box can be removed and made again: its download caches, build "
-        "output and scratchpads, the repo's old download cache, and the tool versions in the repo's "
+        "output and the old copies earlier builds left in it, scratchpads, the repo's old download cache, and the tool versions in the repo's "
         "tools area nobody has used for a while, each with its size and whether it is safe to remove "
         "now. Items left by finished work, such as a merged branch's build output, come first and "
         "say why. Call it with no paths to see the list; pass paths from "
         "that list to remove them. Nothing else is removed, a link is never followed, and config "
-        "and logins are never on the list.",
+        "and logins are never on the list. A removal reports what it measured freeing, which can be "
+        "less than the list's size when files are shared with something kept.",
         "inputSchema": {
             "type": "object",
             "properties": {"paths": {"type": "array", "items": {"type": "string"}}},
