@@ -478,8 +478,10 @@ pub fn start_box(
     // who just pressed a button and is looking at the row.
     // On the board from this moment, as starting: a box being created has no placement until late
     // in the start, and until this it had no row at all for the minutes the clone takes (SKEIN-1580).
-    let _starting = Starting::begin(name);
-    let out = disturbing_liveness(|| start_box_inner(name, repo, branch, agent_command, purpose));
+    let starting = Starting::begin(name);
+    let out = disturbing_liveness(|| {
+        start_box_inner(name, repo, branch, agent_command, purpose, &starting)
+    });
     // Kept, because the person who needs it is not looking at this terminal. Creating a box from the
     // cockpit runs `skein start` in a PTY; when it fails, that terminal closes, the browser
     // reconnects, and the fresh one has none of the output. What it said instead was "its last start
@@ -487,9 +489,142 @@ pub fn start_box(
     // the answer existed and had been thrown away.
     match &out {
         Ok(()) => forget_start_failure(name),
-        Err(why) => remember_start_failure(name, why),
+        Err(why) => {
+            remember_start_failure(name, why);
+            // After the reason, which clears any older step: a failure refused before the first
+            // step (a bad name, a repurpose, an uncovered box) has no step, and says so by having
+            // none rather than by inheriting the last start's.
+            if let Some(step) = starting.step.get() {
+                remember_failed_step(name, step);
+            }
+        }
     }
     out
+}
+
+/// **The steps a start goes through**, in order: what the board shows while a box is being
+/// started, and what a failed start names as the place it stopped (SKEIN-1595).
+///
+/// Coarse on purpose. [`start_box_inner`] does about sixteen things, and a person watching a create
+/// needs to know which of a handful of phases it is in and, when it stops, which one stopped and
+/// what to do; the transcript still has every line. `Fleet` is one more than the plan's list
+/// (mirror, clone, credentials, launch, provision, ready): bringing the sandbox into line and
+/// checking it can see the store are the first minute of every start and the commonest failure,
+/// and filing them under `Mirror` would name a step that had not begun.
+///
+/// A start refused before `Fleet` — an invalid name, a repurpose, an uncovered box — has no step:
+/// its reason is the whole answer and already says what to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StartStep {
+    Fleet,
+    Mirror,
+    Clone,
+    Credentials,
+    Launch,
+    Provision,
+    Ready,
+}
+
+impl StartStep {
+    /// Every step, in the order a start takes them.
+    pub const ALL: [StartStep; 7] = [
+        StartStep::Fleet,
+        StartStep::Mirror,
+        StartStep::Clone,
+        StartStep::Credentials,
+        StartStep::Launch,
+        StartStep::Provision,
+        StartStep::Ready,
+    ];
+
+    /// The step's name on the wire and in the start record.
+    pub fn key(self) -> &'static str {
+        match self {
+            StartStep::Fleet => "fleet",
+            StartStep::Mirror => "mirror",
+            StartStep::Clone => "clone",
+            StartStep::Credentials => "credentials",
+            StartStep::Launch => "launch",
+            StartStep::Provision => "provision",
+            StartStep::Ready => "ready",
+        }
+    }
+
+    fn parse(key: &str) -> Option<StartStep> {
+        StartStep::ALL.into_iter().find(|s| s.key() == key)
+    }
+
+    /// What the start is doing during this step, for a person watching it.
+    pub fn doing(self) -> &'static str {
+        match self {
+            StartStep::Fleet => {
+                "Bringing the fleet sandbox into line and checking it can see the repo's store"
+            }
+            StartStep::Mirror => "Refreshing the repo's mirror",
+            StartStep::Clone => "Cloning the repo into the box",
+            StartStep::Credentials => "Giving the box its credentials",
+            StartStep::Launch => "Starting the box's session and its isolation",
+            StartStep::Provision => "Installing the kit, hooks and approved packages",
+            StartStep::Ready => "Setting the box's git identity and finding its conversation",
+        }
+    }
+
+    /// What to do when a start stopped in this step. The reason beside it says what went wrong;
+    /// this says where that leaves the box, which the reason alone does not.
+    pub fn what_to_do(self) -> &'static str {
+        match self {
+            StartStep::Fleet => {
+                "Nothing was made for this box. The reason says whether the fleet sandbox would not \
+                 come up or cannot see the store; fix that, then start it again."
+            }
+            StartStep::Mirror => {
+                "Nothing was made for this box: the fleet sandbox did not answer. Start it again; \
+                 if it repeats, `skein doctor` on the host says why the sandbox is not answering."
+            }
+            StartStep::Clone => {
+                "The clone did not finish. Check that the branch exists and the repo can be reached, \
+                 then start it again."
+            }
+            StartStep::Credentials | StartStep::Ready => {
+                "The box's checkout is there. Start it again: the checkout is kept."
+            }
+            StartStep::Launch => {
+                "The box's checkout is there, and its session did not come up. Start it again: the \
+                 checkout is kept."
+            }
+            StartStep::Provision => {
+                "The box's session came up without its kit or hooks. Start it again to provision it \
+                 again; the checkout is kept."
+            }
+        }
+    }
+
+    /// This step as a row carries it. `failed` adds what to do.
+    pub fn view(self, failed: bool) -> StartView {
+        StartView {
+            step: self.key().to_string(),
+            doing: self.doing().to_string(),
+            number: StartStep::ALL.iter().position(|s| *s == self).unwrap_or(0) + 1,
+            of: StartStep::ALL.len(),
+            what_to_do: failed.then(|| self.what_to_do().to_string()),
+        }
+    }
+}
+
+/// **Where a start is, or where it stopped**, as the board row carries it ([`StartStep::view`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StartView {
+    /// [`StartStep::key`]: `fleet` | `mirror` | `clone` | `credentials` | `launch` | `provision` |
+    /// `ready`.
+    pub step: String,
+    /// What the start does in this step, in words.
+    pub doing: String,
+    /// This step's place in the order, from 1, and how many there are.
+    pub number: usize,
+    pub of: usize,
+    /// On a failed start only: where the failure leaves the box and what to do next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what_to_do: Option<String>,
 }
 
 /// **A start under way**, kept as `starts/<box>.starting` beside the failure record for as long as
@@ -500,23 +635,59 @@ pub fn start_box(
 /// box that read "starting" for ever would be the same lie as one that read "working" for ever.
 /// [`start_in_progress`] believes it only while that process lives, and never past
 /// [`STARTING_AT_MOST`] whatever the process table says, since a pid is reused.
-struct Starting(Option<std::path::PathBuf>);
+///
+/// It also says which [`StartStep`] the start is on, rewritten as each one begins, so the board can
+/// show it and a start killed mid-way still says where it was.
+struct Starting {
+    path: Option<std::path::PathBuf>,
+    /// When the start began, kept so a rewrite for the next step does not make it younger.
+    at: String,
+    /// The step under way; read back by [`start_box`] when the start fails.
+    step: std::cell::Cell<Option<StartStep>>,
+}
 
 impl Starting {
     fn begin(name: &str) -> Starting {
-        let Some(path) = starting_path(name) else {
-            return Starting(None);
+        let mut starting = Starting {
+            path: None,
+            at: chrono::Utc::now().to_rfc3339(),
+            step: std::cell::Cell::new(None),
         };
+        if let Some(path) = starting_path(name) {
+            if starting.write(&path) {
+                starting.path = Some(path);
+            }
+        }
+        starting
+    }
+
+    fn write(&self, path: &std::path::Path) -> bool {
         let Some(dir) = path.parent() else {
-            return Starting(None);
+            return false;
         };
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "pid": std::process::id(),
-            "at": chrono::Utc::now().to_rfc3339(),
+            "at": self.at,
         });
-        let wrote = std::fs::create_dir_all(dir).is_ok()
-            && crate::util::write_atomic(&path, dir, body.to_string().as_bytes()).is_ok();
-        Starting(wrote.then_some(path))
+        if let Some(step) = self.step.get() {
+            body["step"] = step.key().into();
+        }
+        std::fs::create_dir_all(dir).is_ok()
+            && crate::util::write_atomic(path, dir, body.to_string().as_bytes()).is_ok()
+    }
+
+    /// The start has reached `step`: on the record for the board, and said on the start's own
+    /// output, which is the act's transcript when the cockpit started it.
+    fn reached(&self, name: &str, step: StartStep) {
+        self.step.set(Some(step));
+        let view = step.view(false);
+        eprintln!(
+            "skein: {name}: step {} of {} ({}): {}",
+            view.number, view.of, view.step, view.doing
+        );
+        if let Some(path) = &self.path {
+            let _ = self.write(path);
+        }
     }
 }
 
@@ -524,7 +695,7 @@ impl Drop for Starting {
     // Drop rather than a line after the call, so a start that panics does not leave its box
     // reading "starting" until the pid is reused.
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
+        if let Some(path) = &self.path {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -602,6 +773,115 @@ pub fn boxes_with_start_records() -> Vec<String> {
     names
 }
 
+/// The step a start record says it is on, whether or not its process still lives.
+fn recorded_step(name: &str) -> Option<StartStep> {
+    let text = std::fs::read_to_string(starting_path(name)?).ok()?;
+    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    StartStep::parse(v.get("step")?.as_str()?)
+}
+
+/// Where a start running now is. `None` when no start is running, and while one is still in the
+/// refusals before its first step.
+pub fn start_step_now(name: &str) -> Option<StartView> {
+    start_in_progress(name)
+        .then(|| recorded_step(name))
+        .flatten()
+        .map(|s| s.view(false))
+}
+
+/// Where this box's last start stopped, and what to do, beside [`start_failure_now`]'s reason and
+/// from the same record: the step kept with the reason when there is one, else the step the dead
+/// start record was on. `None` while a start is running, for a box whose last start worked, and for
+/// a start refused before its first step.
+pub fn failed_start_step(name: &str) -> Option<StartView> {
+    last_failed_step(name).map(|s| s.view(true))
+}
+
+/// The step [`failed_start_step`] reports, as the step itself.
+pub fn last_failed_step(name: &str) -> Option<StartStep> {
+    if start_in_progress(name) {
+        return None;
+    }
+    if start_failure_path(name).is_some_and(|p| p.exists()) {
+        std::fs::read_to_string(failed_step_path(name)?)
+            .ok()
+            .and_then(|s| StartStep::parse(s.trim()))
+    } else {
+        recorded_step(name)
+    }
+}
+
+/// Where the step a failed start stopped at is kept, beside its reason. Its own file rather than a
+/// change to `<box>.err`, which older skeins wrote as plain text and a terminal still prints whole.
+fn failed_step_path(name: &str) -> Option<std::path::PathBuf> {
+    valid_name(name).then(|| skein_home().join("starts").join(format!("{name}.step")))
+}
+
+fn remember_failed_step(name: &str, step: StartStep) {
+    let Some(path) = failed_step_path(name) else {
+        return;
+    };
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_ok() {
+        let _ = crate::util::write_atomic(&path, dir, step.key().as_bytes());
+    }
+}
+
+/// **Forget a start that failed, for a box that was never placed** (SKEIN-1627): its reason, its
+/// step, and a start record whose process is gone. What removing a failed create's row means.
+///
+/// `Ok(true)` when there was a record to forget, `Ok(false)` when there was none. Refused while a
+/// start of the name is running: that row is a box on its way, not a failure.
+///
+/// Touches only `$SKEIN_HOME/starts`, never the fleet: whether the name is placed is the caller's
+/// question ([`crate::sandbox::destroy_box`] asks it first), and a placed box is destroyed by its
+/// own teardown, which removes the checkout this cannot reach.
+pub fn forget_failed_start(name: &str) -> Result<bool, String> {
+    if !valid_name(name) {
+        return Err(format!("invalid box name {name:?}"));
+    }
+    if start_in_progress(name) {
+        return Err(format!(
+            "a start of {name} is running now, so there is no failed start to remove. Wait for it to \
+             finish or fail."
+        ));
+    }
+    let mut had = false;
+    // The start record only as it was read when judged dead: a start that began since has written
+    // a new one, and removing that would hide a box on its way.
+    if let Some(path) = starting_path(name) {
+        if let Ok(seen) = std::fs::read_to_string(&path) {
+            had = true;
+            if std::fs::read_to_string(&path).ok().as_deref() == Some(seen.as_str())
+                && !start_in_progress(name)
+            {
+                std::fs::remove_file(&path).map_err(|e| {
+                    format!(
+                        "could not remove {name}'s start record {}: {e}",
+                        path.display()
+                    )
+                })?;
+            }
+        }
+    }
+    for path in [start_failure_path(name), failed_step_path(name)]
+        .into_iter()
+        .flatten()
+    {
+        match std::fs::remove_file(&path) {
+            Ok(()) => had = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "could not remove {name}'s failed start record {}: {e}",
+                    path.display()
+                ))
+            }
+        }
+    }
+    Ok(had)
+}
+
 /// Where the last failed start's reason is kept, per box.
 ///
 /// Under `$SKEIN_HOME` rather than in the fleet, because a start that failed may never have reached
@@ -621,12 +901,20 @@ pub fn remember_start_failure(name: &str, why: &str) {
     if std::fs::create_dir_all(dir).is_ok() {
         let _ = crate::util::write_atomic(&path, dir, why.trim().as_bytes());
     }
+    // An earlier start's step would otherwise be read as this failure's: the CLI's own refusals
+    // come through here with no step at all, and [`start_box`] writes its step after this.
+    if let Some(step) = failed_step_path(name) {
+        let _ = std::fs::remove_file(step);
+    }
 }
 
 /// Drop the record once the box starts. A stale reason on a working box is worse than none: it
 /// would explain a failure that is over.
 fn forget_start_failure(name: &str) {
-    if let Some(path) = start_failure_path(name) {
+    for path in [start_failure_path(name), failed_step_path(name)]
+        .into_iter()
+        .flatten()
+    {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -729,6 +1017,7 @@ fn start_box_inner(
     branch: &str,
     agent_command: &str,
     purpose: crate::place::Purpose,
+    starting: &Starting,
 ) -> Result<(), String> {
     if !valid_name(name) {
         return Err(format!("invalid box name {name:?}"));
@@ -737,6 +1026,7 @@ fn start_box_inner(
     // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
     // already knows about its NAME, so the refusal costs nothing and leaves nothing half-made.
     refuse_if_uncovered(name)?;
+    starting.reached(name, StartStep::Fleet);
     let sandbox = fleet_sandbox();
     // The fleet first: this refreshes the launcher, the in-sandbox agent and the docker config
     // before anything starts a box under them. On a sandbox that is asleep or busy it is where the
@@ -798,6 +1088,7 @@ fn start_box_inner(
     // A launch that dies partway leaves a checkout, and sometimes a live session, behind. Carry on
     // from there rather than demand the box be destroyed: cloning is the only step here that is not
     // idempotent, and it is also the only one whose work a repeat would throw away.
+    starting.reached(name, StartStep::Mirror);
     let (has_tree, has_session) = box_progress(&fleet, name)?;
     // What the remote has *now*, not what it had when this mirror was last touched. Best-effort:
     // a box created while the network is down is still worth creating, from a mirror that is a day
@@ -810,6 +1101,7 @@ fn start_box_inner(
     // `git clone` sets `origin` to a path on the volume, and a box that pushed there would push
     // into skein's own mirror instead of the repo it came from.
     let upstream = crate::repos::repo_origin_url(repo).unwrap_or_default();
+    starting.reached(name, StartStep::Clone);
     if has_tree {
         eprintln!("skein: {name} already has a checkout; keeping it");
         // Every box cloned before origin was re-pointed still pushes at the host, and they are not
@@ -832,10 +1124,12 @@ fn start_box_inner(
     // likely to push — with only the read credential until it lands. Failures are reported and
     // not fatal: a box that cannot push its own repo yet is recoverable, a box that will not start
     // is not.
+    starting.reached(name, StartStep::Credentials);
     for problem in crate::gitgate::refresh_tokens(name) {
         eprintln!("skein: {name} has no write token yet — {problem}");
     }
 
+    starting.reached(name, StartStep::Launch);
     let mut launched: Option<String> = None;
     if has_session {
         eprintln!("skein: {name} already has a live session; keeping it");
@@ -914,11 +1208,13 @@ fn start_box_inner(
     // it the box stays on the clone's default branch, which is a silently wrong box rather than a
     // failed one. The legacy path writes it while building the `sbx create` line; this path had no
     // equivalent. Never overwrite a restore's spec: that one also carries the handoff snapshot.
+    starting.reached(name, StartStep::Provision);
     if launch_spec(repo, name).is_none() {
         write_launch_spec_for_agent(name, branch, repo, &agent_for_box(name))?;
     }
 
     provision_box(name, &repo.store)?;
+    starting.reached(name, StartStep::Ready);
     // The rest of this start still needs the placement, for the identity script below.
     let boxed = place_of(name).ok_or_else(|| format!("box {name} was not placed"))?;
 
@@ -1425,6 +1721,89 @@ mod tests {
             !start_in_progress("web-main"),
             "a record older than any start was believed"
         );
+    }
+
+    /// **A start says which step it is on, and a failure keeps the step it stopped at**
+    /// (SKEIN-1595), from records that agree with the reason beside them.
+    ///
+    /// What would make this fail: a step not written to the record as it begins; a rewrite that
+    /// restarts the record's clock; a refusal with no step inheriting an earlier start's; a killed
+    /// start that does not say where it was; removing a running start's record (SKEIN-1627).
+    #[test]
+    fn a_start_names_its_step_and_a_failure_keeps_the_step_it_stopped_at() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+
+        let started = Starting::begin("web-main");
+        assert_eq!(
+            start_step_now("web-main"),
+            None,
+            "a step before the first one"
+        );
+        let at = started.at.clone();
+        started.reached("web-main", StartStep::Clone);
+        let now = start_step_now("web-main").expect("the step under way is not on the record");
+        assert_eq!((now.step.as_str(), now.number, now.of), ("clone", 3, 7));
+        assert_eq!(now.what_to_do, None, "a running start is told what to do");
+        let record: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(starting_path("web-main").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            record["at"],
+            at.as_str(),
+            "moving on a step made the start younger"
+        );
+        assert!(
+            forget_failed_start("web-main").is_err(),
+            "a running start's record was removed as if it had failed"
+        );
+        assert!(starting_path("web-main").unwrap().exists());
+
+        // What `start_box` does when the start fails here.
+        let step = started.step.get().unwrap();
+        drop(started);
+        remember_start_failure("web-main", "clone: fatal: Remote branch feat/x not found");
+        remember_failed_step("web-main", step);
+        let failed = failed_start_step("web-main").expect("the failed step was not kept");
+        assert_eq!(failed.step, "clone");
+        assert!(
+            failed
+                .what_to_do
+                .as_deref()
+                .is_some_and(|w| w.contains("branch exists")),
+            "{failed:?}"
+        );
+
+        // A refusal before any step, as the CLI records one: the old step must not explain it.
+        remember_start_failure("web-main", "no registered repo for box web-main");
+        assert_eq!(
+            failed_start_step("web-main"),
+            None,
+            "an earlier start's step outlived it"
+        );
+
+        // A start killed mid-way, which left only its record: the step it was on.
+        forget_start_failure("web-main");
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let pid = gone.id();
+        gone.wait().unwrap();
+        std::fs::write(
+            starting_path("web-main").unwrap(),
+            serde_json::json!({ "pid": pid, "at": chrono::Utc::now().to_rfc3339(), "step": "launch" })
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            failed_start_step("web-main").map(|v| v.step),
+            Some("launch".to_string()),
+            "a killed start does not say where it was"
+        );
+        assert_eq!(forget_failed_start("web-main"), Ok(true));
+        assert!(boxes_with_start_records().is_empty());
+        assert_eq!(forget_failed_start("web-main"), Ok(false));
     }
 
     /// A recorded reason comes back with its LAST clause, which is the half a person acts on.

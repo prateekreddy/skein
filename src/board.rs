@@ -164,15 +164,20 @@ pub fn load_views() -> Vec<BoxView> {
             // while the box is not running, since a box that is up is up whatever its last start
             // said; the reason travels on the row, where it used to be only in a terminal that
             // reconnected after the create (`fleet::last_start_failure`).
+            // The step travels with either: where a start is, or where it stopped and what to do
+            // (SKEIN-1595).
             let mut failure = None;
+            let mut start = None;
             if crate::fleet::start_in_progress(&name) {
                 state = "starting".into();
                 tier = 3;
+                start = crate::fleet::start_step_now(&name);
             } else if live != Some(Liveness::Running) {
                 if let Some(why) = crate::fleet::start_failure_now(&name) {
                     state = "failed".into();
                     tier = 0;
                     failure = Some(why);
+                    start = crate::fleet::failed_start_step(&name);
                 }
             }
             // The narrative signal (box-session.sh): a cheap per-box file read, no model call.
@@ -297,6 +302,7 @@ pub fn load_views() -> Vec<BoxView> {
                 engine_health,
                 engine_seen,
                 failure,
+                start,
                 // Two file reads against the repo's store — no box is woken to answer this, which is
                 // what makes it affordable on a signal computed for every row on every snapshot.
                 docs_update: repo
@@ -440,6 +446,11 @@ pub struct BoxView {
     /// already closed. `None` for every other state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// Where a start is, with `state` `starting`, or where it stopped, with `state` `failed`, and
+    /// then also what to do: see [`crate::fleet::StartView`]. `None` before a start's first step,
+    /// for a start refused before it had one, and for every other state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<crate::fleet::StartView>,
     /// "" | "none" | "stale" | "unreadable" | "unsupported" | "newer" | "misfiled". See
     /// [`screen_health`]. Without it,
     /// falling back to hook-only turn state looks exactly like everything working.
@@ -634,7 +645,8 @@ mod tests {
         // Started by this process, which is alive: a start under way.
         fs::write(
             starts.join("demo-new.starting"),
-            serde_json::json!({ "pid": std::process::id(), "at": now }).to_string(),
+            serde_json::json!({ "pid": std::process::id(), "at": now, "step": "clone" })
+                .to_string(),
         )
         .unwrap();
         // Started by a process that has exited: killed before it could clean up.
@@ -643,7 +655,7 @@ mod tests {
         gone.wait().unwrap();
         fs::write(
             starts.join("demo-dead.starting"),
-            serde_json::json!({ "pid": gone_pid, "at": now }).to_string(),
+            serde_json::json!({ "pid": gone_pid, "at": now, "step": "launch" }).to_string(),
         )
         .unwrap();
         crate::fleet::remember_start_failure(
@@ -660,6 +672,26 @@ mod tests {
         };
         assert_eq!(row("demo-new").state, "starting");
         assert_eq!(row("demo-new").failure, None);
+        // Where each start is, or stopped (SKEIN-1595): the page reads the step off the row.
+        let new = row("demo-new")
+            .start
+            .clone()
+            .expect("a start under way has no step on its row");
+        assert_eq!((new.step.as_str(), new.what_to_do), ("clone", None));
+        let dead_at = row("demo-dead")
+            .start
+            .clone()
+            .expect("a killed start's row does not say where it stopped");
+        assert_eq!(dead_at.step, "launch");
+        assert!(
+            dead_at.what_to_do.is_some(),
+            "a failed row does not say what to do"
+        );
+        assert_eq!(
+            row("demo-broke").start,
+            None,
+            "a start refused before its first step was given one"
+        );
         let dead = row("demo-dead");
         assert_eq!(
             dead.state, "failed",
