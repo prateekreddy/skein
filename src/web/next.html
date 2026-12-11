@@ -3979,10 +3979,10 @@ function frBody(step, walk) {
     } else if (a.kind === "broken") {
       app = `<div class="frchoice" data-choice="app"><b>GitHub App ${esc(a.appId)}</b>`
         + `<span>${esc(who)} holds the App, and it cannot make keys yet: ${esc(a.problem)}</span>`
-        + `<span>Its id and key are set on <a href="/">the current cockpit</a>, under Settings → GitHub. When they are right, this step goes on by itself.</span></div>`;
+        + `<span>Its id and key are set on <a href="/">the current cockpit</a>, under Settings → GitHub &amp; keys → GitHub App ID. When they are right, this step goes on by itself.</span></div>`;
     } else {
       app = `<div class="frchoice" data-choice="app"><b>GitHub App</b>`
-        + `<span>No GitHub App is set up on this machine yet. Setting one up (its id and private key) is done on <a href="/">the current cockpit</a>, under Settings → GitHub, not on this page yet. Come back here after: this step will offer it.</span></div>`;
+        + `<span>No GitHub App is set up on this machine yet. Setting one up (its id and private key) is done on <a href="/">the current cockpit</a>, under Settings → GitHub &amp; keys → GitHub App ID, not on this page yet. Come back here after: this step will offer it.</span></div>`;
     }
     return `<div class="frchoices">${app}`
       + `<div class="frchoice" data-choice="token"><b>Access token</b><span>For an organisation where you cannot install an App. It expires, and skein warns you before it does.</span>`
