@@ -293,7 +293,7 @@ check("a granted request has no Grant button left", decided.includes("Grant writ
   const why = "No write token can be made for acme/thing: no GitHub App is set up, and no stored token covers it.";
   const row = { source: "git-write", need: "you", name: "web-main", id: "a", headline: "acme/thing", state: "waiting" };
   const item = inboxItems([row])[0];
-  const blocked = ask("a", { blocked: `${why} Store a token for acme/thing under Settings → GitHub & keys → Write tokens, then grant this.`,
+  const blocked = ask("a", { blocked: `${why} Tick acme/thing on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.`,
     refusal: { by: "credential", says: why } });
   const offered = inboxAnswers(item, blocked).choices;
   check("a request that cannot be granted yet offers only Deny", offered.map(c => c.label), ["Deny"]);
@@ -304,7 +304,7 @@ check("a granted request has no Grant button left", decided.includes("Grant writ
   const esc = t => t.replace(/&/g, "&amp;"); // the only character of these the row escapes
   const waiting = { status: "no_token", label: "no token", says: "", can_revoke: true };
   const g = { box: "web-main", repo: "acme/thing", granted: "", expires: "", access: waiting };
-  const late = "Granted, but no token can be made for acme/thing: no GitHub App is set up, and no stored token covers it. Store a token for acme/thing under Settings → GitHub & keys → Write tokens.";
+  const late = "Granted, but no token can be made for acme/thing: no GitHub App is set up, and no stored token covers it. Tick acme/thing on a token of the identity that acts for it, or add one, under Settings → GitHub identities.";
   check("a live grant with no token says so", T.gitqGrantRow({ ...g, access: { ...waiting, says: late } }).includes(esc(late)), true);
   // Fails if the row draws the green "approved" style from anything but a derived `granted`.
   check("a grant with no token is not drawn as working", T.gitqGrantRow({ ...g, access: { ...waiting, says: late } }).includes('sq-state approved'), false);

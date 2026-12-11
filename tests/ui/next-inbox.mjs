@@ -300,8 +300,8 @@ const READ = {
 };
 const IDENTITY = {
   source: "setup", need: "you", repo: "", name: "gitgate", state: "unsatisfied", url: "/#health",
-  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose on its card under Settings → Repositories, by giving it a token of the identity it belongs to",
-  fix: "on the repository's card under Settings → Repositories, give it a token of the identity it belongs to",
+  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose one with Change beside it, under Settings → GitHub identities",
+  fix: "under Settings → GitHub identities, choose one with Change beside the repository",
 };
 let fakeQueue = [{ source: "box", need: "you", repo: "alpha", name: BOX, headline: "Bash: git push", state: "needs-input", blocked: "permission", url: "" }, PUSH, READ, IDENTITY];
 const answers = [];
@@ -327,7 +327,7 @@ await check("a permission prompt is one item, and the identity question reads as
   if (await q.locator(".tag.bad").count()) throw new Error("the identity question is drawn as a fault");
   if (await q.locator(".from").innerText() !== "GitHub identity") throw new Error(`it is from ${JSON.stringify(await q.locator(".from").innerText())}`);
   const text = await q.locator(".qtext").innerText();
-  if (!text.startsWith("alice and acme-bot can each reach acme/web") || !text.endsWith("belongs to.")) throw new Error(`it reads ${JSON.stringify(text)}`);
+  if (!text.startsWith("alice and acme-bot can each reach acme/web") || !text.endsWith("under Settings → GitHub identities.")) throw new Error(`it reads ${JSON.stringify(text)}`);
 });
 // What would make this fail: the input not shown, or shown with the box's markup rendered; the
 // rule "Always allow" saves not shown, or Always offered for a prompt with no rule to save.
@@ -501,7 +501,7 @@ const NO_TOKEN = "20261211-090000-2";
 const noTokenSays = "No write token can be made for acme/alpha-docs: Personal has no token ticked for it, and no GitHub App.";
 const noTokenGrants = route => route.fulfill({ status: 200, contentType: "application/json",
   body: JSON.stringify({ requests: [{ id: NO_TOKEN, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending",
-    blocked: `${noTokenSays} Store a token for acme/alpha-docs under Settings → GitHub & keys → Write tokens, then grant this.`,
+    blocked: `${noTokenSays} Tick acme/alpha-docs on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.`,
     refusal: { by: "credential", says: noTokenSays } }] }) });
 await page.route("**/api/fleet/git-grants", noTokenGrants);
 fakeQueue = [writeRow(NO_TOKEN)];
@@ -512,7 +512,7 @@ await check("a write request with no token to serve it links to GitHub identitie
   const why = detail.locator(".idblocked");
   if (!(await until(async () => (await why.innerText().catch(() => "")).includes(noTokenSays)))) throw new Error(`detail: ${await detail.innerText()}`);
   const said = await why.innerText();
-  if (said.includes("GitHub & keys")) throw new Error(`the old page's path: ${said}`);
+  if (said.includes("Settings →")) throw new Error(`the host's Settings path, not this page's step: ${said}`);
   if (!said.includes("Add a token that covers acme/alpha-docs")) throw new Error(`no next step: ${said}`);
   if (await detail.locator(".opt").count() !== 1) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
   await why.locator("[data-setting-open]").click();

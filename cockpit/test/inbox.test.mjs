@@ -122,7 +122,7 @@ test("a write request nothing can serve offers only Deny, says why, and says wha
   const asked = { id: "w-1", box: "web-main", repo: "acme/docs" };
   const noToken = {
     ...asked,
-    blocked: "No write token can be made for acme/docs: Personal has no token ticked for it, and no GitHub App. Store a token for acme/docs under Settings → GitHub & keys → Write tokens, then grant this.",
+    blocked: "No write token can be made for acme/docs: Personal has no token ticked for it, and no GitHub App. Tick acme/docs on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.",
     refusal: { by: "credential", says: "No write token can be made for acme/docs: Personal has no token ticked for it, and no GitHub App." },
   };
   const a = inboxAnswers(item, noToken);
@@ -131,7 +131,7 @@ test("a write request nothing can serve offers only Deny, says why, and says wha
   assert.equal(why.says, noToken.refusal.says);
   assert.equal(why.setting, "identities");
   assert.match(why.step, /Add a token that covers acme\/docs/);
-  assert.doesNotMatch(why.step + why.says, /GitHub & keys/, "the old page's Settings path is not this page's");
+  assert.doesNotMatch(why.step + why.says, /Settings →/, "the host's Settings path is not this page's step");
 
   const machineOnly = {
     id: "w-2", box: "notes-main", repo: "acme/docs",
@@ -144,6 +144,20 @@ test("a write request nothing can serve offers only Deny, says why, and says wha
   assert.match(none.says, /belongs to no GitHub repository/);
   assert.equal(none.setting, "", "no token fixes an identity's refusal, so no page is offered for one");
   assert.doesNotMatch(none.step, /Add a token/);
+
+  // A box whose own repository has no identity yet (SKEIN-1717): choosing one fixes it, on GitHub
+  // identities, so that page is offered and the step says to choose, not to add a token.
+  const unassigned = {
+    id: "w-3", box: "web-main", repo: "acme/docs",
+    blocked: "web-main cannot be given write access to acme/docs: web-main's own repository acme/web has no GitHub identity, so its boxes have no GitHub access until one is chosen for it. Choose one with Change beside acme/web, under Settings → GitHub identities, then grant this.",
+    refusal: { by: "unassigned", says: "web-main cannot be given write access to acme/docs: web-main's own repository acme/web has no GitHub identity, so its boxes have no GitHub access until one is chosen for it." },
+  };
+  assert.deepEqual(inboxAnswers(item, unassigned).choices.map(c => c.label), ["Deny"]);
+  const choose = inboxWriteBlocked(item, unassigned);
+  assert.equal(choose.says, unassigned.refusal.says);
+  assert.equal(choose.setting, "identities", "choosing the repo's identity is done on GitHub identities");
+  assert.match(choose.step, /Choose an identity for this box's own repo with Change beside it/);
+  assert.doesNotMatch(choose.step, /Add a token|Settings →/);
 
   // Without the parts, the host's whole sentence is shown rather than nothing.
   assert.equal(inboxWriteBlocked(item, { ...asked, blocked: noToken.blocked }).says, noToken.blocked);
@@ -332,13 +346,13 @@ test("a permission prompt is answered with what it showed, and always only when 
 test("a repository's identity question reads as a question, not a failed check", () => {
   const asked = row("setup", {
     name: "gitgate", repo: "",
-    headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose on its card under Settings → Repositories, by giving it a token of the identity it belongs to",
-    fix: "on the repository's card under Settings → Repositories, give it a token of the identity it belongs to",
+    headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose one with Change beside it, under Settings → GitHub identities",
+    fix: "under Settings → GitHub identities, choose one with Change beside the repository",
   });
   const unusable = row("setup", { name: "gitgate", headline: "ON but nothing is scoped, so every box holds the identity token: no App", fix: "Settings" });
   const [q, fault] = inboxItems([asked, unusable]);
   assert.deepEqual([q.tag, q.bad, q.check], ["Choose an identity", false, "GitHub identity"]);
-  assert.match(q.text, /acts for it\. Choose on its card .* belongs to\.$/);
+  assert.match(q.text, /acts for it\. Choose one with Change beside it, under Settings → GitHub identities\.$/);
   assert.deepEqual([fault.tag, fault.bad, fault.check], ["Failed check", true, "gitgate"]);
   assert.equal(inboxIdentityQuestion(row("setup", { name: "login", headline: "identity" })), false);
 });

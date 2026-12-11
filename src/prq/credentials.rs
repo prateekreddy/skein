@@ -64,20 +64,19 @@ pub fn token_for(slug: &str, need: Need) -> Result<crate::secret::Secret, String
     if need == Need::Write && crate::gitgate::read_pat().is_some() {
         return Err(format!(
             "skein will not post, merge or label on {slug} with your read token — it is for \
-             reading only. To act here, store a token for {slug} on its card under Settings → \
-             Repositories, export GH_TOKEN, or run `gh auth login` on the host."
+             reading only. To act here, tick {slug} on a token under Settings → GitHub \
+             identities, export GH_TOKEN, or run `gh auth login` on the host."
         ));
     }
     Err(match need {
         Need::Read => format!(
-            "No GitHub token reaches {slug}. Store a token for it on its card under Settings → \
-             Repositories, add a read token under Settings → GitHub & keys → Your GitHub \
-             identity, export GH_TOKEN, or run `gh auth login` on the host. A GitHub App cannot \
+            "No GitHub token reaches {slug}. Tick it on a token under Settings → GitHub \
+             identities, export GH_TOKEN, or run `gh auth login` on the host. A GitHub App cannot \
              stand in: its token is not a person."
         ),
         Need::Write => format!(
-            "No GitHub token can act on {slug}. Store a token for it on its card under Settings → \
-             Repositories, export GH_TOKEN, or run `gh auth login` on the host. A GitHub App \
+            "No GitHub token can act on {slug}. Tick it on a token under Settings → GitHub \
+             identities, export GH_TOKEN, or run `gh auth login` on the host. A GitHub App \
              cannot stand in: its token is not a person."
         ),
     })
@@ -94,10 +93,9 @@ pub fn host_token_source() -> GhToken {
 pub fn host_token() -> Result<crate::secret::Secret, String> {
     host_credential().1.ok_or_else(|| {
         "no GitHub token: the review queue reads pull requests as you, and nothing here names a \
-         user. Any of these does it — `gh auth login` on the host, exporting GH_TOKEN, a token on \
-         a repository's card under Settings → Repositories, or a read token under Settings → \
-         GitHub & keys → Your GitHub identity. A GitHub App cannot: an installation token is not a \
-         person."
+         user. Any of these does it — `gh auth login` on the host, exporting GH_TOKEN, or a token \
+         under Settings → GitHub identities ticked for a repository. A GitHub App cannot: an \
+         installation token is not a person."
             .to_string()
     })
 }
@@ -387,9 +385,8 @@ pub fn viewer() -> Result<(String, Option<Vec<String>>), String> {
         // `gh auth login`", as if that were the only one.
         format!(
             "GitHub could not identify you from {}: {e}. The review queue needs a token that names \
-             a user — export GH_TOKEN, add a read token under Settings → GitHub & keys → Your \
-             GitHub identity, or store a token on a repository's card under Settings → \
-             Repositories.",
+             a user — export GH_TOKEN, run `gh auth login` on the host, or tick a repository on a \
+             token under Settings → GitHub identities.",
             source.label()
         )
     })?;
@@ -1729,7 +1726,7 @@ mod tests {
         forget_host_token();
         let why = viewer().expect_err("no token, no queue");
         assert!(
-            why.contains("GH_TOKEN") && why.contains("read token"),
+            why.contains("GH_TOKEN") && why.contains("Settings → GitHub identities"),
             "{why}"
         );
         assert!(
@@ -2056,7 +2053,7 @@ mod tests {
             assert!(
                 why.contains("read token")
                     && why.contains("acme/one")
-                    && why.contains("Settings → Repositories")
+                    && why.contains("Settings → GitHub identities")
                     && why.contains("GH_TOKEN")
                     && why.contains("gh auth login"),
                 "the refusal must say the read token is why, and what to add: {why}"

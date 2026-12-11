@@ -796,8 +796,7 @@
         <div class="setpage">
           <nav class="setnav" aria-label="Settings"><span class="lab">Settings</span>
             <button type="button" class="navi on" data-setting="cost" aria-current="page"><span class="t">Cost</span></button>
-            <button type="button" class="navi" data-setting="identities"><span class="t">GitHub identities</span></button>
-            <div class="note">The other settings are on <a href="/">the current cockpit</a>.</div></nav>
+            <button type="button" class="navi" data-setting="identities"><span class="t">GitHub identities</span></button></nav>
           <div class="setbody" id="cost" aria-label="Cost"></div>
           <div class="setbody" id="identities" aria-label="GitHub identities" hidden></div>
         </div>
@@ -3450,7 +3449,7 @@ function renderRepo() {
       html += repoLocalIdentityRow();
     } else {
       html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-        `<span class="rphint dim">Chosen by the token you give it, on its card in <a href="/">the current cockpit</a>.</span>`);
+        `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
     }
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
@@ -3797,7 +3796,7 @@ function renderAddRepo() {
     .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${AR.busy || AR.added ? " disabled" : ""}>${t}</button>`).join("");
   const asMenu = AR.ids.length
     ? `<select id="aras" aria-label="The identity to add it as"${AR.busy ? " disabled" : ""}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
-    : `<span class="dim">No GitHub identity yet: add a token or the App under Settings in <a href="/">the current cockpit</a>.</span>`;
+    : `<span class="dim">No GitHub identity yet: add one, with a token or the App, under Settings → GitHub identities.</span>`;
   let body = "";
   if (AR.mode === "github") {
     const rows = arRows();

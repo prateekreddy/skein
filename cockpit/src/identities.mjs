@@ -170,7 +170,7 @@ export function idnCredential(c, detail, now, login) {
   if (c.reads_only) {
     return {
       id: c.id, title: "Read-only token", state: "Reading only", tone: "dim", token: false, ticks: false,
-      says: "Boxes of this identity read with it and cannot push with it. It is replaced on the current cockpit.",
+      says: "Boxes of this identity read with it and cannot push with it. It cannot be replaced from this page yet.",
     };
   }
   const title = `Token ${(d.label || "").trim() || c.id}`;

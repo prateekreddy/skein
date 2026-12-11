@@ -1494,8 +1494,8 @@ mod tests {
         assert_eq!(
             refused,
             Err("No write token can be made for acme/thing: Personal has no token ticked for it, and \
-                 no GitHub App. Store a token for acme/thing under Settings → GitHub & keys → \
-                 Write tokens, then grant this."
+                 no GitHub App. Tick acme/thing on a token of the identity that acts for it, or add \
+                 one, under Settings → GitHub identities, then grant this."
                 .to_string())
         );
         assert!(grants().is_empty(), "a grant was recorded: {:?}", grants());
@@ -1551,8 +1551,8 @@ mod tests {
         assert_eq!(
             shown.blocked,
             "No write token can be made for acme/thing: Personal has no token ticked for it, and \
-             no GitHub App. Store a token for acme/thing under Settings → GitHub & keys → \
-             Write tokens, then grant this."
+             no GitHub App. Tick acme/thing on a token of the identity that acts for it, or add \
+             one, under Settings → GitHub identities, then grant this."
         );
 
         // The same refusal in parts, for /next's Inbox, which names its own next step
@@ -1590,7 +1590,8 @@ mod tests {
         assert_eq!(
             shown.access.unwrap().says,
             "Granted, but no token can be made for acme/thing: the App is not installed on \
-             acme/thing. Store a token for acme/thing under Settings → GitHub & keys → Write tokens."
+             acme/thing. Tick acme/thing on a token of the identity that acts for it, or add one, \
+             under Settings → GitHub identities."
         );
         std::fs::remove_file(&reason).unwrap();
         // With no reason and no token, it is waiting: never "granted".
@@ -1629,6 +1630,46 @@ mod tests {
                 by: "identity".into(),
                 says: says.into(),
             })
+        );
+    }
+
+    /// **A box whose own repository has no identity yet is refused as `unassigned`, and told where
+    /// to choose one** (SKEIN-1717): choosing an identity for its repository is the fix, so a page
+    /// offers that, and the reason in parts names no page, which the page says in its own words.
+    ///
+    /// Fails if the refusal is reported as `identity` (a page then says only Deny is left), if the
+    /// parts carry a Settings path, or if the whole sentence names the old page's repository card.
+    #[test]
+    fn a_box_whose_repo_has_no_identity_is_refused_as_unassigned() {
+        let (_lock, _dir, _env) = fleet_with_no_way_to_mint();
+        let mut repos = crate::repos::load_repos();
+        repos.retain(|r| r.id != "web");
+        repos.push(crate::repos::Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            ..Default::default()
+        });
+        crate::repos::save_repos(&repos).unwrap();
+        tokens_for(&["acme/thing"]);
+        let asked = asked_by("web-main", "20261113-100505-8", "acme/thing", "pending");
+
+        let shown = with_blocker(asked, Some(&grants()), chrono::Utc::now());
+        let says = "web-main cannot be given write access to acme/thing: web-main's own \
+                    repository acme/web has no GitHub identity, so its boxes have no GitHub \
+                    access until one is chosen for it.";
+        assert_eq!(
+            shown.refusal,
+            Some(GrantRefusal {
+                by: "unassigned".into(),
+                says: says.into(),
+            })
+        );
+        assert_eq!(
+            shown.blocked,
+            format!(
+                "{says} Choose one with Change beside acme/web, under Settings → GitHub \
+                 identities, then grant this."
+            )
         );
     }
 

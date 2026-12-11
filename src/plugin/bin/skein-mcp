@@ -1568,8 +1568,9 @@ def write_access_now(repo):
     if said:
         return {
             "state": "no token",
-            "why": "Granted, but skein could not make a token: %s. Ask the person to store one "
-            "for %s in Settings, under GitHub & keys." % (said, repo),
+            "why": "Granted, but skein could not make a token: %s. Ask the person to tick %s on "
+            "a token of the identity this box acts as, or add one, under Settings → GitHub identities."
+            % (said, repo),
         }
     return {
         "state": "no token",

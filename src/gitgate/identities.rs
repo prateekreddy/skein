@@ -696,6 +696,11 @@ fn identity_reaches(i: &Identity, slug: &str) -> Result<bool, String> {
     }
 }
 
+/// Where a repository's identity is chosen, as the notes [`choose_identity_with`] keeps end: the
+/// GitHub identities page lists which identity each repo uses, with Change beside each. The health
+/// row that asks says it once in its fix, and leaves the sentence holding this out of each question.
+pub const CHOOSE_STEP: &str = "with Change beside it, under Settings → GitHub identities";
+
 /// **Which identity a repository added with none belongs to** (SKEIN-1638): each identity's reach
 /// is tried ([`identity_reaches`]); exactly one that reaches it, with every other asked, is the
 /// answer; more than one is a question for the owner; none, or an answer GitHub could not give,
@@ -722,7 +727,8 @@ pub(super) fn choose_identity_with(
     if ids.identities.is_empty() {
         return IdentityChoice::Undecided(format!(
             "skein has no GitHub identity yet, so {slug} was added with no identity and its boxes \
-             get no GitHub access. Add a token or the GitHub App under Settings → GitHub & keys"
+             get no GitHub access. Add an identity, and a token or the GitHub App to it, under \
+             Settings → GitHub identities"
         ));
     }
     let mut reached: Vec<&Identity> = Vec::new();
@@ -741,14 +747,13 @@ pub(super) fn choose_identity_with(
             ids: reached.iter().map(|i| i.id.clone()).collect(),
             why: format!(
                 "{} can each reach {slug}, so skein did not choose which of them acts for it. \
-                 Choose on its card under Settings → Repositories, by giving it a token of the \
-                 identity it belongs to",
+                 Choose one {CHOOSE_STEP}",
                 and_list(&named)
             ),
         },
         (_, false) => IdentityChoice::Undecided(format!(
             "{}skein could not ask GitHub whether {} can reach {slug}, so it was added with no \
-             identity. Choose one on its card under Settings → Repositories",
+             identity. Choose one {CHOOSE_STEP}",
             match named.as_slice() {
                 [] => String::new(),
                 some => format!("{} can reach {slug}, but ", and_list(some)),
@@ -759,7 +764,7 @@ pub(super) fn choose_identity_with(
             "none of your GitHub identities ({}) can reach {slug}: no token of theirs is ticked \
              for it or can push to it, and no GitHub App of theirs is installed on it. It was \
              added with no identity and its boxes get no GitHub access; tick a token for it or \
-             install the App on it, under Settings → GitHub & keys",
+             install the App on it, under Settings → GitHub identities",
             and_list(
                 &ids.identities
                     .iter()

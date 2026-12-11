@@ -324,8 +324,8 @@ pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String 
             "skein had no GitHub credential to send for {slug}, which is exactly how a private \
              repository answers. It looks in {} for a stored token ticked for {slug} (the token \
              itself is then at {}), at $GH_TOKEN and $GITHUB_TOKEN, for a read-only token at {}, \
-             and at the host's `gh` login; none had one. Store a token for {slug} on its card under \
-             Settings → Repositories",
+             and at the host's `gh` login; none had one. Tick {slug} on a token of its identity, or add one, under \
+             Settings → GitHub identities",
             stored_credentials_path().display(),
             stored_credential_path("<id>").display(),
             read_credential_path().display(),
