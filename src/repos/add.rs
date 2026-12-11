@@ -180,6 +180,8 @@ pub fn add_repo_with_token(
         identity: None,
         identity_candidates: Vec::new(),
         identity_note: String::new(),
+        // Only a repo that lives only on this machine has its identity for reading only.
+        identity_reads_only: false,
         // A repo just added is in use: archiving is something the owner does to it later.
         archived: false,
         // This add is of a remote. A repo with none is added by `add_machine_only_repo`.

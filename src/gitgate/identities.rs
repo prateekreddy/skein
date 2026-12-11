@@ -510,11 +510,36 @@ impl RepoIdentity {
 /// because every caller then reads the credentials too, and [`write_credentials`] already says
 /// once that the file is unreadable and hands out nothing.
 pub fn repo_identity(slug: &str) -> RepoIdentity {
-    let recorded = crate::repos::load_repos()
-        .into_iter()
-        .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
-        .find_map(|r| r.identity.filter(|id| !id.trim().is_empty()));
-    let Some(id) = recorded else {
+    recorded_identity(
+        crate::repos::load_repos()
+            .into_iter()
+            .filter(|r| repo_slug(r).is_some_and(|s| same_repo(&s, slug)))
+            .find_map(|r| r.identity),
+    )
+}
+
+/// **The identity box `box_name` acts as**, from its own repository (SKEIN-1605): a GitHub
+/// repository's by its slug ([`repo_identity`]), and one that lives only on this machine by its
+/// own record, which is the owner's choice on its page since it has no slug for an identity to
+/// reach. Whether a machine-only repo's identity is for reading only is [`box_reads_only`]'s.
+pub fn box_own_identity(box_name: &str) -> RepoIdentity {
+    match crate::repos::repo_for_box(box_name) {
+        Some(r) if r.machine_only => recorded_identity(r.identity),
+        _ => repo_identity(&box_repo_slug(box_name)),
+    }
+}
+
+/// Is box `box_name` of a repo that lives only on this machine and was given its identity for
+/// reading only (`Repo::identity_reads_only`)? Such a box holds the identity's read tokens and
+/// commits as it, and is given write access to nothing ([`grant_identity`]).
+pub fn box_reads_only(box_name: &str) -> bool {
+    crate::repos::repo_for_box(box_name)
+        .is_some_and(|r| r.machine_only && r.identity_reads_only && r.identity.is_some())
+}
+
+/// An identity id as a repository's record holds it, looked up in `identities.json`.
+fn recorded_identity(recorded: Option<String>) -> RepoIdentity {
+    let Some(id) = recorded.filter(|id| !id.trim().is_empty()) else {
         return RepoIdentity::Unassigned;
     };
     match load_identities() {
@@ -548,7 +573,7 @@ pub struct BoxReads {
 /// on 2026-12-10 (SKEIN-1643), and the Inbox asks which identity it belongs to
 /// ([`identity_questions`]).
 pub fn box_reads(box_name: &str) -> BoxReads {
-    match repo_identity(&box_repo_slug(box_name)) {
+    match box_own_identity(box_name) {
         RepoIdentity::Assigned(i) => BoxReads {
             app: i.credentials.iter().any(|c| c.id == APP_CREDENTIAL_ID),
             read_token: i.credentials.iter().any(|c| c.id == READ_CREDENTIAL_ID),
@@ -564,7 +589,7 @@ pub fn box_reads(box_name: &str) -> BoxReads {
 /// empty when the identity sets none or the repository has no identity (SKEIN-1601). The box's own
 /// choice outranks it and the fleet's default stands in for an empty one (`fleet::box_identity`).
 pub fn identity_committer(box_name: &str) -> (String, String) {
-    match repo_identity(&box_repo_slug(box_name)) {
+    match box_own_identity(box_name) {
         RepoIdentity::Assigned(i) => (
             i.commit_name.trim().to_string(),
             i.commit_email.trim().to_string(),
@@ -835,6 +860,55 @@ pub fn set_repo_identity(repo_id: &str, identity: &str) -> Result<crate::repos::
             return Err(format!("{repo_id} is not registered any more"));
         };
         answer_identity(r, identity);
+        Ok(r.clone())
+    })
+}
+
+/// Give repo `repo_id`, which lives only on this machine, an identity of the owner's choice, or
+/// none (SKEIN-1605, plan 2.8): its page's "GitHub identity". `identity` is the identity's id, or
+/// empty for none; `reads_only` is whether it is for reading only. Either left out (`None`) keeps
+/// what the record has, read and written under the registry's lock. Answers the repo as recorded.
+///
+/// Refused for a repo with a remote, whose identity is the one that reaches it
+/// ([`set_repo_identity`]) and is never for reading only, and for an identity that does not exist.
+/// None clears reading only with it. What follows is the caller's, as for [`set_repo_identity`]: the repo's
+/// boxes' tokens are re-placed at the next refresh, and a running box commits as before until it
+/// restarts.
+pub fn set_local_identity(
+    repo_id: &str,
+    identity: Option<&str>,
+    reads_only: Option<bool>,
+) -> Result<crate::repos::Repo, String> {
+    let known: Vec<String> = load_identities()?
+        .identities
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    crate::repos::update_repos(|repos| {
+        let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
+            return Err(format!("{repo_id} is not registered any more"));
+        };
+        if !r.machine_only {
+            return Err(format!(
+                "{repo_id} is on GitHub, so it acts as the identity that reaches it, in full; only \
+                 a repo that lives only on this machine is given an identity for reading only"
+            ));
+        }
+        let identity = match identity.map(str::trim) {
+            Some("") => None,
+            Some(id) if !known.iter().any(|k| k == id) => {
+                return Err(format!(
+                    "{id:?} is not one of your GitHub identities, so {repo_id} keeps what it had"
+                ))
+            }
+            Some(id) => Some(id.to_string()),
+            None => r.identity.clone(),
+        };
+        r.identity_reads_only = identity.is_some() && reads_only.unwrap_or(r.identity_reads_only);
+        match &identity {
+            Some(id) => answer_identity(r, id),
+            None => r.identity = None,
+        }
         Ok(r.clone())
     })
 }
@@ -1252,5 +1326,134 @@ mod tests {
         let mine = store_repo_token("me/thing", "skein-test-mine").unwrap();
         assert_eq!(identity_of_credential(&work).as_deref(), Some("work"));
         assert_eq!(identity_of_credential(&mine).as_deref(), Some("me"));
+    }
+
+    /// **What each of a machine-only repo's three identity choices gives its box** (SKEIN-1605):
+    /// none, nothing (as before); in full, the identity's read token, its committer and the write
+    /// token of a repo of that identity it was granted, so it can push and open pull requests
+    /// there; for reading only, the read token and the committer, the grant's token taken back and
+    /// every write refused with the reason, which is what the Inbox shows beside the request.
+    ///
+    /// Planted and watched to fail it: `box_own_identity` without its machine-only arm (full gets
+    /// no read token or committer), `refresh_tokens` serving grants when `box_reads_only` (reading
+    /// only holds `acme%2Fother`), `local_grant_identity` without its reading-only arm (reading
+    /// only's grant is not refused), and `set_local_identity` without its `machine_only` refusal.
+    #[test]
+    fn a_machine_only_repos_identity_gives_its_box_all_of_it_reading_only_or_nothing() {
+        let (_lock, _home, mut env) = fresh_home();
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        let _warden = crate::testutil::no_warden();
+        update_identities(|ids| {
+            ids.identities = ["work", "bot"]
+                .iter()
+                .map(|id| Identity {
+                    id: id.to_string(),
+                    name: id.to_string(),
+                    commit_name: format!("{id} committer"),
+                    commit_email: format!("{id}@example.invalid"),
+                    ..Default::default()
+                })
+                .collect();
+            Ok(())
+        })
+        .unwrap();
+        // The read token lands under the first identity, `work`.
+        set_read_pat("skein-test-read").unwrap();
+        set_write_credential_under(Some("work"), "work-pat", "work", &["acme/other".into()])
+            .unwrap();
+        set_credential_token("work-pat", "skein-test-pat").unwrap();
+        set_write_credential_under(Some("bot"), "bot-pat", "bot", &["acme/bots".into()]).unwrap();
+        set_credential_token("bot-pat", "skein-test-bot").unwrap();
+        let github = |id: &str, slug: &str, identity: &str| crate::repos::Repo {
+            id: id.into(),
+            source: format!("https://github.com/{slug}.git"),
+            identity: Some(identity.into()),
+            ..Default::default()
+        };
+        crate::repos::save_repos(&[
+            crate::repos::Repo {
+                id: "notes".into(),
+                machine_only: true,
+                ..Default::default()
+            },
+            github("other", "acme/other", "work"),
+            github("bots", "acme/bots", "bot"),
+        ])
+        .unwrap();
+        crate::state::access::update_grants(&grants_path(), |all| {
+            all.push(Grant {
+                box_name: "notes-main".into(),
+                repo: "acme/other".into(),
+                granted: chrono::Utc::now().to_rfc3339(),
+                expires: String::new(),
+            });
+            Ok(())
+        })
+        .unwrap();
+        let held = || -> Vec<String> {
+            refresh_tokens("notes-main");
+            let dir = box_tokens_dir("notes-main");
+            let mut found = Vec::new();
+            for sub in [dir.clone(), dir.join("read")] {
+                for entry in std::fs::read_dir(&sub).into_iter().flatten().flatten() {
+                    if entry.path().is_file() {
+                        found.push(entry.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+            found.sort();
+            found
+        };
+
+        // None: nothing, and every grant refused.
+        assert_eq!(held(), Vec::<String>::new(), "none: the box holds a token");
+        assert_eq!(
+            identity_committer("notes-main"),
+            (String::new(), String::new())
+        );
+        let why = grant_refusal("notes-main", "acme/other").expect("none: a grant is served");
+        assert!(why.contains("has no GitHub identity"), "{why}");
+
+        // In full: as a GitHub repo's box of `work` would be, and still within `work`.
+        let repo = set_local_identity("notes", Some("work"), Some(false)).unwrap();
+        assert_eq!(
+            (repo.identity.as_deref(), repo.identity_reads_only),
+            (Some("work"), false)
+        );
+        assert_eq!(held(), ["_any", "acme%2Fother"], "in full");
+        assert_eq!(
+            identity_committer("notes-main"),
+            ("work committer".into(), "work@example.invalid".into())
+        );
+        assert_eq!(grant_refusal("notes-main", "acme/other"), None);
+        let why = grant_refusal("notes-main", "acme/bots").expect("another identity's repo");
+        assert!(why.contains("stays within one identity"), "{why}");
+
+        // For reading only: the read token and the committer; the grant's token is taken back.
+        set_local_identity("notes", None, Some(true)).unwrap();
+        assert_eq!(held(), ["_any"], "reading only");
+        assert_eq!(identity_committer("notes-main").0, "work committer");
+        let why = grant_refusal("notes-main", "acme/other").expect("reading only: a grant");
+        assert!(
+            why.contains("given work for reading only") && why.contains("in full on its page"),
+            "{why}"
+        );
+
+        // None again clears reading only with the identity.
+        let repo = set_local_identity("notes", Some(""), None).unwrap();
+        assert_eq!((repo.identity, repo.identity_reads_only), (None, false));
+        assert_eq!(held(), Vec::<String>::new(), "none again");
+
+        // Refused, with nothing written: a repo on GitHub, and an identity that is not one.
+        let why = set_local_identity("other", Some("work"), Some(true)).unwrap_err();
+        assert!(
+            why.contains("only a repo that lives only on this machine"),
+            "{why}"
+        );
+        let why = set_local_identity("notes", Some("nobody"), None).unwrap_err();
+        assert!(why.contains("not one of your GitHub identities"), "{why}");
+        let repos = crate::repos::load_repos();
+        assert!(repos.iter().all(|r| !r.identity_reads_only), "{repos:?}");
+        assert_eq!(repos[0].identity, None);
     }
 }
