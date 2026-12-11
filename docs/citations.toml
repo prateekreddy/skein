@@ -82,6 +82,11 @@ commit = "509373b89fd7bf359e835372275503f3daed4360"
 subject = "fix(place): a placed box is addressed by its record, never by its own name"
 date = "2026-08-03T13:49:44Z"
 
+[citations."53e4d198"]
+commit = "53e4d19869cc69bc75b1ef520f8865317dd29627"
+subject = "docs: citations follow the take-over merge, and the designs' base sha is recorded"
+date = "2026-12-11T04:14:06Z"
+
 [citations."595d9dfc"]
 commit = "595d9dfcd2edb5f4a551242f1c5ff581a585502c"
 subject = "docs(fleet-pins): the request-write exemption follows its helper, now ask_with"
