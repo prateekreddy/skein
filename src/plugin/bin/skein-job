@@ -295,6 +295,10 @@ def wait_for_grant(path, body):
         if isinstance(view, dict):
             job = next((j for j in view.get("jobs") or [] if isinstance(j, dict)
                         and j.get("id") == body["id"]), None)
+        # Before the grant: a job sent back here is often granted in the tick that sent it back.
+        if job is not None and job.get("on_said") and not said_on:
+            say("not sent to %s: %s" % (job.get("on") or "the other machine", job["on_said"]))
+            said_on = True
         if job is not None and job.get("state") == "granted":
             if last is not None:
                 cores = job.get("granted_cores")
@@ -305,9 +309,6 @@ def wait_for_grant(path, body):
         if job is not None and job.get("state") == "stopped":
             say("%s; the command did not run" % STOPPED_BY_OWNER)
             return "stopped"
-        if job is not None and job.get("on_said") and not said_on:
-            say("not sent to %s: %s" % (job.get("on") or "the other machine", job["on_said"]))
-            said_on = True
         if job is not None and job.get("state") == "sent":
             return dict(job, state="sent")
         if job is not None and job.get("state") == "sending":
