@@ -977,7 +977,8 @@ fn refused_with_sso(addr: &str, path: &str, body: &[u8]) -> (String, String) {
 /// github.com.
 ///
 /// What makes this fail: the route answering the refusal as text alone (no header on the first);
-/// an address anywhere else served (a header on the second).
+/// an address off github.com let through both checks, `github::sso_url_in_headers`'s and
+/// `gitgate::sso_url_to_show`'s (a header on the second).
 #[test]
 fn a_token_stored_alone_and_refused_for_sso_names_githubs_address() {
     let (_kid, addr, _home) = serving_with_a_token_github_refuses_for_sso("sso-alone");
@@ -1007,8 +1008,8 @@ fn a_token_stored_alone_and_refused_for_sso_names_githubs_address() {
 /// words, naming the token by the repos that use it.
 ///
 /// What makes this fail: the route answering the refusal as text alone, or `shareable_token`
-/// asking GitHub in a way that drops the address (no header on the first); an address anywhere
-/// else served (a header on the second).
+/// asking GitHub in a way that drops the address (no header on the first); an address off
+/// github.com let through both checks (a header on the second).
 #[test]
 fn joining_a_token_refused_for_sso_names_githubs_address() {
     let (_kid, addr, _home) = serving_with_a_token_github_refuses_for_sso("sso-share");
