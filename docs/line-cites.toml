@@ -2869,10 +2869,10 @@ line = "const NODE_SUITES: [&str; 25] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/browser_suites.rs:131"]
-line = "const BROWSER_SUITES: [&str; 32] = ["
+line = "const BROWSER_SUITES: [&str; 33] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/browser_suites.rs:810"]
+["tests/browser_suites.rs:815"]
 line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
