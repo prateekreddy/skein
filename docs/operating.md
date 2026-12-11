@@ -286,7 +286,7 @@ untouched, and the forwarded ssh-agent socket is bound over rather than merely u
 Unlike the package gate above, the **token** boundary is real: GitHub enforces it server-side, so a
 box acting with its own token cannot touch another repository. Nor can it read the
 token another box holds — each box's mount namespace hides every other box's directories ([what one
-box can see of another](../README.md#what-one-box-can-see-of-another)); the exception is the workshop box, which
+box can see of another](../README.md#what-one-box-can-see-of-another)); the exception is skein's developer box, which
 opts out of that on purpose.
 
 **The token is not the only route out of a box, so the boundary is made real by taking the box off
@@ -480,7 +480,7 @@ surfaced file asked. It is `store/data` now (SKEIN-1330, `docs/decisions/store-i
   did. Move what you want to keep into `store/data`, remove `store/.claude`, and restart the server.
 - **A box already running** loses nothing. Its store is bound into it, and a bind follows the
   directory, not the name, so it goes on writing into the renamed one. What it gets only at its
-  next restart: memory read straight from the store, and surfaced files editable. The workshop box sees the volume itself; its hooks find the store at
+  next restart: memory read straight from the store, and surfaced files editable. skein's developer box sees the volume itself; its hooks find the store at
   the new name on their own.
 - **Memory** is the store's `memory/`, set as `autoMemoryDirectory` in the box's own
   `.claude/settings.local.json` rather than reached through a link under `~/.claude`. The checkout's

@@ -2076,8 +2076,9 @@ if [ "$rc" = 4 ]; then
   [ -n "$out" ] && printf '%s\n' "$out" >&2
   cat >&2 <<'WHYNOFILE'
   * A system package belongs in the fleet's substrate, installed once for every box — but skein
-    could NOT file the request from here, so running this again will not file one either. Ask
-    whoever runs this fleet to add it from the cockpit (Substrate).
+    could NOT file the request from here, so running this again will not file one either, and
+    neither will skein_request_package, which files through the same path. This is a wall, not a
+    fault: ask the owner for the package with skein_ask_person.
 WHYNOFILE
 else
   cat >&2 <<'WHYASK'
@@ -3673,9 +3674,9 @@ skein_reach_hint() {
   # empty `--sandbox ` would be worse than the placeholder this replaced: it reads as a finished
   # command and is not one.
   if [ -n "${skein_fleet-}" ]; then
-    printf '%s\n' "skein: GitHub is blocked by the sandbox's network policy. On your host run:  sbx policy allow network --sandbox $skein_fleet github.com,api.github.com" >&2
+    printf '%s\n' "skein: GitHub is blocked by the sandbox's network policy. This is a wall, not a fault, and nothing in this box can lift it: ask the owner with skein_ask_person to run on their host:  sbx policy allow network --sandbox $skein_fleet github.com,api.github.com" >&2
   else
-    printf '%s\n' "skein: GitHub is blocked by the sandbox's network policy, and this box was never told its sandbox's name, so skein cannot finish the command. On your host, run 'sbx ls' for the name, then: sbx policy allow network --sandbox THAT-NAME github.com,api.github.com" >&2
+    printf '%s\n' "skein: GitHub is blocked by the sandbox's network policy, and this box was never told its sandbox's name, so skein cannot finish the command. This is a wall, not a fault, and nothing in this box can lift it: ask the owner with skein_ask_person to run 'sbx ls' on their host for the name, then: sbx policy allow network --sandbox THAT-NAME github.com,api.github.com" >&2
   fi
 }
 
@@ -3793,7 +3794,7 @@ WHY
 if [ "$filed" = 0 ]; then
   echo "Approve the request above in the cockpit and the access appears within a minute." >&2
 else
-  echo "skein could not file the request from here, so there is nothing in the cockpit to approve — ask whoever runs this fleet for write access to $owner/$name." >&2
+  echo "skein could not file the request from here, so there is nothing in the cockpit to approve, and skein_request_write files through the same path. This is a wall, not a fault: ask the owner for write access to $owner/$name with skein_ask_person." >&2
 fi
 SKEIN_GIT_ASKED="$owner/$name"
 export SKEIN_GIT_ASKED

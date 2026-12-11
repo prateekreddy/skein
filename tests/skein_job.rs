@@ -581,10 +581,10 @@ fn the_workshop_box_with_no_drop_box_says_its_own_reason() {
     assert!(
         err.lines().any(|l| l
             == format!(
-                "{UNQUEUED}this is the workshop box, and the launcher that started it made job \
+            "{UNQUEUED}this is skein's developer box, and the launcher that started it made job \
                  drop-boxes only for the other boxes; restarting the box after updating skein \
                  fixes that"
-            )),
+        )),
         "the workshop box did not say its own reason:\n{err}"
     );
     assert!(

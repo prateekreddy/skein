@@ -124,6 +124,16 @@ test("each setting says when it takes effect", () => {
   assert.equal(rows.find(r => r.key === "git-scope"), undefined);
 });
 
+// SKEIN-1698: the privileged switch is named for what it is, skein's developer box, as the classic
+// page names it, and says what it is for before what it grants.
+test("the privileged switch is called the skein developer box", () => {
+  const on = boxSettingRows({ repo: "alpha", privileged: true }, []).find(r => r.key === "privileged");
+  const off = boxSettingRows({ repo: "alpha", privileged: false }, []).find(r => r.key === "privileged");
+  assert.equal(on.label, "skein developer box");
+  assert.match(on.hint, /^For developing and debugging skein itself/);
+  for (const r of [on, off]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
+});
+
 test("an inherited choice names what inheriting means, and tracking tells none from inherit", () => {
   const conns = [{ id: "c1", label: "Plane", ready: true }, { id: "c2", label: "Other", ready: false }];
   const inherit = boxSettingRows({ repo_connection: "Plane", has_tracking_override: false }, conns);

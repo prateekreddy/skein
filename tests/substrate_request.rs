@@ -595,6 +595,32 @@ fn the_shim_a_box_gets_can_actually_reach_the_queue() {
         "a non-install lost its explanation: {text}"
     );
     assert_eq!(f.queued().len(), 1, "a non-install must not file anything");
+
+    // And an install whose request cannot be filed (SKEIN-1697): the box's drop-box is a file where
+    // its directory belongs, which `mkdir -p` refuses whoever runs it. `skein_request_package` files
+    // through the same `--request-package`, so the shim must send the agent to `skein_ask_person`,
+    // a separate drop-box, and never to "whoever runs this fleet".
+    fs::remove_dir_all(f.queue().join("web-main")).unwrap();
+    fs::write(f.queue().join("web-main"), "not a directory").unwrap();
+    let unfiled = Command::new("sh")
+        .arg(&shim)
+        .args(["apt-get", "install", "-y", "ripgrep"])
+        .env("SKEIN_FLEET_ROOT", &f.root)
+        .env_remove("SKEIN_BOX")
+        .output()
+        .expect("sh to run the shim");
+    let text = String::from_utf8_lossy(&unfiled.stderr);
+    assert_eq!(unfiled.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("could NOT file") && text.contains("ask the owner for the package with skein_ask_person"),
+        "an install that could not be filed must name the tool that still reaches the owner: {text}"
+    );
+    assert!(
+        !text.contains("whoever runs this fleet")
+            && !text.contains("Ask for it by running the install"),
+        "an install that could not be filed sends the agent to nobody, or round the loop: {text}"
+    );
+    assert!(f.queued().is_empty() && f.loose().is_empty(), "{text}");
 }
 
 /// A request must be readable by the host exactly as `substrate.rs` expects it.
