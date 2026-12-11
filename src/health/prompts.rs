@@ -1,0 +1,227 @@
+//! **Claude Code's two setup prompts, as checks** (SKEIN-1628): a box that will stop at "Do you
+//! trust the files in this folder?" and a box that will stop at the sign-in screen.
+//!
+//! Both are skein's own setup faults, not agent states. The launcher marks the box's tree trusted
+//! and hands the box the fleet's login (`box-session.sh`), so a box that asks either one is a box
+//! where one of those steps did not land, and the person needs the line that clears it, not a
+//! state on a row. Both come before Claude Code loads skein's mod, so the engine cannot say them;
+//! until this they were known only from the screen (`signals::classify_claude`'s `Blocked::Trust`
+//! and `Blocked::Auth`), which SKEIN-1583 is to stop reading.
+//!
+//! What is read instead is the boot record the kit writes at every start (`skein-startup.sh`):
+//! `agent_trust` and `agent_login`, read inside the box, as the box, from the two files Claude
+//! Code itself decides these from — `~/.claude.json`'s `projects[<dir>].hasTrustDialogAccepted`
+//! and `hasCompletedOnboarding`, and `~/.claude/.credentials.json`. That is a prediction made from
+//! what Claude Code reads, not an observation of its screen, so it is cleared by the one thing
+//! that proves the prediction wrong or out of date: the box's mod reporting after the record was
+//! written ([`got_past`]). A session whose mod loaded is past both prompts.
+//!
+//! The quota screen (`usage limit reached`) is not here: nothing in the box's files says it, so it
+//! stays the screen's until the engine reports it.
+
+use super::*;
+
+/// What a box's boot record says Claude Code will ask about its login before it can start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginPrompt {
+    /// No credential at all in the box.
+    Absent,
+    /// A credential whose refresh token has died.
+    Expired,
+    /// A working credential, and `hasCompletedOnboarding` not set, which shows the login screen
+    /// over it all the same.
+    Onboarding,
+}
+
+impl LoginPrompt {
+    fn of(value: &str) -> Option<LoginPrompt> {
+        match value {
+            "absent" => Some(LoginPrompt::Absent),
+            "expired" => Some(LoginPrompt::Expired),
+            "onboarding" => Some(LoginPrompt::Onboarding),
+            // `live`, `unknown`, empty (another runtime) and anything a newer kit writes: no claim.
+            _ => None,
+        }
+    }
+
+    fn says(self) -> &'static str {
+        match self {
+            LoginPrompt::Absent => "has no Claude login",
+            LoginPrompt::Expired => "holds a Claude login whose refresh token has expired",
+            LoginPrompt::Onboarding => "has a Claude login but has never finished onboarding",
+        }
+    }
+}
+
+/// What one box's boot record predicts Claude Code will ask: the trust question, and which login
+/// screen, if any. `unknown` and absent fields are no claim, never a fault.
+pub fn prompts_of(boot: &serde_json::Value) -> (bool, Option<LoginPrompt>) {
+    let field = |key: &str| boot.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    (
+        field("agent_trust") == "asks",
+        LoginPrompt::of(field("agent_login")),
+    )
+}
+
+/// Whether the box's own mod has reported since its boot record was written: then its session
+/// loaded, which it does only past both prompts, and the record is history. A record with no
+/// readable `ts` is not history, since nothing says it is older than the mod's word.
+pub fn got_past(engine: &crate::signals::EngineRead, boot: &serde_json::Value) -> bool {
+    use crate::signals::EngineRead;
+    let seen = match engine {
+        EngineRead::Fresh(sig) | EngineRead::Stale(sig) => sig.seen.as_str(),
+        EngineRead::Absent => return false,
+    };
+    let at = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|t| t.timestamp())
+    };
+    match (
+        at(seen),
+        boot.get("ts").and_then(|v| v.as_str()).and_then(at),
+    ) {
+        (Some(seen), Some(booted)) => seen >= booted,
+        _ => false,
+    }
+}
+
+fn named(boxes: &[String]) -> String {
+    boxes.join(", ")
+}
+
+/// **The folder-trust check**: the boxes whose Claude Code will ask whether to trust their
+/// own tree before it does anything.
+pub fn trust_health(asking: &[String]) -> HealthCheck {
+    let Some(first) = asking.first() else {
+        return HealthCheck::satisfied("no box is waiting at Claude Code's folder-trust question");
+    };
+    HealthCheck::unsatisfied(
+        format!(
+            "{} will ask \"Do you trust the files in this folder?\" before starting: skein could \
+             not mark {} own tree trusted in ~/.claude.json",
+            named(asking),
+            match asking.len() {
+                1 => "its",
+                _ => "their",
+            }
+        ),
+        format!(
+            "answer Yes in {first}'s terminal (it is the tree skein cloned for it), or `skein \
+             restart {first}`, which writes the trust again and says why if it cannot"
+        ),
+    )
+}
+
+/// **The agent-login check**: the boxes whose Claude Code will open on a sign-in screen.
+/// `fleet_live` is the shared-login half: whether the fleet itself holds a login that works, which
+/// decides whether a restart can fix the box or `skein login` has to come first.
+pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> HealthCheck {
+    let Some((first, _)) = asking.first() else {
+        return HealthCheck::satisfied("no box is waiting at Claude Code's sign-in screen");
+    };
+    let detail = asking
+        .iter()
+        .map(|(name, prompt)| format!("{name} {}", prompt.says()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    HealthCheck::unsatisfied(
+        format!("{detail}, so Claude Code will ask to sign in before starting"),
+        match fleet_live {
+            true => format!(
+                "`skein restart {first}` — the fleet holds a working login, and a start hands it \
+                 to the box"
+            ),
+            false => format!(
+                "`skein login`, then `skein restart {first}` — the fleet holds no working login, \
+                 so there is none to hand the box"
+            ),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signals::{EngineRead, EngineSignal};
+
+    fn boot(trust: &str, login: &str) -> serde_json::Value {
+        serde_json::json!({
+            "ts": "2026-12-10T10:00:00Z",
+            "agent_trust": trust,
+            "agent_login": login,
+        })
+    }
+
+    /// **Each prompt the kit can name is a claim, and every other value is none.** What would make
+    /// it fail: `unknown` (a `~/.claude.json` the kit could not read) read as a prompt, which cries
+    /// wolf over a box that may be fine; or `onboarding` dropped, the case where a box holds a good
+    /// login and still opens on the sign-in screen.
+    #[test]
+    fn only_what_the_kit_saw_is_a_prompt() {
+        assert_eq!(prompts_of(&boot("asks", "live")), (true, None));
+        assert_eq!(prompts_of(&boot("accepted", "live")), (false, None));
+        assert_eq!(prompts_of(&boot("unknown", "unknown")), (false, None));
+        assert_eq!(
+            prompts_of(&boot("accepted", "absent")),
+            (false, Some(LoginPrompt::Absent))
+        );
+        assert_eq!(
+            prompts_of(&boot("accepted", "expired")),
+            (false, Some(LoginPrompt::Expired))
+        );
+        assert_eq!(
+            prompts_of(&boot("accepted", "onboarding")),
+            (false, Some(LoginPrompt::Onboarding))
+        );
+        // A kit from before SKEIN-1628, or a box of another runtime: no fields, no claim.
+        assert_eq!(prompts_of(&serde_json::json!({"ts": "x"})), (false, None));
+    }
+
+    /// **The mod reporting after the record is what clears it**, and nothing older does. What would
+    /// make it fail: any engine signal clearing the record (a session from before this start), or
+    /// none doing so (a box that got past the prompt stays a fault until its next restart).
+    #[test]
+    fn a_session_that_reported_since_the_boot_is_past_both_prompts() {
+        let record = boot("asks", "absent");
+        let seen = |at: &str| {
+            EngineRead::Stale(EngineSignal {
+                seen: at.into(),
+                ..Default::default()
+            })
+        };
+        assert!(!got_past(&EngineRead::Absent, &record));
+        assert!(!got_past(&seen("2026-12-10T09:59:59Z"), &record));
+        assert!(got_past(&seen("2026-12-10T10:00:30Z"), &record));
+        assert!(!got_past(&seen("not a time"), &record));
+    }
+
+    /// **Each check is a fault only with a box to name, and its fix names that box.** What would
+    /// make it fail: a check that is satisfied with boxes asking, a fault with no fix, or the login
+    /// fix sending somebody to restart a box when the fleet has no login to hand it.
+    #[test]
+    fn each_prompt_is_a_fault_with_one_line_that_clears_it() {
+        assert!(!trust_health(&[]).is_fault());
+        assert!(trust_health(&[]).fix.is_empty());
+        let trust = trust_health(&["web-main".into()]);
+        assert!(trust.is_fault());
+        assert!(trust.detail.contains("web-main"), "{}", trust.detail);
+        assert!(trust.fix.contains("web-main"), "{}", trust.fix);
+        assert!(!trust.fix.contains('\n'), "one line: {}", trust.fix);
+
+        assert!(!login_health(&[], false).is_fault());
+        let asking = [("web-main".to_string(), LoginPrompt::Expired)];
+        let healed = login_health(&asking, true);
+        assert!(healed.is_fault());
+        assert!(healed.detail.contains("web-main"), "{}", healed.detail);
+        assert!(
+            healed.fix.contains("skein restart web-main"),
+            "{}",
+            healed.fix
+        );
+        assert!(!healed.fix.contains("skein login"), "{}", healed.fix);
+        let none = login_health(&asking, false);
+        assert!(none.fix.starts_with("`skein login`"), "{}", none.fix);
+        assert!(!none.fix.contains('\n'), "one line: {}", none.fix);
+    }
+}

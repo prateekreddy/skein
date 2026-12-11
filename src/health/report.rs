@@ -95,6 +95,10 @@ pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
     // What skein repairs by itself and could not (SKEIN-1591): the fleet's launcher and ceilings
     // at start, and the Docker daemon when it dies.
     CheckLabel::named("repairs", "self-repair"),
+    // Claude Code's two setup prompts (SKEIN-1628), read off the files it decides them from rather
+    // than off the screen.
+    CheckLabel::named("agent_trust", "folder trust"),
+    CheckLabel::named("agent_login", "agent login"),
     CheckLabel::named("ai", "ai enrichment"),
 ];
 
@@ -116,7 +120,7 @@ impl HealthReport {
     /// How many checks [`HealthReport::checks`] returns — the length of its array, named rather
     /// than written into the signature so that a test can read it without building a report
     /// (`every_health_check_field_is_named_in_the_list`).
-    pub const CHECK_COUNT: usize = 15;
+    pub const CHECK_COUNT: usize = 17;
 
     /// Every check in the report, by its name on the wire, each with whether it turns the banner
     /// red ([`OnBanner`]). One list, so a check added to the struct and forgotten here shows up as
@@ -167,6 +171,8 @@ impl HealthReport {
             warden,
             cover,
             repairs,
+            agent_trust,
+            agent_login,
             // Not checks, and named one by one rather than swept up by a wildcard, which is the
             // whole point: a field added to the struct fails to compile until somebody has decided
             // which of these two halves it belongs in.
@@ -231,6 +237,12 @@ impl HealthReport {
             // anywhere — and before this check the only place it said so was stderr (SKEIN-1591).
             // `unknown` (a process that runs no repair) is not a fault and `is_fault` declines it.
             ("repairs", repairs, Counted),
+            // **Counted**: a box at either prompt does nothing at all until a person answers it,
+            // and the prompt is skein's own setup not landing — the launcher trusts the tree and
+            // hands over the login — so it is a fault of the fleet, not a state of the agent
+            // (SKEIN-1628). Only boxes in the fleet whose mod has not reported since are named.
+            ("agent_trust", agent_trust, Counted),
+            ("agent_login", agent_login, Counted),
             // The one check that is a *state readout* rather than a verdict: it is the enrichment
             // toggle's own state, which the settings pane prints beside the checkbox, and it is
             // built with `HealthCheck::satisfied` on every branch of `health_report` — "off" is a
@@ -393,6 +405,12 @@ pub struct HealthReport {
     /// dies. A failure is one sentence of what was tried and what happened ([`repairs_from`]),
     /// where it used to be a line on the server's stderr only.
     pub repairs: HealthCheck,
+    /// **The boxes whose Claude Code will ask "Do you trust the files in this folder?"**
+    /// before it starts (SKEIN-1628): [`trust_health`], from each box's boot record.
+    pub agent_trust: HealthCheck,
+    /// **The boxes whose Claude Code will open on its sign-in screen** (SKEIN-1628):
+    /// [`login_health`], from each box's boot record and the fleet's shared login.
+    pub agent_login: HealthCheck,
     /// Which agent runtimes have a login every new box will inherit **and can still use**. Empty
     /// means `skein login` has not been run — the single most common way a first run goes quiet,
     /// since each box then comes up sitting at a sign-in prompt doing nothing. A credential whose
@@ -650,6 +668,8 @@ pub fn health_report() -> HealthReport {
     });
     let mut probe_errors = Vec::new();
     let mut mailbox_errors = Vec::new();
+    let mut trust_asking: Vec<String> = Vec::new();
+    let mut login_asking: Vec<(String, LoginPrompt)> = Vec::new();
     for repo in &repos {
         let store = Path::new(&repo.store);
         // ONE cause, one line. A store that was never made is not eight missing probes and a
@@ -717,6 +737,21 @@ pub fn health_report() -> HealthReport {
                     .is_some_and(|state| state != "installed")
                 {
                     probe_errors.push(format!("{box_name} durable agent guidance is unavailable"));
+                }
+                // What Claude Code will ask before it starts (SKEIN-1628), unless the box's mod has
+                // reported since the record was written, which it does only past both prompts.
+                if let Some(boot) = boot.as_ref() {
+                    let (trust, login) = prompts_of(boot);
+                    if (trust || login.is_some())
+                        && !got_past(&crate::signals::engine_signal(box_name), boot)
+                    {
+                        if trust {
+                            trust_asking.push(box_name.to_string());
+                        }
+                        if let Some(login) = login {
+                            login_asking.push((box_name.to_string(), login));
+                        }
+                    }
                 }
             }
         }
@@ -877,6 +912,8 @@ pub fn health_report() -> HealthReport {
     // it, which is exactly why it has to be the thing that says it is open (SKEIN-548). An
     // `unknown` here is a rate limit or an unreachable proxy and `is_fault` already declines it.
     let proxy_injection = proxy_injection_health(&crate::place::fleet_sandbox());
+    // The shared-login half of `agent_login`: whether a restart can hand a box a working login.
+    let logins = crate::fleet::signed_in_runtimes();
 
     // **`ok` is derived from the one list and no longer written out beside it** (SKEIN-1003).
     // What stood here was a second array — eleven `&field` references with nothing tying them to
@@ -910,7 +947,9 @@ pub fn health_report() -> HealthReport {
         warden,
         cover,
         repairs: repairs_health(),
-        logins: crate::fleet::signed_in_runtimes(),
+        agent_trust: trust_health(&trust_asking),
+        agent_login: login_health(&login_asking, logins.iter().any(|r| r == "claude")),
+        logins,
         expired_logins: crate::fleet::expired_logins(),
         models: crate::ai::model_choices(),
         dark_boxes,
@@ -1549,6 +1588,8 @@ mod tests {
             warden: satisfied(),
             cover: satisfied(),
             repairs: satisfied(),
+            agent_trust: satisfied(),
+            agent_login: satisfied(),
             logins: Vec::new(),
             expired_logins: Vec::new(),
             models: Vec::new(),

@@ -205,9 +205,10 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     //     too old, or the runtime is not Claude (Codex, which is on hold and keeps the reading it
     //     has: the hook edges, and a gone window through `Screen::Dead`);
     //   · everything before the mod's `session.start`: Claude Code's folder-trust dialog, its login
-    //     and quota screens (`Blocked::Trust`, `Blocked::Auth`; SKEIN-1628 is the replacement and
-    //     is not built). A start removes the last session's engine file, so these are read here
-    //     as `Absent`. An agent that never started, or exited to a shell, is decided above from
+    //     and quota screens (`Blocked::Trust`, `Blocked::Auth`). Trust and login are also failed
+    //     health checks now, read off the kit's boot record rather than this screen (SKEIN-1628,
+    //     `health::prompts`); the quota screen is said nowhere else. A start removes the last
+    //     session's engine file, so these are read here as `Absent`. An agent that never started, or exited to a shell, is decided above from
     //     the launch record, and reaches `Screen::Dead` only in a session made before the guard
     //     wrote one (a CLI never found is on that record too, SKEIN-1685);
     //   · a state from a newer mod than this build, and a hook edge of `done`, a person's verdict

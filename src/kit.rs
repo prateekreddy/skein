@@ -2208,6 +2208,77 @@ mod tests {
     /// What would make it fail: `.claude` linked to the store whole, as before (the first
     /// assertion); either settings file, or `memory/`, linked; `skein/` or `skills/` not linked;
     /// the directory not excluded (`git status` lists it).
+    /// **The boot record says what Claude Code will ask before it starts** (SKEIN-1628), read off
+    /// the box's own `~/.claude.json` and `~/.claude/.credentials.json` — the files Claude Code
+    /// decides its trust dialog and its sign-in screen from — so the cockpit reports both without
+    /// reading the screen. What would make it fail: trust read from anything but
+    /// `projects[<tree or a folder above it>].hasTrustDialogAccepted` (the first two starts); a
+    /// credential's refresh-token expiry ignored (`expired`); `hasCompletedOnboarding` ignored
+    /// (`onboarding`); a `~/.claude.json` the kit cannot read taken as a prompt.
+    #[test]
+    fn the_boot_record_says_which_setup_prompt_claude_code_will_show() {
+        if !have_jq() {
+            return skip("no jq here, and the kit reads both files with jq");
+        }
+        let _lock = env_lock();
+        let skein_home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &*skein_home);
+        env.set("SKEIN_FLEET_ROOT", skein_home.join("fleet"));
+        let kit = KitBox::new("claude", None);
+        let said = |kit: &KitBox| {
+            let boot = kit.boot();
+            format!("{} {}", boot["agent_trust"], boot["agent_login"])
+        };
+        let tree = kit.tree.to_string_lossy().into_owned();
+        let config = |onboarded: bool, trusted: &str| {
+            let mut body = serde_json::json!({ "projects": {} });
+            if onboarded {
+                body["hasCompletedOnboarding"] = true.into();
+            }
+            body["projects"][trusted] = serde_json::json!({ "hasTrustDialogAccepted": true });
+            fs::write(kit.home.join(".claude.json"), body.to_string()).unwrap();
+        };
+        let credential = |dies: i64| {
+            fs::create_dir_all(kit.home.join(".claude")).unwrap();
+            fs::write(
+                kit.home.join(".claude/.credentials.json"),
+                serde_json::json!({"claudeAiOauth": {
+                    "accessToken": "a", "refreshToken": "r", "refreshTokenExpiresAt": dies,
+                }})
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        // A box with nothing: Claude Code asks both.
+        kit.start();
+        assert_eq!(said(&kit), r#""asks" "absent""#, "{}", kit.boot());
+
+        // Another folder trusted, a dead login.
+        config(true, "/elsewhere");
+        credential(1);
+        kit.start();
+        assert_eq!(said(&kit), r#""asks" "expired""#, "{}", kit.boot());
+
+        // The tree trusted, a good login, never onboarded: the sign-in screen all the same.
+        config(false, &tree);
+        credential(i64::MAX / 2);
+        kit.start();
+        assert_eq!(said(&kit), r#""accepted" "onboarding""#, "{}", kit.boot());
+
+        // A folder above the tree trusted (trust is inherited), onboarded: nothing to ask.
+        let above = kit.tree.parent().unwrap().to_string_lossy().into_owned();
+        config(true, &above);
+        kit.start();
+        assert_eq!(said(&kit), r#""accepted" "live""#, "{}", kit.boot());
+
+        // A `~/.claude.json` that is not JSON: no verdict either way, never a prompt.
+        fs::write(kit.home.join(".claude.json"), "{ not json").unwrap();
+        kit.start();
+        assert_eq!(said(&kit), r#""unknown" "unknown""#, "{}", kit.boot());
+    }
+
     #[test]
     fn a_repo_with_no_claude_gets_a_directory_of_its_own_with_the_store_linked_in() {
         if !have_jq() {
