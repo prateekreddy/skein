@@ -1,9 +1,12 @@
 // Does the close code skein sends actually REACH a page, or only get written?
 //
-// `panecover.mjs` asserts what the cockpit does with the close code a finished launch carries:
-// `ws.onclose` reads 4001, marks the pane `.ended`, and the reconnect panel stays off the shell's
-// error. Everything there is downstream of the code arriving. This suite is about the arrival, and
-// it exists because the arrival was not reliable (SKEIN-746).
+// `panecover.mjs` asserts what /next does with the close code a finished command carries:
+// `ws.onclose` reads 4001, marks the pane `.ended`, leaves the card off the shell's error and does
+// not try it again (SKEIN-1730). Everything there is downstream of the code arriving. This suite is
+// about the arrival, and it exists because the arrival was not reliable (SKEIN-746). It drives the
+// socket by hand and loads no page, so moving the cockpit to /next changed nothing it measures; the
+// launch it opens is the server's, which the old page used and /next does not, and the close path
+// it exercises (`close_saying`) is the one every attach and refusal ends in too.
 //
 // The constant was `CLOSE_CHILD_ENDED` when this was written and is `CLOSE_NOTHING_TO_RECONNECT`
 // now — the same 4001, widened to carry the refusals too, which is SKEIN-702. Nothing here moved
@@ -55,7 +58,7 @@ const LAUNCH_CMD =
   `(*) exec sleep 300 ;; ` +
   `esac`;
 
-// RFC 6455's private range, agreed with `src/bin/skein-server/terminal.rs` and `src/web/index.html` and
+// RFC 6455's private range, agreed with `src/bin/skein-server/terminal.rs` and `cockpit/src/reconnect.mjs` and
 // spelled here rather than imported because a constant read out of the thing under test is not a
 // check of it.
 const CLOSE_NOTHING_TO_RECONNECT = 4001;
