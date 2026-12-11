@@ -2892,7 +2892,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "const BROWSER_SUITES: [&str; 31] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/browser_suites.rs:805"]
+["tests/browser_suites.rs:810"]
 line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
