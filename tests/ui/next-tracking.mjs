@@ -58,7 +58,7 @@ const FLEET = "skein-next-tracking";
 const BOX = "alpha-main";
 // Only `skein-test-` values: no credential of anybody's.
 const PLANE_TOKEN = "skein-test-plane-token";
-const PROJECT = "https://plane.example/acme/projects/5b00388b-e528-4770-94f5-c0e9dccfcfb5/issues";
+const PROJECT = "https://plane.example.com/acme/projects/5b00388b-e528-4770-94f5-c0e9dccfcfb5/issues";
 
 const root = freshFixture(fixtureRoot(), "skein-next-tracking-ui");
 const home = path.join(root, "home");
@@ -158,7 +158,7 @@ await check("a connection added with its token is saved by the real route, and t
   const fresh = card("");
   await page.locator(`${fresh} [data-field="label"]`).fill("Plane");
   await page.locator(`${fresh} [data-field="token"]`).fill(PLANE_TOKEN);
-  await page.locator(`${fresh} [data-field="gateway_url"]`).fill("https://sync.example.com");
+  await page.locator(`${fresh} [data-field="gateway_url"]`).fill("https://plane.example.com");
   await page.locator(`${fresh} [data-field="gateway_url"]`).press("Enter");
   if (!(await until(async () => ((await server()).connections || []).length === 1))) throw new Error("the server has no connection");
   const s = await server();
@@ -175,9 +175,9 @@ await check("a connection added with its token is saved by the real route, and t
 });
 await check("the URL changed alone keeps the stored token", async () => {
   const before = sent.length;
-  await page.locator(`${card(CONN)} [data-field="gateway_url"]`).fill("https://sync2.example.com");
+  await page.locator(`${card(CONN)} [data-field="gateway_url"]`).fill("https://plane.example.net");
   await page.locator(`${card(CONN)} [data-field="gateway_url"]`).blur();
-  if (!(await until(async () => (await server()).connections[0].gateway_url === "https://sync2.example.com"))) throw new Error("the URL was not saved");
+  if (!(await until(async () => (await server()).connections[0].gateway_url === "https://plane.example.net"))) throw new Error("the URL was not saved");
   const post = sent.slice(before).find(r => r.path === "/api/sync/connections");
   if (!post || "token" in JSON.parse(post.body)) throw new Error(`sent ${post && post.body}`);
   if (!(await server()).connections[0].token_set) throw new Error("the token is gone");
