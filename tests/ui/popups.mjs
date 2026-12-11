@@ -97,6 +97,8 @@ function makeFixture() {
 
 // What /next does not do yet, by check: each was tried, and what was seen is the text. They are
 // said in the run, not run, so this file stays green on what /next does while saying what it lacks.
+// SKEIN-1773 is the item that fixes them; each entry it fixes is taken out of this map, which turns
+// it back into a check.
 const NOT_YET = new Map([
   ["#addrepo stays open when a press inside it is released on the backdrop",
    "closed on a drag out of the dialog: repo-add.js closes on a click whose target is the backdrop, and a drag's click lands there (SKEIN-1246's bug, back)"],
