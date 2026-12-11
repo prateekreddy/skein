@@ -4190,13 +4190,17 @@ async function saveRepoSetting(key, body) {
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
     const rec = await r.json().catch(() => null);
     if (RP.id !== id) return;
-    if (rec && rec.id === id) RP.rec = { ...RP.rec, ...rec };
+    if (rec && rec.id === id) { const { tracking, ...fields } = rec; RP.rec = { ...RP.rec, ...fields }; }
     // The record leaves out an identity it does not have and reading only when it is off, so the
     // merge above would keep the old ones.
     if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
     if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);
     RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
-    RP.said[key] = { text: "Saved.", tone: "ok" };
+    // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
+    // the answer says what became of them: revoked, or not yet and why.
+    const t = rec && rec.tracking;
+    const told = t ? [t.said, ...(t.warnings || [])].filter(Boolean) : [];
+    RP.said[key] = { text: ["Saved.", ...told].join(" "), tone: t && (t.warnings || []).length ? "bad" : "ok" };
   } catch (e) {
     RP.said[key] = { text: `Not saved: ${e.message}`, tone: "bad" };
   }

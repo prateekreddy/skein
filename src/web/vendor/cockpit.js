@@ -4657,9 +4657,11 @@ const REPO_SETTING_WHEN = {
   kinds: "From each box's next start. A running box keeps the caches it started with until it is restarted.",
   identity: "Its boxes push as it from skein's next token refresh, and commit as it from their next start.",
   local_identity: "Its boxes' GitHub tokens change at skein's next token refresh, and who they commit as at each box's next start.",
-  // Both read only when a box is wired up (`tracking::sync_provision_box`, through
-  // `connection_for_box` and the repo's `plane_project`); a change here revokes nothing.
-  sync_connection: "From each box's next wiring. A box already wired keeps the token it has until it is wired again.",
+  // Both read when a box is wired up (`tracking::sync_provision_box`, through `connection_for_box`
+  // and the repo's `plane_project`). A change of connection also revokes, at once, the token each
+  // box that follows the repo holds from the old one (`tracking::retire_tokens_for_repo_change`,
+  // SKEIN-1753); a change of project revokes nothing.
+  sync_connection: "From each box's next wiring. A box already wired has its old token revoked at once, and claims no work until it is wired up again. A box with a connection of its own keeps it.",
   plane_project: "From each box's next wiring: a box's tracker token is bound to the project when it is minted.",
 };
 

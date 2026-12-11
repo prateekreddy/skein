@@ -122,7 +122,12 @@ fn write_repos(repos: &[Repo]) -> Result<(), String> {
     let home = skein_home();
     fs::create_dir_all(&home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
     let bytes = serde_json::to_vec_pretty(repos).map_err(|e| e.to_string())?;
-    write_atomic(&repos_json(), &home, &bytes)
+    write_atomic(&repos_json(), &home, &bytes)?;
+    // And again once it is down: a reader between the drop above and the rename (the board's tick
+    // reads this every second) cached the list as it was, and every reader for the next second was
+    // handed the old list — a repo page's change read back as not made.
+    *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(())
 }
 
 /// Change the repo list: read, apply, write — all under one lock.
@@ -261,12 +266,17 @@ fn repoint_mirror(id: &str) -> Result<(), String> {
 /// Validation happens before anything is written: a half-applied update across two fields is worse
 /// than a refusal. A mistyped Plane project is refused rather than stored, because it would
 /// otherwise surface as a token that authenticates and then 403s on the agent's first write.
+///
+/// **A change of `sync_connection` retires the tokens its boxes hold from the old one**
+/// (SKEIN-1753), before the change is written: a box that follows its repo and was wired at the old
+/// connection held a token that could still claim work there, and nothing revoked it. What became
+/// of them is the second half of the answer ([`crate::tracking::retire_tokens_for_repo_change`]).
 pub fn set_repo_settings(
     id: &str,
     plane_project: Option<&str>,
     sync_connection: Option<&str>,
     review_queue: Option<bool>,
-) -> Result<Repo, String> {
+) -> Result<(Repo, crate::tracking::TokensRetired), String> {
     if let Some(project) = plane_project.map(str::trim) {
         if !project.is_empty() && plane_project_id(project).is_none() {
             return Err(
@@ -281,7 +291,18 @@ pub fn set_repo_settings(
             return Err(format!("no work-tracking connection called {conn:?}"));
         }
     }
-    update_repos(|repos| {
+    let mut retired = crate::tracking::TokensRetired::default();
+    if let Some(conn) = sync_connection.map(str::trim) {
+        let before = load_repos()
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("no repo with id {id:?}"))?
+            .sync_connection;
+        if before.trim() != conn {
+            retired = crate::tracking::retire_tokens_for_repo_change(id, conn)?;
+        }
+    }
+    let repo = update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
@@ -296,7 +317,8 @@ pub fn set_repo_settings(
             repo.review_queue = v;
         }
         Ok(repo.clone())
-    })
+    })?;
+    Ok((repo, retired))
 }
 
 /// Set the branch a new box of this repo starts from ([`Repo::base_branch`]). Empty clears it,
