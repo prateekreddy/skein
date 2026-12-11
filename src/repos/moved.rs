@@ -1,0 +1,613 @@
+//! What follows a repo's move once the copy on the other machine is checked
+//! (`docs/designs/move-a-repo.md` §6 and "Never running on both"): the machine it left records the
+//! arrival, the machine it reached starts it, and the copy left behind is brought back or deleted
+//! only when the person says so.
+//!
+//! **The order is the whole safety argument.** There is no lock shared by two skeins, so the repo
+//! runs on one machine at a time because each step waits for the one before it:
+//!
+//! 1. the target imports the repo archived and checks it (`volume::receive_repo`), and ends by
+//!    naming [`arrival_code`];
+//! 2. the source accepts only that code ([`confirm_arrival`]), records the move as arrived, which
+//!    it can no longer call off by unarchiving ([`set_archived`]), and answers with
+//!    [`arrived_code`];
+//! 3. the target accepts only that answer ([`finish_arrival`]), and only then unarchives the repo
+//!    and starts the boxes that were running when the move began.
+//!
+//! By file, and while the machines cannot reach each other, the person carries the two codes. The
+//! link between paired machines carries the same two codes itself when it is built.
+
+use super::*;
+use crate::util::Sha256;
+
+/// How many hex characters of a code the person types: 64 bits, which no guess reaches.
+const CODE_LEN: usize = 16;
+
+fn code(text: &str) -> String {
+    text.trim().to_ascii_lowercase()
+}
+
+/// **The code the target's check ends with**, which the machine that packed the bundle accepts
+/// ([`confirm_arrival`]): the start of the bundle's id ([`Move::bundle`]). Only a machine that
+/// holds the bundle has it to show.
+pub fn arrival_code(bundle: &str) -> String {
+    bundle.chars().take(CODE_LEN).collect()
+}
+
+/// **The code the source answers with once it has recorded the arrival**, which the target accepts
+/// ([`finish_arrival`]). Derived from the whole bundle id under a label, so it is not the arrival
+/// code nor anything a person could make from it, and both machines compute the same one.
+pub fn arrived_code(bundle: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"skein: a moved repo arrived and is recorded where it left\0");
+    hasher.update(bundle.as_bytes());
+    hasher
+        .finish()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+        .chars()
+        .take(CODE_LEN)
+        .collect()
+}
+
+/// The day a move began, as a sentence says it.
+fn on_day(at: &str) -> String {
+    match at.get(..10) {
+        Some(day) => format!(" on {day}"),
+        None => String::new(),
+    }
+}
+
+/// Where a move went, as "skein cannot see …" says it.
+fn where_it_went(to: &MoveTo) -> String {
+    match to {
+        MoveTo::Machine(name) => name.clone(),
+        MoveTo::File(_) => "the machine the file went to".to_string(),
+    }
+}
+
+/// **Why repo `repo` must not be unarchived by hand**, if it must not ([`set_archived`]): the copy
+/// left behind by a move that arrived, or a repo moved here whose arrival is not recorded where it
+/// left.
+pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
+    let id = &repo.id;
+    if let Some(gone) = repo.moving.as_ref().filter(|m| m.arrived) {
+        return Some(format!(
+            "{id} was moved to {}{}, so it is not unarchived here: it may be running there. \
+             `skein bring-back {id}` brings this copy back, and `skein delete-copy {id}` deletes \
+             it.",
+            move_to_text(&gone.to),
+            on_day(&gone.at)
+        ));
+    }
+    if let Some(arrival) = &repo.arrival {
+        return Some(format!(
+            "{id} was moved here, and the machine it left has not recorded that yet, so it is not \
+             unarchived: that machine could still call the move off and run it there. On that \
+             machine run `skein repo-arrived {id} {}`; it answers with a code, and `skein unarchive \
+             {id} --arrived <that code>` here starts it.",
+            arrival_code(&arrival.bundle)
+        ));
+    }
+    None
+}
+
+/// **Record on the machine a repo left that its move arrived** (design §6), given the code the
+/// target's check ended with. Answers the code the target needs to start the repo.
+///
+/// Refused, with nothing changed, for a repo that is not moving from here, one whose pack never
+/// finished, and a code that is not its bundle's. Asked again with the same code it answers the same,
+/// so a person who lost the answer can ask for it again.
+pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
+    update_repos(|repos| {
+        let repo = repos
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("no repo with id {id:?}. Nothing was changed."))?;
+        let Some(moving) = repo.moving.as_mut() else {
+            return Err(format!(
+                "{id} is not being moved from here, so there is no arrival to record. Nothing was \
+                 changed."
+            ));
+        };
+        if moving.bundle.is_empty() {
+            return Err(format!(
+                "{id}'s move was never packed here, so no copy of it can have arrived anywhere. \
+                 Nothing was changed."
+            ));
+        }
+        if code(given) != arrival_code(&moving.bundle) {
+            return Err(format!(
+                "{:?} is not the code of {id}'s move, so the arrival was not recorded. The import \
+                 on the other machine ends with the code to give here. Nothing was changed.",
+                given.trim()
+            ));
+        }
+        moving.arrived = true;
+        repo.archived = true;
+        Ok(arrived_code(&moving.bundle))
+    })
+}
+
+/// What starting a repo that arrived did: the record as it now stands, the boxes started, and the
+/// ones that would not.
+#[derive(Debug, Clone, Serialize)]
+pub struct Arrived {
+    pub repo: Repo,
+    pub started: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// **Start a repo moved here, once the machine it left has recorded the arrival** (design §6):
+/// given that machine's answer ([`arrived_code`]), unarchive it and start the boxes that were
+/// running there when the move began, and no others (owner, 2026-12-11).
+///
+/// `start` starts one box as `skein start` does, passed in because starting is the fleet's. The
+/// record is written before any box starts, so a box that will not start does not leave the repo
+/// archived: it is named in the warnings, stopped, for the person to start.
+pub fn finish_arrival(
+    id: &str,
+    given: &str,
+    mut start: impl FnMut(&str) -> Result<(), String>,
+) -> Result<Arrived, String> {
+    let (repo, to_start) = update_repos(|repos| {
+        let repo = repos
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("no repo with id {id:?}. Nothing was changed."))?;
+        let Some(arrival) = repo.arrival.clone() else {
+            return Err(format!(
+                "{id} has no arrival waiting here: it was not moved here, or it has already \
+                 started. `skein unarchive {id}` unarchives it. Nothing was changed."
+            ));
+        };
+        if code(given) != arrived_code(&arrival.bundle) {
+            return Err(format!(
+                "{:?} is not the answer for {id}'s move, so it was not started. On the machine it \
+                 left, `skein repo-arrived {id} {}` gives the answer. Nothing was changed.",
+                given.trim(),
+                arrival_code(&arrival.bundle)
+            ));
+        }
+        repo.arrival = None;
+        repo.archived = false;
+        Ok((repo.clone(), arrival.start))
+    })?;
+    let mut started = Vec::new();
+    let mut warnings = Vec::new();
+    for name in &to_start {
+        match start(name) {
+            Ok(()) => started.push(name.clone()),
+            Err(why) => warnings.push(format!(
+                "{name} was running when the move began and did not start here ({why}); start it \
+                 when you want it"
+            )),
+        }
+    }
+    Ok(Arrived {
+        repo,
+        started,
+        warnings,
+    })
+}
+
+/// The move of repo `id` from here, when it has arrived, or why there is none.
+fn arrived_move(id: &str) -> Result<(Repo, Move), String> {
+    let repo = load_repos()
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| format!("no repo with id {id:?}. Nothing was changed."))?;
+    match repo.moving.clone() {
+        Some(gone) if gone.arrived => Ok((repo, gone)),
+        Some(_) => Err(format!(
+            "{id} is still moving, not moved: the other machine has not confirmed it. `skein \
+             unarchive {id}` calls the move off. Nothing was changed."
+        )),
+        None => Err(format!(
+            "{id} was not moved from here. Nothing was changed."
+        )),
+    }
+}
+
+/// **Bring back the copy a move left here** (design, "Never running on both"): the repo runs here
+/// again, its boxes stopped until started.
+///
+/// The machine it went to cannot be asked yet, so this is always the case the design leaves to the
+/// person: `typed` must be the repo's id, given again, after the warning that both machines will
+/// work on it if it runs there too. Taking over is never automatic.
+pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {
+    let (_, gone) = arrived_move(id)?;
+    if typed.map(str::trim) != Some(id) {
+        return Err(format!(
+            "skein cannot see {}. If {id} runs there, both machines will work on it. `skein \
+             bring-back {id} --confirm {id}` brings it back here anyway; what was done there since \
+             the move{} is not here. Nothing was changed.",
+            where_it_went(&gone.to),
+            on_day(&gone.at)
+        ));
+    }
+    update_repos(|repos| {
+        let repo = repos
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+        repo.moving = None;
+        repo.archived = false;
+        Ok(repo.clone())
+    })
+}
+
+/// The bytes under `path`, not following links.
+fn size_of(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    fs::read_dir(path)
+        .map(|entries| entries.flatten().map(|entry| size_of(&entry.path())).sum())
+        .unwrap_or(0)
+}
+
+/// **What deleting the copy of repo `id` left here removes, with the size of each** (design, "On
+/// the source, afterwards"): the repo's directory (mirror, store, shared folder, a master copy), its
+/// rules and memory history, and each of `boxes` with its checkout, home and state. Only for a move
+/// that has arrived.
+pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)>, String> {
+    arrived_move(id)?;
+    let home = skein_home();
+    let fleet = PathBuf::from(fleet_root());
+    let mut paths = vec![
+        home.join("repos").join(id),
+        home.join("rules").join(format!("{id}.jsonl")),
+        home.join("memory-history").join(id),
+    ];
+    for key in boxes {
+        paths.push(fleet.join(key));
+        paths.push(home.join("boxes").join(key));
+        paths.push(home.join("declared").join(key));
+        paths.push(home.join("places").join(format!("{key}.json")));
+    }
+    Ok(paths
+        .into_iter()
+        .filter(|p| fs::symlink_metadata(p).is_ok())
+        .map(|p| {
+            let size = size_of(&p);
+            (p, size)
+        })
+        .collect())
+}
+
+/// A size as the deletion's list says it.
+fn sized(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{} KB", b.div_ceil(1 << 10)),
+        b => format!("{b} bytes"),
+    }
+}
+
+/// What deleting the copy left behind did.
+#[derive(Debug, Clone, Serialize)]
+pub struct DeletedCopy {
+    pub repo: Repo,
+    pub removed: Vec<(PathBuf, u64)>,
+    pub warnings: Vec<String>,
+}
+
+/// **Delete the copy a move left here** (design, "On the source, afterwards"): destructive, and
+/// never driven by itself, only by `typed`, the repo's id given again after the list of what goes.
+///
+/// Each of `boxes` goes first through `destroy`, as a box's own Delete does (`sandbox::destroy_box`,
+/// passed in because `sandbox` depends on this module), and the first that will not go stops it
+/// with nothing else removed. Then the files of [`copy_left_behind`], and the repo's row last, so
+/// a deletion that stops partway is listed again and finished by asking again. The copy on the
+/// machine it went to is not touched.
+pub fn delete_copy(
+    id: &str,
+    boxes: &[String],
+    typed: Option<&str>,
+    mut destroy: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<DeletedCopy, String> {
+    let (_, gone) = arrived_move(id)?;
+    let listed = copy_left_behind(id, boxes)?;
+    if typed.map(str::trim) != Some(id) {
+        let total: u64 = listed.iter().map(|(_, size)| size).sum();
+        let lines: Vec<String> = listed
+            .iter()
+            .map(|(path, size)| format!("  {} ({})", path.display(), sized(*size)))
+            .collect();
+        return Err(format!(
+            "Deleting the copy of {id} left here removes, for good:\n{}\n{} in all. {id} on {} is \
+             not touched. `skein delete-copy {id} --confirm {id}` deletes it. Nothing was changed.",
+            lines.join("\n"),
+            sized(total),
+            move_to_text(&gone.to)
+        ));
+    }
+    let mut warnings = Vec::new();
+    for name in boxes {
+        match destroy(name) {
+            Ok(None) => {}
+            Ok(Some(warning)) => warnings.push(format!("{name} is deleted, but {warning}")),
+            Err(why) => {
+                return Err(format!(
+                    "{name} could not be deleted ({why}), so nothing else of {id} was. Ask again \
+                     once it can be."
+                ))
+            }
+        }
+    }
+    for (path, _) in &listed {
+        let removed = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+            Ok(_) => fs::remove_file(path),
+            Err(_) => Ok(()),
+        };
+        if let Err(e) = removed {
+            return Err(format!(
+                "{} could not be removed ({e}), so {id} stays listed here. Ask again to finish.",
+                path.display()
+            ));
+        }
+    }
+    let repo = remove_repo(id)?;
+    Ok(DeletedCopy {
+        repo,
+        removed: listed,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{env_lock, env_pins, tempdir};
+
+    const BUNDLE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn moving(arrived: bool) -> Move {
+        Move {
+            to: MoveTo::Machine("mac-studio".into()),
+            at: "2026-12-11T10:00:00Z".into(),
+            running: Vec::new(),
+            bundle: BUNDLE.into(),
+            arrived,
+        }
+    }
+
+    fn one(repo: Repo) {
+        save_repos(&[Repo {
+            id: "acme".into(),
+            source: "https://example.com/acme.git".into(),
+            store: "/s".into(),
+            ..repo
+        }])
+        .unwrap();
+    }
+
+    /// **The two codes differ, are fixed by the bundle, and neither is made from the other.**
+    ///
+    /// What fails it: the answer being the arrival code (a person could start the target with the
+    /// code it showed them), or either depending on anything but the bundle.
+    #[test]
+    fn the_two_codes_are_the_bundles_and_differ() {
+        assert_eq!(arrival_code(BUNDLE), "0123456789abcdef");
+        assert_eq!(arrived_code(BUNDLE).len(), 16);
+        assert_eq!(arrived_code(BUNDLE), arrived_code(BUNDLE));
+        assert_ne!(arrived_code(BUNDLE), arrival_code(BUNDLE));
+        assert_ne!(
+            arrived_code(BUNDLE),
+            arrived_code(&BUNDLE.replace('0', "1"))
+        );
+    }
+
+    /// **The source records the arrival only with its bundle's code, and then refuses to unarchive
+    /// the copy left behind.**
+    ///
+    /// What fails it: [`confirm_arrival`] taking any code, or none for a move never packed; the
+    /// arrival not written; [`set_archived`] unarchiving an arrived move (the copy runs here while
+    /// the repo runs there), or refusing to call off one that has not arrived.
+    #[test]
+    fn the_source_records_the_arrival_only_with_its_code() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        one(Repo {
+            archived: true,
+            moving: Some(Move {
+                bundle: String::new(),
+                ..moving(false)
+            }),
+            ..Default::default()
+        });
+        let never = confirm_arrival("acme", "0123456789abcdef").unwrap_err();
+        assert!(never.contains("never packed"), "{never}");
+
+        one(Repo {
+            archived: true,
+            moving: Some(moving(false)),
+            ..Default::default()
+        });
+        let wrong = confirm_arrival("acme", "fedcba9876543210").unwrap_err();
+        assert!(wrong.contains("not the code"), "{wrong}");
+        assert!(!load_repos()[0].moving.as_ref().unwrap().arrived);
+
+        let answer = confirm_arrival("acme", " 0123456789ABCDEF ").expect("its own code refused");
+        assert_eq!(answer, arrived_code(BUNDLE));
+        assert!(load_repos()[0].moving.as_ref().unwrap().arrived);
+        assert_eq!(confirm_arrival("acme", "0123456789abcdef").unwrap(), answer);
+
+        let refused = set_archived("acme", false).unwrap_err();
+        assert!(
+            refused.contains("was moved to mac-studio on 2026-12-11")
+                && refused.contains("skein bring-back acme"),
+            "{refused}"
+        );
+        assert!(load_repos()[0].archived);
+
+        one(Repo {
+            archived: true,
+            moving: Some(moving(false)),
+            ..Default::default()
+        });
+        let back = set_archived("acme", false).expect("a move not arrived was not called off");
+        assert!(!back.archived && back.moving.is_none());
+    }
+
+    /// **A repo moved here is not unarchived by hand, and starts only with the source's answer,
+    /// and then only the boxes that were running when the move began.**
+    ///
+    /// What fails it: [`set_archived`] unarchiving a repo with an arrival waiting; [`finish_arrival`]
+    /// taking the arrival code or any code; the record left archived or with its arrival; a box
+    /// started that was not running there; a box that will not start undoing the rest.
+    #[test]
+    fn a_repo_moved_here_starts_only_with_the_answer_and_only_its_running_boxes() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        one(Repo {
+            archived: true,
+            arrival: Some(Arrival {
+                bundle: BUNDLE.into(),
+                checked_at: String::new(),
+                start: vec!["acme-one".into(), "acme-three".into()],
+            }),
+            ..Default::default()
+        });
+        let by_hand = set_archived("acme", false).unwrap_err();
+        assert!(
+            by_hand.contains("has not recorded that yet")
+                && by_hand.contains("skein repo-arrived acme 0123456789abcdef"),
+            "{by_hand}"
+        );
+        assert!(load_repos()[0].archived);
+
+        let mut asked = Vec::new();
+        let shown = finish_arrival("acme", &arrival_code(BUNDLE), |n| {
+            asked.push(n.to_string());
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(shown.contains("not the answer"), "{shown}");
+        assert!(asked.is_empty() && load_repos()[0].archived);
+
+        let done = finish_arrival("acme", &arrived_code(BUNDLE), |n| {
+            asked.push(n.to_string());
+            if n == "acme-three" {
+                Err("no room".into())
+            } else {
+                Ok(())
+            }
+        })
+        .expect("the answer was refused");
+        assert_eq!(asked, ["acme-one", "acme-three"]);
+        assert_eq!(done.started, ["acme-one"]);
+        assert!(done.warnings[0].contains("acme-three") && done.warnings[0].contains("no room"));
+        let row = &load_repos()[0];
+        assert!(!row.archived && row.arrival.is_none(), "{row:?}");
+    }
+
+    /// **The copy left behind comes back only when its name is given again after the warning, and
+    /// only for a move that arrived.**
+    ///
+    /// What fails it: [`bring_back`] going ahead with no name or a wrong one, saying nothing of both
+    /// machines working on it, bringing back a move that has not arrived, or leaving the record.
+    #[test]
+    fn the_copy_left_behind_comes_back_only_by_its_name() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        one(Repo {
+            archived: true,
+            moving: Some(moving(false)),
+            ..Default::default()
+        });
+        assert!(bring_back("acme", Some("acme"))
+            .unwrap_err()
+            .contains("still moving"));
+
+        one(Repo {
+            archived: true,
+            moving: Some(moving(true)),
+            ..Default::default()
+        });
+        for typed in [None, Some("acm")] {
+            let why = bring_back("acme", typed).unwrap_err();
+            assert!(
+                why.contains("skein cannot see mac-studio")
+                    && why.contains("both machines will work on it"),
+                "{why}"
+            );
+            assert!(load_repos()[0].archived);
+        }
+        let back = bring_back("acme", Some("acme")).expect("its name was refused");
+        assert!(!back.archived && back.moving.is_none());
+    }
+
+    /// **Deleting the copy lists what goes and its size, deletes only with the name given again,
+    /// stops at a box that will not go, and takes the row last.**
+    ///
+    /// What fails it: [`delete_copy`] removing anything without the name; the list leaving out a
+    /// path or its size; a box that will not go not stopping it; the row removed before the files,
+    /// or another repo's files touched.
+    #[test]
+    fn deleting_the_copy_lists_it_and_takes_the_name() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        one(Repo {
+            archived: true,
+            moving: Some(moving(true)),
+            ..Default::default()
+        });
+        let write = |p: PathBuf, n: usize| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x".repeat(n)).unwrap();
+        };
+        write(home.join("repos/acme/mirror/HEAD"), 2048);
+        write(home.join("rules/acme.jsonl"), 10);
+        write(home.join("boxes/acme-one/rules.jsonl"), 10);
+        write(fleet.join("acme-one/tree/f"), 10);
+        write(home.join("repos/acme-api/mirror/HEAD"), 10);
+        let boxes = vec!["acme-one".to_string()];
+
+        let listed = delete_copy("acme", &boxes, None, |_| Ok(None)).unwrap_err();
+        assert!(
+            listed.contains(&format!("{} (3 KB)", home.join("repos/acme").display()))
+                && listed.contains(&fleet.join("acme-one").display().to_string())
+                && listed.contains("on mac-studio is not touched"),
+            "{listed}"
+        );
+        assert!(home.join("repos/acme").exists());
+
+        let stayed = delete_copy("acme", &boxes, Some("acme"), |_| Err("busy".into())).unwrap_err();
+        assert!(
+            stayed.contains("acme-one could not be deleted (busy)"),
+            "{stayed}"
+        );
+        assert!(home.join("repos/acme").exists() && load_repos().len() == 1);
+
+        let done = delete_copy("acme", &boxes, Some("acme"), |_| Ok(None)).expect("deleted");
+        assert_eq!(done.removed.len(), 4);
+        for gone in [
+            home.join("repos/acme"),
+            home.join("rules/acme.jsonl"),
+            home.join("boxes/acme-one"),
+            fleet.join("acme-one"),
+        ] {
+            assert!(!gone.exists(), "{} stayed", gone.display());
+        }
+        assert!(home.join("repos/acme-api/mirror/HEAD").exists());
+        assert!(load_repos().is_empty());
+    }
+}

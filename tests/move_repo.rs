@@ -102,6 +102,15 @@ impl Fixture {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// A command on the machine the repo left, once the other machine has taken the fleet path.
+    fn at_source(&self, args: &[&str]) -> Output {
+        self.skein_at(&self.from, &self.base.join("fleet-left-behind"), args)
+    }
+
+    fn at_target(&self, args: &[&str]) -> Output {
+        self.skein_at(&self.to, &self.fleet, args)
+    }
+
     fn rows(&self, home: &Path) -> Vec<serde_json::Value> {
         serde_json::from_str(&fs::read_to_string(home.join("repos.json")).unwrap()).unwrap()
     }
@@ -147,10 +156,6 @@ fn fixture(tag: &str) -> Option<Fixture> {
     );
     write(&from.join("repos/web/store/memory/fact.md"), "remembered\n");
     write(
-        &from.join("repos/web/mirror/HEAD"),
-        "ref: refs/heads/main\n",
-    );
-    write(
         &from.join("repos/web/store/cache/cargo/registry/blob"),
         "rebuilds\n",
     );
@@ -170,6 +175,13 @@ fn fixture(tag: &str) -> Option<Fixture> {
         &["worktree", "add", "-q", ".worktrees/lane", "-b", "lane"],
     );
     write(&tree.join(".worktrees/lane/unpushed.txt"), "lane work\n");
+    // The repo's mirror, a real one, which the box cloned from: `local` names it by the path it has
+    // under this home, as `fleet::checkout::clone_script` writes it.
+    let mirror = from.join("repos/web/mirror");
+    fs::create_dir_all(&mirror).unwrap();
+    git_in(&mirror, &["init", "-q", "--bare", "-b", "main"]);
+    git_in(&tree, &["push", "-q", mirror.to_str().unwrap(), "main"]);
+    git_in(&tree, &["remote", "add", "local", mirror.to_str().unwrap()]);
     write(&tree.join("src.txt"), "uncommitted\n");
     write(&fleet.join("web-one/home/.cache/pip/blob"), "rebuilds\n");
     write(&fleet.join("web-one").join("home/.git-credentials"), SECRET);
@@ -539,4 +551,317 @@ fn a_cut_file_registers_nothing_and_the_whole_file_finishes_it() {
     let again = fx.receive_from(&fx.bundle());
     assert!(!again.status.success());
     assert!(String::from_utf8_lossy(&again.stderr).contains("already imported"));
+}
+
+fn said(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The code on the line of `text` that starts with `command`.
+fn code_after(text: &str, command: &str) -> String {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix(command))
+        .unwrap_or_else(|| panic!("no `{command}` in: {text}"))
+        .trim()
+        .to_string()
+}
+
+/// **The target checks the copy (git fsck, branch heads) before it registers it, and the repo
+/// starts there only after the machine it left has recorded the arrival, which that machine then
+/// will not unarchive** (`docs/designs/move-a-repo.md` §6, "Never running on both").
+///
+/// What fails it: the import not running the check or not saying it; the row landing with no
+/// arrival waiting (the target unarchives by hand, before the source knows); the source taking a
+/// wrong code, or unarchiving after the arrival (the repo runs on both); the target starting on
+/// the code it showed rather than the source's answer.
+#[test]
+fn the_target_checks_the_copy_and_starts_only_once_the_source_has_recorded_it() {
+    let Some(fx) = fixture("check") else { return };
+    fx.send();
+    let packed = fx.rows(&fx.from);
+    let bundle = packed[0]["moving"]["bundle"].as_str().unwrap_or_default();
+    assert_eq!(
+        bundle.len(),
+        64,
+        "the bundle's id is not beside the move: {packed:?}"
+    );
+    fx.become_the_other_machine();
+    let report = fx.receive();
+    assert!(
+        report.contains("git fsck of its mirror found nothing wrong")
+            && report.contains("the 2 branch head(s) of its boxes are as they were packed"),
+        "{report}"
+    );
+    let code = code_after(&report, "skein repo-arrived web ");
+    assert_eq!(code, bundle[..16]);
+    let row = &fx.rows(&fx.to)[0];
+    assert_eq!(row["archived"], true);
+    assert_eq!(row["arrival"]["bundle"], bundle, "{row}");
+
+    let by_hand = fx.at_target(&["unarchive", "web"]);
+    assert!(
+        !by_hand.status.success(),
+        "unarchived before the source knew"
+    );
+    assert!(
+        said(&by_hand).contains("has not recorded that yet"),
+        "{}",
+        said(&by_hand)
+    );
+    let early = fx.at_target(&["unarchive", "web", "--arrived", &code]);
+    assert!(!early.status.success(), "started on its own code");
+    assert_eq!(fx.rows(&fx.to)[0]["archived"], true);
+
+    let wrong = fx.at_source(&["repo-arrived", "web", "0000000000000000"]);
+    assert!(!wrong.status.success(), "a wrong code recorded the arrival");
+    assert!(fx.rows(&fx.from)[0]["moving"].get("arrived").is_none());
+    let recorded = fx.at_source(&["repo-arrived", "web", &code]);
+    assert!(recorded.status.success(), "{}", said(&recorded));
+    let answer = code_after(&said(&recorded), "skein unarchive web --arrived ");
+    assert_eq!(fx.rows(&fx.from)[0]["moving"]["arrived"], true);
+    let behind = fx.at_source(&["unarchive", "web"]);
+    assert!(
+        !behind.status.success(),
+        "the copy left behind was unarchived"
+    );
+    assert!(said(&behind).contains("was moved to"), "{}", said(&behind));
+    assert_eq!(fx.rows(&fx.from)[0]["archived"], true);
+
+    let started = fx.at_target(&["unarchive", "web", "--arrived", &answer]);
+    assert!(started.status.success(), "{}", said(&started));
+    let row = &fx.rows(&fx.to)[0];
+    assert!(
+        row.get("archived").is_none() && row.get("arrival").is_none(),
+        "{row}"
+    );
+}
+
+/// **A copy whose branch heads are not what was packed, or whose mirror git fsck finds damaged,
+/// is not registered.**
+///
+/// What fails it: the heads not compared (a manifest that says otherwise is imported), or the
+/// mirror not checked (a damaged mirror is registered and every box cloned from it fails).
+#[test]
+fn a_copy_that_does_not_check_out_is_not_registered() {
+    let Some(fx) = fixture("heads") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+    let raw = fs::read(fx.bundle()).unwrap();
+    let file = fx.base.join("out/heads.bundle");
+    fs::write(
+        &file,
+        with_manifest(&raw, |m| {
+            m["repo"]["heads"]["web-one"]["refs/heads/lane"] = "f".repeat(40).into();
+        }),
+    )
+    .unwrap();
+    let out = fx.receive_from(&file);
+    assert!(
+        !out.status.success(),
+        "a copy with another head was imported"
+    );
+    assert!(
+        said(&out).contains("did not check out here")
+            && said(&out).contains("web-one's branch lane"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(fx.rows(&fx.to).len(), 0);
+
+    let Some(fx) = fixture("fsck") else { return };
+    let objects = fx.from.join("repos/web/mirror/objects");
+    let loose = fs::read_dir(&objects)
+        .unwrap()
+        .flatten()
+        .find(|d| d.file_name().len() == 2)
+        .unwrap()
+        .path();
+    let object = fs::read_dir(&loose)
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let mut perms = fs::metadata(&object).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(&object, perms).unwrap();
+    fs::write(&object, b"not a git object").unwrap();
+    fx.send();
+    fx.become_the_other_machine();
+    let out = fx.receive_from(&fx.bundle());
+    assert!(!out.status.success(), "a damaged mirror was imported");
+    assert!(
+        said(&out).contains("git fsck found its mirror damaged"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(fx.rows(&fx.to).len(), 0);
+}
+
+/// The fixture moved, checked and recorded on both sides: what stands after the source's
+/// `repo-arrived`.
+fn moved_and_recorded(fx: &Fixture) {
+    fx.send();
+    fx.become_the_other_machine();
+    let report = fx.receive();
+    let code = code_after(&report, "skein repo-arrived web ");
+    let out = fx.at_source(&["repo-arrived", "web", &code]);
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+/// **The copy left behind comes back, or is deleted, only when its name is given again, and the
+/// deletion lists what goes first and touches nothing of another repo.**
+///
+/// What fails it: `bring-back` or `delete-copy` acting with no `--confirm`; the deletion's list
+/// leaving out the repo's directory or the box; a path of the copy left on disk, or its row; any
+/// file of `web-api` removed.
+#[test]
+fn the_copy_left_behind_comes_back_or_goes_only_by_its_name() {
+    let Some(fx) = fixture("back") else { return };
+    moved_and_recorded(&fx);
+    let asked = fx.at_source(&["bring-back", "web"]);
+    assert!(!asked.status.success());
+    assert!(
+        said(&asked).contains("both machines will work on it"),
+        "{}",
+        said(&asked)
+    );
+    let back = fx.at_source(&["bring-back", "web", "--confirm", "web"]);
+    assert!(back.status.success(), "{}", said(&back));
+    let row = fx
+        .rows(&fx.from)
+        .into_iter()
+        .find(|r| r["id"] == "web")
+        .unwrap();
+    assert!(
+        row.get("archived").is_none() && row.get("moving").is_none(),
+        "{row}"
+    );
+
+    let Some(fx) = fixture("delete") else { return };
+    moved_and_recorded(&fx);
+    let left = fx.base.join("fleet-left-behind");
+    let listed = fx.at_source(&["delete-copy", "web"]);
+    assert!(!listed.status.success());
+    let text = said(&listed);
+    assert!(
+        text.contains(&fx.from.join("repos/web").display().to_string())
+            && text.contains(&left.join("web-one").display().to_string())
+            && text.contains("in all"),
+        "{text}"
+    );
+    assert!(fx.from.join("repos/web").exists() && left.join("web-one").exists());
+
+    let gone = fx.at_source(&["delete-copy", "web", "--confirm", "web"]);
+    assert!(gone.status.success(), "{}", said(&gone));
+    for path in [
+        fx.from.join("repos/web"),
+        fx.from.join("rules/web.jsonl"),
+        fx.from.join("memory-history/web"),
+        fx.from.join("boxes/web-one"),
+        fx.from.join("declared/web-one"),
+        left.join("web-one"),
+    ] {
+        assert!(!path.exists(), "{} stayed", path.display());
+    }
+    let ids: Vec<String> = fx
+        .rows(&fx.from)
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ["web-api"]);
+    for rel in [
+        "repos/web-api/mirror/HEAD",
+        "rules/web-api.jsonl",
+        "boxes/web-api-two/rules.jsonl",
+    ] {
+        assert!(fx.from.join(rel).exists(), "{rel} of the other repo went");
+    }
+    assert!(left.join("web-api-two/tree/file.txt").exists());
+    assert!(
+        fx.fleet.join("web-one/tree/src.txt").exists(),
+        "the moved copy was touched"
+    );
+}
+
+/// **A machine-only repo moved to a machine whose skein home is at another path pushes from its
+/// boxes to the master copy there** (SKEIN-1755): the import rewrites each box's `origin` (the
+/// master copy) and `local` (the mirror), and the mirror's own `origin`, for this home.
+///
+/// What fails it: the remotes left naming the home it left, which is gone here, so the push
+/// fails; or rewritten only in the box and not the mirror, whose fetch then fails.
+#[test]
+fn a_machine_only_repos_boxes_push_to_the_master_copy_in_the_new_home() {
+    let Some(fx) = fixture("local") else { return };
+    let rows = vec![
+        serde_json::json!({
+            "id": "web",
+            "source": "",
+            "machine_only": true,
+            "store": fx.from.join("repos/web/store/data").to_string_lossy(),
+        }),
+        repo_row(&fx.from, "web-api"),
+    ];
+    write(
+        &fx.from.join("repos.json"),
+        &serde_json::to_string(&rows).unwrap(),
+    );
+    let master = fx.from.join("repos/web/master");
+    fs::create_dir_all(&master).unwrap();
+    git_in(&master, &["init", "-q", "--bare", "-b", "main"]);
+    let tree = fx.fleet.join("web-one/tree");
+    git_in(
+        &tree,
+        &["remote", "add", "origin", master.to_str().unwrap()],
+    );
+    git_in(&tree, &["push", "-q", "origin", "main"]);
+    let mirror = fx.from.join("repos/web/mirror");
+    git_in(
+        &mirror,
+        &["remote", "add", "origin", master.to_str().unwrap()],
+    );
+
+    fx.send();
+    fx.become_the_other_machine();
+    // The home it left is not on this machine.
+    fs::rename(&fx.from, fx.base.join("from-elsewhere")).unwrap();
+    fx.receive();
+
+    let here = |part: &str| {
+        fx.to
+            .join("repos/web")
+            .join(part)
+            .to_string_lossy()
+            .into_owned()
+    };
+    assert_eq!(
+        git_in(&tree, &["remote", "get-url", "origin"]).trim(),
+        here("master")
+    );
+    assert_eq!(
+        git_in(&tree, &["remote", "get-url", "local"]).trim(),
+        here("mirror")
+    );
+    let mirror = fx.to.join("repos/web/mirror");
+    assert_eq!(
+        git_in(&mirror, &["remote", "get-url", "origin"]).trim(),
+        here("master")
+    );
+
+    write(&tree.join("after.txt"), "made after the move\n");
+    git_in(&tree, &["add", "after.txt"]);
+    git_in(&tree, &["commit", "-qm", "after the move"]);
+    git_in(&tree, &["push", "-q", "origin", "main"]);
+    let master = fx.to.join("repos/web/master");
+    assert!(git_in(&master, &["log", "--oneline", "main"]).contains("after the move"));
+    git_in(
+        &mirror,
+        &["fetch", "-q", "origin", "+refs/heads/*:refs/heads/*"],
+    );
+    git_in(&tree, &["fetch", "-q", "local"]);
 }

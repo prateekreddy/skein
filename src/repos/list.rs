@@ -557,6 +557,8 @@ pub fn archive_for_move(
                 repo.moving = Some(Move {
                     to,
                     at: chrono::Utc::now().to_rfc3339(),
+                    running: running.to_vec(),
+                    bundle: String::new(),
                     arrived: false,
                 })
             }
@@ -612,14 +614,24 @@ fn stop_and_disarm(
 /// archiving left them, and each starts when somebody starts it.
 ///
 /// Unarchiving also calls off a move that has not arrived ([`Repo::moving`]): the repo runs here
-/// again, which is what the move's Cancel means (design, "Failure cases"). One that has arrived is
-/// left as it is, since the repo now runs on the other machine.
+/// again, which is what the move's Cancel means (design, "Failure cases").
+///
+/// **Two archived repos are not unarchived here** (design, "Never running on both"): the copy left
+/// behind by a move that has arrived, which may be running on the other machine and comes back
+/// only through [`bring_back`]; and a repo moved here whose arrival the machine it left has not
+/// recorded, which that machine could still call off and run, and which starts only through
+/// [`finish_arrival`].
 pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
     update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or_else(|| format!("no repo with id {id:?}"))?;
+        if !on {
+            if let Some(why) = unarchive_refused(repo) {
+                return Err(why);
+            }
+        }
         repo.archived = on;
         if !on && repo.moving.as_ref().is_some_and(|m| !m.arrived) {
             repo.moving = None;
@@ -812,7 +824,8 @@ mod tests {
     /// What fails it: the record written in a second update after the flag (a stop sees the flag
     /// without the record); a move to somewhere else allowed over one in progress; a retry of the
     /// same move refused (a failed pack could never be run again); a moved repo moved again;
-    /// unarchiving leaving the record behind, or clearing one that has arrived.
+    /// unarchiving leaving the record behind, or unarchiving one that has arrived; the boxes that
+    /// were running not recorded.
     #[test]
     fn a_move_archives_the_repo_and_records_its_destination_in_one_write() {
         let _g = env_lock();
@@ -833,6 +846,11 @@ mod tests {
         assert_eq!(out.stopped, ["acme-one"]);
         let first = load_repos().remove(0).moving.unwrap();
         assert!(!first.arrived);
+        assert_eq!(
+            first.running,
+            ["acme-one"],
+            "the boxes running at the start went unsaid"
+        );
 
         let elsewhere = archive_for_move(
             "acme",
@@ -861,6 +879,8 @@ mod tests {
             repos[0].moving = Some(Move {
                 to: MoveTo::Machine("mac-studio".into()),
                 at: "2026-12-11T00:00:00Z".into(),
+                running: Vec::new(),
+                bundle: String::new(),
                 arrived: true,
             });
             Ok(())
@@ -869,10 +889,12 @@ mod tests {
         let moved = archive_for_move("acme", to, &[], &[], |_| Ok(()))
             .expect_err("a moved repo was moved again");
         assert!(moved.contains("already moved to mac-studio"), "{moved}");
-        assert!(set_archived("acme", false)
-            .unwrap()
-            .moving
-            .is_some_and(|m| m.arrived));
+        assert!(
+            set_archived("acme", false).is_err(),
+            "a moved repo was unarchived"
+        );
+        let kept = load_repos().remove(0);
+        assert!(kept.archived && kept.moving.is_some_and(|m| m.arrived));
     }
 
     /// **Archiving takes the GitHub tokens out of every box of the repo, stopped, running or
