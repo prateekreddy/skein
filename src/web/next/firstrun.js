@@ -1,14 +1,15 @@
 // ---------- First run (screen 9, SKEIN-1606) ----------
 //
-// Five steps, each ticked from what the server already reports, so a person can leave and come
+// Six steps, each ticked from what the server already reports, so a person can leave and come
 // back and it carries on from where it was. What each step says and which one is open is
 // cockpit/src/firstrun.mjs; this asks and draws.
 //
-// The routes are the existing ones: `GET /api/health` for who is signed in and the sandbox's own
+// The routes: `GET /api/fleet/machine` for this machine's name and `POST /api/fleet/machine` to give
+// it one (SKEIN-1714, shared with Fleet); `GET /api/health` for who is signed in and the sandbox's own
 // checks; `GET /api/login/<runtime>/terminal` (a WebSocket) to sign in; `GET /api/fleet/git-grants`
 // for the identities and whether the App can mint; `POST /api/fleet/identities` to make one;
 // `POST /api/fleet/identities/<id>/app` to put the App under it; `GET /api/github/repos?identity=`
-// for what the App is installed on, asked again every few seconds while the GitHub step is open
+// for which accounts the App is installed on (`app_installed_on`), asked again every few seconds while the GitHub step is open
 // and waits on an installation, so the step moves on by itself; the add dialog (repo-add.js) for
 // the first repo; and `GET /api/repos/<id>/box-name` with `POST /api/boxes/<box>/create` for the
 // first box.
@@ -16,7 +17,7 @@
 // Not here: setting up a GitHub App (its id and key), which is done on the current cockpit's
 // Settings until SKEIN-1683, and adding a token, which is the identities page's.
 const FR = {
-  health: null, grants: null, listing: null, asked: false, error: "",
+  machine: null, health: null, grants: null, listing: null, asked: false, error: "",
   skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, login: null, drawn: "",
 };
 const frEl = document.getElementById("setup");
@@ -25,7 +26,7 @@ try { FR.skipped = localStorage.getItem(FR_SKIP) === "1"; } catch { /* a conveni
 
 function frWalk() {
   return firstRunSteps({
-    health: FR.health, grants: FR.grants, listing: FR.listing, skipped: FR.skipped,
+    machine: FR.machine, health: FR.health, grants: FR.grants, listing: FR.listing, skipped: FR.skipped,
     repos: NX.repos.map(id => ({ id, archived: NX.archived.includes(id) })),
     boxes: NX.boxes,
   });
@@ -39,8 +40,9 @@ function openFirstRun() {
 async function loadFirstRun() {
   const ticket = ++FR.ticket;
   try {
-    const [health, grants] = await Promise.all([readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
+    const [machine, health, grants] = await Promise.all([loadMachine(), readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
     if (ticket !== FR.ticket) return;
+    FR.machine = machine || FR.machine;
     FR.health = health || FR.health;
     FR.grants = grants || FR.grants;
     FR.error = grants ? "" : "skein did not answer about your GitHub identities.";
@@ -81,12 +83,37 @@ function frSchedule() {
   }, FIRST_RUN_POLL_MS);
 }
 
+// This machine's name (SKEIN-1714): what another machine's take-over page calls this one. Read and
+// given here and on Fleet; the server keeps it beside the fleet's id and claims the volume again
+// under it.
+async function loadMachine() {
+  const m = await readJson("/api/fleet/machine").catch(() => null);
+  if (m) NX.machine = m;
+  return m;
+}
+async function nameMachine(name) {
+  const r = await fetch("/api/fleet/machine", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  const said = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(said.error || r.statusText);
+  if (said.machine) NX.machine = said.machine;
+  return said.machine;
+}
+
 const frSaid = key => {
   const s = FR.said[key];
   return s ? `<div class="frsaid ${s.tone || ""}" data-said="${esc(key)}">${esc(s.text)}</div>` : "";
 };
 function frBody(step, walk) {
   const busy = FR.busy === step.key;
+  if (step.key === "machine") {
+    return `<div class="frform"><label>Name for this machine<input type="text" id="frmachine" placeholder="mac-studio" autocomplete="off" spellcheck="false"></label>`
+      + `<button type="button" class="btn primary" data-fr="machine"${busy ? " disabled" : ""}>${busy ? "Naming it…" : "Name it"}</button></div>`
+      + `<span class="dim">Letters, digits, '.', '-' and '_'. You can change it later on Fleet.</span>${frSaid("machine")}`;
+  }
   if (step.key === "signin") {
     const runtime = ((FR.health && FR.health.runtimes) || [])[0]?.id || "claude";
     return `<div class="fract"><button type="button" class="btn primary" data-fr="signin" data-runtime="${esc(runtime)}">Sign in to ${esc(runtime)}</button></div>`
@@ -167,7 +194,7 @@ function drawFirstRun() {
   // Drawn only when it changed, and what was typed into the identity form is put back after, so a
   // re-read or a refusal does not wipe it.
   if (html !== FR.drawn) {
-    const typed = ["frname", "frcommit"].map(id => [id, document.getElementById(id)]).filter(([, el]) => el)
+    const typed = ["frmachine", "frname", "frcommit"].map(id => [id, document.getElementById(id)]).filter(([, el]) => el)
       .map(([id, el]) => [id, el.value, document.activeElement === el]);
     frEl.innerHTML = html;
     FR.drawn = html;
@@ -179,7 +206,7 @@ function drawFirstRun() {
     }
   }
   const nav = document.getElementById("nav-setup");
-  if (nav) nav.querySelector(".dim").textContent = walk.left ? `${5 - walk.left} of 5` : "";
+  if (nav) nav.querySelector(".dim").textContent = walk.left ? `${walk.steps.length - walk.left} of ${walk.steps.length}` : "";
 }
 
 async function frPost(url, body) {
@@ -202,7 +229,12 @@ frEl && frEl.addEventListener("click", e => {
   const what = b.dataset.fr;
   if (what === "install") return; // the link opens GitHub; the poll does the rest
   e.preventDefault();
-  if (what === "signin") frLogin(b.dataset.runtime);
+  if (what === "machine") {
+    const name = document.getElementById("frmachine").value.trim();
+    const problem = firstRunMachineProblem(name);
+    if (problem) { FR.said.machine = { text: problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
+    frDo("machine", () => nameMachine(name));
+  } else if (what === "signin") frLogin(b.dataset.runtime);
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }

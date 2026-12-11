@@ -32,7 +32,59 @@ function flStop(l, word) {
     + `${busy ? "Stopping…" : word}</button>`;
 }
 
+// This machine's name (SKEIN-1714), the one another machine's take-over page calls it by, with a
+// way to give or change it: a fleet set up before first run asked has none, and is shown the
+// sandbox's hostname, which is what another machine is told until then. Drawn into its own line,
+// and not while it is being edited, so a reading of the boxes does not wipe what is typed.
+function drawFleetMachine() {
+  const el = document.getElementById("fleetmachine");
+  const m = NX.machine;
+  if (!el || FL.naming) return;
+  const said = FL.machineSaid ? `<span class="fmsaid bad" role="status">${esc(FL.machineSaid)}</span>` : "";
+  const html = !m ? ""
+    : `<span class="lab">This machine</span>`
+      + (m.name ? `<b id="fmname">${esc(m.name)}</b><span class="dim">Another machine taking this fleet over is told this name.</span>`
+        : `<span id="fmname" class="dim">No name yet, so another machine taking this fleet over is told the sandbox's own: ${esc(m.hostname)}.</span>`)
+      + `<button type="button" class="fbtn" data-machine="edit">${m.name ? "Rename" : "Name it"}</button>${said}`;
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+function editFleetMachine() {
+  const el = document.getElementById("fleetmachine");
+  FL.naming = true;
+  el.innerHTML = `<label class="lab" for="fmedit">Name for this machine</label>`
+    + `<input type="text" id="fmedit" placeholder="mac-studio" autocomplete="off" spellcheck="false" value="${esc((NX.machine && NX.machine.name) || "")}">`
+    + `<button type="button" class="fbtn" data-machine="save">Save</button><button type="button" class="fbtn" data-machine="cancel">Cancel</button>`
+    + (FL.machineSaid ? `<span class="fmsaid bad" role="status">${esc(FL.machineSaid)}</span>` : "");
+  document.getElementById("fmedit").focus();
+}
+document.getElementById("fleetmachine").addEventListener("click", async e => {
+  const b = e.target.closest("[data-machine]");
+  if (!b) return;
+  const what = b.dataset.machine;
+  if (what === "edit") { FL.machineSaid = ""; editFleetMachine(); return; }
+  if (what === "cancel") { FL.naming = false; FL.machineSaid = ""; drawFleetMachine(); return; }
+  const name = document.getElementById("fmedit").value.trim();
+  const problem = firstRunMachineProblem(name);
+  if (!problem) {
+    b.disabled = true;
+    try { await nameMachine(name); FL.naming = false; FL.machineSaid = ""; drawFleetMachine(); return; }
+    catch (err) { FL.machineSaid = err.message; }
+  } else FL.machineSaid = problem;
+  editFleetMachine();
+  document.getElementById("fmedit").value = name;
+});
+document.getElementById("fleetmachine").addEventListener("keydown", e => {
+  if (e.target.id !== "fmedit") return;
+  if (e.key === "Enter") document.querySelector('#fleetmachine [data-machine="save"]').click();
+  else if (e.key === "Escape") document.querySelector('#fleetmachine [data-machine="cancel"]').click();
+});
+
 function renderFleet() {
+  if (NX.place === "fleet" && NX.machine === undefined && !FL.machineAsked) {
+    FL.machineAsked = true;
+    loadMachine().then(drawFleetMachine);
+  }
+  drawFleetMachine();
   const list = document.getElementById("fleetlist");
   document.getElementById("fleetsub").textContent = fleetSummary(NX.boxes, NX.res);
   for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));

@@ -1,7 +1,8 @@
 // First run at /next (SKEIN-1606, screen 9), in the browser, against a real server and a fake
 // GitHub.
 //
-// The server is real and so is every route the walk writes through: the identity is made with
+// The server is real and so is every route the walk writes through: the machine is named with
+// `POST /api/fleet/machine` (SKEIN-1714), the identity is made with
 // `POST /api/fleet/identities`, the App is put under it with `POST /api/fleet/identities/<id>/app`,
 // and "is the App installed" is the server's own `GET /api/github/repos?identity=`, which signs a
 // JWT with a real key made here and asks GitHub `GET /app/installations`. GitHub is a stub on
@@ -11,10 +12,15 @@
 // (`POST /api/boxes/<box>/create`, which starts a sandbox).
 //
 // What each check fails on, when broken:
-// - `frAfterBoxes` not opening the walk: "a fleet with no box opens on the walk, at sign-in".
+// - `frAfterBoxes` not opening the walk: "a fleet with no box opens on the walk, at the machine".
+// - the machine step not posting, or the server not keeping the name beside the fleet id: "the
+//   machine is named, and the name is kept beside the fleet's id".
+// - Fleet not reading or giving the name: "Fleet shows the machine's name and renames it".
 // - the sign-in button not opening the login route: "signing in opens the login terminal".
 // - `firstRunIdentityBody` or the identity POST: "the identity is made with who it commits as".
-// - `frSchedule` not asking again: "the GitHub step moves on by itself when the App is installed".
+// - `frSchedule` not asking again, or "installed" read from the repositories the App lists rather
+//   than from its installations (this App's one installation is given no repository, SKEIN-1606):
+//   "the GitHub step moves on by itself when the App is installed".
 // - `frSchedule` asking from any other place: "nothing asks GitHub while the walk is not on screen".
 // - the walk not derived from the server: "a reload carries on from where it was".
 //
@@ -45,7 +51,8 @@ fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 
 // ---------- GitHub ----------
-// Installed nowhere until `gh.installed` is set, the way an App is before the owner installs it.
+// Installed nowhere until `gh.installed` is set, the way an App is before the owner installs it, and
+// then on one account that has given it no repository yet, so the installation lists nothing.
 const gh = { installed: false, asked: [] };
 const github = http.createServer((req, res) => {
   const p = req.url.split("?")[0];
@@ -56,8 +63,7 @@ const github = http.createServer((req, res) => {
   if (req.method === "POST" && p === "/app/installations/7/access_tokens")
     return send(201, { token: "ghs_fixture_not_a_real_credential", expires_at: "2099-01-01T00:00:00Z" });
   if (req.method === "GET" && p === "/installation/repositories")
-    return send(200, { total_count: 1, repositories: [{ full_name: "octo/hello", visibility: "public", private: false,
-      pushed_at: "2026-12-01T00:00:00Z", clone_url: "https://github.com/octo/hello.git", archived: false }] });
+    return send(200, { total_count: 0, repositories: [] });
   send(404, { message: "Not Found" });
 });
 await new Promise(r => github.listen(0, "127.0.0.1", r));
@@ -108,16 +114,39 @@ const visible = async sel => (await page.locator(sel).count()) > 0 && page.locat
 
 await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
-await check("a fleet with no box opens on the walk, at sign-in", async () => {
+await check("a fleet with no box opens on the walk, at the machine", async () => {
   if (!(await until(() => visible("#place-setup.on")))) throw new Error("the page did not open on the walk");
-  if (!(await until(() => stepIs("signin", "now")))) throw new Error(`sign-in is ${await stepState("signin")}`);
-  for (const k of ["identity", "access", "repo", "box"]) if (!(await stepIs(k, "todo"))) throw new Error(`${k} is ${await stepState(k)}`);
+  if (!(await until(() => stepIs("machine", "now")))) throw new Error(`the machine step is ${await stepState("machine")}`);
+  for (const k of ["signin", "identity", "access", "repo", "box"]) if (!(await stepIs(k, "todo"))) throw new Error(`${k} is ${await stepState(k)}`);
   const head = await page.locator("#frhead").innerText();
-  if (!head.startsWith("0 of 5 done")) throw new Error(`the head reads ${head}`);
+  if (!head.startsWith("0 of 6 done")) throw new Error(`the head reads ${head}`);
   if (!(await visible("#nav-setup"))) throw new Error("the rail has no way back to the walk");
   // Information, never a question: the warden is optional (docs/decisions/warden-or-prompt.md).
   const side = (await page.locator("#setup .frside").innerText()).toLowerCase();
   if (/start the warden|warden or|choose/.test(side)) throw new Error(`the checks ask about the warden: ${side}`);
+});
+
+const machineFile = path.join(fleet, ".skein", "machine-name");
+const ownerMachine = () => { try { return JSON.parse(fs.readFileSync(path.join(home, "fleet-owner"), "utf8")).machine; } catch { return null; } };
+
+await check("the machine is named, and the name is kept beside the fleet's id", async () => {
+  const adopted = ownerMachine();
+  if (!adopted) throw new Error("the server did not adopt the volume, so there is no owner record to name");
+  await page.locator("#frmachine").fill("Mac Studio");
+  await page.locator('#setup [data-fr="machine"]').click();
+  const refused = await page.locator('#setup [data-said="machine"]').innerText();
+  if (!/no spaces/.test(refused)) throw new Error(`a name with a space was not refused: ${refused}`);
+  if ((await page.locator("#frmachine").inputValue()) !== "Mac Studio") throw new Error("the refusal wiped what was typed");
+  if (fs.existsSync(machineFile)) throw new Error("a refused name was stored");
+  await page.locator("#frmachine").fill("mac-studio");
+  await page.locator('#setup [data-fr="machine"]').click();
+  if (!(await until(() => stepIs("machine", "done")))) throw new Error(`the machine step is ${await stepState("machine")}`);
+  if (!(await note("machine")).includes("Called mac-studio")) throw new Error(`it says ${await note("machine")}`);
+  const kept = fs.readFileSync(machineFile, "utf8").trim();
+  if (kept !== "mac-studio") throw new Error(`the fleet keeps ${JSON.stringify(kept)}`);
+  // What another machine's take-over page reads: the owner record, claimed again under the name.
+  if (ownerMachine() !== "mac-studio") throw new Error(`the owner record says ${ownerMachine()} (was ${adopted})`);
+  if (!(await stepIs("signin", "now"))) throw new Error(`sign-in is ${await stepState("signin")}`);
 });
 
 await check("signing in opens the login terminal on the login route", async () => {
@@ -179,15 +208,32 @@ await check("nothing asks GitHub while the walk is not on screen", async () => {
   const before = installAsks();
   await page.waitForTimeout(9000);
   if (installAsks() !== before) throw new Error(`GitHub was asked ${installAsks() - before} times from the Fleet page`);
+});
+
+await check("Fleet shows the machine's name and renames it", async () => {
+  const shown = () => page.locator("#fmname").innerText().catch(() => "");
+  if (!(await until(async () => (await shown()) === "mac-studio"))) throw new Error(`Fleet names this machine ${JSON.stringify(await shown())}`);
+  await page.locator('#fleetmachine [data-machine="edit"]').click();
+  await page.locator("#fmedit").fill("mini 01");
+  await page.locator('#fleetmachine [data-machine="save"]').click();
+  const refused = await page.locator("#fleetmachine .fmsaid").innerText().catch(() => "");
+  if (!/no spaces/.test(refused)) throw new Error(`a name with a space was not refused: ${refused}`);
+  if ((await page.locator("#fmedit").inputValue()) !== "mini 01") throw new Error("the refusal wiped what was typed");
+  await page.locator("#fmedit").fill("mini-01");
+  await page.locator('#fleetmachine [data-machine="save"]').click();
+  if (!(await until(async () => (await shown()) === "mini-01"))) throw new Error(`after the rename Fleet says ${JSON.stringify(await shown())}`);
+  if (fs.readFileSync(machineFile, "utf8").trim() !== "mini-01") throw new Error("the rename was not kept");
+  if (ownerMachine() !== "mini-01") throw new Error(`the owner record says ${ownerMachine()}`);
   await page.locator("#nav-setup").click();
   if (!(await until(() => stepIs("access", "now")))) throw new Error("back on the walk, the GitHub step is not open");
+  if (!(await note("machine")).includes("Called mini-01")) throw new Error(`the walk says ${await note("machine")}`);
 });
 
 await check("a reload carries on from where it was", async () => {
   await page.reload({ waitUntil: "domcontentloaded" });
   if (!(await until(() => stepIs("access", "now")))) throw new Error(`after a reload the GitHub step is ${await stepState("access")}`);
-  for (const k of ["signin", "identity"]) if (!(await stepIs(k, "done"))) throw new Error(`${k} is ${await stepState(k)} after a reload`);
-  if (!(await page.locator("#frhead").innerText()).startsWith("2 of 5 done")) throw new Error(`the head reads ${await page.locator("#frhead").innerText()}`);
+  for (const k of ["machine", "signin", "identity"]) if (!(await stepIs(k, "done"))) throw new Error(`${k} is ${await stepState(k)} after a reload`);
+  if (!(await page.locator("#frhead").innerText()).startsWith("3 of 6 done")) throw new Error(`the head reads ${await page.locator("#frhead").innerText()}`);
 });
 
 await check("the GitHub step moves on by itself when the App is installed", async () => {
@@ -223,7 +269,7 @@ await check("the box step starts a box on the repo, and the walk ends", async ()
   if (!(await until(() => view.made.length === 1))) throw new Error("no box was asked for");
   if (view.made[0].body.repo !== "hello") throw new Error(`it asked for ${JSON.stringify(view.made[0])}`);
   if (!(await until(() => stepIs("box", "done")))) throw new Error(`the box step is ${await stepState("box")}`);
-  if (!(await page.locator("#frhead").innerText()).startsWith("All five done")) throw new Error(`the head reads ${await page.locator("#frhead").innerText()}`);
+  if (!(await page.locator("#frhead").innerText()).startsWith("All done")) throw new Error(`the head reads ${await page.locator("#frhead").innerText()}`);
   if (!(await visible('#setup [data-fr="open"]'))) throw new Error("no way to open the box");
 });
 

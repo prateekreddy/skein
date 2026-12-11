@@ -261,6 +261,11 @@
            display:flex; flex-direction:column; }
   .fjhead { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 16px; border-bottom:1px solid var(--line); }
   .fjtitle { font-weight:650; }
+  .fmachine { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 16px; font-size:12px; color:var(--text-2); border-bottom:1px solid var(--line); }
+  .fmachine:empty { display:none; }
+  .fmachine b { color:var(--text); font-family:var(--mono); font-weight:600; }
+  .fmachine input { height:26px; box-sizing:border-box; padding:0 9px; border-radius:6px; border:1px solid var(--border-2); background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; min-width:0; width:200px; }
+  .fmsaid.bad { color:var(--attn); flex-basis:100%; }
   .fsub { display:flex; align-items:center; gap:8px; padding:12px 16px 6px; }
   .fcount { font-family:var(--mono); font-size:11px; }
   .fjob { display:flex; align-items:center; gap:10px; padding:7px 16px; border-bottom:1px solid var(--line); }
@@ -779,6 +784,7 @@
       <section class="place" id="place-fleet" aria-label="Fleet">
         <div class="phead"><h1>Fleet</h1><span class="dim" id="fleetsub"></span><span class="pgrow"></span>
           <span class="seg" id="fleetby" role="group" aria-label="Order the boxes"><button type="button" data-by="state" aria-pressed="true">By state</button><button type="button" data-by="repo" aria-pressed="false">By repo</button></span></div>
+        <div class="fmachine" id="fleetmachine"></div>
         <div class="pbody" id="fleetlist"></div>
       </section>
       <section class="place" id="place-repo" aria-label="Repo"><div class="rpwrap" id="repopage"></div></section>
@@ -1465,7 +1471,59 @@ function flStop(l, word) {
     + `${busy ? "Stopping…" : word}</button>`;
 }
 
+// This machine's name (SKEIN-1714), the one another machine's take-over page calls it by, with a
+// way to give or change it: a fleet set up before first run asked has none, and is shown the
+// sandbox's hostname, which is what another machine is told until then. Drawn into its own line,
+// and not while it is being edited, so a reading of the boxes does not wipe what is typed.
+function drawFleetMachine() {
+  const el = document.getElementById("fleetmachine");
+  const m = NX.machine;
+  if (!el || FL.naming) return;
+  const said = FL.machineSaid ? `<span class="fmsaid bad" role="status">${esc(FL.machineSaid)}</span>` : "";
+  const html = !m ? ""
+    : `<span class="lab">This machine</span>`
+      + (m.name ? `<b id="fmname">${esc(m.name)}</b><span class="dim">Another machine taking this fleet over is told this name.</span>`
+        : `<span id="fmname" class="dim">No name yet, so another machine taking this fleet over is told the sandbox's own: ${esc(m.hostname)}.</span>`)
+      + `<button type="button" class="fbtn" data-machine="edit">${m.name ? "Rename" : "Name it"}</button>${said}`;
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+function editFleetMachine() {
+  const el = document.getElementById("fleetmachine");
+  FL.naming = true;
+  el.innerHTML = `<label class="lab" for="fmedit">Name for this machine</label>`
+    + `<input type="text" id="fmedit" placeholder="mac-studio" autocomplete="off" spellcheck="false" value="${esc((NX.machine && NX.machine.name) || "")}">`
+    + `<button type="button" class="fbtn" data-machine="save">Save</button><button type="button" class="fbtn" data-machine="cancel">Cancel</button>`
+    + (FL.machineSaid ? `<span class="fmsaid bad" role="status">${esc(FL.machineSaid)}</span>` : "");
+  document.getElementById("fmedit").focus();
+}
+document.getElementById("fleetmachine").addEventListener("click", async e => {
+  const b = e.target.closest("[data-machine]");
+  if (!b) return;
+  const what = b.dataset.machine;
+  if (what === "edit") { FL.machineSaid = ""; editFleetMachine(); return; }
+  if (what === "cancel") { FL.naming = false; FL.machineSaid = ""; drawFleetMachine(); return; }
+  const name = document.getElementById("fmedit").value.trim();
+  const problem = firstRunMachineProblem(name);
+  if (!problem) {
+    b.disabled = true;
+    try { await nameMachine(name); FL.naming = false; FL.machineSaid = ""; drawFleetMachine(); return; }
+    catch (err) { FL.machineSaid = err.message; }
+  } else FL.machineSaid = problem;
+  editFleetMachine();
+  document.getElementById("fmedit").value = name;
+});
+document.getElementById("fleetmachine").addEventListener("keydown", e => {
+  if (e.target.id !== "fmedit") return;
+  if (e.key === "Enter") document.querySelector('#fleetmachine [data-machine="save"]').click();
+  else if (e.key === "Escape") document.querySelector('#fleetmachine [data-machine="cancel"]').click();
+});
+
 function renderFleet() {
+  if (NX.place === "fleet" && NX.machine === undefined && !FL.machineAsked) {
+    FL.machineAsked = true;
+    loadMachine().then(drawFleetMachine);
+  }
+  drawFleetMachine();
   const list = document.getElementById("fleetlist");
   document.getElementById("fleetsub").textContent = fleetSummary(NX.boxes, NX.res);
   for (const b of document.querySelectorAll("#fleetby [data-by]")) b.setAttribute("aria-pressed", String(b.dataset.by === FL.by));
@@ -3865,15 +3923,16 @@ if (memEl) {
 }
 // ---------- First run (screen 9, SKEIN-1606) ----------
 //
-// Five steps, each ticked from what the server already reports, so a person can leave and come
+// Six steps, each ticked from what the server already reports, so a person can leave and come
 // back and it carries on from where it was. What each step says and which one is open is
 // cockpit/src/firstrun.mjs; this asks and draws.
 //
-// The routes are the existing ones: `GET /api/health` for who is signed in and the sandbox's own
+// The routes: `GET /api/fleet/machine` for this machine's name and `POST /api/fleet/machine` to give
+// it one (SKEIN-1714, shared with Fleet); `GET /api/health` for who is signed in and the sandbox's own
 // checks; `GET /api/login/<runtime>/terminal` (a WebSocket) to sign in; `GET /api/fleet/git-grants`
 // for the identities and whether the App can mint; `POST /api/fleet/identities` to make one;
 // `POST /api/fleet/identities/<id>/app` to put the App under it; `GET /api/github/repos?identity=`
-// for what the App is installed on, asked again every few seconds while the GitHub step is open
+// for which accounts the App is installed on (`app_installed_on`), asked again every few seconds while the GitHub step is open
 // and waits on an installation, so the step moves on by itself; the add dialog (repo-add.js) for
 // the first repo; and `GET /api/repos/<id>/box-name` with `POST /api/boxes/<box>/create` for the
 // first box.
@@ -3881,7 +3940,7 @@ if (memEl) {
 // Not here: setting up a GitHub App (its id and key), which is done on the current cockpit's
 // Settings until SKEIN-1683, and adding a token, which is the identities page's.
 const FR = {
-  health: null, grants: null, listing: null, asked: false, error: "",
+  machine: null, health: null, grants: null, listing: null, asked: false, error: "",
   skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, login: null, drawn: "",
 };
 const frEl = document.getElementById("setup");
@@ -3890,7 +3949,7 @@ try { FR.skipped = localStorage.getItem(FR_SKIP) === "1"; } catch { /* a conveni
 
 function frWalk() {
   return firstRunSteps({
-    health: FR.health, grants: FR.grants, listing: FR.listing, skipped: FR.skipped,
+    machine: FR.machine, health: FR.health, grants: FR.grants, listing: FR.listing, skipped: FR.skipped,
     repos: NX.repos.map(id => ({ id, archived: NX.archived.includes(id) })),
     boxes: NX.boxes,
   });
@@ -3904,8 +3963,9 @@ function openFirstRun() {
 async function loadFirstRun() {
   const ticket = ++FR.ticket;
   try {
-    const [health, grants] = await Promise.all([readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
+    const [machine, health, grants] = await Promise.all([loadMachine(), readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
     if (ticket !== FR.ticket) return;
+    FR.machine = machine || FR.machine;
     FR.health = health || FR.health;
     FR.grants = grants || FR.grants;
     FR.error = grants ? "" : "skein did not answer about your GitHub identities.";
@@ -3946,12 +4006,37 @@ function frSchedule() {
   }, FIRST_RUN_POLL_MS);
 }
 
+// This machine's name (SKEIN-1714): what another machine's take-over page calls this one. Read and
+// given here and on Fleet; the server keeps it beside the fleet's id and claims the volume again
+// under it.
+async function loadMachine() {
+  const m = await readJson("/api/fleet/machine").catch(() => null);
+  if (m) NX.machine = m;
+  return m;
+}
+async function nameMachine(name) {
+  const r = await fetch("/api/fleet/machine", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  const said = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(said.error || r.statusText);
+  if (said.machine) NX.machine = said.machine;
+  return said.machine;
+}
+
 const frSaid = key => {
   const s = FR.said[key];
   return s ? `<div class="frsaid ${s.tone || ""}" data-said="${esc(key)}">${esc(s.text)}</div>` : "";
 };
 function frBody(step, walk) {
   const busy = FR.busy === step.key;
+  if (step.key === "machine") {
+    return `<div class="frform"><label>Name for this machine<input type="text" id="frmachine" placeholder="mac-studio" autocomplete="off" spellcheck="false"></label>`
+      + `<button type="button" class="btn primary" data-fr="machine"${busy ? " disabled" : ""}>${busy ? "Naming it…" : "Name it"}</button></div>`
+      + `<span class="dim">Letters, digits, '.', '-' and '_'. You can change it later on Fleet.</span>${frSaid("machine")}`;
+  }
   if (step.key === "signin") {
     const runtime = ((FR.health && FR.health.runtimes) || [])[0]?.id || "claude";
     return `<div class="fract"><button type="button" class="btn primary" data-fr="signin" data-runtime="${esc(runtime)}">Sign in to ${esc(runtime)}</button></div>`
@@ -4032,7 +4117,7 @@ function drawFirstRun() {
   // Drawn only when it changed, and what was typed into the identity form is put back after, so a
   // re-read or a refusal does not wipe it.
   if (html !== FR.drawn) {
-    const typed = ["frname", "frcommit"].map(id => [id, document.getElementById(id)]).filter(([, el]) => el)
+    const typed = ["frmachine", "frname", "frcommit"].map(id => [id, document.getElementById(id)]).filter(([, el]) => el)
       .map(([id, el]) => [id, el.value, document.activeElement === el]);
     frEl.innerHTML = html;
     FR.drawn = html;
@@ -4044,7 +4129,7 @@ function drawFirstRun() {
     }
   }
   const nav = document.getElementById("nav-setup");
-  if (nav) nav.querySelector(".dim").textContent = walk.left ? `${5 - walk.left} of 5` : "";
+  if (nav) nav.querySelector(".dim").textContent = walk.left ? `${walk.steps.length - walk.left} of ${walk.steps.length}` : "";
 }
 
 async function frPost(url, body) {
@@ -4067,7 +4152,12 @@ frEl && frEl.addEventListener("click", e => {
   const what = b.dataset.fr;
   if (what === "install") return; // the link opens GitHub; the poll does the rest
   e.preventDefault();
-  if (what === "signin") frLogin(b.dataset.runtime);
+  if (what === "machine") {
+    const name = document.getElementById("frmachine").value.trim();
+    const problem = firstRunMachineProblem(name);
+    if (problem) { FR.said.machine = { text: problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
+    frDo("machine", () => nameMachine(name));
+  } else if (what === "signin") frLogin(b.dataset.runtime);
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
