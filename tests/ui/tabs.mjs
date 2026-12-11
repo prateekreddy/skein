@@ -19,8 +19,9 @@
 //
 // - `loadView` keeping only the tabs whose box is in `NX.boxes` (the current cockpit's filter):
 //   "a reload before the fleet has answered keeps every tab", and with it "and a save then does not
-//   erase them".
-// - `saveView` leaving `tabs` out of what it writes: "a save keeps the tabs, in strip order".
+//   erase them" and "a saved entry that is not a box name is left out", which load with no fleet.
+// - `saveView` leaving `tabs` out of what it writes: "a save keeps the tabs, in strip order", and
+//   the two checks that reload what it saved.
 // - the `typeof t === "string"` filter dropped: "a saved entry that is not a box name is left out".
 // - `loadView` taking any `place`: "a place the page does not have is not taken".
 // - `saveView`'s try/catch removed: "a browser that refuses storage still gets a page".

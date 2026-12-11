@@ -24,9 +24,10 @@
 // Each was planted in src/web/next/boot.js, the page rebuilt, and the suite run; the check named
 // went red:
 //
-// - `changed` left out of the listened names: "a change asks the fleet and the queue again".
+// - `changed` left out of the listened names: "a change asks the fleet and the queue again", and
+//   the two checks after it, which count on from it.
 // - `askSoon` calling the routes at once instead of after its timer: "a burst of events is asked
-//   about once".
+//   about once", and the heartbeat's check, which counts on from it.
 // - `alive` added to the listened names: "the heartbeat asks for nothing".
 // - `onerror` not scheduling `follow` again: "and the stream is opened again".
 //
