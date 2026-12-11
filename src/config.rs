@@ -105,6 +105,12 @@ pub struct Config {
     /// on every settings save. The key is read by `openssl` and never enters skein's memory.
     #[serde(default)]
     pub github_app_key: String,
+    /// The App's name in GitHub's addresses (`GET /app`'s `slug`), kept when it is set up from the
+    /// identities page so its install link, `https://github.com/apps/<slug>/installations/new`, is
+    /// served without asking GitHub (SKEIN-1683). Public, like the id. Empty for an App whose id was
+    /// typed into the settings by hand, which is then set up again from the page to get its link.
+    #[serde(default)]
+    pub github_app_slug: String,
     /// Spend *rationed* Haiku calls on the Claude subscription to enrich the board: a one-line
     /// summary for a box with no journal.
     ///
@@ -673,6 +679,7 @@ impl Default for Config {
             default_agent: default_agent(),
             github_app_id: String::new(),
             github_app_key: String::new(),
+            github_app_slug: String::new(),
             ai_enrichment: false,
             review_summaries: default_true(),
             box_plugin: default_true(),
