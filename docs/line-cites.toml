@@ -113,7 +113,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
-["src/apiauth.rs:379"]
+["src/apiauth.rs:381"]
 line = "let page = include_str!(\"web/index.html\");"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -869,31 +869,31 @@ cited_by = ["docs/threat-model.md"]
 line = "# Measured again on 2026-09-21 it did not: every host tried presented its own real certificate"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/box-session.sh:3552"]
+["src/box-session.sh:3574"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3996"]
+["src/box-session.sh:4018"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4060"]
+["src/box-session.sh:4082"]
 line = "exec bwrap \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4112"]
+["src/box-session.sh:4134"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4122"]
+["src/box-session.sh:4144"]
 line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4152"]
+["src/box-session.sh:4174"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4218"]
+["src/box-session.sh:4240"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
@@ -929,27 +929,27 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "!INDEX.contains(\"fleetPlan.exists\"),"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/cockpit.rs:729"]
+["src/cockpit.rs:775"]
 line = "fn the_workshop_switch_says_what_it_grants() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/cockpit.rs:782"]
+["src/cockpit.rs:837"]
 line = "fn the_setup_surface_writes_the_fields_the_server_reads() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/cockpit.rs:889"]
+["src/cockpit.rs:946"]
 line = "fn the_new_board_listens_and_resizes_in_the_words_the_server_uses() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/cockpit.rs:908"]
+["src/cockpit.rs:965"]
 line = "fn the_new_board_is_one_self_contained_document() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/cockpit.rs:1126"]
+["src/cockpit.rs:1183"]
 line = "fn the_first_run_checklist_reads_the_warden_the_server_reports() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/cockpit.rs:1327"]
+["src/cockpit.rs:1405"]
 line = "fn index_html_is_well_formed() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2796,11 +2796,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "function follow() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/box-settings.js:118"]
+["src/web/next/box-settings.js:187"]
 line = "+ `<label class=\"bstype\">Type <span class=\"mono\">${esc(name)}</span> to delete it`"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/box-settings.js:145"]
+["src/web/next/box-settings.js:214"]
 line = "const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: \"POST\" });"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2812,11 +2812,11 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "function renderGauges() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:330"]
+["src/web/next/repo.js:345"]
 line = "async function restartFromRepo(name, btn) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:370"]
+["src/web/next/repo.js:387"]
 line = "async function newBoxFromRepo(id) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2848,7 +2848,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "const BROWSER_SUITES: [&str; 36] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/browser_suites.rs:823"]
+["tests/browser_suites.rs:828"]
 line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2882,7 +2882,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "let index = read(\"src/web/index.html\");"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/queue_field_readers.rs:60"]
+["tests/queue_field_readers.rs:66"]
 line = "const PAGE: [&str; 2] = [\"src/web/index.html\", \"src/web/vendor/cockpit.js\"];"
 cited_by = ["docs/designs/cockpit-swap.md"]
 

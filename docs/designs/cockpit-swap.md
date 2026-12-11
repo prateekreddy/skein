@@ -48,7 +48,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Old control (where) | Routes | | `/next` or reason |
 |---|---|---|---|
 | Board, ranking, repo groups, collapse (`src/web/app/board.js:569`, `src/web/app/board.js:194`) | `/api/boxes`, `/api/events` | a | `rail.js` |
-| Per-group "new box" (`src/web/app/board.js:208`) | `/api/boxes/:n/create` | a | repo page New box (`src/web/next/repo.js:370`) |
+| Per-group "new box" (`src/web/app/board.js:208`) | `/api/boxes/:n/create` | a | repo page New box (`src/web/next/repo.js:387`) |
 | Filter box (`src/web/app/shell.html:21`, `src/web/app/board.js:774`) | | a | rail filter, `/` key |
 | `foreign:`/`managed:` filter, foreign sandboxes (`src/web/app/board.js:141`) | `/api/machine/sandboxes` | c | B, G0-1 |
 | Row badges: VM, scope, disk chip, age (`src/web/app/board.js:404`) | | a | rail dot and Fleet page (`fleet.js`) |
@@ -88,9 +88,9 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Transcript (`src/web/app/box.js:304`) | `/:n/transcript` | a | `box-transcript.js` |
 | Transcript search (`src/web/app/box.js:368`) | `/:n/transcript/search` | a | `box-transcript.js`, `cockpit/src/txfind.mjs` (SKEIN-1722) |
 | Attachments: paste, drop, button (`src/web/app/boot.js:81`, `src/web/app/board.js:1392`) | `/:n/upload` | b | B "attachments stay" |
-| Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:330`) |
-| Stop (`src/web/app/box.js:18`) | `/:n/stop` | a | `src/web/next/box-settings.js:145` |
-| Destroy (`src/web/app/box.js:45`) | `/:n/unpushed`, `/:n/destroy` | a | typed name (`src/web/next/box-settings.js:118`) |
+| Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:345`) |
+| Stop (`src/web/app/box.js:18`) | `/:n/stop` | a | `src/web/next/box-settings.js:214` |
+| Destroy (`src/web/app/box.js:45`) | `/:n/unpushed`, `/:n/destroy` | a | typed name (`src/web/next/box-settings.js:187`) |
 | Box settings: commit as, disk, tracking, developer box (`src/web/app/settings.js:1284`) | `/:n/settings` and writes | a | `box-settings.js` |
 | "Wire up" the tracker (`src/web/app/settings.js:1332`) | `/:n/sync` | b | I1 [U]: whether `/next`'s tracking write also mints |
 | Clean a box (`src/web/app/settings.js:1386`) | `/:n/clean` | d | Q6 |
@@ -161,14 +161,14 @@ outputs and `--check` is a gate.
   `decisions`, `dismiss`, `filter`, `fleetsize`, `held`, `jobs`, `saved`, `sizes`, `waiting`;
   `density` and `tone` are `/v2` only. Each goes with its tests in `cockpit/test/` [U, per
   export].
-- `tests/queue_field_readers.rs:60` requires every queue field to be read by `index.html` or the
+- `tests/queue_field_readers.rs:66` requires every queue field to be read by `index.html` or the
   bundle. Repointed at `next.html`, fields only the old page read (PR rows, the screen badge's)
   fail until they are removed from the payload [U, run it].
 
 **Other readers of the old page**, each repointed or deleted with its feature: the tests in
-`src/cockpit.rs` (tests at `src/cockpit.rs:281`-`src/cockpit.rs:552`, `src/cockpit.rs:729`, `src/cockpit.rs:1126`-`src/cockpit.rs:1327` read `INDEX`; `src/cockpit.rs:129`, `src/cockpit.rs:782`,
-`src/cockpit.rs:889`, `src/cockpit.rs:908` read `V2`); `include_str!` of `index.html` in `src/answer.rs:223`,
-`src/apiauth.rs:379`, `src/board.rs:862` and `src/board.rs:963`, `src/stream.rs:567`,
+`src/cockpit.rs` (tests at `src/cockpit.rs:281`-`src/cockpit.rs:552`, `src/cockpit.rs:775`, `src/cockpit.rs:1183`-`src/cockpit.rs:1405` read `INDEX`; `src/cockpit.rs:129`, `src/cockpit.rs:837`,
+`src/cockpit.rs:946`, `src/cockpit.rs:965` read `V2`); `include_str!` of `index.html` in `src/answer.rs:223`,
+`src/apiauth.rs:381`, `src/board.rs:862` and `src/board.rs:963`, `src/stream.rs:567`,
 `src/health/check.rs:226`, `src/health/report.rs:1486`, `src/fleet/resources.rs:500`;
 `tests/page_scripts.rs:136`, `tests/page_scripts.rs:190`, `tests/page_scripts.rs:305`; `tests/parity_numbers.rs`; `tests/ui/lift.mjs:59`
 (every node suite lifts from `index.html`). Run
@@ -187,7 +187,7 @@ swap rewrites them as "at `53e4d198`" or drops them [U: how `tools/prose-check.p
 citation to a deleted file].
 
 **Browser and node suites.** `tests/browser_suites.rs:79` and `tests/browser_suites.rs:131` list them, and
-`tests/browser_suites.rs:823` requires every suite in `tests/ui/` to be in one list.
+`tests/browser_suites.rs:828` requires every suite in `tests/ui/` to be in one list.
 
 | Fate | Suites |
 |---|---|
@@ -302,7 +302,7 @@ Items 17 to 23 do not share files except `main.rs`'s two lists.
 What I checked after writing, and corrected:
 
 - The first draft put the old page's restart in `/next`'s box view. `src/web/next/box*.js`
-  posts no `/restart`; only `src/web/next/repo.js:330` does. Moved to (b), item 1.
+  posts no `/restart`; only `src/web/next/repo.js:345` does. Moved to (b), item 1.
 - I had disk asks among the old-only routes. `/:n/disk-ask` is in the bundle
   (`cockpit/src/inbox.mjs`), which stays scanned. Moved to (a).
 - I had the `/sync` wiring as called by `/next`, from a hit in the bundle. The hit is a comment
