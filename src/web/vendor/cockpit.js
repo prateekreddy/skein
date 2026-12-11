@@ -2035,6 +2035,73 @@ function fleetForgetRefused(status, text) {
   return `Not forgotten: ${raw || `the server answered ${status}`}`;
 }
 
+// ---------- A machine reached through SSH (SKEIN-1752) ----------
+//
+// The tunnel's line for the person, from a `tunnel` object a route answered with
+// (`machine::tunnel::prompt_json`: `command`, `why`, `if_declined`, `warden_said`), or null when
+// there is none. The command is shown exactly as it came, so what the person copies and what the
+// warden would have run cannot drift.
+function fleetTunnelPrompt(t) {
+  if (!t || typeof t.command !== "string" || !t.command) return null;
+  const str = v => (typeof v === "string" ? v : "");
+  return {
+    command: t.command,
+    why: str(t.why),
+    ifDeclined: str(t.if_declined),
+    wardenSaid: str(t.warden_said),
+  };
+}
+
+// The tunnel a join asked for first, from the status and body `POST /api/machine/pair/join`
+// answered: a 409 carrying `tunnel` means the other machine is reached through SSH and its tunnel
+// is not open, and the page shows the line and waits for it. Anything else is not that, and null.
+function fleetJoinTunnel(status, text) {
+  if (status !== 409) return null;
+  try {
+    const v = JSON.parse(String(text == null ? "" : text));
+    return fleetTunnelPrompt(v && v.tunnel);
+  } catch { return null; }
+}
+
+// What the page says while it waits for a tunnel it asked the person to open, from
+// `POST /api/machine/tunnel/up` (`{ up, said }`): `done` once it answers.
+function fleetTunnelWaiting(res) {
+  const r = res || {};
+  if (r.up === true) return { done: true, said: "The tunnel is up. Pairing…" };
+  return { done: false, said: "Waiting for the tunnel: run the line above in a terminal on this Mac and leave it running. This page notices when it is up." };
+}
+
+// One SSH peer's tunnel line, from a row of `GET /api/machine/tunnels`
+// (`{ fleet_id, name, address, up, said, tunnel }`): what it says, its tone, and the prompt to
+// offer when it is down.
+function fleetTunnelRow(row) {
+  const r = row || {};
+  const name = typeof r.name === "string" && r.name ? r.name : "a machine";
+  const through = typeof r.address === "string" && r.address ? ` (${r.address})` : "";
+  if (r.up === true) return { text: `${name}: the SSH tunnel${through} is up.`, tone: "ok", prompt: null };
+  return {
+    text: `${name}: the SSH tunnel${through} is not up, so this machine cannot reach ${name}. Open it with the warden, or run the line below in a terminal on this Mac.`,
+    tone: "bad",
+    prompt: fleetTunnelPrompt(r.tunnel),
+  };
+}
+
+// What `POST /api/machine/tunnels/:fleet_id` answered, as the page says it: up, a line for the
+// person (the warden could not or would not), or the server's sentence.
+function fleetTunnelOpened(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  let v = null;
+  try { v = JSON.parse(raw); } catch { /* said as it came */ }
+  if (status === 200 && v && v.up === true) return { said: "The tunnel is up.", tone: "ok", prompt: null };
+  if (status === 200 && v && v.tunnel) {
+    const prompt = fleetTunnelPrompt(v.tunnel);
+    const warden = prompt && prompt.wardenSaid ? ` The warden said: ${prompt.wardenSaid}` : "";
+    return { said: `The warden did not open it, so it is yours to run.${warden}`, tone: "bad", prompt };
+  }
+  const why = v && typeof v.error === "string" && v.error ? v.error : (raw || `the server answered ${status}`);
+  return { said: `Not opened: ${why}`, tone: "bad", prompt: null };
+}
+
 // ── fleetsize.mjs ──
 // The size the fleet sandbox has, measured, for the Fleet pane (the owner, 2026-09-27, R1).
 //

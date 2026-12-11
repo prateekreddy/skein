@@ -580,6 +580,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/machine/pair/offer", post(api_pair_offer))
         .route("/api/machine/pair/join", post(api_pair_join))
         .route("/api/machine/peers", get(api_machine_peers))
+        // A machine reached through SSH (SKEIN-1752): whether the tunnel to one being paired is
+        // up, each paired one's tunnel, and opening one by the warden or by the person.
+        .route("/api/machine/tunnel/up", post(api_tunnel_up))
+        .route("/api/machine/tunnels", get(api_machine_tunnels))
+        .route("/api/machine/tunnels/:fleet_id", post(api_open_tunnel))
         // Forget one of them, here only (SKEIN-1767).
         .route(
             "/api/machine/peers/:fleet_id",

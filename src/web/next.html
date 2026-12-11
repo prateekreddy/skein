@@ -2243,6 +2243,7 @@ async function loadFleetSet() {
   FS.plan = plan; FS.res = res; FS.browsers = browsers; FS.machine = machine;
   FS.peers = Array.isArray(peers) ? peers : [];
   drawFleetSet();
+  fsLoadTunnels();
 }
 
 function fsControl(r) {
@@ -2322,7 +2323,7 @@ function fsMachinesHtml() {
     + `<span class="bswhen">Each is its own skein. Pairing is done once, at both machines.</span></div>`
     + `<div class="bshint" id="fspeers">${FS.peers.length
       ? FS.peers.map(fsPeerHtml).join("")
-      : `<span class="dim">None yet.</span>`}</div>`
+      : `<span class="dim">None yet.</span>`}</div>` + fsTunnelsHtml()
     + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div></div>`;
   html += `<div class="bsrow" data-row="pair"><div class="bsk"><span class="bsl">Add a machine</span>`
     + `<span class="bswhen">Open a code here and type it there, or the other way round.</span></div>`
@@ -2341,7 +2342,9 @@ function fsMachinesHtml() {
   if (P.open === "join") {
     html += `<div class="bsv" id="fsjoinform"><input id="fsjoinaddr" placeholder="192.168.1.20" aria-label="The other machine's address" style="width:200px"> `
       + `<input id="fsjoincode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="The code its Fleet page shows" autocomplete="off" style="width:240px"> `
-      + `<button type="button" class="btn" id="fsjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`;
+      + `<button type="button" class="btn" id="fsjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`
+      + `<div class="bshint dim">An IP address or a name, or ssh://user@host when the other Mac is reached through SSH.</div>`
+      + fsJoinTunnelHtml();
   }
   html += `<div class="bssaid${P.tone ? ` ${P.tone}` : ""}" id="fspairsaid">${esc(P.said)}</div></div>`;
   return html;
@@ -2360,7 +2363,8 @@ async function fsPair(kind) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const text = await r.text().catch(() => "");
-    if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
+    if (kind === "join" && fsJoinNeedsTunnel(r.status, text, body)) { P.said = ""; }
+    else if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
     else if (kind === "offer") { P.offered = JSON.parse(text); P.said = ""; }
     else {
       const peer = (JSON.parse(text) || {}).peer || {};
@@ -2378,6 +2382,147 @@ async function fsPair(kind) {
     const el = document.getElementById(id);
     if (el) el.value = v;
   }
+}
+
+// ---------- A machine reached through SSH (SKEIN-1752) ----------
+//
+// A paired machine may be reached through an SSH tunnel this Mac keeps (`machine::tunnel`). The
+// warden keeps it when it can; otherwise the person is given the line to run here, with Copy, and
+// the page looks for the tunnel every two seconds and carries on when it answers: a join is sent
+// again by itself, and a paired machine's line turns to up. What each line says is
+// cockpit/src/fleetset.mjs (`fleetTunnel*`); this asks and draws, into `#fstunnels` and
+// `#fsjointunnel` alone, so the fields typed in around them keep their focus and values.
+const FT = {
+  tunnels: [],       // GET /api/machine/tunnels
+  join: null,        // { prompt, address, code, said } while a join waits for its tunnel
+  said: {},          // by fleet id: { said, tone, prompt } after Open the tunnel
+  busy: "",          // the fleet id being opened
+  timer: 0,
+};
+
+async function fsLoadTunnels() {
+  const v = await readJson("/api/machine/tunnels").catch(() => null);
+  FT.tunnels = Array.isArray(v) ? v : [];
+  fsDrawTunnels();
+  fsTunnelWatch();
+}
+
+function fsTunnelPromptHtml(p, key) {
+  if (!p) return "";
+  return `<div class="bshint"><span class="mono" data-fstline="${esc(key)}">${esc(p.command)}</span> `
+    + `<button type="button" class="btn" data-fstcopy="${esc(key)}">Copy</button></div>`
+    + (p.why ? `<div class="bshint dim">${esc(p.why)}</div>` : "")
+    + (p.ifDeclined ? `<div class="bshint dim">If you don't: ${esc(p.ifDeclined)}</div>` : "");
+}
+
+function fsTunnelsInner() {
+  return FT.tunnels.map(t => {
+    const id = String(t.fleet_id || "");
+    const row = fleetTunnelRow(t);
+    const done = FT.said[id];
+    let html = `<div data-fstunnel="${esc(id)}"><div class="bssaid ${row.tone}">${esc(row.text)}</div>`;
+    if (!t.up) {
+      html += `<div class="bsv"><button type="button" class="btn" data-fstopen="${esc(id)}"${FT.busy === id ? " disabled" : ""}>${FT.busy === id ? "Asking the warden…" : "Open it with the warden"}</button></div>`
+        + fsTunnelPromptHtml((done && done.prompt) || row.prompt, id);
+    }
+    if (done && done.said) html += `<div class="bssaid ${done.tone}">${esc(done.said)}</div>`;
+    return html + `</div>`;
+  }).join("");
+}
+function fsTunnelsHtml() {
+  return `<div class="bshint" id="fstunnels">${fsTunnelsInner()}</div>`;
+}
+
+function fsJoinTunnelInner() {
+  const J = FT.join;
+  if (!J) return "";
+  return `<div class="bssaid bad">The other machine is reached through SSH, and the tunnel to it is not open. Run this in a terminal on this Mac:</div>`
+    + fsTunnelPromptHtml(J.prompt, "join")
+    + (J.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(J.prompt.wardenSaid)}</div>` : "")
+    + `<div class="bshint" id="fsjoinwait" aria-live="polite">${esc(J.said)}</div>`;
+}
+function fsJoinTunnelHtml() {
+  return `<div id="fsjointunnel">${fsJoinTunnelInner()}</div>`;
+}
+
+function fsDrawTunnels() {
+  const list = document.getElementById("fstunnels");
+  if (list) list.innerHTML = fsTunnelsInner();
+  const join = document.getElementById("fsjointunnel");
+  if (join) join.innerHTML = fsJoinTunnelInner();
+}
+
+// A join answered with a tunnel to open first: keep what was typed, show the line, and watch.
+function fsJoinNeedsTunnel(status, text, body) {
+  const prompt = fleetJoinTunnel(status, text);
+  if (!prompt) { FT.join = null; return false; }
+  FT.join = { prompt, address: body.address, code: body.code, said: fleetTunnelWaiting(null).said };
+  fsTunnelWatch();
+  return true;
+}
+
+function fsTunnelWatch() {
+  if (FT.timer) return;
+  FT.timer = setInterval(fsTunnelTick, 2000);
+}
+async function fsTunnelTick() {
+  // The join form was closed: the wait is over, and nothing is sent by itself.
+  if (FT.join && !document.getElementById("fsjointunnel")) FT.join = null;
+  const down = FT.tunnels.some(t => !t.up);
+  if (!fsEl || fsEl.hidden || (!FT.join && !down)) { clearInterval(FT.timer); FT.timer = 0; return; }
+  if (FT.join) {
+    const J = FT.join;
+    const r = await fetch("/api/machine/tunnel/up", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: J.address }),
+    }).then(x => x.json()).catch(() => null);
+    if (FT.join !== J) return;
+    const w = fleetTunnelWaiting(r);
+    J.said = w.said;
+    fsDrawTunnels();
+    if (w.done) {
+      FT.join = null;
+      for (const [id, v] of Object.entries({ fsjoinaddr: J.address, fsjoincode: J.code })) {
+        const el = document.getElementById(id);
+        if (el) el.value = v;
+      }
+      fsPair("join");
+    }
+  }
+  if (down) {
+    const v = await readJson("/api/machine/tunnels").catch(() => null);
+    if (Array.isArray(v)) { FT.tunnels = v; fsDrawTunnels(); }
+  }
+}
+
+async function fsOpenTunnel(id) {
+  if (FT.busy) return;
+  FT.busy = id; delete FT.said[id];
+  fsDrawTunnels();
+  try {
+    const r = await fetch(`/api/machine/tunnels/${encodeURIComponent(id)}`, { method: "POST" });
+    FT.said[id] = fleetTunnelOpened(r.status, await r.text().catch(() => ""));
+  } catch (e) {
+    FT.said[id] = { said: `Not opened: ${e.message}`, tone: "bad", prompt: null };
+  }
+  FT.busy = "";
+  const v = await readJson("/api/machine/tunnels").catch(() => null);
+  if (Array.isArray(v)) FT.tunnels = v;
+  fsDrawTunnels();
+  fsTunnelWatch();
+}
+
+// The tunnel's buttons; true when the click was one of them.
+function fsTunnelClick(e) {
+  const copy = e.target.closest("button[data-fstcopy]");
+  if (copy) {
+    const line = fsEl.querySelector(`[data-fstline="${CSS.escape(copy.dataset.fstcopy)}"]`);
+    try { navigator.clipboard?.writeText(line ? line.textContent : "").catch(() => {}); } catch { /* a convenience */ }
+    copy.textContent = "Copied";
+    return true;
+  }
+  const open = e.target.closest("button[data-fstopen]");
+  if (open) { fsOpenTunnel(open.dataset.fstopen); return true; }
+  return false;
 }
 
 function drawFleetSet() {
@@ -2492,6 +2637,7 @@ if (fsEl) {
     if (e.key === "Enter" && e.target.dataset && e.target.dataset.fs && e.target.tagName === "INPUT") e.target.blur();
   });
   fsEl.addEventListener("click", e => {
+    if (fsTunnelClick(e)) return;
     const sw = e.target.closest("button[data-fs]");
     if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
     const way = e.target.closest("button[data-fspair]");
