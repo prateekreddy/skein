@@ -152,15 +152,20 @@ console.log("\na refusal says why");
 // Fails if `fsSave` says its own sentence in place of the body (or `r.statusText`, "Internal
 // Server Error"), or if `fleetSaveRefused` cuts the reason to its first line.
 await check("a refused Fleet setting says the server's whole reason on its row", async () => {
+  const posts = [];
   await page.route("**/api/settings", r => r.request().method() === "POST"
-    ? r.fulfill({ status: 500, body: "the config could not be written\nRead-only file system\nfree some space and save again" }) : r.fallback());
+    ? (posts.push(r.request().postData()), r.fulfill({ status: 500, body: "the config could not be written\nRead-only file system\nfree some space and save again" }))
+    : r.fallback());
   try {
     await page.evaluate(() => go("settings"));
     await page.locator('.setnav [data-setting="fleet"]').click();
     const field = page.locator('#fleetset [data-fs="fleet_memory"]');
-    await field.fill("26g");
+    await field.waitFor();
+    // A value it does not hold already, or there is no change to save.
+    await field.fill((await field.inputValue()) === "24g" ? "25g" : "24g");
     await field.press("Enter");
-    await until(() => (document.querySelector('[data-fssaid="fleet_memory"]')?.textContent || "").includes("free some space"));
+    await until(() => (document.querySelector('[data-fssaid="fleet_memory"]')?.textContent || "").includes("free some space"))
+      .catch(async () => { throw new Error(`the row said ${JSON.stringify(await text('[data-fssaid="fleet_memory"]'))} after ${JSON.stringify(posts)}; Fleet: ${JSON.stringify((await text("#fleetset"))?.slice(0, 200))}`); });
     const said = await text('[data-fssaid="fleet_memory"]');
     if (!said.includes("Read-only file system") || /Internal Server Error/.test(said)) throw new Error(JSON.stringify(said));
   } finally { await page.unroute("**/api/settings"); }
