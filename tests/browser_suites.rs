@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 33] = [
+const BROWSER_SUITES: [&str; 34] = [
     "actfail",
     // Adding a private repository from /next's add dialog with the token an identity holds, reused
     // by id after GitHub's push check and cloned through it from a private host; the identities
@@ -196,6 +196,12 @@ const BROWSER_SUITES: [&str; 33] = [
     // the box's inbox, a key that denies, the item as a panel over the list in a narrow window, and
     // the calm page with what was answered today (SKEIN-1589).
     "next-inbox",
+    // /next at a phone's, a laptop's and a desktop's width (390, 1280, 1600px), measured as
+    // rectangles and hit tests: the rail and the tab strip at 390 with no sideways scroll and every
+    // tab a full row tall, a box's header with Restart and its settings with Stop and Delete on
+    // screen, and an Inbox item as a panel over the list on a phone, beside it on a laptop
+    // (SKEIN-1789, SKEIN-1597).
+    "next-layout",
     // A repo at /next: its page with only its own boxes and what each has not pushed, its settings
     // saved alone with when each applies and a restart for the boxes still on old caches, Remove
     // armed only by the typed name and refused by the real route without it, and the add dialog
