@@ -29,11 +29,16 @@ pub(crate) fn github_reach_line(reach: GithubReach, fleet: &str) -> HealthCheck 
         ),
         // The approved wording (SKEIN-548), split across the diagnosis and its recipe. `{fleet}` is
         // the real sandbox name, derived from config on the host where this runs.
+        //
+        // The recipe says whose command it is and where it runs (SKEIN-1707), as the box-side shim's
+        // `skein_reach_hint` does: a health line is read in the cockpit and by agents alike, and a
+        // bare "on your host run" left an agent free to try it in the sandbox, where it cannot work.
         GithubReach::Blocked => HealthCheck::unsatisfied(
             "GitHub is blocked by the sandbox's network policy",
             format!(
-                "on your host run:  sbx policy allow network --sandbox {fleet} \
-                 github.com,api.github.com"
+                "this is a wall, not a fault, and nothing inside the sandbox can lift it. It is a \
+                 command for the owner to run on their host:  sbx policy allow network --sandbox \
+                 {fleet} github.com,api.github.com"
             ),
         ),
     }
@@ -355,6 +360,15 @@ mod tests {
                 "sbx policy allow network --sandbox skein-fleet-xyz github.com,api.github.com"
             ),
             "the fix must be the exact copyable command with the real fleet name: {}",
+            blocked.fix
+        );
+        // Whose command it is, and where it runs (SKEIN-1707): the shim's wording, not a bare
+        // "on your host run" that an agent reading health could try inside the sandbox.
+        assert!(
+            blocked
+                .fix
+                .contains("a command for the owner to run on their host:  sbx policy allow"),
+            "the fix must say plainly that the command is the owner's, run on their host: {}",
             blocked.fix
         );
 
