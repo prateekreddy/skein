@@ -64,6 +64,8 @@ impl Fixture {
             .env("SKEIN_HOME", home)
             .env("SKEIN_FLEET_ROOT", fleet)
             .env(roomy_disk().0, roomy_disk().1)
+            // Archiving gives back each box's tokens, which asks a warden: none listens here.
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
