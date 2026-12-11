@@ -291,7 +291,7 @@ try {
       await page.evaluate(() => ["web-workshop", "web-scope"].map(n => {
         const c = document.querySelector(`#fleet .row[data-name="${n}"] .covwarn`);
         return c && getComputedStyle(c).display !== "none" ? [c.textContent, c.title.split(", and keeps")[0]] : null; })),
-      [["restart to apply", "this box started before its workshop setting was changed"],
+      [["restart to apply", "this box started before its skein developer box setting was changed"],
        ["restart to apply", "this box started before its GitHub access was changed and before the telemetry setting was changed"]]);
     const sent = [];
     let answer = { ok: true };
@@ -346,8 +346,8 @@ try {
     await page.waitForTimeout(300);
     await page.click("#drestart");
     await page.waitForTimeout(300);
-    value("a box born before its workshop setting was changed is told that, not that it missed an update",
-      (await ask())?.body?.split(". ")[0], "This box started before its workshop setting was changed, so restarting Claude alone won't pick it up");
+    value("a box born before its skein developer box setting was changed is told that, not that it missed an update",
+      (await ask())?.body?.split(". ")[0], "This box started before its skein developer box setting was changed, so restarting Claude alone won't pick it up");
     await page.click('#rsask [data-a="no"]');
     await page.waitForTimeout(200);
     await page.evaluate(() => openDiff("web-scope"));

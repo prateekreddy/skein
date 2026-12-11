@@ -735,10 +735,10 @@ function boxSettingRows(cur, connections = []) {
     ],
   });
   rows.push({
-    key: "privileged", label: "Workshop box", when: BOX_SETTING_WHEN.privileged, kind: "switch",
+    key: "privileged", label: "skein developer box", when: BOX_SETTING_WHEN.privileged, kind: "switch",
     value: !!c.privileged,
     hint: c.privileged
-      ? "It reads every other box's credentials and conversations. Keep it to the box skein is developed in."
+      ? "For developing and debugging skein itself: it reads every other box's credentials and conversations."
       : "Off: the box sees only its own repo's files.",
   });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });

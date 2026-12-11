@@ -255,7 +255,9 @@ await check("the settings open beside the tab, each saying when it takes effect"
   const disk = await text('#boxset .bsrow[data-row="disk"]');
   if (!disk.includes("Applies at once.")) throw new Error(`disk: ${disk}`);
   const priv = await text('#boxset .bsrow[data-row="privileged"]');
-  if (!priv.includes("From this box's next start.")) throw new Error(`workshop box: ${priv}`);
+  if (!priv.includes("From this box's next start.")) throw new Error(`skein developer box: ${priv}`);
+  // SKEIN-1698: the row is named as skein's developer box, the name the classic page gives it.
+  if (!priv.includes("skein developer box") || /workshop/i.test(priv)) throw new Error(`the developer box row is named ${priv}`);
   if (await page.locator('#boxset .bsrow[data-row="git-scope"]').count()) throw new Error("the removed GitHub-scope choice is drawn");
   if (!(await page.locator("#bp-rules").isVisible())) throw new Error("the open tab went away when the settings opened");
 });

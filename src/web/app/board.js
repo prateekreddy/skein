@@ -325,7 +325,7 @@ const RESTART_REASONS = {
   // SKEIN-1331: the rest of what the launcher decides at start, each a switch in Box settings or a
   // repository's settings that a running box does not see until it restarts.
   scope: "its GitHub access was changed",
-  workshop: "its workshop setting was changed",
+  workshop: "its skein developer box setting was changed",
   exposure: "its repository was added or removed",
   telemetry: "the telemetry setting was changed",
   // SKEIN-1372: a version rolled out in Settings → Update. The box moves on its own once it is idle.
