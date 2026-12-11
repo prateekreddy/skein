@@ -710,6 +710,9 @@ await page.route(/\/api\/repos\/[^/]+\/(bring-back|delete-copy|record-arrival|fi
   movePosts.push({ repo: url[3], route: url[4], method: route.request().method(), body: route.request().postData() });
   route.continue();
 });
+// Their kinds, faked as alpha's are: the real route opens the repo's mirror, which for these
+// GitHub URLs is a clone over the network, and the page waits on it before it redraws the record.
+await page.route(/\/api\/repos\/(gamma|delta|eps)\/kinds$/, route => route.fulfill(json({ chosen: null, detected: [], unread: null, known: ["rust", "node", "python", "go"] })));
 const record = id => page.evaluate(async id => (await (await fetch("/api/repos")).json()).find(x => x.id === id), id);
 const openArchived = async id => {
   if (!(await railHas(`[data-arepo="${id}"]`))) await page.locator("#railbody [data-archived]").click();
