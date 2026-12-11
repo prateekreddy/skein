@@ -14,12 +14,12 @@ this file or rewrites its inventory against the sha above.
    dropped and reconnects on a click (`src/web/next/box.js:11`). Recommended: carry the automatic
    retry, not the strip.
 3. **Fleet-wide settings the review did not place**: per-box memory ceilings and "apply to running
-   boxes" (`src/web/app/shell.html:366`-`src/web/app/shell.html:368`), the default disk share, the old-build and
+   boxes" (`src/web/app/shell.html:364`-`src/web/app/shell.html:366`), the default disk share, the old-build and
    tool-version day counts, the browser store budget, and "skein in every agent's session"
-   (`src/web/app/shell.html:417`-`src/web/app/shell.html:432`). Recommended: one Settings → Fleet pane on `/next` holding them.
-4. **AI enrichment** (`src/web/app/shell.html:428`): Haiku summaries for the board's headline line. `/next`
+   (`src/web/app/shell.html:415`-`src/web/app/shell.html:430`). Recommended: one Settings → Fleet pane on `/next` holding them.
+4. **AI enrichment** (`src/web/app/shell.html:426`): Haiku summaries for the board's headline line. `/next`
    shows no headline. Recommended: drop, with the headline.
-5. **"Save every box's work to the host"** (`src/web/app/shell.html:382`, SKEIN-680). It reads as a backup,
+5. **"Save every box's work to the host"** (`src/web/app/shell.html:380`, SKEIN-680). It reads as a backup,
    and "Save to this Mac" (SKEIN-1658) now does it per box. Recommended: drop.
 6. **Cleaning from the cockpit**: a box's caches (`src/web/app/settings.js:1386`), a repo's old
    download cache (`src/web/app/settings.js:559`), unused shared browsers (`src/web/app/panels.js:61`).
@@ -143,7 +143,7 @@ Not on the old page but on `/next` already: the Inbox's permission prompts, rule
 ## 2. Swap mechanics
 
 **What serves what today.** `src/cockpit.rs:37`, `src/cockpit.rs:44`, `src/cockpit.rs:51` embed `index.html`, `v2.html` and
-`next.html`. `src/bin/skein-server/main.rs:458`-`src/bin/skein-server/main.rs:462` route `/`, `/v2`, `/next`, repeated at
+`next.html`. `src/bin/skein-server/main.rs:477`-`src/bin/skein-server/main.rs:481` route `/`, `/v2`, `/next`, repeated at
 `src/bin/skein-server/fenced.rs:13`-`src/bin/skein-server/fenced.rs:15`; `src/bin/skein-server/door.rs:19` opens all three to
 an unauthenticated visitor and `src/bin/skein-server/door.rs:115`-`src/bin/skein-server/door.rs:132` serve them. `cockpit/build.mjs:120` builds three
 outputs and `--check` is a gate.
@@ -151,7 +151,7 @@ outputs and `--check` is a gate.
 **What the gates will say.** Three tests make the swap more than a route change:
 
 - `every_method_this_router_registers_has_a_caller_or_a_declared_reason`
-  (`src/bin/skein-server/main.rs:1662`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1542`). Every route
+  (`src/bin/skein-server/main.rs:1681`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1561`). Every route
   only the old page calls loses its caller at the swap. The (c) and (d) rows above name them.
 - The bundle stays scanned, so a `cockpit/src` module only the old page uses keeps its routes
   looking called. By the exports each page names, these are old-page only: `announce`, `away`,
@@ -163,8 +163,8 @@ outputs and `--check` is a gate.
   fail until they are removed from the payload [U, run it].
 
 **Other readers of the old page**, each repointed or deleted with its feature: the tests in
-`src/cockpit.rs` (tests at `src/cockpit.rs:281`-`src/cockpit.rs:552`, `src/cockpit.rs:729`, `src/cockpit.rs:1127`-`src/cockpit.rs:1328` read `INDEX`; `src/cockpit.rs:129`, `src/cockpit.rs:782`,
-`src/cockpit.rs:890`, `src/cockpit.rs:909` read `V2`); `include_str!` of `index.html` in `src/answer.rs:223`,
+`src/cockpit.rs` (tests at `src/cockpit.rs:281`-`src/cockpit.rs:552`, `src/cockpit.rs:729`, `src/cockpit.rs:1126`-`src/cockpit.rs:1327` read `INDEX`; `src/cockpit.rs:129`, `src/cockpit.rs:782`,
+`src/cockpit.rs:889`, `src/cockpit.rs:908` read `V2`); `include_str!` of `index.html` in `src/answer.rs:223`,
 `src/apiauth.rs:379`, `src/board.rs:862` and `src/board.rs:963`, `src/stream.rs:567`,
 `src/health/check.rs:226`, `src/health/report.rs:1487`, `src/fleet/resources.rs:500`;
 `tests/page_scripts.rs:136`, `tests/page_scripts.rs:190`, `tests/page_scripts.rs:305`; `tests/parity_numbers.rs`; `tests/ui/lift.mjs:59`
@@ -214,7 +214,7 @@ lane merges them rather than keeping two.
    with the line "cut with the old page, SKEIN-<item>"; nothing server-side is deleted here, so
    the commit stays reviewable.
 5. *Server cuts*, parallel after the swap: each deletes its routes, handlers, modules and tests,
-   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1750`) fails on a `declared`
+   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1769`) fails on a `declared`
    line whose route is gone, so a cut cannot leave one behind.
 
 `src/web/next/` keeps its name; renaming it would touch every citation of it for nothing.
@@ -239,7 +239,7 @@ coordinator merges.
    verify whether `/tracking` mints (row "Wire up"). Not P with any lane editing `repo.js`.
 5. **Settings → Update on `/next`: skein's update and the agent versions.** A new
    `update.js` page part and `update.mjs` module; repoint `updatepane.mjs`,
-   `updatestall.mjs`; `src/cockpit.rs:1221` reads `NEXT`.
+   `updatestall.mjs`; `src/cockpit.rs:1220` reads `NEXT`.
 6. **An expired agent login in the Inbox opens its login terminal.** `src/web/next/inbox.js`,
    `cockpit/src/inbox.mjs`, a new `login.js` page part; `tests/ui/loginban.mjs`.
 7. **A quiet mailbox reader, off the main path.** A new `mailbox.js` page part (read only, no
