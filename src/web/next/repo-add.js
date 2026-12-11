@@ -106,7 +106,7 @@ function renderAddRepo() {
     .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${AR.busy || AR.added ? " disabled" : ""}>${t}</button>`).join("");
   const asMenu = AR.ids.length
     ? `<select id="aras" aria-label="The identity to add it as"${AR.busy ? " disabled" : ""}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
-    : `<span class="dim">No GitHub identity yet: add a token or the App under Settings in <a href="/">the current cockpit</a>.</span>`;
+    : `<span class="dim">No GitHub identity yet: add one, with a token or the App, under Settings → GitHub identities.</span>`;
   let body = "";
   if (AR.mode === "github") {
     const rows = arRows();

@@ -1857,7 +1857,7 @@ function idnCredential(c, detail, now, login) {
   if (c.reads_only) {
     return {
       id: c.id, title: "Read-only token", state: "Reading only", tone: "dim", token: false, ticks: false,
-      says: "Boxes of this identity read with it and cannot push with it. It is replaced on the current cockpit.",
+      says: "Boxes of this identity read with it and cannot push with it. It cannot be replaced from this page yet.",
     };
   }
   const title = `Token ${(d.label || "").trim() || c.id}`;
@@ -2500,8 +2500,10 @@ function inboxAnswers(item, record) {
 // pending request, and `refusal` is the same in parts): nothing can mint a token for the
 // repository, or the box's identity may not act for it at all — a box of a repository that lives
 // only on this machine has none. `step` is the next step in this page's words, and `setting` the
-// Settings page it is taken on, when there is one: a missing token is added on GitHub identities;
-// an identity's refusal no token fixes, so Deny is all that is left to do.
+// Settings page it is taken on, when there is one: a missing token is added on GitHub identities,
+// and so is the identity of a box's own repository that has none yet (`unassigned`, SKEIN-1717),
+// with Change beside it there; any other identity's refusal no token fixes, so Deny is all that is
+// left to do.
 function inboxWriteBlocked(item, record) {
   if (!item || item.source !== "git-write" || !record) return null;
   const blocked = String(record.blocked || "").trim();
@@ -2514,6 +2516,10 @@ function inboxWriteBlocked(item, record) {
   if (parts.by === "credential") {
     return { says, setting: "identities",
       step: `Add a token that covers ${repo} to the identity this box acts as, on GitHub identities, then grant this. Until then it can only be denied.` };
+  }
+  if (parts.by === "unassigned") {
+    return { says, setting: "identities",
+      step: "Choose an identity for this box's own repo with Change beside it, on GitHub identities, then grant this. Until then it can only be denied." };
   }
   return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }
