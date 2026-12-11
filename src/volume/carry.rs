@@ -1,0 +1,413 @@
+//! What moving one repo to another machine would carry, said before anything stops
+//! (`docs/designs/move-a-repo.md`, "What the person sees and does", and §1 on the source): the
+//! dialog's What goes, with sizes, read off the same places [`super::repo::send_repo`] packs.
+//!
+//! Nothing here writes. The sizes are the bytes on disk now, not following links; the bundle is
+//! about as large, since its units are those directories as they are.
+
+use super::available_kb;
+use super::plan::{docker_names, plain};
+use super::repo::{receive_repo, repo_boxes, send_repo, RepoSendOptions};
+use super::seal::{is_sealed, migrate_seal, migrate_unseal, PassphraseFrom};
+use super::send::{box_caches, real_dir};
+use crate::config::skein_home;
+use crate::repos::{load_repos, move_to_text, sized};
+use crate::util::fleet_root;
+use serde::Serialize;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A part of the repo the dialog ticks, with its size.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Part {
+    pub bytes: u64,
+    pub size: String,
+}
+
+impl Part {
+    fn of(bytes: u64) -> Part {
+        Part {
+            bytes,
+            size: sized(bytes),
+        }
+    }
+}
+
+/// One box of the repo, with what of it goes: its root under the fleet (checkout, home) without its
+/// download caches, and its state under skein's home (conversations, owner rules, declared files).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BoxPart {
+    pub key: String,
+    pub bytes: u64,
+    pub size: String,
+}
+
+/// **What moving repo `id` would carry, and what it would not.** Refused, with the reason the
+/// dialog says, for a repo that is not here to move: unknown, archived, already moving, or moved
+/// here and not started.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MovePlan {
+    pub id: String,
+    pub boxes: Vec<BoxPart>,
+    /// Every box together.
+    pub boxes_total: Part,
+    /// The repo's directory under skein's home: mirror, store, shared folder, a machine-only repo's
+    /// master copy. Without its download cache.
+    pub shared: Part,
+    /// The repo's own rules and its memory history.
+    pub memories: Part,
+    /// The download caches, the repo's shared one and each box's own. Not ticked unless asked.
+    pub caches: Part,
+    /// What goes without the caches, and with them.
+    pub total: Part,
+    pub total_with_caches: Part,
+    /// Free on the disk skein's home is on, when it can be read. A move by file writes the bundle
+    /// and then its sealed copy beside it, so it needs about twice `total` while it is written.
+    pub free: Option<Part>,
+    /// What never travels.
+    pub never_sent: String,
+    /// What is not moved, with Docker's volumes named as `migrate send` names them.
+    pub not_moved: String,
+}
+
+/// The bytes under `path`, not following links, leaving out anything under one of `skip`.
+fn bytes_under(path: &Path, skip: &HashSet<PathBuf>) -> u64 {
+    if skip.contains(path) {
+        return 0;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    fs::read_dir(path)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| bytes_under(&entry.path(), skip))
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// Why repo `id` is not one to move from here, or `None` when it is.
+pub fn move_refusal(id: &str) -> Option<String> {
+    let Some(repo) = load_repos().into_iter().find(|r| r.id == id) else {
+        return Some(format!("There is no repo called {id} here."));
+    };
+    if repo.arrival.is_some() {
+        return Some(format!(
+            "{id} was moved here and has not started yet, so it is not moved on from here."
+        ));
+    }
+    if let Some(moving) = &repo.moving {
+        let to = move_to_text(&moving.to);
+        return Some(match moving.arrived {
+            true => format!("{id} was already moved to {to}, so it is not moved again from here."),
+            false => format!(
+                "{id} is already moving to {to}. Unarchive it on its page to call that move off \
+                 first."
+            ),
+        });
+    }
+    if repo.archived {
+        return Some(format!(
+            "{id} is archived. Unarchive it first, so what is moved is the repo as it runs."
+        ));
+    }
+    None
+}
+
+/// **What moving repo `id` would carry**, as [`MovePlan`] says. Asks Docker for its volumes, so it
+/// is run off the async threads.
+pub fn move_plan(id: &str) -> Result<MovePlan, String> {
+    if let Some(why) = move_refusal(id) {
+        return Err(why);
+    }
+    let repo = load_repos()
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| format!("There is no repo called {id} here."))?;
+    let home = skein_home();
+    let fleet = PathBuf::from(fleet_root());
+
+    let repo_dir = home.join("repos").join(id);
+    let mut repo_cache = HashSet::new();
+    if let Some(cache) = crate::kit::repo_cache_dir(Path::new(&repo.store)) {
+        if cache.starts_with(&repo_dir) && real_dir(&cache) {
+            repo_cache.insert(cache);
+        }
+    }
+    let shared = bytes_under(&repo_dir, &repo_cache);
+    let mut caches: u64 = repo_cache
+        .iter()
+        .map(|c| bytes_under(c, &HashSet::new()))
+        .sum();
+    let memories = bytes_under(
+        &home.join("rules").join(format!("{id}.jsonl")),
+        &HashSet::new(),
+    ) + bytes_under(&home.join("memory-history").join(id), &HashSet::new());
+
+    let mut boxes = Vec::new();
+    for key in repo_boxes(id) {
+        let root = fleet.join(&key);
+        let box_cache = box_caches(&root);
+        caches += box_cache
+            .iter()
+            .map(|c| bytes_under(c, &HashSet::new()))
+            .sum::<u64>();
+        let state = home.join("boxes").join(&key);
+        let held: u64 = ["claude-projects", "rules.jsonl", "repo-id"]
+            .iter()
+            .map(|part| bytes_under(&state.join(part), &HashSet::new()))
+            .sum::<u64>()
+            + bytes_under(&home.join("declared").join(&key), &HashSet::new());
+        let bytes = bytes_under(&root, &box_cache) + held;
+        boxes.push(BoxPart {
+            key,
+            bytes,
+            size: sized(bytes),
+        });
+    }
+    let boxes_total: u64 = boxes.iter().map(|b| b.bytes).sum();
+    let total = boxes_total + shared + memories;
+
+    let not_moved = match docker_names() {
+        Ok((volumes, _)) if volumes.is_empty() => {
+            "Docker containers and volumes of its boxes stay on this machine. Docker here reports \
+             no volumes."
+                .to_string()
+        }
+        Ok((volumes, _)) => format!(
+            "Docker containers and volumes of its boxes stay on this machine. Docker here has \
+             these volumes, and none of them goes: {}.",
+            volumes.join(", ")
+        ),
+        Err(why) => format!(
+            "Docker containers and volumes of its boxes stay on this machine. Docker did not \
+             answer ({}), so which volumes there are is not known.",
+            plain(&why)
+        ),
+    };
+    Ok(MovePlan {
+        id: id.to_string(),
+        boxes,
+        boxes_total: Part::of(boxes_total),
+        shared: Part::of(shared),
+        memories: Part::of(memories),
+        caches: Part::of(caches),
+        total: Part::of(total),
+        total_with_caches: Part::of(total + caches),
+        free: available_kb(&home).map(|kb| Part::of(kb.saturating_mul(1024))),
+        never_sent: "Never sent: tokens and logins. On the other machine the repo uses the \
+                     identity you choose there."
+            .into(),
+        not_moved,
+    })
+}
+
+/// Where the cockpit writes a repo's sealed file for a move by file, for the person to download:
+/// under skein's own home, where no box reads, and outside every repo's directory.
+pub fn moves_dir() -> PathBuf {
+    skein_home().join("moves")
+}
+
+/// `file`, when it is a new file directly in [`moves_dir`]; `None` for a file anywhere else, which
+/// the send checks as every bundle's destination is checked.
+pub(super) fn in_moves_dir(file: &Path) -> Result<Option<PathBuf>, String> {
+    if file.parent() != Some(moves_dir().as_path()) {
+        return Ok(None);
+    }
+    if fs::symlink_metadata(file).is_ok() {
+        return Err(format!(
+            "{} already exists, and a move never overwrites a file.",
+            file.display()
+        ));
+    }
+    fs::create_dir_all(moves_dir())
+        .map_err(|e| format!("creating {}: {e}", moves_dir().display()))?;
+    Ok(Some(file.to_path_buf()))
+}
+
+/// Where a sealed send keeps the plain bundle while it is sealed: beside the sealed file, hidden,
+/// and removed whatever happens.
+fn plain_beside(sealed: &Path) -> PathBuf {
+    let name = sealed
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repo".into());
+    sealed.with_file_name(format!(".{name}.unsealed.{}", std::process::id()))
+}
+
+/// **Pack repo `id` and seal it with a passphrase into `sealed`** (`docs/designs/move-a-repo.md`,
+/// "By file", owner's answer 2): [`send_repo`] into a plain bundle beside it, then
+/// [`migrate_seal`], then the plain bundle removed, sealed or not, so nothing readable is left.
+/// The repo must already be stopped for the move, as for [`send_repo`]. `said` is told each stage
+/// as it begins.
+pub fn send_repo_sealed(
+    id: &str,
+    sealed: &Path,
+    options: &RepoSendOptions,
+    from: &PassphraseFrom,
+    mut said: impl FnMut(&str),
+) -> Result<String, String> {
+    if fs::symlink_metadata(sealed).is_ok() {
+        return Err(format!(
+            "{} already exists, and a move never overwrites a file. Name a new one.",
+            sealed.display()
+        ));
+    }
+    let plain = plain_beside(sealed);
+    let _ = fs::remove_file(&plain);
+    said(&format!("packing {id}"));
+    let packed = send_repo(id, &plain.to_string_lossy(), options);
+    let sealed_said = packed.and_then(|_| {
+        said("sealing it with the passphrase");
+        migrate_seal(&plain, sealed, from)
+    });
+    let _ = fs::remove_file(&plain);
+    sealed_said?;
+    let bytes = fs::metadata(sealed).map(|m| m.len()).unwrap_or(0);
+    Ok(format!(
+        "Packed and sealed {id} into {} ({}). It was read back with the passphrase and matches. \
+         Nothing readable of it is left beside it.\nCarry it to the other machine and import it \
+         there: in its cockpit, Settings, Import a repo from a file, or `skein receive-repo <file>`. \
+         The same passphrase opens it.\n{id} stays here, archived, until you delete it or bring it \
+         back.",
+        sealed.display(),
+        sized(bytes),
+    ))
+}
+
+/// What a wrong passphrase is told, in the design's words (its failure table).
+pub const WRONG_PASSPHRASE: &str = "That passphrase does not open this file. Nothing was imported.";
+
+/// **Import the repo in a sealed file**: opened with the passphrase into a plain bundle under
+/// skein's own home, where no box reads, imported by [`receive_repo`], and the plain bundle removed
+/// whatever happens. A plain bundle is imported as it is.
+pub fn receive_repo_file(file: &str, from: &PassphraseFrom) -> Result<String, String> {
+    if !is_sealed(Path::new(file)) {
+        return receive_repo(file);
+    }
+    if let Some(why) = crate::config::holds_refusal() {
+        return Err(why);
+    }
+    let dir = skein_home().join(".skein-unsealed");
+    fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+    let plain = dir.join(format!("{}.bundle", std::process::id()));
+    let _ = fs::remove_file(&plain);
+    let opened = migrate_unseal(Path::new(file), &plain, from).map_err(|why| {
+        if why.starts_with("refused: wrong passphrase") {
+            WRONG_PASSPHRASE.to_string()
+        } else {
+            why.replace("Nothing was written.", "Nothing was imported.")
+        }
+    });
+    let imported = opened.and_then(|_| receive_repo(&plain.to_string_lossy()));
+    let _ = fs::remove_file(&plain);
+    imported
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repos::{save_repos, Move, MoveTo, Repo};
+    use crate::testutil::{env_lock, env_pins, tempdir};
+
+    fn write(path: &Path, bytes: usize) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![b'x'; bytes]).unwrap();
+    }
+
+    /// Broken by: the plan counting another repo's files, a box's download cache counted in what
+    /// goes, or the repo's own cache counted as its shared folder.
+    #[test]
+    fn the_plan_sizes_only_this_repos_parts_and_keeps_the_caches_apart() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let home = dir.join("home");
+        let fleet = dir.join("fleet");
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &fleet);
+        fs::create_dir_all(&fleet).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let store = home.join("repos/acme/store");
+        save_repos(&[
+            Repo {
+                id: "acme".into(),
+                source: "https://example.com/acme.git".into(),
+                store: store.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            Repo {
+                id: "other".into(),
+                source: "https://example.com/other.git".into(),
+                store: home
+                    .join("repos/other/store")
+                    .to_string_lossy()
+                    .into_owned(),
+                ..Default::default()
+            },
+        ])
+        .unwrap();
+        write(&store.join("shared/notes.md"), 3000);
+        write(&home.join("repos/acme/cache/pip/blob"), 5000);
+        write(&home.join("repos/other/store/shared/big"), 70000);
+        write(&home.join("rules/acme.jsonl"), 100);
+        write(&home.join("memory-history/acme/1.json"), 200);
+
+        let plan = move_plan("acme").expect("a plan");
+        assert_eq!(plan.shared.bytes, 3000);
+        assert_eq!(plan.memories.bytes, 300);
+        assert_eq!(plan.caches.bytes, 5000);
+        assert_eq!(plan.total.bytes, 3300);
+        assert_eq!(plan.total_with_caches.bytes, 8300);
+        assert!(plan.boxes.is_empty());
+        assert!(plan.not_moved.starts_with("Docker containers and volumes"));
+        assert!(plan.never_sent.contains("tokens and logins"));
+    }
+
+    /// Broken by: a repo already moving, archived, or moved here offered a second move.
+    #[test]
+    fn a_repo_not_running_here_is_not_planned() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let row = |id: &str| Repo {
+            id: id.into(),
+            source: format!("https://example.com/{id}.git"),
+            store: "/s".into(),
+            ..Default::default()
+        };
+        save_repos(&[
+            Repo {
+                archived: true,
+                ..row("off")
+            },
+            Repo {
+                archived: true,
+                moving: Some(Move {
+                    to: MoveTo::Machine("mac-studio".into()),
+                    at: "2026-12-11T10:00:00Z".into(),
+                    running: vec![],
+                    bundle: String::new(),
+                    arrived: false,
+                }),
+                ..row("going")
+            },
+        ])
+        .unwrap();
+        assert!(move_plan("off").unwrap_err().contains("is archived"));
+        assert!(move_plan("going")
+            .unwrap_err()
+            .contains("already moving to mac-studio"));
+        assert!(move_plan("nope")
+            .unwrap_err()
+            .contains("no repo called nope"));
+    }
+}

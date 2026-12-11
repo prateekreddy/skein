@@ -26,11 +26,16 @@ use std::process::Command;
 use std::time::Duration;
 
 mod bundle;
+mod carry;
 mod plan;
 mod receive;
 mod repo;
 mod seal;
 mod send;
+pub use carry::{
+    move_plan, move_refusal, receive_repo_file, send_repo_sealed, BoxPart, MovePlan, Part,
+    WRONG_PASSPHRASE,
+};
 pub use plan::migrate_plan;
 pub use receive::migrate_receive;
 pub use repo::{receive_repo, repo_boxes, send_repo, RepoSendOptions};
