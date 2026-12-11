@@ -33,8 +33,8 @@ mod repo;
 mod seal;
 mod send;
 pub use carry::{
-    move_plan, move_refusal, receive_repo_file, send_repo_sealed, BoxPart, MovePlan, Part,
-    WRONG_PASSPHRASE,
+    move_plan, move_refusal, moves_dir, receive_repo_file, send_repo_sealed, BoxPart, MovePlan,
+    Part, WRONG_PASSPHRASE,
 };
 pub use plan::migrate_plan;
 pub use receive::migrate_receive;
