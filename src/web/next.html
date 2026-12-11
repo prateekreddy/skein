@@ -1721,6 +1721,219 @@ coEl.addEventListener("click", e => {
   const day = e.target.closest("#costdays [data-day]");
   if (day) coChoose("day", day.dataset.day);
 });
+// ---------- Settings → Fleet (SKEIN-1729, the swap's step 1 item 9) ----------
+//
+// What this sandbox has, measured inside it (`GET /api/fleet/resources`); what the next sandbox is
+// made with and the host line that makes it (`GET /api/fleet/plan`); and the settings every box
+// shares that the owner kept (the swap's Q3): per-box memory ceilings with "Apply to running
+// boxes" (`POST /api/fleet/limits`), the default disk share, the two day counts, the browser
+// store budget with what the store holds now (`GET /api/fleet/browsers`), and skein in every
+// agent's session. Every field is `GET /api/settings`, and each is saved alone as it is changed,
+// its key and nothing else (`POST /api/settings` merges). What each row says, what a save sends
+// and what is said after is cockpit/src/fleetset.mjs; this asks and draws.
+//
+// Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
+// (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
+//
+// **It places itself.** Its nav button and its page are added here rather than written into
+// shell.html, and `showSetting` and `loadView` are wrapped so "fleet" is a Settings page that a
+// reload comes back to: one include line is this page part's whole footprint in the shell. Every
+// part of the page is one classic script, so `showSetting` here is the binding `go` and the nav's
+// click handler call, and the wrap holds wherever this file's include line sits.
+const FS = {
+  settings: null, plan: null, res: null, browsers: null,
+  asked: false, error: "",
+  said: {},          // by row key, and "apply": { text, tone }
+  pending: Promise.resolve(),
+  applying: false,
+};
+let fsTicket = 0;
+const fsEl = (() => {
+  const page = document.querySelector(".setpage");
+  const nav = page && page.querySelector(".setnav");
+  if (!page || !nav) return null;
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "navi"; b.dataset.setting = "fleet";
+  b.innerHTML = `<span class="t">Fleet</span>`;
+  nav.insertBefore(b, nav.querySelector(".note"));
+  const body = document.createElement("div");
+  body.className = "setbody"; body.id = "fleetset"; body.hidden = true;
+  body.setAttribute("aria-label", "Fleet");
+  page.appendChild(body);
+  return body;
+})();
+
+const fsShowBase = showSetting;
+showSetting = function (which) {
+  if (which) NX.setting = which;
+  if (NX.setting !== "fleet") {
+    if (fsEl) fsEl.hidden = true;
+    return fsShowBase();
+  }
+  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
+    const on = b.dataset.setting === "fleet";
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el !== fsEl;
+  if (NX.place !== "settings") return;
+  drawFleetSet();
+  loadFleetSet();
+  saveView();
+};
+const fsLoadViewBase = loadView;
+loadView = function () {
+  fsLoadViewBase();
+  try {
+    const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
+    if (v && v.setting === "fleet") NX.setting = "fleet";
+  } catch { /* a convenience */ }
+};
+
+async function loadFleetSet() {
+  const ticket = ++fsTicket;
+  const [settings, plan, res, browsers] = await Promise.all([
+    readJson("/api/settings").catch(() => null),
+    readJson("/api/fleet/plan").catch(() => null),
+    readJson("/api/fleet/resources").catch(() => null),
+    readJson("/api/fleet/browsers").catch(() => null),
+  ]);
+  if (ticket !== fsTicket) return;
+  FS.asked = true;
+  FS.error = settings ? "" : "skein could not read the fleet's settings.";
+  if (settings) FS.settings = settings;
+  FS.plan = plan; FS.res = res; FS.browsers = browsers;
+  drawFleetSet();
+}
+
+function fsControl(r) {
+  if (r.kind === "switch") {
+    return `<button type="button" class="sw${r.value ? " on" : ""}" role="switch" aria-checked="${r.value}" data-fs="${r.key}" aria-label="${esc(r.label)}"><span></span></button>`;
+  }
+  const num = r.kind === "days" ? ` inputmode="numeric"` : "";
+  return `<input type="text" data-fs="${r.key}" value="${esc(r.value)}" placeholder="${esc(r.placeholder || "")}" spellcheck="false" autocomplete="off" aria-label="${esc(r.label)}"${num}>`;
+}
+function fsSaidHtml(key) {
+  const s = FS.said[key];
+  return `<div class="bssaid${s && s.tone ? ` ${s.tone}` : ""}" data-fssaid="${key}" aria-live="polite">${esc(s ? s.text : "")}</div>`;
+}
+function fsRow(r) {
+  const held = r.key === "box_plugin" && FS.settings ? heldNote(r.key, FS.settings.held) : "";
+  return `<div class="bsrow" data-row="${r.key}"><div class="bsk"><span class="bsl">${esc(r.label)}</span>`
+    + `<span class="bswhen">${esc(r.when)}</span>${held ? `<span class="bswhen" data-held="${r.key}">${held}</span>` : ""}</div>`
+    + `<div class="bsv">${fsControl(r)}</div>`
+    + `<div class="bshint dim">${esc(r.hint)}</div>${fsSaidHtml(r.key)}</div>`;
+}
+
+function drawFleetSet() {
+  if (!fsEl || fsEl.hidden) return;
+  let html = `<div class="phead"><h1>Fleet</h1><span class="dim">the sandbox, and what every box shares</span></div>`;
+  if (!FS.settings) {
+    fsEl.innerHTML = html + `<div class="note" id="fsnote">${esc(FS.error || "asking for the fleet's settings…")}</div>`;
+    return;
+  }
+  const size = sandboxSize(FS.res, fmtGb) || "not measured yet: the sandbox has not answered";
+  html += `<div class="bsrows"><div class="bsrow" data-row="has"><div class="bsk"><span class="bsl">This sandbox has</span>`
+    + `<span class="bswhen">Measured inside it, now.</span></div><div class="bsv"><span class="mono" id="fshas">${esc(size)}</span></div></div></div>`;
+  const rows = fleetSetRows(FS.settings);
+  const host = fleetHostLine(FS.plan);
+  for (const g of FLEETSET_GROUPS) {
+    html += `<div class="bshead"><h2>${esc(g.title)}</h2>${g.sub ? `<span class="dim">${esc(g.sub)}</span>` : ""}</div><div class="bsrows">`;
+    for (const r of rows.filter(x => x.group === g.key)) html += fsRow(r);
+    if (g.key === "next") {
+      html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">Making it again is a job for the host</span>`
+        + `<span class="bswhen">Its size is fixed when it is made, and skein runs inside it, so this page cannot remake it.</span></div>`
+        + (host.line ? `<div class="bshint mono" id="fshostline">${esc(host.line)}</div>` : "")
+        + (host.why ? `<div class="bshint dim" id="fsplanwhy">${esc(host.why)}</div>` : "")
+        + `</div>`;
+    }
+    if (g.key === "boxes") {
+      html += `<div class="bsrow" data-row="apply"><div class="bsk"><span class="bsl">Apply the memory ceilings to running boxes</span>`
+        + `<span class="bswhen">Changes the cap and throttle of every running box now, with nothing restarted.</span></div>`
+        + `<div class="bsv"><button type="button" class="btn" id="fsapply"${FS.applying ? " disabled" : ""}>${FS.applying ? "Applying…" : "Apply to running boxes"}</button></div>`
+        + fsSaidHtml("apply") + `</div>`;
+    }
+    if (g.key === "browsers") {
+      html += `<div class="bsrow" data-row="browseruse"><div class="bshint dim" id="fsbrowseruse">${esc(fleetBrowserUse(FS.browsers, fmtGB))}</div></div>`;
+    }
+    html += `</div>`;
+  }
+  html += `<div class="bsfoot dim">Each change is saved as you make it.</div>`;
+  fsEl.innerHTML = html;
+}
+
+// One row's line, redrawn alone, so a save does not take the focus from the field typed in next.
+function fsSays(key, text, tone) {
+  FS.said[key] = { text, tone: tone || "" };
+  const el = fsEl && fsEl.querySelector(`[data-fssaid="${key}"]`);
+  if (el) { el.textContent = text; el.className = `bssaid${tone ? ` ${tone}` : ""}`; }
+}
+
+function fsSave(key, raw) {
+  const w = fleetSetWrite(key, raw);
+  if (w.error) { fsSays(key, w.error, "bad"); return FS.pending; }
+  const run = async () => {
+    const before = FS.settings ? FS.settings[key] : undefined;
+    try {
+      const r = await fetch("/api/settings", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
+      });
+      if (!r.ok) throw new Error(((await r.text().catch(() => "")) || r.statusText || `the server answered ${r.status}`).trim());
+      FS.settings = await r.json();
+    } catch (e) {
+      fsSays(key, `Not saved: ${e.message}`, "bad");
+      return;
+    }
+    fsSays(key, fleetSetSaid(key, before, FS.settings[key]), "ok");
+    const row = FLEETSET_ROWS.find(x => x.key === key);
+    const shown = fleetSetRows(FS.settings).find(x => x.key === key);
+    const el = fsEl.querySelector(`[data-fs="${key}"]`);
+    if (el && row.kind === "switch") { el.classList.toggle("on", !!shown.value); el.setAttribute("aria-checked", String(!!shown.value)); }
+    else if (el && document.activeElement !== el) el.value = shown.value;
+    if (row.group === "browsers") {
+      const v = await readJson("/api/fleet/browsers").catch(() => null);
+      if (v) FS.browsers = v;
+      const use = document.getElementById("fsbrowseruse");
+      if (use) use.textContent = fleetBrowserUse(FS.browsers, fmtGB);
+    }
+  };
+  FS.pending = FS.pending.then(run);
+  return FS.pending;
+}
+
+// The ceilings applied are the stored ones, so a save still on its way is waited for first.
+async function fsApply() {
+  if (FS.applying) return;
+  FS.applying = true;
+  fsSays("apply", "");
+  drawFleetSet();
+  try {
+    await FS.pending;
+    const r = await fetch("/api/fleet/limits", { method: "POST" });
+    if (!r.ok) throw new Error(((await r.text().catch(() => "")) || r.statusText || `the server answered ${r.status}`).trim());
+    const a = fleetLimitsApplied(await r.json());
+    FS.said.apply = { text: a.said, tone: a.tone === "warn" ? "bad" : "ok" };
+  } catch (e) {
+    FS.said.apply = { text: `Not applied: ${e.message}`, tone: "bad" };
+  }
+  FS.applying = false;
+  drawFleetSet();
+}
+
+if (fsEl) {
+  fsEl.addEventListener("change", e => {
+    const t = e.target;
+    if (t.dataset && t.dataset.fs) fsSave(t.dataset.fs, t.value);
+  });
+  fsEl.addEventListener("keydown", e => {
+    if (e.key === "Enter" && e.target.dataset && e.target.dataset.fs && e.target.tagName === "INPUT") e.target.blur();
+  });
+  fsEl.addEventListener("click", e => {
+    const sw = e.target.closest("button[data-fs]");
+    if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
+    if (e.target.closest("#fsapply")) fsApply();
+  });
+}
 // ---------- a box: its header line, its tabs, and its terminals (SKEIN-1593) ----------
 //
 // Screen 2: one header line, then the tabs Agent, Shell, Files, Transcript and Rules, and the box's

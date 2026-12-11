@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 31] = [
+const BROWSER_SUITES: [&str; 32] = [
     "actfail",
     // Adding a repo that lives only on this machine from the old page's add dialog: the same route
     // and body as the new cockpit's, a name asked for and no token offered, and a master copy that
@@ -214,6 +214,11 @@ const BROWSER_SUITES: [&str; 31] = [
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late
     // answer for another repo not drawn, and a name that leaves the directory refused (SKEIN-1648).
     "next-memories",
+    // Settings → Fleet at /next: the sandbox's measured size and the host line from the plan, each
+    // setting saved alone into the real config.json and the rest left as it was, a 0 day count kept,
+    // a refused browser limit said, Apply waiting for a save on its way, the plugin switch's own
+    // sentence, and a reload that comes back to the page (SKEIN-1729).
+    "next-fleetset",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts
