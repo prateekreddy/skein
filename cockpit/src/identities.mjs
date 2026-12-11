@@ -170,7 +170,7 @@ export function idnCredential(c, detail, now, login) {
   if (c.reads_only) {
     return {
       id: c.id, title: "Read-only token", state: "Reading only", tone: "dim", token: false, ticks: false,
-      says: "Boxes of this identity read with it and cannot push with it. It is replaced on the current cockpit.",
+      says: "Boxes of this identity read with it and cannot push with it. It is replaced or forgotten under Read-only token, beside the identities.",
     };
   }
   const title = `Token ${(d.label || "").trim() || c.id}`;
@@ -389,6 +389,26 @@ export function idnApp(id, grants) {
     says: `${name(mine)}'s repos will push through GitHub App ${g.app_id} wherever it is installed on them, with a token as the fallback.`
       + (from ? ` It leaves ${name(from)}, whose repos then push with their tokens alone.` : "")
       + (g.app_problem ? ` It cannot make tokens just now: ${g.app_problem}.` : ""),
+  };
+}
+
+// The read-only token (SKEIN-1728): one per machine, optional, kept by `POST
+// /api/fleet/git-read-token` and forgotten by posting it empty. `read_pat_set` says whether one is
+// stored and never what it is; the identity whose boxes read with it is the one whose credentials
+// list it as `reads_only`. `forget` is what is said before it is forgotten.
+export function idnReadToken(grants) {
+  const g = grants || {};
+  const holder = (g.identities || []).find(i => (i.credentials || []).some(c => c.reads_only));
+  const name = holder ? (holder.name || "").trim() || holder.id : "";
+  if (!g.read_pat_set) {
+    return { set: false, state: "None stored", tone: "dim", offer: "Add a read-only token", forget: "",
+      says: "Optional, and most setups need none. With one, boxes read private repos that no GitHub App or write token of theirs covers. Nothing pushes with it." };
+  }
+  const whose = name ? `${name}'s boxes` : "Boxes";
+  return {
+    set: true, state: "Stored", tone: "ok", offer: "Replace token",
+    says: `${whose} read with it, and nothing pushes with it. Replacing it changes nothing else.`,
+    forget: `Forget the read-only token? Private repos that no GitHub App or write token covers stop being readable to ${name ? whose : "the boxes"}. It is taken back from every box before this answers.`,
   };
 }
 
