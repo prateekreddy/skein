@@ -435,6 +435,26 @@ pub fn receive(
     })
 }
 
+/// Remove every visiting box the paired machine `fleet_id` has here, and its record: what goes
+/// with its pairing (the design's "The visiting box", "removed with its pairing"). A box whose
+/// teardown fails keeps its record, so it is still known and can be removed again. Answers what
+/// could not be removed, each with why.
+pub fn forget_visiting(home: &Path, fleet_id: &str) -> Vec<String> {
+    let mut kept = Vec::new();
+    for v in crate::repos::visiting::of_fleet(home, fleet_id) {
+        match crate::sandbox::destroy_box(&v.box_name) {
+            Ok(_) => {
+                let _ = std::fs::remove_file(last_files(home, &v.box_name));
+                if let Err(e) = crate::repos::visiting::forget(home, &v.box_name) {
+                    kept.push(format!("{}: {e}", v.box_name));
+                }
+            }
+            Err(e) => kept.push(format!("{}: {e}", v.box_name)),
+        }
+    }
+    kept
+}
+
 /// The wrapper's command line in the visiting box: this machine's own queue, the job's class and
 /// ask, and its command.
 pub fn wrapper_argv(job: &SendJob) -> Vec<String> {

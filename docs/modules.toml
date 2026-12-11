@@ -946,4 +946,5 @@ depends_on = ["boxfile", "config", "fleet", "repos", "util"]
 # (`fleet`), the repo's switch and the visiting records (`repos`), the wrapper's path (`runtime`),
 # the box's own request file (`boxfile`) and this machine's switches (`config`). In `jobs`, those
 # edges pulled `machine` and `volume` into the big cycle; here nothing in the cycle depends on it.
-depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime", "volume"]
+# `sandbox` to destroy a machine's visiting boxes when its pairing is forgotten (SKEIN-1742).
+depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime", "sandbox", "volume"]

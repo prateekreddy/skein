@@ -445,8 +445,9 @@ pub fn pair_secret(home: &Path, fleet_id: &str) -> Option<Secret> {
 ///
 /// What a pairing's going does to the work that rides on it is the design's (`docs/designs/
 /// jobs-on-another-machine.md`): the visiting box "is removed with its pairing", and jobs already
-/// running finish while new ones follow the change. No visiting box and no job crosses machines yet
-/// (SKEIN-1741 onwards), so there is nothing here to stop; that work removes its box from here.
+/// running finish while new ones follow the change. This forgets the pairing only; the cockpit's
+/// forget route then removes the machine's visiting boxes (`remotejob::forget_visiting`,
+/// SKEIN-1742), which `machine` does not reach.
 pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
     if !fleet_id_ok(fleet_id) {
         return Ok(None);

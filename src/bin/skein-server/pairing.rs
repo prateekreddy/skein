@@ -79,10 +79,20 @@ pub(super) async fn api_machine_peers() -> Json<Vec<skein::machine::pair::Peer>>
 /// nothing is sent to it). The answer names the machine forgotten and carries no secret.
 pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
     let home = skein::config::skein_home();
-    let gone =
-        tokio::task::spawn_blocking(move || skein::machine::pair::forget(&home, &fleet_id)).await;
+    let gone = tokio::task::spawn_blocking(move || {
+        let peer = skein::machine::pair::forget(&home, &fleet_id)?;
+        // Its visiting boxes go with it (SKEIN-1742): what could not be removed is said.
+        let kept = match &peer {
+            Some(_) => skein::remotejob::forget_visiting(&home, &fleet_id),
+            None => Vec::new(),
+        };
+        Ok::<_, String>(peer.map(|p| (p, kept)))
+    })
+    .await;
     match gone {
-        Ok(Ok(Some(peer))) => Json(serde_json::json!({ "forgotten": peer })).into_response(),
+        Ok(Ok(Some((peer, kept)))) => {
+            Json(serde_json::json!({ "forgotten": peer, "visiting_kept": kept })).into_response()
+        }
         Ok(Ok(None)) => refused(
             StatusCode::NOT_FOUND,
             "no machine with that id is paired with this one".to_string(),
