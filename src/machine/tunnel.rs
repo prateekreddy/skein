@@ -209,6 +209,18 @@ impl Route {
         }
     }
 
+    /// The act that ends this route's tunnel, once `peer` is forgotten: the same line, sent to
+    /// the warden's `untunnel` doer, or a `pkill` for the person.
+    pub fn close_act(&self, peer: &str) -> Act {
+        Act::Untunnel {
+            sandbox: crate::place::fleet_sandbox(),
+            argv: self.argv(),
+            peer: peer.to_string(),
+            local_port: self.local_port,
+            machine_port: self.machine_port,
+        }
+    }
+
     /// Where skein reaches the other machine's port through the tunnel: the near end, on this Mac,
     /// as the sandbox reaches it.
     pub fn reach(&self) -> Address {
@@ -317,6 +329,85 @@ pub fn open(home: &Path, route: &Route, peer: &str, pin: Option<String>) -> Open
     }
 }
 
+/// What came of ending the tunnel to a machine just forgotten (SKEIN-1794).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Closed {
+    /// The warden ended the `ssh` it kept, and nothing answers at the near end any more.
+    Ended(String),
+    /// Another machine still paired here rides the same road, so the tunnel is left as it is.
+    Shared(String),
+    /// Nobody ended it, or something still answers through it: the line for the person.
+    Prompt(Prompt),
+    /// The warden could not say whether it ended it; said in words, never a prompt.
+    Unsure(String),
+}
+
+/// End the tunnel `route` names, for `peer`, which has just been forgotten here: the warden ends
+/// its `ssh` if it can, and otherwise the person is told how to end their own
+/// (`docs/decisions/warden-or-prompt.md`). Asked after the other machine was told it is forgotten,
+/// since the notice travels through this tunnel ([`super::pair::forget`]).
+pub fn close(home: &Path, route: &Route, peer: &str, pin: Option<String>) -> Closed {
+    close_through(
+        &crate::warden_client::Warden::configured(),
+        home,
+        route,
+        peer,
+        pin,
+    )
+}
+
+/// [`close`], against a named warden.
+pub fn close_through(
+    warden: &crate::warden_client::Warden,
+    home: &Path,
+    route: &Route,
+    peer: &str,
+    pin: Option<String>,
+) -> Closed {
+    // A machine paired again over the same road was given this same near end
+    // ([`with_near_end`]), so its tunnel is this one, and ending it would cut that machine off.
+    if let Some(other) = pair::peers(home)
+        .into_iter()
+        .find(|p| p.ssh.as_ref().is_some_and(|r| r.same_road(route)))
+    {
+        return Closed::Shared(format!(
+            "the tunnel to {peer} stays open, because {} is paired here over the same road and              reached through it",
+            other.name
+        ));
+    }
+    let act = route.close_act(peer);
+    match crate::warden_client::perform_through(warden, &act) {
+        Performed::Prompt(prompt) => Closed::Prompt(prompt),
+        Performed::Uncertain(answered) => Closed::Unsure(format!(
+            "the warden was asked to end the tunnel to {peer} and could not say whether it did: {}",
+            answered.detail()
+        )),
+        // The warden ends only the `ssh` it kept or a warden before it left. One the person ran
+        // by hand still holds the port, and only a look through it can tell: with the pin, so
+        // what answers is that machine's port and not something else on the number.
+        Performed::Warden(answered) => match up(home, route, pin) {
+            Ok(()) => Closed::Prompt(act.prompt(Some(format!(
+                "{}, and {peer} still answers at 127.0.0.1:{}, so another ssh holds the tunnel",
+                answered.detail(),
+                route.local_port
+            )))),
+            Err(_) => Closed::Ended(answered.detail().to_string()),
+        },
+    }
+}
+
+/// A [`Closed`] as the forget route sends it.
+pub fn closed_json(closed: &Closed) -> serde_json::Value {
+    match closed {
+        Closed::Ended(said) => serde_json::json!({ "ended": true, "said": said }),
+        Closed::Shared(said) => serde_json::json!({ "ended": false, "said": said }),
+        Closed::Unsure(said) => serde_json::json!({ "ended": null, "said": said }),
+        Closed::Prompt(prompt) => {
+            serde_json::json!({ "ended": false, "prompt": prompt_json(prompt) })
+        }
+    }
+}
+
 /// A prompt as a cockpit route sends it, for the page to show with a copy button.
 pub fn prompt_json(prompt: &Prompt) -> serde_json::Value {
     serde_json::json!({
@@ -393,6 +484,143 @@ mod tests {
              'ServerAliveCountMax=3' '--' 'agent@mini-01.example.net'"
         );
         assert!(prompt.why.contains("mini-01") && prompt.if_declined.contains("mini-01"));
+    }
+
+    /// **The line a person is given to end a forgotten machine's tunnel ends every `ssh` holding
+    /// that forward, theirs and the warden's alike, and no other** (SKEIN-1794). Run for real:
+    /// `pkill` against stand-ins whose command lines are what `ps` shows of an `ssh` (a script
+    /// named `ssh`), one the person's line and one the warden's, `-o BatchMode=yes` in front,
+    /// and a third forwarding a port one digit longer. What would make it fail: a pattern that
+    /// does not match the person's line or the warden's (one survives), one without the space
+    /// after the far port (the `:78790` stand-in is ended too), the prompt without why or the cost
+    /// of declining, or the command built from anything but [`Route::close_act`].
+    #[test]
+    fn the_line_that_ends_a_forgotten_tunnel_ends_its_ssh_and_no_other() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let local = 43000 + (std::process::id() % 1000) as u16;
+        let r = Route {
+            destination: "agent@mini-01.example.net".into(),
+            ssh_port: 22,
+            machine_port: 7879,
+            local_port: local,
+        };
+        let prompt = r.close_act("mini-01").prompt(None);
+        assert_eq!(
+            prompt.command,
+            format!("pkill -f 'ssh .*-L 127.0.0.1:{local}:127.0.0.1:7879 '")
+        );
+        assert!(
+            prompt.why.contains("mini-01") && prompt.if_declined.contains(&format!(":{local}"))
+        );
+
+        let fake = home.join("ssh");
+        std::fs::write(&fake, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut warden_line = vec!["-o".to_string(), "BatchMode=yes".to_string()];
+        warden_line.extend(r.argv());
+        let mut other_line = r.argv();
+        other_line[2] = format!("127.0.0.1:{local}:127.0.0.1:78790");
+        let spawn = |argv: &[String]| {
+            std::process::Command::new(&fake)
+                .args(argv)
+                .spawn()
+                .unwrap()
+        };
+        let mut theirs = spawn(&r.argv());
+        let mut wardens = spawn(&warden_line);
+        let mut other = spawn(&other_line);
+        std::thread::sleep(Duration::from_millis(300));
+        for c in [&mut theirs, &mut wardens, &mut other] {
+            assert!(
+                c.try_wait().unwrap().is_none(),
+                "a stand-in ended before the line ran"
+            );
+        }
+
+        let ran = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("exec {}", prompt.command))
+            .status()
+            .unwrap();
+        let mut ended = |c: &mut std::process::Child| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if c.try_wait().unwrap().is_some() {
+                    return true;
+                }
+                if Instant::now() > deadline {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let (t, w) = (ended(&mut theirs), ended(&mut wardens));
+        let o = other.try_wait().unwrap().is_some();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(ran.success(), "the line matched nothing");
+        assert!(t, "the person's own ssh survived the line");
+        assert!(w, "the warden's ssh survived the line");
+        assert!(!o, "an ssh forwarding another far port was ended");
+    }
+
+    /// **A forgotten machine's tunnel is left open while another machine here rides the same
+    /// road, and otherwise ending it is asked of the warden first and falls to the person.** What
+    /// would make it fail: [`close_through`] not looking at the peers left (the shared tunnel is
+    /// put to the warden), or a refusal from the warden not turned into the person's line.
+    #[test]
+    fn a_tunnel_another_machine_rides_is_left_and_a_lone_one_is_asked_to_end() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let r = Route {
+            destination: "agent@mini-01.example.net".into(),
+            ssh_port: 22,
+            machine_port: 7879,
+            local_port: 41950,
+        };
+        let nowhere = crate::warden_client::Warden::at("127.0.0.1", 1);
+        match close_through(&nowhere, &home, &r, "mini-01", None) {
+            Closed::Prompt(p) => {
+                assert!(p.command.starts_with("pkill -f "), "{p:?}");
+                assert!(
+                    p.warden_said
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("127.0.0.1:1"),
+                    "{p:?}"
+                );
+            }
+            other => panic!("a lone tunnel with no warden was not put to the person: {other:?}"),
+        }
+
+        let rider = pair::Peer {
+            fleet_id: "fleet-cccc".into(),
+            name: "mini-01-again".into(),
+            address: Some(r.shown()),
+            paired_at: 1,
+            fingerprint: None,
+            ssh: Some(r.clone()),
+        };
+        let dir = home.join("private/machine");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("peers.json"),
+            serde_json::to_string(&vec![rider]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pair::peers(&home).len(), 1, "the rider was not read back");
+        match close_through(&nowhere, &home, &r, "mini-01", None) {
+            Closed::Shared(said) => assert!(said.contains("mini-01-again"), "{said}"),
+            other => panic!("a tunnel another machine rides was asked to end: {other:?}"),
+        }
     }
 
     /// **The same road gets the same port, and another road gets another.** What would make it

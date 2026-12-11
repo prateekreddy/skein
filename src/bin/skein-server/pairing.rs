@@ -253,9 +253,11 @@ pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
     let gone = tokio::task::spawn_blocking(move || -> Result<Option<serde_json::Value>, String> {
         if let Some(forgot) = skein::machine::pair::forget(&home, &fleet_id)? {
             skein::machine::look::drop_heard(&forgot.peer.fleet_id);
-            return Ok(Some(
-                serde_json::json!({ "forgotten": forgot.peer, "told": forgot.told }),
-            ));
+            return Ok(Some(serde_json::json!({
+                "forgotten": forgot.peer,
+                "told": forgot.told,
+                "tunnel": forgot.tunnel.as_ref().map(skein::machine::tunnel::closed_json),
+            })));
         }
         Ok(skein::machine::pair::dismiss(&home, &fleet_id)?
             .map(|note| serde_json::json!({ "dismissed": note })))

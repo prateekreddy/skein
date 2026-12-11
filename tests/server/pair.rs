@@ -899,6 +899,31 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
             .contains("different certificate"),
         "{rows}"
     );
+
+    // Forgotten with no warden to ask: the person is given the line that ends their ssh, with why
+    // and what declining costs (SKEIN-1794, `docs/decisions/warden-or-prompt.md`).
+    let mini_id = fleet_id(&mini_home);
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
+    assert_eq!(status, 200, "{gone}");
+    let prompt = &json_body(&gone)["tunnel"]["prompt"];
+    assert_eq!(
+        prompt["command"],
+        format!("pkill -f 'ssh .*-L 127.0.0.1:{local}:127.0.0.1:{far} '").as_str(),
+        "{gone}"
+    );
+    for part in ["why", "if_declined"] {
+        assert!(
+            prompt[part].as_str().unwrap_or("").contains("mini-01"),
+            "the prompt says nothing under {part}: {gone}"
+        );
+    }
+    assert!(
+        prompt["warden_said"]
+            .as_str()
+            .unwrap_or("")
+            .contains("127.0.0.1:1"),
+        "the prompt does not say the warden was asked first: {gone}"
+    );
 }
 
 /// **A warden that keeps the tunnel is asked first, and the pairing then runs through it with
@@ -920,7 +945,7 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
         let asked = asked.clone();
         let to = port.clone();
         std::thread::spawn(move || {
-            let mut kept = Vec::new();
+            let mut kept = std::collections::HashMap::new();
             for mut stream in warden.incoming().flatten() {
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -967,7 +992,17 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
                         .and_then(|f| f.split(':').nth(1))
                         .and_then(|p| p.parse::<u16>().ok())
                     {
-                        kept.push(forward(local, to.clone()));
+                        // `/v1/untunnel` ends the forward, as the real one ends its ssh; the pause
+                        // lets the stand-in's listener let go of the port before the answer goes.
+                        if text.starts_with("POST /v1/untunnel ") {
+                            if let Some(stop) = kept.remove(&local) {
+                                let stop: std::sync::Arc<std::sync::atomic::AtomicBool> = stop;
+                                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                        } else {
+                            kept.insert(local, forward(local, to.clone()));
+                        }
                     }
                 }
                 let reply = r#"{"state":"ran","ok":true,"said":"kept"}"#;
@@ -1006,6 +1041,7 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
         &serde_json::json!({ "address": format!("agent@mini-01.example.net/{far}"), "code": code }),
     );
     assert_eq!(status, 200, "{raw}");
+    let asked_of_warden = asked.clone();
     let asked = asked.lock().unwrap().clone();
     let tunnels: Vec<&String> = asked
         .iter()
@@ -1018,6 +1054,56 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
         "{}",
         tunnels[0]
     );
+    let kept_line = tunnels[0].clone();
     let (_, rows) = http_get(&max, "/api/machine/tunnels");
     assert_eq!(json_body(&rows)[0]["up"], true, "{rows}");
+
+    // Forgetting mini-01 tells it through the tunnel, and then the warden ends the tunnel
+    // (SKEIN-1794). Closed first, the notice would find nothing at the near end and mini-01 would
+    // not be told.
+    let local = peers_on(&max)[0]["ssh"]["local_port"].as_u64().unwrap();
+    let mini_id = fleet_id(&mini_home);
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
+    assert_eq!(status, 200, "{gone}");
+    let gone = json_body(&gone);
+    assert_eq!(
+        gone["told"]["told"], "yes",
+        "mini-01 did not hear it was forgotten before its tunnel closed: {gone}"
+    );
+    assert_eq!(
+        peers_on(&mini),
+        serde_json::json!([]),
+        "mini-01 still lists m3-max"
+    );
+    let asked = asked_of_warden.lock().unwrap().clone();
+    let ends: Vec<&String> = asked
+        .iter()
+        .filter(|a| a.starts_with("POST /v1/untunnel "))
+        .collect();
+    assert_eq!(
+        ends.len(),
+        1,
+        "the warden was not asked to end the tunnel: {asked:?}"
+    );
+    let args = |asked: &str| -> serde_json::Value {
+        let body = asked
+            .split_once(" {")
+            .map(|(_, b)| format!("{{{b}"))
+            .unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["args"].clone()
+    };
+    assert!(args(ends[0]).is_array(), "{}", ends[0]);
+    assert_eq!(
+        args(ends[0]),
+        args(&kept_line),
+        "the line the warden was asked to end is not the one it was asked to keep"
+    );
+    assert_eq!(
+        gone["tunnel"]["ended"], true,
+        "the forget did not say the tunnel was ended: {gone}"
+    );
+    assert!(
+        TcpStream::connect(("127.0.0.1", local as u16)).is_err(),
+        "something still listens at the tunnel's near end"
+    );
 }

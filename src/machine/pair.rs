@@ -555,6 +555,8 @@ pub enum Told {
 pub struct Forgot {
     pub peer: Peer,
     pub told: Told,
+    /// For a machine reached through SSH, what came of ending its tunnel (SKEIN-1794).
+    pub tunnel: Option<super::tunnel::Closed>,
 }
 
 /// Forget the machine paired as `fleet_id` (SKEIN-1767), and tell it (SKEIN-1777). `Ok(None)` when
@@ -569,6 +571,10 @@ pub struct Forgot {
 /// key against the certificate the other pinned, so it is acted on only from the machine that
 /// paired, and no secret is on the wire. What happens when it cannot be sent is [`Told`]'s.
 ///
+/// **A machine reached through SSH has its tunnel ended after the notice**, which travels through
+/// it: the warden ends the `ssh` if it can, and otherwise the answer carries the line for the
+/// person (`super::tunnel::close`). Before that, the `ssh` went on running with nothing to carry.
+///
 /// What a pairing's going does to the work that rides on it is the design's (`docs/designs/
 /// jobs-on-another-machine.md`): the visiting box "is removed with its pairing", and jobs already
 /// running finish while new ones follow the change. No visiting box and no job crosses machines yet,
@@ -581,7 +587,13 @@ pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Forgot>, String> {
         return Ok(None);
     };
     let told = tell_forgotten(home, &peer);
-    Ok(Some(Forgot { peer, told }))
+    // Then the tunnel, which the notice above travelled through: closed first, the other machine
+    // would only ever hear it was forgotten when it next looked (SKEIN-1794).
+    let tunnel = peer
+        .ssh
+        .as_ref()
+        .map(|route| super::tunnel::close(home, route, &peer.name, peer.fingerprint.clone()));
+    Ok(Some(Forgot { peer, told, tunnel }))
 }
 
 /// This side's half of a forget: the record and the pair secret go, under the pairing lock, and
