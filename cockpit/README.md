@@ -25,6 +25,14 @@ is the manifest: the order it names the parts is the order they run in. Assembly
 substitution and nothing else, so the served page is byte for byte what the parts spell. Edit the
 parts; `src/web/index.html` is an output.
 
+**And it refuses a name declared twice.** The bundle and every part of a page are classic scripts
+in one global scope, so a second `function x` silently replaces the first and a second `const x`
+blanks the page. Before writing or checking anything, the build reads each script's top-level
+names (`names.mjs`: a tokenizer that knows strings, comments, templates and regexes, so nothing
+inside a body counts) and refuses a clash between two parts, a part and a bundled module, or within
+one file. A part that wraps another's function on purpose — `fleetset.js` wrapping `showSetting` —
+is listed in `OVERRIDES` in `names.mjs` with its reason, and an entry nothing matches is refused.
+
 ```
 node cockpit/build.mjs      # rewrite src/web/vendor/cockpit.js and src/web/index.html
 node --test cockpit/test    # the pure functions, in node

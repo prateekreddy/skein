@@ -148,7 +148,7 @@ Not on the old page but on `/next` already: the Inbox's permission prompts, rule
 **What serves what today.** `src/cockpit.rs:37`, `src/cockpit.rs:44`, `src/cockpit.rs:51` embed `index.html`, `v2.html` and
 `next.html`. `src/bin/skein-server/main.rs:477`-`src/bin/skein-server/main.rs:481` route `/`, `/v2`, `/next`, repeated at
 `src/bin/skein-server/fenced.rs:13`-`src/bin/skein-server/fenced.rs:15`; `src/bin/skein-server/door.rs:19` opens all three to
-an unauthenticated visitor and `src/bin/skein-server/door.rs:115`-`src/bin/skein-server/door.rs:132` serve them. `cockpit/build.mjs:120` builds three
+an unauthenticated visitor and `src/bin/skein-server/door.rs:115`-`src/bin/skein-server/door.rs:132` serve them. `cockpit/build.mjs:143` builds three
 outputs and `--check` is a gate.
 
 **What the gates will say.** Three tests make the swap more than a route change:
