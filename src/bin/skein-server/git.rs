@@ -710,4 +710,100 @@ mod tests {
         assert!(!body.contains("credentials"), "{body}");
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// **A machine-only repo's identity, through its settings route** (SKEIN-1605): its page sends
+    /// `identity` and `identity_reads_only`, and the record holds in full, reading only, and none;
+    /// reading only is refused in words for a repo on GitHub, with nothing written. The answer is
+    /// the record, which is what the page redraws from.
+    ///
+    /// What would make it fail: the route sending a machine-only repo's identity down
+    /// `set_repo_identity` (reading only is dropped, and none is refused as not an identity), or
+    /// taking `identity_reads_only` for a repo on GitHub.
+    #[test]
+    fn a_machine_only_repos_identity_is_set_in_full_for_reading_only_or_none() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1605");
+        let mut env = super::review::review_routes::env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
+            .set("SKEIN_LS_CMD", "echo []")
+            .set("SKEIN_GITHUB_API", "http://127.0.0.1:1");
+        std::fs::write(home.join("sandboxes.json"), "{}").unwrap();
+        skein::repos::save_repos(&[
+            skein::repos::Repo {
+                id: "notes".into(),
+                machine_only: true,
+                ..Default::default()
+            },
+            skein::repos::Repo {
+                id: "alpha".into(),
+                source: "https://github.com/acme/alpha.git".into(),
+                ..Default::default()
+            },
+        ])
+        .unwrap();
+        let work = skein::gitgate::create_identity(
+            &serde_json::from_value(serde_json::json!({ "name": "Work" })).unwrap(),
+        )
+        .unwrap()
+        .id;
+        let settings = |id: &str, v: serde_json::Value| {
+            let response = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(api_set_repo_settings(
+                    Path(id.into()),
+                    Json(serde_json::from_value(v).unwrap()),
+                ));
+            let status = response.status();
+            let body = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(axum::body::to_bytes(response.into_body(), 1 << 16))
+                .unwrap();
+            (status, String::from_utf8_lossy(&body).to_string())
+        };
+        let notes = || {
+            let r = skein::repos::load_repos()
+                .into_iter()
+                .find(|r| r.id == "notes")
+                .unwrap();
+            (r.identity, r.identity_reads_only)
+        };
+
+        let (status, body) = settings(
+            "notes",
+            serde_json::json!({ "identity": work, "identity_reads_only": true }),
+        );
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"identity_reads_only\":true"), "{body}");
+        assert_eq!(notes(), (Some(work.clone()), true));
+        let (status, body) = settings("notes", serde_json::json!({ "identity_reads_only": false }));
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(notes(), (Some(work.clone()), false), "in full");
+        let (status, body) = settings(
+            "notes",
+            serde_json::json!({ "identity": "", "identity_reads_only": false }),
+        );
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(notes(), (None, false), "none");
+
+        let (status, why) = settings(
+            "alpha",
+            serde_json::json!({ "identity": work, "identity_reads_only": true }),
+        );
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            why.contains("not a repo that lives only on this machine"),
+            "{why}"
+        );
+        let alpha = skein::repos::load_repos()
+            .into_iter()
+            .find(|r| r.id == "alpha")
+            .unwrap();
+        assert_eq!((alpha.identity, alpha.identity_reads_only), (None, false));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

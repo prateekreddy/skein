@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoRemoval, repoRemoveArmed, repoStillOld,
+  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoRemoval, repoRemoveArmed, repoStillOld,
 } from "../src/repopage.mjs";
 
 const fns = { groupOf, labelOf, railDot };
@@ -103,4 +103,26 @@ test("removing a repo that lives only on this machine says its master copy stays
   assert.equal(r.says, "notes has no boxes, so this only stops skein listing it. Its master copy, with everything its boxes pushed, stays on this machine.");
   assert.match(r.kept, /Add a repo of the same name, on this machine only and empty, to bring it back with its history/);
   assert.match(repoRemoval("a", [], {}, { github: true }).says, /The repo on GitHub is not touched\.$/);
+});
+
+// Broken by: reading only kept when no identity is chosen (none reads as "read GitHub as"); the
+// recorded identity dropped from the choices once it is gone (the select falls back to None); the
+// in-full and reading-only sentences swapped.
+test("a repo that lives only on this machine says what each identity choice gives its boxes", () => {
+  const ids = [{ id: "work", name: "Work" }, { id: "bot", name: "" }];
+  const none = repoLocalIdentity({ machine_only: true, identity_reads_only: true }, ids);
+  assert.deepEqual([none.id, none.reads], ["", false]);
+  assert.deepEqual(none.choices.map(c => c.label), ["Work", "bot"]);
+  assert.match(none.says, /no GitHub token/);
+  const full = repoLocalIdentity({ identity: "work" }, ids);
+  assert.equal(full.reads, false);
+  assert.match(full.says, /^Its boxes act as Work, as a GitHub repo's boxes would/);
+  assert.match(full.says, /push to and open pull requests/);
+  const reads = repoLocalIdentity({ identity: "work", identity_reads_only: true }, ids);
+  assert.equal(reads.reads, true);
+  assert.match(reads.says, /^Its boxes read GitHub as Work and commit as Work\. They cannot push/);
+  const gone = repoLocalIdentity({ identity: "old" }, ids);
+  assert.deepEqual(gone.choices.at(-1), { id: "old", label: "old (no longer one of yours)" });
+  assert.match(gone.says, /no longer has old/);
+  assert.ok(REPO_SETTING_WHEN.local_identity);
 });

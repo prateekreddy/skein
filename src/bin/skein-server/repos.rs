@@ -23,6 +23,11 @@ pub(super) struct RepoSettingsReq {
     /// The GitHub identity that acts for it: "Change" on the identities page (SKEIN-1668).
     #[serde(default)]
     identity: Option<String>,
+    /// For a repo that lives only on this machine: whether its identity is for reading only
+    /// (SKEIN-1605). With `identity`, its page's "GitHub identity": an id in full, an id for
+    /// reading only, or `""` for none (`gitgate::set_local_identity`). Refused for any other repo.
+    #[serde(default)]
+    identity_reads_only: Option<bool>,
 }
 
 /// A field that is present, `null` or not, as `Some`: so `kinds` can tell "leave it alone" (absent,
@@ -53,7 +58,30 @@ pub(super) async fn api_set_repo_settings(
     }
     // Whose repo it is, by the writer a token given to it uses. Its boxes' tokens are re-placed
     // from the new identity behind the answer; a running box commits as before until it restarts.
-    if let Some(identity) = &req.identity {
+    // A repo that lives only on this machine has no identity that reaches it, so it is the owner's
+    // choice, in full, for reading only or none, and is set by its own rules.
+    let local = skein::repos::load_repos()
+        .iter()
+        .any(|r| r.id == id && r.machine_only);
+    if local && (req.identity.is_some() || req.identity_reads_only.is_some()) {
+        if let Err(error) = skein::gitgate::set_local_identity(
+            &id,
+            req.identity.as_deref(),
+            req.identity_reads_only,
+        ) {
+            return (StatusCode::BAD_REQUEST, error).into_response();
+        }
+        refresh_every_box_behind();
+    } else if req.identity_reads_only.is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "{id} is not a repo that lives only on this machine: a repo on GitHub acts as the \
+                 identity that reaches it, in full"
+            ),
+        )
+            .into_response();
+    } else if let Some(identity) = &req.identity {
         if let Err(error) = skein::gitgate::set_repo_identity(&id, identity) {
             return (StatusCode::BAD_REQUEST, error).into_response();
         }
@@ -258,8 +286,8 @@ async fn add_local_repo(local: AddLocalReq, r: &AddRepoReq) -> Response {
         return (
             StatusCode::BAD_REQUEST,
             format!(
-                "a repo that lives only on this machine has no remote and no GitHub identity, \
-                 so it takes no {}. Nothing was added.",
+                "a repo that lives only on this machine has no remote, and is given a GitHub \
+                 identity on its page once it is added, so it takes no {}. Nothing was added.",
                 also.join(" or ")
             ),
         )
