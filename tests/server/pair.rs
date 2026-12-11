@@ -857,7 +857,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     assert_eq!(status, 200, "{raw}");
 
     let (_, on_max) = http_get(&max, "/api/machine/peers");
-    let peer = &json_body(&on_max)[0];
+    let peer = &json_body(&on_max)["peers"][0];
     assert_eq!(peer["address"], typed.as_str(), "{on_max}");
     assert_eq!(peer["ssh"]["local_port"], local, "{on_max}");
     assert_eq!(peer["fingerprint"], own_fingerprint(&mini_home).as_str());
