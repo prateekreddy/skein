@@ -34,7 +34,16 @@
 //
 // Paired machines, Add a machine and Forget (SKEIN-1740, SKEIN-1767):
 //
-// FORGET-SABOTAGE-LIST
+// - Forget's click calling `fsForget` at once instead of asking: "Forget asks in the page, with what
+//   it costs and what the other machine keeps, and Keep it leaves the pairing".
+// - `fsForget` not reading the peers again: "Forget removes the record and the secret file here,
+//   and says the other machine still lists this one".
+// - `fsForget` sending POST instead of DELETE: the same check, as "Not forgotten: Method Not
+//   Allowed".
+// - `fsPair` not reading the peers again after a join: "a pairing that takes is said, and the
+//   machine is listed from the real peers answer".
+// What removes the record and the secret on disk is held by `tests/server/pair.rs` and
+// `machine::pair`'s own test, each broken in turn there.
 //
 //   node tests/ui/next-fleetset.mjs
 import { chromium } from "playwright";
