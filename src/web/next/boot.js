@@ -35,6 +35,8 @@ async function loadRepos() {
       NX.archived = repos.filter(r => r.archived).map(r => r.id);
       NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
       renderRail();
+      // The walk's repo step reads these, so an add from the dialog ticks it (firstrun.js).
+      if (NX.place === "setup") drawFirstRun();
     }
   } catch { /* the rail still lists every repo that has a box */ }
 }

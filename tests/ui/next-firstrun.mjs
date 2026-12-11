@@ -210,8 +210,9 @@ await check("the repo step opens the add dialog", async () => {
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{ id: "hello", source: "https://github.com/octo/hello.git",
     identity: "personal", work: path.join(root, "work", "hello"), store: path.join(root, "store", "hello"),
     check: "", plane_project: "", sync_connection: "", review_queue: false }]));
-  await page.evaluate(() => loadFirstRun());
-  if (!(await until(() => stepIs("repo", "done")))) throw new Error(`the repo step is ${await stepState("repo")}`);
+  // The list the server serves is kept for a second, so it is asked again until it shows.
+  if (!(await until(async () => { await page.evaluate(() => loadRepos()); return stepIs("repo", "done"); })))
+    throw new Error(`the repo step is ${await stepState("repo")}`);
   if (!(await stepIs("box", "now"))) throw new Error(`the box step is ${await stepState("box")}`);
 });
 

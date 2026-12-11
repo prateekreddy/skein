@@ -16,7 +16,7 @@
 // Not here: setting up a GitHub App (its id and key), which is done on the current cockpit's
 // Settings until SKEIN-1683, and adding a token, which is the identities page's.
 const FR = {
-  health: null, grants: null, listing: null, repos: null, asked: false, error: "",
+  health: null, grants: null, listing: null, asked: false, error: "",
   skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, login: null, drawn: "",
 };
 const frEl = document.getElementById("setup");
@@ -26,7 +26,7 @@ try { FR.skipped = localStorage.getItem(FR_SKIP) === "1"; } catch { /* a conveni
 function frWalk() {
   return firstRunSteps({
     health: FR.health, grants: FR.grants, listing: FR.listing, skipped: FR.skipped,
-    repos: FR.repos || NX.repos.map(id => ({ id, archived: NX.archived.includes(id) })),
+    repos: NX.repos.map(id => ({ id, archived: NX.archived.includes(id) })),
     boxes: NX.boxes,
   });
 }
@@ -39,13 +39,10 @@ function openFirstRun() {
 async function loadFirstRun() {
   const ticket = ++FR.ticket;
   try {
-    const [health, grants, repos] = await Promise.all([
-      readJson("/api/health"), readJson("/api/fleet/git-grants"), readJson("/api/repos"),
-    ]);
+    const [health, grants] = await Promise.all([readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
     if (ticket !== FR.ticket) return;
     FR.health = health || FR.health;
     FR.grants = grants || FR.grants;
-    if (Array.isArray(repos)) FR.repos = repos;
     FR.error = grants ? "" : "skein did not answer about your GitHub identities.";
   } catch (e) {
     if (ticket !== FR.ticket) return;
@@ -134,7 +131,7 @@ function frBody(step, walk) {
       + `<span class="dim">The add dialog can start the repo's first box too.</span>`;
   }
   if (step.key === "box") {
-    const repo = ((FR.repos || []).find(r => !r.archived) || {}).id || NX.repos.find(id => !NX.archived.includes(id)) || "";
+    const repo = NX.repos.find(id => !NX.archived.includes(id)) || "";
     return `<div class="fract"><button type="button" class="btn primary" data-fr="box" data-repo="${esc(repo)}"${busy || !repo ? " disabled" : ""}>${busy ? "Making a box…" : `Start a box on ${esc(repo)}`}</button></div>${frSaid("box")}`;
   }
   return "";
