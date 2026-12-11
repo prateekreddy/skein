@@ -187,9 +187,11 @@ function renderRepo() {
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
     html += repoTrackerRows();
-    if (mv) html += repoMoveRows(mv);
     // A move just finished here (started, or brought back) says so where its rows were.
-    else if (repoMv.said) html += `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>`;
+    const moveSaid = repoMv.said ? `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>` : "";
+    if (mv) html += repoMoveRows(mv);
+    // A repo that runs here can be moved (SKEIN-1750, repo-move.js).
+    else html += (rec.archived ? "" : repoMoveOffer()) + moveSaid;
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
     const asaid = RP.said.archive;
@@ -341,7 +343,7 @@ function repoMoveRows(mv) {
       + `<span class="rpwhen" id="rpmvstarts">${esc(mv.startsSays)}</span>`
       + field("The code it answers with", "16 letters and digits", mv.button);
   } else if (mv.kind === "moving") {
-    html += field(`The code the import on ${mv.to} ended with`, "16 letters and digits", mv.button);
+    html += repoMoveFileRow(RP.rec) + field(`The code the import on ${mv.to} ended with`, "16 letters and digits", mv.button);
   } else {
     const c = m.copy;
     const disk = !c ? "Measuring the copy here…" : c.error ? `Could not list the copy here: ${c.error}` : `The copy here takes ${c.size} of disk, in ${c.paths.length} place${c.paths.length === 1 ? "" : "s"}.`;
