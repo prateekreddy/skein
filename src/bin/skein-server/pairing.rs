@@ -1,4 +1,4 @@
-//! Pairing with another machine (SKEIN-1740, `skein::machine::pair`): the cockpit's three routes,
+//! Pairing with another machine (SKEIN-1740, `skein::machine::pair`): the cockpit's four routes,
 //! and the machine port, which answers other machines and serves nothing of the cockpit's.
 
 use super::*;
@@ -72,6 +72,24 @@ pub(super) async fn api_machine_peers() -> Json<Vec<skein::machine::pair::Peer>>
             .await
             .unwrap_or_default(),
     )
+}
+
+/// Forget a paired machine (SKEIN-1767): its record and its pair secret go from this machine. The
+/// other machine keeps its own until it forgets this one too (`machine::pair::forget` says why
+/// nothing is sent to it). The answer names the machine forgotten and carries no secret.
+pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
+    let home = skein::config::skein_home();
+    let gone =
+        tokio::task::spawn_blocking(move || skein::machine::pair::forget(&home, &fleet_id)).await;
+    match gone {
+        Ok(Ok(Some(peer))) => Json(serde_json::json!({ "forgotten": peer })).into_response(),
+        Ok(Ok(None)) => refused(
+            StatusCode::NOT_FOUND,
+            "no machine with that id is paired with this one".to_string(),
+        ),
+        Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 /// The machine port's pairing route: a joining machine's proof, answered with this one's.

@@ -175,3 +175,76 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
         );
     }
 }
+
+fn http_delete(addr: &str, path: &str) -> (u16, String) {
+    let raw = format!(
+        "DELETE {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {API_TOKEN}\r\n\
+         Connection: close\r\n\r\n"
+    );
+    send(addr, &format!("DELETE {path}"), raw.as_bytes())
+}
+
+/// **Forgetting a paired machine removes the pairing on this side only: its record and its secret
+/// file go here, and the other machine still lists this one and holds its copy** (SKEIN-1767).
+///
+/// What would make each part fail: the route not registered or not removing the record (mini-01
+/// still lists m3-max); the secret file left behind (it still holds 64 characters); the forget
+/// reaching the other machine (m3-max no longer lists mini-01, or its secret is gone); a forget
+/// answer carrying the secret; a second forget of the same machine answered as a success.
+#[test]
+fn forgetting_a_machine_removes_its_record_and_secret_here_and_leaves_the_other_side() {
+    let (mini_home, max_home) = (token_home("forget-mini"), token_home("forget-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", true);
+    let (_max, max) = machine(&max_home, "m3-max", false);
+    let port = machine_port(&mini_home);
+    let (_, offered) = post_json(
+        &mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": port }),
+    );
+    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
+    let (status, joined) = post_json(
+        &max,
+        "/api/machine/pair/join",
+        &serde_json::json!({ "address": port, "code": code }),
+    );
+    assert_eq!(status, 200, "{joined}");
+    let (mini_id, max_id) = (fleet_id(&mini_home), fleet_id(&max_home));
+    let secret = pair_secret(&mini_home, &max_id);
+    assert_eq!(secret.len(), 64, "mini-01 holds no pair secret for m3-max");
+
+    let (status, gone) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    assert_eq!(status, 200, "{gone}");
+    assert_eq!(json_body(&gone)["forgotten"]["name"], "m3-max", "{gone}");
+    assert!(
+        !gone.contains(&secret),
+        "the forget answer carries the pair secret"
+    );
+    let (_, on_mini) = http_get(&mini, "/api/machine/peers");
+    assert_eq!(
+        json_body(&on_mini),
+        serde_json::json!([]),
+        "mini-01 still lists m3-max"
+    );
+    assert!(
+        !mini_home
+            .join("private/machine/pair")
+            .join(&max_id)
+            .exists(),
+        "mini-01 kept the pair secret's file"
+    );
+
+    let (_, on_max) = http_get(&max, "/api/machine/peers");
+    assert_eq!(
+        json_body(&on_max)[0]["fleet_id"],
+        mini_id.as_str(),
+        "the other side's record went too: {on_max}"
+    );
+    assert!(
+        pair_secret(&max_home, &mini_id) == secret,
+        "the other side's secret went too"
+    );
+
+    let (status, again) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    assert_eq!(status, 404, "a machine forgotten twice: {again}");
+}

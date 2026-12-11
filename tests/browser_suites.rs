@@ -231,7 +231,9 @@ const BROWSER_SUITES: [&str; 36] = [
     // Settings → Fleet at /next: the sandbox's measured size and the host line from the plan, each
     // setting saved alone into the real config.json and the rest left as it was, a 0 day count kept,
     // a refused browser limit said, Apply waiting for a save on its way, the plugin switch's own
-    // sentence, and a reload that comes back to the page (SKEIN-1729).
+    // sentence, and a reload that comes back to the page (SKEIN-1729); a pairing code opened, a
+    // refused pairing, a machine listed, and Forget asked in the page, kept, then done, with the
+    // record and secret gone from disk (SKEIN-1740, SKEIN-1767).
     "next-fleetset",
     // Work tracking at /next: a connection added with its token through the real route and the
     // token not left on the page, a card saved whole, a repo's connection and Plane project saved
