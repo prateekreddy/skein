@@ -388,12 +388,10 @@ await check("settings opens, and its panes switch to fields you can see", async 
   await mustSee('.set-pane[data-pane="repos"].on', "the repos pane it opens on");
   await page.click('.set-navi[data-pane="github"]');
   await settle(300);
-  // The pane says where an SSH key goes, and has no path field (SKEIN-947). skein in the fleet
-  // cannot read a key file on the host, so the field did nothing. `ssh-add` there does the job.
-  await mustSee("#set-sshagent", "the sentence saying where an SSH key goes");
-  const agentSays = (await page.textContent("#set-sshagent")) || "";
-  if (!agentSays.includes("run ssh-add on the host"))
-    throw new Error(`the GitHub pane no longer says to run ssh-add on the host: "${agentSays.trim()}"`);
+  // The pane says nothing about an SSH key: no path field (SKEIN-947), and no sentence about the
+  // host's agent, because skein speaks only HTTPS to git hosts and nothing reads one (SKEIN-1671).
+  if (await page.$("#set-sshagent"))
+    throw new Error("the GitHub pane tells the owner about an SSH agent again, which nothing in skein uses");
   if (await page.$("#set-sshkey"))
     throw new Error("the SSH key path field is back, and skein in the fleet cannot read what it names");
   await page.keyboard.press("Escape");

@@ -1135,29 +1135,6 @@ fn cmd_doctor() -> Result<(), String> {
         }
         other => println!("{OK} boxes push    with {}", other.label()),
     }
-    if have("ssh-add") {
-        let loaded = Command::new("ssh-add")
-            .arg("-l")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        // Whose agent this is. `sbx` forwards the host's into the sandbox at create, and skein runs
-        // in that sandbox — the forward is a property of the sandbox rather than of skein — so
-        // `ssh-add -l` here lists the HOST's keys, and the fix for an empty list is on the host,
-        // where the key file is. There is no key setting to point at: skein in the fleet cannot read
-        // a key file on the host, so the field went (SKEIN-947) and `ssh-add` there is the whole fix.
-        let whose = "the host's, forwarded into this sandbox";
-        match loaded {
-            true => println!("{OK} ssh agent     keys loaded {DIM}({whose}){RESET}"),
-            false => println!(
-                "{WARN} ssh agent     no keys loaded {DIM}(skein's own SSH git outside the boxes \
-                 will fail — run `ssh-add <key>` on the host; the key file is there and skein \
-                 cannot read it from in here. Boxes push over HTTPS and never reach this \
-                 agent){RESET}"
-            ),
-        }
-    }
-
     // The shared sandbox, checked against the sandbox itself rather than against config.
     //
     // Every one of these fails *quietly* if it is wrong: a box with no bwrap silently shares another
@@ -1476,7 +1453,7 @@ fn cmd_doctor() -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(", ");
     println!(
-        "\n{DIM}host notes:{RESET}\n  {DIM}· runtimes: {runtimes}; each uses its native resume command and its own tmux session.\n  · jq and tmux are required managed-box dependencies; creation fails if either cannot be installed.\n  · a box reaches GitHub over HTTPS with its repository's identity's token, and none when the\n    repository has no identity; the forwarded host agent (`ssh-add -l`) is the host's, and no box\n    can reach it. Private keys never enter a box.{RESET}"
+        "\n{DIM}host notes:{RESET}\n  {DIM}· runtimes: {runtimes}; each uses its native resume command and its own tmux session.\n  · jq and tmux are required managed-box dependencies; creation fails if either cannot be installed.\n  · a box reaches GitHub over HTTPS with its repository's identity's token, and none when the\n    repository has no identity. skein speaks only HTTPS to git hosts, so no key and no ssh-agent\n    is used, by skein or by a box.{RESET}"
     );
     Ok(())
 }

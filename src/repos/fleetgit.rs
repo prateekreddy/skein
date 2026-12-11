@@ -1,5 +1,5 @@
-//! A git run skein makes fleet-side: never a terminal, an ssh that cannot ask, the credential
-//! the fleet holds for that repository, and a refusal said in skein's terms.
+//! A git run skein makes fleet-side: never a terminal, HTTPS and never SSH, the credential the
+//! fleet holds for that repository, and a refusal said in skein's terms.
 
 use super::*;
 
@@ -71,11 +71,9 @@ pub(super) struct FleetGit {
     /// Where the token handed to git came from, if one was — a stored file's path, or the name of
     /// the source that is not a file (`$GH_TOKEN`, the host's `gh` login).
     sent: Option<String>,
-    /// The remote git was pointed at, as the repo records it. Named in an ssh refusal, where the
-    /// remote is the thing a person has to go and fix and the repo id is not.
+    /// The remote git was pointed at, as the repo records it. Named when git refuses an SSH
+    /// address, where the remote is the thing a person has to go and fix and the repo id is not.
     remote: String,
-    /// The `GIT_SSH_COMMAND` git was given — see [`ssh_that_cannot_ask`].
-    ssh: String,
     /// This git is the clone that adds the repo, so there is no card yet to store a token on: a
     /// refusal points at the add dialog's token field instead (SKEIN-1231).
     adding: bool,
@@ -148,28 +146,29 @@ fn wire(
     // First, and unconditionally. Every path below can decide there is no credential to send; none
     // of them may decide that git is allowed to ask a terminal instead.
     command.env("GIT_TERMINAL_PROMPT", "0");
-    // The same for ssh, which `GIT_TERMINAL_PROMPT` does not reach (SKEIN-955).
-    let ssh = ssh_that_cannot_ask(repo);
-    command.env("GIT_SSH_COMMAND", &ssh);
+    // HTTPS, and never SSH (SKEIN-1671, `docs/decisions/https-only.md`): git refuses the ssh
+    // transport outright, so no fetch reaches for the host's ssh-agent or a key, and a GitHub SSH
+    // address is rewritten to HTTPS, where the repo's token is what answers. `file` is a repo that
+    // lives only on this machine, fetched from its master copy.
+    command.env("GIT_ALLOW_PROTOCOL", "https:http:file");
+    only_https(command, false);
     let remote = repo.source.trim().to_string();
     let Some(slug) = crate::gitgate::repo_slug(repo) else {
         return FleetGit {
             slug: None,
             sent: None,
             remote,
-            ssh,
             adding,
             given: false,
         };
     };
     if let Some((token, named)) = given {
         command.env(FLEET_TOKEN_VAR, token.expose());
-        only_skeins_helper(command);
+        only_https(command, true);
         return FleetGit {
             slug: Some(slug),
             sent: Some(named.to_string()),
             remote,
-            ssh,
             adding,
             given: true,
         };
@@ -202,122 +201,45 @@ fn wire(
             slug: Some(slug),
             sent: None,
             remote,
-            ssh,
             adding,
             given: false,
         };
     };
     command.env(FLEET_TOKEN_VAR, token.expose());
-    only_skeins_helper(command);
+    only_https(command, true);
     FleetGit {
         slug: Some(slug),
         sent: Some(path),
         remote,
-        ssh,
         adding,
         given: false,
     }
 }
 
-/// Make [`FLEET_CREDENTIAL_HELPER`] the only helper git asks.
-fn only_skeins_helper(command: &mut Command) {
+/// The config every fleet-side git runs with, through `GIT_CONFIG_COUNT`: a GitHub SSH address
+/// rewritten to HTTPS, as every box's gitconfig rewrites it (`src/box-session.sh`), and — when a
+/// token was found — [`FLEET_CREDENTIAL_HELPER`] as the only helper git asks.
+///
+/// One list, set whole each time, because `GIT_CONFIG_COUNT` is one number: a second writer that
+/// set its own count would drop the first one's entries.
+fn only_https(command: &mut Command, with_helper: bool) {
+    let mut config: Vec<(&str, &str)> = vec![
+        ("url.https://github.com/.insteadOf", "git@github.com:"),
+        ("url.https://github.com/.insteadOf", "ssh://git@github.com/"),
+    ];
     // `credential.helper` is a LIST, and the empty value is how git is told to forget the entries it
     // has accumulated from the fleet's own config files. Without the reset a helper configured there
     // — `store` pointing at a file with a stale token, say — is asked first and answers first, and
-    // skein's token is never reached. With it, the only helper is the one on the line below.
-    command.env("GIT_CONFIG_COUNT", "2");
-    command.env("GIT_CONFIG_KEY_0", "credential.helper");
-    command.env("GIT_CONFIG_VALUE_0", "");
-    command.env("GIT_CONFIG_KEY_1", "credential.helper");
-    command.env("GIT_CONFIG_VALUE_1", FLEET_CREDENTIAL_HELPER);
-}
-
-/// The ssh command a fleet-side git runs: whatever it would have run anyway, with
-/// `-oBatchMode=yes` added so ssh can never ask a terminal anything (SKEIN-955).
-///
-/// **`GIT_TERMINAL_PROMPT=0` does not reach ssh.** [`registrable_source`] accepts `ssh://` and
-/// `git@host:`, and on that transport the asking is done by ssh itself, on `/dev/tty`: `Enter
-/// passphrase for key …` for an encrypted key with no agent, `Are you sure you want to continue
-/// connecting` for an unknown host key. Either blocks for ever, which is the SKEIN-951 hang by
-/// another door. With `BatchMode=yes` ssh fails instead, and [`git_refusal`] says why.
-///
-/// **An inherited command is kept and the option ADDED to it, never replaced** — the owner's
-/// decision (2026-09-19). The fleet may set an ssh command for reasons of its own (a key with
-/// `-i`, a port, a proxy), and overwriting it would trade a hang for a fetch that silently uses the
-/// wrong key. Which command is "inherited" follows git's own order of precedence (in git's
-/// `connect.c`), because `GIT_SSH_COMMAND` outranks all of them and setting
-/// it is therefore the same as discarding whichever one git would have used:
-///
-/// 1. `$GIT_SSH_COMMAND`, as a shell string, with the option appended;
-/// 2. `core.sshCommand`, read the way this git would read it — the mirror's config when there is
-///    a mirror, else the global and system files — likewise appended;
-/// 3. `$GIT_SSH`, a program path rather than a shell string, so it is quoted before the option is
-///    appended;
-/// 4. otherwise plain `ssh`.
-///
-/// Appended, not inserted after the program name: the inherited value is a shell string and may
-/// not begin with the program (`env FOO=1 ssh …`, a wrapper script), so the end is the only place
-/// the option can go without parsing it. ssh takes the FIRST value it sees for an option, so an
-/// inherited command that already says `-oBatchMode=no` keeps saying it — that is somebody's
-/// explicit choice, not a default this is here to override. `src/store/sync-install.sh` has done
-/// the same append, `${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes`, for its own git since before this.
-///
-/// `StrictHostKeyChecking` is left alone on purpose: under `BatchMode` an unknown host key is a
-/// refusal rather than a question, and accepting one silently is a decision nobody has made.
-fn ssh_that_cannot_ask(repo: &Repo) -> String {
-    let set = |name: &str| env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let inherited = set("GIT_SSH_COMMAND")
-        .or_else(|| configured_ssh_command(repo))
-        .or_else(|| set("GIT_SSH").map(|program| sh_quote(&program)))
-        .unwrap_or_else(|| "ssh".to_string());
-    format!("{} -oBatchMode=yes", inherited.trim_end())
-}
-
-/// `core.sshCommand` as the git about to run would see it, or `None`.
-///
-/// Asked of git rather than parsed out of files, because config has includes, conditional includes
-/// and three scopes, and a second reader of it is a second thing to get wrong. Any failure reads
-/// as "not set": the cost is `ssh` in place of a configured command, which is what git itself
-/// would do with a config it could not read.
-fn configured_ssh_command(repo: &Repo) -> Option<String> {
-    let mut ask = Command::new("git");
-    let mirror = mirror_path(&repo.id);
-    if mirror_is_made(&mirror) {
-        ask.arg("-C").arg(&mirror);
+    // skein's token is never reached. With it, the only helper is the one after it.
+    if with_helper {
+        config.push(("credential.helper", ""));
+        config.push(("credential.helper", FLEET_CREDENTIAL_HELPER));
     }
-    ask.args(["config", "--get", "core.sshCommand"]);
-    let out = bounded_output(
-        &mut ask,
-        "git config core.sshCommand",
-        Duration::from_secs(10),
-    )
-    .ok()?;
-    if !out.status.success() {
-        return None;
+    command.env("GIT_CONFIG_COUNT", config.len().to_string());
+    for (i, (key, value)) in config.iter().enumerate() {
+        command.env(format!("GIT_CONFIG_KEY_{i}"), key);
+        command.env(format!("GIT_CONFIG_VALUE_{i}"), value);
     }
-    let command = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!command.is_empty()).then_some(command)
-}
-
-/// Did ssh refuse, rather than git or the host? The two answers `BatchMode=yes` turns a prompt
-/// into: no key it could use without asking, and a host key it was not allowed to accept.
-fn refused_by_ssh(stderr: &str) -> bool {
-    let said = stderr.to_ascii_lowercase();
-    said.contains("permission denied (publickey") || said.contains("host key verification failed")
-}
-
-/// The key an ssh command names with `-i`, if it names one.
-fn ssh_identity(command: &str) -> Option<&str> {
-    let mut words = command.split_whitespace();
-    while let Some(word) = words.next() {
-        if word == "-i" {
-            return words.next();
-        }
-        if let Some(key) = word.strip_prefix("-i").filter(|k| !k.is_empty()) {
-            return Some(key);
-        }
-    }
-    None
 }
 
 /// Does this git failure look like one a credential would have prevented?
@@ -357,20 +279,15 @@ fn refused_for_want_of_a_credential(stderr: &str) -> bool {
 /// so a network outage is still reported as a network outage.
 pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String {
     let stderr = stderr.trim();
-    if refused_by_ssh(stderr) {
-        let key = match ssh_identity(&auth.ssh) {
-            Some(key) => format!("the key it names, {key},"),
-            None => "the key ssh picks for itself (an `IdentityFile` in its config, else its \
-                     default `~/.ssh/id_*`)"
-                .to_string(),
-        };
+    // An SSH address on a host that is not GitHub: the one kind `only_https` cannot rewrite, left
+    // from before skein spoke only HTTPS (SKEIN-1671). git's words for it name a transport, not
+    // the repo or the way out.
+    if stderr.contains("transport 'ssh' not allowed") {
         return format!(
-            "{doing}: ssh refused {} and was not allowed to ask anything, because skein runs it as \
-             `{}`. So {key} was only usable if it needs no passphrase or is loaded in an ssh-agent \
-             this process can reach through $SSH_AUTH_SOCK, and the host's key had to be in \
-             known_hosts already. Fix whichever of those it is, or register the repo by its https \
-             URL, which uses a stored token instead. git said: {stderr}",
-            auth.remote, auth.ssh
+            "{doing}: its remote is an SSH address on a host that is not GitHub ({}), and skein \
+             speaks only HTTPS to git hosts, so it is not fetched. Add the repo again by its \
+             https:// address. git said: {stderr}",
+            auth.remote
         );
     }
     if !refused_for_want_of_a_credential(stderr) {
@@ -472,10 +389,10 @@ mod tests {
     /// The one record in a [`recording_git`]-style log whose argv contains `argv`, from its
     /// `ARGV:` line to the next one.
     ///
-    /// Picked out rather than searched as a whole, because fleet-side git is no longer one spawn:
-    /// [`configured_ssh_command`] asks `git config` first, and an assertion that any line of the
-    /// whole log reads `GIT_TERMINAL_PROMPT=0` would be satisfied by a spawn that is not the one
-    /// that talks to the remote.
+    /// Picked out rather than searched as a whole, because a fleet-side operation can be more than
+    /// one spawn (a clone is followed by `remote set-url` and `gc`), and an assertion that any line
+    /// of the whole log reads `GIT_TERMINAL_PROMPT=0` would be satisfied by a spawn that is not the
+    /// one that talks to the remote.
     fn spawn_of(log: &str, argv: &str) -> String {
         log.split("ARGV: ")
             .find(|record| record.lines().next().is_some_and(|l| l.contains(argv)))
@@ -551,7 +468,6 @@ mod tests {
                 slug: Some("acme/thing".into()),
                 sent: None,
                 remote: "https://github.com/acme/thing.git".into(),
-                ssh: "ssh -oBatchMode=yes".into(),
                 adding: false,
                 given: false,
             },
@@ -756,28 +672,21 @@ mod tests {
         );
     }
 
-    /// **An ssh remote cannot make fleet-side git wait on a terminal either, and whatever ssh
-    /// command was inherited is the one that runs** (SKEIN-955).
+    /// **Fleet-side git never speaks SSH: a GitHub SSH address is fetched over HTTPS, and any
+    /// other is refused without ssh ever running** (SKEIN-1671).
     ///
-    /// Real git, a real bare mirror whose `origin` is an `ssh://` URL, and no network: the "ssh"
-    /// git runs is a script that records its argv and answers the way ssh does under `BatchMode`
-    /// when a key would have needed a passphrase. So every assertion below is about the argv of the
-    /// process git actually spawned for the transport — not a string in the source, and not the
-    /// environment skein meant to hand over. Four inheritances, in git's own order of precedence:
+    /// Real git, a real bare mirror, and no network: an `ssh` first on `$PATH` records every time it
+    /// is spawned, and `$HTTPS_PROXY` is a port nothing listens on, so an HTTPS attempt fails at
+    /// once and says which URL it was for. Two origins:
     ///
-    /// 1. nothing — `ssh` on `$PATH` must run WITH `-oBatchMode=yes`. Deleting the
-    ///    `command.env("GIT_SSH_COMMAND", …)` line from [`fleet_git`] makes it fail;
-    /// 2. `$GIT_SSH_COMMAND` — THAT command must run, with its own `-i` and the option added.
-    ///    Making [`ssh_that_cannot_ask`] return a plain `ssh -oBatchMode=yes` (overwriting what was
-    ///    inherited) makes it fail, because the inherited script never runs;
-    /// 3. `core.sshCommand` — the same, read through git. Dropping [`configured_ssh_command`] from
-    ///    the chain makes it fail;
-    /// 4. `$GIT_SSH` — a program path, which must still be what runs.
-    ///
-    /// And the refusal has to name the remote and the key rather than pass `Permission denied
-    /// (publickey)` through: removing the ssh branch of [`git_refusal`] makes that fail.
+    /// 1. `git@github.com:acme/thing.git` — git must try `https://github.com/acme/thing.git` and
+    ///    never ssh. Dropping the `insteadOf` pair from [`only_https`] makes it fail (git then
+    ///    refuses the ssh transport instead of reaching HTTPS).
+    /// 2. `ssh://git@gitlab.example.com/acme/tools` — refused, ssh never spawned, and the refusal
+    ///    names the remote and the way out. Deleting the `GIT_ALLOW_PROTOCOL` line from `wire`
+    ///    makes ssh run; removing the transport branch of [`git_refusal`] loses the sentence.
     #[test]
-    fn an_ssh_remote_is_fetched_with_batch_mode_added_to_the_inherited_command() {
+    fn fleet_side_git_never_speaks_ssh() {
         use std::os::unix::fs::PermissionsExt;
         let _g = env_lock();
         let home = tempdir();
@@ -785,136 +694,65 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
-        env.unset("GIT_SSH_COMMAND");
-        env.unset("GIT_SSH");
+        env.unset("GIT_SSH_COMMAND").unset("GIT_SSH");
         let gitconfig = home.join("gitconfig");
         fs::write(&gitconfig, "").unwrap();
-        env.set("GIT_CONFIG_GLOBAL", &gitconfig);
-        env.set("GIT_CONFIG_NOSYSTEM", "1");
+        env.set("GIT_CONFIG_GLOBAL", &gitconfig)
+            .set("GIT_CONFIG_NOSYSTEM", "1")
+            .set("HTTPS_PROXY", "http://127.0.0.1:1")
+            .set("https_proxy", "http://127.0.0.1:1")
+            .unset("NO_PROXY")
+            .unset("no_proxy");
 
         let log = home.join("ssh-spawns.log");
-        let fake_ssh = |dir: &Path, tag: &str| {
-            fs::create_dir_all(dir).unwrap();
-            let path = dir.join("ssh");
-            fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\necho \"{tag}: $*\" >> '{}'\n\
-                     echo 'git@example.invalid: Permission denied (publickey).' >&2\nexit 255\n",
-                    log.display()
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
-        fake_ssh(&home.join("bin"), "path");
-        let inherited = fake_ssh(&home.join("inherited"), "inherited");
-        env.set(
-            "PATH",
-            format!(
-                "{}:{}",
-                home.join("bin").display(),
-                env::var("PATH").unwrap_or_default()
-            ),
-        );
-
-        let remote = "ssh://git@example.invalid/acme/thing.git";
-        let repo: Repo = serde_json::from_value(serde_json::json!({
-            "id": "thing",
-            "source": remote,
-            "store": home.join("store/.claude").to_string_lossy(),
-            "agent": "claude",
-        }))
-        .unwrap();
-        let mirror = mirror_path(&repo.id);
-        fs::create_dir_all(mirror.parent().unwrap()).unwrap();
-        for args in [
-            vec!["init", "--bare", "-q"],
-            vec!["remote", "add", "origin", remote],
-        ] {
-            let mut git = Command::new("git");
-            if args[0] == "init" {
-                git.args(&args).arg(&mirror);
-            } else {
-                git.arg("-C").arg(&mirror).args(&args);
-            }
-            assert!(git.status().unwrap().success(), "git {args:?} failed");
-        }
-
-        // Each case returns the ssh lines it caused, and the refusal.
-        let fetch = || {
-            fs::write(&log, "").unwrap();
-            let why = fetch_mirror(&repo).expect_err("no ssh here lets anything through");
-            (fs::read_to_string(&log).unwrap_or_default(), why)
-        };
-
-        // 1. Nothing inherited.
-        let (ran, why) = fetch();
-        assert!(
-            ran.lines()
-                .any(|l| l.starts_with("path: ") && l.contains("-oBatchMode=yes")),
-            "with nothing inherited, ssh ran without -oBatchMode=yes, so a key with a passphrase \
-             asks the terminal:\n{ran}"
-        );
-        for wanted in [remote, "BatchMode=yes", "ssh-agent", "IdentityFile"] {
-            assert!(
-                why.contains(wanted),
-                "the ssh refusal never names {wanted}, so it cannot be acted on: {why}"
-            );
-        }
-
-        // 2. `$GIT_SSH_COMMAND`, with a key of its own.
-        let key = home.join("keys/deploy");
-        env.set(
-            "GIT_SSH_COMMAND",
-            format!("'{}' -i {}", inherited.display(), key.display()),
-        );
-        let (ran, why) = fetch();
-        assert!(
-            ran.lines().any(|l| l.starts_with("inherited: ")
-                && l.contains(&format!("-i {}", key.display()))
-                && l.contains("-oBatchMode=yes")),
-            "the inherited GIT_SSH_COMMAND did not run with its own -i AND -oBatchMode=yes — it \
-             was overwritten, or the option was not added:\n{ran}"
-        );
-        assert!(
-            !ran.lines().any(|l| l.starts_with("path: ")),
-            "a plain ssh ran in place of the inherited GIT_SSH_COMMAND:\n{ran}"
-        );
-        assert!(
-            why.contains(&key.display().to_string()),
-            "the refusal does not name the key the inherited command offered: {why}"
-        );
-        env.unset("GIT_SSH_COMMAND");
-
-        // 3. `core.sshCommand`.
-        let configured = home.join("keys/configured");
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
         fs::write(
-            &gitconfig,
+            bin.join("ssh"),
             format!(
-                "[core]\n\tsshCommand = '{}' -i {}\n",
-                inherited.display(),
-                configured.display()
+                "#!/bin/sh\necho \"ssh: $*\" >> '{}'\nexit 255\n",
+                log.display()
             ),
         )
         .unwrap();
-        let (ran, _) = fetch();
-        assert!(
-            ran.lines().any(|l| l.starts_with("inherited: ")
-                && l.contains(&format!("-i {}", configured.display()))
-                && l.contains("-oBatchMode=yes")),
-            "core.sshCommand was not the command that ran with -oBatchMode=yes added:\n{ran}"
+        fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        env.set(
+            "PATH",
+            format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default()),
         );
-        fs::write(&gitconfig, "").unwrap();
 
-        // 4. `$GIT_SSH`, a program path rather than a shell string.
-        env.set("GIT_SSH", &inherited);
-        let (ran, _) = fetch();
+        let fetch = |id: &str, remote: &str| {
+            let repo: Repo = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "source": remote,
+                "store": home.join("store/.claude").to_string_lossy(),
+                "agent": "claude",
+            }))
+            .unwrap();
+            let mirror = mirror_path(&repo.id);
+            fs::create_dir_all(&mirror).unwrap();
+            crate::repos::testkit::git(&mirror, &["init", "--bare", "-q"]);
+            crate::repos::testkit::git(&mirror, &["remote", "add", "origin", remote]);
+            fetch_mirror(&repo).expect_err("nothing here can be fetched")
+        };
+
+        let why = fetch("thing", "git@github.com:acme/thing.git");
         assert!(
-            ran.lines()
-                .any(|l| l.starts_with("inherited: ") && l.contains("-oBatchMode=yes")),
-            "the inherited GIT_SSH program was not what ran with -oBatchMode=yes added:\n{ran}"
+            why.contains("https://github.com/acme/thing.git"),
+            "a GitHub SSH address was not fetched over HTTPS: {why}"
         );
+        let why = fetch("tools", "ssh://git@gitlab.example.com/acme/tools");
+        for wanted in [
+            "ssh://git@gitlab.example.com/acme/tools",
+            "skein speaks only HTTPS to git hosts",
+            "Add the repo again by its https:// address",
+        ] {
+            assert!(
+                why.contains(wanted),
+                "the refusal never says {wanted}: {why}"
+            );
+        }
+        let ran = fs::read_to_string(&log).unwrap_or_default();
+        assert!(ran.is_empty(), "fleet-side git ran ssh:\n{ran}");
     }
 }

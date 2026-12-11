@@ -48,10 +48,7 @@ use crate::place::{
     own_sandbox, place_of, placed_boxes, record_place, shared_record, Place, PlaceRecord,
 };
 use crate::repos::agent_for_box;
-use crate::repos::{
-    is_ssh_url, launch_spec, load_repos, repo_for_box, repo_origin_url,
-    write_launch_spec_for_agent, Repo,
-};
+use crate::repos::{launch_spec, load_repos, repo_for_box, write_launch_spec_for_agent, Repo};
 use crate::util::valid_name;
 use crate::util::*;
 use chrono::Utc;
@@ -69,7 +66,6 @@ pub mod depot;
 mod disk;
 mod fleetlogin;
 mod heal;
-mod hosts;
 pub mod idle;
 mod install;
 mod kit;
@@ -104,7 +100,6 @@ pub use declared::*;
 pub use disk::*;
 pub use fleetlogin::*;
 pub use heal::*;
-pub use hosts::*;
 pub use install::*;
 pub use kit::*;
 pub use launcher::*;
