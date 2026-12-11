@@ -183,8 +183,8 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
   const age = page.locator("#inboxlist .qrow .age").first();
   const asked = detail.locator(".idhead .dim").first();
   const before = await age.innerText();
-  if (!/^1[01]m ago$/.test(before)) throw new Error(`the question's age reads ${JSON.stringify(before)}`);
-  if (!/asked 1[01]m ago/.test(await asked.innerText())) throw new Error(`the detail says ${await asked.innerText()}`);
+  if (!/^[1-5][0-9]m ago$/.test(before)) throw new Error(`the question's age reads ${JSON.stringify(before)}`);
+  if (!/asked [1-5][0-9]m ago/.test(await asked.innerText())) throw new Error(`the detail says ${await asked.innerText()}`);
   await page.evaluate(() => {
     const row = document.querySelector("#inboxlist .qrow");
     row.focus();

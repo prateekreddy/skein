@@ -2718,7 +2718,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ".catch(() => toast(\"send failed\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/next/boot.js:66"]
+["src/web/next/boot.js:68"]
 line = "function follow() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 

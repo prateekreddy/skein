@@ -113,12 +113,12 @@ reaches = {}
 # mints and revokes a box's sync-gateway token with `curl -X POST` and `curl -X DELETE` under
 # `sh -c`, the Plane token passed in the environment rather than on argv.
 #
-# `machine` is pairing (SKEIN-1740, docs/designs/jobs-on-another-machine.md): the joining machine
-# connects to the address the person typed for the other one (`pair.rs`, one
-# `TcpStream::connect_timeout`) and sends one request to its machine port. That is the design's
-# reach between two of the person's machines, the only one skein makes to a host it did not
-# start; it carries HMAC proofs and no secret, and SKEIN-1766 puts it under pinned TLS.
-reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 1, place = 1, repos = 1, tracking = 2, "warden/serve" = 2, warden_client = 3 }
+# `machine` is the reach between two of the person's machines (docs/designs/jobs-on-another-machine.md),
+# the only one skein makes to a host it did not start: one connection, in `pair.rs`
+# (`TcpStream::connect_timeout`), to a peer's machine port, under TLS (SKEIN-1766). Pairing
+# (SKEIN-1740) sends HMAC proofs over it and no secret; after pairing it trusts only the
+# certificate it pinned. The count is 2 because the stream it connects is also named in its type.
+reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 2, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
 # The warden's two are the point of the whole component: `warden/doer` is where `sbx create` and

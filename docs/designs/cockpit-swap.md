@@ -58,7 +58,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Decisions strip (`src/web/app/board.js:711`) | `/api/queue` | a | Inbox (`inbox.js`) |
 | Gauges, click for load (`src/web/app/shell.html:41`, `src/web/app/boot.js:1352`) | `/api/fleet/resources` | a | rail gauges (`src/web/next/rail.js:108`) |
 | Hover card of a box's resources (`src/web/app/settings.js:1179`) | `/api/fleet/load` | a | Fleet page; B folds it there |
-| Live pip, reconnect (`src/web/app/shell.html:38`, `src/web/app/boot.js:572`) | `/api/events` | a | `src/web/next/boot.js:66` |
+| Live pip, reconnect (`src/web/app/shell.html:38`, `src/web/app/boot.js:572`) | `/api/events` | a | `src/web/next/boot.js:68` |
 | Command palette (`src/web/app/panels.js:336`) | | a | `palette.js`; its voice, mailbox, review and diff entries go with those |
 | Keys j/k, ↵, `]`, `d`, `l`, ⌘F (`src/web/app/boot.js:1`) | | b | ⌘N new box and a shortcuts list (B9); `d` goes with Diff |
 | Key hints footer (`src/web/app/shell.html:44`) | | a | Inbox key line (`shell.html` of `/next`) |
