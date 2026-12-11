@@ -11,6 +11,9 @@
 // the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243). What is not carried yet is the
 // old page's recovery machinery around it (automatic retries, the waiting-for-a-slot strip); a
 // dropped terminal says so and a click reconnects it.
+//
+// The header carries Restart (SKEIN-1720: skein picks the agent alone or the whole box, and asks in
+// the page when a restart costs something) and Attach (box-attach.js, SKEIN-1721).
 const NX_CLOSE_NOTHING_TO_RECONNECT = 4001;   // the server's close code for a session that ended
 const terms = new Map();                       // box name -> its agent's terminal session
 const shells = new Map();                      // box name -> its shell's terminal session
@@ -39,21 +42,95 @@ function renderBoxHead() {
     return;
   }
   const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot });
+  const rs = boxRestartPlan(b, groupOf);
+  const mine = boxRestart.name === name ? boxRestart : null;
+  // The header is drawn afresh on every change the fleet reports, so the focus inside it (the
+  // confirmation's Cancel, most of all) is put back where it was.
+  const focused = head.contains(document.activeElement) ? document.activeElement.id : "";
   head.innerHTML = `<span class="dot ${st.dot}"></span><span class="bname">${esc(b.name)}</span>`
     + (b.repo ? `<span class="dim">${esc(b.repo)}</span>` : "")
     + (b.branch ? `<span class="mono" style="color:var(--text-2)">${esc(b.branch)}</span>` : "")
     + `<span class="bstate${st.tone ? ` ${st.tone}` : ""}" id="boxstate">${esc(st.word)}</span>`
     + `<span class="grow"></span>`
+    + `<button type="button" class="btn" id="boxattachbtn" title="Attach files to this box's agent (shift-click for a folder). Pasting or dropping a file does the same.">Attach</button>`
+    + `<button type="button" class="btn" id="boxrestartbtn" title="${esc(rs.can ? rs.title : "It is not running, so there is nothing to restart.")}"`
+    + `${rs.can && !(mine && (mine.busy || mine.asking)) ? "" : " disabled"}>${mine && mine.busy ? "Restarting…" : "Restart"}</button>`
     + `<button type="button" class="btn${boxSetOpen ? " on" : ""}" id="boxsetbtn" aria-pressed="${boxSetOpen}" title="This box's settings">Settings</button>`
     + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "")
     // Where a start is, or where a failed one stopped and what that leaves to do.
     + (st.step ? `<div class="bdetail" id="boxstep">${esc(st.step)}</div>` : "")
-    + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "");
+    + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "")
+    + restartLine(mine);
+  if (focused) document.getElementById(focused)?.focus();
   renderBoxTabs();
+}
+// The confirmation, built into the page rather than `confirm()`, whose buttons say OK and Cancel:
+// the button that does it says what it does. Or, after a press, what became of it.
+function restartLine(r) {
+  if (!r) return "";
+  if (r.asking) {
+    return `<div class="bdetail" id="boxrestartask" role="group" aria-label="${esc(r.plan.question)}">`
+      + `<b>${esc(r.plan.question)}</b> <span id="boxrestartsays">${esc(r.plan.says)}</span> `
+      + `<button type="button" class="btn" id="boxrestartno">Cancel</button> `
+      + `<button type="button" class="btn primary" id="boxrestartyes">${esc(r.plan.button)}</button></div>`;
+  }
+  return r.said ? `<div class="bdetail${r.tone === "bad" ? " bad" : ""}" id="boxrestartsaid" aria-live="polite">${esc(r.said)}</div>` : "";
 }
 document.getElementById("boxhead").addEventListener("click", e => {
   if (e.target.closest("#boxsetbtn")) toggleBoxSettings();
+  else if (e.target.closest("#boxattachbtn")) pickAttachment(NX.box, e.shiftKey);
+  else if (e.target.closest("#boxrestartbtn")) pressBoxRestart(NX.box);
+  else if (e.target.closest("#boxrestartno")) cancelBoxRestart();
+  else if (e.target.closest("#boxrestartyes") && boxRestart.asking) restartBoxNow(boxRestart.name, boxRestart.plan);
 });
+document.getElementById("boxhead").addEventListener("keydown", e => {
+  if (e.key === "Escape" && boxRestart.asking) { e.preventDefault(); cancelBoxRestart(); }
+});
+
+// ---------- Restart (SKEIN-1720) ----------
+//
+// Which restart, and whether to ask, is cockpit/src/boxview.mjs's `boxRestartPlan`; this asks and
+// sends. One restart at a time per box: the button is disabled while one is asked or in flight,
+// and what was agreed to is the plan the question showed, even if the box moved on meanwhile.
+let boxRestart = { name: "", plan: null, asking: false, busy: false, said: "", tone: "" };
+function pressBoxRestart(name) {
+  const plan = boxRestartPlan(boxNamed(name), groupOf);
+  if (!plan || !plan.can || (boxRestart.name === name && (boxRestart.busy || boxRestart.asking))) return;
+  if (!plan.ask) { restartBoxNow(name, plan); return; }
+  boxRestart = { name, plan, asking: true, busy: false, said: "", tone: "" };
+  renderBoxHead();
+  // Cancel has the focus, so a stray Enter costs nothing.
+  document.getElementById("boxrestartno")?.focus();
+}
+function cancelBoxRestart() {
+  boxRestart = { name: "", plan: null, asking: false, busy: false, said: "", tone: "" };
+  renderBoxHead();
+  const s = termOnScreen();
+  if (s) s.term.focus();
+}
+// Whether a box's terminals are held closed: during a whole-box restart, whose stop ends their tmux
+// server. A terminal left open would reconnect into the middle of the start, and the reconnect
+// starts a box that has no session, which is the restart's own job.
+const restartHolds = name => boxRestart.name === name && boxRestart.busy && !!boxRestart.plan?.whole;
+async function restartBoxNow(name, plan) {
+  boxRestart = { name, plan, asking: false, busy: true, said: plan.doing, tone: "" };
+  if (plan.whole) { dropTerm(terms, name); dropTerm(shells, name); }
+  if (NX.place === "box" && NX.box === name) showBox(name); else renderBoxHead();
+  let d;
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, plan.body
+      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.body) }
+      : { method: "POST" });
+    d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
+  } catch (e) { d = { ok: false, error: e.message }; }
+  boxRestart = { name, plan: null, asking: false, busy: false,
+    said: d.ok ? plan.done : `${plan.failed}: ${d.error || "no reason given"}`, tone: d.ok ? "ok" : "bad" };
+  // The agent's terminal was attached to the session that just ended: drop it, so showing the box
+  // opens one onto the new session.
+  if (d.ok && !plan.whole) dropTerm(terms, name);
+  if (NX.place === "box" && NX.box === name) showBox(name); else renderBoxHead();
+  loadBoxes();
+}
 
 function renderBoxTabs() {
   const el = document.getElementById("boxtabs");
@@ -115,7 +192,11 @@ function createTerm(name, kind) {
   ws.binaryType = "arraybuffer";
   const s = { name, kind, term, fit, ws, host, dead: false, ended: false };
   (kind === "shell" ? shells : terms).set(name, s);
-  ws.onopen = () => { if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s); };
+  ws.onopen = () => {
+    if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
+    // An attachment that waited for this terminal (box-attach.js) is handed over now.
+    flushAttach(attachSid(name, kind));
+  };
   ws.onmessage = e => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   // A session that ended (4001) is not covered: its last words are the explanation. Anything else
   // is a terminal that dropped, and the cover offers to reconnect it.
@@ -168,12 +249,13 @@ function termOnScreen() {
 // switching tabs never drops a session; the other tabs ask the box again each time they are shown.
 function showBox(name) {
   renderBoxHead();
+  renderAttachSaid();
   const pane = paneOf(name);
   const isTerm = pane === "agent" || pane === "shell";
   termsEl.classList.toggle("on", isTerm);
   for (const el of document.querySelectorAll("#place-box .bpane")) el.classList.toggle("on", el.id === `bp-${pane}`);
   let s = null;
-  if (isTerm) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
+  if (isTerm && !restartHolds(name)) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
   for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
   if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
   else if (pane === "files") showFiles(name);

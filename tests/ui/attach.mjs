@@ -6,7 +6,8 @@
 // `[Image #N]`, no path, no text. The image was found by looking on disk. The cockpit said
 // "attached →" every time (SKEIN-267).
 //
-// So the half that breaks is the HANDOVER: `attachFiles` (src/web/index.html) uploads the file, then
+// So the half that breaks is the HANDOVER: `attachFiles` (src/web/next/box-attach.js, served in
+// src/web/next.html since SKEIN-1721 moved it to /next) uploads the file, then
 // writes the in-box path into the box's terminal as a bracketed paste over the session WebSocket.
 // Nothing anywhere proved those bytes arrive, and the toast that says they did is written after a
 // `send()` whose outcome nobody reads.
@@ -27,13 +28,16 @@
 import { createServer } from "node:net";
 import fs from "node:fs";
 import path from "node:path";
-import { boxlikeNamespace, fixtureRoot, freshFixture, grab, harness, openDoor } from "./lift.mjs";
+import { boxlikeNamespace, fixtureRoot, freshFixture, grab, harness, nextPage, openDoor } from "./lift.mjs";
+import { attachHandover, attachWaitWord } from "../../cockpit/src/attach.mjs";
 import { processes, sighting } from "./harness/leaks.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
 
 const BOX = "attach-box";
+// The page's name for the box's agent terminal (`attachSid`, box-attach.js).
+const SID = `agent:${BOX}`;
 const t = harness();
 // What the server is told to treat as "nothing has moved" — `SKEIN_UPLOAD_STALL_MS`, whose default
 // is a minute. See `upload_stall` (src/bin/skein-server/upload.rs).
@@ -180,8 +184,10 @@ exec /usr/bin/bash "$@"
   return { root, ws, home, sbx, stalls, stub, boxlike: box.child };
 }
 
-// The page's world, cut down to exactly what `attachFiles` touches.
-// terminal it does through `sessions`, so a real WebSocket in that map is a real terminal.
+// The page's world, cut down to exactly what `attachFiles` touches: the functions are lifted from
+// the built /next page, and what they reach outside themselves is passed in. Its terminals are
+// `attachTermOf(sid)`, so a real WebSocket in `sessions` is a real terminal; what it says is
+// `attachSay`. The two leaf functions are the bundle's, imported from the module they are built from.
 function pageWorld(base, sid, sessions) {
   const said = [], copied = [];
   const body = `
@@ -189,25 +195,27 @@ function pageWorld(base, sid, sessions) {
     // The queue is the PAGE's, keyed by sid — a handover parked on a session object goes into the
     // bin with it when the terminal reconnects (SKEIN-267), so the world has to hold the real one.
     const attachWaiting = new Map();
-    ${grab("concatBytes")}
-    ${grab("flushAttach")}
-    ${grab("ATTACH_SLOW_MS")}
-    ${grab("uploadOne")}
-    ${grab("attachDelayWord")}
-    ${grab("attachFiles")}
-    return { attachFiles, flushAttach, attachWaiting, attachDelayWord, ATTACH_SLOW_MS };
+    ${grab("concatBytes", nextPage)}
+    ${grab("flushAttach", nextPage)}
+    ${grab("ATTACH_SLOW_MS", nextPage)}
+    ${grab("uploadOne", nextPage)}
+    ${grab("attachFiles", nextPage)}
+    return { attachFiles, flushAttach, attachWaiting, ATTACH_SLOW_MS };
   `;
-  const made = new Function("toast", "ensureTerminal", "sessions", "copyText", "fetch", "TextEncoder", body)(
-    m => said.push(m),
+  const made = new Function("attachSay", "attachTerminal", "attachTermOf", "attachCopy", "attachWaitWord", "attachHandover",
+    "fetch", "TextEncoder", body)(
+    (_box, m) => said.push(m),
     () => sid,
-    sessions,
-    text => { copied.push(text); return true; },
+    s => sessions.get(s),
+    text => { copied.push(text); },
+    attachWaitWord,
+    attachHandover,
     // The page's fetch is same-origin and relative; node's has no origin to be same as.
     (url, opt) => fetch(base + url, opt),
     TextEncoder,
   );
   return { attachFiles: made.attachFiles, flushAttach: made.flushAttach,
-           attachWaiting: made.attachWaiting, attachDelayWord: made.attachDelayWord,
+           attachWaiting: made.attachWaiting, attachDelayWord: (w, s) => attachWaitWord(w, s, made.ATTACH_SLOW_MS),
            slowMs: made.ATTACH_SLOW_MS, said, copied };
 }
 
@@ -310,8 +318,8 @@ try {
 
   const term = openTerminal(port);
   await term.opened;
-  const sessions = new Map([[BOX, { ws: term.ws, box: BOX, kind: "agent" }]]);
-  const w = pageWorld(base, BOX, sessions);
+  const sessions = new Map([[SID, { ws: term.ws, box: BOX, kind: "agent" }]]);
+  const w = pageWorld(base, SID, sessions);
 
   const bytes = new Uint8Array(1024).fill(7);
   await w.attachFiles(BOX, [{ rel: "shot.png", file: new File([bytes], "shot.png", { type: "image/png" }) }], 1);
@@ -367,8 +375,8 @@ try {
   await gone.opened;
   gone.ws.close();
   await new Promise(r => setTimeout(r, 300));
-  const dead = new Map([[BOX, { ws: gone.ws, box: BOX, kind: "agent", dead: true }]]);
-  const w2 = pageWorld(base, BOX, dead);
+  const dead = new Map([[SID, { ws: gone.ws, box: BOX, kind: "agent", dead: true }]]);
+  const w2 = pageWorld(base, SID, dead);
   await w2.attachFiles(BOX, [{ rel: "shot.png", file: new File([bytes], "shot.png", { type: "image/png" }) }], 1);
   const stranded = w2.said[w2.said.length - 1];
   const strandedPath = (stranded.match(/\/tmp\/skein-drop-[^\s]+/) || [""])[0];
@@ -376,7 +384,7 @@ try {
   t.check(
     "a terminal that has dropped is never reported as having received the attachment",
     { claimsAttached: /attached →/.test(stranded), saysWhereItIs: stranded.includes(strandedPath),
-      stillHeld: w2.attachWaiting.has(BOX), reachedThePty: (await settled(rec, 600)).length > 0 },
+      stillHeld: w2.attachWaiting.has(SID), reachedThePty: (await settled(rec, 600)).length > 0 },
     { claimsAttached: false, saysWhereItIs: true, stillHeld: true, reachedThePty: false },
   );
 
@@ -385,8 +393,8 @@ try {
   fs.writeFileSync(rec, "");
   const back = openTerminal(port);
   await back.opened;
-  dead.set(BOX, { ws: back.ws, box: BOX, kind: "agent" });
-  w2.flushAttach(BOX);
+  dead.set(SID, { ws: back.ws, box: BOX, kind: "agent" });
+  w2.flushAttach(SID);
   t.check(
     "a reconnected terminal receives the handover the dropped one could not take",
     { reachedThePty: await settled(rec), nowClaimsAttached: /attached →/.test(w2.said[w2.said.length - 1]) },
@@ -396,7 +404,7 @@ try {
 
   // 7. With no terminal at all there is nothing to deliver to, and the clipboard is not an answer on
   //    a phone or a second machine. The sentence has to carry the path.
-  const w3 = pageWorld(base, BOX, new Map());
+  const w3 = pageWorld(base, SID, new Map());
   await w3.attachFiles(BOX, [{ rel: "shot.png", file: new File([bytes], "shot.png", { type: "image/png" }) }], 1);
   const orphan = w3.said[w3.said.length - 1];
   const orphanPath = (orphan.match(/\/tmp\/skein-drop-[^\s]+/) || [""])[0];
@@ -413,7 +421,7 @@ try {
   //    only click-to-answer, which counts time the request spent queued in the browser BEFORE it was
   //    sent — so a browser-side delay and a box-side one produce the identical number, and the
   //    original report could do nothing with five drop directories but list two suspects.
-  const w4 = pageWorld(base, BOX, new Map());
+  const w4 = pageWorld(base, SID, new Map());
   const timed = await (async () => {
     const r = await fetch(`${base}/api/boxes/${BOX}/upload`, {
       method: "POST", headers: { "Content-Type": "image/png", "X-Skein-Drop": "timed-1",
@@ -449,7 +457,7 @@ try {
   //     the crossing skein spawns, `nsenter` into the box — had NO deadline at all, so the request
   //     sat for as long as the process lived and the reader saw "uploading…" for all of it. (It was
   //     `sbx exec -i` when this was written; there has been no `sbx` hop since SKEIN-576.)
-  const w5 = pageWorld(base, BOX, new Map());
+  const w5 = pageWorld(base, SID, new Map());
   const began = Date.now();
   // Watched WHILE the upload is outstanding, because that is the only window the stand-in exists
   // in: skein kills the process it spawned the moment the stall budget runs out, so by the checks

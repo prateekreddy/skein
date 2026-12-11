@@ -478,6 +478,49 @@ function noteFor(b, group) {
   return VERB[b.blocked_kind] || (b.pause === "proceed" ? "wants to continue" : "needs you");
 }
 
+// ── attach.mjs ──
+// Attaching files to a box's agent at /next (SKEIN-1721): the words and the handover, as leaf
+// functions. The uploading and the terminal are src/web/next/box-attach.js.
+
+// Where a slow attach's time actually went, as a clause to hang off what the page says. Empty when
+// it was quick (under `slowMs`), because a number nobody was waiting on is noise.
+//
+// `waited` is the browser's clock, from just before the request to the parsed reply, which counts
+// time the request spent queued in the browser before it was sent; `served` is the server's own
+// (`ms.total` on the upload's answer), which starts when its handler does. Only the gap between
+// them says which end held it (SKEIN-269). `served < 0` means the server sent no clock at all, and
+// then the honest thing is to report the wait and claim nothing about where it went.
+function attachWaitWord(waited, served, slowMs) {
+  if (!(waited >= slowMs)) return "";
+  const s = n => (n / 1000).toFixed(1) + "s";
+  if (!(served >= 0)) return ` — ${s(waited)}, and this skein does not say where it went`;
+  return served * 2 < waited
+    ? ` — ${s(waited)}, of which the box took ${s(served)}: the rest went before the request left this browser`
+    : ` — ${s(waited)}, and ${s(served)} of it was the box`;
+}
+
+// What is handed to the terminal for the in-box `paths` the server returned for one drop. Each
+// attached folder collapses to its directory, since one path beats three hundred and the agent can
+// list it itself; loose files are named one by one. Derived from the server's paths (it sanitises
+// names), never the local ones, so what is handed over is exactly what exists in the box.
+//
+// `text` is the paths, space-separated; `paste` is what the terminal is sent: a bracketed paste,
+// because Claude Code only recognises an image path that arrives as a paste (that is what makes it
+// an inline [Image #N]) and Codex reads it as a file reference, then the separating space as a
+// keystroke AFTER the closing marker, since inside the paste it would be part of the path. Never a
+// newline: an attach does not decide the reader has finished typing.
+function attachHandover(paths) {
+  const list = (paths || []).filter(Boolean);
+  const dir = list.length ? list[0].split("/").slice(0, 3).join("/") : "";
+  const dirs = new Set(), loose = [];
+  for (const p of list) {
+    const rest = dir && p.startsWith(dir + "/") ? p.slice(dir.length + 1) : "";
+    if (rest.includes("/")) dirs.add(dir + "/" + rest.split("/")[0]); else loose.push(p);
+  }
+  const text = [...dirs, ...loose].join(" ");
+  return { text, paste: text ? `\x1b[200~${text}\x1b[201~ ` : "" };
+}
+
 // ── away.mjs ──
 // What the away digest lists, from the server's journal of state changes (`GET /api/away`).
 //
@@ -882,6 +925,80 @@ function savedSays(file, branches) {
 function destroyNotice(name, answer) {
   const warning = answer && typeof answer.warning === "string" ? answer.warning.trim() : "";
   return warning ? `${name} is deleted, but ${warning}` : "";
+}
+
+// ---------- Restart (SKEIN-1720) ----------
+//
+// **One Restart, and skein chooses** (SKEIN-1326, the owner's call), as on the old page. Restarting
+// the agent alone leaves the box in the namespace it was born with (its mounts, its isolation, where
+// `~/shared` points), and those are built only when the whole box starts. So a box whose row reads
+// `cover: "older"` (started before a decision skein would now make differently; `stale` says which,
+// `fleet::why_cover_is_stale`'s keys) is restarted whole, through `POST /api/boxes/<name>/restart`,
+// which is `skein restart`'s own path. Every other box gets `POST …/restart-agent`, which leaves a
+// dev server somebody left running alone.
+//
+// Restart ends the agent's process mid-turn, so an agent-only restart asks first only when the box
+// is working: an idle one has no turn to interrupt, and a question in front of the cheap case
+// teaches people to click through the expensive one (SKEIN-1262). The whole-box one always asks,
+// because it stops everything in the box, and says why it is the one on offer.
+
+// What each `stale` key means to the person it happened to. A key with no words here reads as the
+// last update, which is what every one of them is in the end.
+const BOX_RESTART_REASONS = {
+  launcher: "the last update",
+  scope: "its GitHub access was changed",
+  workshop: "its skein developer box setting was changed",
+  exposure: "its repository was added or removed",
+  telemetry: "the telemetry setting was changed",
+  "agent-cli": "a new agent CLI version was rolled out",
+  "rust-toolchain": "a new Rust toolchain was rolled out",
+};
+
+const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
+
+// What pressing Restart on `box` (an `/api/boxes` row) does, or null for no box. Each answer is
+//   can       whether there is anything running to restart (a stopped box, a start under way or a
+//             failed one has none; starting a box is not a restart);
+//   whole     the whole box (true) or the agent alone;
+//   ask       whether the page asks before sending;
+//   path      the route under `/api/boxes/<name>/`;  body   what it is sent (null for none);
+//   question, says, button   the confirmation's heading, what it costs, and the button that does it;
+//   title     the Restart button's tooltip;
+//   doing, done, failed      what the page says while it runs, after, and before a refusal's reason.
+function boxRestartPlan(box, groupOf) {
+  if (!box || !box.name) return null;
+  const state = box.state || "";
+  // `not-reporting` is a box that is up with an agent gone quiet, which a restart is for, though
+  // the rail's groups file it under `stale`.
+  const can = state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale");
+  const name = box.name;
+  const label = boxAgentWord(box.agent);
+  if (box.cover === "older") {
+    const said = [...new Set((box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean))];
+    const reasons = said.length ? said : [BOX_RESTART_REASONS.launcher];
+    const before = reasons.join(" and before ");
+    return {
+      can, whole: true, ask: true, path: "restart", body: null,
+      question: `Restart ${name}?`,
+      says: `This box started before ${before}, so restarting ${label} alone won't pick `
+        + `${reasons.length > 1 ? "them" : "it"} up. Restarting the box stops everything running in it `
+        + `(${label}, its shell and anything left running in the background) and starts it again. `
+        + "Its files and conversation stay.",
+      button: "Restart box",
+      title: `Restart the whole box: it started before ${before}, so restarting ${label} alone would not pick that up`,
+      doing: `Restarting ${name}…`, done: `${name} restarted.`, failed: `${name} not restarted`,
+    };
+  }
+  return {
+    can, whole: false, ask: groupOf(state) === "working", path: "restart-agent", body: { runtime: box.agent || "claude" },
+    question: `Restart ${label} in ${name}?`,
+    says: "Restart cuts off what the agent is doing right now. Its conversation and the files it wrote "
+      + "stay, and it picks up where it left off.",
+    button: "Restart",
+    title: `Restart ${label}: it picks up its conversation where it left off`,
+    doing: `Restarting ${label} in ${name}…`, done: `${label === "the agent" ? "The agent" : label} restarted in ${name}.`,
+    failed: `${label === "the agent" ? "The agent" : label} not restarted in ${name}`,
+  };
 }
 
 // ── decisions.mjs ──
