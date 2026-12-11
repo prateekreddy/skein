@@ -257,7 +257,17 @@ function drawIds() {
   html += `<div class="csub"><span class="lab">Access you gave for a while</span></div><div id="idsgrants">`
     + (given.length ? given.map(g => `<div class="iduse" data-grant="${esc(g.box)}"><span class="idul"><span><span class="mono">${esc(g.box)}</span> may push to <span class="mono">${esc(g.repo)}</span></span>`
       + `<span class="pgrow"></span><button type="button" class="btn" data-ids="end" data-box="${esc(g.box)}" data-repo="${esc(g.repo)}">End now</button></span><span class="dim">${esc(g.left)}</span></div>`).join("")
-      : `<div class="note">No box has write access to another repo.</div>`) + `</div>` + `</aside></div>`;
+      : `<div class="note">No box has write access to another repo.</div>`) + `</div>`;
+  // Standing grants for a pair of repos (SKEIN-1702): withdrawn on their own, each box's access
+  // above left as it is.
+  const pairs = idnPairs(IDS.grants);
+  if (pairs.length) {
+    html += `<div class="csub"><span class="lab">Every box of a repo</span></div><div id="idspairs">`
+      + pairs.map(p => `<div class="iduse" data-pair="${esc(`${p.from} ${p.repo}`)}"><span class="idul"><span>Every box of <span class="mono">${esc(p.from)}</span> may push to <span class="mono">${esc(p.repo)}</span></span>`
+        + `<span class="pgrow"></span><button type="button" class="btn" data-ids="withdraw" data-from="${esc(p.from)}" data-repo="${esc(p.repo)}">Withdraw</button></span>`
+        + `<span class="dim">${p.granted ? `Since ${esc(localStamp(p.granted))}. ` : ""}A box that asks is let in without asking you.</span></div>`).join("") + `</div>`;
+  }
+  html += `</aside></div>`;
   idsEl.innerHTML = html;
 
   for (const t of typed) { const el = document.getElementById(t.id); if (el) el.value = t.value; }
@@ -426,6 +436,16 @@ async function idsCheckAll() {
   IDS.probing = false;
   drawIds();
 }
+async function idsWithdrawPair(from, repo) {
+  try {
+    await idsSend("/api/fleet/git-pairs/withdraw", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from, repo }) });
+    IDS.said.top = { text: `A box of ${from} that asks to push to ${repo} is put to you again. Boxes already let in keep their access until you end it.`, tone: "ok" };
+  } catch (e) {
+    IDS.said.top = { text: `Every box of ${from} may still push to ${repo}: ${e.message}`, tone: "bad" };
+  }
+  await loadIds();
+}
+
 async function idsEndGrant(box, repo) {
   try {
     await idsSend(`/api/fleet/git-grants/${encodeURIComponent(box)}/${encodeURIComponent(repo)}`, { method: "DELETE" });
@@ -483,6 +503,7 @@ if (idsEl) {
     else if (what === "add-go") idsAdd();
     else if (what === "page") { IDS.page[act.dataset.cred] = +act.dataset.to || 0; drawIds(); }
     else if (what === "end") idsEndGrant(act.dataset.box, act.dataset.repo);
+    else if (what === "withdraw") idsWithdrawPair(act.dataset.from, act.dataset.repo);
   });
   idsEl.addEventListener("input", e => {
     if (e.target.id === "idsfilter") { IDS.filter = e.target.value; drawIds(); }

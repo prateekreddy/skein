@@ -524,6 +524,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/rule-asks", get(api_rule_asks))
         .route("/api/fleet/git-grants", get(api_git_grants))
         .route("/api/fleet/git-grants/:id", post(api_git_grant_decide))
+        // One standing grant for a pair of repos withdrawn, the boxes' own grants kept (SKEIN-1702).
+        .route("/api/fleet/git-pairs/withdraw", post(api_git_pair_withdraw))
         .route(
             "/api/fleet/git-grants/:name/:repo",
             axum::routing::delete(api_git_grant_revoke),

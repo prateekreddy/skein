@@ -1968,6 +1968,16 @@ function idnGrants(grants, now) {
   });
 }
 
+// The standing grants for a pair of repos (`pairs`, `gitgate::PairGrant`, SKEIN-1702): every box of
+// `from` that asks to push to `repo` is let in as it asks. `granted` is the RFC 3339 time it was
+// given, for the page to show in the reader's zone; an entry naming no pair is not drawn, since
+// there would be nothing a withdrawal could name.
+function idnPairs(grants) {
+  return ((grants && grants.pairs) || [])
+    .filter(p => p && typeof p.from === "string" && p.from && typeof p.repo === "string" && p.repo)
+    .map(p => ({ from: p.from, repo: p.repo, granted: typeof p.granted === "string" ? p.granted : "" }));
+}
+
 // What "Check all now" found (`POST /api/fleet/git-probe`): one sentence when every repo's
 // credential worked, else each repo that failed with the reason given.
 function idnProbe(list) {

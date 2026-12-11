@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnOrgToAuthorise, idnProbe,
+  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
   idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
   IDN_WARN_DAYS, idnExpiryAt, idnExpiryOf, idnSsoLink, idnSsoUrl,
 } from "../src/identities.mjs";
@@ -200,6 +200,21 @@ test("access given for a while says how long is left, and a probe and the expiry
   assert.match(soon.text, /^Work-pat expires in 3 day\(s\), on 2026-12-13\. Replace token/);
   assert.equal(idnExpiry({ token_expiry: { level: "satisfied", detail: "the nearest deadline is work-pat in 40 day(s), on 2027-01-19" } }).text,
     "Expiry: the nearest deadline is work-pat in 40 day(s), on 2027-01-19.");
+});
+
+// SKEIN-1702. Broken by: `pairs` not read, an entry that names no pair drawn (its Withdraw would
+// send nothing the route could find), or the time it was given dropped.
+test("each standing grant for a pair of repos is listed with when it was given", () => {
+  assert.deepEqual(idnPairs({ pairs: [
+    { from: "acme/web", repo: "acme/docs", granted: "2026-12-10T09:30:00Z" },
+    { from: "", repo: "acme/docs", granted: "2026-12-10T09:30:00Z" },
+    { from: "acme/api", repo: "acme/docs" },
+  ] }), [
+    { from: "acme/web", repo: "acme/docs", granted: "2026-12-10T09:30:00Z" },
+    { from: "acme/api", repo: "acme/docs", granted: "" },
+  ]);
+  assert.deepEqual(idnPairs(GRANTS), []);
+  assert.deepEqual(idnPairs(null), []);
 });
 
 // Broken by: only the identity's own repos offered (an identity no repo uses can then be given no

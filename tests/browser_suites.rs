@@ -202,7 +202,8 @@ const BROWSER_SUITES: [&str; 30] = [
     // repos searched and paged, a tick sent without a token and the last one refused, Replace
     // keeping the ticks with nothing typed left on the page, an organisation's refusal named,
     // Remove listing the boxes that lose push before the real route removes it, a token added, the
-    // probe, each repo's identity, and a box's access ended (SKEIN-1602).
+    // probe, each repo's identity, a box's access ended (SKEIN-1602), and a standing grant for a
+    // pair of repos withdrawn alone (SKEIN-1702).
     "next-identities",
     // A repo's memory files at /next: only that repo's files, one opened with its history, a box's
     // change seen, an edit and a delete landing in the store's file as the owner's commits, a

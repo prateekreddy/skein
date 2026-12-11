@@ -122,6 +122,26 @@ pub(super) fn record_pair(from: &str, repo: &str) -> Result<(), String> {
     })
 }
 
+/// **Withdraw a standing grant for a pair of repositories, and nothing else** (SKEIN-1702): from now
+/// on a box of `from` that asks to push to `repo` is put to the owner again. The grants it already
+/// recorded, one per box that asked, are left as they are: each is ended on its own, by [`revoke`].
+///
+/// Refuses when no such pair is on record, so a withdrawal that changed nothing says so rather
+/// than reading as done, and on a file it cannot read, as [`record_pair`] does.
+pub fn withdraw_pair(from: &str, repo: &str) -> Result<(), String> {
+    crate::util::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
+        let before = all.len();
+        all.retain(|p| !pair_covers(p, from, repo));
+        if all.len() == before {
+            return Err(format!(
+                "no standing grant lets the boxes of {from} push to {repo}; it may have been \
+                 withdrawn already"
+            ));
+        }
+        Ok(())
+    })
+}
+
 /// Withdraw a grant early. The token file is removed by the next refresh, and until then the grant
 /// is already gone from [`access`] — so a revoke is effective the moment it is recorded.
 ///
