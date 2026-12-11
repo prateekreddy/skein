@@ -20,6 +20,10 @@
 // - `fsApply` not waiting for `FS.pending`: "Apply waits for a save still on its way, then says
 //   which box was left as it was".
 //
+// - the telemetry row left out of `FLEETSET_ROWS`, and `fleetTelemetrySaid` answering "" always:
+//   "the telemetry plugin switch reads off, saves on alone into config.json, and says it reaches a
+//   box at its next start" (SKEIN-1784).
+//
 // The two switches (SKEIN-1739), against the real routes, `GET /api/machine/status` among them:
 //
 // - `Config::holds_repos` defaulting off: "this machine's switches read as a fresh install has
@@ -218,6 +222,18 @@ await check("the plugin switch saves off alone and says the approved sentence", 
   if (JSON.stringify(saves()) !== JSON.stringify([{ box_plugin: false }])) throw new Error(`sent ${JSON.stringify(saves())}`);
   if (stored().box_plugin !== false) throw new Error("config.json still has the plugin on");
   if ((await page.locator('#fleetset button[data-fs="box_plugin"]').getAttribute("aria-checked")) !== "false") throw new Error("the switch still reads on");
+});
+await check("the telemetry plugin switch reads off, saves on alone into config.json, and says it reaches a box at its next start", async () => {
+  events.length = 0;
+  const t = page.locator('#fleetset button[data-fs="anthropic_telemetry"]');
+  if ((await t.getAttribute("aria-checked")) !== "false") throw new Error("the telemetry plugin reads on for a fleet that never turned it on");
+  want(await page.locator('#fleetset [data-row="anthropic_telemetry"]').innerText(), "From each box's next start.", "the telemetry row");
+  await t.click();
+  await saidSoon("anthropic_telemetry", "Saved. Each box picks this up at its next start; the ones running now keep what they started with until they are restarted.");
+  if (JSON.stringify(saves()) !== JSON.stringify([{ anthropic_telemetry: true }])) throw new Error(`sent ${JSON.stringify(saves())}`);
+  if (stored().anthropic_telemetry !== true) throw new Error(`config.json has ${JSON.stringify(stored().anthropic_telemetry)}`);
+  if (stored().box_plugin !== false) throw new Error("saving the telemetry switch put the plugin switch back");
+  if ((await t.getAttribute("aria-checked")) !== "true") throw new Error("the switch still reads off");
 });
 const sw = key => page.locator(`#fleetset button[data-fs="${key}"]`);
 const ask = (url, body) => page.evaluate(async ([u, b]) => {

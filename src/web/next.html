@@ -408,7 +408,7 @@
   .sw.on { background:var(--accent-bg); border-color:var(--accent); }
   .sw.on span { left:16px; background:var(--accent); }
   .bshint { flex:1 0 100%; font-size:11px; }
-  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); }
+  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); white-space:pre-line; }
   .bssaid:empty { display:none; }
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }
@@ -544,12 +544,13 @@
   .rpsl { flex:1 1 0; font-size:13px; }
   .rpwhen { font-size:11px; color:var(--text-2); }
   .rphint { font-size:11px; }
+  .rphint.bad { color:var(--attn); }
   .rpset input[type=text], .rpset select, .arfields input[type=text], .arline input, .arline select, .rptype input {
     height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
   .rpkinds { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; }
   .rplid { display:flex; gap:6px; flex-wrap:wrap; }
-  .rpsaid { font-size:11px; min-height:0; }
+  .rpsaid { font-size:11px; min-height:0; white-space:pre-line; }
   .rpsaid.ok { color:var(--done); }
   .rpsaid.bad { color:var(--attn); }
   .rprestart { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--waiting); padding-top:4px; }
@@ -619,7 +620,7 @@
   .notice { display:flex; align-items:center; gap:12px; padding:6px 8px 6px 16px; font-size:12px; border-left:2px solid var(--border-3); }
   .notice + .notice { border-top:1px solid var(--line); }
   .notice.warn { border-left-color:var(--waiting); }
-  .notice .ntext { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+  .notice .ntext { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; white-space:pre-line; }
 /* Settings → GitHub identities (SKEIN-1602, screen 6). */
   .setbody[hidden] { display:none; }
   #identities #idsfilter { flex:0 1 170px; }
@@ -632,7 +633,8 @@
   .idbanner.bad { border-color:var(--attn); color:var(--text); }
   .idbanner.wait { border-color:var(--waiting); }
   .iderr { color:var(--attn); }
-  .idsaid { font-size:11px; color:var(--text-2); }
+  /* A server's reason is often several lines (a report, a list of what failed): they stay lines (SKEIN-1775). */
+  .idsaid { font-size:11px; color:var(--text-2); white-space:pre-line; }
   .idsaid:empty { display:none; }
   .idsaid.ok { color:var(--done); }
   .idsaid.bad { color:var(--attn); }
@@ -1591,6 +1593,9 @@ async function ibSend(item, send) {
   }
   IB.sending = "";
   await Promise.all([loadQueue(), loadInboxLists()]);
+  // A refusal for an item the re-read took away (answered elsewhere, SKEIN-1769) has no item left
+  // to be said on, so it goes in a notice: it is how the person learns the item was stale.
+  if (IB.said && !ibItems().some(x => x.key === IB.said.key)) { notice(IB.said.text, "warn"); IB.said = ""; }
   renderInbox();
 }
 
@@ -1726,7 +1731,7 @@ document.addEventListener("keydown", e => {
   const inField = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
-  const action = inboxKeyFor(e, { inField, dialogOpen: pal.classList.contains("open"), open: IB.open && ibNarrow() });
+  const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();
   const item = ibSelected(items);
@@ -2187,8 +2192,8 @@ coEl.addEventListener("click", e => {
 // made with and the host line that makes it (`GET /api/fleet/plan`); and the settings every box
 // shares that the owner kept (the swap's Q3): per-box memory ceilings with "Apply to running
 // boxes" (`POST /api/fleet/limits`), the default disk share, the two day counts, the browser
-// store budget with what the store holds now (`GET /api/fleet/browsers`), and skein in every
-// agent's session. Every field is `GET /api/settings`, and each is saved alone as it is changed,
+// store budget with what the store holds now (`GET /api/fleet/browsers`), skein in every agent's
+// session, and Claude Code's telemetry plugin (SKEIN-1784). Every field is `GET /api/settings`, and each is saved alone as it is changed,
 // its key and nothing else (`POST /api/settings` merges). What each row says, what a save sends
 // and what is said after is cockpit/src/fleetset.mjs; this asks and draws.
 //
@@ -2791,7 +2796,8 @@ function createTerm(name, kind) {
     // them, and xterm must not also send them.
     if (tabShortcutFor(e)) return false;
     if (["palette", "new-box"].includes(shortcutFor(e, { inTerm: true, boxOpen: true }))) return false;
-    if (e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return true;
+    // Shift+Enter is a new line in an agent's prompt; a shell is sent it as Enter, as xterm would.
+    if (kind !== "agent" || e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return true;
     if (e.type === "keydown") {
       e.preventDefault();
       if (ws.readyState === 1) ws.send(new TextEncoder().encode("\n"));
@@ -3307,7 +3313,7 @@ txPane.addEventListener("focusin", e => {
 });
 // Taken in the capture phase, before a focused terminal sees the key and sends ^F to its PTY.
 document.addEventListener("keydown", e => {
-  const where = { boxOpen: NX.place === "box" && !!NX.box, dialogOpen: pal.classList.contains("open") };
+  const where = { boxOpen: NX.place === "box" && !!NX.box, dialogOpen: dlgOpen() };
   if (shortcutFor(e, where) !== "tx-search") return;
   e.preventDefault(); e.stopPropagation();
   openTxSearch(NX.box);
@@ -3986,6 +3992,10 @@ let archiveBusy = false;
 // Each box's save from the Remove dialog, by name: `{ busy, text, tone }`. Cleared when it closes.
 let repoSaves = {};
 let repoTicket = 0;
+// Moved at the start and at the end of each save to the record, so a read of it can tell that a
+// save overlapped it: that save's answer is newer than the read's, and the read must not be drawn
+// over it (SKEIN-1779, opening the page already on screen while its identity was being saved).
+let repoWrites = 0;
 
 function openRepo(id) {
   if (!id) return;
@@ -3995,6 +4005,7 @@ function openRepo(id) {
 }
 async function loadRepoPage(id) {
   const ticket = ++repoTicket;
+  const wrote = repoWrites;
   renderRepo();
   let repos = null, kinds = null, sync = null;
   try {
@@ -4005,12 +4016,12 @@ async function loadRepoPage(id) {
     ]);
   } catch { /* drawn below as not found */ }
   if (ticket !== repoTicket || RP.id !== id) return;
-  RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
+  if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
   renderRepo();
   // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && RP.rec.machine_only) {
+  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
     RP.ids = (grants && grants.identities) || [];
@@ -4069,7 +4080,7 @@ function repoTrackerRows() {
   const t = repoTracker(RP.rec, RP.sync);
   return repoSettingRow("sync_connection", "Work tracking",
     `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
-    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>`)
+    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>${repoTrackerOfferLine()}`)
     + repoSettingRow("plane_project", "Plane project",
       `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`);
 }
@@ -4119,8 +4130,7 @@ function renderRepo() {
         + `<span class="rpwhen">Once, when it was added. Nothing is fetched from there again.</span></div>`;
       html += repoLocalIdentityRow();
     } else {
-      html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-        `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+      html += repoGithubIdentityRow(rec);
     }
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
@@ -4231,7 +4241,8 @@ function repoAskPush(name) {
 document.addEventListener("click", e => {
   const over = e.target.closest("#rprmbox");
   if (!over) return;
-  if (e.target === over || e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
+  // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
+  if (e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
   if (e.target.closest('[data-rm="recheck"]')) { askRepoLosses(RP.id).then(renderRepoRemove); return; }
   if (e.target.closest('[data-rm="archive"]')) { closeRepoRemove(); archiveRepoNow(true); return; }
   const push = e.target.closest("[data-push]");
@@ -4247,9 +4258,7 @@ document.addEventListener("input", e => {
   if (go) go.disabled = !repoRemoveArmed(RP.id, RP.rm.typed) || RP.rm.busy;
 });
 document.addEventListener("keydown", e => {
-  if (!RP.rm.open) return;
-  if (e.key === "Escape") { e.preventDefault(); closeRepoRemove(); }
-  else if (e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
+  if (RP.rm.open && e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
 });
 
 // ---------- Archive (SKEIN-1657) ----------
@@ -4258,7 +4267,7 @@ document.addEventListener("keydown", e => {
 async function archiveRepoNow(on) {
   const id = RP.id;
   if (!id || archiveBusy) return;
-  archiveBusy = true; RP.said.archive = null;
+  archiveBusy = true; RP.said.archive = null; repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/archive`, {
@@ -4274,7 +4283,7 @@ async function archiveRepoNow(on) {
   } catch (e) {
     RP.said.archive = { text: `Not ${on ? "archived" : "unarchived"}: ${e.message}`, tone: "bad" };
   }
-  archiveBusy = false;
+  archiveBusy = false; repoWrites++;
   renderRepo();
   await Promise.all([loadBoxes(), loadRepos()]);
 }
@@ -4283,6 +4292,7 @@ async function archiveRepoNow(on) {
 async function saveRepoSetting(key, body) {
   const id = RP.id;
   RP.said[key] = { text: "saving…", tone: "" };
+  repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
@@ -4305,6 +4315,7 @@ async function saveRepoSetting(key, body) {
   } catch (e) {
     RP.said[key] = { text: `Not saved: ${e.message}`, tone: "bad" };
   }
+  repoWrites++;
   renderRepo();
 }
 async function restartFromRepo(name, btn) {
@@ -4366,6 +4377,52 @@ async function newBoxFromRepo(id) {
     renderRepo();
   }
 }
+// ---------- a repo's identity and tracker, asked on its page (SKEIN-1751) ----------
+//
+// `docs/designs/move-a-repo.md` "On the target": a repo moved here is given the one identity here
+// that reaches it and the connection here for the gateway it was tracked at. When skein could not
+// settle either, the repo's page asks: its GitHub identity row offers a pick, saying why there is
+// none (`repoIdentityAsk`), and its work tracking row says where it was tracked and offers the
+// connection here for that gateway, or Settings → Work tracking to add one (`repoTrackerOffer`).
+// Both are saved through the repo's settings route (`POST /api/repos/<id>/settings` with
+// `{"identity"}` or `{"sync_connection"}`), as the rows around them are; the identities come from
+// `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
+
+// The GitHub identity row of a repo on GitHub: the identity it acts as, or the pick when it has none.
+function repoGithubIdentityRow(rec) {
+  const ask = repoIdentityAsk(rec, RP.ids || []);
+  if (!ask) {
+    return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
+      `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+  }
+  const says = `<span class="rphint bad" id="rpgidsays">${esc(ask.says)}</span>`;
+  if (!RP.ids) return repoSettingRow("identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`, says);
+  if (!ask.choices.length) return repoSettingRow("identity", "GitHub identity", `<span class="dim" id="rpgidnone">${esc(ask.none)}</span>`, says);
+  const pick = `<select id="rpgid" aria-label="GitHub identity its boxes act as"><option value="" selected>None yet</option>`
+    + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("") + `</select>`;
+  return repoSettingRow("identity", "GitHub identity", pick, says);
+}
+
+// Under the work tracking row: where a repo moved here was tracked, and the press that connects it.
+function repoTrackerOfferLine() {
+  const o = repoTrackerOffer(RP.rec, RP.sync);
+  if (!o) return "";
+  return `<span class="rphint" id="rptrackoffer">${esc(o.says)}</span>`
+    + (o.use
+      ? `<button type="button" class="btn" data-tracker-use="${esc(o.use.id)}">${esc(o.use.button)}</button>`
+      : `<button type="button" class="btn" id="rptrackopen">Open Work tracking</button>`);
+}
+
+if (repoEl) {
+  repoEl.addEventListener("change", e => {
+    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value });
+  });
+  repoEl.addEventListener("click", e => {
+    const use = e.target.closest("[data-tracker-use]");
+    if (use) { saveRepoSetting("sync_connection", { sync_connection: use.dataset.trackerUse }); return; }
+    if (e.target.closest("#rptrackopen")) { NX.setting = "tracking"; go("settings"); }
+  });
+}
 // ---------- adding a repo: a dialog over the app (SKEIN-1603, screen 5) ----------
 //
 // Pick a repo one of your GitHub identities can reach (`GET /api/github/repos?identity=`), or make a
@@ -4421,6 +4478,11 @@ function arForgetFolder() {
 function closeAddRepo() {
   if (AR.busy) return;
   arForgetFolder();
+  // What an add ended with (an SSH origin pushed over HTTPS, the token it used, a master copy kept
+  // from before) outlives the dialog as a notice, which stays until it is closed (SKEIN-1771): the
+  // dialog closes itself once the first box starts, before anyone could read it there.
+  if (AR.added) for (const n of AR.notes) notice(`${AR.added.id}: ${n}`);
+  AR.notes = [];
   AR.open = false;
   arEl.hidden = true;
   arEl.innerHTML = "";
@@ -4662,7 +4724,8 @@ async function runAddRepo() {
 }
 
 arEl.addEventListener("click", e => {
-  if (e.target === arEl || e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
+  // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
+  if (e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
   const mode = e.target.closest("[data-armode]");
   if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.failed = ""; renderAddRepo(); return; }
   if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }
@@ -4706,9 +4769,6 @@ arEl.addEventListener("change", e => {
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
     renderAddRepo();
   }
-});
-document.addEventListener("keydown", e => {
-  if (AR.open && e.key === "Escape") { e.preventDefault(); closeAddRepo(); }
 });
 // ---------- Settings → GitHub identities (screen 6, SKEIN-1602) ----------
 //
@@ -6243,11 +6303,9 @@ function renderMailbox() {
     + `<span class="dim">read only</span><button type="button" class="btn quiet" data-mb="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody" id="mblist" style="gap:0">${err}${body}</div></div>`;
 }
+// A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
 mbEl.addEventListener("click", e => {
-  if (e.target === mbEl || e.target.closest("[data-mb=close]")) closeMailboxReader();
-});
-document.addEventListener("keydown", e => {
-  if (MB.open && e.key === "Escape") { e.preventDefault(); closeMailboxReader(); }
+  if (e.target.closest("[data-mb=close]")) closeMailboxReader();
 });
 // ---------- Settings → Keyboard shortcuts, and `?` (SKEIN-1727) ----------
 //
@@ -6407,8 +6465,12 @@ function frBody(step, walk) {
     if (a.kind === "waiting") {
       app = `<div class="frchoice on" data-choice="app"><b>GitHub App ${esc(a.appId)}</b>`
         + `<span>Install it on GitHub on the account or organisation whose repos the boxes work on, and pick the repos there. Each box gets a short-lived key for its own repo.</span>`
-        + `<div class="fract"><a class="btn primary" data-fr="install" href="https://github.com/settings/apps" target="_blank" rel="noopener noreferrer">Install the App on GitHub</a></div>`
-        + `<span class="frwatch" id="frwatch">GitHub opens in a new tab, on your Apps: open App ${esc(a.appId)} there and choose Install App. When you finish, this step completes by itself; you do not need to come back and press anything.</span></div>`;
+        // The App's own install page (SKEIN-1709), which installs it on whichever account owns it.
+        // Without its name, which skein asks GitHub for, there is no page to link to.
+        + (a.install && safeHref(a.install, document.baseURI)
+          ? `<div class="fract"><a class="btn primary" data-fr="install" href="${esc(a.install)}" target="_blank" rel="noopener noreferrer">Install the App on GitHub</a></div>`
+            + `<span class="frwatch" id="frwatch">GitHub opens in a new tab, on the App's install page: choose the account and the repos there. When you finish, this step completes by itself; you do not need to come back and press anything.</span></div>`
+          : `<span class="frwatch" id="frwatch">skein could not ask GitHub for App ${esc(a.appId)}'s install page yet. On GitHub, open the App from the settings of the account or organisation that owns it, under Developer settings → GitHub Apps, and choose Install App. When you finish, this step completes by itself.</span></div>`);
     } else if (a.kind === "offer") {
       app = `<div class="frchoice" data-choice="app"><b>GitHub App ${esc(a.appId)} <span class="dim">· suggested</span></b>`
         + `<span>This machine has a GitHub App set up. You pick the repos on GitHub; each box gets a short-lived key for its own repo. Nothing to renew.</span>`
@@ -6598,7 +6660,7 @@ function palCommands() {
   repos.push(...memoryCommands());
   const acts = [
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
-    { sec: "Actions", label: "New box…", meta: glyph("⌘N"), run: () => openPalette("new-box") },
+    { sec: "Actions", label: "New box…", meta: "n", run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
   ];
   acts.push(...mailboxCommands());
@@ -6653,10 +6715,186 @@ palInput.addEventListener("keydown", e => {
   if (e.key === "ArrowDown") { e.preventDefault(); setPalSel(Math.min(palSel + 1, palItems.length - 1)); }
   else if (e.key === "ArrowUp") { e.preventDefault(); setPalSel(Math.max(palSel - 1, 0)); }
   else if (e.key === "Enter") { e.preventDefault(); runPal(); }
-  else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
 });
-pal.addEventListener("mousedown", e => { if (e.target === pal) closePalette(); });
+// A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
 document.getElementById("palbtn").addEventListener("click", () => openPalette());
+// ---------- the dialog layer: what every /next popup does as a dialog (SKEIN-1773) ----------
+//
+// /next has five popups over the page: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
+// reader (`#mailbox`), a repo's Remove (`#rprmbox`) and the agent's sign-in (`#loginterm`). Each
+// says how it opens, how it draws and how it closes; this file does the rest, once, so a popup added
+// later gets it by being named in `DLG_LIST` rather than by its author remembering five things. The
+// current cockpit learned the same lesson (src/web/app/panels.js, "the dialog layer"): patched one
+// popup at a time, each patch covered what its author was looking at.
+//
+// * **Watched, not called.** Each popup's own open and close end in the DOM changing — `#pal`'s
+//   `open` class, the overlays' `hidden`, `#rprmbox` made and removed — so the layer follows the DOM
+//   with a MutationObserver instead of trusting every path to make a call.
+// * **A click outside closes it only when both the press and the release are on the backdrop**, with
+//   the primary button (SKEIN-1246). A `click`'s target is the nearest element holding both ends, so a
+//   drag from a field out of the card "clicks" the backdrop, and a press on the backdrop that ends
+//   inside is a click there too. A right click opens a menu and a middle click pastes on Linux;
+//   neither is "dismiss this".
+// * **Escape closes the popup on top** and no listener after this one sees the key, so the page's
+//   keys behind it never move. Not the sign-in's: Escape there is a key the agent in it needs, and
+//   that popup closes by its Close alone, as it does on a click outside.
+// * **The page's keys stand still while one is open.** `dlgOpen()` is what boot.js, the Inbox and
+//   the transcript search ask, so "/" does not reach the rail filter behind a popup.
+// * **Focus goes in, stays in, survives a redraw, and comes back.** In, to the first field (or the
+//   close button, or the card), unless the opener already put it inside. Tab and Shift+Tab cycle
+//   inside the popup. A popup redrawn by `innerHTML` (Remove when its repo page re-reads, the
+//   mailbox every five seconds) replaces the element that had the focus; the one standing in its
+//   place, by id or by position, gets it back with its caret. On close, the focus returns to where
+//   it was before the popup opened, unless something has taken it since.
+// * **The card is a named modal dialog**: `aria-modal="true"`, set here at every draw, since each
+//   popup draws its card anew.
+
+// [overlay id, its close for Escape and a click outside — null for one that closes itself only].
+const DLG_LIST = [
+  ["pal", () => closePalette()],
+  ["addrepo", () => closeAddRepo()],
+  ["mailbox", () => closeMailboxReader()],
+  ["rprmbox", () => closeRepoRemove()],
+  ["loginterm", null],
+];
+const DLG_CLOSE = new Map(DLG_LIST);
+const DLG_FOCUSABLE = "input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), "
+  + "button:not([disabled]), a[href], summary, [tabindex]:not([tabindex='-1'])";
+const DLG_FIELD = "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([disabled]), select:not([disabled]), textarea:not([disabled])";
+const dlgStack = [];               // the open overlays, the one on top last
+const dlgReturn = new Map();       // overlay id -> the element the focus was on before it opened
+const dlgHad = new Map();          // overlay id -> { el, id, at, start, end }: what had the focus inside it
+let dlgPressed = null;             // the backdrop a primary press landed on, until its release
+let dlgLastOutside = null;         // the last element focused outside every popup
+
+const dlgShown = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+function dlgIsOpen(el) {
+  if (!el || !el.isConnected) return false;
+  return el.id === "pal" ? el.classList.contains("open") : !el.hidden;
+}
+function dlgOpen() { return DLG_LIST.some(([id]) => dlgIsOpen(document.getElementById(id))); }
+function dlgTop() {
+  for (let i = dlgStack.length - 1; i >= 0; i--) {
+    const el = document.getElementById(dlgStack[i]);
+    if (dlgIsOpen(el)) return el;
+  }
+  return null;
+}
+function dlgCard(ov) {
+  const card = ov.querySelector("[role=dialog]");
+  if (!card) return null;
+  if (card.getAttribute("aria-modal") !== "true") card.setAttribute("aria-modal", "true");
+  if (!card.hasAttribute("tabindex")) card.setAttribute("tabindex", "-1");
+  return card;
+}
+const dlgItems = ov => [...ov.querySelectorAll(DLG_FOCUSABLE)].filter(dlgShown);
+function dlgFocusIn(ov) {
+  const card = dlgCard(ov);
+  const first = [...ov.querySelectorAll(DLG_FIELD)].find(dlgShown)
+    || [...ov.querySelectorAll('button[aria-label="Close"]')].find(dlgShown) || dlgItems(ov)[0] || card;
+  if (first) try { first.focus({ preventScroll: true }); } catch { /* detached */ }
+}
+// After a redraw: the element that had the focus is gone and nothing has it now, so the one in its
+// place does — the same id, or failing that the same place in the popup's tab order.
+function dlgKeepFocus(ov) {
+  const had = dlgHad.get(ov.id);
+  if (!had || had.el.isConnected) return;
+  const now = document.activeElement;
+  if (now && now !== document.body && now.isConnected) return;
+  const again = (had.id && ov.querySelector(`#${CSS.escape(had.id)}`)) || (had.at >= 0 && dlgItems(ov)[had.at]);
+  if (!again || !dlgShown(again)) return;
+  try { again.focus({ preventScroll: true }); } catch { return; }
+  if (had.start != null) try { again.setSelectionRange(had.start, had.end); } catch { /* not a text field */ }
+  dlgNote(again);
+}
+function dlgNote(el) {
+  const ov = DLG_LIST.map(([id]) => document.getElementById(id)).find(o => o && o.contains(el));
+  if (!ov) { if (el && el !== document.body) dlgLastOutside = el; return; }
+  let start = null, end = null;
+  try { start = el.selectionStart; end = el.selectionEnd; } catch { /* not a text field */ }
+  dlgHad.set(ov.id, { el, id: el.id, at: dlgItems(ov).indexOf(el), start, end });
+}
+document.addEventListener("focusin", e => dlgNote(e.target), true);
+// The caret moves without a focus event; it is read again on each key and click inside a popup.
+document.addEventListener("keyup", e => { if (dlgTop()?.contains(e.target)) dlgNote(e.target); }, true);
+document.addEventListener("mouseup", e => { if (dlgTop()?.contains(document.activeElement)) dlgNote(document.activeElement); }, true);
+
+function dlgChanged() {
+  for (const [id] of DLG_LIST) {
+    const el = document.getElementById(id);
+    const open = dlgIsOpen(el);
+    const at = dlgStack.indexOf(id);
+    if (open && at < 0) {
+      dlgStack.push(id);
+      dlgReturn.set(id, dlgLastOutside);
+      // What an opener focused inside before this ran (Remove's name field) is kept: it is the
+      // focus the next redraw has to put back.
+      if (!el.contains(dlgHad.get(id)?.el)) dlgHad.delete(id);
+      dlgCard(el);
+      if (!el.contains(document.activeElement)) dlgFocusIn(el);
+    } else if (open) {
+      dlgCard(el);
+      dlgKeepFocus(el);
+    } else if (at >= 0) {
+      dlgStack.splice(at, 1);
+      dlgHad.delete(id);
+      let back = dlgReturn.get(id);
+      dlgReturn.delete(id);
+      // Redrawn while the popup was open (Remove's button, when its repo page re-read): the element
+      // standing in its place, by id.
+      if (back && !back.isConnected && back.id) back = document.getElementById(back.id);
+      const now = document.activeElement;
+      if ((!now || now === document.body || (el && el.contains(now))) && back && back.isConnected && dlgShown(back)) {
+        try { back.focus({ preventScroll: true }); } catch { /* gone */ }
+      }
+    }
+  }
+}
+// The static overlays are watched for their open state and their redraws; `#rprmbox` is made on
+// open, so the body's own children are watched for it, and it is watched from when it appears. The
+// sign-in's insides are a terminal, whose redraws are its own, so only its `hidden` is watched.
+const dlgObserver = new MutationObserver(dlgChanged);
+function dlgWatch(el) {
+  if (!el || el.dlgWatched) return;
+  el.dlgWatched = true;
+  dlgObserver.observe(el, el.id === "loginterm"
+    ? { attributes: true, attributeFilter: ["hidden", "class"] }
+    : { attributes: true, attributeFilter: ["hidden", "class"], childList: true, subtree: true });
+}
+for (const [id] of DLG_LIST) dlgWatch(document.getElementById(id));
+new MutationObserver(() => { dlgWatch(document.getElementById("rprmbox")); dlgChanged(); })
+  .observe(document.body, { childList: true });
+
+// A click outside: the press and the release both on the backdrop, with the primary button.
+function dlgBackdrop(t) {
+  return t && t.id && DLG_CLOSE.get(t.id) && dlgIsOpen(t) && t === dlgTop() ? t : null;
+}
+document.addEventListener("mousedown", e => { dlgPressed = e.button === 0 ? dlgBackdrop(e.target) : null; }, true);
+document.addEventListener("mouseup", e => {
+  const ov = dlgPressed;
+  dlgPressed = null;
+  if (ov && e.button === 0 && e.target === ov && dlgIsOpen(ov)) DLG_CLOSE.get(ov.id)();
+}, true);
+
+// First in the capture phase at the window, so a popup's Escape and Tab are the popup's wherever the
+// focus is — a field inside it, the page behind it, or nothing.
+window.addEventListener("keydown", e => {
+  const top = dlgTop();
+  if (!top) return;
+  if (e.key === "Escape" && !e.isComposing) {
+    const close = DLG_CLOSE.get(top.id);
+    if (!close) return;
+    e.preventDefault(); e.stopPropagation();
+    close();
+  } else if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest?.(".xterm")) {
+    const items = dlgItems(top);
+    const i = items.indexOf(document.activeElement);
+    if (!items.length) { e.preventDefault(); return; }
+    if (i < 0) { e.preventDefault(); items[e.shiftKey ? items.length - 1 : 0].focus(); }
+    else if (!e.shiftKey && i === items.length - 1) { e.preventDefault(); items[0].focus(); }
+    else if (e.shiftKey && i === 0) { e.preventDefault(); items[items.length - 1].focus(); }
+  }
+}, true);
 // ---------- reading the fleet, and the keys ----------
 //
 // The event stream is the trigger and the routes are the data, as on /v2: the stream says
@@ -6667,12 +6905,19 @@ async function readJson(url) {
   if (r.status !== 200) return null;
   return r.json();
 }
+// Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
+let NX_KNOWN_BOXES = null;
 async function loadBoxes() {
   try {
     const boxes = await readJson("/api/boxes");
     if (!Array.isArray(boxes)) return;
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
+    // A tab for a box this page knew and this list leaves out goes, and the view is saved without
+    // it (closeBox). The tabs restored from the saved view are known from the first list on.
+    if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
+    for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+    for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
@@ -6765,10 +7010,14 @@ document.addEventListener("keydown", e => {
   const t = e.target;
   const inTerm = !!t.closest?.(".thost");
   const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
-  const dialogOpen = pal.classList.contains("open");
-  const action = shortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
+  // Any popup, not only the palette (dialog.js): "/" behind Add a repo reached the rail filter.
+  const dialogOpen = dlgOpen();
+  const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
   if (!action || !NX_KEY_ACTS[action]) return;
   e.preventDefault();
+  // ⌘K and ⌘N open nothing over another popup; the palette's own toggle still closes it. A popup's
+  // Escape ("close-dialog") is the dialog layer's, taken before this listener sees it.
+  if ((action === "palette" || action === "new-box") && dialogOpen && !pal.classList.contains("open")) return;
   NX_KEY_ACTS[action]();
 });
 

@@ -267,6 +267,9 @@ async function ibSend(item, send) {
   }
   IB.sending = "";
   await Promise.all([loadQueue(), loadInboxLists()]);
+  // A refusal for an item the re-read took away (answered elsewhere, SKEIN-1769) has no item left
+  // to be said on, so it goes in a notice: it is how the person learns the item was stale.
+  if (IB.said && !ibItems().some(x => x.key === IB.said.key)) { notice(IB.said.text, "warn"); IB.said = ""; }
   renderInbox();
 }
 
@@ -402,7 +405,7 @@ document.addEventListener("keydown", e => {
   const inField = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
-  const action = inboxKeyFor(e, { inField, dialogOpen: pal.classList.contains("open"), open: IB.open && ibNarrow() });
+  const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();
   const item = ibSelected(items);

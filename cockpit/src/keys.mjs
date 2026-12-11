@@ -123,8 +123,9 @@ export function shortcutFor(event, where) {
   const mod = !!(event && (event.metaKey || event.ctrlKey));
 
   // ⌘K and ⌘N are deliberately *before* the guard: they open the palette and the new-box dialog, and
-  // somebody typing in a field is exactly who wants them. Every browser reserves the same pair, so
-  // no field is expected to swallow them.
+  // somebody typing in a field is exactly who wants them. No field is expected to swallow them —
+  // but ⌘N reaches a page only in an installed-app window or full screen; in a Chrome or Firefox
+  // tab the browser opens a window with it first (NEXT_PLAIN, below, says where that is written).
   if (mod && key.toLowerCase() === "k") return "palette";
   if (mod && key.toLowerCase() === "n") return "new-box";
   // ⌘F and Ctrl+F search the open box's transcript (SKEIN-1323) — from a field or from inside its
@@ -156,6 +157,35 @@ export function shortcutFor(event, where) {
   return FLEET[key] || null;
 }
 
+// ---- /next's own plain keys (SKEIN-1759) -------------------------------------------------------
+//
+// **⌘N does not reach a page in an ordinary browser tab.** Chromium handles a "reserved" command
+// before the page sees the key, and IDC_NEW_WINDOW is one (`kReservedCommandIds` in
+// chrome/browser/ui/accelerator_table.cc, consulted by BrowserView::PreHandleKeyboardEvent),
+// except in an installed-app window or full screen (`IsReservedCommandOrKey`,
+// chrome/browser/ui/browser_command_controller.cc). Firefox marks accel+N `reserved="true"`
+// (`key_newNavigator`, browser/base/content/browser-sets.inc.xhtml), and a reserved key is never
+// dispatched to web content (`MarkAsReservedByChrome`, widget/BasicEvents.h) unless full-screen
+// keyboard lock is on. ⌘K is reserved by neither. So new-box also has a plain `n`, which every
+// browser delivers, and ⌘N stays bound for where it does arrive. A plain letter is behind the
+// guard like every fleet key: typed into a terminal or a field it is the terminal's or the field's.
+//
+// /next's alone: the current cockpit's dispatcher does not act on it, and its sheet is built from
+// FLEET, so putting `n` there would list a key that page ignores.
+const NEXT_PLAIN = {
+  n: "new-box",
+};
+
+// What a key means on /next: everything `shortcutFor` says, and failing that one of NEXT_PLAIN —
+// never while a dialog is open, somebody is typing, or a modifier is held.
+export function nextShortcutFor(event, where) {
+  const action = shortcutFor(event, where);
+  if (action) return action;
+  const { inTerm = false, inField = false, dialogOpen = false } = where || {};
+  if (!event || event.metaKey || event.ctrlKey || event.altKey || dialogOpen || inTerm || inField) return null;
+  return NEXT_PLAIN[event.key] || null;
+}
+
 // Every action this can return, so a caller that switches on it can be checked for completeness.
 export const ACTIONS = [
   ...new Set([
@@ -164,6 +194,7 @@ export const ACTIONS = [
     ...Object.values(REVIEW),
     ...Object.values(REVIEW_CHORD),
     ...Object.values(TABS),
+    ...Object.values(NEXT_PLAIN),
     ...Array.from({ length: 9 }, (_, i) => `tab-${i + 1}`),
     ...Array.from({ length: 9 }, (_, i) => `rev-repo-${i + 1}`),
   ]),
@@ -309,6 +340,9 @@ export function platformKeys(text, mac) {
 const NEXT_SAYS = {
   palette: "command palette",
   "new-box": "new box: pick its repo, ↵ starts it (the repo you are in comes first)",
+  // Not an action of its own: the words for new-box's modifier chord, which reaches the page only
+  // where the browser lets it (the paragraph above NEXT_PLAIN).
+  "new-box-chord": "the same from a terminal or a field, in the installed app or full screen; a Chrome or Firefox tab keeps this key for a new window",
   "tx-search": "search the transcript of the open box",
   "close-dialog": "close the palette",
   keys: "this list",
@@ -330,12 +364,13 @@ export function nextKeySheet(mac = true, acts = []) {
   const has = new Set(acts);
   const anywhere = [
     ["palette", ["⌘K"]],
-    ["new-box", ["⌘N"]],
+    ["new-box", Object.keys(NEXT_PLAIN).filter(k => NEXT_PLAIN[k] === "new-box")],
+    ["new-box", ["⌘N"], "new-box-chord"],
     ["tx-search", ["⌘F"]],
     ["filter", ["/"]],
     ["keys", ["?"]],
     ["close-dialog", ["esc"]],
-  ].filter(([action]) => has.has(action)).map(([action, keys]) => [keys, NEXT_SAYS[action]]);
+  ].filter(([action]) => has.has(action)).map(([action, keys, says]) => [keys, NEXT_SAYS[says || action]]);
   // The tab keys from TABS itself, grouped by their words as `rowsOf` does.
   const tabs = [];
   if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"]);

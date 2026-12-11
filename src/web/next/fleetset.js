@@ -4,8 +4,8 @@
 // made with and the host line that makes it (`GET /api/fleet/plan`); and the settings every box
 // shares that the owner kept (the swap's Q3): per-box memory ceilings with "Apply to running
 // boxes" (`POST /api/fleet/limits`), the default disk share, the two day counts, the browser
-// store budget with what the store holds now (`GET /api/fleet/browsers`), and skein in every
-// agent's session. Every field is `GET /api/settings`, and each is saved alone as it is changed,
+// store budget with what the store holds now (`GET /api/fleet/browsers`), skein in every agent's
+// session, and Claude Code's telemetry plugin (SKEIN-1784). Every field is `GET /api/settings`, and each is saved alone as it is changed,
 // its key and nothing else (`POST /api/settings` merges). What each row says, what a save sends
 // and what is said after is cockpit/src/fleetset.mjs; this asks and draws.
 //

@@ -4,7 +4,7 @@ import {
   FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetLimitsApplied,
   fleetMachineSub, fleetPairOffered, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
   fleetSetSaid, fleetSetWrite, fleetForgetLines, fleetForgetRefused, fleetForgetDone, fleetPeersOf,
-  fleetPeerHeard, fleetForgottenByLine,
+  fleetPeerHeard, fleetForgottenByLine, FLEETSET_TELEMETRY_SAVED,
 } from "../src/fleetset.mjs";
 
 test("this machine's two switches read as a fresh install has them, and each saves alone", () => {
@@ -85,6 +85,26 @@ test("the plugin switch's own sentence is said only when it changed", () => {
   assert.equal(fleetSetSaid("box_plugin", undefined, false), FLEETSET_PLUGIN_SAVED);
   assert.equal(fleetSetSaid("box_plugin", true, true), "Saved. Nothing changed.");
   assert.equal(fleetSetSaid("box_disk_max", "10g", "12g"), "Saved.");
+});
+
+test("the telemetry switch is off unless the fleet turned it on, saves alone, and says it reaches a box at its next start", () => {
+  // Fails if the row is left off the page or out of Agents, reads as on when the server leaves the
+  // key out (it is off for a fresh install, `Config::anthropic_telemetry`), sends more than its own
+  // key, or its after-save line is said for a save that changed nothing, or never.
+  const row = fleetSetRows({}).find(r => r.key === "anthropic_telemetry");
+  assert.ok(row, "no telemetry row");
+  assert.equal(row.group, "agents");
+  assert.equal(row.kind, "switch");
+  assert.equal(row.value, false);
+  assert.match(row.when, /next start/);
+  assert.equal(fleetSetRows({ anthropic_telemetry: true }).find(r => r.key === "anthropic_telemetry").value, true);
+  assert.deepEqual(fleetSetWrite("anthropic_telemetry", true), { body: { anthropic_telemetry: true } });
+  assert.deepEqual(fleetSetWrite("anthropic_telemetry", false), { body: { anthropic_telemetry: false } });
+  assert.equal(fleetSetSaid("anthropic_telemetry", false, true), FLEETSET_TELEMETRY_SAVED);
+  assert.equal(fleetSetSaid("anthropic_telemetry", undefined, true), FLEETSET_TELEMETRY_SAVED);
+  assert.equal(fleetSetSaid("anthropic_telemetry", true, false), FLEETSET_TELEMETRY_SAVED);
+  assert.equal(fleetSetSaid("anthropic_telemetry", false, false), "Saved. Nothing changed.");
+  assert.match(FLEETSET_TELEMETRY_SAVED, /next start/);
 });
 
 test("the browser store line says what it holds, and when requests wait", () => {

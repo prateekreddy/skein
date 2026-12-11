@@ -7,7 +7,17 @@
 // driving the same flow from the CLI found nothing, because the CLI is not where it happens.
 //
 // So: no config.json, no repos.json, no registry — and a fake `sbx` that behaves the way a real one
-// does on a machine that has never run skein. Then click through it.
+// does on a machine that has never run skein. Then click through it, at /next (SKEIN-1732): the
+// first-run walk opens, the add dialog (src/web/next/repo-add.js) adds a repo from a pasted URL and
+// starts its first box with the same press, and the box's Agent terminal attaches to it. The box is
+// made for real — `POST /api/boxes/<box>/create`, a real start, a real tmux — which is the half
+// `next-firstrun.mjs` fakes; the walk's own steps are that suite's.
+//
+// What the current cockpit had and /next does not, so it is not checked here: the first box's name
+// on screen before anything is pressed (the field says "chosen for you", and the name is asked of
+// `/api/repos/<id>/box-name` after the clone), and the New box dialog with its repo picker (A2: the
+// first box comes from the add dialog, later ones from the repo's page). Signing in from the walk
+// is `next-firstrun.mjs`'s, and a signed-out box's sign-in is the Inbox's (`next-inbox.mjs`).
 //
 // **The fleet sandbox is the one thing that IS already there, and that is the correction**
 // (SKEIN-627). This fixture used to start with `sbx ls` empty and drive the create-fleet dialog on
@@ -15,7 +25,7 @@
 // `bootstrap.sh` runs inside the sandbox, so the sandbox is made first and skein is started in it.
 // A first run meets a fleet that already exists and a cockpit with nothing to ask about it —
 // `fleet::fleet_exists` can only answer `Some(true)` about the fleet this process is standing in.
-// What that leaves to protect is the negative: **launching a box must not create or size a fleet**,
+// What that leaves to protect is the negative: **starting a box must not create or size a fleet**,
 // which is exactly what SKEIN-576 took out of `ensure_fleet`.
 //
 //   node tests/ui/onboarding.mjs
@@ -296,127 +306,68 @@ const OWN_SHARED = (() => {
   try { return fs.readlinkSync(path.join(process.env.HOME || "", "shared")); } catch { return null; }
 })();
 
-console.log("\nfirst run");
-await page.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-await settle(1500);
+// Every request the page makes, so a check can say what was and was not sent.
+const sent = [];
+page.on("request", r => sent.push(`${r.method()} ${new URL(r.url()).pathname}`));
 
-await check("a machine with nothing on it shows the first-run checklist", async () => {
-  const list = await mustSee("#fleet .empty", "the first-run checklist");
-  const body = (await list.textContent()).toLowerCase();
-  if (!body.includes("repositor")) throw new Error(`the checklist never mentions adding a repo: ${body.slice(0, 200)}`);
+console.log("\nfirst run");
+await page.goto(`http://127.0.0.1:${port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+
+// The walk's own steps — naming the machine, signing in, the identity, the App, and its repo and box
+// steps — are `next-firstrun.mjs`'s, against a fixture whose volume is already owned. What is held
+// here is that a machine with NOTHING on it, no config, no repos, no registry, reaches it at all.
+//
+// Fails on: `frAfterBoxes` not opening the walk, or `/api/boxes` failing on a machine with no
+// registry, so the boxes are never read and the walk never opens.
+await check("a machine with nothing on it opens on the first-run walk", async () => {
+  await page.waitForFunction(() => typeof FR !== "undefined" && FR.opened, null, { timeout: 15000 });
+  await mustSee("#place-setup.on .frstep.now", "the first-run walk's open step");
 });
 
-// **The warden is on the checklist, as information** (SKEIN-1184).
+// **The sandbox's own check is on the walk, and it reads as answering because it does.** It is the
+// one thing a new person cannot fix from inside the cockpit, so a false negative sends them
+// installing something they already have. Asked of health first, because `unknown` there would
+// mean sbx did not answer and this check would be about nothing.
 //
-// It used to gate "ready", on the reasoning that a first Launch created the fleet through it. A
-// Launch creates no fleet (SKEIN-627), and the owner's decision makes the warden optional
-// (docs/decisions/warden-or-prompt.md): without one skein shows the person the command. So the step
-// says which route this fleet is on — here, a warden answering — and is counted in nothing.
-await check("the checklist says the warden is answering, as information rather than a step", async () => {
+// Fails on: `frChecks` reading anything but `sbx.level === "satisfied"` as answering.
+await check("the walk says the sandbox answers, because it does", async () => {
+  const h = await (await fetch(`http://127.0.0.1:${port}/api/health`, { headers: authHeader() })).json();
+  if (h.sbx?.level !== "satisfied") throw new Error(`health says sbx is unusable on a machine where it answers: ${JSON.stringify(h.sbx)}`);
+  const said = ((await (await mustSee("#setup .frside", "the walk's checks")).textContent()) || "");
+  if (!said.includes("✓ The sandbox answers")) throw new Error(`the walk's checks do not say the sandbox answers: ${said.slice(0, 300)}`);
+});
+
+// **The warden is on the walk as information, never as a step** (SKEIN-1184,
+// docs/decisions/warden-or-prompt.md). Without one skein shows the person the command, so a fleet
+// without one is ready.
+//
+// Fails on: `frChecks` leaving the warden's line out, or a warden step added to
+// `FIRST_RUN_STEPS`; and, for the second half, `firstRunSteps` counting the warden — the same steps
+// then read differently for a warden nobody started.
+await check("the walk says the warden is answering, as information rather than a step", async () => {
   const h = await (await fetch(`http://127.0.0.1:${port}/api/health`, { headers: authHeader() })).json();
   if (h.warden?.level !== "satisfied")
     throw new Error(`this fixture runs a warden and health disagrees: ${JSON.stringify(h.warden)}`);
-  const row = await mustSee("#fleet .fr-step.fr-info", "the checklist's warden line");
+  const row = await mustSee("#setup .frcheck.frinfo", "the walk's warden line");
   const said = ((await row.textContent()) || "").toLowerCase();
   if (!said.includes("warden") || !said.includes("answering"))
     throw new Error(`the warden line does not say this fleet's warden is answering: ${said.slice(0, 300)}`);
   if (/start the warden|cargo build/.test(said))
-    throw new Error(`the checklist still asks for a warden, or sends somebody to a compiler: ${said.slice(0, 300)}`);
+    throw new Error(`the walk still asks for a warden, or sends somebody to a compiler: ${said.slice(0, 300)}`);
+  const steps = await page.$$eval("#setup .frstep", els => els.map(e => e.dataset.step));
+  if (steps.some(s => /warden/.test(s))) throw new Error(`the warden is a step: ${JSON.stringify(steps)}`);
 });
-
-// **And without one, a first run is still ready** — the checklist half of "a missing warden neither
-// blocks ready nor turns the banner red"; the banner half is `a_missing_warden_does_not_turn_the_banner_red`
-// in src/health/report.rs. The real `firstRunHtml`, handed the report this server gives for a warden
-// nobody started, with every other step done. `repos` and `lastHealth` are put back after, since the
-// rest of this suite reads them.
-//
-// Fails on: putting the warden back into `steps` with `done: h.warden?.level === "satisfied"` and a
-// report where it is unsatisfied — the head then reads "one thing and you are running".
-await check("a fleet with no warden reads ready on the checklist", async () => {
-  const head = await page.evaluate(() => {
-    const was = { lastHealth, repos };
-    try {
-      lastHealth = { ...lastHealth, sbx: { level: "satisfied", detail: "" }, logins: ["claude"],
-        git_credential: "a GitHub App",
-        // What `warden_health` says for a warden that is not there, and the one state that is still
-        // a fault — something else on its port — which must not gate either.
-        warden: { level: "unsatisfied", detail: "something is answering on that port", fix: "check it" } };
-      repos = [{ id: "example" }];
-      const div = document.createElement("div");
-      div.innerHTML = firstRunHtml();
-      return div.querySelector(".fr-head")?.textContent || "";
-    } finally { ({ lastHealth, repos } = was); }
-  });
-  if (!/^ready/.test(head)) throw new Error(`with every step done and no usable warden the checklist reads "${head}"`);
-});
-
-// **Signing in is one click in the cockpit, from the checklist and from the board** (SKEIN-1183).
-//
-// Both used to say "run `skein login claude`", the board's chip "on the host" — where there is no
-// skein. They open the same login terminal the expired-login banner opens now. The socket is
-// captured rather than opened: what is asserted is that the page opens the login terminal onto the
-// login route, and a real one would start an interactive agent login on the machine running this.
-//
-// Fails on: the checklist's `sign in to …` link or the chip's click going anywhere but
-// `openLoginTerminal` — the terminal stays shut and no socket is asked for.
-const captureLoginSocket = () => page.evaluate(() => {
-  window.__realWS = window.__realWS || window.WebSocket;
-  window.__asked = [];
-  window.WebSocket = class {
-    constructor(url) { window.__asked.push(url); this.readyState = 0; }
-    send() {} close() { this.readyState = 3; this.onclose?.(); }
-  };
-});
-const releaseLoginSocket = () => page.evaluate(() => {
-  closeLoginTerminal();
-  window.WebSocket = window.__realWS;
-});
-await check("the checklist's sign-in step opens the login terminal", async () => {
-  const link = await mustSee("#fleet .fr-login", "the checklist's sign-in link");
-  await captureLoginSocket();
-  try {
-    await link.click();
-    const got = await page.evaluate(() => ({
-      open: document.getElementById("loginterm").classList.contains("open"),
-      asked: window.__asked.slice(),
+await check("a fleet with no warden reads the same on the walk", async () => {
+  const both = await page.evaluate(() => {
+    const at = warden => JSON.stringify(firstRunSteps({
+      machine: { name: "mac-studio" }, grants: { identities: [{ id: "me", credentials: [{ id: "t", kind: "fine_grained" }] }] },
+      repos: [{ id: "example" }], boxes: [],
+      health: { ...(FR.health || {}), logins: ["claude"], warden },
     }));
-    if (!got.open) throw new Error("clicking the checklist's sign-in step opened no login terminal");
-    if (got.asked.length !== 1 || !/\/api\/login\/[a-z]+\/terminal$/.test(got.asked[0]))
-      throw new Error(`the login terminal asked for ${JSON.stringify(got.asked)}, not the login route`);
-  } finally { await releaseLoginSocket(); }
-  const said = (await (await mustSee("#fleet .empty", "the first-run checklist")).textContent()) || "";
-  if (/on the host|skein login/.test(said))
-    throw new Error(`the checklist still tells a first run to run a command: ${said.slice(0, 300)}`);
-});
-await check("the board's sign in chip opens the same login terminal", async () => {
-  await captureLoginSocket();
-  try {
-    const got = await page.evaluate(() => {
-      // A box the board sees signed out, drawn by the real `render` and clicked the way a person
-      // would. The next snapshot takes it away again.
-      render([{ name: "example-main", repo: "example", state: "needs-input", blocked_kind: "auth", agent: "claude" }]);
-      const chip = document.querySelector('#fleet [data-name="example-main"] .pchip');
-      const shown = chip ? { text: chip.textContent, tip: chip.title } : null;
-      chip?.click();
-      return { shown, open: document.getElementById("loginterm").classList.contains("open"),
-               asked: window.__asked.slice() };
-    });
-    if (!got.shown || got.shown.text !== "sign in") throw new Error(`no sign in chip was drawn: ${JSON.stringify(got.shown)}`);
-    if (/on the host|skein login/.test(got.shown.tip)) throw new Error(`the chip still says to run a command: ${got.shown.tip}`);
-    if (!got.open) throw new Error("clicking the sign in chip opened no login terminal");
-    if (got.asked.length !== 1 || !/\/api\/login\/claude\/terminal$/.test(got.asked[0]))
-      throw new Error(`the chip's terminal asked for ${JSON.stringify(got.asked)}, not claude's login route`);
-  } finally { await releaseLoginSocket(); }
-});
-
-// The checklist's own claim about the fleet. `sbx` here answers, so this step must read as done —
-// it is the one step a new person cannot fix from inside the cockpit, so a false negative sends
-// them installing something they already have.
-await check("it says sbx is answering, because it is", async () => {
-  const h = await (await fetch(`http://127.0.0.1:${port}/api/health`, { headers: authHeader() })).json();
-  // `satisfied` specifically, not "not a fault": `unknown` here would mean sbx did not answer,
-  // and the point of this step is that it did.
-  if (h.sbx?.level !== "satisfied") throw new Error(`health says sbx is unusable on a machine where it answers: ${JSON.stringify(h.sbx)}`);
+    return [at({ level: "satisfied", detail: "answering" }),
+      at({ level: "unsatisfied", detail: "something is answering on that port", fix: "check it" })];
+  });
+  if (both[0] !== both[1]) throw new Error(`the walk reads differently with no usable warden:\n${both[0]}\n${both[1]}`);
 });
 
 // A first run has no `sandboxes.json` and no `$SKEIN_REGISTRY`. That is not a fault, and reporting
@@ -427,177 +378,150 @@ await check("an absent legacy registry is not reported as a fault", async () => 
     throw new Error(`a fresh install is told its registry is broken: ${h.registry.detail}`);
 });
 
-// "How do you even create a box without a repo?" — you could, by pressing Enter. The Launch button
-// was disabled with no repos registered, and the branch field's Enter handler called `launchBox`
-// directly, so the gate was on the one way in that a person about to type a branch name is least
-// likely to use. The name then fell back to the literal "box", and `box-my-feature` belongs to no
-// registered repo — refused by the launcher, after the dialog had closed and a dock tab had opened
-// onto the refusal.
-await check("with no repository, launching is refused rather than half-done", async () => {
-  await page.evaluate(() => openNewBox());
-  await settle(600);
-  const disabled = await page.$eval("#nb-go", el => el.disabled);
-  if (!disabled) throw new Error("the Launch button is live with nothing to launch into");
-  await page.fill("#nb-branch", "my-feature");
-  await page.press("#nb-branch", "Enter");
+console.log("\nadding the first repo");
+// The repo comes from the rail's "+ Repo", which is on every page; the walk's own repo step opens
+// the same dialog, and `next-firstrun.mjs` presses that one. Reaching it through the walk would mean
+// a real agent login, which a test must not make.
+const dialog = page.locator("#addrepo");
+// Closed whether or not a check before this one left it open, so one failing check does not take
+// every check after it down with it.
+const closeDialog = async () => {
+  if (await dialog.evaluate(el => el.hidden).catch(() => true)) return;
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.getElementById("addrepo").hidden, null, { timeout: 3000 }).catch(() => {});
+};
+const openPaste = async () => {
+  await closeDialog();
+  await page.locator("#addrepobtn").click();
+  await mustSee("#addrepo .arcard", "the add-repo dialog");
+  await dialog.locator('[data-armode="paste"]').first().click();
+  await mustSee("#arpaste", "the add-repo URL field");
+};
+
+// "How do you even create a box without a repo?" — on the current cockpit, by pressing Enter in the
+// branch field, whose handler launched past the disabled button. Here the first box is made by the
+// same press that adds its repo, and only once the repo is added. So the property is that nothing
+// is sent while there is nothing to add: Add is off, and Enter in the first box's fields sends
+// neither the add nor a create.
+//
+// Fails on: the Add button drawn live without a target (`#argo`'s `disabled` dropped — the URL
+// field's check below goes red with it, since it holds Add off for a path too), or a key handler on
+// the dialog's fields that starts the add.
+await check("with no repository, nothing starts a box", async () => {
+  await openPaste();
+  const before = sent.length;
+  await page.fill("#arboxname", "my-feature");
+  await page.fill("#arbranch", "my-feature");
+  await page.press("#arbranch", "Enter");
   await settle(1200);
-  // Asserted on what the *cockpit* did, not on what reached the board: a box that fails to start
-  // never appears on the board either, so "no such box" is true of the bug as well as the fix. What
-  // separates them is that the buggy path closes the dialog, opens a dock tab and puts a terminal
-  // on screen — a launch, all the way up to the refusal it was always going to hit.
-  const opened = await page.evaluate(() => [...sessions.keys()]);
-  if (opened.length) throw new Error(`Enter opened a terminal for ${opened.join(", ")} with no repo to launch into`);
-  const stillOpen = await page.evaluate(() => newbox.classList.contains("open"));
-  if (!stillOpen) throw new Error("the dialog closed as if the launch had been accepted");
-  await page.evaluate(() => closeNewBox());
-  await settle(300);
+  if (!(await page.$eval("#argo", el => el.disabled))) throw new Error("Add is live with nothing to add");
+  const posted = sent.slice(before).filter(s => /^POST \/api\/(repos|boxes\/)/.test(s));
+  if (posted.length) throw new Error(`Enter sent ${JSON.stringify(posted)} with no repo to add`);
+  if (await dialog.evaluate(el => el.hidden)) throw new Error("the dialog closed as if the add had been accepted");
 });
 
-console.log("\nadding the first repo");
 // **The dialog must not offer what the server refuses** (SKEIN-588). `repos::add_repo` takes a
-// remote and nothing else — `registrable_source` (src/repos/source.rs) accepts https/http
-// — while the label, the placeholder and the footer hint here all offered a local path as an equal
-// option, and the footer promised to "adopt" one in place, which is machinery that went with
-// in-fleet skein (SKEIN-465). Following the dialog's own instructions produced a red box.
+// remote — `registrable_source` (src/repos/source.rs) — and a path given as a source is refused, so
+// the URL field must not invite one. Read before typing: the label and the placeholder, each
+// required to be non-empty, because with a selector wrong every string is "" and a check that only
+// forbade words would pass loudest on a dialog that never rendered. "On this machine only" is not
+// that offer: it is a repo skein makes and keeps here (SKEIN-1660), which the server takes.
 //
-// It reads the three strings a person reads BEFORE typing, and requires each to be non-empty. That
-// is the half that makes this able to fail for the right reason: with a selector wrong every string
-// is "", and a check that only forbade words would pass loudest on a dialog that never rendered.
-await check("the add-repo dialog offers a remote and only a remote", async () => {
-  await page.evaluate(() => openAddRepo());
-  await settle(400);
-  await mustSee("#addrepo .nb-foot .hint", "the add-repo footer hint");
+// Fails on: the URL field's label or placeholder offering a path; and `addRepoPasted` taking a path,
+// which turns Add on for a source the add will refuse.
+await check("the URL field offers a git URL and only a git URL", async () => {
+  await openPaste();
   const copy = await page.evaluate(() => ({
-    label: (document.querySelector("#addrepo label.nb-lbl") || {}).textContent || "",
-    placeholder: (document.getElementById("ar-src") || {}).placeholder || "",
-    "footer hint": (document.querySelector("#addrepo .nb-foot .hint") || {}).textContent || "",
+    label: (document.getElementById("arpaste")?.closest("label")?.textContent) || "",
+    placeholder: (document.getElementById("arpaste") || {}).placeholder || "",
   }));
   for (const [where, text] of Object.entries(copy)) {
-    if (!text.trim()) throw new Error(`the add-repo ${where} is empty — this check read nothing`);
+    if (!text.trim()) throw new Error(`the URL field's ${where} is empty — this check read nothing`);
     const offered = text.match(/local path|path on this machine|adopts?\b|~\/code|\/home\/you/i);
-    if (offered) throw new Error(`the add-repo ${where} still offers a path ("${offered[0]}"): "${text.trim()}"`);
+    if (offered) throw new Error(`the URL field's ${where} still offers a path ("${offered[0]}"): "${text.trim()}"`);
   }
-  // And it says what it does take, rather than only not saying the wrong thing.
-  if (!/url/i.test(copy.label))
-    throw new Error(`the field never names what it takes: "${copy.label.trim()}"`);
-  // The empty-field refusal is the fourth sentence that used to ask for a path, and it is the one a
-  // person meets by pressing the button. Driven, not read: it is written by `submitAddRepo`.
-  await page.fill("#ar-src", "");
-  await page.click("#ar-go");
-  await settle(200);
-  const said = (await page.textContent("#ar-msg")) || "";
-  if (!said.trim()) throw new Error("pressing Add on an empty field said nothing at all");
-  if (/path/i.test(said)) throw new Error(`the empty-field message still asks for a path: "${said.trim()}"`);
+  if (!/url/i.test(copy.label)) throw new Error(`the field never names what it takes: "${copy.label.trim()}"`);
+  await page.fill("#arpaste", path.join(fx.root, "my-project"));
+  await settle(300);
+  const said = ((await page.textContent("#arpasteprob").catch(() => "")) || "").trim();
+  if (!/git URL/.test(said)) throw new Error(`a pasted path is not refused as a path: "${said}"`);
+  if (!(await page.$eval("#argo", el => el.disabled))) throw new Error("Add is live for a path the add will refuse");
 });
 
-// **A green "found: folder" is the same offer in a different grammar** (SKEIN-806). The copy above
-// stopped inviting a path; this is the field's own answer, and it used to affirm one — type
-// `~/code/thing`, read `found: folder` in green, press Add, get `add_repo`'s refusal. Narrowing the
-// label while keeping the affirmation would have moved SKEIN-588's dead end one step later rather
-// than closing it, so the source field is no longer wired to the path probe at all.
-//
-// **The control used to be the store field, and SKEIN-535 deleted it.** That field was the other
-// half of this dialog wired to the probe, so the SAME path went through it first and this refused
-// to judge the source field until it had seen the machinery answer for that exact directory. The
-// route refuses `store` outright now and the field is gone, which takes the control with it — and
-// the reason the control existed has not gone anywhere: a probe removed on purpose and a probe
-// broken by a renamed id leave the source field equally silent, and nothing in an empty string
-// says which.
-//
-// So the control is rebuilt out of the two things it was actually standing in for, which is
-// stronger than the field was because neither half depends on a second field continuing to exist:
-//
-//   * `/api/path` is asked directly, and must be GONE (SKEIN-947). The owner removed it with the
-//     SSH key field, its last caller, so a silent source field is now the only thing it can be. If
-//     the route came back, a probe could be wired to this field again and an empty note would no
-//     longer prove it was not. So this refuses to judge the field while the route answers.
-//   * `#ar-src-note` is required to EXIST before its emptiness is read. Renaming that id is the
-//     exact way this check would go quietly vacuous, and `textContent` of a missing element is the
-//     same empty string as a silent field.
-await check("the add-repo source field does not probe a typed path", async () => {
-  const folder = path.join(fx.root, "home");
-  // The control: the endpoint a probe would call, asked for the very directory typed below.
-  const probe = await fetch(
-    `http://127.0.0.1:${port}/api/path?p=${encodeURIComponent(folder)}`,
+// **A green "found: folder" is the same offer in a different grammar** (SKEIN-806), so the URL
+// field is not wired to a path probe, and `/api/path` itself is gone (SKEIN-947): if the route came
+// back, a probe could be wired here again. The field's only answer to a path is the refusal above.
+await check("there is no path probe for the field to ask", async () => {
+  const probe = await fetch(`http://127.0.0.1:${port}/api/path?p=${encodeURIComponent(path.join(fx.root, "home"))}`,
     { headers: authHeader() });
   if (probe.status !== 404)
-    throw new Error(`/api/path answers again (HTTP ${probe.status}), so a path probe could be \
-wired to this field and an empty note would not show it is not`);
-  await page.evaluate(() => openAddRepo());
-  await settle(400);
-  // The note element must be there to be empty. Without this, a renamed id passes forever.
-  if (!(await page.$("#ar-src-note")))
-    throw new Error("#ar-src-note is gone, so this check was reading the empty string off nothing");
-  // Long enough for a debounce and a round trip, if a probe were ever wired here again.
-  await page.fill("#ar-src", folder);
-  await settle(900);
-  const src = (await page.textContent("#ar-src-note")) || "";
-  if (src.trim())
-    throw new Error(`the repo-source field still answers for a path: "${src.trim()}"`);
+    throw new Error(`/api/path answers again (HTTP ${probe.status}), so a path probe could be wired to the URL field`);
+  if (sent.some(s => s.endsWith("/api/path"))) throw new Error("the dialog asked /api/path about what was typed");
 });
 
-// **The dialog no longer offers a shared-data folder at all** (SKEIN-535). It took an absolute host
-// path and sent it as `store`, and the server scaffolded a `.claude` tree wherever it pointed. The
-// route refuses `store` now, so the field would be the SKEIN-588/806 shape one field along: the
-// dialog offering what the server refuses. Asserted on the id AND on the disclosure's own heading,
-// because deleting the input and leaving the label is how half a removal reads as a whole one.
-//
-// The way to adopt a store from the CLI, `skein add --store`, went with the owner's product review
-// (SKEIN-1607), so the dialog no longer points at it either: a repo's store is always skein's own.
-
+// **The dialog offers no shared-data folder** (SKEIN-535): the route refuses `store`, and
+// `skein add --store` went with the owner's product review (SKEIN-1607). Read in every way the
+// dialog adds a repo, since each draws its own fields.
 await check("the add-repo dialog offers no shared-data folder, and no removed command for one", async () => {
-  await page.evaluate(() => openAddRepo());
-  await settle(400);
-  if (await page.$("#ar-store"))
-    throw new Error("the shared-data folder field is back; POST /api/repos refuses `store` (SKEIN-535)");
-  const dialog = (await page.textContent("#addrepo")) || "";
-  if (!dialog.trim())
-    throw new Error("the add-repo dialog read as empty — this check read nothing");
-  if (/Advanced — shared data folder/i.test(dialog))
-    throw new Error("the Advanced shared-data-folder disclosure is back, and the route refuses `store`");
-  if (/--store/.test(dialog))
-    throw new Error(`the dialog still offers \`skein add --store\`, which the CLI refuses: "${dialog.trim().slice(0, 240)}"`);
+  await closeDialog();
+  await page.locator("#addrepobtn").click();
+  await mustSee("#addrepo .arcard", "the add-repo dialog");
+  for (const mode of ["github", "create", "paste", "local"]) {
+    await dialog.locator(`[data-armode="${mode}"]`).first().click();
+    await settle(150);
+    const text = (await dialog.textContent()) || "";
+    if (!text.trim()) throw new Error(`the add-repo dialog read as empty in ${mode} — this check read nothing`);
+    if (await page.$("#ar-store, #addrepo [id*=store]"))
+      throw new Error(`a shared-data folder field is back in ${mode}; POST /api/repos refuses \`store\` (SKEIN-535)`);
+    if (/shared[- ]data folder|--store/i.test(text))
+      throw new Error(`the dialog offers a shared-data folder or \`skein add --store\` in ${mode}: "${text.trim().slice(0, 240)}"`);
+  }
 });
 
-// **This check used to paste a local path, and it was measuring nothing.**
+// What a new person does: paste a URL, name the first box, and press the one button, which adds the
+// repo and starts its first box (`runAddRepo`). The clone is real — `add_repo` runs it inline over
+// the fixture's git host before it registers anything — and so is the create, which is why the
+// checks after this can read the box's own tmux.
 //
-// Adopting a checkout was removed with local-path repos, so the POST was refused every time — and
-// the refusal's own advice ("`git -C <path> remote get-url origin` prints it") contains the word
-// `origin`, which is the only thing the assertion below it looked for. So a hard error read as the
-// expected soft warning, the suite walked on, and the ten checks after it failed on a repo that had
-// never been registered. A test can be wrong in the direction of passing, and this one was.
+// The host is on loopback, so it is not GitHub. The current cockpit asked "Add it anyway?" on a
+// first press; /next says what that costs before anything is pressed and asks nothing (A1).
 //
-// What a new person actually does now is paste a URL, so that is what this drives.
-await check("the add-repo dialog takes a git URL", async () => {
-  await page.evaluate(() => openAddRepo());
-  await settle(400);
-  await mustSee("#addrepo.open, #addrepo", "the add-repo dialog");
-  await page.fill("#ar-src", githost.url);
+// Fails on: the note gone from the URL field; `addRepoBody` dropping `source`; or the dialog not
+// closing onto the box once the create's act ends with 0.
+let addSaid = "";
+await check("the add-repo dialog says what a repo off GitHub costs before anything is sent", async () => {
+  await openPaste();
+  await page.fill("#arpaste", githost.url);
+  await page.fill("#arboxname", "main");
   await settle(200);
-  // Named before it is created, off the URL alone: the box names a person is about to live with are
-  // on screen before they commit to anything.
-  const derived = (await page.textContent("#ar-derived")) || "";
-  if (!derived.includes("my-project"))
-    throw new Error(`the dialog never says what the boxes will be called: "${derived.trim()}"`);
-  // The fixture's git host is on loopback, so it is not GitHub — and the dialog says what that costs
-  // before the clone rather than after it, in the owner's approved words (SKEIN-812). Nothing is
-  // sent until the second press.
-  await page.click("#ar-go");
-  await settle(200);
-  const host = new URL(githost.url).hostname;
-  const warned = (await page.textContent("#ar-msg")) || "";
-  const want = `${host} is not GitHub: boxes of this repo can commit but not push, and it has no review queue. Add it anyway?`;
-  if (warned !== want) throw new Error(`the first press did not ask about a non-GitHub host: "${warned}"`);
+  const note = (await dialog.textContent()) || "";
+  if (!note.includes("A repo that is not on GitHub can be added: its boxes commit, and skein gives them nothing to push with."))
+    throw new Error(`the dialog does not say what a repo off GitHub costs: "${note.trim().slice(0, 300)}"`);
   const early = await (await fetch(`http://127.0.0.1:${port}/api/repos`, { headers: authHeader() })).json();
-  if (early.length) throw new Error("the warning was shown after the repo had already been added");
-  await page.click("#ar-go");
-  // The clone is real, and `add_repo` runs it inline before it registers anything.
-  await settle(4000);
-  const note = (await page.textContent("#ar-msg")) || "";
-  // A clean add says nothing and closes itself; anything left in the message box is the failure,
-  // and printing it is the difference between a diagnosis and "it did not work".
-  if (await page.evaluate(() => arModal().classList.contains("open")))
-    throw new Error(`the add-repo dialog would not close after it was done: "${note.trim()}"`);
+  if (early.length) throw new Error("a repo was added before Add was pressed");
+});
+
+// **The fleet is already there, and the start takes it as it finds it** (SKEIN-627). The current
+// cockpit's launch was once interrupted by a create-fleet dialog; here the property is the same
+// absence: the press runs to a box on screen with nothing stopping it to ask.
+await check("one press adds the repo and starts its first box, with nothing stopping it to ask", async () => {
+  await page.locator("#argo").click();
+  const t0 = Date.now();
+  for (; Date.now() - t0 < 180_000; await settle(500)) {
+    if (await dialog.evaluate(el => el.hidden)) break;
+    const failed = await page.$$eval("#addrepo .arstep.failed", els => els.map(e => e.textContent.trim()));
+    if (failed.length) {
+      addSaid = await page.$eval("#addrepo .arside", e => e.textContent).catch(() => "");
+      throw new Error(`the add stopped at a step: ${failed.join(" | ")}\n${addSaid.trim().slice(0, 600)}`);
+    }
+  }
+  if (!(await dialog.evaluate(el => el.hidden)))
+    throw new Error(`the add-repo dialog never closed: ${((await dialog.textContent()) || "").trim().slice(0, 400)}`);
+  const where = await page.evaluate(() => ({ place: NX.place, box: NX.box, tabs: NX.tabs.slice() }));
+  if (where.place !== "box" || where.box !== "my-project-main" || !where.tabs.includes("my-project-main"))
+    throw new Error(`the add did not end on the box it started: ${JSON.stringify(where)}`);
+  const modal = await page.evaluate(() => [...document.querySelectorAll("[role=dialog]")].filter(el => el.offsetParent).map(el => el.getAttribute("aria-label")));
+  if (modal.length) throw new Error(`the start stopped on a dialog: ${modal.join(", ")}`);
 });
 
 await check("the repo is registered", async () => {
@@ -606,77 +530,18 @@ await check("the repo is registered", async () => {
   if (repos[0].id !== "my-project") throw new Error(`unexpected repo id ${repos[0].id}`);
 });
 
-console.log("\nlaunching the first box");
-await check("the new-box dialog opens with the repo selected", async () => {
-  await page.evaluate(() => openNewBox());
-  await settle(1200);
-  await mustSee("#newbox.open", "the new-box dialog");
-  const id = await page.evaluate(() => currentRepoId());
-  if (id !== "my-project") throw new Error(`the dialog would name the box after "${id}"`);
-});
-
-await check("the repo is on screen even though there is only one", async () => {
-  const el = await mustSee("#nb-repo", "the repo select");
-  const value = await el.inputValue();
-  if (value !== "my-project") throw new Error(`the visible repo is ${value}`);
-});
-
-await check("the footer names the box that will be created, not a placeholder", async () => {
-  await page.fill("#nb-branch", "main");
-  await settle(300);
-  const hint = (await page.textContent("#newbox .nb-foot .hint")) || "";
-  if (!hint.includes("my-project-main"))
-    throw new Error(`the hint never names the box: "${hint.trim()}"`);
-});
-
-// **The fleet is already there, and the launch takes it as it finds it** (SKEIN-627).
-//
-// This click used to be interrupted. `/api/fleet/plan` carried an `exists` tri-state, the page
-// opened a create-fleet dialog on `exists === false`, and the person sized the sandbox before the
-// box they had asked for was allowed to start. Both ends are deleted: skein runs inside the
-// sandbox, so `fleet::fleet_exists` answers `Some(true)` about the fleet it is standing in and
-// `None` about any other — `Some(false)` never arises, the dialog could never open, and a gate
-// nobody can pass is a gate that stops every launch dead.
-//
-// So the property is the absence of the interruption, asserted the way the no-repo check above
-// asserts its presence: a session opens, and the dialog that asked for the branch closes behind it.
-await check("the first launch is not interrupted to ask about the fleet", async () => {
-  await page.evaluate(() => launchBox("main"));
-  await settle(1500);
-  const modal = await page.evaluate(() =>
-    [...document.querySelectorAll("[aria-hidden].open")].map(el => el.id));
-  if (modal.length)
-    throw new Error(`the launch stopped on a dialog: ${modal.join(", ")}`);
-  const opened = await page.evaluate(() => [...sessions.keys()]);
-  if (!opened.includes("my-project-main"))
-    throw new Error(`Launch opened nothing — the flow is gated on something: ${JSON.stringify(opened)}`);
-});
-
-await check("launching does not refuse the box it just named", async () => {
-  await settle(4000);
-  // Whatever else happens, the one answer that means the flow is broken at the naming step is the
-  // launcher refusing the name the dialog itself composed.
-  const term = await page.evaluate(() => {
-    const rows = document.querySelector(".xterm-rows");
-    return rows ? rows.innerText : "";
-  });
-  const hit = term.split("\n").find(l => /belongs to no registered repo/.test(l));
-  if (hit) throw new Error(`the cockpit named a box its own launcher will not accept:\n${hit.slice(0, 300)}`);
-});
-
+console.log("\nthe first box");
 // **Nothing about starting a box creates a fleet, by any route** (SKEIN-576, SKEIN-627).
 //
-// This check used to assert the create happened and that the warden was the one who did it. The
-// create is gone from this path entirely — `ensure_fleet` stopped creating, and the cockpit surface
-// that asked for one is deleted — so what is left to protect is the half that always mattered:
-// **skein must never run `sbx create` itself.** A fallback that did would be the one taken on
-// exactly the day something was wrong, and creating a fleet is a privileged, minutes-long,
-// machine-shaped act that must not happen because somebody launched a box.
+// What is left to protect is the half that always mattered: **skein must never run `sbx create`
+// itself.** A fallback that did would be the one taken on exactly the day something was wrong, and
+// creating a fleet is a privileged, minutes-long, machine-shaped act that must not happen because
+// somebody started a box.
 //
 // Both routes are checked, because either alone can be true for the wrong reason: no `sbx create`
 // on this machine, and nothing asked of the warden either — the fixture's warden runs the fake
 // `sbx`, so a create driven through it would leave `sbx.log` looking innocent.
-await check("launching a box creates no fleet — not by skein, not through the warden", async () => {
+await check("starting a box creates no fleet — not by skein, not through the warden", async () => {
   // No log at all is the ordinary answer: a box in this fleet is a namespace skein enters directly,
   // so a whole first run can go by without `sbx` being invoked once. It is still read rather than
   // assumed, because the warden below runs the fake `sbx` — a create driven through it writes this
@@ -691,16 +556,26 @@ await check("launching a box creates no fleet — not by skein, not through the 
     throw new Error(`starting a box asked the warden to create a fleet: ${JSON.stringify(asked)}`);
 });
 
+// The box's Agent terminal on /next, as text: from xterm's buffer, not from the DOM (SKEIN-1310),
+// since `.xterm-rows` is not a reliable copy of what was said.
+const agentSaid = (n = 30) => page.evaluate(n => {
+  const s = terms.get("my-project-main");
+  if (!s) return "(no Agent terminal for my-project-main)";
+  const buf = s.term.buffer.active;
+  const lines = [];
+  for (let i = 0; i < buf.length; i++) {
+    const l = buf.getLine(i)?.translateToString(true) || "";
+    if (l.trim()) lines.push(l);
+  }
+  return `${lines.slice(-n).join("\n")}\n(socket readyState ${s.ws.readyState})`;
+}, n);
+
 // **It waits on the start's own answer, not on twenty seconds** (SKEIN-1272). The start ends one of
 // two ways, and each says so: the box is listed, or `skein start` records why it failed in
 // `starts/<box>.err` (`fleet::start::remember_start_failure`), which is the only other way out. So
-// this polls for either and stops at the first — a failure is reported the moment it is recorded,
-// rather than waited out. The bound is SKEIN-657's 60 seconds, the one the provisioning check below
-// already uses, and it is there only so a start that answers neither way fails with this sentence
-// instead of hanging. The flat twenty it replaces failed three CI runs on a box that had started:
-// in run 39863157406 this check said "the first box never appeared" and the check after it, which
-// waits, found that same box provisioned.
-await check("and the box ends up on the board", async () => {
+// this polls for either and stops at the first. The bound is SKEIN-657's 60 seconds, there only so a
+// start that answers neither way fails with this sentence instead of hanging.
+await check("and the box is listed", async () => {
   const starts = path.join(fx.root, "home", "starts", "my-project-main.err");
   const t0 = Date.now();
   let polls = 0;
@@ -712,23 +587,9 @@ await check("and the box ends up on the board", async () => {
   }
   const waited = `${polls} polls over ${Date.now() - t0}ms`;
   const why = fs.existsSync(starts) ? fs.readFileSync(starts, "utf8") : "(nothing recorded)";
-  // What the create terminal itself said. The whole reason this suite exists is that the CLI is not
-  // where onboarding happens, so the terminal's own text is the evidence, not a re-run by hand.
-  // **From xterm's buffer, not from the DOM** (SKEIN-1310): the cockpit keeps xterm's canvas
-  // renderer, so `.xterm-rows` is not a reliable copy of what was said. It came back empty in both
-  // jobs of run 39905176082; the buffer, read in run 39907282050's copy of the same failure, held
-  // the whole start and then tmux's refusal.
-  const pane = await page.evaluate(() => {
-    const s = sessions.get("my-project-main");
-    if (!s) return "(no terminal session for my-project-main)";
-    const buf = s.term.buffer.active;
-    const lines = [];
-    for (let i = 0; i < buf.length; i++) {
-      const l = buf.getLine(i)?.translateToString(true) || "";
-      if (l.trim()) lines.push(l);
-    }
-    return `${lines.slice(-30).join("\n")}\n(socket readyState ${s.ws.readyState})`;
-  });
+  // What the box's Agent terminal itself said. The whole reason this suite exists is that the CLI
+  // is not where onboarding happens, so the terminal's own text is the evidence, not a re-run by hand.
+  const pane = await agentSaid();
   // Whether the start placed the box, and whether the server lists it now. A record here with the
   // box absent from the board is a different failure from a start that never got that far.
   const places = path.join(fx.root, "home", "places");
@@ -744,7 +605,7 @@ await check("and the box ends up on the board", async () => {
   const calls = fs.existsSync(log)
     ? fs.readFileSync(log, "utf8").split("\n").slice(-10).join("\n")
     : "(sbx was never invoked, which is normal in-fleet)";
-  throw new Error(`the first box never appeared (${waited}).\n--- terminal ---\n${pane}\n--- recorded ---\n${why}\n--- placed ---\n${placed}\n--- listed now ---\n${JSON.stringify(now.map(b => b.name))}\n--- last sbx calls ---\n${calls}`);
+  throw new Error(`the first box was never listed (${waited}).\n--- terminal ---\n${pane}\n--- recorded ---\n${why}\n--- placed ---\n${placed}\n--- listed now ---\n${JSON.stringify(now.map(b => b.name))}\n--- last sbx calls ---\n${calls}`);
 });
 
 // The box's place record, waited for. **Listed is not placed**: the board lists a box from the
@@ -767,30 +628,20 @@ async function placeRecord() {
   throw new Error("the box was listed but never placed: no places/my-project-main.json within 60s");
 }
 
-// **The create terminal ends attached to the box's agent session, as a tmux client of it**
-// (SKEIN-1310). The launch is `skein start <box> --attach`, and the attach is a `tmux
-// attach-session` drawing on the pane in the page. It used to inherit the server's own `TERM`, and
-// where the server has none worth the name tmux refused — "open terminal failed: terminal does not
-// support clear" — so the box started, the terminal closed, and `skein start` recorded `env exited
-// non-zero` as why its start had failed. That record is also what the check above stops on, so
-// master went red whenever the refusal landed before a poll saw the box listed.
+// **The box's Agent terminal ends attached to its agent session, as a tmux client of it**
+// (SKEIN-1310). /next opens it on the terminal route (`?agent=`, src/web/next/box.js `createTerm`)
+// as soon as the add's create ends, and the route's attach is a `tmux attach-session` drawing on
+// the pane in the page. It used to inherit the server's own `TERM`, and where the server has none
+// worth the name tmux refused — "open terminal failed: terminal does not support clear" — so the
+// terminal closed on a box that had started.
 //
 // Asked of tmux rather than read off the page: a client on the box's own socket is the attach
 // having happened, and the terminal it names is the one the server handed it. The suite pins the
 // server's `TERM` to `dumb` above, so an inherited one fails here on every machine and not only in CI.
-await check("the create terminal attaches to the box's session, whatever TERM the server has", async () => {
+await check("the box's Agent terminal attaches to its session, whatever TERM the server has", async () => {
   const rec = await placeRecord();
   const starts = path.join(fx.root, "home", "starts", "my-project-main.err");
-  const said = () => page.evaluate(() => {
-    const s = sessions.get("my-project-main");
-    if (!s) return "";
-    const buf = s.term.buffer.active, lines = [];
-    for (let i = 0; i < buf.length; i++) {
-      const l = buf.getLine(i)?.translateToString(true) || "";
-      if (l.trim()) lines.push(l);
-    }
-    return lines.slice(-20).join("\n");
-  });
+  const said = () => agentSaid(20);
   for (const deadline = Date.now() + 60_000; Date.now() < deadline; ) {
     const out = spawnSync("tmux", ["-S", rec.sock, "list-clients", "-F", "#{client_termname}"], { encoding: "utf8" });
     const clients = (out.stdout || "").split("\n").filter(Boolean);
@@ -801,7 +652,7 @@ await check("the create terminal attaches to the box's session, whatever TERM th
     }
     const pane = await said();
     if (/open terminal failed/.test(pane) || fs.existsSync(starts))
-      throw new Error(`the create terminal never attached to the box it started.\n--- recorded ---\n${
+      throw new Error(`the Agent terminal never attached to the box it started.\n--- recorded ---\n${
         fs.existsSync(starts) ? fs.readFileSync(starts, "utf8") : "(nothing recorded)"}\n--- terminal ---\n${pane}`);
     await settle(500);
   }

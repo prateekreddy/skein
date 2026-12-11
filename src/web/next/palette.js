@@ -44,7 +44,7 @@ function palCommands() {
   repos.push(...memoryCommands());
   const acts = [
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
-    { sec: "Actions", label: "New box…", meta: glyph("⌘N"), run: () => openPalette("new-box") },
+    { sec: "Actions", label: "New box…", meta: "n", run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
   ];
   acts.push(...mailboxCommands());
@@ -99,7 +99,6 @@ palInput.addEventListener("keydown", e => {
   if (e.key === "ArrowDown") { e.preventDefault(); setPalSel(Math.min(palSel + 1, palItems.length - 1)); }
   else if (e.key === "ArrowUp") { e.preventDefault(); setPalSel(Math.max(palSel - 1, 0)); }
   else if (e.key === "Enter") { e.preventDefault(); runPal(); }
-  else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
 });
-pal.addEventListener("mousedown", e => { if (e.target === pal) closePalette(); });
+// A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
 document.getElementById("palbtn").addEventListener("click", () => openPalette());

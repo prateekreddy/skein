@@ -1489,7 +1489,6 @@ mod tests {
             store: store.to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
         // box name is the slug `thing-feat-auth`; the REAL branch (with the slash) is feat/auth.
@@ -1574,7 +1573,6 @@ mod tests {
                 .into(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
@@ -1628,7 +1626,6 @@ mod tests {
                 .into(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
@@ -1886,7 +1883,6 @@ mod tests {
             store: store.to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();

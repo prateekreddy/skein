@@ -2,9 +2,9 @@
 //
 // `harness/server.mjs` pins two things into every suite's server, and both cost something to learn.
 // It replaces `$GH_TOKEN` with `FIXTURE_GH_TOKEN` after deleting `$GITHUB_TOKEN`, which cost a red
-// master (SKEIN-621): the queue suites had been running on the developer's own GitHub credential,
-// and the first time CI ran them on a runner with none, `actfail`, `connections` and `review`
-// failed 16 of 25, 4 of 8 and 62 of 82 checks. And it replaces `$HOME` with a directory inside the
+// master (SKEIN-621): the review queue's suites had been running on the developer's own GitHub
+// credential, and the first time CI ran them on a runner with none, `actfail`, `connections` and
+// `review` failed 16 of 25, 4 of 8 and 62 of 82 checks. And it replaces `$HOME` with a directory inside the
 // suite's own fixture, which cost a six-lane flake and a standing hole in the isolation
 // (SKEIN-657, SKEIN-681) — the story is on check 3.
 //
@@ -41,7 +41,7 @@ import { writeExecutable } from "./harness/executable.mjs";
 const API_TOKEN = "h".repeat(64);
 
 // What a skein box's shell really has in it, and the two spellings of the credential — because
-// `look_for_a_credential` (src/prq/credentials.rs) takes the FIRST of the two that is set, so a
+// `gitgate::environment_token` takes the FIRST of the two that is set, so a
 // `$GITHUB_TOKEN` left behind puts the caller's own credential back the moment a suite asks for the
 // no-token case. Set here rather than read from the machine, so this suite asks the same question
 // on a runner as it does in a box.
@@ -93,8 +93,6 @@ function fixture() {
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   fs.writeFileSync(path.join(home, "config.json"), "{}");
   fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
-  // `review_queue` is absent on purpose: its serde default is true, which is the state a repo added
-  // through the cockpit is in, and it is what makes the queue ask GitHub at all.
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
     id: "acme",
     source: "https://github.com/acme/thing.git",
@@ -117,9 +115,7 @@ const fx = fixture();
 let seen = [];
 const github = await stub(({ url, req, send }) => {
   seen.push({ url, auth: String(req.headers.authorization || "") });
-  if (url === "/user") return send(200, { login: "me" });
-  if (url === "/user/teams") return send(403, { message: "Requires read:org" });
-  if (url === "/graphql") return send(200, { data: {} });
+  if (url.endsWith("/commits/HEAD")) return send(200, { sha: "0".repeat(40) });
   return false;
 });
 
@@ -188,12 +184,21 @@ const ask = (port, at) =>
   fetch(`http://127.0.0.1:${port}${at}`, { headers: { Authorization: `Bearer ${API_TOKEN}` } })
     .then(r => r.json());
 
-/** Whether a queue refresh said the server has no credential, in the server's own words.
+/** Ask `/api/update` and wait for the GitHub request it starts behind the answer.
  *
- * `prq::refresh::merged` puts a repo it could not read into `failed` with the reason attached, and
- * with nothing to run on that reason is `host_token`'s: *"no GitHub token: the review queue reads
- * pull requests as you, and nothing here names a user."* */
-const noCredential = q => (q.failed || []).some(f => String(f.error).includes("no GitHub token"));
+ * The update check is the server's one GitHub call a suite can start from outside without a repo
+ * or a box: it reads skein's own repository with `gitgate::credential_for_repo` (the environment's
+ * token when there is one, and no credential at all when there is none, since the repository is
+ * public), and the reading is refreshed on a thread after the answer. So the WIRE is read after
+ * the stub has heard the ask, and `token_source` is the server's own word for which credential it
+ * resolved. */
+async function updateCheck(port) {
+  const answer = await ask(port, "/api/update");
+  for (let i = 0; i < 100 && !seen.some(r => r.url.endsWith("/commits/HEAD")); i++) {
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return answer;
+}
 
 try {
   // 1. The pin holds, and it is the FIXTURE credential that reaches GitHub rather than the ambient
@@ -202,7 +207,7 @@ try {
   {
     seen = [];
     const { port } = await serverWith({});
-    await ask(port, "/api/review?force=1");
+    await updateCheck(port);
     const auths = new Set(seen.map(r => r.auth));
     t.check(
       "a suite that says nothing about the credential runs on the fixture's, not the shell's",
@@ -214,17 +219,18 @@ try {
   }
 
   // 2. The hatch opens. `GH_TOKEN: ""` in the suite's own `env` beats the pin ten lines above the
-  //    spread, and `$GITHUB_TOKEN` does not creep back in behind it. GitHub is not asked at all,
-  //    because `queue_within` fails at `host_token()` before it composes a request — which is the
-  //    strongest form of "the server saw no credential" available from outside the process.
+  //    spread, and `$GITHUB_TOKEN` does not creep back in behind it. The server says it resolved
+  //    no credential, and the ask it makes anyway — skein's repository is public — carries none,
+  //    which is "the server saw no credential" read from both sides of the process.
   {
     seen = [];
     const { port } = await serverWith({ GH_TOKEN: "" });
-    const q = await ask(port, "/api/review?force=1");
+    const u = await updateCheck(port);
     t.check(
       "a suite that asks for the no-credential case gets one, and the pin does not win",
-      { theQueueSaysItHasNoToken: noCredential(q), askedGitHubAnyway: seen.length > 0 },
-      { theQueueSaysItHasNoToken: true, askedGitHubAnyway: false },
+      { theServerResolved: u.token_source, askedGitHub: seen.length > 0,
+        carryingACredential: seen.some(r => r.auth !== "") },
+      { theServerResolved: "none", askedGitHub: true, carryingACredential: false },
     );
   }
 

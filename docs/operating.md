@@ -199,8 +199,9 @@ start the launcher sets `"telemetry@builtin": false` under `enabledPlugins` in t
 Code does not load that plugin and the analytics rows other built-in plugins log through it are
 neither queued nor sent. That is all it turns off. Claude Code's own usage statistics still go to
 Anthropic, and its feature flags still evaluate, so Remote Control, push notifications and your
-plugins synced from claude.ai behave as they would anyway. To allow the plugin, set
-`"anthropic_telemetry": true` in skein's `config.json`, one setting for the whole fleet; each box
+plugins synced from claude.ai behave as they would anyway. To allow the plugin, turn on
+**Claude Code's telemetry plugin** in Settings → Fleet, which saves `"anthropic_telemetry": true`
+into skein's `config.json`, one setting for the whole fleet; each box
 picks it up at its next start, when the launcher takes skein's `false` back out. A value somebody else wrote for that key
 is left alone either way. skein's own per-turn telemetry is separate and stays in the repo's store.
 
@@ -517,7 +518,6 @@ can just run `skein` / `skein-server` with no prefix:
 | `SKEIN_ATTACH_CMD` | agent-terminal attach — `{name}`/`{dir}` substituted | the box's `skein-agent` tmux session (`agent_session_name`, `src/runtime.rs`) |
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |
 | `SKEIN_LS_CMD` | fleet-liveness probe (run via `sh -c`); must emit the `sbx ls --json` shape. A running box shows `live` regardless of `lastSeen`; on any failure skein falls back to `lastSeen` | none: inside the fleet `sbx ls` cannot be asked, and boxes are read from their placement records (`src/sbx.rs`) |
-| `SKEIN_MERGE_METHOD` | merge strategy for a merge skein makes through GitHub's API: `squash`, `merge` or `rebase` | `squash` |
 | `SKEIN_RESUME_CMD` | one-click "continue" template — `{name}`/`{prompt}`/`{runtime}` substituted | runtime adapter's native headless resume |
 | `SKEIN_AI` | `off` holds AI enrichment off whatever Settings says; an environment variable can only turn a switch off, so `on` does nothing (Settings → Boxes switches it on) | unset |
 | `SKEIN_AI_MODEL` | model for every AI call, over Settings' **Review model** | `claude-haiku-4-5` |

@@ -74,9 +74,8 @@ pub fn add_repo_with_token(
         return Err("could not derive a repo id — pass one explicitly".into());
     }
     // **This is the one place a repo id is ever minted**, so it is the one place the id has to be
-    // checked — and everything that later joins an id onto a path (`mirror_path` here,
-    // `prq::review_dir`) reads it back out of
-    // `repos.json` and is safe by that. The alternative, a guard at each join, is the shape that
+    // checked — and everything that later joins an id onto a path (`mirror_path` here) reads it
+    // back out of `repos.json` and is safe by that. The alternative, a guard at each join, is the shape that
     // left two review routes writing outside `~/.skein`.
     //
     // `POST /api/repos {"id": "../../x"}` wrote a bare git mirror at `<home>/repos/../../x/mirror`
@@ -167,22 +166,6 @@ pub fn add_repo_with_token(
             [only] => only.id.clone(),
             _ => String::new(),
         },
-        // **Off for a repo skein has just met.** Every repo with the queue on costs one batched
-        // GraphQL request per refresh, five membership searches inside it, on the badge's cadence —
-        // and a fleet of eight repos spends all of that to answer a question asked about one.
-        // Measured, not supposed: a live fleet had eight on, exceeded GitHub's rate limit for its
-        // user, and the queue anybody was actually watching came back empty because of it.
-        //
-        // On was the right default for the first repo anybody registers and wrong by the third, and
-        // the cost of the two mistakes is not symmetric: a queue switched off is one dropdown away
-        // and says so on the repo's own row, while a queue switched on quietly spends somebody's
-        // rate limit on pull requests that are none of their business.
-        //
-        // Note what this does NOT change: an existing `repos.json` that never wrote the field keeps
-        // reading as ON (see the field's serde default). A fleet that has been working must not
-        // have its queue turned off by an upgrade — that would be skein deciding, silently, that
-        // the thing you were watching yesterday is not worth watching today.
-        review_queue: false,
         // Set below, once the token it is added with is saved: the identity holding that token;
         // or, added with none, the one identity that reaches it (SKEIN-1638).
         identity: None,
@@ -197,6 +180,7 @@ pub fn add_repo_with_token(
         // This add is of a remote. A repo with none is added by `add_machine_only_repo`.
         machine_only: false,
         copied_from: String::new(),
+        tracker_gateway: String::new(),
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one
@@ -392,11 +376,10 @@ pub(super) fn store_refusal(store: &Path, id: &str) -> Option<String> {
 
 /// The token `gh` is logged in with here, or `None` if it has none.
 ///
-/// **The review queue's last resort, and now its only caller.** It was extracted for the fleet-wide
-/// seeding as well; that seeding is deleted (§13a's machine-global secret store), so what is left is
-/// `prq::host_credential`'s final arm — the one that only answers on a machine where somebody has
-/// run `gh auth login`. Inside the fleet that is usually nobody, and `host_token`'s refusal already
-/// names the three ways to hand the queue a credential instead.
+/// **The last resort of every GitHub credential skein resolves** (`gitgate::gh_login`). It was
+/// extracted for the fleet-wide seeding as well; that seeding is deleted (§13a's machine-global
+/// secret store), so what is left is the final arm that only answers on a machine where somebody
+/// has run `gh auth login`. Inside the fleet that is usually nobody.
 ///
 /// **Bounded, and worth being last.** `gh` keeps its token in the system keyring on a modern Linux,
 /// so this can unlock one. Every caller should try the sources that cost nothing first and reach
@@ -891,8 +874,10 @@ mod tests {
         let why = add_repo_with_token(source, Some("private"), AddToken::None)
             .expect_err("a private repository was cloned with no token");
         assert!(
-            why.contains("Paste a fine-grained token that covers acme/private")
-                && why.contains("press Add again"),
+            why.contains(
+                "Give one of your identities a fine-grained token that covers acme/private, with \
+                 Contents read and write, under Settings → GitHub identities, and press Add again."
+            ),
             "the refusal does not name the next step: {why}"
         );
         assert!(load_repos().is_empty(), "a failed add was registered");
