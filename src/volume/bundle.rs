@@ -107,6 +107,16 @@ pub(super) struct RepoNote {
     /// own by gateway. Empty when the repo was not tracked.
     #[serde(default)]
     pub gateway: String,
+    /// skein's home on the machine it left, spelled as it was given there rather than resolved:
+    /// the spelling the paths a box's git remotes name were written in, which the import rewrites
+    /// alongside [`RepoNote::home`] (SKEIN-1755).
+    #[serde(default)]
+    pub home_spelled: String,
+    /// Each box's branch heads as packed, by box key and then by ref (`refs/heads/<name>`), read
+    /// off the checkout's ref files. The target compares its copy against them before it
+    /// registers the repo (`docs/designs/move-a-repo.md` §6).
+    #[serde(default)]
+    pub heads: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

@@ -128,6 +128,14 @@ pub struct Repo {
     /// ([`set_archived`]), which is how a move is called off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<Move>,
+    /// **This repo was moved here from another machine and is not yet confirmed there**
+    /// (`docs/designs/move-a-repo.md` §6). Written by the import with the row, archived, once every
+    /// unit is in place and the copy checked; cleared when the machine it left has recorded the
+    /// arrival and this one is told so ([`finish_arrival`]). While it is set the repo cannot be
+    /// unarchived by hand ([`set_archived`]), so it never runs here while the machine it left could
+    /// still call the move off and run it there. `None` is every repo that was not moved here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<Arrival>,
     /// **This repo lives only on this machine** (SKEIN-1660, plan 2.6): it has no remote
     /// anywhere else. Where another repo's boxes push to GitHub, this one's push to its **master
     /// copy**, a bare repository skein made itself at [`master_path`]
@@ -181,10 +189,35 @@ pub struct Move {
     pub to: MoveTo,
     /// When the move began, RFC 3339.
     pub at: String,
+    /// The boxes that were running when the move began, which the target starts on arrival and
+    /// no others (owner, 2026-12-11). Kept as first written when the same move is asked again,
+    /// since by then the first attempt has stopped them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running: Vec<String>,
+    /// The id of the bundle the move was packed into: the SHA-256 of its manifest frame, in hex.
+    /// The target's check ends by naming its first characters ([`arrival_code`]), and only that
+    /// code records the arrival here ([`confirm_arrival`]). Empty until a pack finishes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bundle: String,
     /// The target confirmed it holds the repo and checked it (design §6): the repo then reads
-    /// "moved to", not "moving". False until that confirmation, which nothing writes yet.
+    /// "moved to", not "moving", and is not unarchived here ([`set_archived`]). Written only by
+    /// [`confirm_arrival`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub arrived: bool,
+}
+
+/// A repo moved here, checked, and waiting for the machine it left to record that
+/// ([`Repo::arrival`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arrival {
+    /// The id of the bundle it came in ([`Move::bundle`] on the machine it left).
+    pub bundle: String,
+    /// When the copy here was checked, RFC 3339.
+    pub checked_at: String,
+    /// The boxes to start once the arrival is confirmed: those running there when the move
+    /// began ([`Move::running`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start: Vec<String>,
 }
 
 /// **What a registry entry with nothing but an id, a source and a store parses as** — and

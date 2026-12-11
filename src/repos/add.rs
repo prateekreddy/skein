@@ -193,6 +193,7 @@ pub fn add_repo_with_token(
         // A repo just added is in use: archiving is something the owner does to it later.
         archived: false,
         moving: None,
+        arrival: None,
         // This add is of a remote. A repo with none is added by `add_machine_only_repo`.
         machine_only: false,
         copied_from: String::new(),

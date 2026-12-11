@@ -30,12 +30,15 @@ use super::send::{
 };
 use super::{available_kb, below, human, migrating_path, moved_to, schema_of, SCHEMA};
 use crate::config::skein_home;
-use crate::repos::{load_repos, repo_for_box, update_repos, Repo};
-use crate::util::{fleet_root, resolved, valid_name};
+use crate::repos::{arrival_code, load_repos, repo_for_box, update_repos, Arrival, Repo};
+use crate::util::{bounded_output, fleet_root, resolved, valid_name};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 /// Where an import keeps its receipt and stages, under skein's home and under the fleet root. A
 /// leading dot, so nothing that lists boxes reads it as one (`fleet::live_box_names`).
@@ -66,6 +69,64 @@ pub fn repo_boxes(id: &str) -> Vec<String> {
         .collect();
     keys.sort();
     keys
+}
+
+/// The branch heads of the checkout whose git directory is `git_dir`, by ref (`refs/heads/…`),
+/// read off its ref files: `packed-refs`, then the loose refs, which win. Never by running git,
+/// since a box can write its checkout and the config git would read with it.
+pub(super) fn branch_heads(git_dir: &Path) -> BTreeMap<String, String> {
+    let mut heads = BTreeMap::new();
+    let is_sha = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Ok(text) = fs::read_to_string(git_dir.join("packed-refs")) {
+        for line in text.lines() {
+            if let Some((sha, name)) = line.split_once(' ') {
+                if is_sha(sha) && name.starts_with("refs/heads/") {
+                    heads.insert(name.to_string(), sha.to_string());
+                }
+            }
+        }
+    }
+    fn loose(
+        dir: &Path,
+        name: &str,
+        heads: &mut BTreeMap<String, String>,
+        is_sha: &dyn Fn(&str) -> bool,
+    ) {
+        for entry in sorted_names(dir).unwrap_or_default() {
+            let path = dir.join(&entry);
+            let name = format!("{name}/{}", entry.to_string_lossy());
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => loose(&path, &name, heads, is_sha),
+                Ok(meta) if meta.is_file() => {
+                    let text = fs::read_to_string(&path).unwrap_or_default();
+                    let sha = text.trim();
+                    if is_sha(sha) {
+                        heads.insert(name, sha.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let refs = git_dir.join("refs/heads");
+    if real_dir(&refs) {
+        loose(&refs, "refs/heads", &mut heads, &is_sha);
+    }
+    heads
+}
+
+/// The id of the bundle at `file`: the SHA-256 of its manifest frame, in hex, which the import
+/// reads the same way.
+fn bundle_id_of(file: &Path) -> Result<String, String> {
+    let opened = fs::File::open(file).map_err(|e| format!("opening {}: {e}", file.display()))?;
+    let flatten = |stop: Stop| match stop {
+        Stop::Cut(why) | Stop::Bad(why) => format!("{}: {why}", file.display()),
+    };
+    let mut reader = BundleReader::open(BufReader::new(opened)).map_err(flatten)?;
+    let (_, digest) = reader
+        .frame(KIND_MANIFEST, "the manifest")
+        .map_err(flatten)?;
+    Ok(hex(&digest))
 }
 
 fn root(source: PathBuf, tar: &str) -> Root {
@@ -214,6 +275,18 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
     }
     let target = check_destination(Path::new(file))?;
     let boxes = repo_boxes(id);
+    let heads = boxes
+        .iter()
+        .map(|key| {
+            let git = Path::new(&fleet_root()).join(key).join("tree/.git");
+            let found = if real_dir(&git) {
+                branch_heads(&git)
+            } else {
+                BTreeMap::new()
+            };
+            (key.clone(), found)
+        })
+        .collect();
     let mut planned = LeftOut::default();
     let units = plan_repo_units(&repo, &boxes, options, &mut planned);
     let gateway = crate::tracking::load_connections()
@@ -227,6 +300,8 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         home,
         fleet_root: resolved(&fleet_root()),
         gateway,
+        home_spelled: skein_home().to_string_lossy().into_owned(),
+        heads,
     };
     let docker = DockerNote {
         included: false,
@@ -247,6 +322,19 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
         docker,
         Some(note),
     )?;
+    // The bundle's id beside the move, so only this bundle's arrival is recorded here
+    // (`crate::repos::confirm_arrival`).
+    let bundle = bundle_id_of(&target)?;
+    update_repos(|repos| {
+        if let Some(moving) = repos
+            .iter_mut()
+            .find(|r| r.id == id)
+            .and_then(|r| r.moving.as_mut())
+        {
+            moving.bundle = bundle.clone();
+        }
+        Ok(())
+    })?;
     let boxes_said = match boxes.len() {
         0 => "no boxes".to_string(),
         n => format!("{n} box(es): {}", boxes.join(", ")),
@@ -390,10 +478,25 @@ fn already_here(import: &Import) -> Vec<String> {
 /// The row as this machine keeps it: archived, with no move of its own, its paths under the home
 /// it left rewritten for this one, no identity until one is chosen here, and the tracker
 /// connection this machine has for the same gateway, if it has one.
-fn row_for_here(note: &RepoNote, home: &Path) -> Repo {
+fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
     let mut row = note.row.clone();
     row.archived = true;
     row.moving = None;
+    // Started on arrival: the boxes that were running when the move began, and are in the bundle.
+    let start = note
+        .row
+        .moving
+        .as_ref()
+        .map(|m| m.running.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|key| note.boxes.contains(key))
+        .collect();
+    row.arrival = Some(Arrival {
+        bundle: bundle.to_string(),
+        checked_at: chrono::Utc::now().to_rfc3339(),
+        start,
+    });
     let here = home.to_string_lossy().into_owned();
     if let Some(rest) = below(&row.store, &note.home) {
         row.store = format!("{here}{rest}");
@@ -596,8 +699,24 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
         }
     };
 
-    // Last, and archived: nothing of the repo can start before every unit is here and checked.
-    record_row(row_for_here(&note, &home), registered)?;
+    // Its remotes for this home, then the check, both before the row: a copy that does not check
+    // out is never registered, so nothing of it can start.
+    let rewritten = rewrite_remotes(&note, &import)?;
+    let checked = check_copy(&note, &import).map_err(|why| {
+        format!(
+            "{id} did not check out here: {why}. Its files are in place but it is not registered, so nothing of it can start. On the machine it left, `skein unarchive {id}` calls the move off."
+        )
+    })?;
+
+    // Last, and archived: nothing of the repo can start before every unit is here and checked,
+    // nor before the machine it left has recorded the arrival (`crate::repos::finish_arrival`).
+    let row = row_for_here(&note, &home, &receipt.bundle);
+    let code = arrival_code(&receipt.bundle);
+    let start_said = match row.arrival.as_ref().map(|a| a.start.as_slice()) {
+        Some([]) | None => "None of its boxes was running there, so none is started.".to_string(),
+        Some(start) => format!("It starts {}, which were running there.", start.join(", ")),
+    };
+    record_row(row, registered)?;
     receipt.complete = true;
     import.save(&receipt)?;
     clear_stage(&import.work_home().join("stage"))?;
@@ -607,11 +726,17 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
         0 => "no boxes".to_string(),
         n => format!("{n} box(es): {}", note.boxes.join(", ")),
     };
+    let remotes_said = match rewritten {
+        0 => String::new(),
+        n => format!(" {n} git config file(s) had their remotes pointed at this home."),
+    };
     Ok(format!(
         "Imported {id} with {boxes_said}.\n{total} of {total} unit(s) checked by SHA-256 ({} \
-         placed now, {} already in place).\nIt is archived here, so none of its boxes starts \
-         until it is checked and unarchived. No identity here is chosen for it yet, and tokens \
-         and logins never travel.\n{}",
+         placed now, {} already in place); {checked}.{remotes_said}\nIt is archived here until \
+         the machine it left records the move. On that machine run:\n  skein repo-arrived {id} \
+         {code}\nIt answers with a code; then here run:\n  skein unarchive {id} --arrived \
+         <that code>\n{start_said} No identity here is chosen for it yet, and tokens and logins \
+         never travel.\n{}",
         outcome.taken,
         outcome.skipped,
         left_out_text(&outcome.closing.left_out),
@@ -643,6 +768,149 @@ fn record_row(row: Repo, registered: bool) -> Result<(), String> {
         repos.push(row);
         Ok(())
     })
+}
+
+/// A config value that names `old`'s mirror or master copy, said for `here` instead; `None` for any
+/// other value, which is left exactly alone.
+fn moved_url(value: &str, olds: &[String], here: &str) -> Option<String> {
+    let bare = value.trim_end_matches('/');
+    olds.iter().find_map(|old| {
+        ["mirror", "master"]
+            .into_iter()
+            .find(|part| bare == format!("{old}/{part}"))
+            .map(|part| format!("{here}/{part}"))
+    })
+}
+
+/// `text`, a git config, with every `url` or `pushurl` that names the old home's mirror or master
+/// copy of the repo rewritten for this home, and how many were.
+fn rewrite_urls(text: &str, olds: &[String], here: &str) -> (String, usize) {
+    let mut count = 0;
+    let out = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let Some((key, value)) = line.split_once('=') else {
+                return line.to_string();
+            };
+            let key_word = key.trim();
+            if !key_word.eq_ignore_ascii_case("url") && !key_word.eq_ignore_ascii_case("pushurl") {
+                return line.to_string();
+            }
+            match moved_url(value.trim(), olds, here) {
+                Some(new) => {
+                    count += 1;
+                    let end = &line[line.trim_end_matches(['\n', '\r']).len()..];
+                    format!("{key}= {new}{end}")
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect();
+    (out, count)
+}
+
+/// **Point the moved repo's git remotes at this home** (SKEIN-1755): each box's checkout names the
+/// mirror as `local` and, for a machine-only repo, the master copy as `origin`, both by the path
+/// they had under the home it left; and a machine-only repo's mirror fetches from its master copy
+/// by that path too. Rewritten as text and never by running git, since a box can write its own
+/// config. Only a value that is exactly one of those paths changes, so a remote somebody pointed
+/// elsewhere is left alone. Answers how many files changed; running it again changes none.
+fn rewrite_remotes(note: &RepoNote, import: &Import) -> Result<usize, String> {
+    let id = &import.id;
+    let here = format!(
+        "{}/repos/{id}",
+        skein_home().to_string_lossy().trim_end_matches('/')
+    );
+    let mut olds: Vec<String> = Vec::new();
+    for home in [&note.home, &note.home_spelled] {
+        let old = format!("{}/repos/{id}", home.trim_end_matches('/'));
+        if !home.is_empty() && old != here && !olds.contains(&old) {
+            olds.push(old);
+        }
+    }
+    if olds.is_empty() {
+        return Ok(0);
+    }
+    let mut files = vec![import.home.join("repos").join(id).join("mirror/config")];
+    files.extend(
+        import
+            .boxes
+            .iter()
+            .map(|key| import.fleet.join(key).join("tree/.git/config")),
+    );
+    let mut changed = 0;
+    for file in files {
+        if !fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let text =
+            fs::read_to_string(&file).map_err(|e| format!("reading {}: {e}", file.display()))?;
+        let (new, count) = rewrite_urls(&text, &olds, &here);
+        if count > 0 {
+            fs::write(&file, new).map_err(|e| format!("rewriting {}: {e}", file.display()))?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+/// **Check the copy here before it is registered** (`docs/designs/move-a-repo.md` §6): every unit
+/// was checked by its hash as it landed; then `git fsck` of the mirror, which is skein's own
+/// repository, and every box's branch heads against those the bundle recorded. Answers what was
+/// checked, as the import's report says it.
+fn check_copy(note: &RepoNote, import: &Import) -> Result<String, String> {
+    let mirror = import.home.join("repos").join(&import.id).join("mirror");
+    let fsck = if mirror.join("HEAD").is_file() && mirror.join("objects").is_dir() {
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(&mirror)
+            .args(["fsck", "--no-progress"])
+            .env("GIT_TERMINAL_PROMPT", "0");
+        let out = bounded_output(&mut command, "git fsck", Duration::from_secs(600))?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let first: Vec<&str> = said.lines().take(3).collect();
+            return Err(format!(
+                "git fsck found its mirror damaged ({})",
+                plain(&first.join("; "))
+            ));
+        }
+        "git fsck of its mirror found nothing wrong"
+    } else {
+        "it has no mirror to check, and its first box start makes one"
+    };
+    let mut count = 0;
+    for key in &note.boxes {
+        let packed = note.heads.get(key).cloned().unwrap_or_default();
+        let git = import.fleet.join(key).join("tree/.git");
+        let here = if real_dir(&git) {
+            branch_heads(&git)
+        } else {
+            BTreeMap::new()
+        };
+        let names: std::collections::BTreeSet<&String> = packed.keys().chain(here.keys()).collect();
+        for name in names {
+            let (was, is) = (packed.get(name), here.get(name));
+            if was != is {
+                let branch = name.trim_start_matches("refs/heads/");
+                let say = |sha: Option<&String>| match sha {
+                    Some(sha) => format!("at {}", &sha[..sha.len().min(12)]),
+                    None => "missing".to_string(),
+                };
+                return Err(format!(
+                    "{key}'s branch {} is {} here and was {} when it was packed",
+                    plain(branch),
+                    say(is),
+                    say(was)
+                ));
+            }
+        }
+        count += packed.len();
+    }
+    Ok(format!(
+        "{fsck}, and the {count} branch head(s) of its boxes are as they were packed"
+    ))
 }
 
 #[cfg(test)]
@@ -730,29 +998,100 @@ mod tests {
             moving: Some(crate::repos::Move {
                 to: crate::repos::MoveTo::File("/x".into()),
                 at: String::new(),
+                running: vec!["web-one".into(), "web-gone".into()],
+                bundle: String::new(),
                 arrived: false,
             }),
             ..Default::default()
         };
         let note = |row: &Repo| RepoNote {
             row: row.clone(),
-            boxes: Vec::new(),
             home: "/old/skein".into(),
             fleet_root: "/boxes".into(),
             gateway: String::new(),
+            home_spelled: String::new(),
+            heads: BTreeMap::new(),
+            boxes: vec!["web-one".into()],
         };
         let here = home.join("skein");
-        let landed = row_for_here(&note(&row), &here);
+        let landed = row_for_here(&note(&row), &here, "b");
         assert_eq!(
             landed.store,
             format!("{}/repos/web/store/data", here.display())
         );
         assert!(landed.archived && landed.moving.is_none() && landed.identity.is_none());
+        let arrival = landed
+            .arrival
+            .expect("the row landed with no arrival waiting");
+        assert_eq!(arrival.bundle, "b");
+        assert_eq!(
+            arrival.start,
+            ["web-one"],
+            "a box not in the bundle, or none, is started"
+        );
 
         row.store = "/somewhere/else/store".into();
         assert_eq!(
-            row_for_here(&note(&row), &here).store,
+            row_for_here(&note(&row), &here, "b").store,
             "/somewhere/else/store"
         );
+    }
+
+    /// **Only a remote that names the old home's mirror or master copy of this repo is rewritten,
+    /// and the rest of the config is left byte for byte.**
+    ///
+    /// What fails it: [`rewrite_urls`] rewriting another repo's path, a remote somebody pointed
+    /// elsewhere, or a key that is not a URL; or losing the line's indent or ending.
+    #[test]
+    fn only_the_old_homes_mirror_and_master_are_rewritten() {
+        let olds = vec!["/old/skein/repos/web".to_string()];
+        let text = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = /old/skein/repos/web/master\n\
+                    [remote \"local\"]\n\turl = /old/skein/repos/web/mirror/\n\
+                    [remote \"fork\"]\n\turl = /old/skein/repos/web-api/mirror\n\
+                    \tpushurl = /old/skein/repos/web/elsewhere\n[skein]\n\tbase = /old/skein/repos/web/mirror\n";
+        let (out, count) = rewrite_urls(text, &olds, "/new/skein/repos/web");
+        assert_eq!(count, 2, "{out}");
+        assert_eq!(
+            out,
+            text.replace(
+                "url = /old/skein/repos/web/master",
+                "url = /new/skein/repos/web/master"
+            )
+            .replace(
+                "url = /old/skein/repos/web/mirror/",
+                "url = /new/skein/repos/web/mirror"
+            )
+        );
+    }
+
+    /// **Branch heads are read off the ref files, loose ones over packed, and nothing else.**
+    ///
+    /// What fails it: [`branch_heads`] missing packed refs, nested branch names, or the loose ref
+    /// that overrides a packed one; or taking tags, peeled lines or a symbolic ref.
+    #[test]
+    fn branch_heads_are_read_off_the_ref_files() {
+        let git = tempdir();
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let c = "c".repeat(40);
+        fs::write(
+            git.join("packed-refs"),
+            format!("# pack-refs with: peeled\n{a} refs/heads/main\n{a} refs/tags/v1\n^{b}\n{a} refs/heads/old\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(git.join("refs/heads/lane")).unwrap();
+        fs::write(git.join("refs/heads/main"), format!("{b}\n")).unwrap();
+        fs::write(git.join("refs/heads/lane/one"), format!("{c}\n")).unwrap();
+        fs::write(git.join("refs/heads/sym"), "ref: refs/heads/main\n").unwrap();
+        let heads = branch_heads(&git);
+        let want: BTreeMap<String, String> = [
+            ("refs/heads/lane/one", c),
+            ("refs/heads/main", b),
+            ("refs/heads/old", a),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        assert_eq!(heads, want);
     }
 }

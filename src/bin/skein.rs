@@ -80,9 +80,10 @@ fn main() {
             Some(id) => cmd_archive(id),
             None => Err("usage: skein archive <repo-id>".into()),
         },
-        "unarchive" => match rest.first() {
-            Some(id) => cmd_unarchive(id),
-            None => Err("usage: skein unarchive <repo-id>".into()),
+        "unarchive" => match rest {
+            [id] => cmd_unarchive(id),
+            [id, f, code] if f == "--arrived" => cmd_finish_arrival(id, code),
+            _ => Err("usage: skein unarchive <repo-id> [--arrived <code>]".into()),
         },
         "send-repo" => cmd_send_repo(rest),
         "receive-repo" => match rest {
@@ -90,6 +91,18 @@ fn main() {
                 skein::volume::receive_repo(file).map(|report| println!("{report}"))
             }
             _ => Err("usage: skein receive-repo <file>".into()),
+        },
+        "repo-arrived" => match rest {
+            [id, code] => cmd_repo_arrived(id, code),
+            _ => Err("usage: skein repo-arrived <repo-id> <code>".into()),
+        },
+        "bring-back" => match rest.first() {
+            Some(id) => cmd_bring_back(id, flag(rest, "--confirm").as_deref()),
+            None => Err("usage: skein bring-back <repo-id> [--confirm <repo-id>]".into()),
+        },
+        "delete-copy" => match rest.first() {
+            Some(id) => cmd_delete_copy(id, flag(rest, "--confirm").as_deref()),
+            None => Err("usage: skein delete-copy <repo-id> [--confirm <repo-id>]".into()),
         },
         "doctor" => cmd_doctor(),
         "announce" => cmd_announce(),
@@ -245,7 +258,16 @@ skein send-repo <repo-id> <file> [--with-caches] [--leave-out-build-output] [--s
                       stop one repo for a move and pack it, with its boxes, rules and\n  \
                       memories, into one new file\n  \
 skein receive-repo <file>\n  \
-                      import a packed repo into this skein, archived; rerun to resume\n  \
+                      import a packed repo into this skein, archived and checked; rerun to resume\n  \
+skein repo-arrived <repo-id> <code>\n  \
+                      on the machine a repo left: record that it arrived, with the code its\n  \
+                      import ended with, and answer the code that starts it there\n  \
+skein unarchive <repo-id> --arrived <code>\n  \
+                      start a repo moved here, with the code the machine it left answered\n  \
+skein bring-back <repo-id> [--confirm <repo-id>]\n  \
+                      run the copy a move left here again (both machines may then work on it)\n  \
+skein delete-copy <repo-id> [--confirm <repo-id>]\n  \
+                      list, then delete, the copy a move left here\n  \
 skein migrate seal <bundle> <sealed-file> [--passphrase-fd <n> | --passphrase-file <path>]\n  \
                       encrypt a finished backup under a passphrase (keeps the plain file)\n  \
 skein migrate unseal <sealed-file> <bundle> [--passphrase-fd <n> | --passphrase-file <path>]\n  \
@@ -524,6 +546,68 @@ fn cmd_unarchive(id: &str) -> Result<(), String> {
     println!(
         "{BOLD}unarchived{RESET} {CYAN}{id}{RESET} {DIM}(its boxes start again when started){RESET}"
     );
+    Ok(())
+}
+
+/// `skein repo-arrived <repo> <code>`, on the machine a repo was moved from: record the arrival,
+/// given the code the import there ended with, and say the code that starts it there
+/// (`docs/designs/move-a-repo.md` §6).
+fn cmd_repo_arrived(id: &str, code: &str) -> Result<(), String> {
+    let answer = skein::repos::confirm_arrival(id, code)?;
+    println!(
+        "{BOLD}recorded{RESET} {CYAN}{id}{RESET} as moved: it is not unarchived here from now on.\n\
+         On the machine it went to, run:\n  skein unarchive {id} --arrived {answer}"
+    );
+    Ok(())
+}
+
+/// `skein unarchive <repo> --arrived <code>`: start a repo moved here once the machine it left has
+/// recorded it, and the boxes that were running there.
+fn cmd_finish_arrival(id: &str, code: &str) -> Result<(), String> {
+    let arrived = skein::repos::finish_arrival(id, code, |name| {
+        eprintln!("{DIM}skein:{RESET} starting {name}…");
+        bring_up(name, &[], Bring::Start).map(|_| ())
+    })?;
+    let started = match arrived.started.len() {
+        0 => String::new(),
+        n => format!(", {n} box{} started", if n == 1 { "" } else { "es" }),
+    };
+    println!("{BOLD}unarchived{RESET} {CYAN}{id}{RESET}{started}");
+    for warning in &arrived.warnings {
+        eprintln!("{DIM}skein:{RESET} {warning}");
+    }
+    Ok(())
+}
+
+/// `skein bring-back <repo> [--confirm <repo>]`: run the copy a move left here again.
+fn cmd_bring_back(id: &str, confirm: Option<&str>) -> Result<(), String> {
+    skein::repos::bring_back(id, confirm)?;
+    println!(
+        "{BOLD}brought back{RESET} {CYAN}{id}{RESET} {DIM}(its boxes start again when started){RESET}"
+    );
+    Ok(())
+}
+
+/// `skein delete-copy <repo> [--confirm <repo>]`: list what the copy a move left here holds, and
+/// delete it when the repo's name is given again.
+fn cmd_delete_copy(id: &str, confirm: Option<&str>) -> Result<(), String> {
+    let boxes = skein::volume::repo_boxes(id);
+    let deleted = skein::repos::delete_copy(id, &boxes, confirm, |name| {
+        // A box never placed here has nothing in the sandbox to tear down; its files go with the
+        // rest of the copy.
+        if skein::place::shared_record(name).is_none() {
+            return Ok(None);
+        }
+        eprintln!("{DIM}skein:{RESET} deleting {name}…");
+        skein::sandbox::destroy_box(name)
+    })?;
+    println!(
+        "{BOLD}deleted{RESET} the copy of {CYAN}{id}{RESET} left here: {} path(s)",
+        deleted.removed.len()
+    );
+    for warning in &deleted.warnings {
+        eprintln!("{DIM}skein:{RESET} {warning}");
+    }
     Ok(())
 }
 
