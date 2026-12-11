@@ -238,7 +238,8 @@ function createTerm(name, kind) {
     // them, and xterm must not also send them.
     if (tabShortcutFor(e)) return false;
     if (["palette", "new-box"].includes(shortcutFor(e, { inTerm: true, boxOpen: true }))) return false;
-    if (e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return true;
+    // Shift+Enter is a new line in an agent's prompt; a shell is sent it as Enter, as xterm would.
+    if (kind !== "agent" || e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return true;
     if (e.type === "keydown") {
       e.preventDefault();
       if (ws.readyState === 1) ws.send(new TextEncoder().encode("\n"));

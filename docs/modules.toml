@@ -822,7 +822,8 @@ depends_on = ["boxfile", "fleet", "place", "repos", "util"]
 # from its creation, which is the one helper that promises it.
 # `apiauth`: a restored volume gets a new cockpit token through the module that owns its path, because a backup never carries the old one and the take-over page needs a signed-in session.
 # `repos`, `kit`, `tracking` for moving one repo (SKEIN-1746/1747): the repo's row, `archive_for_move` and `repo_for_box` pick what is packed and record it archived; `kit::repo_cache_dir` names the cache left behind; `tracking::load_connections` matches the tracker connection by gateway on import.
-depends_on = ["apiauth", "config", "fence", "fleet", "kit", "operation", "repos", "secret", "tracking", "util", "warden_client"]
+# `gitgate` for `identity_on_arrival` (SKEIN-1751): a repo moved here is given the identity here that reaches it, chosen as an add chooses one, since the identity it had there never travels. `gitgate` reads nothing of `volume`, so no cycle.
+depends_on = ["apiauth", "config", "fence", "fleet", "gitgate", "kit", "operation", "repos", "secret", "tracking", "util", "warden_client"]
 
 [current.operation]
 # Nothing. The primitive is a shape — desired, a tri-state check, a printable recipe, a class — and

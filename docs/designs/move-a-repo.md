@@ -57,6 +57,14 @@ were. If no identity there reaches the repo, its page says so and offers to pick
 boxes run without a GitHub token until then. A tracker connection with the same gateway is used;
 otherwise the page offers to connect one.
 
+As built (SKEIN-1751): the import asks as an add does (`gitgate::identity_on_arrival`): the one
+identity here that reaches the repo is given to it, and with two, or none, its row keeps the
+sentence the page and the Inbox ask with, the failure table's below for none. The repo page's
+GitHub identity row then offers each identity, those that reach it first, and saves the pick as
+Change does. A gateway no connection here is for is kept on the row (`Repo::tracker_gateway`); the
+page's work tracking row says where it was tracked and offers a connection for that gateway added
+since, or Settings → Work tracking, and choosing a connection clears it.
+
 **By file.** The source writes a sealed file and says where. On the target: Settings, **Import a
 repo from a file**, choose it, type the passphrase. The same steps follow.
 
@@ -73,11 +81,11 @@ source it lists the repo's boxes, which are running, which are mid-turn, the hea
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:532`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:536`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:567`).
+(`src/repos/list.rs:571`).
 
-A move adds one field beside the flag (`src/repos/record.rs:108`): where the repo went and when,
+A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
 the target confirms, it reads "moved to mac-studio", and **Unarchive** gives way to **Bring it back
 here**. That replaces the per-repo "moved-out" mark the pool design proposed
@@ -239,4 +247,4 @@ files every current repo already has.
    copy here**. Built on the command line (SKEIN-1749); the page's buttons and asking the target
    wait for the dialog and the link.
 6. The dialog (screen 13), the preflight, the progress, and the file route with its seal.
-7. Identity and tracker on arrival, asked on the repo's page.
+7. Identity and tracker on arrival, asked on the repo's page. Built (SKEIN-1751).

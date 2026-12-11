@@ -229,7 +229,8 @@ pub(super) async fn api_usage(Query(q): Query<HashMap<String, String>>) -> Respo
     // written: `age_secs <= max_age` served a reading taken inside the same whole second back to a
     // caller who had asked for a fresh one, so the second press of Refresh did nothing on exactly
     // the occasion it was doubted. `no_window_admits_a_reading_as_old_as_itself` holds the boundary
-    // now, and `tests/ui/usage.mjs` watches the press after the press from outside the process.
+    // now, and `tests/ui/next-cost.mjs` watches the press after the press from outside the
+    // process.
     let taken = if asked {
         tokio::task::spawn_blocking(|| told(skein::usage::refresh())).await
     } else {

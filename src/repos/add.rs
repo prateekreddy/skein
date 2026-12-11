@@ -180,6 +180,7 @@ pub fn add_repo_with_token(
         // This add is of a remote. A repo with none is added by `add_machine_only_repo`.
         machine_only: false,
         copied_from: String::new(),
+        tracker_gateway: String::new(),
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one
@@ -873,8 +874,10 @@ mod tests {
         let why = add_repo_with_token(source, Some("private"), AddToken::None)
             .expect_err("a private repository was cloned with no token");
         assert!(
-            why.contains("Paste a fine-grained token that covers acme/private")
-                && why.contains("press Add again"),
+            why.contains(
+                "Give one of your identities a fine-grained token that covers acme/private, with \
+                 Contents read and write, under Settings → GitHub identities, and press Add again."
+            ),
             "the refusal does not name the next step: {why}"
         );
         assert!(load_repos().is_empty(), "a failed add was registered");

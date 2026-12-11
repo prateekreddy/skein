@@ -8,12 +8,19 @@ async function readJson(url) {
   if (r.status !== 200) return null;
   return r.json();
 }
+// Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
+let NX_KNOWN_BOXES = null;
 async function loadBoxes() {
   try {
     const boxes = await readJson("/api/boxes");
     if (!Array.isArray(boxes)) return;
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
+    // A tab for a box this page knew and this list leaves out goes, and the view is saved without
+    // it (closeBox). The tabs restored from the saved view are known from the first list on.
+    if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
+    for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+    for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
@@ -106,10 +113,14 @@ document.addEventListener("keydown", e => {
   const t = e.target;
   const inTerm = !!t.closest?.(".thost");
   const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
-  const dialogOpen = pal.classList.contains("open");
-  const action = shortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
+  // Any popup, not only the palette (dialog.js): "/" behind Add a repo reached the rail filter.
+  const dialogOpen = dlgOpen();
+  const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
   if (!action || !NX_KEY_ACTS[action]) return;
   e.preventDefault();
+  // ⌘K and ⌘N open nothing over another popup; the palette's own toggle still closes it. A popup's
+  // Escape ("close-dialog") is the dialog layer's, taken before this listener sees it.
+  if ((action === "palette" || action === "new-box") && dialogOpen && !pal.classList.contains("open")) return;
   NX_KEY_ACTS[action]();
 });
 

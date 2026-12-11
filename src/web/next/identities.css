@@ -10,7 +10,8 @@
   .idbanner.bad { border-color:var(--attn); color:var(--text); }
   .idbanner.wait { border-color:var(--waiting); }
   .iderr { color:var(--attn); }
-  .idsaid { font-size:11px; color:var(--text-2); }
+  /* A server's reason is often several lines (a report, a list of what failed): they stay lines (SKEIN-1775). */
+  .idsaid { font-size:11px; color:var(--text-2); white-space:pre-line; }
   .idsaid:empty { display:none; }
   .idsaid.ok { color:var(--done); }
   .idsaid.bad { color:var(--attn); }

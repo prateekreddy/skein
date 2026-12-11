@@ -25,6 +25,10 @@ let archiveBusy = false;
 // Each box's save from the Remove dialog, by name: `{ busy, text, tone }`. Cleared when it closes.
 let repoSaves = {};
 let repoTicket = 0;
+// Moved at the start and at the end of each save to the record, so a read of it can tell that a
+// save overlapped it: that save's answer is newer than the read's, and the read must not be drawn
+// over it (SKEIN-1779, opening the page already on screen while its identity was being saved).
+let repoWrites = 0;
 
 function openRepo(id) {
   if (!id) return;
@@ -34,6 +38,7 @@ function openRepo(id) {
 }
 async function loadRepoPage(id) {
   const ticket = ++repoTicket;
+  const wrote = repoWrites;
   renderRepo();
   let repos = null, kinds = null, sync = null;
   try {
@@ -44,12 +49,12 @@ async function loadRepoPage(id) {
     ]);
   } catch { /* drawn below as not found */ }
   if (ticket !== repoTicket || RP.id !== id) return;
-  RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
+  if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
   renderRepo();
   // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && RP.rec.machine_only) {
+  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
     RP.ids = (grants && grants.identities) || [];
@@ -108,7 +113,7 @@ function repoTrackerRows() {
   const t = repoTracker(RP.rec, RP.sync);
   return repoSettingRow("sync_connection", "Work tracking",
     `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
-    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>`)
+    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>${repoTrackerOfferLine()}`)
     + repoSettingRow("plane_project", "Plane project",
       `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`);
 }
@@ -158,8 +163,7 @@ function renderRepo() {
         + `<span class="rpwhen">Once, when it was added. Nothing is fetched from there again.</span></div>`;
       html += repoLocalIdentityRow();
     } else {
-      html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-        `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+      html += repoGithubIdentityRow(rec);
     }
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
@@ -270,7 +274,8 @@ function repoAskPush(name) {
 document.addEventListener("click", e => {
   const over = e.target.closest("#rprmbox");
   if (!over) return;
-  if (e.target === over || e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
+  // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
+  if (e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
   if (e.target.closest('[data-rm="recheck"]')) { askRepoLosses(RP.id).then(renderRepoRemove); return; }
   if (e.target.closest('[data-rm="archive"]')) { closeRepoRemove(); archiveRepoNow(true); return; }
   const push = e.target.closest("[data-push]");
@@ -286,9 +291,7 @@ document.addEventListener("input", e => {
   if (go) go.disabled = !repoRemoveArmed(RP.id, RP.rm.typed) || RP.rm.busy;
 });
 document.addEventListener("keydown", e => {
-  if (!RP.rm.open) return;
-  if (e.key === "Escape") { e.preventDefault(); closeRepoRemove(); }
-  else if (e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
+  if (RP.rm.open && e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
 });
 
 // ---------- Archive (SKEIN-1657) ----------
@@ -297,7 +300,7 @@ document.addEventListener("keydown", e => {
 async function archiveRepoNow(on) {
   const id = RP.id;
   if (!id || archiveBusy) return;
-  archiveBusy = true; RP.said.archive = null;
+  archiveBusy = true; RP.said.archive = null; repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/archive`, {
@@ -313,7 +316,7 @@ async function archiveRepoNow(on) {
   } catch (e) {
     RP.said.archive = { text: `Not ${on ? "archived" : "unarchived"}: ${e.message}`, tone: "bad" };
   }
-  archiveBusy = false;
+  archiveBusy = false; repoWrites++;
   renderRepo();
   await Promise.all([loadBoxes(), loadRepos()]);
 }
@@ -322,6 +325,7 @@ async function archiveRepoNow(on) {
 async function saveRepoSetting(key, body) {
   const id = RP.id;
   RP.said[key] = { text: "saving…", tone: "" };
+  repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
@@ -344,6 +348,7 @@ async function saveRepoSetting(key, body) {
   } catch (e) {
     RP.said[key] = { text: `Not saved: ${e.message}`, tone: "bad" };
   }
+  repoWrites++;
   renderRepo();
 }
 async function restartFromRepo(name, btn) {

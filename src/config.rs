@@ -107,8 +107,8 @@ pub struct Config {
     pub github_app_key: String,
     /// The App's name in GitHub's addresses (`GET /app`'s `slug`), kept when it is set up from the
     /// identities page so its install link, `https://github.com/apps/<slug>/installations/new`, is
-    /// served without asking GitHub (SKEIN-1683). Public, like the id. Empty for an App whose id was
-    /// typed into the settings by hand, which is then set up again from the page to get its link.
+    /// served without asking GitHub (SKEIN-1683). Public, like the id. One whose id was typed in by
+    /// hand gets it when `gitgate::app_slug` asks GitHub for it (SKEIN-1709).
     #[serde(default)]
     pub github_app_slug: String,
     /// Spend *rationed* Haiku calls on the Claude subscription to enrich the board: a one-line

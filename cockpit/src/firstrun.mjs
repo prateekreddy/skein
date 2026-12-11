@@ -68,7 +68,8 @@ export function firstRunMachineProblem(name) {
 //   app      done: the App is installed on `owners`.
 //   skipped  done: reading only, chosen on this page.
 //   waiting  the identity holds the App and it can mint, but no installation has been seen: the
-//            page shows the install link and asks again until one is.
+//            page shows the install link (`install`, the App's own install page, or "" while the
+//            server does not know the App's name) and asks again until one is.
 //   broken   the identity holds the App and it cannot mint (`problem` says why).
 //   offer    the App is set up on this machine and not under this identity yet.
 //   none     no App is set up on this machine; setting one up is done on Settings → GitHub identities.
@@ -88,10 +89,19 @@ export function firstRunAccess(grants, listing, skipped) {
   if (owners.length) return { kind: "app", done: true, owners };
   if (skipped) return { kind: "skipped", done: true };
   const appId = String((grants && grants.app_id) || "").trim();
-  if (holds && grants && grants.app_ready) return { kind: "waiting", done: false, appId };
+  if (holds && grants && grants.app_ready) return { kind: "waiting", done: false, appId, install: firstRunInstallUrl(grants.app_install_url) };
   if (holds) return { kind: "broken", done: false, appId, problem: (grants && grants.app_problem) || "" };
   if (appId && grants && grants.app_ready) return { kind: "offer", done: false, appId };
   return { kind: "none", done: false, appId };
+}
+
+// `git-grants`' `app_install_url` when it is a GitHub App's own install page, else "" (SKEIN-1709).
+// The page draws it as a link, so it is checked rather than trusted; the App's own page installs
+// it on whichever account owns it, which the owner's list of their Apps does not for an App an
+// organisation owns.
+export function firstRunInstallUrl(url) {
+  const u = String(url || "");
+  return /^https:\/\/github\.com\/apps\/[A-Za-z0-9_-]{1,100}\/installations\/new$/.test(u) ? u : "";
 }
 
 // The steps, each `done`, `now` (the first one not done) or `todo`, with the line it shows.

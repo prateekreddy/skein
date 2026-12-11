@@ -478,6 +478,57 @@ function noteFor(b, group) {
   return VERB[b.blocked_kind] || (b.pause === "proceed" ? "wants to continue" : "needs you");
 }
 
+// ── arrival.mjs ──
+// A repo's GitHub identity and its tracker, asked on its page when skein could not settle them
+// itself (SKEIN-1751, `docs/designs/move-a-repo.md` "On the target"). A repo moved here from another
+// machine is given the one identity here that reaches it and the connection here for the gateway it
+// was tracked at (`gitgate::identity_on_arrival`, `volume::repo::row_for_here`); otherwise its record
+// keeps the question, and these say what the page asks.
+
+// The identity a repo on GitHub with none is asked to pick, from its record as `GET /api/repos`
+// gives it and `ids`, `GET /api/fleet/git-grants`'s `identities`. `null` for a repo that has one, or
+// that lives only on this machine (whose page has its own row, `repoLocalIdentity`). Otherwise
+// `{ says, choices }`: the record's own sentence (`Repo::identity_note`), and the identities to pick
+// from, those that each reach it first when skein found more than one (`identity_candidates`).
+function repoIdentityAsk(rec, ids) {
+  if (!rec || rec.machine_only || rec.identity) return null;
+  const all = (ids || []).map(i => ({ id: i.id, label: (i.name || "").trim() || i.id }));
+  const reach = rec.identity_candidates || [];
+  const choices = reach.length > 1
+    ? [...all.filter(c => reach.includes(c.id)), ...all.filter(c => !reach.includes(c.id))]
+    : all;
+  const says = (rec.identity_note || "").trim()
+    || `No identity acts for ${rec.id}, so its boxes cannot push. Pick one.`;
+  return {
+    says,
+    choices,
+    none: !all.length ? "You have no GitHub identity yet. Add one under Settings → GitHub identities." : "",
+  };
+}
+
+// The tracker a repo moved here was tracked with on the machine it left, when no connection here
+// was for that gateway at the import (`Repo::tracker_gateway`), and `connections`, `GET /api/sync`'s.
+// `null` once it has a connection or kept no gateway. Otherwise `{ says, use }`: `use` is a
+// connection added here since, for the same gateway, to choose with one press; with none, `says`
+// sends the owner to add one.
+function repoTrackerOffer(rec, connections) {
+  if (!rec || rec.sync_connection || !rec.tracker_gateway) return null;
+  const gateway = rec.tracker_gateway;
+  const bare = u => String(u || "").replace(/\/+$/, "");
+  const c = (connections || []).find(x => bare(x.gateway_url) === bare(gateway));
+  if (c) {
+    const name = c.label || c.id;
+    return {
+      says: `On the machine it came from, its work was tracked at ${gateway}. ${name} here is for the same gateway.`,
+      use: { id: c.id, button: `Use ${name}` },
+    };
+  }
+  return {
+    says: `On the machine it came from, its work was tracked at ${gateway}, and no connection here is for that gateway, so its boxes claim no work. Connect one under Settings → Work tracking.`,
+    use: null,
+  };
+}
+
 // ── attach.mjs ──
 // Attaching files to a box's agent at /next (SKEIN-1721): the words and the handover, as leaf
 // functions. The uploading and the terminal are src/web/next/box-attach.js.
@@ -1361,7 +1412,8 @@ function firstRunMachineProblem(name) {
 //   app      done: the App is installed on `owners`.
 //   skipped  done: reading only, chosen on this page.
 //   waiting  the identity holds the App and it can mint, but no installation has been seen: the
-//            page shows the install link and asks again until one is.
+//            page shows the install link (`install`, the App's own install page, or "" while the
+//            server does not know the App's name) and asks again until one is.
 //   broken   the identity holds the App and it cannot mint (`problem` says why).
 //   offer    the App is set up on this machine and not under this identity yet.
 //   none     no App is set up on this machine; setting one up is done on Settings → GitHub identities.
@@ -1381,10 +1433,19 @@ function firstRunAccess(grants, listing, skipped) {
   if (owners.length) return { kind: "app", done: true, owners };
   if (skipped) return { kind: "skipped", done: true };
   const appId = String((grants && grants.app_id) || "").trim();
-  if (holds && grants && grants.app_ready) return { kind: "waiting", done: false, appId };
+  if (holds && grants && grants.app_ready) return { kind: "waiting", done: false, appId, install: firstRunInstallUrl(grants.app_install_url) };
   if (holds) return { kind: "broken", done: false, appId, problem: (grants && grants.app_problem) || "" };
   if (appId && grants && grants.app_ready) return { kind: "offer", done: false, appId };
   return { kind: "none", done: false, appId };
+}
+
+// `git-grants`' `app_install_url` when it is a GitHub App's own install page, else "" (SKEIN-1709).
+// The page draws it as a link, so it is checked rather than trusted; the App's own page installs
+// it on whichever account owns it, which the owner's list of their Apps does not for an App an
+// organisation owns.
+function firstRunInstallUrl(url) {
+  const u = String(url || "");
+  return /^https:\/\/github\.com\/apps\/[A-Za-z0-9_-]{1,100}\/installations\/new$/.test(u) ? u : "";
 }
 
 // The steps, each `done`, `now` (the first one not done) or `todo`, with the line it shows.
@@ -1755,7 +1816,8 @@ function fleetSandbox(view) {
 // Settings → Fleet at /next (SKEIN-1729): what this sandbox has, what the next one is made with and
 // the host line that makes it, and the settings every box shares, which the owner kept (the swap's
 // Q3, 2026-12-11): per-box memory ceilings and applying them to running boxes, the default disk
-// share, the two day counts, the browser store budget, and skein in every agent's session.
+// share, the two day counts, the browser store budget, skein in every agent's session, and Claude
+// Code's telemetry plugin, which is a fleet setting with nowhere else to be turned on (SKEIN-1784).
 //
 // Leaf functions only, like every module here. The page part (`src/web/next/fleetset.js`) asks the
 // routes and draws; what each row says, what saving one sends and what is said after is here.
@@ -1764,6 +1826,23 @@ function fleetSandbox(view) {
 // `POST /api/settings`, which merges what it is sent onto what is stored. So a row's save sends its
 // own key and nothing else (CONTRIBUTING rule 4): a field this page does not draw is never sent
 // back, and two tabs saving two fields do not undo each other.
+
+// Claude Code's built-in telemetry plugin in every box (`Config::anthropic_telemetry`, SKEIN-1784).
+// The launcher reads it at each box start as `SKEIN_BOX_TELEMETRY` and writes it into the box's own
+// `~/.claude/settings.json`; a running box keeps what it was born with, and the board's cover check
+// names this setting as its Restart's reason (`BOX_RESTART_REASONS.telemetry`, boxview.mjs). Off,
+// `"telemetry@builtin": false` is added only where the box's file names no value for it, and on,
+// only skein's `false` is taken out, so a value somebody wrote there stays (`box-session.sh`).
+const FLEETSET_TELEMETRY_ROW = {
+  key: "anthropic_telemetry", group: "agents", kind: "switch", label: "Claude Code's telemetry plugin",
+  when: "From each box's next start. A running box keeps what it started with, and its Restart says why.",
+  hint: "On, Claude Code may load its built-in telemetry plugin, which sends Anthropic the analytics other built-in plugins log. Off, skein turns that plugin off in every box. Either way Claude Code's own usage statistics still go to Anthropic, a box whose own Claude settings turn the plugin on keeps it on, and skein's own per-turn telemetry stays in the repo's store.",
+};
+const FLEETSET_TELEMETRY_SAVED = "Saved. Each box picks this up at its next start; the ones running now keep what they started with until they are restarted.";
+// The telemetry switch's after-save sentence when it changed, else "".
+function fleetTelemetrySaid(before, after) {
+  return !!before !== !!after ? FLEETSET_TELEMETRY_SAVED : "";
+}
 
 // The rows, in drawn order, by group. `kind` is "text" | "days" | "switch"; `blank` is what an
 // empty field saves as, where the server's own default is not what blank means.
@@ -1851,6 +1930,7 @@ const FLEETSET_ROWS = [
     // The words the owner approved for this switch on SKEIN-1057, as the current page has them.
     hint: "Lets skein hold one command when a box is short of disk, memory or processes, and gives agents skein's own tools: their box's resources and largest processes, asking you a question, and requesting a package or a repo write. Off, agents get neither.",
   },
+  FLEETSET_TELEMETRY_ROW,
 ];
 
 const FLEETSET_GROUPS = [
@@ -1897,6 +1977,7 @@ function fleetSetWrite(key, raw) {
 const FLEETSET_PLUGIN_SAVED = "Saved. Boxes pick this up at their next session; the ones running now keep what they started with.";
 function fleetSetSaid(key, before, after) {
   if (key === "box_plugin" && (before !== false) !== (after !== false)) return FLEETSET_PLUGIN_SAVED;
+  if (key === "anthropic_telemetry" && fleetTelemetrySaid(before, after)) return fleetTelemetrySaid(before, after);
   if (before === after) return "Saved. Nothing changed.";
   return "Saved.";
 }
@@ -2043,6 +2124,28 @@ function sandboxSize(r, fmt) {
     `${fmt(r.mem_total)} memory`,
     r.disk_total ? `${fmt(r.disk_total)} disk` : "",
   ].filter(Boolean).join(" · ");
+}
+
+// ── gonetabs.mjs ──
+// Which open tabs name a box the fleet no longer has (SKEIN-1776).
+//
+// **An empty list is not evidence.** The server answers with an empty, or the last good, list
+// while `sbx ls` is slow or failing, and the current cockpit once read such an answer as "none of
+// these boxes exist any more", dropped every tab, and saved that over the only record of them
+// (`openPending` in src/web/app/board.js, and tests/ui/tabs.mjs for the story). So the same rule
+// here: nothing is given up while the fleet lists no box at all — which is also what "not loaded
+// yet" looks like — and a box missing from a list that does name boxes is gone.
+//
+// **Only a box the page has known goes.** `known` is every box this page has seen listed, plus the
+// tabs it restored from the saved view: a box that was there and is now missing is gone. A tab
+// opened for a box no list has named yet — one being created, or one the pane is waiting for
+// (box.js's "wait-box") — is waiting, not gone, and is kept until it arrives.
+//
+// `boxes` is `/api/boxes` as the page holds it; anything but an array is no answer.
+function goneTabs(tabs, boxes, known) {
+  if (!Array.isArray(tabs) || !Array.isArray(boxes) || !boxes.length) return [];
+  const listed = new Set(boxes.map(b => b && b.name));
+  return tabs.filter(name => !listed.has(name) && !!known && known.has(name));
 }
 
 // ── groups.mjs ──
@@ -3364,8 +3467,9 @@ function shortcutFor(event, where) {
   const mod = !!(event && (event.metaKey || event.ctrlKey));
 
   // ⌘K and ⌘N are deliberately *before* the guard: they open the palette and the new-box dialog, and
-  // somebody typing in a field is exactly who wants them. Every browser reserves the same pair, so
-  // no field is expected to swallow them.
+  // somebody typing in a field is exactly who wants them. No field is expected to swallow them —
+  // but ⌘N reaches a page only in an installed-app window or full screen; in a Chrome or Firefox
+  // tab the browser opens a window with it first (NEXT_PLAIN, below, says where that is written).
   if (mod && key.toLowerCase() === "k") return "palette";
   if (mod && key.toLowerCase() === "n") return "new-box";
   // ⌘F and Ctrl+F search the open box's transcript (SKEIN-1323) — from a field or from inside its
@@ -3397,6 +3501,35 @@ function shortcutFor(event, where) {
   return FLEET[key] || null;
 }
 
+// ---- /next's own plain keys (SKEIN-1759) -------------------------------------------------------
+//
+// **⌘N does not reach a page in an ordinary browser tab.** Chromium handles a "reserved" command
+// before the page sees the key, and IDC_NEW_WINDOW is one (`kReservedCommandIds` in
+// chrome/browser/ui/accelerator_table.cc, consulted by BrowserView::PreHandleKeyboardEvent),
+// except in an installed-app window or full screen (`IsReservedCommandOrKey`,
+// chrome/browser/ui/browser_command_controller.cc). Firefox marks accel+N `reserved="true"`
+// (`key_newNavigator`, browser/base/content/browser-sets.inc.xhtml), and a reserved key is never
+// dispatched to web content (`MarkAsReservedByChrome`, widget/BasicEvents.h) unless full-screen
+// keyboard lock is on. ⌘K is reserved by neither. So new-box also has a plain `n`, which every
+// browser delivers, and ⌘N stays bound for where it does arrive. A plain letter is behind the
+// guard like every fleet key: typed into a terminal or a field it is the terminal's or the field's.
+//
+// /next's alone: the current cockpit's dispatcher does not act on it, and its sheet is built from
+// FLEET, so putting `n` there would list a key that page ignores.
+const NEXT_PLAIN = {
+  n: "new-box",
+};
+
+// What a key means on /next: everything `shortcutFor` says, and failing that one of NEXT_PLAIN —
+// never while a dialog is open, somebody is typing, or a modifier is held.
+function nextShortcutFor(event, where) {
+  const action = shortcutFor(event, where);
+  if (action) return action;
+  const { inTerm = false, inField = false, dialogOpen = false } = where || {};
+  if (!event || event.metaKey || event.ctrlKey || event.altKey || dialogOpen || inTerm || inField) return null;
+  return NEXT_PLAIN[event.key] || null;
+}
+
 // Every action this can return, so a caller that switches on it can be checked for completeness.
 const ACTIONS = [
   ...new Set([
@@ -3405,6 +3538,7 @@ const ACTIONS = [
     ...Object.values(REVIEW),
     ...Object.values(REVIEW_CHORD),
     ...Object.values(TABS),
+    ...Object.values(NEXT_PLAIN),
     ...Array.from({ length: 9 }, (_, i) => `tab-${i + 1}`),
     ...Array.from({ length: 9 }, (_, i) => `rev-repo-${i + 1}`),
   ]),
@@ -3550,6 +3684,9 @@ function platformKeys(text, mac) {
 const NEXT_SAYS = {
   palette: "command palette",
   "new-box": "new box: pick its repo, ↵ starts it (the repo you are in comes first)",
+  // Not an action of its own: the words for new-box's modifier chord, which reaches the page only
+  // where the browser lets it (the paragraph above NEXT_PLAIN).
+  "new-box-chord": "the same from a terminal or a field, in the installed app or full screen; a Chrome or Firefox tab keeps this key for a new window",
   "tx-search": "search the transcript of the open box",
   "close-dialog": "close the palette",
   keys: "this list",
@@ -3571,12 +3708,13 @@ function nextKeySheet(mac = true, acts = []) {
   const has = new Set(acts);
   const anywhere = [
     ["palette", ["⌘K"]],
-    ["new-box", ["⌘N"]],
+    ["new-box", Object.keys(NEXT_PLAIN).filter(k => NEXT_PLAIN[k] === "new-box")],
+    ["new-box", ["⌘N"], "new-box-chord"],
     ["tx-search", ["⌘F"]],
     ["filter", ["/"]],
     ["keys", ["?"]],
     ["close-dialog", ["esc"]],
-  ].filter(([action]) => has.has(action)).map(([action, keys]) => [keys, NEXT_SAYS[action]]);
+  ].filter(([action]) => has.has(action)).map(([action, keys, says]) => [keys, NEXT_SAYS[says || action]]);
   // The tab keys from TABS itself, grouped by their words as `rowsOf` does.
   const tabs = [];
   if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"]);

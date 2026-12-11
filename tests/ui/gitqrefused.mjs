@@ -1,11 +1,14 @@
-// A write request answered twice, from the panel a person actually presses (SKEIN-1034).
+// A write request answered twice, from the Inbox at /next, where a person actually presses it
+// (SKEIN-1034, moved to /next by SKEIN-1732).
 //
 // `gitgate::decide` answers a request once: a second answer is refused with a sentence —
 // "request r1 is already granted — a request is answered once; to take back a grant, revoke it".
 // The refusal is the server's half and `gitgate::tests::a_request_is_answered_once_and_a_second_
 // answer_changes_nothing` holds it. This is the page's half, and it lives in the wiring between a
-// POST, its body, a toast and a redraw — which a lifted `decideGitq` against a stubbed fetch can
-// only claim, because the stub decides what the refusal looks like. Here the server does.
+// POST, its body, what the page then says and a redraw — `ibSend` in src/web/next/inbox.js, whose
+// own note is that a refusal is said in the server's words "because it is the only way the person
+// learns the card was stale". `next-inbox.mjs` drives the Inbox's write requests against faked
+// answers; here the real server answers, so the refusal is the server's own.
 //
 // The state is the one that produces a second answer in life: a row drawn as pending, then
 // answered somewhere else (another tab, another person) before this one is pressed.
@@ -63,6 +66,9 @@ const { log } = await startServer({
     SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
+    // /next reads the fleet's health and first run's GitHub step, which ask GitHub; nothing listens
+    // here, so they are refused rather than reaching github.com, which a test process may not.
+    SKEIN_GITHUB_API: "http://127.0.0.1:9",
   },
 });
 
@@ -74,14 +80,19 @@ const until = async (f, ms = 8000) => {
   for (let t = 0; t < ms; t += 200) { if (await f()) return true; await page.waitForTimeout(200); }
   return !!(await f());
 };
-const card = () => page.locator("#gitq .msg", { hasText: "acme/thing" }).first();
-const grant = () => card().locator("button", { hasText: "Grant write" });
+const row = () => page.locator("#inboxlist .qrow", { hasText: "acme/thing" });
+const detail = page.locator("#inboxdetail");
+const grant = () => detail.locator(".opt", { hasText: "For a day" });
 
 try {
-  await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(800);
-  await page.evaluate(() => openGitq());
-  check("the request is drawn as pending, with a Grant button to press",
+  await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  // This fixture has no boxes, so first run opens its walk over the Inbox once the boxes are read
+  // (`frAfterBoxes`); wait for that, then open the Inbox as a person would.
+  await page.waitForFunction(() => FR.opened, null, { timeout: 15000 });
+  await page.locator("#nav-inbox").click();
+  await until(async () => (await row().count()) === 1);
+  await row().click();
+  check("the request is an Inbox item, with a grant to press",
     await until(async () => (await grant().count()) === 1), true);
 
   // Answered elsewhere while this row was on screen — the host's own record of it, exactly as
@@ -95,30 +106,30 @@ try {
 
   await grant().click();
 
-  // **What would make this fail:** `decideGitq` throwing on `!r.ok` and toasting its own generic
-  // "could not record that decision", which is what it did before — the server's sentence never
-  // reached the page.
+  // **What would make this fail:** `ibSend` putting its own "Not recorded (HTTP 409)" where the
+  // body's sentence goes, or saying it only on an item the redraw that follows has taken away — the
+  // server's sentence would never reach the person. It is looked for on the item and in a notice,
+  // since either is the page saying it.
   const said = "request r1 is already granted — a request is answered once; to take back a grant, revoke it";
-  let toast = "";
+  let shown = "";
   await until(async () => {
-    // A notice since SKEIN-1265: a refusal stays until closed rather than going with the toast.
-    toast = await page.$eval("#notice .nt-text", e => e.textContent.trim()).catch(() => "");
-    return toast === said;
+    shown = (await page.locator("#inboxdetail .idsaid, #notices .ntext").allTextContents().catch(() => []))
+      .map(t => t.trim()).find(t => t === said) || "";
+    return shown === said;
   });
-  check("a refused answer shows the server's reason, not a generic failure", toast, said);
+  check("a refused answer shows the server's reason, not a generic failure", shown, said);
 
-  // **What would make this fail:** no `loadGitq()` on the refused path. The row would go on saying
-  // `pending` with a Grant button that can only ever be refused again.
-  await until(async () => (await grant().count()) === 0);
-  check("and the row is redrawn in its real state, with nothing left to press",
-    { grantButtons: await grant().count(),
-      state: await card().locator(".sq-state").first().textContent().catch(() => "") },
-    // Withdrawn, not granted: this fixture records the answer and no grant stands behind it, and a
-    // row says what the access is now (`state::access::derive`).
-    { grantButtons: 0, state: "withdrawn" });
+  // **What would make this fail:** no `loadQueue()` and `loadInboxLists()` after the answer, or a
+  // refusal that leaves the server's cached decision lists in place (SKEIN-1769): the re-read would
+  // get the request as pending, and the item would go on offering grants that can only ever be
+  // refused again until the next event or the Inbox's 20-second re-read. 3 s is well inside both,
+  // and the cache's own 5-second window.
+  await until(async () => (await grant().count()) === 0, 3000);
+  check("and the request is redrawn in its real state, with nothing left to press",
+    { grants: await grant().count(), rows: await row().count() }, { grants: 0, rows: 0 });
 
   sayBlips();
-  check("the panel raised no page errors", errors, []);
+  check("the Inbox raised no page errors", errors, []);
 } catch (e) {
   check("the suite could run at all", String((e && e.message) || e), "it ran");
 }

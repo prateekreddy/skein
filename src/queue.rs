@@ -484,7 +484,8 @@ fn lock_decision_lists() -> std::sync::MutexGuard<'static, Fresh<DecisionLists>>
 }
 
 /// Drop the cached request queues, so the next `/api/queue` reads them again. Called by each route
-/// that records a decision on one of them.
+/// that records a decision on one of them, and by each when it refuses one: a refusal is most often
+/// "already answered", which says the cache is stale (SKEIN-1769).
 pub fn forget_decisions() {
     lock_decision_lists().forget();
 }

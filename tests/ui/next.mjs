@@ -35,6 +35,17 @@
 // - box.js's terminal no longer handing ⌘N back: "⌘N from inside a box's terminal asks which repo,
 //   the box's own first".
 // - keys.js without its `loadView` wrap: "a reload comes back to the key list".
+// - `goneTabs` reading an empty list as every box gone: "an empty fleet list closes no tab", and
+//   the check after it, which starts from the tabs that one leaves (none).
+// - loadBoxes not calling `goneTabs` at all: "a list that names boxes and leaves one out closes its
+//   tab, moves off it and saves that" alone.
+// - boot.js's dispatcher back on `shortcutFor` rather than `nextShortcutFor`: "n, with nothing
+//   focused, asks which repo a new box is for" alone.
+// - `nextShortcutFor` without its typing guard: "n typed into the filter is a letter of the
+//   filter, and opens nothing", and the two key-list checks after it, under the palette that
+//   n left open. "n typed into a box's terminal ..." stays green then: xterm
+//   stops the keydown of a printable key itself, so the page's listener never sees it. That check
+//   is about the terminal keeping the letter, which no change in keys.mjs can break.
 // - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
 //   /next", and everything after it, since the page never loads.
 // - noauth.js's `fetch` wrapper not calling `wallUnauthorised`: "a visitor with no token is told
@@ -291,12 +302,42 @@ await check("↵ asks for a box in that repo, from its page, and a refusal is sa
 });
 await page.unroute("**/api/repos/*/box-name");
 await page.unroute("**/api/boxes/*/create");
+// SKEIN-1759: an ordinary Chrome or Firefox tab keeps ⌘N for a new window, and Playwright's key
+// reaches the page over CDP past that, so the checks above cannot say whether ⌘N works for a
+// person. `n` is the key that does, and it must stay the terminal's while a terminal has the focus.
+await check("n, with nothing focused, asks which repo a new box is for", async () => {
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press("n");
+  if (!(await until(() => visible("#pal.open")))) throw new Error("n did not open the palette");
+  const ask = await page.locator("#pal-input").getAttribute("placeholder");
+  if (ask !== "New box in which repo…") throw new Error(`the palette asks ${JSON.stringify(ask)}`);
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => !(await visible("#pal.open"))))) throw new Error("esc did not close the palette");
+});
+await check("n typed into a box's terminal reaches the box, and opens nothing", async () => {
+  await page.locator('#tabs [data-tab="beta-docs"]').click();
+  await page.locator("#place-box .thost.on .xterm").click();
+  await page.keyboard.type("nnn-in-term");
+  await page.keyboard.press("Enter");
+  const twice = async () => ((await screen("beta-docs")).match(/nnn-in-term/g) || []).length >= 2;
+  if (!(await until(twice))) throw new Error(`the terminal shows ${JSON.stringify(await screen("beta-docs"))}`);
+  if (await visible("#pal.open")) throw new Error("n in the terminal opened the palette");
+});
+await check("n typed into the filter is a letter of the filter, and opens nothing", async () => {
+  await page.locator("#rfilter").click();
+  await page.keyboard.type("n");
+  if (await visible("#pal.open")) throw new Error("n in the filter opened the palette");
+  const typed = await page.locator("#rfilter").inputValue();
+  await page.locator("#rfilter").fill("");
+  await page.keyboard.press("Escape");
+  if (typed !== "n") throw new Error(`the filter holds ${JSON.stringify(typed)}`);
+});
 await check("? lists the keys /next acts on, and none it ignores", async () => {
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
   await page.keyboard.press("?");
   if (!(await until(() => visible("#keysheet")))) throw new Error("? did not open the key list");
   const said = await page.locator("#keysheet").innerText();
-  for (const want of ["Ctrl+N", "Ctrl+K", "new box", "Alt+1", "reply in your own words"]) {
+  for (const want of ["Ctrl+N", "Ctrl+K", "new box", "installed app or full screen", "Alt+1", "reply in your own words"]) {
     if (!said.includes(want)) throw new Error(`the list does not say ${JSON.stringify(want)}`);
   }
   // The current cockpit's board and review keys, which /next does not bind.
@@ -313,6 +354,36 @@ await check("a reload comes back to the key list", async () => {
   if (!(await until(() => visible("#keysheet")))) throw new Error("the key list is not on screen after the reload");
   if (await visible("#cost")) throw new Error("Cost is on screen too");
 });
+console.log("\na tab for a box the fleet no longer lists (SKEIN-1776)");
+// The fleet's answer is rewritten here rather than a box destroyed: what is under test is the
+// page's reading of the list, and the two answers it must tell apart are an empty list (a slow
+// `sbx ls`, or the fleet not read yet) and a list that names boxes and leaves one out.
+const tabNames = () => page.locator("#tabs [data-tab]").evaluateAll(els => els.map(e => e.dataset.tab));
+const savedTabs = () => page.evaluate(() => JSON.parse(localStorage.getItem("skein.next.view") || "{}").tabs || []);
+let answer = null;
+await page.route("**/api/boxes", async r => {
+  const real = await (await r.fetch()).json();
+  r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer(real)) });
+});
+await check("an empty fleet list closes no tab", async () => {
+  await page.locator('#tabs [data-tab="beta-docs"]').click();
+  const before = await tabNames();
+  if (!before.includes("beta-docs")) throw new Error(`the tabs are ${JSON.stringify(before)}, want beta-docs among them`);
+  answer = () => [];
+  await page.evaluate(() => loadBoxes());
+  const after = await tabNames();
+  if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error(`the tabs went from ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+  if (!(await visible("#place-box"))) throw new Error("the box is no longer on screen");
+});
+await check("a list that names boxes and leaves one out closes its tab, moves off it and saves that", async () => {
+  answer = real => real.filter(b => b.name !== "beta-docs");
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(async () => !(await tabNames()).includes("beta-docs")))) throw new Error(`the tabs are still ${JSON.stringify(await tabNames())}`);
+  if ((await page.evaluate(() => NX.box)) === "beta-docs" && (await page.evaluate(() => NX.place)) === "box") throw new Error("beta-docs is still on screen");
+  const saved = await savedTabs();
+  if (saved.includes("beta-docs") || !saved.length) throw new Error(`the saved tabs are ${JSON.stringify(saved)}`);
+});
+await page.unroute("**/api/boxes");
 if (process.env.SKEIN_NEXT_SHOT) {
   await page.locator('#railbody .rbox[data-box="alpha-main"]').click();
   await page.waitForTimeout(600);

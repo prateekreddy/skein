@@ -21,6 +21,9 @@
 // - `frSchedule` not asking again, or "installed" read from the repositories the App lists rather
 //   than from its installations (this App's one installation is given no repository, SKEIN-1606):
 //   "the GitHub step moves on by itself when the App is installed".
+// - the install link being the owner's own list of Apps, or the server not asking GitHub for the
+//   name of an App whose id was typed into config.json (SKEIN-1709): "the App this machine has is
+//   offered, and put under the identity".
 // - `frSchedule` asking from any other place: "nothing asks GitHub while the walk is not on screen".
 // - the walk not derived from the server: "a reload carries on from where it was".
 //
@@ -66,6 +69,11 @@ const github = http.createServer((req, res) => {
   const p = req.url.split("?")[0];
   gh.asked.push(`${req.method} ${p}`);
   const send = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+  // The App as GitHub names it, owned by an organisation: the case the owner's own list of Apps
+  // does not show (SKEIN-1709). This machine's App id was typed into config.json, so skein has no
+  // name for it until it asks here.
+  if (req.method === "GET" && p === "/app")
+    return send(200, { id: 123, slug: "skein-fixture-app", name: "skein fixture app", owner: { login: "acme", type: "Organization" } });
   if (req.method === "GET" && p === "/app/installations")
     return send(200, gh.installed ? [{ id: 7, account: { login: "octo" } }] : []);
   if (req.method === "POST" && p === "/app/installations/7/access_tokens")
@@ -199,8 +207,11 @@ await check("the App this machine has is offered, and put under the identity", a
   const ids = JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities;
   if (!ids[0].credentials.some(c => c.id === "app")) throw new Error(`the identity holds ${JSON.stringify(ids[0].credentials)}`);
   const link = page.locator('#setup [data-fr="install"]');
-  if ((await link.getAttribute("href")) !== "https://github.com/settings/apps" || (await link.getAttribute("target")) !== "_blank")
+  if ((await link.getAttribute("href")) !== "https://github.com/apps/skein-fixture-app/installations/new" || (await link.getAttribute("target")) !== "_blank")
     throw new Error(`the install link is ${await link.getAttribute("href")} in ${await link.getAttribute("target")}`);
+  const kept = JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
+  if (kept.github_app_id !== "123" || kept.github_app_slug !== "skein-fixture-app")
+    throw new Error(`config.json holds App ${JSON.stringify(kept.github_app_id)} named ${JSON.stringify(kept.github_app_slug)}`);
   if (!(await stepIs("access", "now"))) throw new Error("the GitHub step ticked before the App was installed anywhere");
 });
 

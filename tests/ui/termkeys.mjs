@@ -2,33 +2,36 @@
 //
 // The owner asked for it in as many words: "shift enter should do next line rather than
 // submitting" (SKEIN-1243). xterm encodes Shift+Enter as "\r", the same byte as Enter, so Claude
-// Code and Codex both submitted the prompt. `createSession` now hands an agent tab's Shift+Enter to
-// a key handler that sends Ctrl+J ("\n") instead, which both of them read as a newline in the
-// prompt; its comment says how that byte was chosen.
+// Code and Codex both submitted the prompt. On /next, `createTerm` (src/web/next/box.js) hands
+// Shift+Enter to a key handler that sends Ctrl+J ("\n") instead, which both of them read as a
+// newline in the prompt — but only for the Agent tab: the box's Shell is a plain shell, where
+// Shift+Enter is Enter.
 //
 // # What is asserted, and where
 //
 // The bytes ON THE SOCKET, for a real keypress in a real xterm. The key is pressed by Playwright's
-// keyboard, so it arrives as the browser's own keydown/keypress pair — which matters, because xterm
-// asks a custom key handler about both, and a handler that only refuses keydown still sends "\r"
-// from keypress. A lifted function driven by a hand-built event would not see that.
+// keyboard, so it arrives as the browser's own keydown/keypress pair, and xterm asks a custom key
+// handler about both. A lifted function driven by a hand-built event would not see what xterm then
+// sends.
 //
 // The socket is Playwright's `routeWebSocket` rather than the server's terminal route, because what
 // the box does with the byte was settled by trying it on the real TUIs (the receipt on SKEIN-1243)
-// and what is left to prove is what the page sends. The page itself is the real server's.
+// and what is left to prove is what the page sends. The page itself is the real server's /next,
+// and the box is opened the way a person opens one: its tab, then the Agent or Shell tab.
 //
 // # How each check is made to fail
 //
-// Each of these was planted, run, and restored, and each time it was the named check and no other
-// that went red:
+// Each of these was planted in `createTerm`'s key handler, the page rebuilt, the suite run, and the
+// file restored; each time it was the named check and no other that went red:
 //
-// - Skip the `attachCustomKeyEventHandler` call in `createSession` (`if (false)`): "Shift+Enter in
-//   an agent tab sends a newline and not a carriage return" fails, reading "\r" off the socket.
+// - Skip the `attachCustomKeyEventHandler` call (`if (false)`): "Shift+Enter in an agent tab sends
+//   a newline and not a carriage return" fails, reading "\r" off the socket.
 // - Have the handler return `true` for Shift+Enter: the same check fails, reading "\n\r".
-// - Have it return `true` for keypress only: the same check fails, reading "\n\r" — the reason the
-//   handler refuses every event type.
-// - Drop the `kind === "agent"` guard (`if (true)`): "Shift+Enter in a shell tab still sends a
-//   carriage return" fails, reading "\n".
+// - Have it return `true` for keypress only: nothing goes red. Measured against /next's xterm, Enter
+//   is sent from keydown alone, so a keypress let through adds no "\r"; the handler refuses every
+//   event type anyway, in case an xterm that sends from keypress is vendored.
+// - Send the newline for the shell too (the handler not looking at `kind`): "Shift+Enter in a
+//   shell tab still sends a carriage return" fails, reading "\n".
 //
 //   node tests/ui/termkeys.mjs
 import { chromium } from "playwright";
@@ -90,18 +93,15 @@ await page.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, ws => {
   ws.onMessage(m => { if (typeof m !== "string") sent[kind].push(Buffer.from(m).toString("latin1")); });
 });
 
-await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-await page.waitForFunction(() => typeof createSession === "function" && typeof sessions !== "undefined");
+await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
 
-/** Open a terminal of `kind` for the box, bring it to the front, focus it, and wait for its socket. */
+/** Open the box's tab on `kind`'s pane by its button, focus the terminal, and wait for its socket. */
 const open = async kind => {
-  await page.evaluate(k => {
-    createSession("termkeys-box", k, null, k === "agent" ? "claude" : null);
-    view = { box: "termkeys-box", mode: "term", kind: k };
-    applyView();
-  }, kind);
-  await page.waitForFunction(k => sessions.get(sidOf("termkeys-box", k))?.ws.readyState === 1, kind);
-  await page.evaluate(k => sessions.get(sidOf("termkeys-box", k)).term.focus(), kind);
+  await page.evaluate(() => openBox("termkeys-box"));
+  await page.locator(`#boxtabs [data-pane="${kind}"]`).click();
+  await page.waitForFunction(k => (k === "shell" ? shells : terms).get("termkeys-box")?.ws.readyState === 1, kind);
+  await page.evaluate(k => (k === "shell" ? shells : terms).get("termkeys-box").term.focus(), kind);
 };
 
 /** Press `key` and answer with exactly the bytes it put on the socket, in order. A trailing "x" is
