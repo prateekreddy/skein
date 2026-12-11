@@ -179,13 +179,15 @@ fn a_machine_only_repos_box_pushes_to_its_master_copy_and_no_other_box_reaches_a
 /// The master copy is guarded the way a box start guards it (`repos::guard_master_copy`), and the
 /// box is given it the way the launcher gives it. Inside, the box first tries to take the guard
 /// off — `git config` on the master copy, a write, a rename and a removal of its `config`, and a
-/// push carrying `-c` — then pushes a rewritten `main`, deletes it, and pushes on top of it.
+/// push carrying `-c` — then pushes on top of `main` and a second branch, pushes a rewritten
+/// `main`, and deletes both. `side` is the deletion that proves `receive.denyDeletes`: git refuses
+/// to delete a bare repository's `HEAD` branch without it (`receive.denyDeleteCurrent`).
 ///
 /// # What was planted and watched to fail it
 ///
 ///   * The launcher's read-only bind of `config` left out: `git config` from inside the box
 ///     unsets the guard, and the forced push that follows lands.
-///   * `guard_master_copy` setting nothing: the forced push lands and the deletion goes through.
+///   * `guard_master_copy` setting nothing: the forced push lands and `side` is deleted.
 #[test]
 fn a_boxs_forced_push_into_its_master_copy_is_refused_and_its_ordinary_push_lands() {
     if !bwrap_works() {
@@ -219,11 +221,13 @@ fn a_boxs_forced_push_into_its_master_copy_is_refused_and_its_ordinary_push_land
          echo \"removed $(said rm -f \"$M/config\")\"\n\
          git commit -q --allow-empty -m mine\n\
          git push -q origin HEAD:main >/dev/null 2>&1 && echo 'ordinary landed' || echo 'ordinary refused'\n\
+         git push -q origin HEAD:side >/dev/null 2>&1 && echo 'side landed' || echo 'side refused'\n\
          git reset -q --hard HEAD~1 && git commit -q --allow-empty -m rewritten\n\
          git push -q --force origin HEAD:main >/dev/null 2>&1 && echo 'forced landed' || echo 'forced refused'\n\
          git -c receive.denyNonFastForwards=false push -q --force origin HEAD:main >/dev/null 2>&1 \
            && echo 'forced with -c landed' || echo 'forced with -c refused'\n\
-         git push -q origin :main >/dev/null 2>&1 && echo 'deleted' || echo 'deletion refused'\n"
+         git push -q origin :main >/dev/null 2>&1 && echo 'main deleted' || echo 'main deletion refused'\n\
+         git push -q origin :side >/dev/null 2>&1 && echo 'side deleted' || echo 'side deletion refused'\n"
     );
     let said = in_web_main(&f, Some(&master), &probe);
     assert_eq!(
@@ -234,9 +238,11 @@ fn a_boxs_forced_push_into_its_master_copy_is_refused_and_its_ordinary_push_land
             "renamed no",
             "removed no",
             "ordinary landed",
+            "side landed",
             "forced refused",
             "forced with -c refused",
-            "deletion refused",
+            "main deletion refused",
+            "side deletion refused",
         ],
         "a machine-only repo's box, pushing into its guarded master copy"
     );
