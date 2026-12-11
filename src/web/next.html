@@ -792,6 +792,13 @@
   .updline { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; font-size:12px; }
   .updask { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:8px 12px; border:1px solid var(--accent); border-radius:8px; font-size:12px; }
   .updacts { display:flex; gap:8px; margin-left:auto; }
+  /* Settings → Keyboard shortcuts (keys.js). */
+  .kswrap { padding:8px 20px 24px; max-width:760px; }
+  .kssec { padding:12px 0 4px; }
+  .kssec .lab { padding-bottom:6px; }
+  .ksrow { display:flex; gap:14px; align-items:baseline; padding:4px 0; border-bottom:1px solid var(--line); }
+  .kskeys { flex:0 0 150px; display:flex; flex-wrap:wrap; gap:4px; }
+  .kssays { flex:1 1 0; color:var(--text-2); }
 </style>
 </head>
 <body>
@@ -2435,7 +2442,7 @@ function createTerm(name, kind) {
     // The tab keys belong to the page even inside a terminal; the page's capture listener acts on
     // them, and xterm must not also send them.
     if (tabShortcutFor(e)) return false;
-    if (shortcutFor(e, { inTerm: true, boxOpen: true }) === "palette") return false;
+    if (["palette", "new-box"].includes(shortcutFor(e, { inTerm: true, boxOpen: true }))) return false;
     if (e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return true;
     if (e.type === "keydown") {
       e.preventDefault();
@@ -5563,6 +5570,71 @@ mbEl.addEventListener("click", e => {
 document.addEventListener("keydown", e => {
   if (MB.open && e.key === "Escape") { e.preventDefault(); closeMailboxReader(); }
 });
+// ---------- Settings → Keyboard shortcuts, and `?` (SKEIN-1727) ----------
+//
+// The keys /next acts on, rendered from `nextKeySheet` (cockpit/src/keys.mjs) with the actions
+// boot.js's dispatcher handles, so the list is the dispatcher's own: a key the page does not act
+// on is not listed, and one it starts acting on appears. `?` and the palette open it.
+//
+// **It places itself**, as Settings → Fleet does (fleetset.js): its nav button and page are added
+// here, and `showSetting` and `loadView` are wrapped so "keys" is a Settings page a reload comes
+// back to. This file's include line must come after fleetset.js's and before boot.js's, which
+// calls `loadView`.
+const ksEl = (() => {
+  const page = document.querySelector(".setpage");
+  const nav = page && page.querySelector(".setnav");
+  if (!page || !nav) return null;
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "navi"; b.dataset.setting = "keys";
+  b.innerHTML = `<span class="t">Keyboard shortcuts</span>`;
+  nav.insertBefore(b, nav.querySelector(".note"));
+  const body = document.createElement("div");
+  body.className = "setbody"; body.id = "keysheet"; body.hidden = true;
+  body.setAttribute("aria-label", "Keyboard shortcuts");
+  page.appendChild(body);
+  return body;
+})();
+
+function drawKeySheet() {
+  if (!ksEl) return;
+  const kbd = k => k === "…" ? `<span class="dim">…</span>` : `<kbd>${esc(glyph(k))}</kbd>`;
+  ksEl.innerHTML = `<div class="phead"><h1>Keyboard shortcuts</h1></div><div class="kswrap">`
+    + nextKeySheet(MAC, Object.keys(NX_KEY_ACTS)).map(s => `<section class="kssec"><div class="lab">${esc(s.sec)}</div>`
+      + s.items.map(([keys, says]) => `<div class="ksrow"><span class="kskeys">${keys.map(kbd).join(" ")}</span>`
+        + `<span class="kssays">${esc(says)}</span></div>`).join("")
+      + `</section>`).join("")
+    + `</div>`;
+}
+function openKeySheet() {
+  NX.setting = "keys";
+  go("settings");
+}
+
+const ksShowBase = showSetting;
+showSetting = function (which) {
+  if (which) NX.setting = which;
+  if (NX.setting !== "keys") {
+    if (ksEl) ksEl.hidden = true;
+    return ksShowBase();
+  }
+  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
+    const on = b.dataset.setting === "keys";
+    b.classList.toggle("on", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el !== ksEl;
+  if (NX.place !== "settings") return;
+  drawKeySheet();
+  saveView();
+};
+const ksLoadViewBase = loadView;
+loadView = function () {
+  ksLoadViewBase();
+  try {
+    const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
+    if (v && v.setting === "keys") NX.setting = "keys";
+  } catch { /* a convenience */ }
+};
 // ---------- First run (screen 9, SKEIN-1606) ----------
 //
 // Six steps, each ticked from what the server already reports, so a person can leave and come
@@ -5846,11 +5918,33 @@ function frAfterBoxes() {
 //
 // The current cockpit's palette (src/web/app/panels.js), with its matching moved to
 // cockpit/src/palette.mjs. ⌘K opens it from anywhere, a terminal included.
+//
+// ⌘N opens the same palette asking only which repo a new box is for (SKEIN-1727): the repo on
+// screen, or the open box's, first and selected, so ⌘N ↵ starts a box where you already are. ↵
+// goes to that repo's page and presses its New box, so what is said while the box is made, and a
+// refusal, is the repo page's own (`newBoxFromRepo`, repo.js) rather than a second copy of it.
 const pal = document.getElementById("pal");
 const palInput = document.getElementById("pal-input");
 const palList = document.getElementById("pal-list");
-let palItems = [], palSel = 0;
+let palItems = [], palSel = 0, palMode = "";
+const palAsk = palInput.getAttribute("placeholder");
+function palHereRepo() {
+  if (NX.place === "repo") return NX.repo;
+  if (NX.place === "box") return boxNamed(NX.box)?.repo || "";
+  return "";
+}
+function palNewBoxCommands() {
+  const ids = newBoxRepos(NX.repos, NX.archived, palHereRepo());
+  const rows = ids.map(id => ({ sec: "New box in", label: id, run: () => palNewBoxIn(id) }));
+  rows.push({ sec: "Or", label: "Add a repo…", run: () => openAddRepo() });
+  return rows;
+}
+function palNewBoxIn(id) {
+  if (!(NX.place === "repo" && NX.repo === id)) openRepo(id);
+  newBoxFromRepo(id);
+}
 function palCommands() {
+  if (palMode === "new-box") return palNewBoxCommands();
   const places = [
     { sec: "Places", label: "Inbox", meta: NX.queue.length ? `${NX.queue.length} need you` : "", run: () => go("inbox") },
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
@@ -5866,7 +5960,9 @@ function palCommands() {
   repos.push(...memoryCommands());
   const acts = [
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
+    { sec: "Actions", label: "New box…", meta: glyph("⌘N"), run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
+    { sec: "Actions", label: "Keyboard shortcuts", meta: "?", run: () => openKeySheet() },
   ];
   acts.push(...mailboxCommands());
   if (NX.place === "box" && NX.box) {
@@ -5875,7 +5971,9 @@ function palCommands() {
   }
   return [...boxes, ...repos, ...places, ...acts];
 }
-function openPalette() {
+function openPalette(mode = "") {
+  palMode = mode;
+  palInput.setAttribute("placeholder", mode === "new-box" ? "New box in which repo…" : palAsk);
   pal.classList.add("open");
   pal.setAttribute("aria-hidden", "false");
   palInput.value = "";
@@ -5921,7 +6019,7 @@ palInput.addEventListener("keydown", e => {
   else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
 });
 pal.addEventListener("mousedown", e => { if (e.target === pal) closePalette(); });
-document.getElementById("palbtn").addEventListener("click", openPalette);
+document.getElementById("palbtn").addEventListener("click", () => openPalette());
 // ---------- reading the fleet, and the keys ----------
 //
 // The event stream is the trigger and the routes are the data, as on /v2: the stream says
@@ -6003,16 +6101,28 @@ function follow() {
   };
 }
 
-// The keys. Which key is which is cockpit/src/keys.mjs; this only acts. The tab keys are taken in
-// the capture phase so they work while a terminal has the focus.
+// The keys. Which key is which is cockpit/src/keys.mjs; this only acts, and `NX_KEY_ACTS` is the
+// whole of what it acts on: Settings → Keyboard shortcuts lists exactly its keys (keys.js), so an
+// action added here is listed there and one the page ignores is not. The tab keys are taken in the
+// capture phase so they work while a terminal has the focus; ⌘K and ⌘N reach the bubble listener
+// from a terminal because the terminal hands them back (box.js).
+const NX_KEY_ACTS = {
+  palette: () => (pal.classList.contains("open") && palMode === "" ? closePalette() : openPalette()),
+  "new-box": () => (pal.classList.contains("open") && palMode === "new-box" ? closePalette() : openPalette("new-box")),
+  "close-dialog": () => closePalette(),
+  filter: () => { railFilter.focus(); railFilter.select(); },
+  keys: () => openKeySheet(),
+  "tab-1": () => jumpTab(1), "tab-2": () => jumpTab(2), "tab-3": () => jumpTab(3),
+  "tab-4": () => jumpTab(4), "tab-5": () => jumpTab(5), "tab-6": () => jumpTab(6),
+  "tab-7": () => jumpTab(7), "tab-8": () => jumpTab(8), "tab-9": () => jumpTab(9),
+  "tab-next": () => stepTab(1),
+  "tab-previous": () => stepTab(-1),
+};
 document.addEventListener("keydown", e => {
   const action = tabShortcutFor(e);
-  if (!action) return;
+  if (!action || !NX_KEY_ACTS[action]) return;
   e.preventDefault(); e.stopPropagation();
-  const nth = /^tab-([1-9])$/.exec(action);
-  if (nth) jumpTab(+nth[1]);
-  else if (action === "tab-next") stepTab(1);
-  else if (action === "tab-previous") stepTab(-1);
+  NX_KEY_ACTS[action]();
 }, true);
 document.addEventListener("keydown", e => {
   const t = e.target;
@@ -6020,9 +6130,9 @@ document.addEventListener("keydown", e => {
   const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
   const dialogOpen = pal.classList.contains("open");
   const action = shortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
-  if (action === "palette") { e.preventDefault(); dialogOpen ? closePalette() : openPalette(); }
-  else if (action === "close-dialog") { e.preventDefault(); closePalette(); }
-  else if (action === "filter") { e.preventDefault(); railFilter.focus(); railFilter.select(); }
+  if (!action || !NX_KEY_ACTS[action]) return;
+  e.preventDefault();
+  NX_KEY_ACTS[action]();
 });
 
 document.getElementById("host").textContent = location.hostname;

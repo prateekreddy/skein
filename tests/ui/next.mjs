@@ -27,6 +27,14 @@
 //   folded line.
 // - the capture-phase tab key listener ignoring every key: "⌥1 from inside a terminal goes to the
 //   first tab" alone.
+// - palette.js's `newBoxRepos` call given no `here`: "⌘N from inside a box's terminal asks which
+//   repo, the box's own first".
+// - `palNewBoxIn` not calling `newBoxFromRepo`: "↵ asks for a box in that repo, from its page, ...".
+// - `nextKeySheet` given every action (`ACTIONS`) rather than `NX_KEY_ACTS`'s: "? lists the keys
+//   /next acts on, and none it ignores".
+// - box.js's terminal no longer handing ⌘N back: "⌘N from inside a box's terminal asks which repo,
+//   the box's own first".
+// - keys.js without its `loadView` wrap: "a reload comes back to the key list".
 // - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
 //   /next", and everything after it, since the page never loads.
 //
@@ -240,6 +248,66 @@ await check("Inbox and Fleet list what the server sent", async () => {
   }
   await page.locator("#nav-inbox").click();
   if (!(await visible("#place-inbox"))) throw new Error("the Inbox is not on screen");
+});
+
+console.log("\n⌘N and the key list (SKEIN-1727)");
+// The box is not really made: the two routes are answered here, the second with a refusal, so the
+// check reads what the page asked for and where it said the answer, with no ghost box left behind.
+const creates = [];
+await page.route("**/api/repos/*/box-name", r => r.fulfill({ status: 200, contentType: "application/json",
+  body: JSON.stringify({ name: "quiet-lynx", box: `${new URL(r.request().url()).pathname.split("/")[3]}-quiet-lynx` }) }));
+await page.route("**/api/boxes/*/create", r => {
+  creates.push({ box: decodeURIComponent(new URL(r.request().url()).pathname.split("/")[3]), body: JSON.parse(r.request().postData() || "null") });
+  r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "refused by the test" }) });
+});
+const palLabels = () => page.locator("#pal-list .pal-item .lbl").allInnerTexts();
+await check("⌘N from inside a box's terminal asks which repo, the box's own first", async () => {
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("beta-docs");
+  await page.keyboard.press("Enter");
+  await page.locator("#place-box .thost.on .xterm").click();
+  await page.keyboard.press("Control+n");
+  if (!(await until(() => visible("#pal.open")))) throw new Error("⌘N did not open the palette");
+  const ask = await page.locator("#pal-input").getAttribute("placeholder");
+  if (ask !== "New box in which repo…") throw new Error(`the palette asks ${JSON.stringify(ask)}`);
+  const got = await palLabels();
+  if (JSON.stringify(got) !== JSON.stringify(["beta", "alpha", "gamma", "Add a repo…"])) throw new Error(`it offers ${JSON.stringify(got)}`);
+  if ((await page.locator("#pal-list .pal-item.on .lbl").innerText()) !== "beta") throw new Error("beta is not the one selected");
+});
+await check("↵ asks for a box in that repo, from its page, and a refusal is said there", async () => {
+  await page.keyboard.press("Enter");
+  if (!(await until(async () => creates.length === 1))) throw new Error("no box was asked for");
+  if (creates[0].box !== "beta-quiet-lynx" || JSON.stringify(creates[0].body) !== JSON.stringify({ repo: "beta" })) {
+    throw new Error(`asked for ${JSON.stringify(creates[0])}`);
+  }
+  if (!(await until(() => visible("#place-repo")))) throw new Error("the repo page is not on screen");
+  if (!(await until(async () => (await page.locator("#rpnewsaid").count()) && (await page.locator("#rpnewsaid").innerText()).includes("refused by the test")))) {
+    throw new Error("the refusal is not said on the repo page");
+  }
+});
+await page.unroute("**/api/repos/*/box-name");
+await page.unroute("**/api/boxes/*/create");
+await check("? lists the keys /next acts on, and none it ignores", async () => {
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press("?");
+  if (!(await until(() => visible("#keysheet")))) throw new Error("? did not open the key list");
+  const said = await page.locator("#keysheet").innerText();
+  for (const want of ["Ctrl+N", "Ctrl+K", "new box", "Alt+1", "reply in your own words"]) {
+    if (!said.includes(want)) throw new Error(`the list does not say ${JSON.stringify(want)}`);
+  }
+  // The current cockpit's board and review keys, which /next does not bind.
+  for (const not of ["open its diff", "load by box", "move the current tab left"]) {
+    if (said.includes(not)) throw new Error(`the list says ${JSON.stringify(not)}, which /next does not act on`);
+  }
+  // ⌘F is bound in keys.mjs for the current cockpit; listed here only once /next acts on it.
+  const acts = await page.evaluate(() => Object.keys(NX_KEY_ACTS));
+  if (!acts.includes("tx-search") && said.includes("search the transcript")) throw new Error("the list offers ⌘F, which /next does not act on");
+  if ((await page.locator('.setnav [data-setting="keys"]').getAttribute("aria-current")) !== "page") throw new Error("its nav entry is not marked current");
+});
+await check("a reload comes back to the key list", async () => {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  if (!(await until(() => visible("#keysheet")))) throw new Error("the key list is not on screen after the reload");
+  if (await visible("#cost")) throw new Error("Cost is on screen too");
 });
 if (process.env.SKEIN_NEXT_SHOT) {
   await page.locator('#railbody .rbox[data-box="alpha-main"]').click();

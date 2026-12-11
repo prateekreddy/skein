@@ -49,6 +49,16 @@ export const OVERRIDES = [
     "loadView",
     "brings a reload back to the Fleet settings page, then calls state.js's loadView",
   ],
+  [
+    "src/web/next/keys.js",
+    "showSetting",
+    "adds the Keyboard shortcuts settings page and calls the showSetting before it for every other page",
+  ],
+  [
+    "src/web/next/keys.js",
+    "loadView",
+    "brings a reload back to the Keyboard shortcuts page, then calls the loadView before it",
+  ],
 ];
 
 const KEYWORDS_BEFORE_REGEX = new Set([

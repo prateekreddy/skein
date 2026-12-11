@@ -2,11 +2,33 @@
 //
 // The current cockpit's palette (src/web/app/panels.js), with its matching moved to
 // cockpit/src/palette.mjs. ⌘K opens it from anywhere, a terminal included.
+//
+// ⌘N opens the same palette asking only which repo a new box is for (SKEIN-1727): the repo on
+// screen, or the open box's, first and selected, so ⌘N ↵ starts a box where you already are. ↵
+// goes to that repo's page and presses its New box, so what is said while the box is made, and a
+// refusal, is the repo page's own (`newBoxFromRepo`, repo.js) rather than a second copy of it.
 const pal = document.getElementById("pal");
 const palInput = document.getElementById("pal-input");
 const palList = document.getElementById("pal-list");
-let palItems = [], palSel = 0;
+let palItems = [], palSel = 0, palMode = "";
+const palAsk = palInput.getAttribute("placeholder");
+function palHereRepo() {
+  if (NX.place === "repo") return NX.repo;
+  if (NX.place === "box") return boxNamed(NX.box)?.repo || "";
+  return "";
+}
+function palNewBoxCommands() {
+  const ids = newBoxRepos(NX.repos, NX.archived, palHereRepo());
+  const rows = ids.map(id => ({ sec: "New box in", label: id, run: () => palNewBoxIn(id) }));
+  rows.push({ sec: "Or", label: "Add a repo…", run: () => openAddRepo() });
+  return rows;
+}
+function palNewBoxIn(id) {
+  if (!(NX.place === "repo" && NX.repo === id)) openRepo(id);
+  newBoxFromRepo(id);
+}
 function palCommands() {
+  if (palMode === "new-box") return palNewBoxCommands();
   const places = [
     { sec: "Places", label: "Inbox", meta: NX.queue.length ? `${NX.queue.length} need you` : "", run: () => go("inbox") },
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
@@ -22,7 +44,9 @@ function palCommands() {
   repos.push(...memoryCommands());
   const acts = [
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
+    { sec: "Actions", label: "New box…", meta: glyph("⌘N"), run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
+    { sec: "Actions", label: "Keyboard shortcuts", meta: "?", run: () => openKeySheet() },
   ];
   acts.push(...mailboxCommands());
   if (NX.place === "box" && NX.box) {
@@ -31,7 +55,9 @@ function palCommands() {
   }
   return [...boxes, ...repos, ...places, ...acts];
 }
-function openPalette() {
+function openPalette(mode = "") {
+  palMode = mode;
+  palInput.setAttribute("placeholder", mode === "new-box" ? "New box in which repo…" : palAsk);
   pal.classList.add("open");
   pal.setAttribute("aria-hidden", "false");
   palInput.value = "";
@@ -77,4 +103,4 @@ palInput.addEventListener("keydown", e => {
   else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
 });
 pal.addEventListener("mousedown", e => { if (e.target === pal) closePalette(); });
-document.getElementById("palbtn").addEventListener("click", openPalette);
+document.getElementById("palbtn").addEventListener("click", () => openPalette());

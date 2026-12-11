@@ -3426,6 +3426,70 @@ function platformKeys(text, mac) {
     : String(text).replaceAll("⌘", "Ctrl+").replaceAll("⌃", "Ctrl+").replaceAll("⌥", "Alt+").replaceAll("⇧", "Shift+");
 }
 
+
+// ---- the key sheet of the new cockpit at /next (SKEIN-1727) ---------------------------------
+//
+// **Only what /next acts on.** `keySheet` above is the current cockpit's, and most of what it lists
+// — the board's j/k, `d`, the review queue — is not bound on /next. A sheet that lists a key the
+// page ignores teaches a reflex that does nothing, so this one takes `acts`, the actions the
+// page's dispatcher actually handles (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a
+// row appears only when its action is among them. The keys come from the same tables, so a key
+// that moves moves here too.
+//
+// The Inbox's keys are `inboxKeyFor` (cockpit/src/inbox.mjs), which this module cannot import, so
+// they are written here and `keys.test.mjs` holds each one to what `inboxKeyFor` answers.
+const NEXT_SAYS = {
+  palette: "command palette",
+  "new-box": "new box: pick its repo, ↵ starts it (the repo you are in comes first)",
+  "tx-search": "search the transcript of the open box",
+  "close-dialog": "close the palette",
+  keys: "this list",
+  filter: "filter the boxes by name, branch or repo",
+  "tab-previous": "previous / next tab",
+  "tab-next": "previous / next tab",
+};
+
+const NEXT_INBOX_KEYS = [
+  [["j", "↓"], "move the selection"],
+  [["k", "↑"], "move the selection"],
+  [["1", "…", "9"], "give the selected item that answer"],
+  [["r"], "reply in your own words"],
+  [["↵"], "open the box it came from"],
+  [["esc"], "leave the reply field, or close the open item"],
+];
+
+function nextKeySheet(mac = true, acts = []) {
+  const has = new Set(acts);
+  const anywhere = [
+    ["palette", ["⌘K"]],
+    ["new-box", ["⌘N"]],
+    ["tx-search", ["⌘F"]],
+    ["filter", ["/"]],
+    ["keys", ["?"]],
+    ["close-dialog", ["esc"]],
+  ].filter(([action]) => has.has(action)).map(([action, keys]) => [keys, NEXT_SAYS[action]]);
+  // The tab keys from TABS itself, grouped by their words as `rowsOf` does.
+  const tabs = [];
+  if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"]);
+  const tabRows = new Map();
+  for (const [key, action] of Object.entries(TABS)) {
+    if (!has.has(action) || !NEXT_SAYS[action]) continue;
+    if (!tabRows.has(NEXT_SAYS[action])) tabRows.set(NEXT_SAYS[action], []);
+    tabRows.get(NEXT_SAYS[action]).push(key);
+  }
+  tabs.push(...[...tabRows].map(([says, keys]) => [keys, says]));
+  return [
+    { sec: "Anywhere", items: anywhere },
+    { sec: "Tabs, from anywhere, a terminal included", items: tabs },
+    { sec: "Inbox", items: NEXT_INBOX_KEYS.map(([keys, says]) => [[...keys], says]) },
+    { sec: "In a box's terminal", items: [
+      [["⇧↵"], "a new line in the agent's prompt, without sending it"],
+      [["⌃C"], "interrupt: goes through to the agent, never intercepted"],
+      [[mac ? "⌘V" : "⌃⇧V", "file"], "paste a file, or drop one, to hand it to the agent"],
+    ] },
+  ].filter(s => s.items.length);
+}
+
 // ── limits.mjs ──
 // The rail's two Claude gauges, the 5-hour and the weekly limit (SKEIN-1631), as data: what each
 // says, worked out here so node can test it, and drawn by `src/web/next/rail.js`.
@@ -4197,6 +4261,18 @@ function paletteFuzzy(q, s) {
 function paletteMatches(commands, q) {
   const query = String(q || "").trim();
   return (commands || []).filter(c => !query || paletteFuzzy(query, c.label));
+}
+
+// The repos ⌘N offers a new box in (SKEIN-1727), in order: every registered repo that is not
+// archived (an archived repo's page offers no New box either), sorted, with `here` — the repo
+// on screen, or the open box's — moved to the front, so ⌘N then ↵ is a box where you already are.
+// A `here` that is archived or not registered is not offered.
+function newBoxRepos(repos, archived, here) {
+  const away = new Set(archived || []);
+  const ids = [...new Set((repos || []).filter(id => id && !away.has(id)))].sort();
+  const i = here ? ids.indexOf(here) : -1;
+  if (i > 0) ids.unshift(...ids.splice(i, 1));
+  return ids;
 }
 
 // ── rail.mjs ──
