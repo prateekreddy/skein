@@ -58,7 +58,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Decisions strip (`src/web/app/board.js:711`) | `/api/queue` | a | Inbox (`inbox.js`) |
 | Gauges, click for load (`src/web/app/shell.html:41`, `src/web/app/boot.js:1352`) | `/api/fleet/resources` | a | rail gauges (`src/web/next/rail.js:108`) |
 | Hover card of a box's resources (`src/web/app/settings.js:1179`) | `/api/fleet/load` | a | Fleet page; B folds it there |
-| Live pip, reconnect (`src/web/app/shell.html:38`, `src/web/app/boot.js:572`) | `/api/events` | a | `src/web/next/boot.js:61` |
+| Live pip, reconnect (`src/web/app/shell.html:38`, `src/web/app/boot.js:572`) | `/api/events` | a | `src/web/next/boot.js:65` |
 | Command palette (`src/web/app/panels.js:336`) | | a | `palette.js`; its voice, mailbox, review and diff entries go with those |
 | Keys j/k, ↵, `]`, `d`, `l`, ⌘F (`src/web/app/boot.js:1`) | | b | ⌘N new box and a shortcuts list (B9); `d` goes with Diff |
 | Key hints footer (`src/web/app/shell.html:44`) | | a | Inbox key line (`shell.html` of `/next`) |
@@ -154,7 +154,7 @@ outputs and `--check` is a gate.
 **What the gates will say.** Three tests make the swap more than a route change:
 
 - `every_method_this_router_registers_has_a_caller_or_a_declared_reason`
-  (`src/bin/skein-server/main.rs:1683`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1563`). Every route
+  (`src/bin/skein-server/main.rs:1688`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1568`). Every route
   only the old page calls loses its caller at the swap. The (c) and (d) rows above name them.
 - The bundle stays scanned, so a `cockpit/src` module only the old page uses keeps its routes
   looking called. By the exports each page names, these are old-page only: `announce`, `away`,
@@ -177,7 +177,7 @@ outputs and `--check` is a gate.
 **Pointers.** Server text names old Settings panes: `grep -rn "Settings → " src --include=*.rs
 --include=*.sh` (Git, Repositories, Boxes, Fleet, Diagnostics, Work, Usage, Developer), and
 `cockpit/test/pointers.test.mjs` checks them against the old nav. `/next` itself points back at
-"the current cockpit" (`src/web/next/shell.html:65`, `src/web/next/repo.js:148`,
+"the current cockpit" (`src/web/next/shell.html:69`, `src/web/next/repo.js:148`,
 `src/web/next/repo-add.js:109`, `cockpit/src/identities.mjs:173`). SKEIN-1712 and SKEIN-1717 are
 open on this.
 
@@ -187,7 +187,7 @@ swap rewrites them as "at `53e4d198`" or drops them [U: how `tools/prose-check.p
 citation to a deleted file].
 
 **Browser and node suites.** `tests/browser_suites.rs:79` and `tests/browser_suites.rs:131` list them, and
-`tests/browser_suites.rs:820` requires every suite in `tests/ui/` to be in one list.
+`tests/browser_suites.rs:824` requires every suite in `tests/ui/` to be in one list.
 
 | Fate | Suites |
 |---|---|
@@ -217,7 +217,7 @@ lane merges them rather than keeping two.
    with the line "cut with the old page, SKEIN-<item>"; nothing server-side is deleted here, so
    the commit stays reviewable.
 5. *Server cuts*, parallel after the swap: each deletes its routes, handlers, modules and tests,
-   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1771`) fails on a `declared`
+   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1776`) fails on a `declared`
    line whose route is gone, so a cut cannot leave one behind.
 
 `src/web/next/` keeps its name; renaming it would touch every citation of it for nothing.

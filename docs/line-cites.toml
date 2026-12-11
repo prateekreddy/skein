@@ -328,31 +328,31 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ".route(\"/next\", get(next_cockpit))"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:738"]
+["src/bin/skein-server/main.rs:743"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:748"]
+["src/bin/skein-server/main.rs:753"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:839"]
+["src/bin/skein-server/main.rs:844"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:845"]
+["src/bin/skein-server/main.rs:850"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1563"]
+["src/bin/skein-server/main.rs:1568"]
 line = "fn scanned() -> [(&'static str, &'static str); 5] {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1683"]
+["src/bin/skein-server/main.rs:1688"]
 line = "fn every_method_this_router_registers_has_a_caller_or_a_declared_reason() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1771"]
+["src/bin/skein-server/main.rs:1776"]
 line = "let outlived: Vec<String> = declared"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -985,11 +985,11 @@ cited_by = ["docs/architecture.md"]
 line = "pub fn descriptor(fds: Option<&str>, pid: Option<&str>, me: u32) -> Result<Option<RawFd>, String> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fence.rs:39"]
+["src/fence.rs:43"]
 line = "pub struct Owner {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/fence.rs:251"]
+["src/fence.rs:258"]
 line = "fn this_machine() -> String {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
@@ -2796,7 +2796,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ".catch(() => toast(\"send failed\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/next/boot.js:61"]
+["src/web/next/boot.js:65"]
 line = "function follow() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2840,7 +2840,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "async function newBoxFromRepo(id) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/shell.html:65"]
+["src/web/next/shell.html:69"]
 line = "<div class=\"note\">The other settings are on <a href=\"/\">the current cockpit</a>.</div></nav>"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2872,7 +2872,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "const BROWSER_SUITES: [&str; 35] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/browser_suites.rs:820"]
+["tests/browser_suites.rs:824"]
 line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
