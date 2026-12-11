@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 33] = [
+const BROWSER_SUITES: [&str; 34] = [
     "actfail",
     // Adding a repo that lives only on this machine from the old page's add dialog: the same route
     // and body as the new cockpit's, a name asked for and no token offered, and a master copy that
@@ -214,6 +214,11 @@ const BROWSER_SUITES: [&str; 33] = [
     // file and set up under the open identity with the key nowhere on the page, and the App's line
     // giving its install link and noticing the install without a reload (SKEIN-1683).
     "next-appsetup",
+    // The mailbox at /next, read only: opened from the palette, every message newest first across
+    // the store and a box's own inbox, skein's deliveries told apart from a box's unchecked claim,
+    // a recipient that is gone, nothing that sends, a new message seen without asking, a failed
+    // read said, and no reading after it closes (SKEIN-1726).
+    "next-mailbox",
     // A repo's memory files at /next: only that repo's files, one opened with its history, a box's
     // change seen, an edit and a delete landing in the store's file as the owner's commits, a
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late
