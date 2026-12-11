@@ -3340,6 +3340,58 @@ mod tests {
         assert_eq!(live, vec![target.as_str()]);
     }
 
+    /// **The disk ask's "first to go" never names a directory one of the box's processes holds a
+    /// file in open or works in** (SKEIN-1736): a synapse box was offered a worktree's
+    /// `node_modules` while a CI run there was reading it. Read the way a tick reads it: the list
+    /// marked by [`mark_live`] against a process table (`fleet::FakeProc`), one process holding
+    /// `tree/web/node_modules/left-pad/index.js` open and another working in
+    /// `tree/app/node_modules`, then the hint from [`removable_now`]. The cache beside them, which
+    /// nothing uses, is the one named.
+    ///
+    /// What would make it fail: `removable_now` offering live items, or `mark_live` not reading
+    /// the box's processes. Watched: with `.filter(|i| !i.live)` dropped from `removable_now`,
+    /// the hint named both `node_modules` first and this failed.
+    #[test]
+    fn the_first_to_go_leaves_out_what_a_process_holds_open_or_works_in() {
+        let f = crate::fleet::FakeProc::new();
+        let read = f.item("tree/web/node_modules");
+        let worked = f.item("tree/app/node_modules");
+        let cache = f.item("home/.cache/pip");
+        f.process(
+            5150,
+            "/skein/web-main/box",
+            "/usr/bin/node",
+            "/home/agent",
+            &[&format!("{read}/left-pad/index.js")],
+        );
+        f.process(5151, "/skein/web-main/box", "/usr/bin/node", &worked, &[]);
+        let item = |path: &str, shown: &str, kind: &str, mib: u64| CleanItem {
+            path: path.to_string(),
+            shown: shown.to_string(),
+            kind: kind.to_string(),
+            bytes: mib * MIB,
+            ..Default::default()
+        };
+        let mut list = CleanList {
+            at: stamp(at(0)),
+            box_root: f.box_dir.display().to_string(),
+            items: vec![
+                item(&read, "tree/web/node_modules", "build output", 900),
+                item(&worked, "tree/app/node_modules", "build output", 800),
+                item(&cache, "~/.cache/pip", "download cache", 100),
+            ],
+            repo_cache: None,
+            repo_tools: None,
+        };
+        let mut procs = Some(crate::fleet::box_processes_under(&f.proc));
+        mark_live(&mut list, "web-main", &mut procs);
+        let hint = words::clean_hint(&removable_now(Some(&list)));
+        assert!(hint.contains("The first to go is ~/.cache/pip"), "{hint}");
+        assert!(!hint.contains("node_modules"), "{hint}");
+        let by: Vec<&str> = list.items.iter().map(|i| i.held_by.as_str()).collect();
+        assert_eq!(by, ["a process (pid 5150)", "a process (pid 5151)", ""]);
+    }
+
     /// **What is in use is said with what is using it** (SKEIN-1475): the disk ask says "in use
     /// now by enclave-1f2e3d (pid 4242)", from the process `fleet::BoxProcesses::holders` found
     /// running from the item, and a process whose name is not plain characters is "a process

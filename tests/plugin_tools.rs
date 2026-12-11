@@ -1902,6 +1902,137 @@ fn a_refusal_names_the_process_that_holds_the_item() {
     assert!(target.exists(), "the target was removed while in use");
 }
 
+/// A child that holds a file under a directory open (`open`), or works in the directory (`cwd`),
+/// says `ready` once it does, and sleeps.
+const HOLD_OPEN: &str = "import os, sys, time\n\
+                         f = open(sys.argv[2], 'w') if sys.argv[1] == 'open' else None\n\
+                         if sys.argv[1] == 'cwd': os.chdir(sys.argv[2])\n\
+                         print('ready', flush=True)\n\
+                         time.sleep(60)\n";
+
+/// Start [`HOLD_OPEN`] as `how` on `path`, wait for it to say it holds it, and put it in the
+/// fake `/proc` as the real process it is: `root/proc/<pid>` is a link to `/proc/<pid>`.
+fn hold_open(b: &Box_, how: &str, path: &std::path::Path) -> Holder {
+    use std::io::BufRead;
+    let mut child = Command::new("python3")
+        .arg("-c")
+        .arg(HOLD_OPEN)
+        .arg(how)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("python3");
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(
+        line.trim(),
+        "ready",
+        "the holder never said it holds {path:?}"
+    );
+    let pid = child.id();
+    std::os::unix::fs::symlink(format!("/proc/{pid}"), b.at(&format!("root/proc/{pid}"))).unwrap();
+    Holder(child)
+}
+
+/// **A directory a process in the box holds a file in open, or works in, is refused at the call
+/// though skein's list says nothing uses it, and is removed once nothing does** (SKEIN-1736).
+/// A synapse box was offered a worktree's `node_modules` while a CI run there was reading it:
+/// skein's `live` is a tick old, and a run started since is as much in use as one skein saw.
+///
+/// Both holds are real: one child keeps a file under `tree/web/node_modules` open, another works
+/// in `tree/app/node_modules`, and the server reads them through `/proc/<pid>`, which the fake
+/// root links to the real one. The cache beside them, which neither uses, stays removable.
+///
+/// What would make it fail: the listing believing skein's `live` alone (both directories are
+/// offered and the first is removed under its reader), or a check that refuses whatever holds
+/// it (the last removal is refused too). Watched: with the recheck in `clean_rows` removed, the
+/// first assertion failed on `safe_now: true`; with `cwd` dropped from `holders`' links, the
+/// second directory was offered.
+#[test]
+fn a_directory_a_process_holds_open_or_works_in_is_refused_at_the_call() {
+    let b = Box_::new("skein-tools-it-clean-open");
+    let c = Cleanable::plant(&b);
+    b.put(
+        "fleet/web-main/tree/web/node_modules/left-pad/index.js",
+        "pad",
+    );
+    b.put(
+        "fleet/web-main/tree/app/node_modules/right-pad/index.js",
+        "pad",
+    );
+    let read = c.root.join("tree/web/node_modules").canonicalize().unwrap();
+    let worked = c.root.join("tree/app/node_modules").canonicalize().unwrap();
+    let item = |p: &std::path::Path| json!({"path": p.display().to_string(), "shown": "x", "kind": "build output", "bytes": 4096});
+    let root = c.root.canonicalize().unwrap();
+    c.listed_with(
+        &b,
+        &root,
+        (0, 0),
+        Some(stamp_ago(10)),
+        30,
+        vec![item(&read), item(&worked)],
+    );
+    let listed = fs::read_to_string(b.at("state/signals/resources.json")).unwrap();
+    assert!(
+        !listed.contains("\"live\":true"),
+        "the list must say nothing uses them: {listed}"
+    );
+    b.put("root/proc/locks", "");
+    b.in_cgroup("/skein/web-main/box");
+
+    let reader = hold_open(&b, "open", &read.join("left-pad/index.js"));
+    let worker = hold_open(&b, "cwd", &worked);
+    b.put(
+        "root/sys/fs/cgroup/skein/web-main/cgroup.procs",
+        &format!("{}\n{}\n", reader.0.id(), worker.0.id()),
+    );
+    let row = |listing: &Value, path: &std::path::Path| {
+        listing["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == path.display().to_string())
+            .cloned()
+            .unwrap_or_else(|| panic!("{path:?} not listed: {listing}"))
+    };
+    let listing = b.call("web-main", "skein_clean", json!({}));
+    for (path, pid) in [(&read, reader.0.id()), (&worked, worker.0.id())] {
+        let r = row(&listing, path);
+        assert_eq!(r["safe_now"], false, "{r}");
+        assert_eq!(
+            r["why_not"],
+            format!("python3 (pid {pid}) in this box is using it now"),
+            "{r}"
+        );
+    }
+    assert_eq!(
+        row(&listing, &root.join("home/.cache/pip"))["safe_now"],
+        true,
+        "{listing}"
+    );
+    for path in [&read, &worked] {
+        let (got, said) = clean_said(&b, &[path.display().to_string()]);
+        assert_eq!(got["error"], "not-safe-now", "{path:?}: {got}");
+        assert!(said.contains("in this box is using it now"), "{said}");
+        assert!(path.exists(), "{path:?} was removed while in use");
+    }
+
+    drop(reader);
+    drop(worker);
+    let (got, _) = clean_said(
+        &b,
+        &[read.display().to_string(), worked.display().to_string()],
+    );
+    assert_eq!(got["removed"].as_array().map(Vec::len), Some(2), "{got}");
+    assert!(
+        !read.exists() && !worked.exists(),
+        "nothing uses them now, and they were kept"
+    );
+}
+
 /// **A lock on another filesystem's file with the target's inode number is not a build in it**
 /// (SKEIN-1391): skein-mcp's recheck at the call matches `/proc/locks` by device and inode
 /// together, so the target is removed.
