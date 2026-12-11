@@ -146,7 +146,7 @@ Not on the old page but on `/next` already: the Inbox's permission prompts, rule
 ## 2. Swap mechanics
 
 **What serves what today.** `src/cockpit.rs:37`, `src/cockpit.rs:44`, `src/cockpit.rs:51` embed `index.html`, `v2.html` and
-`next.html`. `src/bin/skein-server/main.rs:478`-`src/bin/skein-server/main.rs:482` route `/`, `/v2`, `/next`, repeated at
+`next.html`. `src/bin/skein-server/main.rs:481`-`src/bin/skein-server/main.rs:485` route `/`, `/v2`, `/next`, repeated at
 `src/bin/skein-server/fenced.rs:13`-`src/bin/skein-server/fenced.rs:15`; `src/bin/skein-server/door.rs:19` opens all three to
 an unauthenticated visitor and `src/bin/skein-server/door.rs:115`-`src/bin/skein-server/door.rs:132` serve them. `cockpit/build.mjs:143` builds three
 outputs and `--check` is a gate.
@@ -154,7 +154,7 @@ outputs and `--check` is a gate.
 **What the gates will say.** Three tests make the swap more than a route change:
 
 - `every_method_this_router_registers_has_a_caller_or_a_declared_reason`
-  (`src/bin/skein-server/main.rs:1762`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1642`). Every route
+  (`src/bin/skein-server/main.rs:1765`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1645`). Every route
   only the old page calls loses its caller at the swap. The (c) and (d) rows above name them.
 - The bundle stays scanned, so a `cockpit/src` module only the old page uses keeps its routes
   looking called. By the exports each page names, these are old-page only: `announce`, `away`,
@@ -216,7 +216,7 @@ lane merges them rather than keeping two.
    with the line "cut with the old page, SKEIN-<item>"; nothing server-side is deleted here, so
    the commit stays reviewable.
 5. *Server cuts*, parallel after the swap: each deletes its routes, handlers, modules and tests,
-   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1844`) fails on a `declared`
+   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1847`) fails on a `declared`
    line whose route is gone, so a cut cannot leave one behind.
 
 `src/web/next/` keeps its name; renaming it would touch every citation of it for nothing.
