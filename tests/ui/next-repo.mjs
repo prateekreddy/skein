@@ -60,8 +60,8 @@
 //   carry to the machine it left, …" (and the chained checks after it).
 // - repo.js showing the code typed back as the answer: "a repo moving away records the arrival only
 //   with the import's code, and answers the code that starts it there".
-// - repo.js sending the target's answer to `record-arrival`: "the answer carried back starts the
-//   repo moved here".
+// - repo.js sending the target's answer to `record-arrival` (as its route picked by a variable, before
+//   each route was written whole at its call): "the answer carried back starts the repo moved here".
 // - repo.js drawing Remove for a moved repo: "a repo moved away says what the copy here takes on
 //   disk, and offers no Remove or Unarchive"; its disk line in bytes, not the server's words: the same.
 // - the move dialog's typed-name handler arming on any text: "Bring it back here warns … unless the

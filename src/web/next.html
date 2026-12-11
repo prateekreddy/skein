@@ -2785,14 +2785,14 @@ async function repoMoveCode() {
   const code = repoMv.code.trim();
   if (!mv || repoMv.busy) return;
   if (!code) { repoMv.said = { text: "Type the code first.", tone: "bad" }; renderRepo(); return; }
-  const route = mv.kind === "arrival" ? "finish-arrival" : "record-arrival";
   repoMv.busy = true; repoMv.said = null;
   renderRepo();
   let d;
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/${route}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
-    });
+    // Each route written whole where it is called, so the route gate reads which one is asked.
+    const r = mv.kind === "arrival"
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/finish-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/record-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
     d = await r.json();
   } catch (e) {
@@ -2860,9 +2860,10 @@ async function repoMoveBoxGo() {
   renderRepoMoveBox();
   let d;
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/${del ? "delete-copy" : "bring-back"}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: repoMv.typed.trim() }),
-    });
+    const name = repoMv.typed.trim();
+    const r = del
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
     d = await r.json().catch(() => ({}));
   } catch (e) {
