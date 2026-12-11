@@ -142,11 +142,12 @@ function updVersionsHtml() {
   return html + `</div>`;
 }
 
-// Read a refusal's text: the version routes answer a refusal as plain text with a 409.
-async function updSend(url, body) {
+// Read a refusal's text: the version routes answer a refusal as plain text with a 409. The method
+// is written at each call, as the other pages' helpers do, so the route gate reads what is sent.
+async function updSend(url, { method, body }) {
   let r;
   try {
-    r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch { throw new Error("the host is not answering"); }
   if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 300));
   return r.json();
@@ -157,10 +158,10 @@ async function updVersionPress(act, a) {
   drawUpdate();
   try {
     if (act === "rollout") {
-      await updSend("/api/fleet/versions/rollout", { component: a.c, entry: a.e });
+      await updSend("/api/fleet/versions/rollout", { method: "POST", body: { component: a.c, entry: a.e } });
       UPD.said = { tone: "ok", text: UPD_WORDS.rolled(a.e) };
     } else {
-      const d = await updSend("/api/fleet/versions/clean", { kind: a.k, names: [a.e] });
+      const d = await updSend("/api/fleet/versions/clean", { method: "POST", body: { kind: a.k, names: [a.e] } });
       UPD.said = { tone: "ok", text: UPD_WORDS.removed(a.e, updMb(d && d.freed)) };
     }
   } catch (e) {
@@ -177,7 +178,7 @@ async function pressUpdateSkein() {
   UPD.saw = ""; UPD.logAt = 0; UPD.ended = ""; UPD.quiet = 0; UPD.starting = true;
   drawUpdate();
   let r;
-  try { r = await updSend("/api/update/start"); } catch (e) { r = { ok: false, error: e.message }; }
+  try { r = await updSend("/api/update/start", { method: "POST" }); } catch (e) { r = { ok: false, error: e.message }; }
   UPD.starting = false;
   if (!r.ok) { notice(UPD_WORDS.startFailed(r.error || "no reason given"), "warn"); drawUpdate(); return; }
   if (UPD.state) UPD.state.running = true;
@@ -248,7 +249,7 @@ async function pressCancelUpdate() {
   const b = updEl.querySelector("#updcancel");
   if (b) { b.disabled = true; b.textContent = UPD_WORDS.cancelling; }
   let r;
-  try { r = await updSend("/api/update/cancel", { run: UPD.run }); } catch (e) { r = { ok: false, error: e.message }; }
+  try { r = await updSend("/api/update/cancel", { method: "POST", body: { run: UPD.run } }); } catch (e) { r = { ok: false, error: e.message }; }
   if (!r.ok) {
     UPD.cancelling = false;
     notice(UPD_WORDS.cancelFailed(r.error || "no reason given"), "warn");
@@ -266,7 +267,7 @@ async function pressRestartBuild() {
   UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
   drawUpdate();
   let r;
-  try { r = await updSend("/api/update/restart"); } catch (e) { r = { ok: false, error: e.message }; }
+  try { r = await updSend("/api/update/restart", { method: "POST" }); } catch (e) { r = { ok: false, error: e.message }; }
   if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
   UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
   drawUpdate();

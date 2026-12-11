@@ -1998,7 +1998,7 @@ mod tests {
         )
         .expect_err("a repo has no runtime of its own to set");
         assert!(
-            why.contains("Default agent") && why.contains("--agent <runtime>"),
+            why.contains("default agent") && why.contains("--agent <runtime>"),
             "{why}"
         );
         let _ = std::fs::remove_dir_all(&home);
