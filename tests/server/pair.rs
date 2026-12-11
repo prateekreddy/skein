@@ -433,8 +433,17 @@ fn paired_machines_pin_each_others_certificate() {
 fn forward(local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let stop = std::sync::Arc::new(AtomicBool::new(false));
-    let listener = std::net::TcpListener::bind(("127.0.0.1", local))
-        .unwrap_or_else(|e| panic!("the stand-in tunnel could not hold 127.0.0.1:{local}: {e}"));
+    // A forward just stopped lets go of the port within one turn of its loop.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let listener = loop {
+        match std::net::TcpListener::bind(("127.0.0.1", local)) {
+            Ok(l) => break l,
+            Err(e) if Instant::now() > deadline => {
+                panic!("the stand-in tunnel could not hold 127.0.0.1:{local}: {e}")
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
     listener.set_nonblocking(true).unwrap();
     let flag = stop.clone();
     std::thread::spawn(move || {
@@ -551,6 +560,25 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     };
     assert_eq!(rows[0]["up"], false, "{rows}");
     assert_eq!(rows[0]["tunnel"]["command"], line.as_str());
+
+    // Something else answers at the tunnel's near end: mini-01's records and pair secret, with a
+    // certificate of its own. The pin refuses it through the tunnel as it would at an address.
+    let fake_mini = impostor_of(&mini_home, "ssh-fake-mini");
+    let _fake = machine(&fake_mini, "mini-01", Some("127.0.0.1:0"));
+    let _wrong = forward(local, machine_port(&fake_mini));
+    let (_, rows) = http_get(&max, "/api/machine/tunnels");
+    let rows = json_body(&rows);
+    assert_eq!(
+        rows[0]["up"], false,
+        "a certificate mini-01 never paired with read as its tunnel: {rows}"
+    );
+    assert!(
+        rows[0]["said"]
+            .as_str()
+            .unwrap_or("")
+            .contains("different certificate"),
+        "{rows}"
+    );
 }
 
 /// **A warden that keeps the tunnel is asked first, and the pairing then runs through it with
