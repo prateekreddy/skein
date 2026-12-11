@@ -157,7 +157,9 @@ function openSettings(pane = "repos") {
   // Synchronously, from the report the board poll already has. The fetch below re-applies it, but
   // it lands after the dialog is open — and "after the dialog is open" is precisely the window in
   // which a rebuild button that had not yet been hidden would be clickable.
-  Promise.all([loadRuntimes(), loadSettings(), loadRepos(), loadSync()]).then(() => {
+  // The stored tokens are among what is waited for (SKEIN-1783): their answer unfolds the fold that
+  // holds them, and landing after the dialog opened it undid a fold someone had just pressed.
+  Promise.all([loadRuntimes(), loadSettings(), loadRepos(), loadSync(), loadGitCreds()]).then(() => {
     if (ticket !== settingsTicket) return;
     document.getElementById("set-agent").value = settings.default_agent || "";
     document.getElementById("set-fleetmem").value = settings.fleet_memory || "";
@@ -197,9 +199,8 @@ function openSettings(pane = "repos") {
       note.className = "set-note" + (/^on —/.test(h.ai.detail) ? " ready" : /^on,/.test(h.ai.detail) ? " gap" : "");
     }).catch(() => {});
     // Credentials come from their own endpoint, never from the settings payload — a token has no
-    // business in a document the page reads back. This also paints the repo cards' token rows, so
-    // it runs before the render below rather than racing it.
-    loadGitCreds();
+    // business in a document the page reads back. `loadGitCreds`, waited for above, also paints the
+    // repo cards' token rows, so it ran before the render below rather than racing it.
     renderSync(); renderRepoList(); renderKeys(); markDirty(false); setPane(pane);
     settingsModal().classList.add("open");
     settingsModal().querySelector(".set-navi.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });

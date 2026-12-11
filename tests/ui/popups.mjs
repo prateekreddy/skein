@@ -840,11 +840,26 @@ await check("Enter on Settings' Cancel cancels, and saves nothing", async () => 
   await page.waitForTimeout(200);
   if (settingsPosts.length || (await storedAppId()) !== "") throw new Error(`saves ${settingsPosts.length}`);
 });
+// The stored tokens are held back a second and a half, as a loaded box once did by accident
+// (SKEIN-1783): their answer unfolds the fold that holds them, and it must not land on a dialog
+// someone is already using, undoing the fold they just pressed.
 await check("Enter on a summary in Settings unfolds it, and saves nothing", async () => {
+  let answered = false;
+  const holdTokens = async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const answer = await route.fetch();
+    await new Promise(r => setTimeout(r, 1500));
+    await route.fulfill({ response: answer });
+    answered = true;
+  };
+  await page.route("**/api/fleet/git-grants", holdTokens);
   await editSettings("4242");
   const was = await page.evaluate(() => document.getElementById("set-gitalt").open);
   await page.locator("#set-gitalt > summary").focus();
   await page.keyboard.press("Enter");
+  for (const end = Date.now() + 8000; !answered && Date.now() < end;) await page.waitForTimeout(100);
+  await page.unroute("**/api/fleet/git-grants", holdTokens);
+  if (!answered) throw new Error("the stored tokens were never answered");
   await page.waitForTimeout(200);
   const now = await page.evaluate(() => document.getElementById("set-gitalt").open);
   if (now === was || settingsPosts.length || !(await isOpen("settings"))) {
