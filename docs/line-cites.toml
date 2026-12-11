@@ -505,7 +505,7 @@ line = "println!(\" {DIM}Settings → GitHub & keys: a GitHub App, or a write to
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1152"]
-line = "false => println!("
+historical = "the survey records the doctor's ssh-agent line as it read on 2026-09-09. SKEIN-1671 deleted it, because skein speaks only HTTPS to git hosts and nothing reads the agent any more, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1168"]
@@ -1108,11 +1108,11 @@ line = "\"skein: could not point dockerd at the workload cgroup ({e}); container
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/hosts.rs:74"]
-line = "eprintln!(\"skein: could not pin SSH host keys in {sandbox} ({e}); a box cloning over SSH will fail host key verification\");"
+historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1671 deleted src/fleet/hosts.rs, because skein speaks only HTTPS to git hosts and pins no SSH host key, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/hosts.rs:91"]
-line = "eprintln!(\"skein: could not pin SSH host keys in {name} ({e}); pushing over SSH from it will fail host key verification\");"
+historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1671 deleted src/fleet/hosts.rs, because skein speaks only HTTPS to git hosts and pins no SSH host key, so there is no line left to re-point it at. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/install.rs:245"]

@@ -278,7 +278,8 @@ is accepted under [the model above](#what-skein-does-not-defend-against).
   path on the sandbox's filesystem existed, and what it was, to anyone holding the API token. That
   covered the fleet root, `.skein/private/` and `/etc`. Its last caller, the SSH key field, named a
   key on the host that skein in the fleet cannot read. The field, the route, the `ssh_key` setting
-  and `$SKEIN_SSH_KEY` were all deleted, and Settings now says to run `ssh-add` on the host. Test
+  and `$SKEIN_SSH_KEY` were all deleted; the Settings sentence about `ssh-add` that replaced them
+  went when skein stopped speaking SSH to git hosts (SKEIN-1671). Test
   `server_serves_ui_vendor_and_guards_routes` (`tests/server/routes.rs`) asserts that the route answers like a
   path that never existed.
 * **SKEIN-831**: a fleet that was serving before the socket move keeps the cockpit's tmux socket at

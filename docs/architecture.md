@@ -486,9 +486,9 @@ names a corpse while the box runs happily.
 clones its checkout from the mirror onto VM-local disk. An earlier revision of this section said the
 opposite of that first sentence — *"a local filesystem path is a valid remote, so a repo with no
 server anywhere still works: skein fetches from your path"* — which is a fact about git and not one
-about skein. `registrable_source` (`src/repos/source.rs:28`) requires a scheme and accepts `https://`,
-`http://`, `ssh://` and `git@host:` only; `add_repo` refuses everything else before it clones
-anything (`src/repos/add.rs:106`).
+about skein. `registrable_source` (`src/repos/source.rs`) requires a scheme and accepts `https://`
+and `http://` only, an SSH address included since skein speaks only HTTPS to git hosts
+(`docs/decisions/https-only.md`); `add_repo` refuses everything else before it clones anything.
 
 What is lost, precisely: **a repo with no server anywhere cannot be registered at all**, and with it
 goes the visibility of uncommitted work that adopting a checkout in place used to give. You commit
@@ -1881,12 +1881,10 @@ create`'s doing, from the host into the **sandbox**, so `$SSH_AUTH_SOCK` inside 
 whether skein is beside it or outside it. The launcher's cover above is unaffected — it acts on the
 socket, which is in the same place — and every box gets it (§9.6).
 
-What does not travel is the key *file*. `~/.ssh/id_ed25519` names a path on the host, and the sandbox
-has its own `~`, so skein cannot load it from inside, and it no longer takes a key path at all
-(SKEIN-947). Settings says to run `ssh-add` on the host, the one command that works, where the key
-already is. A key-path setting sent somebody to fix a setting instead. Nothing is lost: skein never
-handles the key on a host either, only the agent socket is forwarded, and a host `ssh-add` reaches an
-in-fleet deployment exactly as it reaches a host-driven one.
+And skein does not use it. It took no key path since SKEIN-947, no box reaches the agent since
+SKEIN-1643, and since SKEIN-1671 skein's own git does not either: skein speaks only HTTPS to git
+hosts (`docs/decisions/https-only.md`), so the forward is something the launcher covers, not
+something skein reads.
 
 Corrected from an earlier draft: the cgroup control plane is **not** box-writable. Every cgroup write
 in the launcher goes through `sudo` before `bwrap`, and the source is explicit that a write from
