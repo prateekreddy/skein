@@ -383,15 +383,19 @@ console.log("\nadding the first repo");
 // the same dialog, and `next-firstrun.mjs` presses that one. Reaching it through the walk would mean
 // a real agent login, which a test must not make.
 const dialog = page.locator("#addrepo");
+// Closed whether or not a check before this one left it open, so one failing check does not take
+// every check after it down with it.
+const closeDialog = async () => {
+  if (await dialog.evaluate(el => el.hidden).catch(() => true)) return;
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.getElementById("addrepo").hidden, null, { timeout: 3000 }).catch(() => {});
+};
 const openPaste = async () => {
+  await closeDialog();
   await page.locator("#addrepobtn").click();
   await mustSee("#addrepo .arcard", "the add-repo dialog");
   await dialog.locator('[data-armode="paste"]').first().click();
   await mustSee("#arpaste", "the add-repo URL field");
-};
-const closeDialog = async () => {
-  await page.keyboard.press("Escape");
-  await page.waitForFunction(() => document.getElementById("addrepo").hidden);
 };
 
 // "How do you even create a box without a repo?" — on the current cockpit, by pressing Enter in the
@@ -413,7 +417,6 @@ await check("with no repository, nothing starts a box", async () => {
   const posted = sent.slice(before).filter(s => /^POST \/api\/(repos|boxes\/)/.test(s));
   if (posted.length) throw new Error(`Enter sent ${JSON.stringify(posted)} with no repo to add`);
   if (await dialog.evaluate(el => el.hidden)) throw new Error("the dialog closed as if the add had been accepted");
-  await closeDialog();
 });
 
 // **The dialog must not offer what the server refuses** (SKEIN-588). `repos::add_repo` takes a
@@ -442,7 +445,6 @@ await check("the URL field offers a git URL and only a git URL", async () => {
   const said = ((await page.textContent("#arpasteprob").catch(() => "")) || "").trim();
   if (!/git URL/.test(said)) throw new Error(`a pasted path is not refused as a path: "${said}"`);
   if (!(await page.$eval("#argo", el => el.disabled))) throw new Error("Add is live for a path the add will refuse");
-  await closeDialog();
 });
 
 // **A green "found: folder" is the same offer in a different grammar** (SKEIN-806), so the URL
@@ -460,6 +462,7 @@ await check("there is no path probe for the field to ask", async () => {
 // `skein add --store` went with the owner's product review (SKEIN-1607). Read in every way the
 // dialog adds a repo, since each draws its own fields.
 await check("the add-repo dialog offers no shared-data folder, and no removed command for one", async () => {
+  await closeDialog();
   await page.locator("#addrepobtn").click();
   await mustSee("#addrepo .arcard", "the add-repo dialog");
   for (const mode of ["github", "create", "paste", "local"]) {
@@ -472,7 +475,6 @@ await check("the add-repo dialog offers no shared-data folder, and no removed co
     if (/shared[- ]data folder|--store/i.test(text))
       throw new Error(`the dialog offers a shared-data folder or \`skein add --store\` in ${mode}: "${text.trim().slice(0, 240)}"`);
   }
-  await closeDialog();
 });
 
 // What a new person does: paste a URL, name the first box, and press the one button, which adds the
