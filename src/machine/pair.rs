@@ -1343,7 +1343,7 @@ mod tests {
             let offered = offer(&mini, "127.0.0.1", at).unwrap();
             let joiner = here(&a, fleet, name);
             let (asked, _) = asked_for(&joiner, &offered.code_for_the_page());
-            answer(&mini, &asked, at + 1).unwrap();
+            answer(&mini, &asked, &seen(), at + 1).unwrap();
         }
         // A file beside `pair/` that a fleet id spelled as a path would name.
         std::fs::write(dir(&a).join("keep"), "x").unwrap();
