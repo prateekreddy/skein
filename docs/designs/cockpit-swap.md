@@ -186,7 +186,7 @@ swap rewrites them as "at `53e4d198`" or drops them [U: how `tools/prose-check.p
 citation to a deleted file].
 
 **Browser and node suites.** `NODE_SUITES` and `BROWSER_SUITES` in `tests/browser_suites.rs` list them, and
-`tests/browser_suites.rs:829` requires every suite in `tests/ui/` to be in one list.
+`tests/browser_suites.rs:839` requires every suite in `tests/ui/` to be in one list.
 
 | Fate | Suites |
 |---|---|

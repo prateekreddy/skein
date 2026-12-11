@@ -38,6 +38,7 @@
 ".claude/settings.local.json" = "somebody else's: a box's own settings file, named as where the kit puts skein's subagent cache default; the kit writes it in each box's checkout at runtime and `.gitignore` keeps it out of this tree (SKEIN-1048, SKEIN-1218)."
 
 ["docs/parity.md"]
+"tests/ui/review.mjs" = "past tense: the review pane's suite, deleted with the review queue (SKEIN-1735); the row records what that pane did and how it was checked."
 "src/review/summary.rs" = "past tense: where the summary type lived when this cut was made; the review engine has since been removed."
 "src/fleet-agent.py" = "past tense: the sentence says this file is deleted (SKEIN-573) and lists what went with it."
 
@@ -75,3 +76,7 @@
 "src/owed.rs" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."
 "docs/pr-review.md" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."
 "docs/pr-workflow.md" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."
+
+["docs/designs/cockpit-swap.md"]
+"tests/queue_field_readers.rs" = "past tense: the gate that held every PR-queue field to a reader, deleted with the review queue (SKEIN-1735); the design names it as one of the steps it went in."
+"tests/review_queue.rs" = "past tense: step 18 lists what the review queue's cut deleted, this test among it (SKEIN-1735)."
