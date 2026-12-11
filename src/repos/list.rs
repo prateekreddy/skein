@@ -7,7 +7,13 @@ use super::*;
 /// 1s micro-cache over `repos.json`: a single `load_views` pass consults the repo list dozens of
 /// times per box (store_for_box, turn_state, current_task, …) and each SSE tick repeats that
 /// per open browser tab — hundreds of disk reads every 2s on a busy fleet, all returning the same
-/// bytes. Cleared by `save_repos` so a mutation is visible immediately.
+/// bytes. A write puts its own list in it ([`write_repos`]), so a mutation is visible immediately.
+///
+/// **A miss reads the file with this lock held, and a write writes with it held** (SKEIN-1774).
+/// When the write emptied the cache before writing and a miss stored what it read after reading,
+/// a reader between the two, a cockpit's tick, read the old file and cached it for a second, and
+/// a page that read the list once after its own write drew the state from before it. The repo
+/// page's moved repo stayed "moved to" after Bring it back here, in 3 of 7 browser runs.
 pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<Repo>)>> =
     std::sync::Mutex::new(None);
 
@@ -16,8 +22,8 @@ pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<
 pub fn load_repos() -> Vec<Repo> {
     // cfg!(test): unit tests point $SKEIN_HOME at per-test temp dirs and run in parallel — a
     // process-wide cache would leak one test's repo list into the next. Prod (server/CLI) keeps it.
+    let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if !cfg!(test) {
-        let cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, repos)) = cache.as_ref() {
             if at.elapsed() < Duration::from_secs(1) {
                 return repos.clone();
@@ -25,8 +31,7 @@ pub fn load_repos() -> Vec<Repo> {
         }
     }
     let repos = read_repos_uncached();
-    *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((std::time::Instant::now(), repos.clone()));
+    *cache = Some((std::time::Instant::now(), repos.clone()));
     repos
 }
 
@@ -117,12 +122,18 @@ fn repos_lock() -> std::path::PathBuf {
 }
 
 /// Write the repo list with the lock **already held**. Never call this without it.
+///
+/// The micro-cache is held for the write and left holding what was written, so no reader can cache
+/// the file from before it (see [`REPOS_CACHE`]). A write that fails leaves it empty.
 fn write_repos(repos: &[Repo]) -> Result<(), String> {
-    *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None; // mutation → drop the micro-cache
+    let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = None;
     let home = skein_home();
     fs::create_dir_all(&home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
     let bytes = serde_json::to_vec_pretty(repos).map_err(|e| e.to_string())?;
-    write_atomic(&repos_json(), &home, &bytes)
+    write_atomic(&repos_json(), &home, &bytes)?;
+    *cache = Some((std::time::Instant::now(), repos.to_vec()));
+    Ok(())
 }
 
 /// Change the repo list: read, apply, write — all under one lock.
