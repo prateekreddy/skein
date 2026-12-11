@@ -100,9 +100,9 @@ WRITERS = {
         "a restored file made private until its recorded mode is applied. A backup carries no "
         "credentials, so this is not a credential writer",
     ),
-    "src/volume/send.rs::migrate_send": (
+    "src/volume/send.rs::write_bundle": (
         1,
-        "the backup file itself. It holds conversations and .env files, so it is private, but it "
+        "the backup file itself, a whole skein's or one repo's (SKEIN-1746). It holds conversations and .env files, so it is private, but it "
         "never holds a credential and must stream, which crate::secret's whole-value write cannot",
     ),
     "src/fleet/login.rs::<const>": (

@@ -86,7 +86,7 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:741`). Its
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:891`). Its
 units already fall along repo lines: one per repo directory (`src/volume/send.rs:252`), one per
 box (`src/volume/send.rs:270`), and the transcripts of each box (`src/volume/send.rs:217`). A repo's
 send takes:
@@ -106,7 +106,7 @@ state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs:122`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
-refuses the whole send, as today (`src/volume/send.rs:790`). Placement records are not carried
+refuses the whole send, as today (`src/volume/send.rs:782`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
 
@@ -123,7 +123,7 @@ last whole unit. To a file it is written and then sealed (`src/volume/seal.rs:1`
 
 `skein migrate receive` restores a whole skein into an **empty** directory, a unit at a time, each
 staged, checked by hash and moved into place, with a receipt so a rerun continues
-(`src/volume/receive.rs:306`). An import reuses that unit loop and its receipt, and differs in
+(`src/volume/receive.rs:364`). An import reuses that unit loop and its receipt, and differs in
 where things land:
 
 - each unit is staged on the disk it lands on, so placing it is a rename: a repo's directory on
@@ -132,7 +132,7 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:703`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:705`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:703`), asked only when two
@@ -141,7 +141,7 @@ where things land:
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
 (`src/fleet/paths.rs:107`), and the fleet root is `/boxes` on every install **[U]**: it is read from
 the environment (`src/util.rs:66`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
-another directory cannot promise it (`src/volume/receive.rs:374`).
+another directory cannot promise it (`src/volume/receive.rs:445`).
 
 **Architecture.** When the target's architecture differs, build output and caches are left out at
 the source, and the dialog says so before you press. By file the source cannot know the target, so
