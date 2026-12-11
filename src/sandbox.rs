@@ -1367,6 +1367,41 @@ pub fn restart_box(name: &str, branch: Option<&str>) -> Result<(), String> {
     })
 }
 
+/// **Start a repo moved here, given the machine it left's answer** (`docs/designs/move-a-repo.md`
+/// §6): [`crate::repos::finish_arrival`], each box it names started as `skein start` starts one,
+/// a manual box on its recorded branch. One function for `skein unarchive <id> --arrived <code>`
+/// and the repo page's field, so the two start the same boxes the same way.
+pub fn start_arrived_repo(id: &str, code: &str) -> Result<crate::repos::Arrived, String> {
+    crate::repos::finish_arrival(id, code, |name| {
+        let (repo, branch) = start_target(name, None)?;
+        crate::fleet::start_box(
+            name,
+            &repo,
+            &branch,
+            "exec bash -l",
+            crate::place::Purpose::Manual,
+        )
+    })
+}
+
+/// **Delete the copy a move left here** (design, "On the source, afterwards"):
+/// [`crate::repos::delete_copy`] over `boxes`, the repo's boxes on this fleet
+/// (`volume::repo_boxes`), each deleted as a box's own Delete deletes it ([`destroy_box`]). A box
+/// never placed here has nothing in the sandbox to tear down, and its files go with the rest of the
+/// copy. One function for `skein delete-copy` and the repo page's Delete the copy here.
+pub fn delete_copy_left_behind(
+    id: &str,
+    boxes: &[String],
+    typed: Option<&str>,
+) -> Result<crate::repos::DeletedCopy, String> {
+    crate::repos::delete_copy(id, boxes, typed, |name| {
+        if shared_record(name).is_none() {
+            return Ok(None);
+        }
+        destroy_box(name)
+    })
+}
+
 /// Restart a box's agent onto whatever CLI the sandbox now has, and **reopen its conversation
 /// without sending it anything** — the Update pane's per-box press (SKEIN-1071).
 ///

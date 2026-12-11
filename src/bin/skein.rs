@@ -565,10 +565,7 @@ fn cmd_repo_arrived(id: &str, code: &str) -> Result<(), String> {
 /// `skein unarchive <repo> --arrived <code>`: start a repo moved here once the machine it left has
 /// recorded it, and the boxes that were running there.
 fn cmd_finish_arrival(id: &str, code: &str) -> Result<(), String> {
-    let arrived = skein::repos::finish_arrival(id, code, |name| {
-        eprintln!("{DIM}skein:{RESET} starting {name}…");
-        bring_up(name, &[], Bring::Start).map(|_| ())
-    })?;
+    let arrived = skein::sandbox::start_arrived_repo(id, code)?;
     let started = match arrived.started.len() {
         0 => String::new(),
         n => format!(", {n} box{} started", if n == 1 { "" } else { "es" }),
@@ -593,15 +590,7 @@ fn cmd_bring_back(id: &str, confirm: Option<&str>) -> Result<(), String> {
 /// delete it when the repo's name is given again.
 fn cmd_delete_copy(id: &str, confirm: Option<&str>) -> Result<(), String> {
     let boxes = skein::volume::repo_boxes(id);
-    let deleted = skein::repos::delete_copy(id, &boxes, confirm, |name| {
-        // A box never placed here has nothing in the sandbox to tear down; its files go with the
-        // rest of the copy.
-        if skein::place::shared_record(name).is_none() {
-            return Ok(None);
-        }
-        eprintln!("{DIM}skein:{RESET} deleting {name}…");
-        skein::sandbox::destroy_box(name)
-    })?;
+    let deleted = skein::sandbox::delete_copy_left_behind(id, &boxes, confirm)?;
     println!(
         "{BOLD}deleted{RESET} the copy of {CYAN}{id}{RESET} left here: {} path(s)",
         deleted.removed.len()

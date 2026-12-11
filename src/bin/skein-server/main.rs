@@ -504,6 +504,13 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
         .route("/api/repos/:id/archive", post(api_archive_repo))
+        // A repo moved to another machine, and one moved here (SKEIN-1774): the two codes, and
+        // the copy left behind brought back or deleted, through the functions the commands use.
+        .route("/api/repos/:id/record-arrival", post(api_record_arrival))
+        .route("/api/repos/:id/finish-arrival", post(api_finish_arrival))
+        .route("/api/repos/:id/copy-left-behind", get(api_copy_left_behind))
+        .route("/api/repos/:id/bring-back", post(api_bring_back))
+        .route("/api/repos/:id/delete-copy", post(api_delete_copy))
         .route(
             "/api/github/repos",
             get(api_identity_repos).post(api_create_github_repo),

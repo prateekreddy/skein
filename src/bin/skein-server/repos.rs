@@ -113,6 +113,16 @@ pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
                 let mut value = serde_json::to_value(&r).unwrap_or_else(|_| serde_json::json!({}));
                 if let Some(fields) = value.as_object_mut() {
                     fields.insert("slug".into(), serde_json::Value::String(slug));
+                    // A move's two halves in the words and the code the page shows, from the
+                    // functions the command line says them with, so the page has no copy of either.
+                    if let Some(gone) = &r.moving {
+                        let to = skein::repos::move_to_text(&gone.to);
+                        fields.insert("moved_to".into(), serde_json::Value::String(to));
+                    }
+                    if let Some(arrival) = &r.arrival {
+                        let code = skein::repos::arrival_code(&arrival.bundle);
+                        fields.insert("arrival_code".into(), serde_json::Value::String(code));
+                    }
                 }
                 value
             })
@@ -464,6 +474,96 @@ pub(super) async fn api_archive_repo(
 #[derive(Deserialize)]
 pub(super) struct ArchiveReq {
     archived: bool,
+}
+
+/// What a move's routes are given: the code carried from the other machine, or the repo's name
+/// typed again. Absent is empty, which each function refuses in its own words.
+#[derive(Deserialize, Default)]
+pub(super) struct MovedReq {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// A move's answer: the value, or the function's reason as a 400.
+async fn moved_answer<T: serde::Serialize + Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Response {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// On the machine a repo was moved from, record that it arrived (`docs/designs/move-a-repo.md`
+/// §6), given `{"code"}`, the code the import there ended with: [`skein::repos::confirm_arrival`],
+/// as `skein repo-arrived` does. Answers `{"answer"}`, the code that starts it there.
+pub(super) async fn api_record_arrival(
+    Path(id): Path<String>,
+    Json(req): Json<MovedReq>,
+) -> Response {
+    moved_answer(move || {
+        skein::repos::confirm_arrival(&id, &req.code)
+            .map(|answer| serde_json::json!({ "answer": answer }))
+    })
+    .await
+}
+
+/// On the machine a repo was moved to, start it, given `{"code"}`, the machine it left's answer:
+/// [`skein::sandbox::start_arrived_repo`], as `skein unarchive <id> --arrived` does. Answers
+/// `{repo, started, warnings}`.
+pub(super) async fn api_finish_arrival(
+    Path(id): Path<String>,
+    Json(req): Json<MovedReq>,
+) -> Response {
+    moved_answer(move || skein::sandbox::start_arrived_repo(&id, &req.code)).await
+}
+
+/// What deleting the copy a move left here removes: [`skein::repos::copy_left_behind`] over the
+/// boxes `skein delete-copy` lists ([`skein::volume::repo_boxes`]), as
+/// `{"paths": [{path, bytes, size}], "bytes", "size"}`, each size in the words the command line
+/// lists it in ([`skein::repos::sized`]). Refused for a repo whose move has not arrived.
+pub(super) async fn api_copy_left_behind(Path(id): Path<String>) -> Response {
+    moved_answer(move || {
+        let listed = skein::repos::copy_left_behind(&id, &skein::volume::repo_boxes(&id))?;
+        let total: u64 = listed.iter().map(|(_, bytes)| bytes).sum();
+        let paths: Vec<serde_json::Value> = listed
+            .iter()
+            .map(|(path, bytes)| {
+                serde_json::json!({
+                    "path": path.display().to_string(),
+                    "bytes": bytes,
+                    "size": skein::repos::sized(*bytes),
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "paths": paths,
+            "bytes": total,
+            "size": skein::repos::sized(total),
+        }))
+    })
+    .await
+}
+
+/// Bring back the copy a move left here, given `{"name"}`, the repo's id typed again after the
+/// warning that both machines will work on it: [`skein::repos::bring_back`], as `skein bring-back
+/// <id> --confirm <id>` does. Answers the repo's record.
+pub(super) async fn api_bring_back(Path(id): Path<String>, Json(req): Json<MovedReq>) -> Response {
+    moved_answer(move || skein::repos::bring_back(&id, Some(&req.name))).await
+}
+
+/// Delete the copy a move left here, given `{"name"}`, the repo's id typed again after the list
+/// of what goes: [`skein::sandbox::delete_copy_left_behind`] over [`skein::volume::repo_boxes`], as
+/// `skein delete-copy <id> --confirm <id>` does. Answers `{repo, removed, warnings}`.
+pub(super) async fn api_delete_copy(Path(id): Path<String>, Json(req): Json<MovedReq>) -> Response {
+    moved_answer(move || {
+        let boxes = skein::volume::repo_boxes(&id);
+        skein::sandbox::delete_copy_left_behind(&id, &boxes, Some(&req.name))
+    })
+    .await
 }
 
 /// The repositories a GitHub identity can reach, for the add dialog's list (SKEIN-1603):

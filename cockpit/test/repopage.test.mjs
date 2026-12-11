@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoRemoval, repoRemoveArmed, repoStillOld,
+  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoRemoval, repoRemoveArmed, repoStillOld,
 } from "../src/repopage.mjs";
 
 const fns = { groupOf, labelOf, railDot };
@@ -125,4 +125,51 @@ test("a repo that lives only on this machine says what each identity choice give
   assert.deepEqual(gone.choices.at(-1), { id: "old", label: "old (no longer one of yours)" });
   assert.match(gone.says, /no longer has old/);
   assert.ok(REPO_SETTING_WHEN.local_identity);
+});
+
+// Broken by: the day read in another order or off by a month, or an unreadable one said as a day.
+test("a move's day reads as the day and the month's name", () => {
+  assert.equal(repoMoveDay("2026-12-11T10:00:00Z"), " on 11 Dec");
+  assert.equal(repoMoveDay("2026-01-03T00:00:00Z"), " on 3 Jan");
+  assert.equal(repoMoveDay(""), "");
+  assert.equal(repoMoveDay("2026-13-01"), "");
+});
+
+// Broken by: a repo in no move read as one; the arrival not carrying the server's code or the
+// boxes it starts; a move not arrived offering Bring it back or Delete; an arrived one without the
+// warning that both machines would work on it, or without the commands that do the same.
+test("a repo in a move reads as waiting here, moving, or moved, each with what it offers", () => {
+  assert.equal(repoMove({ id: "acme" }), null);
+  assert.equal(repoMove(null), null);
+
+  const here = repoMove({ id: "acme", archived: true, arrival: { bundle: "0123456789abcdef99", start: ["acme-one"] }, arrival_code: "0123456789abcdef" });
+  assert.equal(here.kind, "arrival");
+  assert.equal(here.code, "0123456789abcdef");
+  assert.equal(here.command, "skein repo-arrived acme 0123456789abcdef");
+  assert.match(here.startsSays, /starts acme-one, which was running there/);
+  assert.match(repoMove({ id: "acme", arrival: { bundle: "x" }, arrival_code: "x" }).startsSays, /starts none/);
+
+  const moving = { to: { machine: "mac-studio" }, at: "2026-12-11T10:00:00Z", bundle: "b", arrived: false };
+  const going = repoMove({ id: "acme", archived: true, moving, moved_to: "mac-studio" });
+  assert.equal(going.kind, "moving");
+  assert.ok(!going.back && !going.del);
+  assert.match(going.says, /moving to mac-studio on 11 Dec/);
+
+  const gone = repoMove({ id: "acme", archived: true, moving: { ...moving, arrived: true }, moved_to: "mac-studio" });
+  assert.equal(gone.kind, "moved");
+  assert.equal(gone.title, "Moved to mac-studio on 11 Dec");
+  assert.match(gone.back.says, /^skein cannot see mac-studio\. If acme runs there, both machines will work on it\./);
+  assert.equal(gone.back.command, "skein bring-back acme --confirm acme");
+  assert.equal(gone.del.command, "skein delete-copy acme --confirm acme");
+  assert.equal(gone.del.kept, "acme on mac-studio is not touched.");
+
+  const byFile = repoMove({ id: "acme", moving: { to: { file: "/tmp/acme.skein" }, at: "", arrived: true }, moved_to: "the file /tmp/acme.skein" });
+  assert.match(byFile.back.says, /^skein cannot see the machine the file went to\./);
+});
+
+// Broken by: a move not arrived reading as a plain archive, which hides that Unarchive calls it off.
+test("Unarchive on a repo moving away says it calls the move off", () => {
+  const a = repoArchive({ id: "acme", archived: true, moving: { to: { machine: "m" }, arrived: false }, moved_to: "m" }, []);
+  assert.equal(a.button, "Unarchive");
+  assert.match(a.says, /calls the move off/);
 });
