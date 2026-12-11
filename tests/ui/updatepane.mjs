@@ -8,15 +8,12 @@
 // # How each check is made to fail (SKEIN-1724, each planted alone, the page rebuilt, run, restored)
 //
 // - The re-read at the end of `loadUpdate` deleted: "the pane shows it rather than staying on the
-//   first empty reading".
+//   first empty reading" (and the token checks, which wait on the same late answer).
 // - `UPD_WORDS.tokenRefused` answering the `env` sentence for every source: the source loop.
 // - The `token_refused` test dropped from `drawUpdate`: "says nothing of the kind when…".
-// - `updRev` cutting the string instead of the sha: "the running revision is a prefix…".
 // - `!c.automatic` dropped from `updVersionView`: "no Claude Code row offers a Roll out".
 // - Roll out posting at once instead of opening the row's confirmation: "Roll out asks in the row
 //   first, and sends nothing".
-// - The confirmation's Roll out sending `entry` from the wrong row (`UPD.ask` not used): "the
-//   confirmed Roll out sends that component and entry".
 // - `waitingReason` not called for each box: "each box that has not moved says what holds it back".
 // - The TypeScript line dropped: "with no TypeScript in the depot…".
 //

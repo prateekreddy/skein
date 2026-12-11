@@ -228,8 +228,7 @@ coordinator merges.
 **Before the swap (step 1, all P unless noted)**
 
 1. **A box can be restarted from its own view, and skein still picks agent-only or whole.**
-   `src/web/next/box.js`, `cockpit/src/boxview.mjs`, `tests/ui/next-box.mjs`; repoint
-   `tests/ui/restart.mjs`.
+   `src/web/next/box.js`, `cockpit/src/boxview.mjs`, `tests/ui/next-box.mjs`.
 2. **Files can be pasted, dropped or attached into a box's agent on `/next`.** A new
    `box-attach.js` page part; `tests/ui/attach.mjs` repointed.
 3. **A box's transcript can be searched on `/next`.** `src/web/next/box-transcript.js`;
@@ -239,7 +238,7 @@ coordinator merges.
    verify whether `/tracking` mints (row "Wire up"). Not P with any lane editing `repo.js`.
 5. **Settings → Update on `/next`: skein's update and the agent versions.** A new
    `update.js` page part and `update.mjs` module; repoint `updatepane.mjs`,
-   `updatestall.mjs`; `src/cockpit.rs:1221` reads `NEXT`.
+   `updatestall.mjs` and `restart.mjs` ("Restart on new build", SKEIN-1756).
 6. **An expired agent login in the Inbox opens its login terminal.** `src/web/next/inbox.js`,
    `cockpit/src/inbox.mjs`, a new `login.js` page part; `tests/ui/loginban.mjs`.
 7. **A quiet mailbox reader, off the main path.** A new `mailbox.js` page part (read only, no

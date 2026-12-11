@@ -13,11 +13,10 @@
 //
 // Planted, the page rebuilt, run and restored, each turning the named check red:
 //
-// - `.txtop` moved inside `#txconv`: "the search row stays put while the conversation scrolls".
 // - `txFindQuery` sending `who: "both"` always: "you", "agent" each fail.
 // - `txFindQuery` sending `scope: "session"` always: "all sessions finds the earlier session's message too".
 // - `showTranscript` dropping `&session=&at=`: "a result older than the loaded window opens at that
-//   message, marked".
+//   message, marked", "the way back…" and "a result in another session…".
 // - `txMark` returning at once: the same check, on its mark.
 // - The field's Escape branch removed: "Escape in the field clears the search".
 // - `.txfind` with `flex-wrap:nowrap`: "in a narrow window the choice and toggle wrap under the field".

@@ -953,10 +953,6 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "fn the_first_run_checklist_reads_the_warden_the_server_reports() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/cockpit.rs:1221"]
-line = "fn the_page_reads_the_update_flag_by_the_name_the_fleet_sends() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["src/cockpit.rs:1328"]
 line = "fn index_html_is_well_formed() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
@@ -2938,7 +2934,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "export const page = readFileSync(join(root, \"src\", \"web\", \"index.html\"), \"utf8\");"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/ui/updatepane.mjs:183"]
+["tests/ui/updatepane.mjs:180"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
 

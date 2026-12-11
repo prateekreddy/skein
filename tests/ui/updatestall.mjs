@@ -12,6 +12,10 @@
 // fixture's own (`TMUX_TMPDIR`), holding a process in the place a hung `git fetch` would be, and
 // beside it a session whose name merely begins the same, which Cancel must not touch.
 //
+// On /next (SKEIN-1724), each planted alone, the page rebuilt and the suite run: `UPD.quiet` held
+// at 0 in the tail fails "a log nobody has written to for ten minutes raises the no-progress
+// notice"; Cancel sending `run: ""` fails "the run's session is gone after Cancel".
+//
 //   node tests/ui/updatestall.mjs
 import { chromium } from "playwright";
 import { execFileSync } from "node:child_process";
