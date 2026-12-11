@@ -109,9 +109,6 @@ vars = ["SKEIN_HOME"]
 [leaks."src/fleet/fleetlogin::after_login_clears_this_processes_refusal_and_says_what_the_share_did"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/fleet/hosts::host_trust_covers_the_remote_a_box_pushes_to"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/fleet/install::nothing_the_sandbox_builds_skein_with_is_writable_by_a_box"]
 vars = ["SKEIN_FLEET_ROOT"]
 
