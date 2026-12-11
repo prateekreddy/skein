@@ -132,7 +132,7 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:705`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:721`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:708`), asked only when two

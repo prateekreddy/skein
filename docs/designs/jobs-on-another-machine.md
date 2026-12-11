@@ -102,7 +102,7 @@ Pairing leaves each machine with a record per peer: its fleet id (the identity `
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs:47`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:668`). The peer pairs again.
+carries the warden's pairing secret (`src/volume.rs:679`). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
