@@ -2255,12 +2255,38 @@ function inboxAnswers(item, record) {
     const shown = { box: record.box, repo: record.repo || "" };
     const send = (approve, hours, pair = false) => ({ url: `/api/fleet/git-grants/${enc(record.id)}`, method: "POST",
       body: { approve, hours, ...(pair ? { pair } : {}), ...shown } });
+    // A grant the host says it cannot serve is not offered: the route can only refuse it
+    // (`inboxWriteBlocked` says why, and what to do).
+    const grants = inboxWriteBlocked(item, record) ? [] : INBOX_WRITE_GRANTS;
     return { ...none, choices: [
-      ...INBOX_WRITE_GRANTS.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours, g.pair) })),
+      ...grants.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours, g.pair) })),
       { label: "Deny", note: "The box cannot push there", send: send(false, 24) },
     ] };
   }
   return none;
+}
+
+// Why a write-access request cannot be granted yet, and what the owner can do about it, or null
+// when it can be (SKEIN-1706). The reason is the host's (`gitgate::list` sets `blocked` on a
+// pending request, and `refusal` is the same in parts): nothing can mint a token for the
+// repository, or the box's identity may not act for it at all — a box of a repository that lives
+// only on this machine has none. `step` is the next step in this page's words, and `setting` the
+// Settings page it is taken on, when there is one: a missing token is added on GitHub identities;
+// an identity's refusal no token fixes, so Deny is all that is left to do.
+function inboxWriteBlocked(item, record) {
+  if (!item || item.source !== "git-write" || !record) return null;
+  const blocked = String(record.blocked || "").trim();
+  if (!blocked) return null;
+  const parts = record.refusal && typeof record.refusal === "object" ? record.refusal : null;
+  const says = String((parts && parts.says) || "").trim();
+  // Without the parts, the host's whole sentence, step included, is all there is to show.
+  if (!says) return { says: blocked, step: "", setting: "" };
+  const repo = record.repo || "that repository";
+  if (parts.by === "credential") {
+    return { says, setting: "identities",
+      step: `Add a token that covers ${repo} to the identity this box acts as, on GitHub identities, then grant this. Until then it can only be denied.` };
+  }
+  return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }
 
 // The body of a typed answer to a question, or null when there is nothing typed to send.

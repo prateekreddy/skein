@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
-  inboxReply, inboxSentence, inboxStep, inboxSteps,
+  inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked,
 } from "../src/inbox.mjs";
 
 // Rows spelled the way `queue::Row` serialises them.
@@ -110,6 +110,46 @@ test("write access is granted for an hour, a day, with no expiry or for the pair
   ]);
   assert.equal(a.choices[0].send.url, "/api/fleet/git-grants/w-1");
   assert.deepEqual(a.choices[3].send.body, { approve: true, hours: 0, pair: true, box: "web-main", repo: "acme/docs" });
+});
+
+// A request the host says nothing can serve (`blocked`, and `refusal` in parts, SKEIN-1706).
+// What would make it fail: a grant still offered beside the reason, which the route can only
+// refuse; Deny lost with them; the reason not given; "add a token" offered as the fix for a box
+// whose identity cannot act for the repository at all (a box of a repository that lives only on
+// this machine), which no token changes; grants withheld from a request that carries no reason.
+test("a write request nothing can serve offers only Deny, says why, and says what to do", () => {
+  const [item] = inboxItems([row("git-write", { id: "w-1", headline: "acme/docs" })]);
+  const asked = { id: "w-1", box: "web-main", repo: "acme/docs" };
+  const noToken = {
+    ...asked,
+    blocked: "No write token can be made for acme/docs: Personal has no token ticked for it, and no GitHub App. Store a token for acme/docs under Settings → GitHub & keys → Write tokens, then grant this.",
+    refusal: { by: "credential", says: "No write token can be made for acme/docs: Personal has no token ticked for it, and no GitHub App." },
+  };
+  const a = inboxAnswers(item, noToken);
+  assert.deepEqual(a.choices.map(c => [c.label, c.send.body.approve]), [["Deny", false]]);
+  const why = inboxWriteBlocked(item, noToken);
+  assert.equal(why.says, noToken.refusal.says);
+  assert.equal(why.setting, "identities");
+  assert.match(why.step, /Add a token that covers acme\/docs/);
+  assert.doesNotMatch(why.step + why.says, /GitHub & keys/, "the old page's Settings path is not this page's");
+
+  const machineOnly = {
+    id: "w-2", box: "notes-main", repo: "acme/docs",
+    blocked: "notes-main cannot be given write access to acme/docs: notes-main belongs to no GitHub repository, so it has no GitHub identity to act as.",
+    refusal: { by: "identity", says: "notes-main cannot be given write access to acme/docs: notes-main belongs to no GitHub repository, so it has no GitHub identity to act as." },
+  };
+  const [mine] = inboxItems([row("git-write", { id: "w-2", name: "notes-main", headline: "acme/docs" })]);
+  assert.deepEqual(inboxAnswers(mine, machineOnly).choices.map(c => c.label), ["Deny"]);
+  const none = inboxWriteBlocked(mine, machineOnly);
+  assert.match(none.says, /belongs to no GitHub repository/);
+  assert.equal(none.setting, "", "no token fixes an identity's refusal, so no page is offered for one");
+  assert.doesNotMatch(none.step, /Add a token/);
+
+  // Without the parts, the host's whole sentence is shown rather than nothing.
+  assert.equal(inboxWriteBlocked(item, { ...asked, blocked: noToken.blocked }).says, noToken.blocked);
+  // And a request with no reason is offered every grant.
+  assert.equal(inboxWriteBlocked(item, asked), null);
+  assert.equal(inboxAnswers(item, asked).choices.length, 5);
 });
 
 test("a disk ask is answered from the ask on its row, and a box's dialog only in its terminal", () => {
