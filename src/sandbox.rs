@@ -2789,7 +2789,7 @@ mod tests {
         // `{box}` or a `$SKEIN_BOX` for the attach shell to expand would both name every box in the
         // sandbox the same thing, which is the failure `for_box` exists to prevent.
         assert!(first.last().unwrap().contains(
-            r#"skein_launch started claude; claude --name '\''thing-x'\'' --plugin-dir "#
+            r#"skein_launch started claude $$; claude --name '\''thing-x'\'' --plugin-dir "#
         ));
         assert!(!first.last().unwrap().contains("{box}"));
         assert!(!first.last().unwrap().contains("--continue"));

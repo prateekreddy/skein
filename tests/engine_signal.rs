@@ -693,8 +693,8 @@ fn mod_not_loaded_is_said_of_a_running_claude_box_only() {
     );
 }
 
-/// What `probe/box-launch.sh` writes for [`NAME`], or for `name`: `event` is `started` or `exited`,
-/// `code` the exit status of an exit, written `ago` seconds ago.
+/// What `probe/box-launch.sh` writes for [`NAME`], or for `name`: `event` is `started`, `exited` or
+/// `closed`, `code` the exit status of an exit, written `ago` seconds ago.
 fn write_launch(status: &Path, agent: &str, event: &str, code: Option<i64>, ago: i64) {
     write_launch_of(status, NAME, agent, event, code, ago)
 }
@@ -820,6 +820,18 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
         "an exit of 0",
         said(&row()),
         "ended from launcher (claude exited.)",
+    );
+
+    // The agent's session was closed under it (`tmux kill-session`), and the watcher its start
+    // left said so once the shell was gone (SKEIN-1693).
+    // Fails without `closed` in `agent_launch` (no record, so the screen's `working`), and without
+    // its words in `launch_line` (the headline is not what became of the agent).
+    write_launch(&status, "claude", "closed", None, 0);
+    hold(
+        "a session closed under the agent, under a busy screen",
+        said(&row()),
+        "ended from launcher (claude is not running: its session was closed while it ran. Open \
+         the box's terminal to start it again.)",
     );
 
     // The CLI was never found: the attach shell said so, and no agent ever ran (SKEIN-1685).
