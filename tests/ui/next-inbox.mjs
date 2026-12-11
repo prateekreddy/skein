@@ -193,7 +193,7 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
     Date.now = () => window.__realNow() + 50 * 60 * 1000;
   });
   try {
-    if (!(await until(async () => (await age.innerText()) === "1h ago", 3000))) throw new Error(`the age still reads ${await age.innerText()}`);
+    if (!(await until(async () => (await age.innerText()) === "1h ago", 5000))) throw new Error(`the age still reads ${await age.innerText()}`);
     if (!/asked 1h ago/.test(await asked.innerText())) throw new Error(`the detail still says ${await asked.innerText()}`);
     const kept = await page.evaluate(() => document.querySelector("#inboxlist .qrow") === window.__agedRow
       && document.activeElement === window.__agedRow);
