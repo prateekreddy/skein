@@ -57,10 +57,14 @@ process.env[testMarker(root)] ??= "1";
 // hand runs, so the hand-run case is exactly the one that has to work.
 process.env.SKEIN_TEST_WORKTREE ??= root;
 export const page = readFileSync(join(root, "src", "web", "index.html"), "utf8");
+// The cockpit at /next, built the same way, for a suite whose feature has moved there (`grab`'s
+// second argument).
+export const nextPage = readFileSync(join(root, "src", "web", "next.html"), "utf8");
 
 // Brace-matched rather than regex-to-end-of-line, because these span lines; a wrong slice throws
 // here rather than silently testing a truncated function.
-export function grab(name) {
+export function grab(name, from = page) {
+  const page = from;
   // `async function` is listed before `function` on purpose: `indexOf("\nfunction attachFiles(")`
   // simply misses an async declaration, and the miss reads as "did it get renamed?" — which is a
   // confusing thing to be told about a function that is right there.
@@ -86,7 +90,7 @@ export function grab(name) {
       else if (c === "\n" && depth === 0) return page.slice(from, i);
     }
   }
-  throw new Error(`could not lift \`${name}\` out of index.html — did it get renamed?`);
+  throw new Error(`could not lift \`${name}\` out of ${from === nextPage ? "next.html" : "index.html"} — did it get renamed?`);
 }
 
 // The page's own `esc`, as a callable — for a world built with `new Function("esc", …)` rather than
