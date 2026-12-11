@@ -1,0 +1,7 @@
+  /* Settings → Keyboard shortcuts (keys.js). */
+  .kswrap { padding:8px 20px 24px; max-width:760px; }
+  .kssec { padding:12px 0 4px; }
+  .kssec .lab { padding-bottom:6px; }
+  .ksrow { display:flex; gap:14px; align-items:baseline; padding:4px 0; border-bottom:1px solid var(--line); }
+  .kskeys { flex:0 0 150px; display:flex; flex-wrap:wrap; gap:4px; }
+  .kssays { flex:1 1 0; color:var(--text-2); }

@@ -76,16 +76,28 @@ function follow() {
   };
 }
 
-// The keys. Which key is which is cockpit/src/keys.mjs; this only acts. The tab keys are taken in
-// the capture phase so they work while a terminal has the focus.
+// The keys. Which key is which is cockpit/src/keys.mjs; this only acts, and `NX_KEY_ACTS` is the
+// whole of what it acts on: Settings → Keyboard shortcuts lists exactly its keys (keys.js), so an
+// action added here is listed there and one the page ignores is not. The tab keys are taken in the
+// capture phase so they work while a terminal has the focus; ⌘K and ⌘N reach the bubble listener
+// from a terminal because the terminal hands them back (box.js).
+const NX_KEY_ACTS = {
+  palette: () => (pal.classList.contains("open") && palMode === "" ? closePalette() : openPalette()),
+  "new-box": () => (pal.classList.contains("open") && palMode === "new-box" ? closePalette() : openPalette("new-box")),
+  "close-dialog": () => closePalette(),
+  filter: () => { railFilter.focus(); railFilter.select(); },
+  keys: () => openKeySheet(),
+  "tab-1": () => jumpTab(1), "tab-2": () => jumpTab(2), "tab-3": () => jumpTab(3),
+  "tab-4": () => jumpTab(4), "tab-5": () => jumpTab(5), "tab-6": () => jumpTab(6),
+  "tab-7": () => jumpTab(7), "tab-8": () => jumpTab(8), "tab-9": () => jumpTab(9),
+  "tab-next": () => stepTab(1),
+  "tab-previous": () => stepTab(-1),
+};
 document.addEventListener("keydown", e => {
   const action = tabShortcutFor(e);
-  if (!action) return;
+  if (!action || !NX_KEY_ACTS[action]) return;
   e.preventDefault(); e.stopPropagation();
-  const nth = /^tab-([1-9])$/.exec(action);
-  if (nth) jumpTab(+nth[1]);
-  else if (action === "tab-next") stepTab(1);
-  else if (action === "tab-previous") stepTab(-1);
+  NX_KEY_ACTS[action]();
 }, true);
 document.addEventListener("keydown", e => {
   const t = e.target;
@@ -93,9 +105,9 @@ document.addEventListener("keydown", e => {
   const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
   const dialogOpen = pal.classList.contains("open");
   const action = shortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
-  if (action === "palette") { e.preventDefault(); dialogOpen ? closePalette() : openPalette(); }
-  else if (action === "close-dialog") { e.preventDefault(); closePalette(); }
-  else if (action === "filter") { e.preventDefault(); railFilter.focus(); railFilter.select(); }
+  if (!action || !NX_KEY_ACTS[action]) return;
+  e.preventDefault();
+  NX_KEY_ACTS[action]();
 });
 
 document.getElementById("host").textContent = location.hostname;
