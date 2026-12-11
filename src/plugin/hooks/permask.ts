@@ -4,8 +4,9 @@
 // The engine draws its permission dialog alone, but it also runs the `PermissionRequest` hooks for
 // the same ask, and in an interactive session it does not wait for them before showing the dialog:
 // the dialog opens, the hooks run beside it, and whichever answers first is the answer, the other
-// being ignored (read in the engine, 2.1.332, SKEIN-1585). So this hook can carry the ask out and
-// wait for the owner's answer without taking the dialog away from a person at the terminal.
+// being ignored (measured on 2.1.332, SKEIN-1585: docs/inventory.md §9.1). So this hook can carry
+// the ask out and wait for the owner's answer without taking the dialog away from a person at the
+// terminal.
 //
 // * **Carried out into the box's own drop-box.** The ask is written to
 //   `<fleet root>/.skein/asks/requests/<box>/permission/<id>.json`, inside the asks queue's
