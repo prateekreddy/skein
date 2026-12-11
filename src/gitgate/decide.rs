@@ -44,6 +44,12 @@ pub(super) fn grants_path() -> std::path::PathBuf {
     crate::config::skein_home().join("git-grants.json")
 }
 
+/// The standing grants for a pair of repositories ([`PairGrant`]), on the host beside
+/// [`grants_path`] and for its reasons.
+pub(super) fn pairs_path() -> std::path::PathBuf {
+    crate::config::skein_home().join("git-pair-grants.json")
+}
+
 /// Where the fleet owner's answer to one request is kept: on the **host**, one file per request,
 /// under the box that asked (SKEIN-940).
 ///
@@ -406,6 +412,75 @@ pub fn decide(
     Ok(done)
 }
 
+/// Grant a request **and every later one like it**: this box's access to the repository, with no
+/// expiry, and a [`PairGrant`] from the box's own repository to that one, so that a request from
+/// any box of the same repository for the same one is granted as it arrives ([`answer_by_pairs`]).
+/// The Inbox's "Always for this pair of repos" (SKEIN-1634).
+///
+/// Refused, with nothing recorded, for a box with no GitHub repository of its own: there is no pair
+/// to name. Otherwise it is [`decide`], every refusal of which stands, and then the pair; a pair
+/// that could not be recorded after the box's grant was is said in the error, since the grant
+/// stands and only the next box's ask will not be answered for it.
+pub fn decide_for_pair(sandbox: &str, rendered: &Request) -> Result<Request, String> {
+    let from = box_repo_slug(&rendered.box_name);
+    if from.is_empty() {
+        return Err(format!(
+            "{} has no GitHub repository of its own, so there is no pair of repositories to allow. \
+             Grant it for this box instead.",
+            rendered.box_name
+        ));
+    }
+    let done = decide(sandbox, rendered, true, None)?;
+    record_pair(&from, &rendered.repo).map_err(|e| {
+        format!(
+            "{} may now push to {}, with no expiry, but skein could not record that every box of \
+             {from} may ({e}), so the next one to ask will be asked about again",
+            rendered.box_name, rendered.repo
+        )
+    })?;
+    Ok(done)
+}
+
+/// **Answer every waiting request a [`PairGrant`] covers**, as the owner said to: a box whose own
+/// repository has a pair to the repository it asks for is granted it, with no expiry, through
+/// [`decide`] — so it is told `granted` in its inbox and its token is placed as for any grant. What
+/// was granted, one line each, for the log; the boxes that were, for the token refresher.
+///
+/// Reads the queue and the host's answers off the host, as [`list`] does, without the sandbox. A
+/// request [`decide`] refuses — one with nothing to grant it with — stays waiting, with the reason
+/// on its row, and is tried again at the next pass. Nothing is read from the request but the
+/// repository it asks for: the box is the drop-box it was found in, and its repository the
+/// registry's.
+pub fn answer_by_pairs(sandbox: &str) -> Vec<(String, String)> {
+    let pairs = pair_grants();
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    decided_over(queued())
+        .into_iter()
+        .filter(|r| r.is_pending() && r.problem().is_none())
+        .filter_map(|r| {
+            let from = box_repo_slug(&r.box_name);
+            let pair = pairs.iter().find(|p| pair_covers(p, &from, &r.repo))?;
+            let shown = Request {
+                id: r.id.clone(),
+                box_name: r.box_name.clone(),
+                repo: r.repo.clone(),
+                state: "pending".into(),
+                ..Default::default()
+            };
+            decide(sandbox, &shown, true, None).ok()?;
+            Some((
+                r.box_name.clone(),
+                format!(
+                    "{} may push to {}: you allowed every box of {} to",
+                    r.box_name, r.repo, pair.from
+                ),
+            ))
+        })
+        .collect()
+}
+
 /// Write the answer back into the box's own copy of its request: [`decision_script`], with the
 /// request it rewrites on its stdin. Best-effort, like the write itself.
 ///
@@ -442,6 +517,11 @@ pub fn fleet_decide(
     hours: Option<i64>,
 ) -> Result<Request, String> {
     decide(&crate::place::fleet_sandbox(), rendered, approve, hours)
+}
+
+/// [`decide_for_pair`] in the fleet's sandbox.
+pub fn fleet_decide_for_pair(rendered: &Request) -> Result<Request, String> {
+    decide_for_pair(&crate::place::fleet_sandbox(), rendered)
 }
 
 #[cfg(test)]
@@ -578,6 +658,121 @@ mod tests {
     }
 
     /// Every message file in each box's owner inbox under `home`, as `(box, message)`.
+    /// **"Always for this pair of repos" grants this box, and every later ask from a box of the
+    /// same repository for the same one as it arrives, and nothing else** (SKEIN-1634): not a box
+    /// of another repository, not another repository, not a request already answered; and taking
+    /// back one box's access ends the pair.
+    ///
+    /// What would make it fail: `decide_for_pair` not recording the pair, or the box's grant with
+    /// an expiry; `answer_by_pairs` granting by the target alone (the `api-main` ask is granted)
+    /// or by the box's repository alone (the `acme/other` ask is), answering without `decide` (no
+    /// `granted` in the box's inbox, no grant on record), or answering the same ask twice; `revoke`
+    /// leaving the pair, so the next ask is granted again.
+    #[test]
+    fn a_pair_grant_answers_each_later_ask_from_that_repo_for_that_repo() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        tokens_for(&["acme/docs", "acme/other"]);
+        repo_has_an_identity("web", "acme/web");
+        repo_has_an_identity("api", "acme/api");
+        let ask = |box_name: &str, id: &str, repo: &str| {
+            let dir = std::path::PathBuf::from(box_requests_dir(box_name));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(home.join(format!("boxes/{box_name}/inbox"))).unwrap();
+            let r = Request {
+                id: id.into(),
+                box_name: box_name.into(),
+                repo: repo.into(),
+                asked: "2026-12-11T10:00:00Z".into(),
+                state: "pending".into(),
+                ..Default::default()
+            };
+            std::fs::write(dir.join(format!("{id}.json")), serde_json::to_string(&r).unwrap())
+                .unwrap();
+            r
+        };
+
+        let first = ask("web-main", "20261211-100000-1", "acme/docs");
+        let done = decide_for_pair("no-such-sandbox", &first).expect("granted for the pair");
+        assert_eq!(done.state, "granted");
+        assert_eq!(
+            pair_grants()
+                .iter()
+                .map(|p| (p.from.as_str(), p.repo.as_str()))
+                .collect::<Vec<_>>(),
+            [("acme/web", "acme/docs")]
+        );
+        let web_main = grants().into_iter().find(|g| g.box_name == "web-main").unwrap();
+        assert_eq!(web_main.expires, "", "a pair's grant has no expiry");
+
+        ask("web-two", "20261211-100100-2", "acme/docs");
+        ask("web-two", "20261211-100100-3", "acme/other");
+        ask("api-main", "20261211-100100-4", "acme/docs");
+        let granted = answer_by_pairs("no-such-sandbox");
+        assert_eq!(
+            granted.iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(),
+            ["web-two"],
+            "{granted:?}"
+        );
+        assert_eq!(
+            granted[0].1,
+            "web-two may push to acme/docs: you allowed every box of acme/web to"
+        );
+        let held: Vec<(String, String)> = grants()
+            .into_iter()
+            .map(|g| (g.box_name, g.repo))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("web-main".to_string(), "acme/docs".to_string()),
+                ("web-two".to_string(), "acme/docs".to_string()),
+            ]
+        );
+        let told: Vec<String> = inbox_messages(&home)
+            .into_iter()
+            .filter(|(to, _)| to == "web-two")
+            .map(|(_, m)| m["body"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(told, ["write request 20261211-100100-2, granted"]);
+        assert!(answer_by_pairs("no-such-sandbox").is_empty(), "answered twice");
+
+        revoke("web-two", "acme/docs").expect("revoked");
+        assert!(pair_grants().is_empty(), "the pair outlived a revoke");
+        ask("web-two", "20261211-100200-5", "acme/docs");
+        assert!(answer_by_pairs("no-such-sandbox").is_empty());
+    }
+
+    /// **A box with no GitHub repository of its own is not given a pair**, and nothing is
+    /// recorded: there is no pair to name.
+    ///
+    /// What would make it fail: `decide_for_pair` granting before it looks for the box's repository,
+    /// or recording a pair from an empty repository.
+    #[test]
+    fn a_box_of_no_repository_is_not_given_a_pair() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        tokens_for(&["acme/docs"]);
+        let rendered = Request {
+            id: "20261211-100000-1".into(),
+            box_name: "loose-main".into(),
+            repo: "acme/docs".into(),
+            state: "pending".into(),
+            ..Default::default()
+        };
+        let why = decide_for_pair("no-such-sandbox", &rendered).expect_err("a pair from nowhere");
+        assert!(why.contains("no GitHub repository of its own"), "{why}");
+        assert!(pair_grants().is_empty() && grants().is_empty());
+        assert!(decision_path("loose-main", "20261211-100000-1")
+            .is_some_and(|p| !p.exists()));
+    }
+
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {
         let mut out: Vec<(String, String, serde_json::Value)> = Vec::new();
         let Ok(boxes) = std::fs::read_dir(home.join("boxes")) else {

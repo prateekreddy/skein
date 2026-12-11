@@ -74,6 +74,54 @@ pub(super) fn record(req: &Request, hours: Option<i64>) -> Result<(), String> {
     })
 }
 
+/// **A standing grant for a pair of repositories**: every box of `from` may push to `repo`, asked
+/// for once and answered once (SKEIN-1634). Not a credential and not consulted by the refresher:
+/// a box of `from` is still given `repo`'s token only once it asks, and then by an ordinary
+/// [`Grant`] for that box that [`answer_by_pairs`] records. So a box that never needed the other
+/// repository never holds a way to push to it, and what a box can push to is still read from one
+/// list.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairGrant {
+    /// The repository whose boxes may push, `owner/name`.
+    #[serde(default)]
+    pub from: String,
+    /// The repository they may push to, `owner/name`.
+    #[serde(default)]
+    pub repo: String,
+    #[serde(default)]
+    pub granted: String,
+}
+
+/// Whether `pair` lets a box of `from` push to `repo`.
+pub fn pair_covers(pair: &PairGrant, from: &str, repo: &str) -> bool {
+    same_repo(&pair.from, from) && same_repo(&pair.repo, repo)
+}
+
+/// Every pair on record. A file that will not parse reads as none, which answers nothing on its
+/// own and leaves every request in front of its owner: [`grants`]' direction, and its reason.
+pub fn pair_grants() -> Vec<PairGrant> {
+    crate::util::read_json_or_why::<Vec<PairGrant>>(&pairs_path())
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Record that every box of `from` may push to `repo`, replacing an earlier record of the same
+/// pair. Refuses a file it cannot read rather than writing over it, as [`record`] does.
+pub(super) fn record_pair(from: &str, repo: &str) -> Result<(), String> {
+    let pair = PairGrant {
+        from: from.into(),
+        repo: repo.into(),
+        granted: chrono::Utc::now().to_rfc3339(),
+    };
+    crate::util::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
+        all.retain(|p| !pair_covers(p, from, repo));
+        all.push(pair);
+        all.sort_by(|a, b| a.from.cmp(&b.from).then(a.repo.cmp(&b.repo)));
+        Ok(())
+    })
+}
+
 /// Withdraw a grant early. The token file is removed by the next refresh, and until then the grant
 /// is already gone from [`access`] — so a revoke is effective the moment it is recorded.
 ///
@@ -85,7 +133,19 @@ pub(super) fn record(req: &Request, hours: Option<i64>) -> Result<(), String> {
 /// **The box is told** (SKEIN-1142): each request of its own that was granted for this repository
 /// gets `write request <id>, revoked` in its read-only inbox, in the owner's words — but only when a
 /// grant was actually taken away, so revoking what was never granted says nothing.
+///
+/// **And the pair goes with it** (SKEIN-1634): a [`PairGrant`] from this box's repository to `repo`
+/// would grant the box's next ask again at once, so taking back the box's access ends the standing
+/// grant for its repository too. Other boxes of that repository keep the access they were given
+/// until it is taken back from each.
 pub fn revoke(box_name: &str, repo: &str) -> Result<(), String> {
+    let from = box_repo_slug(box_name);
+    if !from.is_empty() && pair_grants().iter().any(|p| pair_covers(p, &from, repo)) {
+        crate::util::update_json(&pairs_path(), |all: &mut Vec<PairGrant>| {
+            all.retain(|p| !pair_covers(p, &from, repo));
+            Ok(())
+        })?;
+    }
     let removed = crate::state::access::update_grants(&grants_path(), |all| {
         let before = all.len();
         all.retain(|g| !(g.box_name == box_name && same_repo(&g.repo, repo)));

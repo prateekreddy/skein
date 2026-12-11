@@ -59,6 +59,9 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
                 &g.box_name, &g.repo, on_record.as_deref(), now,
             ),
         })).collect::<Vec<_>>(),
+        // The standing grants for a pair of repositories (SKEIN-1634): every box of `from` that
+        // asks to push to `repo` is granted it as it asks.
+        "pairs": skein::gitgate::pair_grants(),
         "app_ready": skein::gitgate::app_credentials().is_ok(),
         // Not a credential — the id is public, and the settings screen names it so "scoped" can say
         // *what by*. The key it pairs with is a path that never leaves the host.
@@ -426,6 +429,10 @@ pub(super) struct GrantReq {
     box_name: String,
     #[serde(default)]
     repo: String,
+    /// With `approve`: grant it for every box of this box's repository that asks for the same one,
+    /// as well as this box, with no expiry (`gitgate::decide_for_pair`). `hours` is not read.
+    #[serde(default)]
+    pair: bool,
 }
 
 /// Approve or deny one write request.
@@ -451,7 +458,10 @@ pub(super) async fn api_git_grant_decide(
                 state: "pending".into(),
                 ..Default::default()
             };
-            skein::gitgate::fleet_decide(&rendered, r.approve, hours)
+            match r.approve && r.pair {
+                true => skein::gitgate::fleet_decide_for_pair(&rendered),
+                false => skein::gitgate::fleet_decide(&rendered, r.approve, hours),
+            }
         })
         .await
         .unwrap_or_else(|e| Err(e.to_string()))
