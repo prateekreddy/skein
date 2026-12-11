@@ -29,7 +29,7 @@
 //   node tests/ui/tabs.mjs
 import { grab, harness, nextPage } from "./lift.mjs";
 
-const source = ["NX", "NX_SAVED", "saveView", "loadView"].map(n => grab(n, nextPage)).join("\n");
+const source = ["NX", "NX_SAVED", "SETTING_PAGES", "settingPage", "saveView", "loadView"].map(n => grab(n, nextPage)).join("\n");
 
 // The page's world, stubbed down to what the restore path touches: storage, and the fleet list the
 // restore must not consult.
