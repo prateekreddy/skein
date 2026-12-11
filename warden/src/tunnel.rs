@@ -309,9 +309,26 @@ pub fn close(port: u16, argv: &[String]) -> Result<String, String> {
 // ------------------------------------------------------------------------------------------------
 
 /// Where each running `ssh` is written down: one file per port, in the audit home.
+#[cfg(not(test))]
 pub fn records() -> PathBuf {
     crate::audit_home().join("tunnels")
 }
+
+/// A test never writes into the real audit home: its own directory when it named one
+/// (`tests::RecordsIn`), else one under the temp dir for this process.
+#[cfg(test)]
+pub fn records() -> PathBuf {
+    RECORDS_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("skein-warden-tunnels-{}", std::process::id()))
+        })
+}
+
+#[cfg(test)]
+static RECORDS_AT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {
@@ -421,9 +438,27 @@ pub fn reap_left_behind() -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Point [`records`] into a test's own directory, until the guard drops: a process-wide
+    /// setting rather than `$SKEIN_WARDEN_AUDIT`, so no test writes the environment for it. The
+    /// tests that keep tunnels hold `crate::env_lock` already, which serialises this too.
+    pub(crate) struct RecordsIn;
+
+    impl RecordsIn {
+        pub(crate) fn at(dir: &std::path::Path) -> RecordsIn {
+            *RECORDS_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+            RecordsIn
+        }
+    }
+
+    impl Drop for RecordsIn {
+        fn drop(&mut self) {
+            *RECORDS_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
 
     /// An `ssh` on `PATH` that writes its argv to `dir/ssh-ran`, one line a start, and then does
     /// what `body` says: sleep to stand for a held tunnel, or print and exit to stand for one that
@@ -471,7 +506,7 @@ mod tests {
         let dir = crate::Scratch::new("skein-warden-tunnel");
         let real = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{real}", dir.display()));
-        std::env::set_var("SKEIN_WARDEN_AUDIT", dir.join("record"));
+        let _records = RecordsIn::at(&dir.join("record"));
 
         fake_ssh(
             &dir,
@@ -517,7 +552,6 @@ mod tests {
         assert!(stop(41902));
         assert!(!kept(41902, &argv(41902)));
         std::env::set_var("PATH", real);
-        std::env::remove_var("SKEIN_WARDEN_AUDIT");
     }
 
     /// Is `pid` a process at all? A child the watcher has waited on is gone, not a zombie.
@@ -539,7 +573,7 @@ mod tests {
         let dir = crate::Scratch::new("skein-warden-untunnel");
         let real = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{real}", dir.display()));
-        std::env::set_var("SKEIN_WARDEN_AUDIT", dir.join("record"));
+        let _records = RecordsIn::at(&dir.join("record"));
         fake_ssh(
             &dir,
             &format!("echo $$ > '{}/ssh-pid'\nexec sleep 30", dir.display()),
@@ -575,7 +609,6 @@ mod tests {
         let again = close(41911, &argv(41911)).expect("closing it twice failed");
         assert!(again.contains("nothing to end"), "{again}");
         std::env::set_var("PATH", real);
-        std::env::remove_var("SKEIN_WARDEN_AUDIT");
     }
 
     /// **An `ssh` a killed warden left running is ended by the next one, and a recorded pid now
@@ -589,7 +622,7 @@ mod tests {
     fn an_ssh_a_killed_warden_left_running_is_ended_and_nothing_else_is() {
         let _g = crate::env_lock();
         let dir = crate::Scratch::new("skein-warden-reap");
-        std::env::set_var("SKEIN_WARDEN_AUDIT", dir.join("record"));
+        let _records = RecordsIn::at(&dir.join("record"));
         fake_ssh(&dir, "while :; do sleep 1; done");
         let line = argv(41921);
         let mut orphan = std::process::Command::new(dir.join("ssh"))
@@ -643,6 +676,5 @@ mod tests {
         );
         let _ = stranger.kill();
         let _ = stranger.wait();
-        std::env::remove_var("SKEIN_WARDEN_AUDIT");
     }
 }

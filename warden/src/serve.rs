@@ -2786,7 +2786,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         }
         let real = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{real}", dir.display()));
-        std::env::set_var("SKEIN_WARDEN_AUDIT", dir.join("record"));
+        let _records = crate::tunnel::tests::RecordsIn::at(&dir.join("record"));
 
         struct Saw {
             calls: AtomicUsize,
@@ -2877,7 +2877,6 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
 
         crate::tunnel::stop(41933);
         std::env::set_var("PATH", real);
-        std::env::remove_var("SKEIN_WARDEN_AUDIT");
     }
 
     /// **`/v1/untunnel` is approved like every doer and ends the `ssh` of the tunnel it names; a
@@ -2910,7 +2909,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         }
         let real = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{real}", dir.display()));
-        std::env::set_var("SKEIN_WARDEN_AUDIT", dir.join("record"));
+        let _records = crate::tunnel::tests::RecordsIn::at(&dir.join("record"));
 
         struct Saw {
             calls: AtomicUsize,
@@ -3046,6 +3045,5 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         );
 
         std::env::set_var("PATH", real);
-        std::env::remove_var("SKEIN_WARDEN_AUDIT");
     }
 }
