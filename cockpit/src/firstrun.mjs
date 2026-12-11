@@ -71,7 +71,7 @@ export function firstRunMachineProblem(name) {
 //            page shows the install link and asks again until one is.
 //   broken   the identity holds the App and it cannot mint (`problem` says why).
 //   offer    the App is set up on this machine and not under this identity yet.
-//   none     no App is set up on this machine; setting one up is done on the current cockpit.
+//   none     no App is set up on this machine; setting one up is done on Settings → GitHub identities.
 //
 // Every identity is read: a write token under any of them is done, and so is the App under any of
 // them once it is installed somewhere.

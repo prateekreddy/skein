@@ -14,8 +14,8 @@
 // the first repo; and `GET /api/repos/<id>/box-name` with `POST /api/boxes/<box>/create` for the
 // first box.
 //
-// Not here: setting up a GitHub App (its id and key), which is done on the current cockpit's
-// Settings until SKEIN-1683, and adding a token, which is the identities page's.
+// Not here: setting up a GitHub App (its id and key) and adding a token, which are both done on
+// Settings → GitHub identities (SKEIN-1683); this step opens it.
 const FR = {
   health: null, grants: null, listing: null, asked: false, error: "",
   skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, drawn: "",
@@ -141,10 +141,12 @@ function frBody(step, walk) {
     } else if (a.kind === "broken") {
       app = `<div class="frchoice" data-choice="app"><b>GitHub App ${esc(a.appId)}</b>`
         + `<span>${esc(who)} holds the App, and it cannot make keys yet: ${esc(a.problem)}</span>`
-        + `<span>Its id and key are set on <a href="/">the current cockpit</a>, under Settings → GitHub &amp; keys → GitHub App ID. When they are right, this step goes on by itself.</span></div>`;
+        + `<span>Its id and key are set under Settings → GitHub identities, on the App's line. When they are right, this step goes on by itself.</span>`
+        + `<div class="fract"><button type="button" class="btn" data-fr="appsetup">Open GitHub identities</button></div></div>`;
     } else {
       app = `<div class="frchoice" data-choice="app"><b>GitHub App</b>`
-        + `<span>No GitHub App is set up on this machine yet. Setting one up (its id and private key) is done on <a href="/">the current cockpit</a>, under Settings → GitHub &amp; keys → GitHub App ID, not on this page yet. Come back here after: this step will offer it.</span></div>`;
+        + `<span>No GitHub App is set up on this machine yet. Set one up (its id and private key) under Settings → GitHub identities; this step goes on by itself once it is there.</span>`
+        + `<div class="fract"><button type="button" class="btn" data-fr="appsetup">Set up a GitHub App</button></div></div>`;
     }
     return `<div class="frchoices">${app}`
       + `<div class="frchoice" data-choice="token"><b>Access token</b><span>For an organisation where you cannot install an App. It expires, and skein warns you before it does.</span>`
@@ -245,7 +247,7 @@ frEl && frEl.addEventListener("click", e => {
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);
     frDo("access", async () => { await frAnswer(fetch(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", ...frJson() })); FR.listing = null; });
-  } else if (what === "token") { go("settings"); showSetting("identities"); }
+  } else if (what === "token" || what === "appsetup") { go("settings"); showSetting("identities"); }
   else if (what === "skip") {
     FR.skipped = true;
     try { localStorage.setItem(FR_SKIP, "1"); } catch { /* a convenience */ }
