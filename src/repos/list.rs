@@ -35,6 +35,13 @@ pub fn load_repos() -> Vec<Repo> {
     repos
 }
 
+/// The repo list read again from disk, for a caller that knows another process has just written it
+/// (the cockpit, after a `skein` command it ran): the micro-cache is dropped and refilled.
+pub fn reread_repos() -> Vec<Repo> {
+    *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    load_repos()
+}
+
 /// The repo list straight off disk. For the writers, which must see what another writer just put
 /// down rather than what this process read a moment ago.
 ///

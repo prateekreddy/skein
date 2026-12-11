@@ -186,6 +186,7 @@ async function repoMoveStart() {
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
   } catch (e) {
     if (MV.id !== id) return;
+    clearInterval(MV.poll); MV.poll = 0;
     MV.busy = false; MV.phase = "choose"; MV.said = `Not started: ${e.message}`;
     renderRepoMove();
     return;
@@ -214,8 +215,11 @@ function repoMovePoll() {
   tick();
 }
 // While waiting: the move starts once nothing of the repo is in flight, read off the box list and
-// jobs as the page refreshes them.
-function repoMoveWaitTick() {
+// the jobs, asked again on each tick rather than left to the page's own refreshes (the jobs are
+// asked every 30 s otherwise).
+async function repoMoveWaitTick() {
+  if (MV.phase !== "waiting") return;
+  await Promise.all([loadBoxes(), readJson("/api/fleet/jobs").then(j => { if (j) NX.jobs = j; }).catch(() => {})]);
   if (MV.phase !== "waiting") return;
   if (moveInFlight(NX.boxes, NX.jobs, MV.id, groupOf).says) { renderRepoMove(); return; }
   repoMoveStart();
@@ -251,7 +255,7 @@ document.addEventListener("click", e => {
   if (e.target.closest("#mvwait")) {
     MV.phase = "waiting";
     clearInterval(MV.poll);
-    MV.poll = setInterval(repoMoveWaitTick, 1000);
+    MV.poll = setInterval(repoMoveWaitTick, 2000);
     renderRepoMove();
     return;
   }

@@ -149,7 +149,9 @@ await check("the To list offers each paired machine, and one that holds no repos
 });
 await check("What goes lists each part with its size, the caches unticked, what never travels, and Docker not moved", async () => {
   if (!(await until(() => visible("#mvgoes")))) throw new Error("no What goes");
-  if (!(await text('#mvgoes [data-go="shared"]')).includes("2.9 KB") && !(await text('#mvgoes [data-go="shared"]')).includes("3 KB")) throw new Error(`the shared folder reads ${JSON.stringify(await text('#mvgoes [data-go="shared"]'))}`);
+  // The shared folder's size is the server's own: it also makes a mirror there when it starts.
+  if (!/\d+(\.\d)? (KB|MB)/.test(await text('#mvgoes [data-go="shared"]'))) throw new Error(`the shared folder reads ${JSON.stringify(await text('#mvgoes [data-go="shared"]'))}`);
+  if (!(await text('#mvgoes [data-go="caches"]')).includes("5 KB")) throw new Error(`the caches read ${JSON.stringify(await text('#mvgoes [data-go="caches"]'))}`);
   if (await page.locator("#mvcaches").isChecked()) throw new Error("the download caches are ticked");
   if (!(await text('#mvgoes [data-go="caches"]')).includes("They rebuild by themselves; leaving them out is faster.")) throw new Error("the caches do not say why they are left out");
   if (!(await text("#mvnever")).startsWith("Never sent: tokens and logins.")) throw new Error(`it says ${JSON.stringify(await text("#mvnever"))}`);

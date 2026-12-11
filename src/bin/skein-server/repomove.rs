@@ -208,6 +208,8 @@ fn follow_move(id: String, file: std::path::PathBuf, mut child: std::process::Ch
         out.push_str(&errors.join("\n"));
     }
     let ok = child.wait().is_ok_and(|s| s.success());
+    // The command archived the repo in the list; this server's copy of it is up to a second older.
+    skein::repos::reread_repos();
     let cancelled = moves().get(&id).is_some_and(|m| m.cancel);
     let (stage, said) = if cancelled {
         for path in beside(&file) {
@@ -486,7 +488,7 @@ pub(super) async fn api_import_repo(
             .into_response();
     }
     let ran = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
-        let before: Vec<String> = skein::repos::load_repos()
+        let before: Vec<String> = skein::repos::reread_repos()
             .into_iter()
             .map(|r| r.id)
             .collect();
@@ -523,7 +525,8 @@ pub(super) async fn api_import_repo(
                 .to_string());
         }
         let _ = std::fs::remove_file(&path);
-        let repo = skein::repos::load_repos()
+        // The command wrote the list; this server's copy of it is up to a second older.
+        let repo = skein::repos::reread_repos()
             .into_iter()
             .map(|r| r.id)
             .find(|id| !before.contains(id));
