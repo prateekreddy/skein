@@ -360,6 +360,45 @@ Everything below describes what is left, and it is left because the engine does 
 The observer itself still starts beside every agent (`pane_observer_start`), because whether a
 session will load the mod is not known when its tmux session is made.
 
+**What a mod can see and answer, measured on Claude Code 2.1.332** (SKEIN-1585, SKEIN-1701,
+2026-12-11). Each line below was seen, not read: an interactive session in a private tmux, a
+private `HOME`, `--plugin-dir` on a throwaway mod that logs every event, and a stand-in Messages API
+on `127.0.0.1` (`ANTHROPIC_BASE_URL`) scripted to answer with one `Bash` call, a 429, or a 400. No
+real login or key; the probe and its logs are in the shared notes,
+`skein-notes/product-review/experiments/permask-probe/`.
+
+* **A `classic.PermissionRequest` hook waits beside the open dialog, and whichever answers first
+  wins.** `tool.check` (`approver: 'person'`, verdict `ask`), then the hook, then the dialog opens
+  while the hook is still waiting. An `allow` from the hook 11 s later closed the open dialog and
+  ran the call ("Allowed by PermissionRequest hook"); a `deny` closed it unrun. A person's `1` in the
+  dialog ran the call while the hook went on waiting, and the hook's later `deny` was ignored. A hook
+  that returns no decision leaves the dialog as it was. `Esc` aborts the hook's own
+  `$.process.run` (the engine prints "its hook threw … aborted" for a hook that does not catch it).
+  The shipped `src/plugin/hooks/permask.ts`, loaded alone against a scratch `SKEIN_FLEET_ROOT` and
+  `SKEIN_STATE`, filed `asks/requests/<box>/permission/<id>.json`, applied an answer written to
+  `$SKEIN_STATE/permission/<id>.json`, and removed its file when the person answered in the dialog
+  and when they pressed `Esc`. So the Inbox answer SKEIN-1592 built needs no further engine change.
+* **A usage limit reaches the mod twice before the turn ends.** With a subscription's 429 and its
+  `anthropic-ratelimit-unified-*` headers, the screen says "Usage limit reached"; the mod hears
+  `session.measure` with `rateLimits` `[{kind: 'five_hour', percentUsed: 100, resetsAt}]` and
+  `changed` naming `rateLimits`, then `classic.StopFailure` with `error: 'rate_limit'` and the
+  screen's text as `last_assistant_message`, then `turn.complete` with `reason: 'error'`, all in one
+  millisecond. A credit balance too low is `error: 'billing_error'`; a 429 without those headers is
+  `rate_limit` with "not your usage limit". `attention.ts` already writes the first into the engine
+  file as `limit` (mark 100, by `onMeasure`); `EngineSignal` (`src/signals.rs`) does not read
+  `limit`, so `engine_decides` shows a quota-stopped box as `error`, not `Blocked::Auth`. The
+  smallest change is host-side: read `limit`, and an `error` state whose `limit` is at 100 with
+  `resetsAt` still ahead is the quota. The classic command hook's payload names the kind `error`,
+  not `error_type`, which `src/probe/box-status.sh` reads, so its detail is always "API error".
+* **The trust dialog comes before any mod, and its two overrides are the agent's environment.** In
+  an untrusted folder, and in a trusted one under `CLAUDE_CODE_IGNORE_PERSISTED_TRUST=1`, the
+  dialog opened (default "No, exit") and the mod heard nothing, not even `session.start`; under
+  `CLAUDE_CODE_SANDBOXED=1` an untrusted folder opened no dialog and the mod's `session.start` read
+  the variable with `$.env.get`. So no engine event can say a dialog is open. The shell that runs
+  the agent (`guarded_agent_command`, `src/runtime.rs`) has the agent's environment one command
+  before it, and `src/probe/box-launch.sh started` could record both variables in the launch
+  record for the trust check to read; skein passes no `--ignore-persisted-trust` itself.
+
 **An agent process that is gone is said by the shell that ran it, and then neither the engine nor
 the screen is asked** (SKEIN-1678). The shell skein gives an agent session
 (`guarded_agent_command`, `src/runtime.rs`) runs `src/probe/box-launch.sh` before the agent's
