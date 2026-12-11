@@ -23,6 +23,7 @@
   .rpsl { flex:1 1 0; font-size:13px; }
   .rpwhen { font-size:11px; color:var(--text-2); }
   .rphint { font-size:11px; }
+  .rphint.bad { color:var(--attn); }
   .rpset input[type=text], .rpset select, .arfields input[type=text], .arline input, .arline select, .rptype input {
     height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }

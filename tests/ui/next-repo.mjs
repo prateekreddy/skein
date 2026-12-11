@@ -85,10 +85,18 @@ fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
   { id: "alpha", source: "https://github.com/acme/alpha.git" },
   { id: "beta", source: "https://github.com/acme/beta.git" },
+  // A repo moved here (SKEIN-1751) that two identities here reach, tracked there at a gateway a
+  // connection here is for: what `volume::repo::row_for_here` leaves for its page to ask.
+  {
+    id: "gamma", source: "https://github.com/acme/gamma.git", identity_candidates: ["bot", "work"],
+    identity_note: "bot and work can each reach gamma here, so skein did not choose which of them acts for it. Pick one; until then its boxes cannot push.",
+    tracker_gateway: "https://plane.example",
+  },
 ].map(r => ({
   ...r, work: path.join(root, "work", r.id), store: path.join(root, "store", r.id),
   check: "", plane_project: "", sync_connection: "", review_queue: false,
 }))));
+fs.writeFileSync(path.join(home, "connections.json"), JSON.stringify([{ id: "ours", label: "Ours", gateway_url: "https://plane.example" }]));
 const bin = path.join(root, "bin");
 fs.mkdirSync(bin);
 const sbx = path.join(bin, "sbx");
@@ -679,6 +687,25 @@ await check("its page gives it a GitHub identity in full, for reading only, or n
   await page.locator("#rplid").selectOption("");
   if (!(await until(async () => { const r = await rec(); return !r.identity && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => !(await page.locator("#rplaccess").count()) && (await said()).includes("no GitHub token")))) throw new Error(`none again says ${JSON.stringify(await said())}`);
+});
+
+await check("a repo moved here is asked its identity and offered the connection for its gateway, and the server records each", async () => {
+  const rec = () => page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "gamma"));
+  await page.locator('#railbody .rrepo[data-repo="gamma"] .rn').click();
+  if (!(await until(() => visible("#rpgid")))) throw new Error("no identity pick on its page");
+  if (!(await text("#rpgidsays")).startsWith("bot and work can each reach gamma here")) throw new Error(`it says ${JSON.stringify(await text("#rpgidsays"))}`);
+  const picks = await page.locator("#rpgid option").evaluateAll(els => els.map(e => e.value));
+  if (JSON.stringify(picks) !== JSON.stringify(["", "bot", "work"])) throw new Error(`the pick offers ${picks}`);
+  if (!(await until(() => visible("#rptrackoffer")))) throw new Error("no tracker offer on its page");
+  if (!(await text("#rptrackoffer")).includes("tracked at https://plane.example. Ours here is for the same gateway")) throw new Error(`it offers ${JSON.stringify(await text("#rptrackoffer"))}`);
+
+  await page.locator("#rpgid").selectOption("work");
+  if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_note && !(r.identity_candidates || []).length; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => !(await page.locator("#rpgid").count()) && (await text('#repopage [data-row="identity"]')).includes("work")))) throw new Error("the page still asks once work is chosen");
+
+  await page.locator('#repopage [data-tracker-use="ours"]').click();
+  if (!(await until(async () => { const r = await rec(); return r.sync_connection === "ours" && !r.tracker_gateway; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => !(await page.locator("#rptrackoffer").count())))) throw new Error("the page still offers a connection once one is chosen");
 });
 
 await check("the page raised no errors", () => {
