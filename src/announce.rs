@@ -358,7 +358,7 @@ fn asked_of_you(ask: &Ask) -> String {
 }
 
 /// `a`, `a and b`, `a, b and c` — a list a person reads rather than one a machine prints.
-fn and_list(parts: &[String]) -> String {
+pub(crate) fn and_list(parts: &[String]) -> String {
     match parts.split_last() {
         None => String::new(),
         Some((last, [])) => last.clone(),
