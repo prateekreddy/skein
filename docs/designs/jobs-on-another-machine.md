@@ -134,7 +134,10 @@ unchanged: TLS with the pinned certificate and the pair secret, so SSH is only t
 trust. The far Mac then needs no port opened beyond loopback, only SSH (Remote Login). This is
 machine-to-machine only; skein still speaks only HTTPS to git hosts
 (`docs/decisions/https-only.md`). A tunnel that drops is reopened by the warden, and until it is
-the peer reads "not heard from since". **[U]**: that the sandbox reaches a loopback port the warden
+the peer reads "not heard from since". With no warden, the person is prompted instead (`docs/decisions/warden-or-prompt.md`): the cockpit
+shows the exact `ssh -N -L …` command for this Mac's terminal, filled in, with a copy button,
+notices the tunnel come up and carries on; a dropped tunnel shows the same command again. The same
+holds for publishing the machine port. **[U]**: that the sandbox reaches a loopback port the warden
 opens on the host, checked by build item 1.
 
 Each machine asks each peer for its status every 10 s (a chosen figure, not a measured one): fleet
