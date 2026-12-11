@@ -13,6 +13,11 @@ use super::*;
 /// wrong — a box `api-x` of repo `web` is keyed `web-api-x`, which the prefix hands to `web-api`.
 /// A recorded repo that is no longer registered is no repo, never a prefix guess.
 pub fn repo_for_box(name: &str) -> Option<Repo> {
+    // A visiting box first (SKEIN-1742): its repo is skein's own and not in the registry, and only
+    // a name with the visiting prefix reads its record.
+    if let Some(visiting) = super::visiting::for_box(name) {
+        return Some(visiting.as_repo());
+    }
     let repos = load_repos();
     if repos.is_empty() {
         return None;
