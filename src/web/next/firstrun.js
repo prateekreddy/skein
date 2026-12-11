@@ -209,8 +209,11 @@ function drawFirstRun() {
   if (nav) nav.querySelector(".dim").textContent = walk.left ? `${walk.steps.length - walk.left} of ${walk.steps.length}` : "";
 }
 
-async function frPost(url, body) {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+// A POST, with the method written at each call so the route check (`cockpit_routes` in
+// src/bin/skein-server/main.rs) reads it there; this reads the answer.
+const frJson = body => ({ headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+async function frAnswer(sent) {
+  const r = await sent;
   const text = await r.text();
   if (!r.ok) throw new Error((text || r.statusText).trim());
   try { return JSON.parse(text); } catch { return {}; }
@@ -238,10 +241,10 @@ frEl && frEl.addEventListener("click", e => {
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
-    frDo("identity", () => frPost("/api/fleet/identities", made.body));
+    frDo("identity", () => frAnswer(fetch("/api/fleet/identities", { method: "POST", ...frJson(made.body) })));
   } else if (what === "useapp") {
     const id = firstRunIdentity(FR.grants);
-    frDo("access", async () => { await frPost(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`); FR.listing = null; });
+    frDo("access", async () => { await frAnswer(fetch(`/api/fleet/identities/${encodeURIComponent(id.id)}/app`, { method: "POST", ...frJson() })); FR.listing = null; });
   } else if (what === "token") { go("settings"); showSetting("identities"); }
   else if (what === "skip") {
     FR.skipped = true;
