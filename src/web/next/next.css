@@ -321,6 +321,29 @@
   .txtext { overflow-wrap:anywhere; line-height:1.5; }
   .txtext p { margin:0 0 6px; }
   .txtool { font-size:11px; color:var(--dim); overflow-wrap:anywhere; }
+  /* Transcript search (SKEIN-1722): pinned above the conversation, which scrolls on its own; at a
+     narrow width the choice and the toggle wrap under the field */
+  .txtop { flex:none; border-bottom:1px solid var(--line); }
+  .txtop .txhead { border-bottom:0; }
+  .txfind { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:0 16px 8px; }
+  .txfind input[type=search] { flex:1 1 240px; min-width:0; height:28px; padding:0 9px; border-radius:6px; border:1px solid var(--border-2);
+                               background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
+  .txfind input[type=search]:focus { outline:none; border-color:var(--accent); }
+  .txopts { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:12px; color:var(--text-2); }
+  .txall { display:flex; align-items:center; gap:5px; cursor:pointer; }
+  .txconv[hidden], .txresults[hidden] { display:none; }
+  .txresults { flex:1 1 auto; min-height:0; overflow:auto; padding:6px 16px 16px; display:flex; flex-direction:column; gap:4px; }
+  .txrhead { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-2); padding:2px 0 4px; }
+  .txrnote { font-size:12px; padding-bottom:4px; }
+  .txhit { display:flex; flex-direction:column; gap:3px; width:100%; max-width:860px; padding:7px 10px; border:1px solid var(--line); border-radius:6px;
+           background:transparent; color:var(--text); text-align:left; cursor:pointer; font:inherit; }
+  .txhit:hover { background:var(--elevated); }
+  .txhitwho { display:flex; flex-wrap:wrap; gap:8px; font-size:11px; font-weight:600; color:var(--text-2); }
+  .txhitwho .dim { font-weight:400; }
+  .txsnip { overflow-wrap:anywhere; font-size:12px; }
+  .txsnip mark, mark.txmark { background:rgba(125,128,242,.38); color:var(--text); border-radius:2px; }
+  .txmsg.txfound { border-color:var(--accent); }
+  .txlatest { display:flex; justify-content:center; padding:6px 0; }
   /* Rules */
   #bp-rules.on { flex-direction:column; overflow:auto; }
   .rhd { display:flex; align-items:baseline; gap:10px; padding:16px 20px 6px; }

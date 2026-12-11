@@ -1,0 +1,102 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import {
+  UPD_WORDS, updQuiet, updRestartRefused, updRev, updSettled, updStalledMinutes, updVerdict, updVersionStatus, updVersionView,
+} from "../src/update.mjs";
+
+test("not knowing the remote is never being behind", () => {
+  // Fails if an unanswered check, or a fleet with no checkout, is read as an update: the button
+  // would light on a fleet that is current.
+  assert.deepEqual(updVerdict({ running: "abc", source: "abc", remote: "", why: "timed out" }), { tone: "", text: "Could not ask GitHub: timed out." });
+  assert.deepEqual(updVerdict({ running: "abc", source: "", remote: "def", behind: true }), { tone: "", text: UPD_WORDS.noCheckout });
+  assert.equal(updVerdict({ running: "abc", source: "abc", remote: "def", behind: true }).tone, "behind");
+  assert.deepEqual(updVerdict({ running: "a", source: "a", remote: "a" }), { tone: "ok", text: "This is the newest skein." });
+});
+
+test("an installed build waiting for a restart, and a binary that is not its checkout, are different sentences", () => {
+  const restart = updVerdict({ source: "a", remote: "a", restartable: true, unbuilt: true });
+  const unbuilt = updVerdict({ source: "a", remote: "a", unbuilt: true });
+  assert.equal(restart.text, UPD_WORDS.restartable);
+  assert.equal(unbuilt.text, UPD_WORDS.unbuilt);
+  // Being behind outranks both: it is what the pane was opened for.
+  assert.equal(updVerdict({ source: "a", remote: "b", behind: true, restartable: true }).text, UPD_WORDS.behind);
+});
+
+test("the remote is settled once GitHub answered or a reason other than not asking was given", () => {
+  // Fails if the first cold reading ("not asked yet") counts as settled: the pane then stops asking
+  // and shows the remote as unknown for as long as it stays open.
+  assert.equal(updSettled({ why: "not asked yet" }), false);
+  assert.equal(updSettled({}), false);
+  assert.equal(updSettled({ remote: "abc" }), true);
+  assert.equal(updSettled({ why: "timed out" }), true);
+});
+
+test("a revision is cut by cutting the sha, never the marker", () => {
+  assert.equal(updRev("89cf36b-dirty"), "89cf36b");
+  assert.equal(updRev("deadbeef".repeat(5)), "deadbeefdead");
+  assert.equal(updRev(""), "");
+  assert.equal(updRev(null), "");
+});
+
+test("a quiet log is no progress only when the server says so and the run has not ended", () => {
+  assert.equal(updQuiet({ stalled: true, quiet: 610, done: false }), 610);
+  assert.equal(updQuiet({ stalled: true, quiet: 610, done: true }), 0);
+  assert.equal(updQuiet({ stalled: false, quiet: 610 }), 0);
+  assert.equal(updStalledMinutes(610), 10);
+  assert.equal(updStalledMinutes(30), 5);
+});
+
+test("a refused token is sent where that token is replaced", () => {
+  // Fails if one sentence is used for every source: $GH_TOKEN and the host's gh login are not
+  // replaced in the cockpit at all.
+  assert.match(UPD_WORDS.tokenRefused("env"), /\$GH_TOKEN/);
+  assert.match(UPD_WORDS.tokenRefused("gh"), /gh auth login/);
+  assert.match(UPD_WORDS.tokenRefused("repo"), /Settings → GitHub identities/);
+  assert.match(UPD_WORDS.tokenRefused("read"), /read token/);
+  assert.notEqual(UPD_WORDS.tokenRefused("env"), UPD_WORDS.tokenRefused("gh"));
+});
+
+test("a refused restart says why, and offers the command when there is one", () => {
+  const h = { port: 7878, server: 42, doorway: 0 };
+  assert.deepEqual(updRestartRefused({ ok: false, why: "no-doorway", holder: h }), { tone: "warn", text: UPD_WORDS.noDoorway(h), cmd: "kill 42" });
+  assert.deepEqual(updRestartRefused({ ok: false, why: "nothing-newer" }), { tone: "", text: UPD_WORDS.nothingNewer, cmd: "" });
+  assert.equal(updRestartRefused({ ok: false, error: "boom" }).text, "Could not restart: boom");
+});
+
+test("Claude Code offers no Roll out, a Rust toolchain that passed does, and Remove is the server's word", () => {
+  // Fails if the `automatic` check is dropped (claude rows get a Roll out), if it is widened to
+  // every component (the toolchain loses its press), or if an untested agent CLI can be rolled out.
+  const passed = { ok: true };
+  const entry = (name, more = {}) => ({ name, bytes: 2 * 1048576, boxes: [], tested: passed, current: false, previous: false, removable: false, ...more });
+  const view = updVersionView({ typescript: { entry: "typescript@5.9.3", published: false }, components: [
+    { component: "claude", kind: "agent-cli", current: "claude@2.1.300", upstream: "2.1.302", floor: "2.1.300", automatic: true,
+      waiting_to_restart: [{ name: "web-main", why: "turn", what: [] }],
+      entries: [entry("claude@2.1.300", { current: true }), entry("claude@2.1.301"), entry("claude@2.1.302")] },
+    { component: "rust", kind: "rust-toolchain", current: "1.98.0", automatic: false, waiting_to_restart: [],
+      entries: [entry("1.98.0", { current: true }), entry("1.99.0"), entry("1.97.0", { removable: true, tested: null })] },
+    { component: "codex", kind: "agent-cli", current: null, automatic: false, waiting_to_restart: [],
+      entries: [entry("codex@1", { tested: { ok: false } }), entry("codex@2", { tested: null })] },
+    { component: "gemini", kind: "agent-cli", current: null, entries: [] },
+  ] });
+  const offers = c => view.components.find(x => x.component === c).entries.map(e => [e.name, e.rollout, e.remove]);
+  assert.deepEqual(offers("claude"), [["claude@2.1.302", false, false], ["claude@2.1.301", false, false], ["claude@2.1.300", false, false]]);
+  assert.deepEqual(offers("rust"), [["1.97.0", true, true], ["1.99.0", true, false], ["1.98.0", false, false]]);
+  assert.deepEqual(offers("codex"), [["codex@2", false, false], ["codex@1", false, false]]);
+  // A component with nothing to say is not drawn.
+  assert.deepEqual(view.components.map(c => c.component), ["claude", "rust", "codex"]);
+  const claude = view.components[0];
+  assert.equal(claude.line, "New boxes start on claude@2.1.300. Newest on npm: 2.1.302.");
+  assert.equal(claude.floor, UPD_WORDS.floor("claude", "2.1.300"));
+  assert.equal(claude.waiting.length, 1);
+  assert.equal(view.components[2].line, "Nothing rolled out: boxes run the sandbox's own codex.");
+  assert.match(view.typescript, /^skein's mod is type-checked with typescript@5\.9\.3 .*Not fetched yet/);
+  assert.equal(updVersionView(null).components.length, 0);
+});
+
+test("each version's state is said in words", () => {
+  assert.equal(updVersionStatus({ current: true }), "current");
+  assert.equal(updVersionStatus({ previous: true }), "kept for rollback");
+  assert.equal(updVersionStatus({}), "not tested yet");
+  assert.equal(updVersionStatus({ tested: { ok: true } }), "passed its tests");
+  assert.equal(updVersionStatus({ tested: { ok: false } }), "failed its tests");
+});

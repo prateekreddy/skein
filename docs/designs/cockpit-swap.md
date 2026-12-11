@@ -86,7 +86,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Diff tab, inline comments, Send (`src/web/app/box.js:671`, `src/web/app/box.js:738`) | `/:n/diff` | c | B4 |
 | Files (`src/web/app/box.js:561`) | `/:n/files`, `/:n/file` | a | `box-files.js`, whole box |
 | Transcript (`src/web/app/box.js:304`) | `/:n/transcript` | a | `box-transcript.js` |
-| Transcript search (`src/web/app/box.js:368`) | `/:n/transcript/search` | b | not carried (`src/web/next/box-transcript.js:6`) |
+| Transcript search (`src/web/app/box.js:368`) | `/:n/transcript/search` | a | `box-transcript.js`, `cockpit/src/txfind.mjs` (SKEIN-1722) |
 | Attachments: paste, drop, button (`src/web/app/boot.js:81`, `src/web/app/board.js:1392`) | `/:n/upload` | b | B "attachments stay" |
 | Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:330`) |
 | Stop (`src/web/app/box.js:18`) | `/:n/stop` | a | `src/web/next/box-settings.js:145` |
@@ -134,8 +134,8 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Boxes: disk, days, browser budget, plugin switch | `/api/settings` | d | Q3 |
 | Boxes: AI enrichment | `/api/settings` | d | Q4 |
 | Tracking: connections, add, token, remove (`src/web/app/settings.js:223`-`src/web/app/settings.js:336`) | `/api/sync/connections*` | b | I1 |
-| Update: check, start, log, restart, cancel (`src/web/app/boot.js:819`-`src/web/app/boot.js:1208`) | `/api/update*` | b | H3 |
-| Versions: rollout, clean (`src/web/app/boot.js:1083`) | `/api/fleet/versions*` | b | A9 "one control" |
+| Update: check, start, log, restart, cancel (`src/web/app/boot.js:819`-`src/web/app/boot.js:1208`) | `/api/update*` | a | `update.js`, `cockpit/src/update.mjs` (SKEIN-1724) |
+| Versions: rollout, clean (`src/web/app/boot.js:1083`) | `/api/fleet/versions*` | a | `update.js` (SKEIN-1724); A9 "one control" |
 | Diagnostics (`src/web/app/panels.js:1325`) | `/api/health` | d | Q7 |
 | Keys pane (`src/web/app/settings.js:73`) | | b | B9 |
 
@@ -231,8 +231,7 @@ coordinator merges.
 **Before the swap (step 1, all P unless noted)**
 
 1. **A box can be restarted from its own view, and skein still picks agent-only or whole.**
-   `src/web/next/box.js`, `cockpit/src/boxview.mjs`, `tests/ui/next-box.mjs`; repoint
-   `tests/ui/restart.mjs`.
+   `src/web/next/box.js`, `cockpit/src/boxview.mjs`, `tests/ui/next-box.mjs`.
 2. **Files can be pasted, dropped or attached into a box's agent on `/next`.** A new
    `box-attach.js` page part; `tests/ui/attach.mjs` repointed.
 3. **A box's transcript can be searched on `/next`.** `src/web/next/box-transcript.js`;
@@ -242,7 +241,7 @@ coordinator merges.
    verify whether `/tracking` mints (row "Wire up"). Not P with any lane editing `repo.js`.
 5. **Settings → Update on `/next`: skein's update and the agent versions.** A new
    `update.js` page part and `update.mjs` module; repoint `updatepane.mjs`,
-   `updatestall.mjs`; `src/cockpit.rs:1220` reads `NEXT`.
+   `updatestall.mjs` and `restart.mjs` ("Restart on new build", SKEIN-1756).
 6. **An expired agent login in the Inbox opens its login terminal.** `src/web/next/inbox.js`,
    `cockpit/src/inbox.mjs`, a new `login.js` page part; `tests/ui/loginban.mjs`.
 7. **A quiet mailbox reader, off the main path.** A new `mailbox.js` page part (read only, no

@@ -14,6 +14,7 @@
 <!-- include identities.css -->
 <!-- include memories.css -->
 <!-- include firstrun.css -->
+<!-- include update.css -->
 </style>
 </head>
 <body>
@@ -65,9 +66,11 @@
         <div class="setpage">
           <nav class="setnav" aria-label="Settings"><span class="lab">Settings</span>
             <button type="button" class="navi on" data-setting="cost" aria-current="page"><span class="t">Cost</span></button>
-            <button type="button" class="navi" data-setting="identities"><span class="t">GitHub identities</span></button></nav>
+            <button type="button" class="navi" data-setting="identities"><span class="t">GitHub identities</span></button>
+            <button type="button" class="navi" data-setting="update"><span class="t">Update</span></button></nav>
           <div class="setbody" id="cost" aria-label="Cost"></div>
           <div class="setbody" id="identities" aria-label="GitHub identities" hidden></div>
+          <div class="setbody" id="update" aria-label="Update" hidden></div>
         </div>
       </section>
       <section class="place" id="place-box" aria-label="Box">
@@ -125,6 +128,7 @@
 <!-- include repo.js -->
 <!-- include repo-add.js -->
 <!-- include identities.js -->
+<!-- include update.js -->
 <!-- include memories.js -->
 <!-- include mailbox.js -->
 <!-- include firstrun.js -->

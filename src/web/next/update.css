@@ -1,0 +1,24 @@
+/* Settings → Update (SKEIN-1724): skein's build, its log, and the versions boxes start on. */
+  .updbody { display:flex; flex-direction:column; gap:8px; padding:4px 16px 14px; max-width:900px; }
+  .updnote { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--text-2); overflow-wrap:anywhere; }
+  .updnote.ok { color:var(--done); }
+  .updnote.behind { color:var(--waiting); font-weight:600; }
+  .updnote.warn { color:var(--text); padding:8px 12px; border:1px solid var(--waiting); border-radius:8px; }
+  .updnote.bad { color:var(--attn); }
+  #updverdict { font-size:13px; }
+  .updrevs { border-collapse:collapse; font-size:12px; }
+  .updrevs th { text-align:left; font-weight:600; color:var(--text-2); padding:3px 14px 3px 0; white-space:nowrap; }
+  .updrevs td { padding:3px 14px 3px 0; overflow-wrap:anywhere; }
+  .updrevs code, .updentry code { font-family:var(--mono); font-size:12px; }
+  .updrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:12px; }
+  .updlog { margin:0; max-height:320px; overflow:auto; padding:8px 10px; border-radius:6px; background:var(--inset);
+            font-family:var(--mono); font-size:11px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-2); }
+  .updlog[hidden] { display:none; }
+  .updver { border-top:1px solid var(--line); padding-bottom:14px; max-width:932px; }
+  .updver > .updnote { padding:0 16px 6px; }
+  .updcomp { display:flex; flex-direction:column; gap:4px; padding:6px 16px 10px; }
+  .updbehind .updwhy { font-weight:400; color:var(--text-2); }
+  .updentry { display:flex; flex-direction:column; gap:6px; padding:5px 0; border-bottom:1px solid var(--line); }
+  .updline { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; font-size:12px; }
+  .updask { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:8px 12px; border:1px solid var(--accent); border-radius:8px; font-size:12px; }
+  .updacts { display:flex; gap:8px; margin-left:auto; }

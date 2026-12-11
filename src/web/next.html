@@ -353,6 +353,29 @@
   .txtext { overflow-wrap:anywhere; line-height:1.5; }
   .txtext p { margin:0 0 6px; }
   .txtool { font-size:11px; color:var(--dim); overflow-wrap:anywhere; }
+  /* Transcript search (SKEIN-1722): pinned above the conversation, which scrolls on its own; at a
+     narrow width the choice and the toggle wrap under the field */
+  .txtop { flex:none; border-bottom:1px solid var(--line); }
+  .txtop .txhead { border-bottom:0; }
+  .txfind { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:0 16px 8px; }
+  .txfind input[type=search] { flex:1 1 240px; min-width:0; height:28px; padding:0 9px; border-radius:6px; border:1px solid var(--border-2);
+                               background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
+  .txfind input[type=search]:focus { outline:none; border-color:var(--accent); }
+  .txopts { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:12px; color:var(--text-2); }
+  .txall { display:flex; align-items:center; gap:5px; cursor:pointer; }
+  .txconv[hidden], .txresults[hidden] { display:none; }
+  .txresults { flex:1 1 auto; min-height:0; overflow:auto; padding:6px 16px 16px; display:flex; flex-direction:column; gap:4px; }
+  .txrhead { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-2); padding:2px 0 4px; }
+  .txrnote { font-size:12px; padding-bottom:4px; }
+  .txhit { display:flex; flex-direction:column; gap:3px; width:100%; max-width:860px; padding:7px 10px; border:1px solid var(--line); border-radius:6px;
+           background:transparent; color:var(--text); text-align:left; cursor:pointer; font:inherit; }
+  .txhit:hover { background:var(--elevated); }
+  .txhitwho { display:flex; flex-wrap:wrap; gap:8px; font-size:11px; font-weight:600; color:var(--text-2); }
+  .txhitwho .dim { font-weight:400; }
+  .txsnip { overflow-wrap:anywhere; font-size:12px; }
+  .txsnip mark, mark.txmark { background:rgba(125,128,242,.38); color:var(--text); border-radius:2px; }
+  .txmsg.txfound { border-color:var(--accent); }
+  .txlatest { display:flex; justify-content:center; padding:6px 0; }
   /* Rules */
   #bp-rules.on { flex-direction:column; overflow:auto; }
   .rhd { display:flex; align-items:baseline; gap:10px; padding:16px 20px 6px; }
@@ -745,6 +768,30 @@
   .frcheck .no, .frinfo { color:var(--dim); }
   .frlogcard { flex-basis:900px; }
   .frloghost { height:420px; padding:8px; background:#06080a; border-radius:0 0 10px 10px; }
+/* Settings → Update (SKEIN-1724): skein's build, its log, and the versions boxes start on. */
+  .updbody { display:flex; flex-direction:column; gap:8px; padding:4px 16px 14px; max-width:900px; }
+  .updnote { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--text-2); overflow-wrap:anywhere; }
+  .updnote.ok { color:var(--done); }
+  .updnote.behind { color:var(--waiting); font-weight:600; }
+  .updnote.warn { color:var(--text); padding:8px 12px; border:1px solid var(--waiting); border-radius:8px; }
+  .updnote.bad { color:var(--attn); }
+  #updverdict { font-size:13px; }
+  .updrevs { border-collapse:collapse; font-size:12px; }
+  .updrevs th { text-align:left; font-weight:600; color:var(--text-2); padding:3px 14px 3px 0; white-space:nowrap; }
+  .updrevs td { padding:3px 14px 3px 0; overflow-wrap:anywhere; }
+  .updrevs code, .updentry code { font-family:var(--mono); font-size:12px; }
+  .updrow { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:12px; }
+  .updlog { margin:0; max-height:320px; overflow:auto; padding:8px 10px; border-radius:6px; background:var(--inset);
+            font-family:var(--mono); font-size:11px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-2); }
+  .updlog[hidden] { display:none; }
+  .updver { border-top:1px solid var(--line); padding-bottom:14px; max-width:932px; }
+  .updver > .updnote { padding:0 16px 6px; }
+  .updcomp { display:flex; flex-direction:column; gap:4px; padding:6px 16px 10px; }
+  .updbehind .updwhy { font-weight:400; color:var(--text-2); }
+  .updentry { display:flex; flex-direction:column; gap:6px; padding:5px 0; border-bottom:1px solid var(--line); }
+  .updline { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; font-size:12px; }
+  .updask { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:8px 12px; border:1px solid var(--accent); border-radius:8px; font-size:12px; }
+  .updacts { display:flex; gap:8px; margin-left:auto; }
 </style>
 </head>
 <body>
@@ -796,9 +843,11 @@
         <div class="setpage">
           <nav class="setnav" aria-label="Settings"><span class="lab">Settings</span>
             <button type="button" class="navi on" data-setting="cost" aria-current="page"><span class="t">Cost</span></button>
-            <button type="button" class="navi" data-setting="identities"><span class="t">GitHub identities</span></button></nav>
+            <button type="button" class="navi" data-setting="identities"><span class="t">GitHub identities</span></button>
+            <button type="button" class="navi" data-setting="update"><span class="t">Update</span></button></nav>
           <div class="setbody" id="cost" aria-label="Cost"></div>
           <div class="setbody" id="identities" aria-label="GitHub identities" hidden></div>
+          <div class="setbody" id="update" aria-label="Update" hidden></div>
         </div>
       </section>
       <section class="place" id="place-box" aria-label="Box">
@@ -858,7 +907,7 @@ const NX = {
   limits: null,       // /api/fleet/claude-limits
   place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
   box: null,          // the box on screen when place is "box"
-  setting: "cost",    // which of Settings' pages: cost | identities (identities.js)
+  setting: "cost",    // which of Settings' pages: cost | identities | update (identities.js)
   repo: "",           // the repo on screen when place is "repo" (repo.js)
   repoSlugs: [],      // every registered repo's GitHub slug, for the add dialog's "Already added"
   tabs: [],           // box names open in a tab, in strip order
@@ -886,7 +935,7 @@ function loadView() {
     if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
     if (["inbox", "fleet", "settings", "box", "repo", "memories", "setup"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
-    if (v.setting === "identities") NX.setting = v.setting;
+    if (v.setting === "identities" || v.setting === "update") NX.setting = v.setting;
     if (typeof v.box === "string") NX.box = v.box;
     if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
   } catch { /* a convenience */ }
@@ -2685,19 +2734,33 @@ async function readFile(name, path) {
 // The current cockpit's Transcript pane (src/web/app/box.js), on the same route
 // (`/api/boxes/<name>/transcript?bytes=`): the JSONL the runtime itself writes, so a box reboot
 // costs the colours and nothing else. Tail-first, because the record is megabytes; "load older"
-// doubles the window. Its search (`/transcript/search`) is not carried yet.
+// doubles the window.
+//
+// Its search (SKEIN-1722) is the server's (`/transcript/search`), over the whole session or every
+// session; what the answer says is cockpit/src/txfind.mjs. A result opens the record at that
+// message (`&session=&at=`), marked, with the way back to the latest beside it. ⌘F / Ctrl+F opens
+// the search from anywhere a box is open, its terminals included.
 const txPane = document.getElementById("bp-transcript");
 const TX_FIRST = 256 * 1024, TX_MOST = 8 * 1024 * 1024;
-const txBytes = new Map();   // box -> the window asked for
+// box -> the window asked for: `bytes` of the tail, or `bytes` around the message at `at` in the
+// record `session`, when it was opened from a search result.
+const txWant = new Map();
+const txFound = new Map();   // box -> { q, who, all, open, seq, data, error, timer }
+const txFocus = new Set();   // boxes whose search field takes the focus when the pane draws
 const txShown = name => NX.place === "box" && NX.box === name && paneOf(name) === "transcript";
 const txTime = ts => { const d = ts ? new Date(ts) : null; return d && !isNaN(d) ? d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : ""; };
+const txFindOf = name => {
+  if (!txFound.has(name)) txFound.set(name, { q: "", who: "both", all: false, open: false, seq: 0, data: null, error: "", timer: 0 });
+  return txFound.get(name);
+};
 
-async function showTranscript(name, bytes) {
-  const want = bytes || txBytes.get(name) || TX_FIRST;
-  txBytes.set(name, want);
+async function showTranscript(name, want) {
+  const w = want || txWant.get(name) || { bytes: TX_FIRST };
+  txWant.set(name, w);
   if (!txPane.querySelector(".txmsg")) txPane.innerHTML = `<div class="note">reading the record…</div>`;
+  const where = w.session ? `&session=${encodeURIComponent(w.session)}&at=${Number(w.at) || 0}` : "";
   let d;
-  try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/transcript?bytes=${want}`); }
+  try { d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/transcript?bytes=${w.bytes}${where}`); }
   catch (e) {
     if (txShown(name)) txPane.innerHTML = `<div class="note" id="txnote">could not read the record: ${esc(e.message)}</div>`;
     return;
@@ -2711,23 +2774,189 @@ async function showTranscript(name, bytes) {
   const body = (d.messages || []).map(m => {
     const text = m.text ? `<div class="txtext">${m.role === "assistant" ? marked.parse(m.text) : esc(m.text)}</div>` : "";
     const tools = (m.tools || []).map(t => `<div class="txtool mono">${esc(t)}</div>`).join("");
-    return `<div class="txmsg ${m.role === "user" ? "user" : "assistant"}${m.sidechain ? " side" : ""}">`
+    return `<div class="txmsg ${m.role === "user" ? "user" : "assistant"}${m.sidechain ? " side" : ""}" data-at="${Number(m.at) || 0}">`
       + `<div class="txwho">${m.role === "user" ? "you" : "agent"}${m.sidechain ? " · subagent" : ""}<span class="dim">${esc(txTime(m.ts))}</span></div>`
       + text + tools + `</div>`;
   }).join("");
-  txPane.innerHTML = `<div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
-    + `<span class="dim">${(d.messages || []).length} messages · ${kb(d.size || 0)} on disk${d.current === false ? " · an earlier session" : ""}</span>`
+  const back = txFindBack(d);
+  // What is being typed survives the redraw: a re-read must not take the field from under a person.
+  const typing = document.activeElement && document.activeElement.id === "txq" ? document.activeElement.selectionStart : null;
+  txPane.innerHTML = `<div class="txtop"><div class="txhead"><span class="mono">${esc((d.path || "").split("/").pop() || "record")}</span>`
+    + `<span class="dim" id="txmeta">${(d.messages || []).length} messages · ${kb(d.size || 0)} on disk${d.current === false ? " · an earlier session" : ""}</span>`
     + `<span class="grow"></span><button type="button" class="btn quiet" id="txagain" title="Read the record again">Read again</button></div>`
-    + `<div class="txconv" id="txconv"><div class="txolder">${older}</div>${body}</div>`;
+    + txFindRow(name) + `</div>`
+    + `<div class="txresults" id="txresults" hidden></div>`
+    + `<div class="txconv" id="txconv"><div class="txolder">${older}</div>${body}`
+    + (back ? `<div class="txlatest"><button type="button" class="btn" id="txback">${esc(back)}</button></div>` : "") + `</div>`;
   for (const a of txPane.querySelectorAll(".txtext a")) { a.target = "_blank"; a.rel = "noopener"; }
+  const q = txPane.querySelector("#txq");
+  if (txFocus.delete(name)) { q.focus(); q.select(); }
+  else if (typing !== null) { q.focus(); try { q.setSelectionRange(typing, typing); } catch { /* the caret is a convenience */ } }
   const conv = txPane.querySelector("#txconv");
-  conv.scrollTop = conv.scrollHeight;   // newest last, like the terminal it stands beside
+  const found = w.session && txPane.querySelector(`.txmsg[data-at="${Number(w.at) || 0}"]`);
+  if (found) {
+    found.classList.add("txfound");
+    txMark(found, txFindOf(name).q);
+    found.scrollIntoView({ block: "center" });
+  } else {
+    conv.scrollTop = conv.scrollHeight;   // newest last, like the terminal it stands beside
+  }
+  if (txFindOf(name).open) txShowResults(name);
 }
+
+// The search row: the field, whose words, and every session or this one.
+function txFindRow(name) {
+  const f = txFindOf(name);
+  const who = [["user", "you"], ["assistant", "agent"], ["both", "both"]]
+    .map(([v, l]) => `<button type="button" data-who="${v}" aria-pressed="${f.who === v}">${l}</button>`).join("");
+  return `<div class="txfind"><input id="txq" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false"`
+    + ` placeholder="Search this conversation" aria-label="Search this conversation" value="${esc(f.q)}">`
+    + `<span class="txopts"><span class="seg" id="txwho" role="group" aria-label="Whose messages">${who}</span>`
+    + `<label class="txall"><input type="checkbox" id="txall"${f.all ? " checked" : ""}> all sessions</label></span></div>`;
+}
+
+async function txSearch(name) {
+  const f = txFindOf(name), seq = ++f.seq;
+  f.open = true; f.data = null; f.error = "";
+  txShowResults(name);
+  try {
+    const d = await boxAsk(`/api/boxes/${encodeURIComponent(name)}/transcript/search?${txFindQuery(f)}`);
+    if (seq === f.seq) { f.data = d; txShowResults(name); }
+  } catch (e) {
+    if (seq === f.seq) { f.error = e.message; txShowResults(name); }
+  }
+}
+function txShowResults(name) {
+  const f = txFindOf(name), box = txPane.querySelector("#txresults"), conv = txPane.querySelector("#txconv");
+  if (!box || !txShown(name)) return;
+  const d = f.data;
+  let head, note = "", list = "";
+  if (f.error) head = `could not search: ${esc(f.error)}`;
+  else if (!d) head = "searching…";
+  else {
+    head = esc(txFindHead(d, f.all));
+    if (d.note) note = `<div class="txrnote dim">${esc(d.note)}</div>`;
+    list = (d.hits || []).map((h, i) => {
+      const where = txFindWhere(h, d, f.all);
+      return `<button type="button" class="txhit" data-hit="${i}"><span class="txhitwho">`
+        + `<span>${h.role === "user" ? "you" : "agent"}${h.sidechain ? " · subagent" : ""}</span>`
+        + `<span class="dim">${esc(txTime(h.ts))}</span>${where ? `<span class="dim">${esc(where)}</span>` : ""}</span>`
+        + `<span class="txsnip">${esc(h.before)}<mark>${esc(h.matched)}</mark>${esc(h.after)}</span></button>`;
+    }).join("");
+  }
+  box.innerHTML = `<div class="txrhead"><span id="txcount">${head}</span><span class="grow"></span>`
+    + `<button type="button" class="btn quiet" id="txclear" aria-label="Clear the search" title="Clear the search">Clear</button></div>${note}${list}`;
+  box.hidden = false;
+  if (conv) conv.hidden = true;
+}
+function txCloseResults(name) {
+  const f = txFindOf(name);
+  f.open = false; f.seq++; f.data = null; f.error = "";
+  const box = txPane.querySelector("#txresults"), conv = txPane.querySelector("#txconv");
+  if (box) { box.hidden = true; box.innerHTML = ""; }
+  if (conv) conv.hidden = false;
+}
+function txClear(name) {
+  const f = txFindOf(name);
+  clearTimeout(f.timer);
+  f.q = "";
+  const q = txPane.querySelector("#txq");
+  if (q) q.value = "";
+  txCloseResults(name);
+  for (const m of txPane.querySelectorAll("mark.txmark")) m.replaceWith(...m.childNodes);
+  for (const m of txPane.querySelectorAll(".txmsg.txfound")) m.classList.remove("txfound");
+}
+// Mark the query in a message's text. Text nodes only, so markdown that split the words across
+// elements leaves the message marked as a whole and nothing broken.
+function txMark(msg, q) {
+  const text = msg.querySelector(".txtext");
+  if (!text || !String(q || "").trim()) return;
+  const walk = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walk.nextNode()) nodes.push(walk.currentNode);
+  for (const node of nodes) {
+    const s = node.nodeValue, ranges = txFindRanges(s, q);
+    if (!ranges.length) continue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const [a, b] of ranges) {
+      frag.append(s.slice(last, a));
+      const mark = document.createElement("mark");
+      mark.className = "txmark"; mark.textContent = s.slice(a, b);
+      frag.append(mark);
+      last = b;
+    }
+    frag.append(s.slice(last));
+    node.replaceWith(frag);
+  }
+}
+// ⌘F / Ctrl+F: the open box's Transcript, the field focused and the last search selected, so typing
+// replaces it and Enter runs it again.
+function openTxSearch(name) {
+  if (!name) return;
+  const q = txShown(name) && txPane.querySelector("#txq");
+  if (q) { q.focus(); q.select(); return; }
+  txFocus.add(name);
+  setPane(name, "transcript");
+  showBox(name);
+}
+
 txPane.addEventListener("click", e => {
   const name = NX.box;
-  if (e.target.closest("#txolder")) showTranscript(name, Math.min((txBytes.get(name) || TX_FIRST) * 4, TX_MOST));
-  else if (e.target.closest("#txagain")) showTranscript(name);
+  if (e.target.closest("#txolder")) { const w = txWant.get(name) || { bytes: TX_FIRST }; showTranscript(name, { ...w, bytes: Math.min(w.bytes * 4, TX_MOST) }); return; }
+  if (e.target.closest("#txagain")) { showTranscript(name); return; }
+  if (e.target.closest("#txback")) { showTranscript(name, { bytes: TX_FIRST }); return; }
+  if (e.target.closest("#txclear")) { txClear(name); return; }
+  const who = e.target.closest("#txwho [data-who]");
+  if (who) {
+    const f = txFindOf(name);
+    f.who = who.dataset.who;
+    for (const b of txPane.querySelectorAll("#txwho [data-who]")) b.setAttribute("aria-pressed", String(b === who));
+    if (f.q.trim()) txSearch(name);
+    return;
+  }
+  const hit = e.target.closest(".txhit");
+  if (hit) {
+    const f = txFindOf(name), h = f.data && f.data.hits[Number(hit.dataset.hit)];
+    if (!h) return;
+    f.open = false;
+    showTranscript(name, { bytes: TX_FIRST, session: h.session, at: h.at });
+  }
 });
+txPane.addEventListener("change", e => {
+  if (e.target.id !== "txall") return;
+  const f = txFindOf(NX.box);
+  f.all = e.target.checked;
+  if (f.q.trim()) txSearch(NX.box);
+});
+txPane.addEventListener("input", e => {
+  if (e.target.id !== "txq") return;
+  const name = NX.box, f = txFindOf(name);
+  f.q = e.target.value;
+  clearTimeout(f.timer);
+  if (!f.q.trim()) { txCloseResults(name); return; }
+  f.timer = setTimeout(() => txSearch(name), 250);
+});
+txPane.addEventListener("keydown", e => {
+  if (e.target.id !== "txq" || e.isComposing) return;
+  const name = NX.box, f = txFindOf(name);
+  if (e.key === "Enter") { e.preventDefault(); clearTimeout(f.timer); if (f.q.trim()) txSearch(name); }
+  // Escape clears the search, and only when there is one to clear.
+  else if (e.key === "Escape" && (f.q || f.open)) { e.preventDefault(); e.stopPropagation(); txClear(name); }
+});
+// Coming back to the field brings the list back.
+txPane.addEventListener("focusin", e => {
+  if (e.target.id !== "txq") return;
+  const name = NX.box, f = txFindOf(name);
+  if (f.q.trim() && !f.open) { f.open = true; if (f.data) txShowResults(name); else txSearch(name); }
+});
+// Taken in the capture phase, before a focused terminal sees the key and sends ^F to its PTY.
+document.addEventListener("keydown", e => {
+  const where = { boxOpen: NX.place === "box" && !!NX.box, dialogOpen: pal.classList.contains("open") };
+  if (shortcutFor(e, where) !== "tx-search") return;
+  e.preventDefault(); e.stopPropagation();
+  openTxSearch(NX.box);
+}, true);
 // ---------- a box's Rules: the standing rules it keeps (SKEIN-1593) ----------
 //
 // The box's own file, `~/.local/state/skein/standing-rules.md`, which `/skein-rule` and the
@@ -4087,15 +4316,15 @@ const IDS_INSTALL_EVERY = 4000;
 // Which of Settings' pages is on screen. `go("settings")` comes here.
 function showSetting(which) {
   if (which) NX.setting = which;
-  const on = NX.setting === "identities" ? "identities" : "cost";
+  const on = NX.setting === "identities" || NX.setting === "update" ? NX.setting : "cost";
   for (const b of document.querySelectorAll(".setnav [data-setting]")) {
     b.classList.toggle("on", b.dataset.setting === on);
     if (b.dataset.setting === on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
-  document.getElementById("cost").hidden = on !== "cost";
-  idsEl.hidden = on !== "identities";
+  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on;
   if (NX.place !== "settings") return;
   if (on === "cost") renderCost();
+  else if (on === "update") showUpdate();
   else { drawIds(); loadIds(); }
   saveView();
 }
@@ -4695,6 +4924,308 @@ if (idsEl) {
     if (b) showSetting(b.dataset.setting);
   });
 }
+// ---------- Settings → Update: skein's own build, and the versions boxes start on (SKEIN-1724) ----------
+//
+// The current cockpit's Update pane (src/web/app/boot.js), moved: the same routes, the same
+// polling, and what it decides is cockpit/src/update.mjs. What changed is that a confirmation is a
+// line drawn in the row it is about, with its two buttons, never `confirm()`, and that a result is
+// said in the pane rather than in a toast.
+//
+// Everything that polls stops when the pane is not on screen, except a build's log tail: a build
+// that is running ends by replacing this server, and the page has to be there to reload onto it.
+const updEl = document.getElementById("update");
+const UPD = {
+  state: null,      // the last `/api/update` reading
+  error: "",        // why it could not be read
+  logAt: 0,         // bytes of the build log already shown
+  saw: "",          // the log as shown, so a redraw keeps it
+  run: "",          // which run the log belongs to: Cancel hands it back (SKEIN-1037)
+  quiet: 0,         // seconds the log has gone unwritten, once that counts as no progress
+  ended: "",        // "cancelled" after a Cancel, so the pane says what to do next
+  tail: 0,          // the log poll while a build runs
+  again: 0,         // the re-read while the remote is still in flight
+  starting: false, cancelling: false,
+  restart: null,    // what Restart on new build last said: { tone, text, cmd, busy }
+  versions: null,   // the last `/api/fleet/versions`
+  ask: null,        // the confirmation open in a version row: { act, c, k, e }
+  busy: "",         // the version row whose press is in flight
+  said: null,       // what the last version press said: { tone, text }
+};
+const updShown = () => NX.place === "settings" && NX.setting === "update";
+
+// `showSetting("update")` comes here.
+function showUpdate() {
+  drawUpdate();
+  loadUpdate(false);
+}
+
+async function loadUpdate(again) {
+  if (!again) loadVersions();
+  try {
+    const r = await fetch("/api/update", { headers: { accept: "application/json" } });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().slice(0, 200));
+    UPD.state = await r.json();
+    UPD.error = "";
+  } catch (e) {
+    UPD.error = e.message;
+  }
+  drawUpdate();
+  clearTimeout(UPD.again);
+  if (UPD.state && !updSettled(UPD.state.skein) && updShown()) UPD.again = setTimeout(() => loadUpdate(true), 1200);
+  // A build already going when the pane opens (a reload during one, or a second tab): pick it up
+  // rather than offering a button that would be refused.
+  if (UPD.state && UPD.state.running && !UPD.tail) tailUpdate();
+}
+
+async function loadVersions() {
+  try {
+    const r = await fetch("/api/fleet/versions", { headers: { accept: "application/json" } });
+    if (!r.ok) return;
+    UPD.versions = await r.json();
+  } catch { return; /* the last answer stays up */ }
+  drawUpdate();
+}
+
+const updMb = bytes => fmtGb(Math.ceil((Number(bytes) || 0) / 1048576));
+
+function drawUpdate() {
+  if (!updEl || !updShown()) return;
+  const head = `<div class="phead"><h1>Update</h1><span class="pgrow"></span></div>`;
+  if (!UPD.state) {
+    updEl.innerHTML = head + `<div class="note${UPD.error ? " iderr" : ""}" id="updnote">${esc(UPD.error ? `Could not read the update state: ${UPD.error}` : "Reading…")}</div>`;
+    return;
+  }
+  const s = UPD.state, u = s.skein || {};
+  const v = updVerdict(u);
+  const rev = r => { const c = updRev(r); return c ? `<code>${esc(c)}</code>` : `<span class="dim">${esc(UPD_WORDS.unknown)}</span>`; };
+  const row = (key, label, r, says) => `<tr data-rev="${key}"><th>${label}</th><td>${rev(r)}</td><td class="dim">${says}</td></tr>`;
+  const running = !!s.running;
+  const r = UPD.restart;
+  const restart = (u.restartable ? `<div class="updrow"><button type="button" class="btn primary" id="updrestart"${r && r.busy ? " disabled" : ""}>`
+      + `${esc(r && r.busy ? UPD_WORDS.restarting : UPD_WORDS.restart)}</button><span class="dim">${esc(UPD_WORDS.restartSays)}</span></div>` : "")
+    + (r ? `<div class="updnote ${esc(r.tone || "")}" id="updrestartsaid">${esc(r.text)}`
+      + (r.cmd ? `<pre class="updlog" id="updrestartcmd">${esc(r.cmd)}</pre><button type="button" class="btn" id="updcopy">${esc(UPD_WORDS.copy)}</button>` : "")
+      + `</div>` : "");
+  const log = updEl.querySelector("#updlog");
+  const keepScroll = log && log.scrollTop + log.clientHeight < log.scrollHeight - 4 ? log.scrollTop : null;
+  updEl.innerHTML = head + `<div class="updbody">`
+    + `<div class="updnote ${esc(v.tone)}" id="updverdict">${esc(v.text)}</div>`
+    + (u.token_refused ? `<div class="updnote warn" id="updtoken">${esc(UPD_WORDS.tokenRefused(s.token_source))}</div>` : "")
+    + `<table class="updrevs"><tbody>`
+    + row("running", "running", u.running, esc(UPD_WORDS.rows.running) + (u.dirty ? `, ${esc(UPD_WORDS.rows.dirty)}` : ""))
+    + row("source", "checkout", u.source, esc(UPD_WORDS.rows.source))
+    + row("remote", "github", u.remote, esc(u.url || "") + (u.tracking ? ` @ ${esc(u.tracking)}` : ""))
+    + (u.installed ? row("installed", "installed", u.installed, esc(UPD_WORDS.rows.installed)) : "")
+    + `</tbody></table>`
+    + restart
+    + `<div class="updrow"><button type="button" class="btn" id="updgo"${running || UPD.starting ? " disabled" : ""}>`
+    + `${esc(UPD.starting ? UPD_WORDS.starting : running ? UPD_WORDS.updating : UPD_WORDS.update)}</button>`
+    + `<span class="dim">${esc(UPD_WORDS.updateSays)}</span></div>`
+    + (UPD.ended === "cancelled" && !running ? `<div class="updnote warn" id="updended">${esc(UPD_WORDS.cancelled)}</div>` : "")
+    + updStallHtml()
+    + `<pre class="updlog" id="updlog"${running || UPD.saw ? "" : " hidden"}>${esc(UPD.saw)}</pre>`
+    + `</div>` + updVersionsHtml();
+  // Back at the end unless the reader had scrolled up: the stall notice points at the last lines.
+  const now = updEl.querySelector("#updlog");
+  if (now) now.scrollTop = keepScroll === null ? now.scrollHeight : keepScroll;
+}
+
+function updStallHtml() {
+  if (!UPD.quiet) return "";
+  return `<div class="updnote warn" id="updstall"><span id="updstallline">${esc(UPD_WORDS.stalled(updStalledMinutes(UPD.quiet)))}</span>`
+    + `<span class="dim">${esc(UPD_WORDS.stalledWhy)}</span><span class="dim">${esc(UPD_WORDS.cancelCost)}</span>`
+    + `<span><button type="button" class="btn" id="updcancel"${UPD.cancelling ? " disabled" : ""}>${esc(UPD.cancelling ? UPD_WORDS.cancelling : UPD_WORDS.cancel)}</button></span></div>`;
+}
+
+function updVersionsHtml() {
+  const m = updVersionView(UPD.versions);
+  if (!m.components.length && !m.typescript) return "";
+  let html = `<div class="updver" id="updversions"><div class="csub"><span class="lab">${esc(UPD_WORDS.versions)}</span></div>`;
+  if (UPD.said) html += `<div class="updnote ${esc(UPD.said.tone)}" id="updversaid">${esc(UPD.said.text)}</div>`;
+  for (const c of m.components) {
+    html += `<div class="updcomp" data-component="${esc(c.component)}"><div class="updnote"><b>${esc(c.title)}</b> · ${esc(c.line)}</div>`;
+    if (c.floor) html += `<div class="updnote dim updfloor">${esc(c.floor)}</div>`;
+    if (c.waiting.length) html += `<div class="updnote updbehind"><span class="updcount">${esc(waitingCount(c.waiting))}</span>`
+      + c.waiting.map(w => `<span class="updwhy" data-box="${esc(w.name)}">${esc(waitingReason(w))}</span>`).join("") + `</div>`;
+    for (const e of c.entries) {
+      const ask = UPD.ask && UPD.ask.c === c.component && UPD.ask.e === e.name ? UPD.ask : null;
+      const busy = UPD.busy === `${c.component}/${e.name}`;
+      html += `<div class="updentry" data-entry="${esc(e.name)}"><div class="updline"><code>${esc(e.name)}</code>`
+        + `<span class="dim">${esc(e.status)} · ${esc(updMb(e.bytes))}${e.boxes.length ? ` · used by ${esc(e.boxes.join(", "))}` : ""}</span>`
+        + (e.rollout && !ask ? `<button type="button" class="btn" data-upd="rollout" data-c="${esc(c.component)}" data-k="${esc(c.kind)}" data-e="${esc(e.name)}"${busy ? " disabled" : ""}>${esc(UPD_WORDS.rollout)}</button>` : "")
+        + (e.remove && !ask ? `<button type="button" class="btn quiet" data-upd="remove" data-c="${esc(c.component)}" data-k="${esc(c.kind)}" data-e="${esc(e.name)}"${busy ? " disabled" : ""}>${esc(UPD_WORDS.remove)}</button>` : "")
+        + `</div>`;
+      if (ask) {
+        html += `<div class="updask" role="group" aria-label="Confirm"><span>${esc(ask.act === "rollout" ? UPD_WORDS.askRollout(e.name) : UPD_WORDS.askRemove(e.name))}</span>`
+          + `<span class="updacts"><button type="button" class="btn" data-upd="keep">${esc(UPD_WORDS.keep)}</button>`
+          + `<button type="button" class="btn primary" data-upd="${ask.act}-go"${busy ? " disabled" : ""}>${esc(ask.act === "rollout" ? UPD_WORDS.rollout : UPD_WORDS.remove)}</button></span></div>`;
+      }
+      html += `</div>`;
+    }
+    html += `</div>`;
+  }
+  if (m.typescript) html += `<div class="updnote updts"><b>${esc(UPD_WORDS.typescriptTitle)}</b> · ${esc(m.typescript)}</div>`;
+  return html + `</div>`;
+}
+
+// Read a refusal's text: the version routes answer a refusal as plain text with a 409.
+async function updSend(url, body) {
+  let r;
+  try {
+    r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch { throw new Error("the host is not answering"); }
+  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0].slice(0, 300));
+  return r.json();
+}
+
+async function updVersionPress(act, a) {
+  UPD.busy = `${a.c}/${a.e}`;
+  drawUpdate();
+  try {
+    if (act === "rollout") {
+      await updSend("/api/fleet/versions/rollout", { component: a.c, entry: a.e });
+      UPD.said = { tone: "ok", text: UPD_WORDS.rolled(a.e) };
+    } else {
+      const d = await updSend("/api/fleet/versions/clean", { kind: a.k, names: [a.e] });
+      UPD.said = { tone: "ok", text: UPD_WORDS.removed(a.e, updMb(d && d.freed)) };
+    }
+  } catch (e) {
+    UPD.said = { tone: "bad", text: act === "rollout" ? UPD_WORDS.rolloutFailed(a.e, e.message) : UPD_WORDS.removeFailed(a.e, e.message) };
+  }
+  UPD.busy = "";
+  UPD.ask = null;
+  loadVersions();
+}
+
+// The press. It ends by replacing the process serving this page, so nothing waits for a result:
+// it starts the run and tails the log.
+async function pressUpdateSkein() {
+  UPD.saw = ""; UPD.logAt = 0; UPD.ended = ""; UPD.quiet = 0; UPD.starting = true;
+  drawUpdate();
+  let r;
+  try { r = await updSend("/api/update/start"); } catch (e) { r = { ok: false, error: e.message }; }
+  UPD.starting = false;
+  if (!r.ok) { notice(UPD_WORDS.startFailed(r.error || "no reason given"), "warn"); drawUpdate(); return; }
+  if (UPD.state) UPD.state.running = true;
+  drawUpdate();
+  tailUpdate();
+}
+
+// Read the log by offset until it says the run ended. A failed poll is not a failed build: the
+// last thing a good update does is replace this server, so the poll in flight then dies, and the
+// next one carries on from the offset whichever binary answers it.
+function tailUpdate() {
+  clearTimeout(UPD.tail);
+  const step = async () => {
+    let r;
+    try {
+      const res = await fetch(`/api/update/log?from=${UPD.logAt}`, { headers: { accept: "application/json" } });
+      if (!res.ok) throw new Error(res.statusText);
+      r = await res.json();
+    } catch {
+      UPD.tail = setTimeout(step, 1500);
+      return;
+    }
+    if (r.text) UPD.saw += r.text;
+    UPD.logAt = r.at;
+    if (r.run) UPD.run = r.run;
+    UPD.quiet = updQuiet(r);
+    if (r.done) {
+      UPD.tail = 0;
+      UPD.cancelling = false;
+      if (UPD.state) UPD.state.running = false;
+      if (r.cancelled) { UPD.ended = "cancelled"; loadUpdate(false); return; }
+      if (r.ok) {
+        notice(UPD_WORDS.updated);
+        // After a beat: the new binary has to be the one that answers the reload.
+        setTimeout(() => location.reload(), 2500);
+      } else {
+        notice(UPD_WORDS.failed, "warn");
+      }
+      loadUpdate(false);
+      return;
+    }
+    updDrawTail();
+    UPD.tail = setTimeout(step, 800);
+  };
+  step();
+}
+// A poll changes the log and the stall notice only, so a Cancel press in flight and the reader's
+// place in the log are left alone.
+function updDrawTail() {
+  if (!updShown()) return;
+  const log = updEl.querySelector("#updlog");
+  if (log) {
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    log.hidden = false;
+    if (log.textContent !== UPD.saw) log.textContent = UPD.saw;
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+  const stall = updEl.querySelector("#updstall");
+  if (!UPD.quiet) { if (stall) stall.remove(); return; }
+  if (stall) { stall.querySelector("#updstallline").textContent = UPD_WORDS.stalled(updStalledMinutes(UPD.quiet)); return; }
+  if (log) log.insertAdjacentHTML("beforebegin", updStallHtml());
+}
+
+// It names the run the pane is showing, so it can only stop that one. The tail still polling is
+// what ends the state, on its next beat, by reading the marker Cancel writes.
+async function pressCancelUpdate() {
+  UPD.cancelling = true;
+  const b = updEl.querySelector("#updcancel");
+  if (b) { b.disabled = true; b.textContent = UPD_WORDS.cancelling; }
+  let r;
+  try { r = await updSend("/api/update/cancel", { run: UPD.run }); } catch (e) { r = { ok: false, error: e.message }; }
+  if (!r.ok) {
+    UPD.cancelling = false;
+    notice(UPD_WORDS.cancelFailed(r.error || "no reason given"), "warn");
+    if (b) { b.disabled = false; b.textContent = UPD_WORDS.cancel; }
+    return;
+  }
+  if (r.ended === "cancelled") UPD.ended = "cancelled";
+}
+
+// Ask for the reload, then watch `/api/health`'s `build` until it is the installed one. A poll that
+// fails is the swap itself, so it is asked again rather than reported.
+const UPD_RESTART_WAIT_MS = 30000;
+async function pressRestartBuild() {
+  const want = (UPD.state && UPD.state.skein || {}).installed || "";
+  UPD.restart = { tone: "", text: UPD_WORDS.restarting, busy: true };
+  drawUpdate();
+  let r;
+  try { r = await updSend("/api/update/restart"); } catch (e) { r = { ok: false, error: e.message }; }
+  if (!r.ok) { UPD.restart = updRestartRefused(r); loadUpdate(false); return; }
+  UPD.restart = { tone: "", text: UPD_WORDS.waiting(want), busy: true };
+  drawUpdate();
+  const began = Date.now();
+  while (Date.now() - began < UPD_RESTART_WAIT_MS) {
+    await new Promise(res => setTimeout(res, 1000));
+    let build = "";
+    try { build = (await fetch("/api/health", { signal: AbortSignal.timeout(5000) }).then(x => x.json())).build || ""; } catch { /* the swap */ }
+    if (build && build === want) { UPD.restart = { tone: "ok", text: UPD_WORDS.nowRunning(build) }; loadUpdate(false); return; }
+  }
+  let holder = null;
+  try { holder = await fetch("/api/update/restart", { signal: AbortSignal.timeout(5000) }).then(x => x.json()); } catch { /* nothing answered */ }
+  UPD.restart = { tone: "warn", text: UPD_WORDS.didNotTake(holder, want, Math.round(UPD_RESTART_WAIT_MS / 1000)), cmd: (holder || r.holder || {}).look || "" };
+  loadUpdate(false);
+}
+
+updEl.addEventListener("click", e => {
+  if (e.target.closest("#updgo")) { pressUpdateSkein(); return; }
+  if (e.target.closest("#updcancel")) { pressCancelUpdate(); return; }
+  if (e.target.closest("#updrestart")) { pressRestartBuild(); return; }
+  const copy = e.target.closest("#updcopy");
+  if (copy) {
+    const cmd = UPD.restart && UPD.restart.cmd;
+    if (cmd && navigator.clipboard?.writeText) navigator.clipboard.writeText(cmd).then(() => { copy.textContent = UPD_WORDS.copied; }, () => {});
+    return;
+  }
+  const b = e.target.closest("[data-upd]");
+  if (!b) return;
+  const act = b.dataset.upd;
+  if (act === "rollout" || act === "remove") { UPD.ask = { act, c: b.dataset.c, k: b.dataset.k, e: b.dataset.e }; UPD.said = null; drawUpdate(); return; }
+  if (act === "keep") { UPD.ask = null; drawUpdate(); return; }
+  if ((act === "rollout-go" || act === "remove-go") && UPD.ask) updVersionPress(UPD.ask.act, UPD.ask);
+});
 // ---------- a repo's memory files (SKEIN-1648; screen 7's memories) ----------
 //
 // The files in the repo store's `memory/` directory, which every box of the repo reads and writes:
@@ -5326,6 +5857,7 @@ function palCommands() {
     { sec: "Places", label: "Settings", run: () => go("settings") },
     { sec: "Places", label: "Cost", meta: "Settings", run: () => { NX.setting = "cost"; go("settings"); } },
     { sec: "Places", label: "GitHub identities", meta: "Settings", run: () => { NX.setting = "identities"; go("settings"); } },
+    { sec: "Places", label: "Update skein", meta: "Settings", run: () => { NX.setting = "update"; go("settings"); } },
   ];
   const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
     sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),
