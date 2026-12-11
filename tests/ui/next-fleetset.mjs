@@ -22,8 +22,9 @@
 //
 // The two switches (SKEIN-1739), against the real routes, `GET /api/machine/status` among them:
 //
-// - `FLEETSET_DEFAULT_ON` without `holds_repos`: "this machine's switches read as a fresh install
-//   has them, under the name the status answer gives it".
+// - `Config::holds_repos` defaulting off: "this machine's switches read as a fresh install has
+//   them, under the name the status answer gives it". (`FLEETSET_DEFAULT_ON` without it does not
+//   turn this red, since `GET /api/settings` always carries the field; the node test holds that.)
 // - `fsSave` dropping the repos of a refused Holds off (`fsShowHeld([])` on the refusal): "Holds
 //   off over a held repo is refused in the server's words, and its page is offered".
 // - `repos::unless_holding` not asked by the settings route: the same check, as a 200 and a
