@@ -107,7 +107,9 @@ function dlgChanged() {
     if (open && at < 0) {
       dlgStack.push(id);
       dlgReturn.set(id, dlgLastOutside);
-      dlgHad.delete(id);
+      // What an opener focused inside before this ran (Remove's name field) is kept: it is the
+      // focus the next redraw has to put back.
+      if (!el.contains(dlgHad.get(id)?.el)) dlgHad.delete(id);
       dlgCard(el);
       if (!el.contains(document.activeElement)) dlgFocusIn(el);
     } else if (open) {

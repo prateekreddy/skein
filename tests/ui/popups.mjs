@@ -56,6 +56,14 @@
 //   nothing to the terminal" and "Ctrl+Shift+V in the rail filter pastes into the filter".
 // - mailbox.js closing on any click (its close-button test made `true`): "#mailbox stays open on a
 //   click inside it".
+// - dialog.js (SKEIN-1773), one break at a time or several at once where their checks are apart:
+//   a close on the release alone ("… a press inside it is released on the backdrop"), a close on
+//   the press ("… a press on the backdrop is released inside it"), the button left unasked ("… a
+//   right- or middle-button click"), `dlgOpen` asking the palette only ("/" checks), no
+//   `dlgFocusIn` ("the focus goes into it"), no `dlgKeepFocus` ("keeps the focus … across a
+//   redraw"), the opener's focus record dropped at open (the same check, on #rprmbox), no Tab
+//   handling ("Tab and Shift+Tab stay inside it"), no focus return ("the focus comes back"), and no
+//   aria-modal ("a named modal dialog").
 // - inbox.js redrawing the item under a reply being written (the `writing` return removed): "a
 //   typed answer survives a refresh of the Inbox that brings a new question".
 //
@@ -284,6 +292,13 @@ const POPUPS = [
   }],
 ];
 const BACKDROP = { x: 6, y: 6 };
+// Each popup's own redraw, which replaces its card with `innerHTML`. The palette redraws only its
+// list, under a field that stays.
+const REDRAW = {
+  addrepo: "renderAddRepo()",
+  mailbox: "renderMailbox()",
+  rprmbox: "renderRepo()",
+};
 const isOpen = id => page.evaluate(i => {
   const el = document.getElementById(i);
   return !!el && (i === "pal" ? el.classList.contains("open") : !el.hidden);
@@ -396,6 +411,32 @@ for (const [id, opener] of POPUPS) {
       await page.waitForFunction(i => { const el = document.getElementById(i); return !el || el.hidden; }, id);
       const at = await activeId();
       if (at !== "palbtn") throw new Error(`the focus is on ${at}`);
+    });
+  }
+  // Fails if a popup's redraw drops the focus (dialog.js's dlgKeepFocus removed). Remove's dialog
+  // is redrawn whenever its repo page is (renderRepo, on every read of the boxes), and the mailbox
+  // every five seconds; the page's own redraw is called here so the check does not wait on a poll.
+  if (REDRAW[id]) {
+    await check(`#${id} keeps the focus, and its caret, across a redraw`, async () => {
+      await openPopup(id, opener);
+      await page.waitForTimeout(100);
+      const field = await page.evaluate(i => {
+        const a = document.activeElement;
+        return a && document.getElementById(i).contains(a) ? { id: a.id || a.tagName, text: a.tagName === "INPUT" } : null;
+      }, id);
+      if (!field) throw new Error(`nothing inside had the focus before the redraw: ${await activeId()}`);
+      // In a text field, typed into as a person would, the caret moved back one.
+      if (field.text) { await page.keyboard.type("abc"); await page.keyboard.press("ArrowLeft"); }
+      const caret = await page.evaluate(() => document.activeElement.selectionStart ?? null);
+      await page.evaluate(REDRAW[id]);
+      await page.waitForTimeout(100);
+      const after = await page.evaluate(i => {
+        const a = document.activeElement;
+        return { inside: !!a && document.getElementById(i).contains(a), id: a?.id || a?.tagName, caret: a?.selectionStart ?? null };
+      }, id);
+      if (!after.inside || after.id !== field.id || after.caret !== caret) {
+        throw new Error(`before the redraw the focus was on ${field.id} (caret ${caret}), after it on ${after.id} (caret ${after.caret})`);
+      }
     });
   }
   await check(`#${id} is a named modal dialog`, async () => {
