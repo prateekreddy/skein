@@ -349,8 +349,8 @@ document.getElementById("addrepo").addEventListener("click", async e => {
     if (!answer.ok) {
       said("addsaid", body.error || (await answer.text?.()) || "it could not be added", "warm");
     } else {
-      // The warning travels with the answer and is not an error: no origin, or an SSH remote with
-      // no agent key loaded, both mean "this works until you push".
+      // The warning travels with the answer and is not an error: a repo with no origin works until
+      // a box pushes.
       const name = body.repo?.id || source;
       said("addsaid", body.warning ? `Added ${name}.\n${body.warning}` : `Added ${name}.`,
         body.warning ? "warm" : "done");

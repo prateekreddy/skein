@@ -25,13 +25,65 @@ use super::*;
 ///
 /// A leading `-` is refused for the third reason: `source` reaches `git clone` as an argument, and
 /// argv has no way to tell an option from a value that begins with one.
-pub(crate) fn registrable_source(source: &str) -> bool {
+///
+/// **An SSH address is refused too, and in its own words** (SKEIN-1671, owner 2026-12-11): skein
+/// speaks only HTTPS to git hosts (`docs/decisions/https-only.md`). The sentence is made here and
+/// nowhere else, so `skein add`, the add dialog of either page and a one-time copy all say the same
+/// thing; what a caller words for itself is only [`Unregistrable::NotARemote`], because what to give
+/// instead of a path depends on where it was typed.
+pub(crate) fn registrable_source(source: &str) -> Result<(), Unregistrable> {
     let source = source.trim();
-    !source.starts_with('-')
-        && (source.starts_with("https://")
-            || source.starts_with("http://")
-            || source.starts_with("ssh://")
-            || (source.starts_with("git@") && source.contains(':')))
+    if source.starts_with('-') {
+        return Err(Unregistrable::NotARemote);
+    }
+    if source.starts_with("https://") || source.starts_with("http://") {
+        return Ok(());
+    }
+    if source.starts_with("ssh://") || (source.starts_with("git@") && source.contains(':')) {
+        return Err(Unregistrable::Ssh(ssh_refusal(source)));
+    }
+    Err(Unregistrable::NotARemote)
+}
+
+/// Why [`registrable_source`] said no.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unregistrable {
+    /// An SSH address, and the sentence that refuses it, which every add path shows as it is.
+    Ssh(String),
+    /// Not a remote at all: a path, an option, a scheme skein does not clone. The caller says it.
+    NotARemote,
+}
+
+/// The refusal of an SSH address: what skein speaks instead, and the address to give.
+fn ssh_refusal(source: &str) -> String {
+    match github_https_of_ssh(source) {
+        Some(https) => format!(
+            "{source} is an SSH address, and skein speaks only HTTPS to git hosts: it fetches and \
+             its boxes push with the repository's token, which only travels over HTTPS. Use \
+             {https} instead."
+        ),
+        None => format!(
+            "{source} is an SSH address, and skein speaks only HTTPS to git hosts, so a remote \
+             not on GitHub must be given by its https:// address too{}.",
+            match ssh_to_https(source) {
+                Some(guess) => format!(" (on most hosts, {guess})"),
+                None => String::new(),
+            }
+        ),
+    }
+}
+
+/// `https://github.com/owner/name.git` for a GitHub SSH address (`git@github.com:owner/name`,
+/// `ssh://git@github.com/owner/name`, with or without `.git`), or `None` for anything else.
+///
+/// The host is checked here rather than left to [`crate::gitgate::slug_from_url`], which also
+/// reads `host/name` off a host with no dot in it as a bare `owner/name`.
+pub(crate) fn github_https_of_ssh(url: &str) -> Option<String> {
+    let url = url.trim();
+    if !is_ssh_url(url) || !host_of(url).is_some_and(|h| h.eq_ignore_ascii_case("github.com")) {
+        return None;
+    }
+    crate::gitgate::slug_from_url(url).map(|slug| format!("https://github.com/{slug}.git"))
 }
 
 /// Does this string name a git remote at all?
@@ -47,10 +99,10 @@ pub(crate) fn is_git_url(source: &str) -> bool {
         || source.ends_with(".git")
 }
 
-/// Is this an SSH git remote (`git@host:…` / `ssh://…`)? sbx forwards the host SSH *agent*
-/// (`SSH_AUTH_SOCK`) into the box, so SSH push works *iff* the host agent is running with the key
-/// loaded; otherwise it'll fail and HTTPS (proxy-injected creds) is the no-setup path. See
-/// docs.docker.com/ai/sandboxes/security/credentials.
+/// Is this an SSH git remote (`git@host:…` / `ssh://…`)? skein speaks only HTTPS to git hosts, so
+/// this is asked to refuse one ([`registrable_source`]), to move one ([`migrate_ssh_sources`]) and
+/// to say what is true of one a repo still has ([`remote_warning`]); nothing fetches or pushes
+/// over it.
 pub(crate) fn is_ssh_url(s: &str) -> bool {
     s.starts_with("git@") || s.starts_with("ssh://")
 }
@@ -112,11 +164,28 @@ pub(crate) fn remote_origin_url(work: &str) -> Option<String> {
     (!url.is_empty()).then_some(url)
 }
 
+/// The `origin` URL **as written in** the git directory at `dir`, with no `insteadOf` applied.
+///
+/// [`remote_origin_url`] asks `git remote get-url`, which answers with every `insteadOf` rewrite of
+/// the config it reads already applied, so a mirror whose `origin` is an SSH address reads as
+/// HTTPS on a machine whose gitconfig rewrites it. The move to HTTPS has to see what is stored.
+pub(crate) fn origin_as_configured(dir: &Path) -> Option<String> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "--local", "--get", "remote.origin.url"]);
+    let out = bounded_output(&mut command, "git config", Duration::from_secs(5)).ok()?;
+    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !url.is_empty()).then_some(url)
+}
+
 /// A heads-up about a managed repo's push path, surfaced by `skein add` + the cockpit so it's known
-/// up-front (not an error — both cases are workable). Two cases warn: a repo with **no `origin`
-/// remote** — a box can't push or open a PR until one exists; and an **SSH `origin`** — in-box push
-/// then leans on the host SSH agent (sbx forwards `SSH_AUTH_SOCK`), so it works only when that
-/// agent has the key loaded, else switch to HTTPS.
+/// up-front (not an error). Two cases warn: a repo with **no `origin` remote** — a box can't push or
+/// open a PR until one exists; and an **SSH `origin`**, which only a repo registered before skein
+/// spoke only HTTPS can still have (SKEIN-1708). A box pushes over HTTPS with the repo's token, and
+/// no box reaches the host's ssh-agent (SKEIN-1643), so `ssh-add` is never the fix: a GitHub one
+/// is fetched and pushed at its https address all the same, and any other cannot be reached at all.
 /// `None` for an HTTPS origin (the no-setup happy path; a URL clone always lands here).
 pub fn remote_warning(repo: &Repo) -> Option<String> {
     // Where the advice is typed matters, so it names the place a person can actually change: the
@@ -141,18 +210,21 @@ pub fn remote_warning(repo: &Repo) -> Option<String> {
     if !is_ssh_url(&url) {
         return None;
     }
-    // No "a key is configured, so push should work" branch any more (SKEIN-947). It read the
-    // Settings key path, which named a file on the host that skein in the fleet never loaded, so
-    // it promised a push that nothing had set up. The agent is the host's, and so is the fix.
-    let mut msg = format!(
-        "origin is an SSH remote ({url}). In-box push uses your host's forwarded SSH agent, so it works only if a key is loaded there — run `ssh-add` on the host. A box scoped to its own repo has that socket bound over on purpose, so HTTPS is the only path there."
-    );
-    if let Some(h) = ssh_to_https(&url) {
-        msg.push_str(&format!(
-            " For a no-setup path, switch to HTTPS:  git -C {work} remote set-url origin {h}"
-        ));
-    }
-    Some(msg)
+    // The address skein and its boxes use instead: fleet-side git and every box's gitconfig
+    // rewrite a GitHub SSH address to this one, so the repo's token is what reaches it.
+    let id = &repo.id;
+    Some(match github_https_of_ssh(&url) {
+        Some(https) => format!(
+            "origin is an SSH address ({url}). skein speaks only HTTPS to git hosts, so this repo is \
+             fetched and its boxes push at {https}, with the repo's token; there is nothing to set \
+             up, and `ssh-add` changes nothing."
+        ),
+        None => format!(
+            "origin is an SSH address ({url}) on a host that is not GitHub, and skein speaks only \
+             HTTPS to git hosts, so neither skein nor a box can fetch or push it. Add the repo again \
+             by its https:// address:  skein add <https-url> --id {id}"
+        ),
+    })
 }
 
 /// Best-effort `git@github.com:org/repo.git` / `ssh://git@host/org/repo.git` → `https://host/org/repo.git`.
@@ -167,6 +239,104 @@ pub(crate) fn ssh_to_https(url: &str) -> Option<String> {
         return Some(format!("https://{rest}"));
     }
     None
+}
+
+/// What [`migrate_ssh_sources`] did: the repos it moved to HTTPS, and the ones it could not.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SshMove {
+    /// `id → https address`, one per repo moved.
+    pub moved: Vec<String>,
+    /// Repos with an SSH address that is not GitHub's, which nothing can carry over.
+    pub left: Vec<SshLeft>,
+}
+
+/// A repo [`migrate_ssh_sources`] could not move, and what it was registered as when it tried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshLeft {
+    pub id: String,
+    /// `source` as `repos.json` held it. The health line clears once it changes, which is what
+    /// adding the repo again by its https address does.
+    pub source: String,
+    /// The SSH address itself: `source`, or the mirror's `origin` for an entry registered by path.
+    pub url: String,
+}
+
+/// **The move to HTTPS of every repo registered by an SSH address** (SKEIN-1671), run once at each
+/// server start, beside the move to identities.
+///
+/// skein speaks only HTTPS to git hosts (`docs/decisions/https-only.md`), and a repo registered
+/// before that has `git@github.com:o/n` or `ssh://git@github.com/o/n` in `repos.json` and on its
+/// mirror's `origin`. Both are rewritten to `https://github.com/o/n.git`, so the mirror is fetched
+/// with the repo's token. A no-op once nothing is left to move, which is what makes running it at
+/// every start the same as running it once.
+///
+/// An SSH address on another host cannot be carried over: skein has no credential for it over
+/// HTTPS and cannot tell whether that host serves the same repository there. The record is left as
+/// it is, nothing fetches it any more (fleet-side git refuses the ssh transport), and it is
+/// returned in [`SshMove::left`] for the `repairs` check to put in front of the owner.
+///
+/// Box checkouts are not touched: their origin stays whatever it was cloned with, and every box's
+/// gitconfig already rewrites a GitHub SSH address to HTTPS (`src/box-session.sh`, `insteadOf`).
+pub fn migrate_ssh_sources() -> Result<SshMove, String> {
+    let mut done = update_repos(|repos| {
+        let mut done = SshMove::default();
+        for r in repos
+            .iter_mut()
+            .filter(|r| !r.machine_only && is_ssh_url(r.source.trim()))
+        {
+            let url = r.source.trim().to_string();
+            match github_https_of_ssh(&url) {
+                Some(https) => {
+                    done.moved.push(format!("{} → {https}", r.id));
+                    r.source = https;
+                }
+                None => done.left.push(SshLeft {
+                    id: r.id.clone(),
+                    source: r.source.clone(),
+                    url,
+                }),
+            }
+        }
+        Ok(done)
+    })?;
+    // Then each mirror's `origin`, which is what a fetch actually reads: the `source` just rewritten,
+    // and an entry registered by path whose mirror was pointed at an SSH remote.
+    for r in load_repos().iter().filter(|r| !r.machine_only) {
+        let mirror = mirror_path(&r.id);
+        if !mirror_is_made(&mirror) {
+            continue;
+        }
+        let Some(origin) = origin_as_configured(&mirror).filter(|u| is_ssh_url(u)) else {
+            continue;
+        };
+        match github_https_of_ssh(&origin) {
+            Some(https) => {
+                let mut set = Command::new("git");
+                set.arg("-C")
+                    .arg(&mirror)
+                    .args(["remote", "set-url", "origin", &https]);
+                let out = bounded_output(&mut set, "git remote set-url", Duration::from_secs(10))?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "pointing {}'s mirror at {https}: {}",
+                        r.id,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+                let line = format!("{} → {https}", r.id);
+                if !done.moved.contains(&line) {
+                    done.moved.push(line);
+                }
+            }
+            None if !done.left.iter().any(|l| l.id == r.id) => done.left.push(SshLeft {
+                id: r.id.clone(),
+                source: r.source.clone(),
+                url: origin,
+            }),
+            None => {}
+        }
+    }
+    Ok(done)
 }
 
 /// Derive a repo id from a source: the last path/URL component, minus a trailing `.git`.
@@ -275,34 +445,214 @@ mod tests {
     /// difference is the whole point of the second function existing.
     ///
     /// Both halves are here. The refusals prove nothing on their own — a gate that refused
-    /// everything would satisfy them — so the four shapes skein actually clones are asserted
-    /// accepted, and they are the four `is_git_url` already lists minus the suffix rule.
+    /// everything would satisfy them — so the shapes skein actually clones are asserted accepted:
+    /// HTTPS and HTTP, and nothing else since skein stopped speaking SSH (SKEIN-1671).
     #[test]
     fn only_a_real_remote_may_be_registered_as_a_repos_upstream() {
         for good in [
             "https://github.com/x/y.git",
             "http://internal.example/x/y.git",
-            "git@github.com:x/y.git",
-            "ssh://git@host/x.git",
             "https://github.com/x/y",
         ] {
-            assert!(registrable_source(good), "{good} is a remote skein clones");
+            assert_eq!(
+                registrable_source(good),
+                Ok(()),
+                "{good} is a remote skein clones"
+            );
         }
+        let not_a_remote = |s: &str| registrable_source(s) == Err(Unregistrable::NotARemote);
 
         // `ext::` is git's shell-command transport. Its default protocol policy refuses it, which
         // is git's decision and not skein's — with `protocol.ext.allow = always` in the host's git
         // config, the argv `clone_mirror` builds ran the command (git 2.53.0, measured).
-        assert!(!registrable_source("ext::sh -c touch% /tmp/x% #.git"));
+        assert!(not_a_remote("ext::sh -c touch% /tmp/x% #.git"));
         // A path is not a remote — the refusal in `add_repo` says so in as many words, and this is
         // what makes that true. `is_git_url` accepted it, and the API cloned a bare repo from
         // outside `~/.skein` into the fleet's volume.
-        assert!(!registrable_source("/home/somebody/private.git"));
-        assert!(!registrable_source("../../elsewhere.git"));
+        assert!(not_a_remote("/home/agent/private.git"));
+        assert!(not_a_remote("../../elsewhere.git"));
         // Anything argv would read as an option, whatever follows it.
-        assert!(!registrable_source("--upload-pack=touch /tmp/x"));
-        assert!(!registrable_source("-uwhatever https://github.com/x/y.git"));
+        assert!(not_a_remote("--upload-pack=touch /tmp/x"));
+        assert!(not_a_remote("-uwhatever https://github.com/x/y.git"));
         // `git@` without a host separator is not the scp-like form; it is a filename.
-        assert!(!registrable_source("git@thing.git"));
+        assert!(not_a_remote("git@thing.git"));
+    }
+
+    /// **An SSH address is refused in a sentence that names the https one to give instead**
+    /// (SKEIN-1671), and a GitHub one is named exactly.
+    ///
+    /// What would make this fail: `registrable_source` accepting `ssh://` or `git@host:` again,
+    /// reporting it as [`Unregistrable::NotARemote`] (each add path would then word it as a path),
+    /// the GitHub sentence losing the https address, or the other host's sentence claiming one.
+    #[test]
+    fn an_ssh_address_is_refused_with_the_https_one_to_use() {
+        let ssh = |s: &str| match registrable_source(s) {
+            Err(Unregistrable::Ssh(why)) => why,
+            other => panic!("{s} was not refused as an SSH address: {other:?}"),
+        };
+        for github in [
+            "git@github.com:acme/thing.git",
+            "git@github.com:acme/thing",
+            "ssh://git@github.com/acme/thing",
+            "ssh://git@github.com/acme/thing.git",
+        ] {
+            let why = ssh(github);
+            assert!(
+                why.contains("skein speaks only HTTPS")
+                    && why.contains("Use https://github.com/acme/thing.git instead"),
+                "{why}"
+            );
+        }
+        let why = ssh("ssh://git@gitlab.example.com/acme/tools.git");
+        assert!(
+            why.contains("a remote not on GitHub must be given by its https:// address")
+                && !why.contains("github.com"),
+            "{why}"
+        );
+        assert!(ssh("git@gitlab.example.com:acme/tools.git").contains("https://"));
+        // GitHub's host is checked, not guessed from the slug parser, which reads a dotless host as
+        // an owner.
+        assert_eq!(github_https_of_ssh("ssh://git@host/x.git"), None);
+        assert_eq!(
+            github_https_of_ssh("https://github.com/acme/thing.git"),
+            None
+        );
+    }
+
+    /// **What `skein add` and the add dialog say about an SSH origin is what is true since
+    /// SKEIN-1643** (SKEIN-1708): no box reaches the host's ssh-agent, so `ssh-add` is never the
+    /// fix. A GitHub one is fetched and pushed at its https address with the repo's token; any
+    /// other cannot be fetched or pushed at all, and the way out is to add it again by https.
+    ///
+    /// What would make this fail: the old sentence about the forwarded agent coming back, or the
+    /// two cases being told the same thing.
+    #[test]
+    fn an_ssh_origin_is_told_what_is_true_now() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let repo = |id: &str, source: &str| -> Repo {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "source": source, "store": home.join("s").to_string_lossy(),
+            }))
+            .unwrap()
+        };
+        let said = remote_warning(&repo("thing", "git@github.com:acme/thing.git")).unwrap();
+        assert!(
+            said.contains(
+                "its boxes push at https://github.com/acme/thing.git, with the repo's token"
+            ) && said.contains("`ssh-add` changes nothing"),
+            "{said}"
+        );
+        let said =
+            remote_warning(&repo("tools", "ssh://git@gitlab.example.com/acme/tools")).unwrap();
+        assert!(
+            said.contains("neither skein nor a box can fetch or push it")
+                && said.contains("skein add <https-url> --id tools"),
+            "{said}"
+        );
+        for said in [
+            remote_warning(&repo("thing", "git@github.com:acme/thing.git")).unwrap(),
+            said,
+        ] {
+            assert!(
+                !said.contains("forwarded SSH agent") && !said.contains("run `ssh-add`"),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            remote_warning(&repo("web", "https://github.com/acme/web.git")),
+            None
+        );
+    }
+
+    /// **A `repos.json` holding SSH addresses is moved to HTTPS once, at start** (SKEIN-1671).
+    ///
+    /// Real git, a real `repos.json` and real mirrors: a GitHub repo registered by its SSH address
+    /// with a mirror whose `origin` is that address, a repo registered by path whose mirror points at
+    /// GitHub over SSH, and a repo on another host. The first two are moved in the record and on the
+    /// mirror; the third is left, and said; a second run finds nothing to do.
+    ///
+    /// What would make this fail: the record not rewritten, the mirror's `origin` not rewritten
+    /// (a fetch would still read the SSH address), a path entry's mirror missed, the other host
+    /// rewritten to a guess, or a second run moving something again.
+    #[test]
+    fn a_repos_json_holding_ssh_addresses_is_moved_to_https_once() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        // A machine's own `insteadOf` would answer `get-url` with HTTPS whatever is stored.
+        env.set("GIT_CONFIG_GLOBAL", "/dev/null")
+            .set("GIT_CONFIG_NOSYSTEM", "1");
+        let mirror_with_origin = |id: &str, origin: &str| {
+            let mirror = mirror_path(id);
+            fs::create_dir_all(&mirror).unwrap();
+            crate::repos::testkit::git(&mirror, &["init", "--bare", "-q"]);
+            crate::repos::testkit::git(&mirror, &["remote", "add", "origin", origin]);
+        };
+        let store = home.join("s").to_string_lossy().into_owned();
+        let path = home.join("old-checkout").to_string_lossy().into_owned();
+        fs::write(
+            home.join("repos.json"),
+            serde_json::to_string(&serde_json::json!([
+                { "id": "thing", "source": "git@github.com:acme/thing.git", "store": store },
+                { "id": "old", "source": path, "store": store },
+                { "id": "tools", "source": "ssh://git@gitlab.example.com/acme/tools", "store": store },
+                { "id": "web", "source": "https://github.com/acme/web.git", "store": store },
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        mirror_with_origin("thing", "git@github.com:acme/thing.git");
+        mirror_with_origin("old", "ssh://git@github.com/acme/old");
+
+        let done = migrate_ssh_sources().unwrap();
+        assert_eq!(
+            done.moved,
+            vec![
+                "thing → https://github.com/acme/thing.git".to_string(),
+                "old → https://github.com/acme/old.git".to_string(),
+            ]
+        );
+        assert_eq!(
+            done.left,
+            vec![SshLeft {
+                id: "tools".into(),
+                source: "ssh://git@gitlab.example.com/acme/tools".into(),
+                url: "ssh://git@gitlab.example.com/acme/tools".into(),
+            }]
+        );
+        let sources: Vec<(String, String)> =
+            load_repos().into_iter().map(|r| (r.id, r.source)).collect();
+        assert!(sources.contains(&("thing".into(), "https://github.com/acme/thing.git".into())));
+        assert!(
+            sources.contains(&("old".into(), path.clone())),
+            "a path entry's record is its own"
+        );
+        assert!(sources.contains(&(
+            "tools".into(),
+            "ssh://git@gitlab.example.com/acme/tools".into()
+        )));
+        for (id, https) in [
+            ("thing", "https://github.com/acme/thing.git"),
+            ("old", "https://github.com/acme/old.git"),
+        ] {
+            assert_eq!(
+                origin_as_configured(&mirror_path(id)).as_deref(),
+                Some(https),
+                "{id}'s mirror still fetches from its SSH address"
+            );
+        }
+
+        let again = migrate_ssh_sources().unwrap();
+        assert!(again.moved.is_empty(), "moved twice: {again:?}");
+        assert_eq!(
+            again.left.len(),
+            1,
+            "the other host is said at every start until re-added"
+        );
     }
 
     #[test]

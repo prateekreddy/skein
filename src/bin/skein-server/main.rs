@@ -189,6 +189,25 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the move to GitHub identities stopped: {e}"),
     }
+    // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
+    // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
+    // before anything fetches. A no-op once nothing is left to move. A repo on another host's SSH
+    // address cannot be carried over, and is put to the owner by the `repairs` check.
+    let moved = tokio::task::spawn_blocking(skein::repos::migrate_ssh_sources)
+        .await
+        .unwrap_or_else(|e| Err(format!("the move stopped: {e}")));
+    skein::health::record_ssh_move(&moved);
+    match &moved {
+        Ok(done) if !done.moved.is_empty() => eprintln!(
+            "skein: repos registered by an SSH address now use HTTPS: {}",
+            done.moved.join(", ")
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!(
+            "skein: repos registered by an SSH address were not moved to HTTPS ({e}); the move is \
+             tried again at the next start"
+        ),
+    }
     // Bring an existing fleet sandbox into line with this binary: it keeps the launcher and the
     // ceilings it was last given, and an upgrade that changes what skein passes the launcher stops
     // every box in that fleet starting until the copy out there is replaced. A restart is the only

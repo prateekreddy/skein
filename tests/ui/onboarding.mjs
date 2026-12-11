@@ -455,7 +455,7 @@ await check("with no repository, launching is refused rather than half-done", as
 
 console.log("\nadding the first repo");
 // **The dialog must not offer what the server refuses** (SKEIN-588). `repos::add_repo` takes a
-// remote and nothing else — `registrable_source` (src/repos/source.rs) accepts https/http/ssh/git@
+// remote and nothing else — `registrable_source` (src/repos/source.rs) accepts https/http
 // — while the label, the placeholder and the footer hint here all offered a local path as an equal
 // option, and the footer promised to "adopt" one in place, which is machinery that went with
 // in-fleet skein (SKEIN-465). Following the dialog's own instructions produced a red box.

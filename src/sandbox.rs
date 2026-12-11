@@ -1476,7 +1476,7 @@ mod tests {
             "the terminal must be told what to do about it, and with the argument that command \
              actually takes: {cmd}"
         );
-        // And never a path (SKEIN-588). `registrable_source` accepts https/http/ssh/git@ and
+        // And never a path (SKEIN-588). `registrable_source` accepts https/http and
         // nothing else, so `skein add <git-url|path>` — which this said until then — sent the one
         // reader who is already stuck to the one source `add_repo` is certain to refuse. Matched on
         // the usage slot rather than on the word "path", so a sentence that happens to mention one

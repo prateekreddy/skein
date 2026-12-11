@@ -65,15 +65,16 @@ export function addRepoRows(listing, added, query, now) {
 }
 
 // A pasted source: what the add is sent, or why it would be refused before it is. A local path
-// is the one thing the server refuses outright (`registrable_source`), so it is said here first.
+// is said here first. An SSH address is let through on purpose: the server refuses it in the one
+// sentence every add path gives (`registrable_source`), naming the https address to use instead.
 export function addRepoPasted(text) {
   const source = String(text || "").trim();
   if (!source) return { source: "", problem: "Paste the repo's git URL." };
   if (/^(\/|~|\.\.?\/)/.test(source) || /^file:/i.test(source)) {
-    return { source, problem: "That is a path on a machine, and skein clones only from a git URL: paste the repo's https:// or git@ address." };
+    return { source, problem: "That is a path on a machine, and skein clones only from a git URL: paste the repo's https:// address." };
   }
   if (!/^(https?:\/\/|ssh:\/\/|git@|git:\/\/)/i.test(source)) {
-    return { source, problem: "That does not look like a git URL: it starts https://, ssh://, git:// or git@." };
+    return { source, problem: "That does not look like a git URL: paste the repo's https:// address." };
   }
   return { source, problem: "" };
 }
