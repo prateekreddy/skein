@@ -35,13 +35,16 @@
 // - box.js's terminal no longer handing ⌘N back: "⌘N from inside a box's terminal asks which repo,
 //   the box's own first".
 // - keys.js without its `loadView` wrap: "a reload comes back to the key list".
-// - `goneTabs` reading an empty list as every box gone: "an empty fleet list closes no tab" alone.
+// - `goneTabs` reading an empty list as every box gone: "an empty fleet list closes no tab", and
+//   the check after it, which starts from the tabs that one leaves (none).
 // - loadBoxes not calling `goneTabs` at all: "a list that names boxes and leaves one out closes its
 //   tab, moves off it and saves that" alone.
 // - boot.js's dispatcher back on `shortcutFor` rather than `nextShortcutFor`: "n, with nothing
 //   focused, asks which repo a new box is for" alone.
-// - `nextShortcutFor` without its typing guard: "n typed into a box's terminal reaches the box,
-//   and opens nothing" alone.
+// - `nextShortcutFor` without its typing guard: "n typed into the filter is a letter of the
+//   filter, and opens nothing" alone. "n typed into a box's terminal ..." stays green then: xterm
+//   stops the keydown of a printable key itself, so the page's listener never sees it. That check
+//   is about the terminal keeping the letter, which no change in keys.mjs can break.
 // - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
 //   /next", and everything after it, since the page never loads.
 // - noauth.js's `fetch` wrapper not calling `wallUnauthorised`: "a visitor with no token is told
@@ -318,6 +321,15 @@ await check("n typed into a box's terminal reaches the box, and opens nothing", 
   const twice = async () => ((await screen("beta-docs")).match(/nnn-in-term/g) || []).length >= 2;
   if (!(await until(twice))) throw new Error(`the terminal shows ${JSON.stringify(await screen("beta-docs"))}`);
   if (await visible("#pal.open")) throw new Error("n in the terminal opened the palette");
+});
+await check("n typed into the filter is a letter of the filter, and opens nothing", async () => {
+  await page.locator("#rfilter").click();
+  await page.keyboard.type("n");
+  if (await visible("#pal.open")) throw new Error("n in the filter opened the palette");
+  const typed = await page.locator("#rfilter").inputValue();
+  await page.locator("#rfilter").fill("");
+  await page.keyboard.press("Escape");
+  if (typed !== "n") throw new Error(`the filter holds ${JSON.stringify(typed)}`);
 });
 await check("? lists the keys /next acts on, and none it ignores", async () => {
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
