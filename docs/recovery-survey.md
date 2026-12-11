@@ -521,7 +521,7 @@ grep -rn "sandbox.is_empty()\|sandbox\.trim()\.is_empty()\|fleet\.is_empty()" sr
 - `src/update.rs:488` — `settle(sandbox: &str)` takes its argument, so a caller may pass anything.
 - `src/place/record.rs:337` — a filter over *recorded placements*, where an empty sandbox is a real
   recorded value rather than an impossible configuration.
-- `src/bin/skein-server/fleet.rs:377` — **reachable, and the only live member left.** It reads the field
+- `src/bin/skein-server/fleet.rs:381` — **reachable, and the only live member left.** It reads the field
   inside `update_config`'s closure, and `update_config` loads through `read_config()`
   (`src/config.rs:646`) rather than `load_config()` — so the blank-name repair has not run and a
   `config.json` carrying `"fleet_sandbox": ""` present-and-empty reaches it. Not a survey row (it is
@@ -811,7 +811,7 @@ is a test doc comment at `src/fleet/resize.rs:1274` explaining why it was delete
 stays deleted. The repository now enforces its absence.
 
 **A second finding worth its own line: a well-written family of refusals is currently unreachable.**
-`resize_fleet` has one caller (`src/bin/skein-server/fleet.rs:418`), gated at `src/bin/skein-server/fleet.rs:415` by
+`resize_fleet` has one caller (`src/bin/skein-server/fleet.rs:422`), gated at `src/bin/skein-server/fleet.rs:419` by
 `fleet_lifecycle_refusal`, which since SKEIN-576 always returns `Some` (`src/fleet/create.rs:126`). So
 every refusal inside `resize_fleet_inner` is dead to a person today. Two of them name no next step,
 and would ship as dead ends the moment that gate changes. They are kept below rather than
@@ -976,7 +976,7 @@ person.
 - **`src/board.rs:473`** — the board's principal "why" field. Its text originates in the box's own
   probe and in `signals`, not in `board`, so whether it says what to do is a property of a surface
   this survey did not reach. It is the single largest unexamined text source in the product.
-- **`src/bin/skein-server/settings.rs:337`** — a person presses Save, the ssh key does not load, and the
+- **`src/bin/skein-server/settings.rs:341`** — a person presses Save, the ssh key does not load, and the
   message goes to the server's stderr while the request returns 200. Whether that counts as a
   person seeing it depends on where they are standing.
 - **`src/bin/skein-server/boxes.rs:20`** and three siblings — a tokio `JoinError` rendered into a 500

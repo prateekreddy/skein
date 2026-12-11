@@ -2771,7 +2771,7 @@ line = "const NODE_SUITES: [&str; 25] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/browser_suites.rs:131"]
-line = "const BROWSER_SUITES: [&str; 36] = ["
+line = "const BROWSER_SUITES: [&str; 34] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/browser_suites.rs:830"]

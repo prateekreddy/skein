@@ -267,6 +267,9 @@ async function ibSend(item, send) {
   }
   IB.sending = "";
   await Promise.all([loadQueue(), loadInboxLists()]);
+  // A refusal for an item the re-read took away (answered elsewhere, SKEIN-1769) has no item left
+  // to be said on, so it goes in a notice: it is how the person learns the item was stale.
+  if (IB.said && !ibItems().some(x => x.key === IB.said.key)) { notice(IB.said.text, "warn"); IB.said = ""; }
   renderInbox();
 }
 

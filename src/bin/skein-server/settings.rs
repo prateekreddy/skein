@@ -171,7 +171,11 @@ pub(super) async fn api_decide_disk_ask(
             skein::queue::forget_decisions();
             Json(done).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Ok(Err(e)) => {
+            // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).
+            skein::queue::forget_decisions();
+            (StatusCode::BAD_REQUEST, e).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

@@ -191,7 +191,7 @@ citation to a deleted file].
 | Fate | Suites |
 |---|---|
 | Delete with the feature | away, voice, review, review/*, review_return, revbadge, rail, conversation, stacksteps, undo, actfail (PR merge acts), screenhalf, foreign, unowned, healthban, dismiss, resources, overlays |
-| Repoint at `/` once `/next` has the feature | asks (its `#askq` half goes), attach, txsearch, restart, updatepane, updatestall, loginban, recovery, panecover, closecode, ptystall, termkeys, tabs, stream, feedback, popups, gitqrefused, jobs, usage, addtoken, addlocal, onboarding, smoke, fence (`tests/ui/fence.mjs:84` walks `/` and `/v2`) |
+| Repoint at `/` once `/next` has the feature | asks (its `#askq` half goes), attach, txsearch, restart, updatepane, updatestall, loginban, recovery, panecover, closecode, ptystall, termkeys, tabs, stream, feedback, popups, gitqrefused, jobs, usage, addtoken, addlocal, onboarding, smoke, fence (`tests/ui/fence.mjs:87` walks `/next` and `/`) |
 | Already on `/next`, URL changes only | next, next-*, diskask, gitgate, substrate |
 | Rewrite for the new frame | layout (the narrow window is SKEIN-1597) |
 | Harness, page-agnostic | hatches, leakcheck, stalebin (reads `index.html` mtimes [U]) |
