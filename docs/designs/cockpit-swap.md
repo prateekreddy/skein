@@ -131,8 +131,8 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Boxes: disk, days, browser budget, plugin switch | `/api/settings` | d | Q3 |
 | Boxes: AI enrichment | `/api/settings` | d | Q4 |
 | Tracking: connections, add, token, remove (`src/web/app/settings.js:223`-`src/web/app/settings.js:336`) | `/api/sync/connections*` | b | I1 |
-| Update: check, start, log, restart, cancel (`src/web/app/boot.js:819`-`src/web/app/boot.js:1208`) | `/api/update*` | b | H3 |
-| Versions: rollout, clean (`src/web/app/boot.js:1083`) | `/api/fleet/versions*` | b | A9 "one control" |
+| Update: check, start, log, restart, cancel (`src/web/app/boot.js:819`-`src/web/app/boot.js:1208`) | `/api/update*` | a | `update.js`, `cockpit/src/update.mjs` (SKEIN-1724) |
+| Versions: rollout, clean (`src/web/app/boot.js:1083`) | `/api/fleet/versions*` | a | `update.js` (SKEIN-1724); A9 "one control" |
 | Diagnostics (`src/web/app/panels.js:1325`) | `/api/health` | d | Q7 |
 | Keys pane (`src/web/app/settings.js:73`) | | b | B9 |
 
@@ -174,7 +174,7 @@ outputs and `--check` is a gate.
 **Pointers.** Server text names old Settings panes: `grep -rn "Settings → " src --include=*.rs
 --include=*.sh` (Git, Repositories, Boxes, Fleet, Diagnostics, Work, Usage, Developer), and
 `cockpit/test/pointers.test.mjs` checks them against the old nav. `/next` itself points back at
-"the current cockpit" (`src/web/next/shell.html:65`, `src/web/next/repo.js:121`,
+"the current cockpit" (`src/web/next/shell.html:67`, `src/web/next/repo.js:121`,
 `src/web/next/repo-add.js:109`, `cockpit/src/identities.mjs:173`). SKEIN-1712 and SKEIN-1717 are
 open on this.
 

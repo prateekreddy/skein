@@ -2856,7 +2856,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "async function newBoxFromRepo(id) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/shell.html:65"]
+["src/web/next/shell.html:67"]
 line = "<div class=\"note\">The other settings are on <a href=\"/\">the current cockpit</a>.</div></nav>"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2938,7 +2938,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "export const page = readFileSync(join(root, \"src\", \"web\", \"index.html\"), \"utf8\");"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/ui/updatepane.mjs:192"]
+["tests/ui/updatepane.mjs:183"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
 
