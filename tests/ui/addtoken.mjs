@@ -240,7 +240,7 @@ try {
   await until(async () => (await msg()).startsWith("Couldn't add it"));
   // **What would make this fail:** the share taken without `gitgate::shareable_token`'s check.
   check("a token GitHub says cannot push to the new repo is not shared",
-    (await msg()).includes("the token acme/first uses cannot push to acme/second: it can read acme/second but not push to it. Nothing was saved. Paste a new token for acme/second instead"),
+    (await msg()).includes("the token acme/first uses cannot push to acme/second: it can read acme/second but not push to it. Nothing was saved. Add acme/second to that token's repositories on GitHub, or give one of your identities a fine-grained token that covers acme/second, with Contents read and write, under Settings → GitHub identities, and press Add again"),
     true);
   check("and nothing was cloned, registered or shared",
     { cloned: host.served.has("second"), repos: await repoIds(), first: (await creds()).find(c => c.id === "acme-first").repos },
