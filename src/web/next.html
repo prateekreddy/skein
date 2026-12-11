@@ -2887,7 +2887,7 @@ function renderAddRepo() {
     const lt = arLocalTarget();
     const locked = AR.busy || AR.added ? " disabled" : "";
     const how = ADD_REPO_LOCAL_STARTS.find(x => x.key === L.start) || ADD_REPO_LOCAL_STARTS[0];
-    body += `<div class="note" id="arlocal">Kept on this machine and nowhere else. Git still tracks every change: its boxes clone from a master copy skein keeps and push to it. They get no GitHub token.</div>`
+    body += `<div class="note" id="arlocal">Kept on this machine and nowhere else. Git still tracks every change: its boxes clone from a master copy skein keeps and push to it. They get no GitHub token until you give it a GitHub identity on its page, once it is added.</div>`
       + `<div class="arfields"><label>Name<input type="text" id="arlname" value="${esc(L.name)}" placeholder="my-project" spellcheck="false"${locked}></label></div>`
       + `<div class="arline"><span class="dim">Starts</span><span class="seg" id="arstart" role="group" aria-label="What it starts from">`
       + ADD_REPO_LOCAL_STARTS.map(x => `<button type="button" data-arstart="${x.key}" aria-pressed="${L.start === x.key}"${locked}>${x.label}</button>`).join("") + `</span></div>`;
