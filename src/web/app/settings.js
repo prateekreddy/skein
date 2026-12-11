@@ -1541,7 +1541,7 @@ let arStage = "add";
 // An add finished: with notes, they stay up to be read and the button becomes Done.
 function arFinished(notes, id) {
   if (notes.length) { arSetMsg(notes.join(" · "), "warn"); document.getElementById("ar-go").textContent = "Done"; arStage = "done"; }
-  else { arStage = "add"; closeAddRepo(); toast(`added ${id}`); }
+  else { arStage = "add"; arSetMsg(""); closeAddRepo(); toast(`added ${id}`); }
 }
 // Is the dialog adding a repo that lives only on this machine (SKEIN-1674)?
 function arLocal() { return document.getElementById("ar-where").value === "local"; }
