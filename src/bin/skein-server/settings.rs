@@ -360,7 +360,7 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
     // repos named so the page can offer moving or removing each (`repos::unless_holding`, which
     // holds the repo list's lock until the settings are written).
     let turning_off = patch.get("holds_repos") == Some(&serde_json::Value::Bool(false));
-    let save = || {
+    let mut save = || {
         skein::config::update_config(|c| {
             let mut merged = match serde_json::to_value(&*c) {
                 Ok(serde_json::Value::Object(map)) => map,
