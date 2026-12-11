@@ -83,7 +83,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Diff tab, inline comments, Send (`src/web/app/box.js:671`, `src/web/app/box.js:738`) | `/:n/diff` | c | B4 |
 | Files (`src/web/app/box.js:561`) | `/:n/files`, `/:n/file` | a | `box-files.js`, whole box |
 | Transcript (`src/web/app/box.js:304`) | `/:n/transcript` | a | `box-transcript.js` |
-| Transcript search (`src/web/app/box.js:368`) | `/:n/transcript/search` | b | not carried (`src/web/next/box-transcript.js:6`) |
+| Transcript search (`src/web/app/box.js:368`) | `/:n/transcript/search` | a | `box-transcript.js`, `cockpit/src/txfind.mjs` (SKEIN-1722) |
 | Attachments: paste, drop, button (`src/web/app/boot.js:81`, `src/web/app/board.js:1392`) | `/:n/upload` | b | B "attachments stay" |
 | Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:280`) |
 | Stop (`src/web/app/box.js:18`) | `/:n/stop` | a | `src/web/next/box-settings.js:134` |
