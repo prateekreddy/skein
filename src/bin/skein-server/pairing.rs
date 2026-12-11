@@ -346,75 +346,25 @@ pub(super) fn start_machine_port(home: std::path::PathBuf) {
     });
 }
 
-/// How long a caller has to finish the TLS handshake before the connection is dropped.
-const HANDSHAKE: Duration = Duration::from_secs(10);
-
-/// Answer other machines on `$SKEIN_MACHINE_ADDR`, when it is set.
-///
-/// Off unless asked for. Which address a Mac publishes to other Macs is a host act, the warden's
-/// with the person prompted, and its spike is SKEIN-1738; until that lands nothing opens this port
-/// by itself. A set address that cannot be bound is said and the cockpit carries on: pairing is
-/// refused, nothing else is.
-pub(super) fn start_machine_port(home: std::path::PathBuf) {
-    let Some(addr) = std::env::var("SKEIN_MACHINE_ADDR")
-        .ok()
-        .filter(|a| !a.trim().is_empty())
-    else {
-        skein::machine::pair::not_answering(&home);
-        return;
-    };
-    tokio::spawn(async move {
-        // This machine's certificate, made at first need (SKEIN-1766). Before the bind, so a
-        // machine that cannot make one never says it is answering.
-        let made = {
-            let home = home.clone();
-            tokio::task::spawn_blocking(move || {
-                let id = skein::machine::pair::identity(&home)?;
-                let config = skein::machine::tls::server_config(&id)?;
-                Ok::<_, String>((id.fingerprint, config))
-            })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
-        };
-        let (ours, config) = match made {
-            Ok(v) => v,
-            Err(e) => {
-                skein::machine::pair::not_answering(&home);
-                eprintln!(
-                    "skein-server: cannot answer other machines: this machine has no certificate \
-                     ({e}); pairing is refused until it has"
-                );
-                return;
-            }
-        };
-        let listener = match tokio::net::TcpListener::bind(addr.trim()).await {
-            Ok(l) => l,
-            Err(e) => {
-                skein::machine::pair::not_answering(&home);
-                eprintln!(
-                    "skein-server: cannot answer other machines on {addr} ($SKEIN_MACHINE_ADDR): \
-                     {e}; pairing is refused until it can"
-                );
-                return;
-            }
-        };
-        match listener.local_addr() {
-            Ok(bound) => {
-                if let Err(e) = skein::machine::pair::now_answering_at(&home, &bound) {
-                    eprintln!("skein-server: the machine port's number was not recorded: {e}");
-                }
-                println!("skein-server: answering other machines on {bound}");
-            }
-            Err(e) => eprintln!("skein-server: the machine port has no address: {e}"),
-        }
-        serve_machine_port(listener, config, ours).await;
-    });
-}
+/// How many connections may be waiting on the machine port's doorstep at once (SKEIN-1780): TLS
+/// handshakes in flight, and connections from a certificate no peer paired with. Its own doorstep,
+/// not the cockpit's (`skein::knock::doorstep`): a flood at one port must not evict the other's
+/// arrivals, and this one is reachable from other machines. Smaller than the cockpit's
+/// `knock::ROOM`, because a machine has a handful of peers, each opening one connection per
+/// request, where a browser opens six per tab; a chosen figure, not a measured one.
+pub(super) const MACHINE_ROOM: usize = 16;
 
 /// The machine port's accept loop: TLS first, then the routes, with the handshake's two
 /// fingerprints on every request the connection carries. `axum::serve` cannot do the first, so the
 /// connection is served by hand, as the cockpit's is (`main.rs`).
+///
+/// **Through a doorstep, as the cockpit's port is** (`skein::knock`, SKEIN-1780). Every arrival is
+/// admitted, and over [`MACHINE_ROOM`] the oldest connection that has not proved itself is closed,
+/// so a flood of connections that never finish their handshake displaces itself and not the next
+/// paired machine. A connection proves itself by finishing the handshake with a certificate one of
+/// this machine's peers paired with, and leaves the doorstep then; anything else (a handshake
+/// still going, or a certificate nobody pinned, which may only pair) stays evictable and is closed
+/// at `knock::grace()` whatever it is doing.
 async fn serve_machine_port(
     listener: tokio::net::TcpListener,
     config: std::sync::Arc<rustls::ServerConfig>,
@@ -424,6 +374,8 @@ async fn serve_machine_port(
     use hyper_util::server::conn::auto::Builder as ConnBuilder;
     use hyper_util::service::TowerToHyperService;
     let acceptor = tokio_rustls::TlsAcceptor::from(config);
+    let door = skein::knock::Doorstep::with_room(MACHINE_ROOM);
+    let grace = skein::knock::grace();
     let mut failing = 0u32;
     loop {
         let (stream, _) = match listener.accept().await {
@@ -440,25 +392,60 @@ async fn serve_machine_port(
                 continue;
             }
         };
+        let knock = door.admit();
         let acceptor = acceptor.clone();
         let ours = ours.clone();
         tokio::spawn(async move {
+            let deadline = tokio::time::sleep(grace);
+            tokio::pin!(deadline);
             // A caller that never finishes its handshake, or presents no certificate, is dropped
             // without an answer: nothing on this port is served to an unproved key.
-            let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await else {
-                return;
+            let tls = tokio::select! {
+                done = acceptor.accept(stream) => match done {
+                    Ok(tls) => tls,
+                    Err(_) => return,
+                },
+                _ = knock.ousted() => return,
+                _ = &mut deadline => return,
             };
             let Some(theirs) = skein::machine::tls::peer_fingerprint(tls.get_ref().1) else {
                 return;
             };
+            let pinned = {
+                let home = skein::config::skein_home();
+                let fp = theirs.clone();
+                tokio::task::spawn_blocking(move || {
+                    skein::machine::pair::peer_with_fingerprint(&home, &fp).is_some()
+                })
+                .await
+                .unwrap_or(false)
+            };
+            if pinned {
+                knock.prove();
+            }
             let routes = machine_routes(skein::machine::pair::Fingerprints {
                 offerer: ours,
                 joiner: theirs,
             });
             let builder = ConnBuilder::new(TokioExecutor::new());
-            let _ = builder
-                .serve_connection(TokioIo::new(tls), TowerToHyperService::new(routes))
-                .await;
+            let conn =
+                builder.serve_connection(TokioIo::new(tls), TowerToHyperService::new(routes));
+            tokio::pin!(conn);
+            // As the cockpit's loop: the deadline is disarmed rather than obeyed once it fires on a
+            // proven connection, and an unproven one is closed by it or by eviction.
+            let mut watching = true;
+            loop {
+                tokio::select! {
+                    _ = &mut conn => break,
+                    _ = knock.ousted() => break,
+                    _ = &mut deadline, if watching => {
+                        watching = false;
+                        if !knock.proven() {
+                            break;
+                        }
+                    }
+                }
+            }
         });
     }
 }

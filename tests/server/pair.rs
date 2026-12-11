@@ -562,6 +562,74 @@ fn paired_machines_hear_each_others_status_with_its_age() {
     );
 }
 
+/// **A flood of connections that never finish their TLS handshake does not tie the machine port
+/// up: past its room the oldest are closed, long before their grace runs out, and a paired machine
+/// is still answered** (SKEIN-1780).
+///
+/// What would make it fail: the machine port's loop not admitting through a doorstep (the oldest
+/// idle connections stay open until the ten-second grace, so none is closed within three); the
+/// doorstep keyed so that an arrival evicts itself (the newest close, not the oldest). The paired
+/// hello at the end could not be made to fail by removing the doorstep, since this test does not
+/// run the process out of descriptors; it is there to show the eviction leaves a paired machine
+/// served, not to prove the cap.
+#[test]
+fn a_flood_of_unfinished_handshakes_does_not_tie_up_the_machine_port() {
+    let (mini_home, max_home) = (token_home("flood-mini"), token_home("flood-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    let max_id = fleet_id(&max_home);
+
+    // The server's room is `MACHINE_ROOM`, 16; twice that, held open and silent.
+    const ROOM: usize = 16;
+    let idle: Vec<TcpStream> = (0..2 * ROOM)
+        .map(|_| {
+            let s = TcpStream::connect(&port).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
+            s
+        })
+        .collect();
+    let started = Instant::now();
+    let closed = |s: &TcpStream| {
+        let mut b = [0u8; 1];
+        match (&*s).read(&mut b) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(e) => !matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        }
+    };
+    let mut oldest_closed = [false; ROOM];
+    while started.elapsed() < Duration::from_secs(3) && !oldest_closed.iter().all(|c| *c) {
+        for (i, s) in idle.iter().take(ROOM).enumerate() {
+            if !oldest_closed[i] {
+                oldest_closed[i] = closed(s);
+            }
+        }
+    }
+    let shut = oldest_closed.iter().filter(|c| **c).count();
+    assert_eq!(
+        shut, ROOM,
+        "{shut} of the oldest {ROOM} idle connections were closed within 3 s; the grace is 10 s"
+    );
+    let newest_open = idle.iter().skip(ROOM).filter(|s| !closed(s)).count();
+    assert!(
+        newest_open > ROOM / 2,
+        "the newest arrivals were closed rather than the oldest ({newest_open} of {ROOM} open)"
+    );
+
+    let (status, raw) = hello_from(&port, &max_home.join("private/machine"), &max_id);
+    assert_eq!(
+        status, 200,
+        "a paired machine was not answered past a full doorstep: {raw}"
+    );
+    drop(idle);
+}
+
 /// **The machine port speaks TLS and nothing else, each machine pins the certificate the other
 /// paired with, and after pairing a request is answered only across both pins.** m3-max asks
 /// mini-01 who it is; a machine holding every one of m3-max's records but not its key is refused
