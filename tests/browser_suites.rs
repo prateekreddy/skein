@@ -209,6 +209,11 @@ const BROWSER_SUITES: [&str; 31] = [
     // probe, each repo's identity, a box's access ended (SKEIN-1602), and a standing grant for a
     // pair of repos withdrawn alone (SKEIN-1702).
     "next-identities",
+    // The mailbox at /next, read only: opened from the palette, every message newest first across
+    // the store and a box's own inbox, skein's deliveries told apart from a box's unchecked claim,
+    // a recipient that is gone, nothing that sends, a new message seen without asking, a failed
+    // read said, and no reading after it closes (SKEIN-1726).
+    "next-mailbox",
     // A repo's memory files at /next: only that repo's files, one opened with its history, a box's
     // change seen, an edit and a delete landing in the store's file as the owner's commits, a
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late
