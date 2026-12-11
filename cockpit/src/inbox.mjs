@@ -172,8 +172,8 @@ const INBOX_WRITE_GRANTS = [
 ];
 
 // The answers an item offers, numbered as the keys that press them: each is
-// `{ label, note, send: { url, body } }`, or `{ label, open: <box> }` for one only the box's
-// terminal can take. `reply` says whether the item also takes a line typed in the owner's own
+// `{ label, note, send: { url, body } }`, `{ label, open: <box> }` for one only the box's
+// terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can. `reply` says whether the item also takes a line typed in the owner's own
 // words, and `dismiss` is the quiet answer that is not one of the numbered ones.
 export function inboxAnswers(item, record) {
   const none = { choices: [], reply: false, dismiss: null };
@@ -181,6 +181,11 @@ export function inboxAnswers(item, record) {
   const enc = encodeURIComponent;
   if (item.source === "box") {
     return { ...none, choices: [{ label: "Open its terminal", note: "Only its terminal can take this answer", open: item.box }] };
+  }
+  // A login only the agent's own sign-in can renew (cockpit/src/login.mjs): `login` is the runtime,
+  // and the page opens its terminal rather than sending anything.
+  if (item.login) {
+    return { ...none, choices: [{ label: `Log in to ${item.login}`, note: "Opens its own sign-in in a terminal here; closing it ends the sign-in", login: item.login }] };
   }
   if (item.source === "permission") {
     const p = item.permission;
