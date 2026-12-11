@@ -328,31 +328,31 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ".route(\"/next\", get(next_cockpit))"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:716"]
+["src/bin/skein-server/main.rs:717"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:726"]
+["src/bin/skein-server/main.rs:727"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:817"]
+["src/bin/skein-server/main.rs:818"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:823"]
+["src/bin/skein-server/main.rs:824"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1541"]
+["src/bin/skein-server/main.rs:1542"]
 line = "fn scanned() -> [(&'static str, &'static str); 5] {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1661"]
+["src/bin/skein-server/main.rs:1662"]
 line = "fn every_method_this_router_registers_has_a_caller_or_a_declared_reason() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1749"]
+["src/bin/skein-server/main.rs:1750"]
 line = "let outlived: Vec<String> = declared"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -1928,21 +1928,21 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-1200 deleted the line with `$SKEIN_DESTROY_CMD`, the test seam that ran a shell for a box skein had not placed: Destroy on such a name now refuses with `absent_box_reason` and runs nothing, so no exit code is left to report. The row stays as the record of what was there."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:788"]
+["src/sandbox.rs:838"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:845"]
+["src/sandbox.rs:895"]
 line = "// Same as `stop_box`: no placement record means there is no box here to tear down, and the"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1192"]
+["src/sandbox.rs:1242"]
 line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1376"]
+["src/sandbox.rs:1426"]
 line = "fn refusal_argv(name: &str) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2820,11 +2820,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "function follow() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/box-settings.js:107"]
+["src/web/next/box-settings.js:118"]
 line = "+ `<label class=\"bstype\">Type <span class=\"mono\">${esc(name)}</span> to delete it`"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/box-settings.js:134"]
+["src/web/next/box-settings.js:145"]
 line = "const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: \"POST\" });"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2848,15 +2848,15 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ": `<span class=\"dim\">No GitHub identity yet: add a token or the App under Settings in <a href=\"/\">the current cockpit</a>.</span>`;"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:121"]
+["src/web/next/repo.js:126"]
 line = "`<span class=\"rphint dim\">Chosen by the token you give it, on its card in <a href=\"/\">the current cockpit</a>.</span>`);"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:280"]
+["src/web/next/repo.js:305"]
 line = "async function restartFromRepo(name, btn) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:315"]
+["src/web/next/repo.js:340"]
 line = "async function newBoxFromRepo(id) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
