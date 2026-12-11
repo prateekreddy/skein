@@ -390,3 +390,12 @@ test("an item carrying a login offers one answer, which opens that runtime's sig
   assert.deepEqual(check.choices.map(c => c.login), ["claude"]);
   assert.deepEqual(inboxAnswers({ source: "setup", check: "agent_login" }, null).choices, []);
 });
+
+// What would make it fail (SKEIN-1760): a row naming boxes to restart offering nothing to press, or
+// something to send rather than the box's own Restart; one answer for two boxes.
+test("an item carrying boxes to restart offers a restart of each, which the page carries out", () => {
+  const got = inboxAnswers({ source: "setup", check: "agent_login", restarts: ["web-main", "api-fix"] }, null);
+  assert.deepEqual(got.choices.map(c => [c.label, c.restart, !!c.send]), [["Restart web-main", "web-main", false], ["Restart api-fix", "api-fix", false]]);
+  assert.equal(got.reply, false);
+  assert.deepEqual(inboxAnswers({ source: "setup", check: "agent_login", restarts: [] }, null).choices, []);
+});

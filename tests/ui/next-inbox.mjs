@@ -562,11 +562,13 @@ console.log("\nthe fleet's login, and its terminal");
 // and nothing here can make a real one die, so `/api/health`'s two login fields are taken over;
 // the rest of the report is the real one. The login route's socket is faked in the browser: what
 // the login does is `login_session`'s, and what is under test is what the PAGE does around it.
-const signIn = { live: false };
+// `boxes`, when set, is the `agent_login` check's boxes at the sign-in screen (SKEIN-1760).
+const signIn = { live: false, boxes: null };
 await page.route("**/api/health", async route => {
   const res = await route.fetch();
   const body = await res.json();
   route.fulfill({ response: res, json: { ...body, logins: signIn.live ? ["claude"] : [],
+    ...(signIn.boxes ? { agent_login: { ...(body.agent_login || {}), boxes: signIn.boxes } } : {}),
     expired_logins: signIn.live ? [] : [{ runtime: "claude", expired_at: iso(now - 30 * min), witness: "refusal", said: "OAuth <b>session</b> expired" }] } });
 });
 await page.evaluate(() => {
@@ -656,6 +658,94 @@ await check("a box at the sign-in screen offers the login only while the fleet h
   const opts = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
   if (!(await until(async () => (await opts()).includes("1 Log in to claude")))) throw new Error(`answers: ${JSON.stringify(await opts())}`);
   await page.evaluate(() => { window.WebSocket = window.__realWS; });
+});
+
+console.log("\na box at the sign-in screen, restarted from its item");
+// The restart route is faked in the browser: what a restart does is `sandbox::restart_box`'s, and
+// a real one needs a fleet. The box's state is taken over too, since a box whose state reads as
+// stopped has nothing to restart (`boxRestartPlan`). What is under test is which restart the page
+// sends, that it asks first, and that it says from health read after it what became of the box.
+const SIGNIN_ROW = { source: "setup", need: "you", repo: "", name: "agent_login", state: "unsatisfied", url: "/#health",
+  headline: `${BOX} has no Claude login, so Claude Code will ask to sign in before starting`,
+  fix: `\`skein restart ${BOX}\` — the fleet holds a working login, and a start hands it to the box` };
+const boxState = { state: "stale" };
+await page.route("**/api/boxes", async route => {
+  const res = await route.fetch();
+  const list = await res.json();
+  const had = Array.isArray(list) && list.some(b => b && b.name === BOX);
+  const mine = { name: BOX, repo: "alpha", agent: "claude", cover: "", stale: [], state: boxState.state };
+  route.fulfill({ response: res, json: had ? list.map(b => b.name === BOX ? { ...b, ...mine } : b) : [...(list || []), mine] });
+});
+const restarts = [];
+const restartAnswers = [];
+await page.route(`**/api/boxes/*/restart*`, async route => {
+  const req = route.request();
+  restarts.push({ path: new URL(req.url()).pathname, method: req.method(), body: req.postData() || null });
+  const answer = restartAnswers.shift() || { ok: true, clears: false };
+  if (answer.clears) { signIn.boxes = []; fakeQueue = []; }
+  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: answer.ok, ...(answer.error ? { error: answer.error } : {}) }) });
+});
+const answerLabels = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+signIn.live = true;
+signIn.boxes = [BOX];
+fakeQueue = [SIGNIN_ROW];
+await page.evaluate(() => Promise.all([loadBoxes(), loadQueue(), loadInboxLists()]));
+
+// What would make this fail: the row offering nothing to press once the fleet's login works, the
+// boxes read from the headline's prose rather than the check's `boxes`, or a stopped box sent a
+// restart (there is nothing running to restart, and the route would say so after the fact).
+await check("once the fleet's login works, the row offers a restart of its box, and a stopped one says to open it", async () => {
+  if (!(await until(async () => JSON.stringify(await answerLabels()) === JSON.stringify([`1 Restart ${BOX}`])))) throw new Error(`answers: ${JSON.stringify(await answerLabels())}`);
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("the item says nothing");
+  const said = await detail.locator(".idsaid").innerText();
+  if (!said.startsWith(`${BOX} is not running, so there is nothing to restart. Open it to start it`)) throw new Error(`said: ${said}`);
+  if ((await detail.locator(`.idsaid [data-open="${BOX}"]`).count()) !== 1) throw new Error("no way to open the box from what it says");
+  if (restarts.length) throw new Error(`sent ${JSON.stringify(restarts)}`);
+});
+
+// What would make this fail: the agent-only restart sent (the launcher hands a box the fleet's
+// login only as the box starts, so the agent would open on the same screen), sent without asking,
+// a question that does not say why the whole box, or Escape not taking the question back.
+await check("its Restart is the whole box's, asked first as the box view asks it, and Escape takes it back", async () => {
+  boxState.state = "idle";
+  await page.evaluate(() => loadBoxes());
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 1))) throw new Error("nothing was asked");
+  const asked = await page.locator("#ibrestartask").textContent();
+  if (!asked.includes(`Restart ${BOX}?`) || !asked.includes("This box started before the fleet held a working Claude login, so restarting Claude alone won't pick it up.")) throw new Error(`asked: ${asked}`);
+  if ((await page.locator("#ibrestartyes").innerText()) !== "Restart box") throw new Error(`button: ${await page.locator("#ibrestartyes").innerText()}`);
+  if (!(await page.evaluate(() => document.activeElement && document.activeElement.id === "ibrestartno"))) throw new Error("Cancel does not have the focus");
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 0))) throw new Error("Escape left the question up");
+  if (restarts.length) throw new Error(`sent ${JSON.stringify(restarts)}`);
+});
+
+// What would make this fail: success taken from the route's answer rather than health read after
+// it (the item would vanish while the box still opens on the sign-in screen), or nothing said.
+await check("a restart that leaves the box at the sign-in screen keeps the item, and says so and what next", async () => {
+  restartAnswers.push({ ok: true, clears: false });
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  await page.locator("#ibrestartyes").click();
+  if (!(await until(() => restarts.length === 1))) throw new Error(`${restarts.length} restarts sent`);
+  const want = { path: `/api/boxes/${BOX}/restart`, method: "POST", body: null };
+  if (JSON.stringify(restarts[0]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(restarts[0])}`);
+  if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("the item says nothing");
+  const said = await detail.locator(".idsaid").innerText();
+  if (!said.startsWith(`${BOX} restarted. It still opens on Claude Code's sign-in screen`)) throw new Error(`said: ${said}`);
+  if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+
+// What would make this fail: the row left up once health no longer names the box, or the
+// recovery not said once its item has gone.
+await check("a restart that takes the box past the sign-in screen takes the item away and says so", async () => {
+  restartAnswers.push({ ok: true, clears: true });
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  await page.locator("#ibrestartyes").click();
+  if (!(await until(() => restarts.length === 2))) throw new Error(`${restarts.length} restarts sent`);
+  if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const notes = await page.locator("#notices .ntext").allInnerTexts();
+  if (!notes.includes(`${BOX} restarted. It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.`)) throw new Error(`notices: ${JSON.stringify(notes)}`);
 });
 
 await check("the page raised no errors", () => {

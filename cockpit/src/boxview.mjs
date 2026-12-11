@@ -376,6 +376,11 @@ export const BOX_RESTART_REASONS = {
   telemetry: "the telemetry setting was changed",
   "agent-cli": "a new agent CLI version was rolled out",
   "rust-toolchain": "a new Rust toolchain was rolled out",
+  // Not a `stale` key: a box at Claude Code's sign-in screen once the fleet holds a working login
+  // (`loginRestarts`, cockpit/src/login.mjs). The launcher hands a box the fleet's login, and marks
+  // its onboarding done, only as the box starts (`box-session.sh`), so the agent alone restarted
+  // would open on the same screen (SKEIN-1760).
+  login: "the fleet held a working Claude login",
 };
 
 const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
@@ -389,7 +394,10 @@ const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the ag
 //   question, says, button   the confirmation's heading, what it costs, and the button that does it;
 //   title     the Restart button's tooltip;
 //   doing, done, failed      what the page says while it runs, after, and before a refusal's reason.
-export function boxRestartPlan(box, groupOf) {
+// `also` is what else only the box's start would pick up, as `BOX_RESTART_REASONS` keys, known to
+// the caller rather than to the row: `login` for a box at the sign-in screen. Any one of them makes
+// it the whole-box restart, said with the row's own reasons.
+export function boxRestartPlan(box, groupOf, also = []) {
   if (!box || !box.name) return null;
   const state = box.state || "";
   // `not-reporting` is a box that is up with an agent gone quiet, which a restart is for, though
@@ -397,9 +405,11 @@ export function boxRestartPlan(box, groupOf) {
   const can = state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale");
   const name = box.name;
   const label = boxAgentWord(box.agent);
-  if (box.cover === "older") {
-    const said = [...new Set((box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean))];
-    const reasons = said.length ? said : [BOX_RESTART_REASONS.launcher];
+  const extra = (Array.isArray(also) ? also : []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+  if (box.cover === "older" || extra.length) {
+    const stale = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+    const older = box.cover !== "older" ? [] : stale.length ? stale : [BOX_RESTART_REASONS.launcher];
+    const reasons = [...new Set([...older, ...extra])];
     const before = reasons.join(" and before ");
     return {
       can, whole: true, ask: true, path: "restart", body: null,

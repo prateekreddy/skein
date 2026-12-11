@@ -274,6 +274,24 @@ test("Restart picks the agent alone unless the box started under an older cover,
   assert.match(boxRestartPlan({ name: "a", state: "idle", cover: "older" }, groupOf).title, /before the last update/);
 });
 
+// SKEIN-1760. What would make it fail: a box at the sign-in screen restarted agent-only (the
+// launcher hands it the fleet's login only as the box starts, so it would open on the same screen),
+// its reason not said, an older cover's own reasons lost beside it, or a key with no words making a
+// whole-box restart out of nothing.
+test("a reason only the box's start picks up makes it the whole-box restart, said with the others", () => {
+  const login = boxRestartPlan({ name: "a", state: "idle", agent: "claude", cover: "" }, groupOf, ["login"]);
+  assert.equal(login.whole, true);
+  assert.equal(login.path, "restart");
+  assert.equal(login.body, null);
+  assert.equal(login.ask, true);
+  assert.match(login.says, /^This box started before the fleet held a working Claude login, so restarting Claude alone won't pick it up\./);
+  const both = boxRestartPlan({ name: "a", state: "idle", agent: "claude", cover: "older" }, groupOf, ["login"]);
+  assert.match(both.says, /^This box started before the last update and before the fleet held a working Claude login, so restarting Claude alone won't pick them up\./);
+  assert.equal(boxRestartPlan({ name: "a", state: "idle", agent: "claude" }, groupOf, ["nothing-known"]).whole, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "idle", agent: "claude" }, groupOf, []).whole, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "stale" }, groupOf, ["login"]).can, false);
+});
+
 test("a stopped box or a failed start has nothing to restart, and no box has no plan", () => {
   assert.equal(boxRestartPlan({ name: "a", state: "stale" }, groupOf).can, false);
   assert.equal(boxRestartPlan({ name: "a", state: "unknown" }, groupOf).can, false);

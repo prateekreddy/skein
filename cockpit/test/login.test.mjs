@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loginClosed, loginForCheck, loginItems, loginLive, loginOutcome, loginsAndItems } from "../src/login.mjs";
+import { loginClosed, loginForCheck, loginItems, loginLive, loginOutcome, loginRestartAlso, loginRestarted, loginRestarts, loginsAndItems } from "../src/login.mjs";
 
 // `/api/health`'s two login fields, spelled the way `HealthReport` serialises them.
 const dead = (extra = {}) => ({ runtime: "claude", expired_at: "2026-08-22T10:00:00Z", witness: "credential", ...extra });
@@ -77,4 +77,49 @@ test("whether the sign-in worked is health's answer, and a failed one says what 
   assert.equal(failed.ok, false);
   assert.equal(failed.text, "Login exited 1 — nothing changed. claude is still not signed in; log in again, or run `skein login` in a shell.");
   assert.match(loginClosed("claude", "", false).text, /^The sign-in closed and claude is still not signed in\. Log in again/);
+});
+
+// SKEIN-1760. What would make it fail: the restart offered while the fleet holds no working login
+// (there is nothing for a start to hand the box, and the row offers the login instead), or before
+// health is read; boxes read from anywhere but the check's own `boxes`; one box offered where the
+// check names two; the row carrying both a login and restarts.
+test("once the fleet's login works, the sign-in row offers a restart of each box the check names", () => {
+  const row = { key: "setup/agent_login/", source: "setup", check: "agent_login" };
+  const named = { boxes: ["web-main", "api-fix", "web-main", "", 7] };
+  assert.deepEqual(loginRestarts(row, { logins: ["claude"], agent_login: named }), ["web-main", "api-fix"]);
+  assert.deepEqual(loginRestarts(row, { logins: [], agent_login: named }), []);
+  assert.deepEqual(loginRestarts(row, { agent_login: named }), []);
+  assert.deepEqual(loginRestarts(row, null), []);
+  assert.deepEqual(loginRestarts(row, { logins: ["claude"], agent_login: { detail: "web-main has no Claude login" } }), []);
+  assert.deepEqual(loginRestarts({ ...row, check: "agent_trust" }, { logins: ["claude"], agent_login: named }), []);
+  const live = loginsAndItems([row], { logins: ["claude"], expired_logins: [], agent_login: named });
+  assert.deepEqual(live.map(i => [i.login || "", i.restarts || []]), [["", ["web-main", "api-fix"]]]);
+  const none = loginsAndItems([row], { logins: [], expired_logins: [], agent_login: named });
+  assert.deepEqual(none.map(i => [i.login || "", i.restarts || []]), [["claude", []]]);
+});
+
+// What would make it fail: the box view and the Inbox handed different reasons for the same box
+// (two restarts for one box), a box the check does not name made a whole-box restart, or one made
+// so while the fleet has no login a start could hand it.
+test("a box at the sign-in screen adds the login to its restart, wherever Restart is pressed", () => {
+  const health = { logins: ["claude"], agent_login: { boxes: ["web-main"] } };
+  assert.deepEqual(loginRestartAlso("web-main", health), ["login"]);
+  assert.deepEqual(loginRestartAlso("api-fix", health), []);
+  assert.deepEqual(loginRestartAlso("web-main", { ...health, logins: [] }), []);
+  assert.deepEqual(loginRestartAlso("web-main", null), []);
+});
+
+// What would make it fail: "past the sign-in screen" taken from the route's answer rather than from
+// health read after it, a restart whose box is still named said as a success, a refusal said
+// without its reason or without what to do next.
+test("what a restart from the sign-in row did is health's answer, and each outcome says what next", () => {
+  const plan = { done: "web-main restarted.", failed: "web-main not restarted" };
+  const past = loginRestarted("web-main", plan, { ok: true }, { agent_login: { boxes: [] } });
+  assert.deepEqual(past, { ok: true, text: "web-main restarted. It started with the fleet's login, and Claude Code no longer waits at its sign-in screen." });
+  const still = loginRestarted("web-main", plan, { ok: true }, { agent_login: { boxes: ["web-main"] } });
+  assert.equal(still.ok, false);
+  assert.equal(still.text, "web-main restarted. It still opens on Claude Code's sign-in screen, so its start did not take the fleet's login. Open the box to see its screen, or restart it again.");
+  const refused = loginRestarted("web-main", plan, { ok: false, error: "web-main is already being restarted — wait for that to finish." }, { agent_login: { boxes: ["web-main"] } });
+  assert.deepEqual(refused, { ok: false, text: "web-main not restarted: web-main is already being restarted — wait for that to finish. Restart it again, or run `skein restart web-main` in a shell." });
+  assert.match(loginRestarted("web-main", plan, null, null).text, /^web-main not restarted: no reason given\. /);
 });
