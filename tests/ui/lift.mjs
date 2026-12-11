@@ -57,14 +57,16 @@ process.env[testMarker(root)] ??= "1";
 // hand runs, so the hand-run case is exactly the one that has to work.
 process.env.SKEIN_TEST_WORKTREE ??= root;
 export const page = readFileSync(join(root, "src", "web", "index.html"), "utf8");
+const PAGE = page;
 // The cockpit at /next, built the same way, for a suite whose feature has moved there (`grab`'s
 // second argument).
 export const nextPage = readFileSync(join(root, "src", "web", "next.html"), "utf8");
 
 // Brace-matched rather than regex-to-end-of-line, because these span lines; a wrong slice throws
 // here rather than silently testing a truncated function.
-export function grab(name, from = page) {
-  const page = from;
+export function grab(name, from) {
+  // `.map(grab)` passes the index as the second argument, so only a string is a page.
+  const page = typeof from === "string" ? from : PAGE;
   // `async function` is listed before `function` on purpose: `indexOf("\nfunction attachFiles(")`
   // simply misses an async declaration, and the miss reads as "did it get renamed?" — which is a
   // confusing thing to be told about a function that is right there.
