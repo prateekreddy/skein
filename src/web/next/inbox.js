@@ -30,7 +30,8 @@ async function loadInboxLists() {
     // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
     readJson("/api/health").catch(() => null),
   ]);
-  if (health && typeof health === "object") NX.health = health;
+  // The rail counts what the Inbox lists, so a login that died or came back is counted there too.
+  if (health && typeof health === "object") { NX.health = health; renderRail(); }
   if (Array.isArray(asks)) IB.lists.asks = asks;
   if (Array.isArray(rules)) IB.lists.rules = rules;
   if (Array.isArray(disks)) IB.lists.disks = disks;
