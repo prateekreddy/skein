@@ -69,7 +69,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:576"]
+["docs/modules.toml:581"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -267,23 +267,23 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:300"]
+["src/bin/skein-server/main.rs:326"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:650"]
+["src/bin/skein-server/main.rs:676"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:660"]
+["src/bin/skein-server/main.rs:686"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:751"]
+["src/bin/skein-server/main.rs:777"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:757"]
+["src/bin/skein-server/main.rs:783"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1378,17 +1378,17 @@ line = "return Err(format!("
 window = "if !valid_credential_id(id) || [APP_CREDENTIAL_ID, READ_CREDENTIAL_ID].contains(&id) {\u000breturn Err(format!(\u000b\"{id:?} is not a credential id (lowercase letters, digits and dashes)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1514"]
+["src/gitgate/credentials.rs:1524"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1555"]
+["src/gitgate/credentials.rs:1565"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1883"]
+["src/gitgate/credentials.rs:1893"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
@@ -1850,29 +1850,29 @@ cited_by = ["docs/recovery-survey.md"]
 line = "Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:476"]
+["src/volume.rs:454"]
 line = "// on the commonest refusal (the fleet is up, which is now always) it left one on every attempt."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:505"]
+["src/volume.rs:483"]
 line = "\"{} already holds a skein installation ({marker} is there). Move onto an empty \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:525"]
+["src/volume.rs:503"]
 line = "return Err(format!("
 window = "// they are told to type cannot drift from what the warden would run.\u000breturn Err(format!(\u000b\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:526"]
+["src/volume.rs:504"]
 line = "\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:570"]
+["src/volume.rs:571"]
 line = "return Err(format!("
 window = "if have < want {\u000breturn Err(format!(\u000b\"{} has {} free and this needs about {} ({} plus a tenth). Free some room or choose \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:598"]
+["src/volume.rs:599"]
 line = "return Err(format!("
 window = "if !out.status.success() {\u000breturn Err(format!(\u000b\"copying to {} failed, and the half-copy is left in place with its MIGRATING marker so \\"
 cited_by = ["docs/recovery-survey.md"]
@@ -1999,11 +1999,11 @@ line = "loadHealth();"
 window = "host.innerHTML = \"\";\u000bloadHealth();\u000btoast(st.said || `${runtime} login closed — nothing changed`);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/boot.js:1478"]
+["src/web/app/boot.js:1499"]
 line = "setInterval(loadHealth, 15000);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/boot.js:1486"]
+["src/web/app/boot.js:1507"]
 line = "setInterval(pollSubq, 20000);"
 cited_by = ["docs/recovery-survey.md"]
 

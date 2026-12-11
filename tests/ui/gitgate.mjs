@@ -30,6 +30,7 @@ const source = [
   // entirely (SKEIN-113). Same reason `voice.mjs` lifts `awaySince`.
   "gitqShown", "gitqAnnounced", "gitqCreds", "gitqPrimed", "decideGitq", "pollGitq", "paintGitqBadge", "gitqCard",
   "gitqGrantRow", "revokeGitq", "gitCredRow", "editGitCred", "credFor", "reposPhrase", "storeGitCred", "rotateGitCred",
+  "joinGitShare",
   "addGitCred", "removeGitCred", "renderGitState", "nameable", "slugFromPath", "repoSlug",
   "nonGitHubHost", "repoTokenRow", "arApplySettings",
   "gitLast",
@@ -59,10 +60,13 @@ const scope = new Function(`
   let identityRows = { innerHTML: "" };
   let payload = { requests: [], grants: [], app_ready: true, app_problem: "" };
   let failing = null;
+  // What a failing route answers (failOn): its text, and the x-skein-sso-url header it carries.
+  let failBody = "boom", failSso = null;
   ${grab("esc")}
   ${pure("ago")}
+  ${pure("identities")}
   const toast = m => notes.push("toast:" + m);
-  const notice = m => notes.push("notice:" + m);
+  const notice = (m, kind, link) => notes.push("notice:" + m + (link ? " link:" + link.href : ""));
   const CSS = { escape: s => s };
   let repos = [];
   const pushNote = (body, tag) => notes.push({ body, tag });
@@ -95,7 +99,10 @@ const scope = new Function(`
     if (opts && opts.method === "POST") {
       sent.push({ url, id: decodeURIComponent(url.split("/").pop()), body: JSON.parse(opts.body) });
       if (failing && url.includes(failing)) {
-        return Promise.resolve({ ok: false, statusText: "boom", text: () => Promise.resolve("boom") });
+        return Promise.resolve({
+          ok: false, statusText: "boom", text: () => Promise.resolve(failBody),
+          headers: { get: n => (n === "x-skein-sso-url" ? failSso : null) },
+        });
       }
       return Promise.resolve({ ok: true });
     }
@@ -111,7 +118,8 @@ const scope = new Function(`
   return {
     decideGitq, pollGitq, gitqCard, gitqGrantRow, revokeGitq, gitCredRow, editGitCred,
     addGitCred, removeGitCred, renderGitState, renderIdentity, repoSlug, nonGitHubHost, repoTokenRow, arApplySettings, credFor,
-    reposPhrase, storeGitCred, rotateGitCred,
+    reposPhrase, storeGitCred, rotateGitCred, joinGitShare,
+    failWith: (body, sso) => { failBody = body; failSso = sso; },
     fields: () => fields,
     form: () => form,
     state: () => state,
@@ -126,7 +134,7 @@ const scope = new Function(`
     setKeep: v => { keep.checked = v; },
     setHours: v => { hours.value = v; },
     reset: () => {
-      sent.length = 0; notes.length = 0; failing = null;
+      sent.length = 0; notes.length = 0; failing = null; failBody = "boom"; failSso = null;
       payload = { requests: [], grants: [], app_ready: true, app_problem: "" };
       gitqAnnounced.clear(); gitqPrimed = false; gitqShown.clear(); inFlight.clear();
       keep = { checked: false }; hours = { value: "24" }; alertsOn = true;
@@ -676,5 +684,44 @@ T.form().plane.value = "p";
 problems = await T.arApplySettings({ id: "thing", source: "git@github.com:acme/thing.git", slug: "acme/thing" });
 check("a failed settings call is reported", problems.length, 1);
 check("naming what did not happen", problems[0].includes("settings not saved"), true);
+
+// --- a refusal for single sign-on carries GitHub's link (SKEIN-1700) ------------------------------
+// The routes this page stores and shares a token through answer a token GitHub turned down for an
+// organisation's single sign-on with GitHub's address in `x-skein-sso-url`, as the identities page's
+// route does. `refused` reads it into `e.link`, as /next's `idsSend` does, and the notice draws it.
+// Fails if `refused` ignores the header (no link), if a caller drops `e.link` on its way to
+// `notice`, or if an address off github.com is linked.
+const SAML_REFUSAL = "This token was not saved: GitHub rejected it for acme/api (403: Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.). Paste a fine-grained token with Contents read and write on acme/api.";
+const SSO = "https://github.com/orgs/acme/sso?authorization_request=skein-test-request";
+T.reset();
+T.failOn("repo-token");
+T.failWith(SAML_REFUSAL, SSO);
+T.fields().repo.value = "acme/api";
+T.fields().token.value = "skein-test-sso";
+await T.addGitCred();
+const ssoSaid = T.notes().find(n => typeof n === "string" && n.startsWith("notice:")) || "";
+check("a refusal for single sign-on is shown with GitHub's link", ssoSaid.endsWith(` link:${SSO}`), true);
+check("and says to authorise the token for the organisation", ssoSaid.startsWith("notice:Authorise this token for acme: GitHub gave the link below"), true);
+check("with GitHub's words kept", ssoSaid.includes("SAML enforcement"), true);
+
+T.reset();
+T.failOn("repo-share");
+T.failWith("the token a/one uses cannot push to acme/api: GitHub rejected it for acme/api (403: Resource protected by organization SAML enforcement.). Nothing was saved.", SSO);
+const joined = await T.joinGitShare("acme/api", "work").then(() => null, e => e);
+check("joining a token GitHub refused for single sign-on carries the link", joined && joined.link && joined.link.href, SSO);
+check("naming the organisation", joined && joined.link && joined.link.text, "Authorise it for acme on GitHub");
+
+T.reset();
+T.failOn("repo-share");
+T.failWith(SAML_REFUSAL, "https://github.com.example.net/orgs/acme/sso");
+const off = await T.joinGitShare("acme/api", "work").then(() => null, e => e);
+check("an address off github.com is not linked", off && off.link, null);
+
+T.reset();
+T.failOn("repo-token");
+T.fields().repo.value = "acme/api";
+T.fields().token.value = "skein-test-sso";
+await T.addGitCred();
+check("any other refusal reads as it did", T.notes().includes("notice:boom"), true);
 
 done();

@@ -1189,7 +1189,7 @@ function addGitCred() {
   return storeGitCred(repo, token).then(() => {
     document.getElementById("set-c-token").value = "";
     document.getElementById("set-c-repo").value = "";
-  }).catch(e => notice(failText(e) || "could not store that token"));
+  }).catch(e => notice(failText(e) || "could not store that token", e && e.link));
 }
 
 // Asks first, as `clearReadPat` does: Forget sits beside Store and Replace, and one stray press

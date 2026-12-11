@@ -486,15 +486,21 @@ pub fn repo_credential_id(slug: &str) -> String {
 ///
 /// The credential is named by the repositories it covers, never by any part of its token, in the
 /// refusals as on the page.
-pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), String> {
+///
+/// Asked as a token about to be saved is ([`ask_before_saving`]), so a refusal is in GitHub's
+/// words and carries the address GitHub gave when it turned the token down for an organisation's
+/// single sign-on ([`Refusal::sso_url`], SKEIN-1700): the same answer the identities page's
+/// routes give, for the repo card's "use the token … uses" and the add dialog alike.
+pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), Refusal> {
     let Some(c) = write_credentials().into_iter().find(|c| c.id == id) else {
         return Err(format!(
             "there is no stored token called {id:?} any more. Paste a token for {slug} instead"
-        ));
+        )
+        .into());
     };
     let whose = format!("the token {} uses", c.repos.join(" and "));
     if let Some(why) = c.problem() {
-        return Err(format!("{whose} cannot be shared: it {why}"));
+        return Err(format!("{whose} cannot be shared: it {why}").into());
     }
     let Some(token) = crate::secret::read(&credential_token_path(&c.id))
         .ok()
@@ -503,18 +509,22 @@ pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), String>
         return Err(format!(
             "{whose} has no token stored any more, so there is nothing to share. Paste a token for \
              {slug} instead"
-        ));
+        )
+        .into());
     };
-    match check_token(&token, slug) {
-        Ok(true) => Ok((token, whose)),
-        Ok(false) => Err(format!(
-            "{whose} cannot push to {slug}: GitHub says it has expired, or it was not granted \
-             {slug}. Nothing was saved. Paste a new token for {slug} instead, or add {slug} to \
-             that token's repositories on GitHub and try again"
-        )),
-        Err(e) => Err(format!(
+    match ask_before_saving(&token, slug, false) {
+        (Answer::Pushes(_), _) => Ok((token, whose)),
+        (Answer::TurnedDown(said), heard) => Err(Refusal {
+            why: format!(
+                "{whose} cannot push to {slug}: {said}. Nothing was saved. Paste a new token for \
+                 {slug} instead, or add {slug} to that token's repositories on GitHub and try again"
+            ),
+            sso_url: heard.sso_url.unwrap_or_default(),
+        }),
+        (Answer::NotAsked(e), _) => Err(format!(
             "could not ask GitHub whether {whose} can push to {slug}, so it was not shared: {e}"
-        )),
+        )
+        .into()),
     }
 }
 
@@ -558,13 +568,13 @@ pub fn release_shared_coverage(slug: &str) -> Result<(), String> {
 /// Forgetting its own token is the point rather than a side effect: [`credential_for`] answers with
 /// the first entry that covers a repo, so a token of its own left in place could go on answering
 /// for `slug`, and the share would never be used.
-pub fn join_share(id: &str, slug: &str) -> Result<(), String> {
+pub fn join_share(id: &str, slug: &str) -> Result<(), Refusal> {
     if !slug_is_nameable(slug) {
-        return Err(format!("{slug:?} is not a repository"));
+        return Err(format!("{slug:?} is not a repository").into());
     }
     let on_it = |c: &WriteCredential| c.id == id && c.repos.iter().any(|r| same_repo(r, slug));
     if write_credentials().iter().any(on_it) {
-        return Err(format!("{slug} already uses that token"));
+        return Err(format!("{slug} already uses that token").into());
     }
     drop(shareable_token(id, slug)?);
     let mut emptied = Vec::new();
@@ -1149,9 +1159,9 @@ pub fn mark_ticks_checked(id: &str, checked: &Checked) -> Result<(), String> {
 /// there — a repo card's "Store" and "Use for … alone", and the GitHub & keys pane (SKEIN-1239).
 /// Answers as [`check_new_token`] does: the refusal, or why it was saved unchecked ("" when it was
 /// checked). Turned down, nothing is written, and whatever `slug` pushed with before still works.
-pub fn store_repo_token_checked(slug: &str, token: &str) -> Result<String, String> {
+pub fn store_repo_token_checked(slug: &str, token: &str) -> Result<String, Refusal> {
     if !slug_is_nameable(slug) {
-        return Err(format!("{slug:?} is not a repository"));
+        return Err(format!("{slug:?} is not a repository").into());
     }
     let kept = match credential_for(slug) {
         Some(_) => format!("{slug} keeps the token it had. "),
@@ -2298,7 +2308,7 @@ mod tests {
     /// **A share is checked against GitHub first** (SKEIN-1231): only a token GitHub says can push
     /// to the new repository comes back to be shared, and a refusal names the token by the repos
     /// that use it, never by its bytes. The GitHub is a local stub. What fails it: `shareable_token`
-    /// returning the token without `check_token` — the push-false case then answers `Ok`.
+    /// returning the token without asking GitHub — the push-false case then answers `Ok`.
     #[test]
     fn a_token_is_shared_only_when_github_says_it_can_push_to_the_new_repo() {
         let (_lock, _home, mut env) = fresh_home();
@@ -2310,7 +2320,8 @@ mod tests {
             stub_github(200, r#"{"permissions":{"push":false}}"#),
         );
         let why = shareable_token(&id, "a/two")
-            .expect_err("a token that cannot push was offered for sharing");
+            .expect_err("a token that cannot push was offered for sharing")
+            .why;
         assert!(
             why.contains("the token a/one uses cannot push to a/two")
                 && why.contains("Nothing was saved"),
@@ -2606,7 +2617,8 @@ mod tests {
         ] {
             env.set("SKEIN_GITHUB_API", stub_github(status, body));
             let why = store_repo_token_checked("a/one", "skein-test-after")
-                .expect_err("a token GitHub turned down was saved");
+                .expect_err("a token GitHub turned down was saved")
+                .why;
             assert!(
                 why.starts_with("This token was not saved: ")
                     && why.contains(says)
@@ -2866,7 +2878,9 @@ mod tests {
             "SKEIN_GITHUB_API",
             stub_github(200, r#"{"permissions":{"push":false}}"#),
         );
-        let why = join_share(&shared, "a/two").expect_err("joined a token that cannot push");
+        let why = join_share(&shared, "a/two")
+            .expect_err("joined a token that cannot push")
+            .why;
         assert!(
             why.contains("the token a/one uses cannot push to a/two")
                 && why.contains("Nothing was saved"),
@@ -2901,6 +2915,7 @@ mod tests {
         );
         assert!(join_share(&shared, "a/two")
             .unwrap_err()
+            .why
             .contains("already uses that token"));
     }
 

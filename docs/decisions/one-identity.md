@@ -195,7 +195,7 @@ since 2026-10-15, SKEIN-1241).
   whose own repository has no identity. `src/gitgate/identities.rs:753` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
 - `src/box-session.sh:3375` — the launcher's GitHub block, a group every box runs.
-- `src/gitgate/credentials.rs:1883` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1893` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/prq/credentials.rs:57` — `token_for`, which every repository-scoped call asks. Its refusal
   names the repository and what to add, and says when the read token was passed over.

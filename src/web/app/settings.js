@@ -767,7 +767,7 @@ function renderRepoList() {
     joinGitShare(slug, pick.value).then(() => {
       const flag = document.querySelector(`[data-saved="${CSS.escape(b.dataset.id + "-token")}"]`);
       if (flag) { flag.classList.add("on"); setTimeout(() => flag.classList.remove("on"), 1600); }
-    }).catch(e => { b.disabled = false; notice(failText(e) || "could not use that token"); });
+    }).catch(e => { b.disabled = false; notice(failText(e) || "could not use that token", e && e.link); });
   }));
   // Two buttons can spend the card's one token field: "Store" / "Use for … alone" (this repo's own
   // token) and, on a shared card, "Replace for all" (the shared file) — SKEIN-1231.
@@ -781,7 +781,7 @@ function renderRepoList() {
     send(token).then(() => {
       const flag = document.querySelector(`[data-saved="${CSS.escape(b.dataset.id + "-token")}"]`);
       if (flag) { flag.classList.add("on"); setTimeout(() => flag.classList.remove("on"), 1600); }
-    }).catch(e => notice(failText(e) || "could not store that token"));
+    }).catch(e => notice(failText(e) || "could not store that token", e && e.link));
   };
   el.querySelectorAll("[data-storetoken]").forEach(b => b.addEventListener("click", () =>
     spend(b, b.dataset.storetoken, token => storeGitCred(b.dataset.storetoken, token))));

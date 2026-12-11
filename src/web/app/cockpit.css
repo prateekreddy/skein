@@ -463,6 +463,7 @@
   #notice.error { border-left-color:var(--attn); }
   #notice .nt-text { flex:1; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
   #notice .x { color:var(--dim); cursor:pointer; }
+  #notice .nt-link { color:var(--accent); }
   /* What it heard, shown while it hears it. A voice command that misfires is invisible otherwise —
      you would only see the effect and have to guess at the cause — so the words are always on
      screen before they are acted on. Centred and low, out of the way of the board and the tabs. */

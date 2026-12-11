@@ -212,22 +212,29 @@ pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response
     .await
     .unwrap_or_else(|e| Err(e.to_string().into()));
     if let Err(e) = saved {
-        let mut refused = (StatusCode::BAD_REQUEST, e.why).into_response();
-        // Checked again where it leaves: only a page on github.com, and only if it is a header
-        // value at all.
-        let sso = skein::gitgate::sso_url_to_show(&e.sso_url);
-        if let (false, Ok(url)) = (sso.is_empty(), axum::http::HeaderValue::from_str(sso)) {
-            refused.headers_mut().insert(SSO_HEADER, url);
-        }
-        return refused;
+        return refused(e);
     }
     refresh_every_box_behind();
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// The response header a refused `POST /api/fleet/git-credentials` names GitHub's single sign-on
-/// address in. Lowercase, as HTTP/2 spells every header name.
+/// The response header a refused token names GitHub's single sign-on address in, on
+/// `POST /api/fleet/git-credentials`, `/api/fleet/repo-token` and `/api/fleet/repo-share`
+/// (SKEIN-1669, SKEIN-1700). Lowercase, as HTTP/2 spells every header name.
 pub(super) const SSO_HEADER: &str = "x-skein-sso-url";
+
+/// A token GitHub turned down, as every route that stores or shares one answers it: 400 with the
+/// reason as its text, and GitHub's single sign-on address in [`SSO_HEADER`] when it gave one.
+/// The address is checked again where it leaves: only a page on github.com
+/// ([`skein::gitgate::sso_url_to_show`]), and only if it is a header value at all.
+fn refused(e: skein::gitgate::Refusal) -> Response {
+    let mut answer = (StatusCode::BAD_REQUEST, e.why).into_response();
+    let sso = skein::gitgate::sso_url_to_show(&e.sso_url);
+    if let (false, Ok(url)) = (sso.is_empty(), axum::http::HeaderValue::from_str(sso)) {
+        answer.headers_mut().insert(SSO_HEADER, url);
+    }
+    answer
+}
 
 /// What a write to an identity answers with: what the page lists it by, and nothing of its
 /// credentials, which `GET /api/fleet/git-grants` describes.
@@ -332,15 +339,16 @@ pub(super) struct AloneReq {
 /// Store a token for one repository alone, taking it out of any token it was sharing — the "use a
 /// token for this repo alone" of a repo card whose token is shared (SKEIN-1231). The other repos
 /// keep the shared token; see [`skein::gitgate::store_repo_token`]. Asked about first, as
-/// [`api_git_credential`] says (SKEIN-1239).
+/// [`api_git_credential`] says (SKEIN-1239), and refused as it is, with GitHub's single sign-on
+/// address beside the reason ([`refused`], SKEIN-1700).
 pub(super) async fn api_git_credential_alone(Json(r): Json<AloneReq>) -> Response {
     let saved = tokio::task::spawn_blocking(move || {
         skein::gitgate::store_repo_token_checked(r.repo.trim(), &r.token)
     })
     .await
-    .unwrap_or_else(|e| Err(e.to_string()));
+    .unwrap_or_else(|e| Err(e.to_string().into()));
     if let Err(e) = saved {
-        return (StatusCode::BAD_REQUEST, e).into_response();
+        return refused(e);
     }
     refresh_every_box_behind();
     StatusCode::NO_CONTENT.into_response()
@@ -356,15 +364,16 @@ pub(super) struct JoinShareReq {
 
 /// Point an existing repository at the token another repo already has — a repo card's "use the
 /// token … uses" (SKEIN-1241). The card names every repository that gains access before this is
-/// sent; GitHub must say the token can push here first ([`skein::gitgate::join_share`]).
+/// sent; GitHub must say the token can push here first ([`skein::gitgate::join_share`]), and a
+/// refusal is answered as [`api_git_credential`]'s is ([`refused`], SKEIN-1700).
 pub(super) async fn api_git_join_share(Json(r): Json<JoinShareReq>) -> Response {
     let joined = tokio::task::spawn_blocking(move || {
         skein::gitgate::join_share(r.share.trim(), r.repo.trim())
     })
     .await
-    .unwrap_or_else(|e| Err(e.to_string()));
+    .unwrap_or_else(|e| Err(e.to_string().into()));
     if let Err(e) = joined {
-        return (StatusCode::BAD_REQUEST, e).into_response();
+        return refused(e);
     }
     refresh_every_box_behind();
     StatusCode::NO_CONTENT.into_response()
