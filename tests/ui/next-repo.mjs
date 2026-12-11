@@ -86,7 +86,9 @@ fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities
 // `Repo::arrival`): gamma is leaving for mac-studio and not yet confirmed there, delta was moved
 // here in the same bundle and waits for gamma's machine to record it, so the two codes the page
 // shows can be carried from one page to the other as a person carries them between two machines;
-// eps has gone and been confirmed. gamma's copy left here has a mirror, its rules and a box.
+// eps has gone and been confirmed. gamma's copy left here has 2 KB in its repo directory (not
+// under `mirror`, which the server remakes when it does not look like one), its rules and a box;
+// the server adds a memory history of its own.
 const MOVE_BUNDLE = "0123456789abcdef".repeat(4);
 const MOVING = { to: { machine: "mac-studio" }, at: "2026-12-11T10:00:00Z", bundle: MOVE_BUNDLE };
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
@@ -100,7 +102,7 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
   check: "", plane_project: "", sync_connection: "", review_queue: false,
 }))));
 for (const [file, bytes] of [
-  [path.join(home, "repos", "gamma", "mirror", "HEAD"), 2048],
+  [path.join(home, "repos", "gamma", "shared", "notes.md"), 2048],
   [path.join(home, "rules", "gamma.jsonl"), 10],
   [path.join(fleet, "gamma-old", "tree", "f"), 10],
   [path.join(home, "repos", "beta", "mirror", "HEAD"), 10],
@@ -763,11 +765,14 @@ await check("the answer carried back starts the repo moved here", async () => {
     throw new Error(`the page did not become a running repo's: ${JSON.stringify(await text("#repopage"))}`);
   }
 });
+let listedCopy = null;
 await check("a repo moved away says what the copy here takes on disk, and offers no Remove or Unarchive", async () => {
   await openArchived("gamma");
-  const listed = await page.evaluate(async () => (await fetch("/api/repos/gamma/copy-left-behind")).json());
-  if (listed.size !== "3 KB" || listed.paths.length !== 3) throw new Error(`the server lists ${JSON.stringify(listed)}`);
-  if (!(await until(async () => (await text("#rpmvdisk")) === "The copy here takes 3 KB of disk, in 3 places."))) throw new Error(`it says ${JSON.stringify(await text("#rpmvdisk"))}`);
+  listedCopy = await page.evaluate(async () => (await fetch("/api/repos/gamma/copy-left-behind")).json());
+  const dir = listedCopy.paths.find(p => p.path === path.join(home, "repos", "gamma"));
+  if (!dir || dir.size !== "2 KB" || !listedCopy.paths.some(p => p.path === path.join(fleet, "gamma-old"))) throw new Error(`the server lists ${JSON.stringify(listedCopy)}`);
+  const want = `The copy here takes ${listedCopy.size} of disk, in ${listedCopy.paths.length} places.`;
+  if (!(await until(async () => (await text("#rpmvdisk")) === want))) throw new Error(`it says ${JSON.stringify(await text("#rpmvdisk"))}, not ${JSON.stringify(want)}`);
   if (await page.locator("#rparchive").count() || await page.locator("#rprm").count()) throw new Error("Unarchive or Remove is offered on the copy a move left");
 });
 await check("Bring it back here warns both machines may work on it, keeps it as it is unless the name is typed, and shows the command", async () => {
@@ -799,9 +804,9 @@ await check("Delete the copy here lists each path and its size, goes only by the
   await page.locator("#rpmvdel").click();
   if (!(await until(() => visible("#rpmvpaths")))) throw new Error(`no list: ${JSON.stringify(await text("#rpmvbox"))}`);
   const rows = await page.locator("#rpmvpaths [data-path]").evaluateAll(els => els.map(e => e.innerText.replace(/\s+/g, " ")));
-  const mirror = rows.find(r => r.startsWith(path.join(home, "repos", "gamma")));
-  if (!mirror || !mirror.endsWith("2 KB") || !rows.some(r => r.startsWith(path.join(fleet, "gamma-old")))) throw new Error(`it lists ${JSON.stringify(rows)}`);
-  if (await text("#rpmvtotal") !== "3 KB in all. gamma on mac-studio is not touched.") throw new Error(`the total reads ${JSON.stringify(await text("#rpmvtotal"))}`);
+  if (JSON.stringify(rows) !== JSON.stringify(listedCopy.paths.map(p => `${p.path} ${p.size}`))) throw new Error(`it lists ${JSON.stringify(rows)}, not the server's ${JSON.stringify(listedCopy.paths)}`);
+  if (!rows.includes(`${path.join(home, "repos", "gamma")} 2 KB`)) throw new Error(`it lists ${JSON.stringify(rows)}`);
+  if (await text("#rpmvtotal") !== `${listedCopy.size} in all. gamma on mac-studio is not touched.`) throw new Error(`the total reads ${JSON.stringify(await text("#rpmvtotal"))}`);
   if (await text("#rpmvcmd") !== "skein delete-copy gamma --confirm gamma") throw new Error(`the command is ${JSON.stringify(await text("#rpmvcmd"))}`);
   if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error("armed with nothing typed");
   await page.locator("#rpmvtyped").fill("gamm");
@@ -810,13 +815,13 @@ await check("Delete the copy here lists each path and its size, goes only by the
   await page.locator("#rpmvtyped").fill("gamma");
   await page.locator("#rpmvboxgo").click();
   if (!(await until(() => visible("#place-fleet.on"), 15000))) throw new Error(`the page stayed: ${JSON.stringify(await text("#rpmvbox").catch(() => ""))}`);
-  for (const gone of [path.join(home, "repos", "gamma"), path.join(home, "rules", "gamma.jsonl"), path.join(fleet, "gamma-old")]) {
+  for (const gone of listedCopy.paths.map(p => p.path)) {
     if (fs.existsSync(gone)) throw new Error(`${gone} stayed`);
   }
   if (!fs.existsSync(path.join(home, "repos", "beta", "mirror", "HEAD"))) throw new Error("another repo's files went too");
   if (await record("gamma")) throw new Error("gamma is still registered");
   const note = page.locator("#notices .notice .ntext");
-  if (!(await until(async () => (await note.count()) > 0 && (await note.last().innerText()).startsWith("The copy of gamma left here is deleted: 3 places removed.")))) throw new Error(`no notice: ${JSON.stringify(await note.allInnerTexts())}`);
+  if (!(await until(async () => (await note.count()) > 0 && (await note.last().innerText()).startsWith(`The copy of gamma left here is deleted: ${listedCopy.paths.length} places removed.`)))) throw new Error(`no notice: ${JSON.stringify(await note.allInnerTexts())}`);
   if (dialogs.length) throw new Error(`the page raised ${JSON.stringify(dialogs)}`);
 });
 
