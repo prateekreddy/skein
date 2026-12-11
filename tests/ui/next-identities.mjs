@@ -246,7 +246,7 @@ await page.route("**/api/fleet/git-probe", route => {
   probes++;
   route.fulfill(json([{ repo: "alpha", ok: true, detail: "work-pat" }, { repo: "beta", ok: false, detail: "infra cannot write acme/beta — expired, revoked, or scoped to another repository" }]));
 });
-let healthAsks = 0;      // only this page reads the health report at /next, so it counts the page's own loads
+let healthAsks = 0;      // the Inbox reads the health report too (its login items), so this counts every reader
 await page.route("**/api/health", route => { healthAsks++; route.fulfill(json({
   token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13", recipe: "regenerate it" },
 })); });
@@ -283,11 +283,15 @@ await check("identities are asked for only when their page is opened", async () 
   await page.locator("#nav-settings").click();
   if (!(await visible("#cost"))) throw new Error("Settings did not open on Cost");
   await page.waitForTimeout(400);
-  if (healthAsks !== 0) throw new Error(`the identities page read ${healthAsks} times with Cost on screen`);
+  // The Inbox reads health and git-grants as well, so the page's own state says whether it loaded.
+  const loaded = () => page.evaluate(() => ({ grants: IDS.grants !== null, health: IDS.health !== null }));
+  const before = await loaded();
+  if (before.grants || before.health) throw new Error(`the identities page loaded with Cost on screen: ${JSON.stringify(before)}`);
+  const asked = { grants: grantsAsks, health: healthAsks };
   await page.locator('.setnav [data-setting="identities"]').click();
   if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error("the three identities were not listed");
   if (await visible("#cost")) throw new Error("Cost is still on screen");
-  if (!(await until(() => grantsAsks >= 1 && healthAsks === 1, 3000))) throw new Error(`opening it asked for the identities ${grantsAsks} times and the expiry ${healthAsks}`);
+  if (!(await until(async () => grantsAsks > asked.grants && healthAsks > asked.health && (await loaded()).grants && (await loaded()).health, 3000))) throw new Error(`opening it asked for the identities ${grantsAsks - asked.grants} times and the expiry ${healthAsks - asked.health}`);
   const rows = await names("#identities .idrow");
   if (!rows[0].includes("Me <me@example.org>") || !rows[0].includes("GitHub App") || !rows[0].includes("No repo uses it yet")) throw new Error(`personal reads ${rows[0]}`);
   if (!rows[1].includes("2 tokens") || !rows[1].includes("2 repos use it") || !rows[1].includes("Working")) throw new Error(`work reads ${rows[1]}`);
