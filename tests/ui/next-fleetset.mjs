@@ -45,6 +45,15 @@
 // What removes the record and the secret on disk is held by `tests/server/pair.rs` and
 // `machine::pair`'s own test, each broken in turn there.
 //
+// A peer's status and a machine that forgot this one (SKEIN-1741, SKEIN-1777):
+//
+// - the status line left out of `fsPeerHtml`: "a pairing that takes is said, and the machine is
+//   listed from the real peers answer" and "a paired machine's line carries its status".
+// - `fsForget` saying a fixed sentence instead of `fleetForgetDone`'s: "Forget removes the record
+//   and the secret file here, and says the other machine could not be told".
+// - Dismiss's click not calling `fsForget`: "... and a machine that forgot this one is said and
+//   dismissed", as "the note is still drawn after Dismiss".
+//
 //   node tests/ui/next-fleetset.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
