@@ -1248,6 +1248,11 @@ fn a_crossing_into_a_box_with_no_model_scratch_set_has_none() {
 ///     another owner, for a repository nothing was placed for.
 ///   * `_any`: a shim that does not reach the read-only token after the owner's read file.
 ///   * the chosen token: a shim that replaces a `GH_TOKEN` set on purpose.
+///   * the machine-only rows (SKEIN-1737): the shim without its no-repository fallback (every row
+///     but the two `none`s gets nothing); the fallback taken when a repository was named (another
+///     host gets the read token); a fallback with a token of its own to hand out when the box holds
+///     none (no identity); taking one of two owners' read tokens; or the App's read token before
+///     the read-only one.
 #[test]
 fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     use std::os::unix::fs::PermissionsExt;
@@ -1294,7 +1299,18 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
         ),
     )
     .unwrap();
-    for f in [&helper, &real, &shim] {
+    // A machine-only repository's box: the launcher is given no owner/name of its own.
+    let local_shim = root.join("gh-local");
+    fs::write(
+        &local_shim,
+        format!(
+            "#!/bin/sh\nskein_gh={}\nskein_gh_helper={}\nskein_gh_own=''\n{shim_body}\n",
+            skein::util::sh_quote(&real.to_string_lossy()),
+            skein::util::sh_quote(&helper.to_string_lossy()),
+        ),
+    )
+    .unwrap();
+    for f in [&helper, &real, &shim, &local_shim] {
         fs::set_permissions(f, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let plain = root.join("plain");
@@ -1339,8 +1355,8 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
         "git remote add upstream git@github.com:other/lib.git && \
          git config remote.origin.gh-resolved base",
     );
-    let gh = |dir: &Path, env: &[(&str, &str)], args: &[&str]| -> String {
-        let mut cmd = Command::new(&shim);
+    let run = |shim: &Path, dir: &Path, env: &[(&str, &str)], args: &[&str]| -> String {
+        let mut cmd = Command::new(shim);
         cmd.args(args)
             .current_dir(dir)
             .env("SKEIN_GIT_TOKENS", &tokens)
@@ -1353,6 +1369,8 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
         let out = cmd.output().unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
+    let gh = |dir: &Path, env: &[(&str, &str)], args: &[&str]| run(&shim, dir, env, args);
+    let local = |dir: &Path, env: &[(&str, &str)], args: &[&str]| run(&local_shim, dir, env, args);
     // What each row is: a label, where gh runs, its extra environment, its arguments, and the
     // token it must be handed.
     type Case<'a> = (
@@ -1484,11 +1502,81 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
             redacted(&format!("token {got}"))
         );
     }
+    // A machine-only repository's box (SKEIN-1737), in its checkout, whose origin is a path on
+    // this machine. A call naming no repository is handed what the box's identity reads with: here
+    // the App's read token, installed for one owner.
+    let notes = checkout("notes", "/home/agent/notes");
+    let mut local_cases: Vec<(&str, &Path, Vec<(&str, &str)>, &[&str], &str)> = vec![
+        (
+            "no repository named",
+            &notes,
+            vec![],
+            &["api", "user"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "no repository, no checkout",
+            &plain,
+            vec![],
+            &["auth", "status"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "its read by -R",
+            &notes,
+            vec![],
+            &["pr", "view", "-R", "other/lib"],
+            "skein-test-pat-read-other",
+        ),
+        (
+            "another host named",
+            &notes,
+            vec![],
+            &["pr", "view", "-R", "ghe.example/other/lib"],
+            "none",
+        ),
+    ];
+    // With no identity the box holds no read token, so it still has none.
+    let bare = root.join("bare-tokens");
+    fs::create_dir_all(bare.join("read")).unwrap();
+    let bare_env = bare.to_string_lossy().to_string();
+    local_cases.push((
+        "no identity",
+        &notes,
+        vec![("SKEIN_GIT_TOKENS", bare_env.as_str())],
+        &["api", "user"],
+        "none",
+    ));
+    for (what, dir, env, args, want) in &local_cases {
+        let got = local(dir, env, args);
+        assert!(
+            got == *want,
+            "gh in a machine-only repo's box, for {what} ({args:?}), was handed {}, not {want}",
+            redacted(&format!("token {got}"))
+        );
+    }
+    // Two owners' App read tokens: which one a call about no repository means is not knowable.
+    fs::write(tokens.join("read/third"), "skein-test-pat-read-third").unwrap();
+    let got = local(&notes, &[], &["api", "user"]);
+    assert!(
+        got == "none",
+        "gh in a machine-only repo's box picked one of two owners' read tokens: {}",
+        redacted(&format!("token {got}"))
+    );
+    fs::remove_file(tokens.join("read/third")).unwrap();
+
     fs::write(tokens.join("read/_any"), "skein-test-pat-read-any").unwrap();
     let got = gh(&plain, &[], &["api", "repos/stranger/x"]);
     assert!(
         got == "skein-test-pat-read-any",
         "gh for a stranger did not reach the read-only token: {}",
+        redacted(&format!("token {got}"))
+    );
+    // The read-only token comes before an App's read token for a call about no repository.
+    let got = local(&notes, &[], &["api", "user"]);
+    assert!(
+        got == "skein-test-pat-read-any",
+        "gh in a machine-only repo's box, for no repository, did not use the read-only token: {}",
         redacted(&format!("token {got}"))
     );
 }
