@@ -85,6 +85,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/apiauth.rs:47"]
+line = "fn token_path() -> std::path::PathBuf {"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
 ["src/apiauth.rs:57"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
@@ -822,6 +826,14 @@ cited_by = ["docs/threat-model.md"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
+["src/box_rules.rs:8"]
+line = "//! - **The owner's record**, `box_state(name)/rules.jsonl`. The host writes it, from the cockpit's"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/box_rules.rs:25"]
+line = "//! **A repo-wide rule** is one record in `skein_home()/rules/<repo>.jsonl`, host-only, copied into"
+cited_by = ["docs/designs/move-a-repo.md"]
+
 ["src/config.rs:25"]
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
@@ -849,6 +861,14 @@ cited_by = ["docs/architecture.md"]
 ["src/doorway.rs:80"]
 line = "pub fn descriptor(fds: Option<&str>, pid: Option<&str>, me: u32) -> Result<Option<RawFd>, String> {"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/fence.rs:33"]
+line = "pub struct Owner {"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/fence.rs:245"]
+line = "fn this_machine() -> String {"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
 ["src/files.rs:105"]
 line = "return Err(\"invalid box name\".into());"
@@ -1023,6 +1043,10 @@ line = "return Err(format!(\"unusable box name {name:?}\"));"
 window = "if !crate::util::valid_name(name) {\u000breturn Err(format!(\"unusable box name {name:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/fleet/declared.rs:105"]
+line = "pub fn box_declared(name: &str) -> std::path::PathBuf {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
 ["src/fleet/declared.rs:145"]
 line = "return Err(format!(\"unusable box name {name:?}\"));"
 window = "if !crate::util::valid_name(name) {\u000breturn Err(format!(\"unusable box name {name:?}\"));\u000b}"
@@ -1146,6 +1170,10 @@ cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
 ["src/fleet/login.rs:1325"]
 line = "fn the_two_elections_agree_on_which_login_is_best() {"
 cited_by = ["docs/decisions/login-is-judged-by-its-last-refresh.md"]
+
+["src/fleet/paths.rs:107"]
+line = "pub fn box_root(name: &str) -> String {"
+cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/fleet/resize.rs:188"]
 line = "true => checkouts_on_disk().map_err(|why| {"
@@ -1398,7 +1426,7 @@ cited_by = ["docs/decisions/one-identity.md"]
 
 ["src/gitgate/identities.rs:678"]
 line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
-cited_by = ["docs/decisions/one-identity.md"]
+cited_by = ["docs/decisions/one-identity.md", "docs/designs/move-a-repo.md"]
 
 ["src/gitgate/identities.rs:753"]
 line = "pub fn identity_questions() -> Vec<String> {"
@@ -1539,6 +1567,26 @@ cited_by = ["docs/recovery-survey.md"]
 line = "_ => HealthCheck::unknown(format!("
 cited_by = ["docs/recovery-survey.md"]
 
+["src/jobs.rs:22"]
+line = "//! **The job runs inside the box, as the wrapper's own child.** A crossing (`place::argv`'s"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/jobs.rs:145"]
+line = "pub fn view_path(state: &Path) -> PathBuf {"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/jobs.rs:1019"]
+line = "pub fn schedule("
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/jobs.rs:1932"]
+line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/jobs/cgroup.rs:1"]
+line = "//! A granted job's own cgroup, under its box's (SKEIN-1419), so skein can weigh and measure that"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
 ["src/kit/skein-startup.sh:8"]
 line = "# brace-free reads only: the sbx kit resolver scans initFiles content for dollar-brace"
 cited_by = ["docs/delivery.md"]
@@ -1554,6 +1602,10 @@ cited_by = ["docs/inventory.md"]
 ["src/lib.rs:74"]
 line = "mod testutil;"
 cited_by = ["docs/modules.toml"]
+
+["src/memories.rs:193"]
+line = "history: home.join(\"memory-history\").join(repo),"
+cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/place/argv.rs:189"]
 line = "\"{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\\"$@\\\"\","
@@ -1631,6 +1683,10 @@ cited_by = ["docs/architecture.md", "docs/parity.md"]
 line = "\"{source} is a path, and skein registers repos by remote. skein runs inside the fleet \\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/repos/boxes.rs:15"]
+line = "pub fn repo_for_box(name: &str) -> Option<Repo> {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
 ["src/repos/list.rs:78"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
@@ -1639,6 +1695,18 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!("
 window = "Err(why) => {\u000breturn Err(format!(\u000b\"{id}'s per-pull-request triggers could not be read ({why}), so this would \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/list.rs:477"]
+line = "pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/repos/list.rs:512"]
+line = "pub fn archive_repo("
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/repos/local.rs:44"]
+line = "pub fn master_path(id: &str) -> PathBuf {"
+cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/repos/mirror.rs:135"]
 line = "}"
@@ -1652,6 +1720,10 @@ cited_by = ["docs/architecture.md", "docs/parity.md"]
 ["src/repos/mirror.rs:328"]
 line = "\"the mirror at {} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/record.rs:110"]
+line = "pub archived: bool,"
+cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/repos/source.rs:28"]
 line = "pub(crate) fn registrable_source(source: &str) -> bool {"
@@ -1822,7 +1894,7 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
 ["src/util.rs:66"]
 line = "pub fn fleet_root() -> String {"
-cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
+cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md", "docs/designs/move-a-repo.md"]
 
 ["src/util.rs:1360"]
 line = "pub(crate) fn invalidate(&self) {"
@@ -1876,6 +1948,74 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!("
 window = "if !out.status.success() {\u000breturn Err(format!(\u000b\"copying to {} failed, and the half-copy is left in place with its MIGRATING marker so \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/volume.rs:666"]
+line = "pub const INSTANCE_SCOPED: &[&str] = &[\"fleet-agent.token\", \"fleet-agent.port\", \"warden/secret\"];"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/volume.rs:703"]
+line = "fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/bundle.rs:1"]
+line = "//! The backup file: its frames, its tar entries, and an extractor that trusts nothing it reads."
+cited_by = ["docs/designs/jobs-on-another-machine.md", "docs/designs/move-a-repo.md"]
+
+["src/volume/bundle.rs:39"]
+line = "const MODE_MASK: u32 = 0o1777;"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/volume/bundle.rs:741"]
+line = "pub(super) fn extract("
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/volume/plan.rs:122"]
+line = "pub(super) fn never_moves(name: &OsStr, parent: &Path) -> bool {"
+cited_by = ["docs/designs/jobs-on-another-machine.md", "docs/designs/move-a-repo.md"]
+
+["src/volume/plan.rs:404"]
+line = "pub(super) fn stays_inside(tree: &Path, relative: &Path) -> bool {"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/volume/receive.rs:306"]
+line = "pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/receive.rs:374"]
+line = "Git worktrees here still point at their original paths, so do not run git \\"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/seal.rs:1"]
+line = "//! `skein migrate seal` and `unseal`: a finished backup, encrypted under a passphrase the owner holds."
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/send.rs:28"]
+line = "const SETTINGS: &[&str] = &["
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/send.rs:196"]
+line = "if part == \"claude-projects\" {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/send.rs:222"]
+line = "let mut unit = Unit::new(format!(\"repo:{}\", plain(&name.to_string_lossy())));"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/send.rs:240"]
+line = "let mut unit = Unit::new(format!(\"box:{}\", plain(&text)));"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/send.rs:608"]
+line = "fn docker_note() -> DockerNote {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/send.rs:711"]
+line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/send.rs:760"]
+line = "if !url_credentials.is_empty() {"
+cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/warden_client.rs:1070"]
 line = "pub struct Prompt {"
@@ -2226,6 +2366,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "_ => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
+["warden/src/doer.rs:357"]
+line = "pub fn argv_publish(request: &Request) -> Result<Vec<String>, String> {"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
 ["warden/src/doer.rs:504"]
 line = "\"the unpublish for {} {why}, so it is not a withdrawal: `sbx {}`\","
 cited_by = ["docs/recovery-survey.md"]
@@ -2241,6 +2385,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["warden/src/doer.rs:546"]
 line = "false => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
+
+["warden/src/doer.rs:779"]
+line = "mapped_in(&with(\"127.0.0.1\\t7878\\t7878\\ttcp\\n\"), asked),"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
 ["warden/src/flooding.rs:47"]
 line = "/// What the caller is told. Says what to do next, because \"slow down\" without an alternative is"
