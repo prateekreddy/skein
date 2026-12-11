@@ -660,12 +660,26 @@ await check("its page says it lives only on this machine, asks for no identity, 
 await check("its page gives it a GitHub identity in full, for reading only, or none, and the server records each", async () => {
   const rec = () => page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "notes"));
   const said = async () => (await page.locator("#rplidsays").count()) ? text("#rplidsays") : "";
+  // The check above left notes on screen, so this click reads its record again while the choice
+  // below is saved. That read is taken now and answered after the save (a loaded box once did it by
+  // accident, SKEIN-1779): the page must not draw the older record over the save's answer.
+  let reads = 0, stale = false;
+  const holdRead = async route => {
+    if (route.request().method() !== "GET" || reads++) return route.fallback();
+    const answer = await route.fetch();
+    await new Promise(r => setTimeout(r, 1500));
+    await route.fulfill({ response: answer });
+    stale = true;
+  };
+  await page.route("**/api/repos", holdRead);
   await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
   if (!(await until(() => visible("#rplid")))) throw new Error("no identity choice on its page");
   if (!(await until(async () => (await page.locator("#rplid").count()) && (await page.locator("#rplid").inputValue({ timeout: 1000 }).catch(() => null)) === "" && !(await page.locator("#rplaccess").count())))) throw new Error("it does not start with none");
   if (!(await said()).includes("no GitHub token")) throw new Error(`none says ${JSON.stringify(await said())}`);
   await page.locator("#rplid").selectOption("work");
   if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(() => stale))) throw new Error("the held read of the record was never answered");
+  await page.unroute("**/api/repos", holdRead);
   if (!(await until(async () => (await said()).startsWith("Its boxes act as work, as a GitHub repo's boxes would")))) throw new Error(`in full says ${JSON.stringify(await said())}`);
   if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue({ timeout: 1000 }).catch(() => null)) === "full"))) throw new Error("in full is not shown as in full");
   await page.locator("#rplaccess").selectOption("read");

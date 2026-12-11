@@ -25,6 +25,10 @@ let archiveBusy = false;
 // Each box's save from the Remove dialog, by name: `{ busy, text, tone }`. Cleared when it closes.
 let repoSaves = {};
 let repoTicket = 0;
+// Moved at the start and at the end of each save to the record, so a read of it can tell that a
+// save overlapped it: that save's answer is newer than the read's, and the read must not be drawn
+// over it (SKEIN-1779, opening the page already on screen while its identity was being saved).
+let repoWrites = 0;
 
 function openRepo(id) {
   if (!id) return;
@@ -34,6 +38,7 @@ function openRepo(id) {
 }
 async function loadRepoPage(id) {
   const ticket = ++repoTicket;
+  const wrote = repoWrites;
   renderRepo();
   let repos = null, kinds = null, sync = null;
   try {
@@ -44,7 +49,7 @@ async function loadRepoPage(id) {
     ]);
   } catch { /* drawn below as not found */ }
   if (ticket !== repoTicket || RP.id !== id) return;
-  RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
+  if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
   renderRepo();
@@ -297,7 +302,7 @@ document.addEventListener("keydown", e => {
 async function archiveRepoNow(on) {
   const id = RP.id;
   if (!id || archiveBusy) return;
-  archiveBusy = true; RP.said.archive = null;
+  archiveBusy = true; RP.said.archive = null; repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/archive`, {
@@ -313,7 +318,7 @@ async function archiveRepoNow(on) {
   } catch (e) {
     RP.said.archive = { text: `Not ${on ? "archived" : "unarchived"}: ${e.message}`, tone: "bad" };
   }
-  archiveBusy = false;
+  archiveBusy = false; repoWrites++;
   renderRepo();
   await Promise.all([loadBoxes(), loadRepos()]);
 }
@@ -322,6 +327,7 @@ async function archiveRepoNow(on) {
 async function saveRepoSetting(key, body) {
   const id = RP.id;
   RP.said[key] = { text: "saving…", tone: "" };
+  repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
@@ -344,6 +350,7 @@ async function saveRepoSetting(key, body) {
   } catch (e) {
     RP.said[key] = { text: `Not saved: ${e.message}`, tone: "bad" };
   }
+  repoWrites++;
   renderRepo();
 }
 async function restartFromRepo(name, btn) {
