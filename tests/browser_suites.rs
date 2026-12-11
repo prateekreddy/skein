@@ -214,6 +214,11 @@ const BROWSER_SUITES: [&str; 31] = [
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late
     // answer for another repo not drawn, and a name that leaves the directory refused (SKEIN-1648).
     "next-memories",
+    // Work tracking at /next: a connection added with its token through the real route and the
+    // token not left on the page, a card saved whole, a repo's connection and Plane project saved
+    // alone, Remove refused in the card while a repo chooses it, Forget asked first, and Wire up in
+    // a box's settings minting through its own route and offering the agent's restart (SKEIN-1723).
+    "next-tracking",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts
