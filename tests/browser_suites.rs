@@ -139,13 +139,15 @@ const BROWSER_SUITES: [&str; 31] = [
     // states its cost first and is checked for push access, and no response, page or log carries a
     // token (SKEIN-1231).
     "addtoken",
-    // A box's question in the questions panel: its text and its offered answers shown as plain
-    // text, and each answer, typed line and dismissal reaching the box's inbox (SKEIN-1061); a
-    // typed line on a question that offered options too, and answered ones under a closed row
-    // until two days have passed (SKEIN-1466).
+    // A box's question in the Inbox at /next: its text and its offered answers shown as plain
+    // text, and each answer, typed line and dismissal reaching the box's inbox and Answered today
+    // (SKEIN-1061, SKEIN-1634); a typed line on a question that offered options too (SKEIN-1466).
+    // And on the current cockpit, what /next has no counterpart for: the `#askq` link, and
+    // answered ones under a closed row until two days have passed.
     "asks",
-    // A box's ask for a bigger disk allowance, approved on its card in the Decisions strip: the
-    // reason as plain text, the allowance raised at once, and the box's inbox told (SKEIN-1425).
+    // A box's ask for a bigger disk allowance, approved in the Inbox at /next: the reason as plain
+    // text, the allowance raised at once, the box's inbox told, and the decision under Answered
+    // today (SKEIN-1425, SKEIN-1634).
     "diskask",
     // Hiding a warning at the top for a while: the ✕ and its menu on all four rows, by pointer and
     // keyboard, a reload that remembers, a clock that runs the hour out, a different problem showing
@@ -204,7 +206,8 @@ const BROWSER_SUITES: [&str; 31] = [
     // repos searched and paged, a tick sent without a token and the last one refused, Replace
     // keeping the ticks with nothing typed left on the page, an organisation's refusal named,
     // Remove listing the boxes that lose push before the real route removes it, a token added, the
-    // probe, each repo's identity, and a box's access ended (SKEIN-1602).
+    // probe, each repo's identity, a box's access ended (SKEIN-1602), and a standing grant for a
+    // pair of repos withdrawn alone (SKEIN-1702).
     "next-identities",
     // A repo's memory files at /next: only that repo's files, one opened with its history, a box's
     // change seen, an edit and a delete landing in the store's file as the owner's commits, a

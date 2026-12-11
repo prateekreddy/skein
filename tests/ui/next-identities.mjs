@@ -4,7 +4,8 @@
 // `GET /api/repos` serves them, `DELETE /api/fleet/git-credentials/<id>`, whose answer the page
 // reads, and every write of SKEIN-1668: `POST /api/fleet/identities` and `/<id>` and `/<id>/app`
 // against a real `identities.json` holding the same three identities with no credential, and
-// `POST /api/repos/<id>/settings`, whose move is read back through the real `GET /api/repos`. Each
+// `POST /api/repos/<id>/settings`, whose move is read back through the real `GET /api/repos`, and
+// `POST /api/fleet/git-pairs/withdraw` against a real `git-pair-grants.json` (SKEIN-1702). Each
 // passes through the browser's route so what was sent is seen, and the fake list below is changed
 // only by what the real server answered. Faked in the BROWSER: the identities and their credentials (`GET /api/fleet/git-grants`),
 // because a real one needs a token GitHub answers for; GitHub's listing; the writes to
@@ -64,6 +65,9 @@
 //   GitHub gives for authorising a token is a link the owner opens, and the page never asks for it".
 // - `saveView` forgetting the setting: "a reload comes back to the identities, and a repo's name
 //   there opens its page".
+// - `idnPairs` drawing no pair, and separately `gitgate::withdraw_pair` withdrawing every pair:
+//   "each standing grant for a pair of repos is listed, and Withdraw ends that one alone"
+//   (SKEIN-1702).
 //
 //   node tests/ui/next-identities.mjs
 import { chromium } from "playwright";
@@ -138,6 +142,13 @@ const held = {
   more: {},
   grants: [{ box: "alpha-main", repo: "acme/docs", granted: "2026-12-10T12:00:00Z", expires: new Date(Date.now() + 48 * 60e3 + 20e3).toISOString(), access: "granted" }],
 };
+// Two standing grants for a pair of repos, where `gitgate::pair_grants` reads them.
+const PAIRS = path.join(home, "git-pair-grants.json");
+fs.writeFileSync(PAIRS, JSON.stringify([
+  { from: "acme/alpha", repo: "acme/docs", granted: "2026-12-10T09:30:00Z" },
+  { from: "acme/beta", repo: "acme/docs", granted: "2026-12-10T10:00:00Z" },
+]));
+const pairsOnDisk = () => JSON.parse(fs.readFileSync(PAIRS, "utf8"));
 const grantsBody = () => ({
   identities: held.identities,
   app_id: "123",
@@ -146,6 +157,9 @@ const grantsBody = () => ({
     expires: "", expiry_asked: "", sso_url: "", sso_asked: "", ...(held.more[c.id] || {}),
   })),
   grants: held.grants,
+  // The standing grants for a pair of repos, read from the real file the real withdraw route
+  // writes (SKEIN-1702), so what the page shows after a withdrawal is what the server left.
+  pairs: pairsOnDisk(),
 });
 let grantsAsks = 0;
 const grantEnds = [];
@@ -504,6 +518,27 @@ await check("each repo says which identity it uses and with what", async () => {
   if (!alpha.includes("work · work-pat-2") || !alpha.includes("With the token ticked for it.")) throw new Error(`alpha reads ${alpha}`);
   const beta = await text('#idsuses [data-use="beta"]');
   if (!beta.includes("work · infra-pat")) throw new Error(`beta reads ${beta}`);
+});
+// SKEIN-1702. What would make this fail: `pairs` not drawn, a pair's Withdraw sending another
+// pair or another method, the route removing both pairs or none, or the box's own grant taken with
+// it (the page would then be told to drop it, and the server test says the route keeps it).
+await check("each standing grant for a pair of repos is listed, and Withdraw ends that one alone", async () => {
+  const rows = () => names("#idspairs [data-pair]");
+  if (!(await until(async () => (await rows()).length === 2))) throw new Error(`pairs: ${JSON.stringify(await rows())}`);
+  const alpha = await text('#idspairs [data-pair="acme/alpha acme/docs"]');
+  if (!alpha.includes("Every box of acme/alpha may push to acme/docs") || !alpha.includes("Since ")) throw new Error(`the pair reads ${alpha}`);
+  const sent = [];
+  const watch = req => { if (req.url().includes("/api/fleet/git-pairs/")) sent.push({ method: req.method(), path: new URL(req.url()).pathname, body: JSON.parse(req.postData() || "null") }); };
+  page.on("request", watch);
+  await page.locator('#idspairs [data-pair="acme/alpha acme/docs"] [data-ids="withdraw"]').click();
+  if (!(await until(() => pairsOnDisk().length === 1))) throw new Error(`on disk: ${JSON.stringify(pairsOnDisk())}`);
+  page.off("request", watch);
+  const want = { method: "POST", path: "/api/fleet/git-pairs/withdraw", body: { from: "acme/alpha", repo: "acme/docs" } };
+  if (JSON.stringify(sent) !== JSON.stringify([want])) throw new Error(`it sent ${JSON.stringify(sent)}`);
+  if (pairsOnDisk()[0].from !== "acme/beta") throw new Error(`the wrong pair went: ${JSON.stringify(pairsOnDisk())}`);
+  if (!(await until(async () => { const r = await rows(); return r.length === 1 && r[0].includes("acme/beta"); }))) throw new Error(`pairs: ${JSON.stringify(await rows())}`);
+  if (!(await said("top")).startsWith("A box of acme/alpha that asks to push to acme/docs is put to you again.")) throw new Error(`it says ${await said("top")}`);
+  if (!(await text("#idsgrants")).includes("alpha-main may push to acme/docs")) throw new Error("the box's own grant left the list");
 });
 await check("ending a box's access names the box and the repo", async () => {
   const g = await text('#idsgrants [data-grant="alpha-main"]');

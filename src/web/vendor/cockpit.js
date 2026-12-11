@@ -1930,6 +1930,16 @@ function idnGrants(grants, now) {
   });
 }
 
+// The standing grants for a pair of repos (`pairs`, `gitgate::PairGrant`, SKEIN-1702): every box of
+// `from` that asks to push to `repo` is let in as it asks. `granted` is the RFC 3339 time it was
+// given, for the page to show in the reader's zone; an entry naming no pair is not drawn, since
+// there would be nothing a withdrawal could name.
+function idnPairs(grants) {
+  return ((grants && grants.pairs) || [])
+    .filter(p => p && typeof p.from === "string" && p.from && typeof p.repo === "string" && p.repo)
+    .map(p => ({ from: p.from, repo: p.repo, granted: typeof p.granted === "string" ? p.granted : "" }));
+}
+
 // What "Check all now" found (`POST /api/fleet/git-probe`): one sentence when every repo's
 // credential worked, else each repo that failed with the reason given.
 function idnProbe(list) {
@@ -2227,10 +2237,10 @@ function inboxGb(mb) {
   return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
 }
 
-// Everything decided, newest first, from the three request lists and the boxes' rule asks
-// (`lists.rules`, `/api/fleet/rule-asks`, SKEIN-1664): `{ what, text, box, at }`. A decision whose
-// time cannot be read is left out, since it cannot be placed. Disk asks are not here: no route
-// lists the decided ones.
+// Everything decided, newest first, from the three request lists, the boxes' rule asks
+// (`lists.rules`, `/api/fleet/rule-asks`, SKEIN-1664) and their disk asks (`lists.disks`,
+// `/api/fleet/disk-asks`, SKEIN-1634): `{ what, text, box, at }`. A decision whose time cannot be
+// read is left out, since it cannot be placed.
 function inboxDecided(lists) {
   const out = [];
   const add = (what, text, box, decided) => {
@@ -2250,6 +2260,10 @@ function inboxDecided(lists) {
   for (const w of (lists && lists.writes) || []) {
     const what = { granted: "Allowed", denied: "Denied" }[w.state];
     if (what) add(what, `write to ${w.repo || ""}`, w.box, w.decided);
+  }
+  for (const d of (lists && lists.disks) || []) {
+    const what = { approved: "Approved", denied: "Denied" }[d && d.state];
+    if (what) add(what, `a disk allowance of ${inboxGb(d.mb)}`, d.box, d.decided);
   }
   for (const r of (lists && lists.rules) || []) {
     const what = { accepted: "Accepted", declined: "Declined" }[r && r.state];

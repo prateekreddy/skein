@@ -176,6 +176,17 @@ pub(super) async fn api_decide_disk_ask(
     }
 }
 
+/// Every box's disk ask with the host's answer over it, waiting or decided (`diskask::fleet_asks`):
+/// the Inbox lists the decided ones under "Answered today", as it does the other kinds
+/// (SKEIN-1634). A box keeps one ask, so a decision is listed until the box asks again.
+pub(super) async fn api_disk_asks() -> Json<Vec<skein::diskask::Ask>> {
+    Json(
+        tokio::task::spawn_blocking(skein::diskask::fleet_asks)
+            .await
+            .unwrap_or_default(),
+    )
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct DiskAskReq {
     /// **What the row showed**, echoed back: the box can rewrite its ask between the render and

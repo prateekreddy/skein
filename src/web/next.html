@@ -1076,7 +1076,7 @@ function jumpTab(n) {
 const IB = {
   sel: null,            // the selected item's key
   open: false,          // whether the item is open as a panel over the list (narrow window)
-  lists: { asks: null, packages: null, writes: null, rules: null },
+  lists: { asks: null, packages: null, writes: null, rules: null, disks: null },
   listsAt: 0,
   listsFor: "",         // the request ids the lists were last read for
   steps: new Map(),     // item key -> { steps, note } once read, "reading" while it is
@@ -1089,14 +1089,16 @@ const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
 async function loadInboxLists() {
-  const [asks, packages, grants, rules] = await Promise.all([
+  const [asks, packages, grants, rules, disks] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
     readJson("/api/fleet/git-grants").catch(() => null),
     readJson("/api/fleet/rule-asks").catch(() => null),
+    readJson("/api/fleet/disk-asks").catch(() => null),
   ]);
   if (Array.isArray(asks)) IB.lists.asks = asks;
   if (Array.isArray(rules)) IB.lists.rules = rules;
+  if (Array.isArray(disks)) IB.lists.disks = disks;
   if (Array.isArray(packages)) IB.lists.packages = packages;
   if (grants && Array.isArray(grants.requests)) IB.lists.writes = grants.requests;
   IB.listsAt = Date.now();
@@ -3332,7 +3334,17 @@ function drawIds() {
   html += `<div class="csub"><span class="lab">Access you gave for a while</span></div><div id="idsgrants">`
     + (given.length ? given.map(g => `<div class="iduse" data-grant="${esc(g.box)}"><span class="idul"><span><span class="mono">${esc(g.box)}</span> may push to <span class="mono">${esc(g.repo)}</span></span>`
       + `<span class="pgrow"></span><button type="button" class="btn" data-ids="end" data-box="${esc(g.box)}" data-repo="${esc(g.repo)}">End now</button></span><span class="dim">${esc(g.left)}</span></div>`).join("")
-      : `<div class="note">No box has write access to another repo.</div>`) + `</div>` + `</aside></div>`;
+      : `<div class="note">No box has write access to another repo.</div>`) + `</div>`;
+  // Standing grants for a pair of repos (SKEIN-1702): withdrawn on their own, each box's access
+  // above left as it is.
+  const pairs = idnPairs(IDS.grants);
+  if (pairs.length) {
+    html += `<div class="csub"><span class="lab">Every box of a repo</span></div><div id="idspairs">`
+      + pairs.map(p => `<div class="iduse" data-pair="${esc(`${p.from} ${p.repo}`)}"><span class="idul"><span>Every box of <span class="mono">${esc(p.from)}</span> may push to <span class="mono">${esc(p.repo)}</span></span>`
+        + `<span class="pgrow"></span><button type="button" class="btn" data-ids="withdraw" data-from="${esc(p.from)}" data-repo="${esc(p.repo)}">Withdraw</button></span>`
+        + `<span class="dim">${p.granted ? `Since ${esc(localStamp(p.granted))}. ` : ""}A box that asks is let in without asking you.</span></div>`).join("") + `</div>`;
+  }
+  html += `</aside></div>`;
   idsEl.innerHTML = html;
 
   for (const t of typed) { const el = document.getElementById(t.id); if (el) el.value = t.value; }
@@ -3501,6 +3513,16 @@ async function idsCheckAll() {
   IDS.probing = false;
   drawIds();
 }
+async function idsWithdrawPair(from, repo) {
+  try {
+    await idsSend("/api/fleet/git-pairs/withdraw", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from, repo }) });
+    IDS.said.top = { text: `A box of ${from} that asks to push to ${repo} is put to you again. Boxes already let in keep their access until you end it.`, tone: "ok" };
+  } catch (e) {
+    IDS.said.top = { text: `Every box of ${from} may still push to ${repo}: ${e.message}`, tone: "bad" };
+  }
+  await loadIds();
+}
+
 async function idsEndGrant(box, repo) {
   try {
     await idsSend(`/api/fleet/git-grants/${encodeURIComponent(box)}/${encodeURIComponent(repo)}`, { method: "DELETE" });
@@ -3559,6 +3581,7 @@ if (idsEl) {
     else if (what === "page") { IDS.page[act.dataset.cred] = +act.dataset.to || 0; drawIds(); }
     else if (what === "more") idsMore(act.dataset.cred);
     else if (what === "end") idsEndGrant(act.dataset.box, act.dataset.repo);
+    else if (what === "withdraw") idsWithdrawPair(act.dataset.from, act.dataset.repo);
   });
   idsEl.addEventListener("input", e => {
     if (e.target.id === "idsfilter") { IDS.filter = e.target.value; drawIds(); }

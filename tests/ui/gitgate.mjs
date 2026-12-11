@@ -20,8 +20,20 @@
 //      reported, never allowed to unmake the repository. The token is no longer among them — it
 //      goes with the clone (SKEIN-1231), and `addtoken.mjs` drives that against a real server.
 //
+// **What a grant sends is /next's Inbox now** (SKEIN-1634): `inboxAnswers` and `inboxRecord` in
+// `cockpit/src/inbox.mjs`, imported here rather than lifted, for a request whose record was never
+// read, two boxes filing one id, and what each grant and the denial carry. **Everything else here
+// is still the current cockpit's, because /next's Inbox has no counterpart for it**: the toast a
+// press before a render gives; the hours field and the keep box, and what an unusable number in
+// them means (the Inbox offers fixed choices); a request nothing can mint a token for, drawn with
+// its Grant off (the Inbox offers every grant whatever `blocked` says, SKEIN-1706); the
+// announcement and its badge; the card's escaping (drawn by the page); and items 3 to 5 above,
+// which are Settings, not the Inbox. Revoking is on /next's identities page, whose suite
+// (`next-identities.mjs`) checks the slash is encoded; the check here stays with the old panel.
+//
 //   node tests/ui/gitgate.mjs
 import { grab, harness, page, pure } from "./lift.mjs";
+import { inboxAnswers, inboxItems, inboxRecord } from "../../cockpit/src/inbox.mjs";
 
 const source = [
   // `gitqShown` is lifted with the function that owns it. It is module state — what each pending
@@ -167,40 +179,41 @@ T.decideGitq("web-main/r1", true);
 check("a request never rendered cannot be decided", T.sent().length, 0);
 check("and says why, rather than failing quietly", T.notes()[0], "toast:that request is no longer on screen — reopen the panel");
 
-// --- two boxes, one id -------------------------------------------------------------------------
+// --- the Inbox at /next: built from the record, one box's, and what each answer carries --------
 // An id is `<time>-<pid>`, chosen by the box that filed it, and every box can read every other
-// box's queue — so a box can file the id it watched a neighbour use. With `gitqShown` keyed by id
-// alone, the card rendered LAST owned the entry (the panel renders newest first, so a copy dated
-// earlier lands after the real one), and pressing Grant on the trusted box's card sent the
-// copier's name: the token was minted into the copier (ISO-7).
+// box's queue — so a box can file the id it watched a neighbour use. Matched by id alone, Grant on
+// the trusted box's request sent the copier's name, and the token was minted into the copier
+// (ISO-7). The Inbox matches a row to its record by box and id together.
 //
-// Pressed through the button's own `onclick`, read out of the rendered card, rather than by
-// calling `decideGitq` with a key this suite spelled — a key spelled here would agree with any
-// keying at all, which is what this has to catch.
-//
-// What would make this fail: keying `gitqShown` (or the button) by the id alone again.
+// What would make this fail: `inboxAnswers` building a grant without the record; `inboxRecord`
+// matching by the id alone; a choice sending other hours than it says, the pair choice without
+// `pair`, or Deny as anything but a denial.
+{
+  const row = (id, box) => ({ source: "git-write", need: "you", name: box, id, headline: "acme/thing", state: "waiting" });
+  const item = inboxItems([row("r1", "trusted")])[0];
+  check("a request whose record was never read offers nothing to press", inboxAnswers(item, null).choices.length, 0);
+  const lists = { writes: [ask("r1", { box: "copier", repo: "acme/other" }), ask("r1", { box: "trusted" })] };
+  const sends = inboxAnswers(item, inboxRecord(item, lists)).choices.map(c => [c.label, c.send.url, c.send.body]);
+  const shown = { box: "trusted", repo: "acme/thing" };
+  const url = "/api/fleet/git-grants/r1";
+  check("each answer sends that box and its repository, not another box's request with the same id", sends, [
+    ["For 1 hour", url, { approve: true, hours: 1, ...shown }],
+    ["For a day", url, { approve: true, hours: 24, ...shown }],
+    ["With no expiry", url, { approve: true, hours: 0, ...shown }],
+    ["Always for this pair of repos", url, { approve: true, hours: 0, pair: true, ...shown }],
+    ["Deny", url, { approve: false, hours: 24, ...shown }],
+  ]);
+}
+
+// --- what the hours field and the keep box carry, on the current cockpit's card ----------------
+// Pressed through a rendered button's own `onclick`, read out of the card, rather than by calling
+// `decideGitq` with a key this suite spelled.
 const press = (html, label) => {
   const m = html.match(new RegExp(`onclick="decideGitq\\(([^"]*)\\)">${label}<`));
   if (!m) return "no button";
   const args = m[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
   return new Function("T", `return T.decideGitq(${args})`)(T);
 };
-T.reset();
-const trusted = T.gitqCard(ask("r1", { box: "trusted" }));
-T.gitqCard(ask("r1", { box: "copier", repo: "acme/other" }));
-check("the trusted card has a Grant button to press", press(trusted, "Grant write"), undefined);
-check("Grant on one box's card sends that box, not another box's request with the same id",
-  T.sent()[0] && T.sent()[0].body.box, "trusted");
-check("and the repository on that card", T.sent()[0] && T.sent()[0].body.repo, "acme/thing");
-check("and still addresses the request by its id", T.sent()[0] && T.sent()[0].id, "r1");
-
-// --- what the grant carries --------------------------------------------------------------------
-T.reset();
-T.gitqCard(ask("r1"));
-T.decideGitq("web-main/r1", true);
-check("granting sends an approval", T.sent()[0].body.approve, true);
-check("and expires by default", T.sent()[0].body.hours, 24);
-
 T.reset();
 T.gitqCard(ask("r1"));
 T.setHours("2");

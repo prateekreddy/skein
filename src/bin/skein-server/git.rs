@@ -516,6 +516,26 @@ pub(super) async fn api_git_grant_revoke(Path((name, repo)): Path<(String, Strin
     }
 }
 
+/// The pair a standing grant is for, as the identities page drew it (SKEIN-1702).
+#[derive(serde::Deserialize)]
+pub(super) struct PairReq {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    repo: String,
+}
+
+/// Withdraw one standing grant for a pair of repositories (`gitgate::withdraw_pair`), leaving every
+/// box's own grant as it is. The page names both repositories, from the `pairs` it was served.
+pub(super) async fn api_git_pair_withdraw(Json(r): Json<PairReq>) -> Response {
+    match tokio::task::spawn_blocking(move || skein::gitgate::withdraw_pair(&r.from, &r.repo)).await
+    {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct PrivilegedReq {
     on: bool,

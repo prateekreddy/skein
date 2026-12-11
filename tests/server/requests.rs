@@ -547,6 +547,87 @@ fn the_grants_route_derives_granted_from_what_is_placed() {
     assert_eq!(in_list("requests", "acme/gone"), "withdrawn");
 }
 
+/// **A standing grant for a pair of repos is withdrawn on its own** (SKEIN-1702), through
+/// `POST /api/fleet/git-pairs/withdraw` as the identities page sends it: that pair leaves the record
+/// and `GET /api/fleet/git-grants`'s `pairs`, the other pair stays, and so does the grant a box was
+/// given under the pair, which is ended on its own. A second withdrawal of the same pair is refused
+/// in words rather than answered as done.
+///
+/// What would make it fail: the route not wired or not a POST; `gitgate::withdraw_pair` removing
+/// every pair, or the box grants too (`revoke`'s shape); a withdrawal that removed nothing
+/// answering 204.
+#[test]
+fn a_standing_pair_grant_is_withdrawn_alone() {
+    let home = token_home("pairs");
+    std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    std::fs::write(home.join("repos.json"), "[]").unwrap();
+    std::fs::write(
+        home.join("git-pair-grants.json"),
+        serde_json::json!([
+            {"from": "acme/web", "repo": "acme/docs", "granted": "2026-12-10T09:30:00Z"},
+            {"from": "acme/api", "repo": "acme/docs", "granted": "2026-12-10T10:00:00Z"},
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let box_grant = serde_json::json!([{"box": "web-main", "repo": "acme/docs",
+        "granted": "2026-12-10T09:30:00Z", "expires": ""}]);
+    std::fs::write(home.join("git-grants.json"), box_grant.to_string()).unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", "")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let json = "Content-Type: application/json\r\n";
+    let withdraw = br#"{"from":"acme/web","repo":"acme/docs"}"#;
+
+    let (code, raw) = http_post(&addr, "/api/fleet/git-pairs/withdraw", json, withdraw);
+    assert_eq!(code, 204, "{raw}");
+    let left: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join("git-pair-grants.json")).unwrap())
+            .unwrap();
+    let froms: Vec<&str> = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["from"].as_str())
+        .collect();
+    assert_eq!(froms, ["acme/api"], "the wrong pairs are left: {left}");
+    let grants: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join("git-grants.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        grants[0]["box"], "web-main",
+        "the box's own grant went with the pair: {grants}"
+    );
+
+    let (code, raw) = http_get(&addr, "/api/fleet/git-grants");
+    assert_eq!(code, 200, "{raw}");
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let shown: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        shown["pairs"].as_array().map(|p| p.len()),
+        Some(1),
+        "the page is not shown what is left: {shown}"
+    );
+
+    let (code, raw) = http_post(&addr, "/api/fleet/git-pairs/withdraw", json, withdraw);
+    assert_eq!(
+        code, 400,
+        "a withdrawal that changed nothing read as done: {raw}"
+    );
+    assert!(
+        raw.contains("no standing grant lets the boxes of acme/web push to acme/docs"),
+        "the refusal does not say why: {raw}"
+    );
+}
+
 /// **A repo that lives only on this machine is added over HTTP: empty, and from a folder uploaded
 /// a file at a time** (SKEIN-1660). `POST /api/repos` with `local` in place of `source`, and
 /// `POST /api/repo-folders/:ticket` for each of the folder's files.

@@ -171,6 +171,27 @@ test("answered today lists the boxes' rule asks the owner accepted or declined",
   ]);
 });
 
+// SKEIN-1634. What would make it fail: `lists.disks` not read, a waiting ask listed as decided,
+// approved and denied told apart wrongly, or the size not the one the box asked for.
+test("answered today lists the boxes' disk asks the owner approved or denied", () => {
+  const now = new Date(2026, 11, 9, 15, 0);
+  const at = (h, d = 9) => new Date(2026, 11, d, h, 0).toISOString();
+  const disk = extra => ({ box: "web-main", id: "d-1", size: "20g", mb: 20480, why: "the index", asked: at(8),
+    state: "waiting", decided: "", ...extra });
+  const got = inboxAnsweredToday({
+    disks: [
+      disk({ state: "approved", decided: at(12) }),
+      disk({ box: "api-main", mb: 12902, state: "denied", decided: at(13) }),
+      disk({ box: "docs-main" }),
+      disk({ box: "old-main", state: "approved", decided: at(12, 8) }),
+    ],
+  }, now);
+  assert.deepEqual(got.map(x => [x.what, x.text, x.box]), [
+    ["Denied", "a disk allowance of 12.6 GB", "api-main"],
+    ["Approved", "a disk allowance of 20 GB", "web-main"],
+  ]);
+});
+
 test("leading up to this is one line a step, the agent's tools when it said nothing", () => {
   const ts = new Date(2026, 11, 9, 13, 5).toISOString();
   const steps = inboxSteps({ messages: [
