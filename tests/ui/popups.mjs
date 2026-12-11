@@ -425,7 +425,13 @@ for (const [id, opener] of POPUPS) {
         return a && document.getElementById(i).contains(a) ? { id: a.id || a.tagName, text: a.tagName === "INPUT" } : null;
       }, id);
       if (!field) throw new Error(`nothing inside had the focus before the redraw: ${await activeId()}`);
-      // In a text field, typed into as a person would, the caret moved back one.
+      // First with nothing pressed since it opened: the focus is the one the opener or the layer put
+      // there (Remove's opener focuses its name field itself, before the layer sees it open).
+      await page.evaluate(REDRAW[id]);
+      await page.waitForTimeout(100);
+      const first = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+      if (first !== field.id) throw new Error(`the focus was on ${field.id} and is on ${first} after a redraw straight after opening`);
+      // Then in a text field typed into as a person would, the caret moved back one.
       if (field.text) { await page.keyboard.type("abc"); await page.keyboard.press("ArrowLeft"); }
       const caret = await page.evaluate(() => document.activeElement.selectionStart ?? null);
       await page.evaluate(REDRAW[id]);
