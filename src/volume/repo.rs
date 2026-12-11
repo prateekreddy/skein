@@ -424,6 +424,11 @@ fn row_for_here(note: &RepoNote, home: &Path) -> Repo {
 /// then moved into place, with a receipt so a rerun continues. The repo's row is written last and
 /// archived, so nothing of it can start while it is half here.
 pub fn receive_repo(file: &str) -> Result<String, String> {
+    // Before anything is read or staged, and again where the row is recorded, under the repo
+    // list's lock, so a switch turned off during the import refuses the record ([`record_row`]).
+    if let Some(why) = crate::config::holds_refusal() {
+        return Err(why);
+    }
     if super::seal::is_sealed(Path::new(file)) {
         return Err(format!(
             "{file} is sealed, so nothing was imported: run `skein migrate unseal <sealed-file> \
@@ -592,20 +597,7 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
     };
 
     // Last, and archived: nothing of the repo can start before every unit is here and checked.
-    let row = row_for_here(&note, &home);
-    update_repos(|repos| {
-        if repos.iter().any(|r| r.id == id) {
-            if registered {
-                return Ok(());
-            }
-            return Err(format!(
-                "{id} was registered here while it was being imported, so its row was not \
-                 written. Its files are in place."
-            ));
-        }
-        repos.push(row);
-        Ok(())
-    })?;
+    record_row(row_for_here(&note, &home), registered)?;
     receipt.complete = true;
     import.save(&receipt)?;
     clear_stage(&import.work_home().join("stage"))?;
@@ -624,6 +616,33 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
         outcome.skipped,
         left_out_text(&outcome.closing.left_out),
     ))
+}
+
+/// Write the imported repo's row, under the repo list's lock, unless this machine was set to hold
+/// no repos while the import ran (`repos::unless_holding` takes the same lock, so the switch and
+/// the row cannot both land) or another add took the id. `registered` says the row was already
+/// here when the import began, a rerun that finishes one.
+fn record_row(row: Repo, registered: bool) -> Result<(), String> {
+    let id = row.id.clone();
+    update_repos(|repos| {
+        if let Some(why) = crate::config::holds_refusal() {
+            return Err(format!(
+                "{why}. {id}'s files are in place and it is not registered here: turn the switch \
+                 back on and import the same file again to finish it."
+            ));
+        }
+        if repos.iter().any(|r| r.id == id) {
+            if registered {
+                return Ok(());
+            }
+            return Err(format!(
+                "{id} was registered here while it was being imported, so its row was not \
+                 written. Its files are in place."
+            ));
+        }
+        repos.push(row);
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -659,6 +678,37 @@ mod tests {
         fs::remove_dir_all(stage.join("home/boxes")).unwrap();
         std::os::unix::fs::symlink("/elsewhere", stage.join("home/declared")).unwrap();
         assert!(confined(&stage, Path::new(""), &allowed).is_err());
+    }
+
+    /// **A switch turned off while an import ran refuses its row with the switch's sentence, and
+    /// writes nothing to the repo list** (SKEIN-1758).
+    ///
+    /// What fails it: [`record_row`] not asking `config::holds_refusal` (the row is written over
+    /// the switch).
+    #[test]
+    fn a_row_is_refused_on_a_machine_set_to_hold_no_repos() {
+        let _g = crate::testutil::env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        let said = crate::config::holds_refusal().expect("the switch is off");
+        let row = Repo {
+            id: "web".into(),
+            archived: true,
+            ..Default::default()
+        };
+        let why = record_row(row.clone(), false).expect_err("recorded over the switch");
+        assert!(why.starts_with(&said), "{why}");
+        assert!(why.contains("not registered here"), "{why}");
+        assert!(
+            load_repos().is_empty(),
+            "the row was written over the switch"
+        );
+
+        fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        record_row(row, false).expect("recorded with the switch on");
+        assert_eq!(load_repos().len(), 1);
     }
 
     /// **The row lands archived, with no move of its own, its store under this home, and no
