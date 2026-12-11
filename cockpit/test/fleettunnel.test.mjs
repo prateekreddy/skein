@@ -34,7 +34,7 @@ test("a paired machine's tunnel says up or down, and down offers the line", () =
   // Fails if a down tunnel offers no line, an up one offers one, or the name is lost.
   const down = fleetTunnelRow({ name: "mini-01", address: "ssh://agent@mini-01.example.net", up: false, tunnel });
   assert.equal(down.tone, "bad");
-  assert.match(down.text, /mini-01: the SSH tunnel \(ssh:\/\/agent@mini-01\.lan\) is not up/);
+  assert.match(down.text, /mini-01: the SSH tunnel \(ssh:\/\/agent@mini-01\.example\.net\) is not up/);
   assert.equal(down.prompt.command, line);
   const up = fleetTunnelRow({ name: "mini-01", up: true, tunnel });
   assert.equal(up.tone, "ok");
