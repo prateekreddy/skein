@@ -14,6 +14,8 @@ async function loadBoxes() {
     if (!Array.isArray(boxes)) return;
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
+    // A tab for a box this list leaves out goes, and the view is saved without it (closeBox).
+    for (const name of goneTabs(NX.tabs, boxes)) closeBox(name);
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
@@ -107,7 +109,7 @@ document.addEventListener("keydown", e => {
   const inTerm = !!t.closest?.(".thost");
   const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
   const dialogOpen = pal.classList.contains("open");
-  const action = shortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
+  const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
   if (!action || !NX_KEY_ACTS[action]) return;
   e.preventDefault();
   NX_KEY_ACTS[action]();

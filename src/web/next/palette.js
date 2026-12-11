@@ -44,7 +44,7 @@ function palCommands() {
   repos.push(...memoryCommands());
   const acts = [
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
-    { sec: "Actions", label: "New box…", meta: glyph("⌘N"), run: () => openPalette("new-box") },
+    { sec: "Actions", label: "New box…", meta: "n", run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
   ];
   acts.push(...mailboxCommands());

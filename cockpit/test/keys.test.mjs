@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { ACTIONS, NEXT_INBOX_KEYS, boundKeys, keySheet, nextKeySheet, platformKeys, shortcutFor, tabShortcutFor } from "../src/keys.mjs";
+import { ACTIONS, NEXT_INBOX_KEYS, boundKeys, keySheet, nextKeySheet, nextShortcutFor, platformKeys, shortcutFor, tabShortcutFor } from "../src/keys.mjs";
 import { inboxKeyFor } from "../src/inbox.mjs";
 
 const key = (k, extra = {}) => ({ key: k, ...extra });
@@ -312,18 +312,46 @@ test("/next's sheet lists a key exactly when the page acts on it", () => {
     assert.ok(acts.includes(a), `boot.js does not act on ${a}`);
   }
   const listed = sheetKeys(nextKeySheet(true, acts));
-  for (const k of ["⌘K", "⌘N", "/", "?", "esc", "⌥1", "⌥[", "⌥]"]) assert.ok(listed.includes(k), `${k} is not listed`);
+  for (const k of ["⌘K", "⌘N", "n", "/", "?", "esc", "⌥1", "⌥[", "⌥]"]) assert.ok(listed.includes(k), `${k} is not listed`);
   // Bound by the tables for the current cockpit, and not acted on by /next.
   for (const k of ["⌥⇧[", "⌥⇧]", "d", "l", "L", "o", "]", "}", "g"]) assert.ok(!listed.includes(k), `${k} is listed and /next ignores it`);
   if (!acts.includes("tx-search")) assert.ok(!listed.includes("⌘F"), "⌘F is listed and /next does not act on it");
   // And an action the page drops goes from the sheet with it.
   const without = sheetKeys(nextKeySheet(true, acts.filter(a => a !== "new-box" && a !== "tab-1")));
   assert.ok(!without.includes("⌘N"), "⌘N stays listed when the page no longer acts on it");
+  assert.ok(!without.includes("n"), "n stays listed when the page no longer acts on it");
   assert.ok(!without.includes("⌥1"), "⌥1…⌥9 stays listed when the page no longer acts on it");
   // Every key the sheet says opens or does something global is one `shortcutFor` returns that action for.
-  for (const [k, ev] of [["⌘N", { key: "n", metaKey: true }], ["⌘K", { key: "k", metaKey: true }], ["/", { key: "/" }], ["?", { key: "?" }]]) {
-    assert.ok(acts.includes(shortcutFor(ev, {})), `${k} does not reach an action /next acts on`);
+  for (const [k, ev] of [["⌘N", { key: "n", metaKey: true }], ["n", { key: "n" }], ["⌘K", { key: "k", metaKey: true }], ["/", { key: "/" }], ["?", { key: "?" }]]) {
+    assert.ok(acts.includes(nextShortcutFor(ev, {})), `${k} does not reach an action /next acts on`);
   }
+});
+
+// SKEIN-1759. ⌘N reaches a page only in an installed-app window or full screen, so /next gives new
+// box a plain `n` too. Fails on: `n` not bound, `n` taken from a terminal, a field or an open
+// palette (the typing guard), `n` with a modifier taken (⌥N is a character on a Mac, ⌃N is the
+// terminal's), or the current cockpit's `shortcutFor` answering `n` (its sheet would then list a
+// key its page ignores).
+test("/next's n is new box, and only when nobody is typing", () => {
+  assert.equal(nextShortcutFor(key("n"), {}), "new-box");
+  assert.equal(nextShortcutFor(key("n"), { boxOpen: true }), "new-box");
+  assert.equal(nextShortcutFor(key("n"), { inTerm: true }), null);
+  assert.equal(nextShortcutFor(key("n"), { inField: true }), null);
+  assert.equal(nextShortcutFor(key("n"), { dialogOpen: true }), null);
+  for (const mod of ["altKey", "ctrlKey", "metaKey"]) {
+    const want = mod === "altKey" ? null : "new-box";   // ⌘N / Ctrl+N are the chord, decided before the guard
+    assert.equal(nextShortcutFor(key("n", { [mod]: true }), {}), want, `n with ${mod}`);
+  }
+  assert.equal(nextShortcutFor(key("N", { shiftKey: true }), {}), null);
+  assert.equal(shortcutFor(key("n"), {}), null);
+  // Everything else is still shortcutFor's answer.
+  assert.equal(nextShortcutFor(key("k", { metaKey: true }), { inTerm: true }), "palette");
+  assert.equal(nextShortcutFor(key("/"), {}), "filter");
+  assert.equal(nextShortcutFor(key("/"), { inTerm: true }), null);
+  assert.ok(ACTIONS.includes("new-box"));
+  // The sheet says where the chord works, since in an ordinary tab it does not.
+  const chord = nextKeySheet(true, ["new-box"])[0].items.find(([k]) => k.includes("⌘N"));
+  assert.match(chord[1], /installed app or full screen/);
 });
 
 // The Inbox's rows are written in keys.mjs because it cannot import inbox.mjs. Fails on: a row
