@@ -49,7 +49,7 @@ async function loadRepoPage(id) {
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
   renderRepo();
   // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && RP.rec.machine_only) {
+  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
     RP.ids = (grants && grants.identities) || [];
@@ -108,7 +108,7 @@ function repoTrackerRows() {
   const t = repoTracker(RP.rec, RP.sync);
   return repoSettingRow("sync_connection", "Work tracking",
     `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
-    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>`)
+    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>${repoTrackerOfferLine()}`)
     + repoSettingRow("plane_project", "Plane project",
       `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`);
 }
@@ -158,8 +158,7 @@ function renderRepo() {
         + `<span class="rpwhen">Once, when it was added. Nothing is fetched from there again.</span></div>`;
       html += repoLocalIdentityRow();
     } else {
-      html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-        `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+      html += repoGithubIdentityRow(rec);
     }
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);

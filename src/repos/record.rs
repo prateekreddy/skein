@@ -46,6 +46,14 @@ pub struct Repo {
     /// products in different Plane instances cannot share a claim namespace.
     #[serde(default)]
     pub sync_connection: String,
+    /// **The gateway this repo's work was tracked at on the machine it was moved from, while no
+    /// connection here is for it** (SKEIN-1751, `docs/designs/move-a-repo.md` "On the target"):
+    /// the import uses a connection with the same gateway when this machine has one, and keeps the
+    /// gateway here when it has none, so the repo's page can offer to connect one. Cleared when a
+    /// connection is chosen for the repo ([`set_repo_settings`]). Empty for every repo that was not
+    /// moved here, and for one whose tracker was matched.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tracker_gateway: String,
     // No `anthropic_telemetry` (SKEIN-1607). Whether Claude Code's telemetry plugin runs is one
     // fleet setting now (`config::Config::anthropic_telemetry`); an old `repos.json` that still
     // carries the key reads fine and drops it on its next write.

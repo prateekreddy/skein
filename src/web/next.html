@@ -544,6 +544,7 @@
   .rpsl { flex:1 1 0; font-size:13px; }
   .rpwhen { font-size:11px; color:var(--text-2); }
   .rphint { font-size:11px; }
+  .rphint.bad { color:var(--attn); }
   .rpset input[type=text], .rpset select, .arfields input[type=text], .arline input, .arline select, .rptype input {
     height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
@@ -3974,7 +3975,7 @@ async function loadRepoPage(id) {
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
   renderRepo();
   // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && RP.rec.machine_only) {
+  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
     RP.ids = (grants && grants.identities) || [];
@@ -4033,7 +4034,7 @@ function repoTrackerRows() {
   const t = repoTracker(RP.rec, RP.sync);
   return repoSettingRow("sync_connection", "Work tracking",
     `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
-    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>`)
+    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>${repoTrackerOfferLine()}`)
     + repoSettingRow("plane_project", "Plane project",
       `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`);
 }
@@ -4083,8 +4084,7 @@ function renderRepo() {
         + `<span class="rpwhen">Once, when it was added. Nothing is fetched from there again.</span></div>`;
       html += repoLocalIdentityRow();
     } else {
-      html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-        `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+      html += repoGithubIdentityRow(rec);
     }
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
@@ -4328,6 +4328,52 @@ async function newBoxFromRepo(id) {
     RP.said.new = { text: `No box was made: ${e.message}`, tone: "bad" };
     renderRepo();
   }
+}
+// ---------- a repo's identity and tracker, asked on its page (SKEIN-1751) ----------
+//
+// `docs/designs/move-a-repo.md` "On the target": a repo moved here is given the one identity here
+// that reaches it and the connection here for the gateway it was tracked at. When skein could not
+// settle either, the repo's page asks: its GitHub identity row offers a pick, saying why there is
+// none (`repoIdentityAsk`), and its work tracking row says where it was tracked and offers the
+// connection here for that gateway, or Settings → Work tracking to add one (`repoTrackerOffer`).
+// Both are saved through the repo's settings route (`POST /api/repos/<id>/settings` with
+// `{"identity"}` or `{"sync_connection"}`), as the rows around them are; the identities come from
+// `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
+
+// The GitHub identity row of a repo on GitHub: the identity it acts as, or the pick when it has none.
+function repoGithubIdentityRow(rec) {
+  const ask = repoIdentityAsk(rec, RP.ids || []);
+  if (!ask) {
+    return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
+      `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+  }
+  const says = `<span class="rphint bad" id="rpgidsays">${esc(ask.says)}</span>`;
+  if (!RP.ids) return repoSettingRow("identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`, says);
+  if (!ask.choices.length) return repoSettingRow("identity", "GitHub identity", `<span class="dim" id="rpgidnone">${esc(ask.none)}</span>`, says);
+  const pick = `<select id="rpgid" aria-label="GitHub identity its boxes act as"><option value="" selected>None yet</option>`
+    + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("") + `</select>`;
+  return repoSettingRow("identity", "GitHub identity", pick, says);
+}
+
+// Under the work tracking row: where a repo moved here was tracked, and the press that connects it.
+function repoTrackerOfferLine() {
+  const o = repoTrackerOffer(RP.rec, RP.sync);
+  if (!o) return "";
+  return `<span class="rphint" id="rptrackoffer">${esc(o.says)}</span>`
+    + (o.use
+      ? `<button type="button" class="btn" data-tracker-use="${esc(o.use.id)}">${esc(o.use.button)}</button>`
+      : `<button type="button" class="btn" id="rptrackopen">Open Work tracking</button>`);
+}
+
+if (repoEl) {
+  repoEl.addEventListener("change", e => {
+    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value });
+  });
+  repoEl.addEventListener("click", e => {
+    const use = e.target.closest("[data-tracker-use]");
+    if (use) { saveRepoSetting("sync_connection", { sync_connection: use.dataset.trackerUse }); return; }
+    if (e.target.closest("#rptrackopen")) { NX.setting = "tracking"; go("settings"); }
+  });
 }
 // ---------- adding a repo: a dialog over the app (SKEIN-1603, screen 5) ----------
 //

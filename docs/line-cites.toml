@@ -1481,7 +1481,7 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
 cited_by = ["docs/decisions/one-identity.md", "docs/designs/move-a-repo.md"]
 
-["src/gitgate/identities.rs:783"]
+["src/gitgate/identities.rs:873"]
 line = "pub fn identity_questions() -> Vec<String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
@@ -1744,16 +1744,16 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:333"]
+["src/repos/list.rs:337"]
 line = "return Err(format!("
 window = "Err(why) => {\u000breturn Err(format!(\u000b\"{id}'s per-pull-request triggers could not be read ({why}), so this would \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:536"]
+["src/repos/list.rs:540"]
 line = "pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/repos/list.rs:571"]
+["src/repos/list.rs:575"]
 line = "pub fn archive_repo("
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1774,7 +1774,7 @@ cited_by = ["docs/architecture.md", "docs/parity.md"]
 line = "\"the mirror at {} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/record.rs:121"]
+["src/repos/record.rs:129"]
 line = "pub archived: bool,"
 cited_by = ["docs/designs/move-a-repo.md"]
 

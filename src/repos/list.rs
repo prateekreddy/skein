@@ -312,6 +312,10 @@ pub fn set_repo_settings(
         }
         if let Some(v) = sync_connection {
             repo.sync_connection = v.trim().to_string();
+            // A connection chosen answers the offer a repo moved here kept (`Repo::tracker_gateway`).
+            if !repo.sync_connection.is_empty() {
+                repo.tracker_gateway.clear();
+            }
         }
         if let Some(v) = review_queue {
             repo.review_queue = v;
@@ -1128,6 +1132,37 @@ mod tests {
         assert_eq!(load_repos()[0].plane_project, url);
         set_repo_settings("web", Some(""), None, None).unwrap();
         assert_eq!(load_repos()[0].plane_project, "", "empty clears it");
+    }
+
+    /// **Choosing a connection for a repo moved here answers the offer its page made**
+    /// (SKEIN-1751, `Repo::tracker_gateway`): the gateway kept from the machine it left goes once
+    /// a connection is chosen, and stays while the repo is set to none or only its project changes.
+    /// What fails it: [`set_repo_settings`] leaving the gateway behind, so the page goes on
+    /// offering a connection the repo already has, or clearing it on any save.
+    #[test]
+    fn a_connection_chosen_answers_a_moved_repos_offer() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        env.set("SKEIN_LS_CMD", "false");
+        crate::tracking::upsert_connection(Some("ours"), "ours", "https://plane.example", None)
+            .unwrap();
+        save_repos(&[Repo {
+            id: "web".into(),
+            store: dir.join("store").to_string_lossy().into_owned(),
+            tracker_gateway: "https://elsewhere.example".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        set_repo_settings("web", None, Some(""), None).unwrap();
+        assert_eq!(load_repos()[0].tracker_gateway, "https://elsewhere.example");
+        let (repo, _) = set_repo_settings("web", None, Some("ours"), None).unwrap();
+        assert_eq!(
+            (repo.sync_connection.as_str(), repo.tracker_gateway.as_str()),
+            ("ours", "")
+        );
+        assert_eq!(load_repos()[0].tracker_gateway, "");
     }
 
     /// **An unreadable `repos.json` is not an empty one, and a write must not turn it into one.**
