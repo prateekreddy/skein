@@ -6,6 +6,9 @@
 // shape is the server's (`UsageReport` after SKEIN-1622 and SKEIN-1630); its sums are the Rust
 // tests' (tests/server/usage.rs), and what each figure says is cockpit/test/usage.test.mjs's. One
 // request is let through to the real server, to hold that it accepts the period the page sends.
+// The checks at the end are the other half, moved here from usage.mjs (which drove the current
+// cockpit's Usage pane, SKEIN-837): a second browser on the real clock against the real reading of
+// transcripts in this fixture.
 //
 // The clock is Monday 14 Dec 2026, 03:00 UTC, and the browser is in Los Angeles, where it is still
 // Sunday 13 Dec: the owner's week is 7–13 Dec, and Greenwich's has already moved on.
@@ -290,6 +293,156 @@ await check("the page raised no errors", () => {
   page.seen.sayBlips();
   if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
 });
+// ---------- the real server's reading, on screen (moved from usage.mjs, SKEIN-837) ----------
+//
+// Everything above is the page drawing answers made here. This is the other half, which those
+// cannot reach: the server reading real transcripts in this fixture and its answer reaching the
+// screen — that the figure on screen came from the reading the sentence beside it describes, that
+// Refresh reads again on every press, and that nothing is shown as a figure before anything was
+// read. A second browser, on the real clock and with nothing routed but the one held request at
+// the end, against the same server. The box name is invented and must stay invented: a real one in
+// the tree is SKEIN-629, which `tools/residue-check.py` catches.
+const FIXTURE_BOX = "spend-fixture-box";
+const projects = path.join(home, "boxes", FIXTURE_BOX, "claude-projects", "a-project");
+fs.mkdirSync(projects, { recursive: true });
+// One assistant record is one billable turn: 100 in, 200 out, 4,000 cache read and 100 cache
+// written, 4.4K tokens. The body is distinctive: a transcript's contents never reach a report.
+function addTranscript(id) {
+  const record = {
+    type: "assistant", timestamp: "2026-09-01T10:00:00Z", requestId: `req-${id}`, isSidechain: false,
+    message: {
+      id: `msg-${id}`, model: "claude-opus-5", content: [{ type: "text", text: "BODY-SHOULD-NEVER-LEAVE" }],
+      usage: { input_tokens: 100, output_tokens: 200, cache_read_input_tokens: 4000, cache_creation_input_tokens: 100,
+        cache_creation: { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 60 } },
+    },
+  };
+  fs.writeFileSync(path.join(projects, `session-${id}.jsonl`), `${JSON.stringify(record)}\n`);
+}
+// One of skein's own calls, as the fleet login home keeps it (SKEIN-1074): the session id's last
+// byte is the call site, 01, S1.
+function addOwnCall() {
+  const dir = path.join(home, "fleet-home", ".claude", "projects", "-work");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "5ce10a11-0001-8000-8000-000000000001.jsonl"), `${JSON.stringify({
+    type: "assistant", timestamp: "2026-09-01T11:00:00Z", requestId: "req-own",
+    message: { id: "msg-own", model: "claude-haiku-4-5", content: [{ type: "text", text: "BODY-SHOULD-NEVER-LEAVE" }], usage: { input_tokens: 1000, output_tokens: 100 } },
+  })}\n`);
+}
+// Age the stored reading by writing both copies of its time together: `read_at_unix`, which the
+// server ages against, and `report.read_at`, which the page draws (tests/server/usage.rs does the
+// same). Exactly on the minute, since `usageAge` rounds the minutes it prints.
+function ageStoredReading(secondsAgo) {
+  const file = path.join(home, "usage.json");
+  const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+  const unix = Math.floor(Date.now() / 1000) - secondsAgo;
+  stored.read_at_unix = unix;
+  stored.report.read_at = `${new Date(unix * 1000).toISOString().slice(0, 19)}Z`;
+  fs.writeFileSync(file, JSON.stringify(stored));
+}
+addTranscript("one");
+// The reading the first browser's one real request stored is from before this box existed.
+fs.rmSync(path.join(home, "usage.json"), { force: true });
+
+const live = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+// All time, so every figure is the whole reading whatever the date: the transcripts are from 2026-09.
+await live.addInitScript(() => { try { localStorage.setItem("skein.next.costkind", "all"); } catch { /* a convenience */ } });
+const lp = await live.newPage();
+lp.setDefaultTimeout(6000);
+lp.seen = erring(lp, { say: (kind, what) => `${kind}: ${what}` });
+const liveAsks = [];
+lp.on("request", r => { const u = new URL(r.url()); if (u.pathname === "/api/usage") liveAsks.push(u.search); });
+// Every /api path the page asked for that this server has no route for (SKEIN-857): asked of the
+// running server, which a source scan of the router cannot do.
+const unserved = new Set();
+lp.on("response", r => { const u = new URL(r.url()); if (r.status() === 404 && u.pathname.startsWith("/api/")) unserved.add(u.pathname); });
+const lt = sel => lp.locator(sel).innerText();
+const luntil = async (f, ms = 20000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (await f().catch(() => false)) return true; await lp.waitForTimeout(80); }
+  return !!(await f().catch(() => false));
+};
+const boxRow = () => lt(`#costboxes [data-box="${FIXTURE_BOX}"]`);
+const onScreen = sel => lp.evaluate(s => { const el = document.querySelector(s); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }, sel);
+
+await lp.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await luntil(async () => (await lp.locator("#nav-settings").count()) > 0);
+
+console.log("\nthe real server's reading");
+// **What would make this fail:** `loadCost` asking `?refresh=1` on its first ask (a rescan of every
+// transcript on every opening), or the box's row drawn from anything but the answer.
+await check("opening Settings asks once, and the reading's box is on screen with its tokens", async () => {
+  await lp.locator("#nav-settings").click();
+  if (!(await luntil(async () => (await boxRow()).includes("4.4K tokens")))) throw new Error(`the page reads ${JSON.stringify(await lt("#cost").catch(() => ""))}`);
+  if (JSON.stringify(liveAsks) !== JSON.stringify([""])) throw new Error(`asked ${JSON.stringify(liveAsks)}`);
+  if (!(await onScreen(`#costboxes [data-box="${FIXTURE_BOX}"]`))) throw new Error("the box's row is in the page and not on screen");
+});
+// **What would make this fail:** `usageRead` aging the request rather than the reading's `read_at`.
+await check("a reading just taken is said to be just taken, and is not marked stale", async () => {
+  if (await lt("#costread") !== "Read just now, from each box's own transcripts.") throw new Error(`the head says ${JSON.stringify(await lt("#costread"))}`);
+  if (await lp.locator("#costread.stale").count()) throw new Error("it is marked stale");
+});
+// SKEIN-847: the press a person makes because they did not believe the first. Two readings rather
+// than two requests, since a request that lands and changes nothing is exactly that bug.
+// **What would make this fail:** the Refresh button not sending `refresh=1`, or the route serving
+// a stored reading to it (`report(Duration::ZERO)` before SKEIN-847).
+await check("Refresh reads again, and so does the press after it", async () => {
+  addTranscript("two");
+  await lp.locator("#costrefresh").click();
+  if (!(await luntil(async () => (await boxRow()).includes("8.8K tokens")))) throw new Error(`after one press the row reads ${JSON.stringify(await boxRow())}`);
+  addTranscript("three");
+  await lp.locator("#costrefresh").click();
+  if (!(await luntil(async () => (await boxRow()).includes("13.2K tokens")))) throw new Error(`after the second press the row reads ${JSON.stringify(await boxRow())}`);
+  if (JSON.stringify(liveAsks) !== JSON.stringify(["", "?refresh=1", "?refresh=1"])) throw new Error(`asked ${JSON.stringify(liveAsks)}`);
+});
+// SKEIN-1076. **What would make this fail:** the reader not walking the fleet login home, or
+// `costOwn` not naming the site in the owner's words.
+await check("skein's own call is read and listed under its call site in the owner's words", async () => {
+  addOwnCall();
+  await lp.locator("#costrefresh").click();
+  if (!(await luntil(async () => (await lt("#costown")).includes("summarising a pull request")))) throw new Error(`skein's own calls read ${JSON.stringify(await lt("#costown"))}`);
+  if (!(await lt('#cost [data-stat="own"]')).includes("1 call")) throw new Error(`the figure reads ${JSON.stringify(await lt('#cost [data-stat="own"]'))}`);
+});
+// A status that reports on something other than what it names is this repository's recurring
+// defect. The stored reading is aged fifty minutes and the request made now: a sentence built from
+// the request would say "just now". **What would make this fail:** the head drawn from the time of
+// the answer rather than its `read_at`.
+await check("after a reload, the head says the age of the stored reading it shows, not of the request", async () => {
+  ageStoredReading(50 * 60);
+  liveAsks.length = 0;
+  await lp.reload({ waitUntil: "domcontentloaded" });
+  if (!(await luntil(async () => (await lp.locator("#costread").count()) > 0 && (await lt("#costread")).startsWith("Read ")))) {
+    await lp.locator("#nav-settings").click();
+  }
+  if (!(await luntil(async () => (await lt("#costread")) === "Read 50 minutes ago, from each box's own transcripts."))) throw new Error(`the head says ${JSON.stringify(await lt("#costread").catch(() => ""))}`);
+  if (await lp.locator("#costread.stale").count()) throw new Error("a reading inside the hour is marked stale");
+  if (liveAsks.includes("?refresh=1")) throw new Error(`the reload asked for a re-read: ${JSON.stringify(liveAsks)}`);
+});
+// The one wrong answer a person would believe: a fleet nobody has read drawn as $0.00. The request
+// is held, so "in flight" is observed at an arrival, then answered 500. **What would make this
+// fail:** `drawCost` drawing the figures with no answer in hand, or the failure left unsaid.
+await check("before anything is read no figure is shown, and a failed first read says so with none", async () => {
+  const held = [];
+  await lp.route("**/api/usage*", route => { held.push(route); });
+  await lp.reload({ waitUntil: "domcontentloaded" });
+  if (!(await luntil(async () => held.length === 1, 8000))) await lp.locator("#nav-settings").click();
+  if (!(await luntil(async () => held.length === 1))) throw new Error("the page asked for no reading");
+  const inflight = await lt("#cost");
+  if (/\$/.test(inflight)) throw new Error(`a figure is drawn while nothing is read: ${JSON.stringify(inflight)}`);
+  if (await lt("#costread") !== "Reading each box's transcripts…") throw new Error(`the head says ${JSON.stringify(await lt("#costread"))}`);
+  if (!(await lp.locator("#costrefresh").isDisabled())) throw new Error("Refresh invites a second press while the first is in hand");
+  await held[0].fulfill({ status: 500, contentType: "text/plain", body: "no" });
+  if (!(await luntil(async () => (await lp.locator("#costerr").count()) === 1))) throw new Error(`no failure said: ${JSON.stringify(await lt("#cost"))}`);
+  if (await lt("#costerr") !== "skein could not read the fleet's usage: no") throw new Error(`it says ${JSON.stringify(await lt("#costerr"))}`);
+  if (/\$/.test(await lt("#cost"))) throw new Error("a failed first read is drawn with a figure");
+  await lp.unroute("**/api/usage*");
+});
+await check("every /api path the page asked for has a route to answer it", () => {
+  if (unserved.size) throw new Error(`404 for ${[...unserved].join(", ")}`);
+});
+await check("the page reading the real server raised no errors", () => {
+  lp.seen.sayBlips();
+  if (lp.seen.errors.length) throw new Error(lp.seen.errors.slice(0, 5).join(" | "));
+});
+
 if (process.env.SKEIN_NEXT_SHOT) {
   await page.locator('#costkind [data-kind="week"]').click();
   await settle();
