@@ -786,7 +786,12 @@ function boxSettingRows(cur, connections = []) {
     key: "privileged", label: "skein developer box", when: BOX_SETTING_WHEN.privileged, kind: "switch",
     value: !!c.privileged,
     hint: c.privileged
-      ? "For developing and debugging skein itself: it reads every other box's credentials and conversations."
+      // Every grant, named where the switch is (SKEIN-1763), as the old page's switch named them.
+      // The mount cover is the one a person cannot discover by using the box: it is what keeps
+      // other boxes' folders and the fleet agent's token out of an ordinary box.
+      ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
+        + "acts at fleet scope, holds the fleet agent token, and the mount cover is off for it, so nothing "
+        + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
       : "Off: the box sees only its own repo's files.",
   });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });

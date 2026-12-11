@@ -804,14 +804,14 @@ mod tests {
             BUNDLE.contains("it reads every other box's credentials and conversations"),
             "/next's switch no longer says what the box can read"
         );
-        // These two are on the old page's switch only: `/next`'s names neither yet (SKEIN-1763),
-        // so they read `INDEX` until it does.
+        // The two grants a person cannot see from inside the box (SKEIN-1763). `/next` draws the
+        // hint from `boxSettingRows` in the bundle it loads, so the words are in `BUNDLE`.
         assert!(
-            INDEX.contains("holds the fleet agent token"),
+            BUNDLE.contains("holds the fleet agent token"),
             "the switch offers a grant it does not name"
         );
         assert!(
-            INDEX.contains("the mount cover is off for it"),
+            BUNDLE.contains("the mount cover is off for it"),
             "the one term a person cannot discover by using the box is not on the switch"
         );
     }
