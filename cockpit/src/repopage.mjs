@@ -40,7 +40,7 @@ export const REPO_SETTING_WHEN = {
   // and the repo's `plane_project`). A change of connection also revokes, at once, the token each
   // box that follows the repo holds from the old one (`tracking::retire_tokens_for_repo_change`,
   // SKEIN-1753); a change of project revokes nothing.
-  sync_connection: "At once for a box already wired: its old token is revoked, and it claims work from the new connection once it is wired up again. A box with a connection of its own keeps it.",
+  sync_connection: "From each box's next wiring. A box already wired has its old token revoked at once, and claims no work until it is wired up again. A box with a connection of its own keeps it.",
   plane_project: "From each box's next wiring: a box's tracker token is bound to the project when it is minted.",
 };
 
