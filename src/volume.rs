@@ -318,28 +318,6 @@ pub fn used_kb(dir: &Path) -> Option<u64> {
         .ok()
 }
 
-/// Copy this installation onto `target`, leaving the original in place.
-///
-/// **Nothing is deleted.** The old volume stays exactly as it was, and a `moved-to` beside it says
-/// where it went. Deleting it is the one step that cannot be undone, and it is not skein's to take
-/// on the same command that made the copy — a move that is discovered to be wrong an hour later
-/// should be a matter of unsetting one environment variable.
-///
-/// What does not travel, and it is not "nothing": **the instance-scoped secrets are dropped rather
-/// than copied**, and every absolute path recorded under the old volume is rewritten to the new one.
-/// See [`INSTANCE_SCOPED`] and [`repoint`] for why each is not optional.
-///
-/// Everything else travels, because nothing else under `$SKEIN_HOME` is disposable. Box checkouts
-/// are on VM-local disk and reclonable from the mirror, caches and build output are in the sandbox —
-/// none of them is here to skip.
-///
-/// **A store's contents travel bit-for-bit, and that is correct — established, not assumed.** The
-/// worry is a path baked *inside* a store, where a stale entry sits beside a working one and the box
-/// comes up fine while announcing a failure at every start. Nothing written today does that: a store
-/// holds no hook command, its default status line names `${SKEIN_FLEET_ROOT:-/boxes}/.skein/…`,
-/// resolved inside the box, and `a_store_holds_no_path_into_the_volume_it_was_written_on` searches a
-/// built store, so that stays true rather than being a claim about the writers. The exception is the
-/// two markers a store can be old enough to hold — see [`markers`] — and those are rewritten too.
 /// The deepest ancestor of `path` that exists — the filesystem that will hold it.
 fn nearest_existing(path: &Path) -> PathBuf {
     let mut walk = path.to_path_buf();
@@ -548,6 +526,29 @@ pub fn migrate(target: &str) -> Result<String, String> {
 /// `source` is resolved and known to exist; `target` is resolved, does not contain or sit inside
 /// `source`, holds no installation and no half-finished move. [`migrate`] establishes all of that
 /// before this is called, and a future doer has to establish it too.
+///
+/// It copies this installation onto `target`, leaving the original in place.
+///
+/// **Nothing is deleted.** The old volume stays exactly as it was, and a `moved-to` beside it says
+/// where it went. Deleting it is the one step that cannot be undone, and it is not skein's to take
+/// on the same command that made the copy — a move that is discovered to be wrong an hour later
+/// should be a matter of unsetting one environment variable.
+///
+/// What does not travel, and it is not "nothing": **the instance-scoped secrets are dropped rather
+/// than copied**, and every absolute path recorded under the old volume is rewritten to the new one.
+/// See [`INSTANCE_SCOPED`] and [`repoint`] for why each is not optional.
+///
+/// Everything else travels, because nothing else under `$SKEIN_HOME` is disposable. Box checkouts
+/// are on VM-local disk and reclonable from the mirror, caches and build output are in the sandbox —
+/// none of them is here to skip.
+///
+/// **A store's contents travel bit-for-bit, and that is correct — established, not assumed.** The
+/// worry is a path baked *inside* a store, where a stale entry sits beside a working one and the box
+/// comes up fine while announcing a failure at every start. Nothing written today does that: a store
+/// holds no hook command, its default status line names `${SKEIN_FLEET_ROOT:-/boxes}/.skein/…`,
+/// resolved inside the box, and `a_store_holds_no_path_into_the_volume_it_was_written_on` searches a
+/// built store, so that stays true rather than being a claim about the writers. The exception is the
+/// two markers a store can be old enough to hold — see [`markers`] — and those are rewritten too.
 fn carry_the_volume_to(source: &Path, target: &Path) -> Result<String, String> {
     let need = used_kb(source).ok_or_else(|| {
         format!(
