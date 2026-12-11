@@ -379,3 +379,14 @@ test("a rule ask is accepted or declined by its id, on its box's rules", () => {
   const repo = inboxItems([ruleAsk({ rule: { change: "add", ids: [], before: [], text: "run clippy", scope: "repo" } })])[0];
   assert.match(inboxAnswers(repo, null).choices[0].note, /every box of its repo/i);
 });
+
+// What would make it fail: an item that only the agent's sign-in can clear offering nothing to
+// press, or something to send; the runtime not carried to the terminal the page opens.
+test("an item carrying a login offers one answer, which opens that runtime's sign-in", () => {
+  const got = inboxAnswers({ source: "login", login: "claude", key: "login/claude" }, null);
+  assert.deepEqual(got.choices.map(c => [c.label, c.login, !!c.send]), [["Log in to claude", "claude", false]]);
+  assert.equal(got.reply, false);
+  const check = inboxAnswers({ source: "setup", check: "agent_login", login: "claude" }, null);
+  assert.deepEqual(check.choices.map(c => c.login), ["claude"]);
+  assert.deepEqual(inboxAnswers({ source: "setup", check: "agent_login" }, null).choices, []);
+});

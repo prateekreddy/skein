@@ -166,12 +166,12 @@ await check("signing in opens the login terminal on the login route", async () =
   await page.locator('#setup [data-fr="signin"]').click();
   const asked = await page.evaluate(() => window.__asked.slice());
   if (asked.length !== 1 || !/\/api\/login\/claude\/terminal$/.test(asked[0])) throw new Error(`it asked for ${JSON.stringify(asked)}`);
-  if (!(await visible("#frlogin"))) throw new Error("no login terminal is on screen");
+  if (!(await visible("#loginterm"))) throw new Error("no login terminal is on screen");
   // Signed in while it was open: closing it reads health again and the walk moves on.
   view.signedIn = true;
-  await page.locator("#frlogin-close").click();
+  await page.locator("#loginterm-close").click();
   await page.evaluate(() => { window.WebSocket = window.__realWS; });
-  if (await visible("#frlogin")) throw new Error("the login terminal did not close");
+  if (await visible("#loginterm")) throw new Error("the login terminal did not close");
   if (!(await until(() => stepIs("signin", "done")))) throw new Error(`sign-in is ${await stepState("signin")} after signing in`);
   if (!(await stepIs("identity", "now"))) throw new Error(`the identity step is ${await stepState("identity")}`);
 });

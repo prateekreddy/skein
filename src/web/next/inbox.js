@@ -21,13 +21,17 @@ const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
 async function loadInboxLists() {
-  const [asks, packages, grants, rules, disks] = await Promise.all([
+  const [asks, packages, grants, rules, disks, health] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
     readJson("/api/fleet/git-grants").catch(() => null),
     readJson("/api/fleet/rule-asks").catch(() => null),
     readJson("/api/fleet/disk-asks").catch(() => null),
+    // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
+    readJson("/api/health").catch(() => null),
   ]);
+  // The rail counts what the Inbox lists, so a login that died or came back is counted there too.
+  if (health && typeof health === "object") { NX.health = health; renderRail(); }
   if (Array.isArray(asks)) IB.lists.asks = asks;
   if (Array.isArray(rules)) IB.lists.rules = rules;
   if (Array.isArray(disks)) IB.lists.disks = disks;
@@ -37,7 +41,8 @@ async function loadInboxLists() {
   renderInbox();
 }
 
-const ibItems = () => inboxItems(NX.queue);
+// The fleet's dead logins first, then the queue's items (`loginsAndItems`, cockpit/src/login.mjs).
+const ibItems = () => loginsAndItems(inboxItems(NX.queue), NX.health, localStamp);
 const ibSelected = items => items.find(i => i.key === IB.sel) || null;
 const ibAge = secs => ageNow(secs, Date.now() - NX.queueAt);
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
@@ -73,7 +78,7 @@ function renderInbox() {
     + `<span class="age">${i.secs === null ? "" : esc(ibAge(i.secs))}</span></span>`
     + `<span class="qtext">${esc(i.text)}</span>`
     // A failed check says what clears it in the list itself, so the list reads as what to do.
-    + (i.source === "setup" && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
+    + ((i.source === "setup" || i.source === "login") && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
     + `</button>`).join("")
     + ibTodayHtml(false));
   renderInboxDetail(ibSelected(items));
@@ -117,6 +122,7 @@ function renderInboxDetail(item) {
     + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
   let body = `<h2 class="idask">${esc(item.text)}</h2>`;
   if (item.why) body += `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(item.why)}</span></div>`;
+  if (item.stops) body += `<div class="idwhy"><span class="lab">What it stops</span><span>${esc(item.stops)}</span></div>`;
   if (item.fix) body += `<div class="idwhy"><span class="lab">What clears it</span><span>${esc(item.fix)}</span></div>`;
   const cannot = inboxWriteBlocked(item, record);
   if (cannot) {
@@ -259,7 +265,23 @@ function ibAct(item, what) {
   const c = answers.choices[what];
   if (!c) return;
   if (c.open) openBox(c.open);
+  else if (c.login) ibLogin(item, c.login);
   else ibSend(item, c.send);
+}
+
+// The agent's own sign-in (login.js). When its terminal closes, health and the queue are read
+// again, so the page says from the server's answer whether the runtime is signed in now, not from
+// the terminal: a login that worked takes its item away and is said in a notice; one that did not
+// leaves the item, which says what the server last said and what to do next.
+function ibLogin(item, runtime) {
+  IB.said = "";
+  openLogin(runtime, async said => {
+    await Promise.all([loadQueue(), loadInboxLists()]);
+    const closed = loginClosed(runtime, said, loginLive(NX.health, runtime));
+    if (closed.ok) notice(closed.text);
+    if (ibItems().some(i => i.key === item.key)) IB.said = { key: item.key, text: closed.text };
+    renderInbox();
+  });
 }
 
 function ibSelect(key, open) {

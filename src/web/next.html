@@ -827,10 +827,10 @@
   </div>
 </div>
 
-<div id="frlogin" class="rpover" hidden>
+<div id="loginterm" class="rpover" hidden>
   <div class="rpcard frlogcard" role="dialog" aria-label="Sign in">
-    <div class="rpchead"><b>Sign in</b><span class="dim">The agent's own sign-in, in the sandbox. Closing it ends the sign-in.</span><span class="pgrow"></span><button type="button" class="btn quiet" id="frlogin-close">Close</button></div>
-    <div id="frlogin-host" class="frloghost"></div>
+    <div class="rpchead"><b>Sign in</b><span class="dim">The agent's own sign-in, in the sandbox. Closing it ends the sign-in.</span><span class="pgrow"></span><button type="button" class="btn quiet" id="loginterm-close">Close</button></div>
+    <div id="loginterm-host" class="frloghost"></div>
   </div>
 </div>
 
@@ -852,6 +852,7 @@ const NX = {
   archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
   queue: [],          // /api/queue's `waiting` rows
   queueAt: 0,         // when they arrived, so their ages keep advancing
+  health: null,       // /api/health, for the logins the Inbox lists (inbox.js, cockpit/src/login.mjs)
   boxesAt: 0,
   jobs: null,         // /api/fleet/jobs
   res: null,          // /api/fleet/resources
@@ -998,7 +999,7 @@ function renderRail() {
   if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   railBody.innerHTML = html;
   // What the Inbox lists, not every row of the queue: a working box is a row there too.
-  const n = inboxItems(NX.queue).length;
+  const n = ibItems().length;   // inbox.js: the queue's items and the fleet's dead logins
   const count = document.getElementById("inboxcount");
   count.textContent = String(n);
   count.hidden = !n;
@@ -1148,13 +1149,17 @@ const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
 async function loadInboxLists() {
-  const [asks, packages, grants, rules, disks] = await Promise.all([
+  const [asks, packages, grants, rules, disks, health] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
     readJson("/api/fleet/git-grants").catch(() => null),
     readJson("/api/fleet/rule-asks").catch(() => null),
     readJson("/api/fleet/disk-asks").catch(() => null),
+    // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
+    readJson("/api/health").catch(() => null),
   ]);
+  // The rail counts what the Inbox lists, so a login that died or came back is counted there too.
+  if (health && typeof health === "object") { NX.health = health; renderRail(); }
   if (Array.isArray(asks)) IB.lists.asks = asks;
   if (Array.isArray(rules)) IB.lists.rules = rules;
   if (Array.isArray(disks)) IB.lists.disks = disks;
@@ -1164,7 +1169,8 @@ async function loadInboxLists() {
   renderInbox();
 }
 
-const ibItems = () => inboxItems(NX.queue);
+// The fleet's dead logins first, then the queue's items (`loginsAndItems`, cockpit/src/login.mjs).
+const ibItems = () => loginsAndItems(inboxItems(NX.queue), NX.health, localStamp);
 const ibSelected = items => items.find(i => i.key === IB.sel) || null;
 const ibAge = secs => ageNow(secs, Date.now() - NX.queueAt);
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
@@ -1200,7 +1206,7 @@ function renderInbox() {
     + `<span class="age">${i.secs === null ? "" : esc(ibAge(i.secs))}</span></span>`
     + `<span class="qtext">${esc(i.text)}</span>`
     // A failed check says what clears it in the list itself, so the list reads as what to do.
-    + (i.source === "setup" && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
+    + ((i.source === "setup" || i.source === "login") && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
     + `</button>`).join("")
     + ibTodayHtml(false));
   renderInboxDetail(ibSelected(items));
@@ -1244,6 +1250,7 @@ function renderInboxDetail(item) {
     + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
   let body = `<h2 class="idask">${esc(item.text)}</h2>`;
   if (item.why) body += `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(item.why)}</span></div>`;
+  if (item.stops) body += `<div class="idwhy"><span class="lab">What it stops</span><span>${esc(item.stops)}</span></div>`;
   if (item.fix) body += `<div class="idwhy"><span class="lab">What clears it</span><span>${esc(item.fix)}</span></div>`;
   const cannot = inboxWriteBlocked(item, record);
   if (cannot) {
@@ -1386,7 +1393,23 @@ function ibAct(item, what) {
   const c = answers.choices[what];
   if (!c) return;
   if (c.open) openBox(c.open);
+  else if (c.login) ibLogin(item, c.login);
   else ibSend(item, c.send);
+}
+
+// The agent's own sign-in (login.js). When its terminal closes, health and the queue are read
+// again, so the page says from the server's answer whether the runtime is signed in now, not from
+// the terminal: a login that worked takes its item away and is said in a notice; one that did not
+// leaves the item, which says what the server last said and what to do next.
+function ibLogin(item, runtime) {
+  IB.said = "";
+  openLogin(runtime, async said => {
+    await Promise.all([loadQueue(), loadInboxLists()]);
+    const closed = loginClosed(runtime, said, loginLive(NX.health, runtime));
+    if (closed.ok) notice(closed.text);
+    if (ibItems().some(i => i.key === item.key)) IB.said = { key: item.key, text: closed.text };
+    renderInbox();
+  });
 }
 
 function ibSelect(key, open) {
@@ -1451,6 +1474,60 @@ document.addEventListener("keydown", e => {
     ibAct(item, Number(action.slice(7)) - 1);
   }
 });
+// ---------- the agent's own sign-in, in a terminal (SKEIN-1725) ----------
+//
+// One terminal for every place that asks for a login: the first run's sign-in step and the Inbox's
+// login items. It runs over `GET /api/login/<runtime>/terminal`, a WebSocket the server bridges to
+// a terminal running the runtime's interactive login in the sandbox. The socket closing is the end
+// of the flow, success or not, whether the login exited or the person closed it, so both leave
+// through one door: the surface goes and the caller is told what the server last said
+// (`loginOutcome`, cockpit/src/login.mjs), to read health again and say what became of it.
+const LG = { open: null };   // { ws, term, runtime, said, done } while the terminal is open
+const lgShell = document.getElementById("loginterm");
+const lgHost = document.getElementById("loginterm-host");
+
+function openLogin(runtime, done) {
+  if (LG.open) return;   // one login at a time; a second press while one is open does nothing
+  lgShell.hidden = false;
+  lgHost.innerHTML = "";
+  const term = new Terminal({ fontFamily: "ui-monospace,'JetBrains Mono','SF Mono',Menlo,monospace", fontSize: 13,
+    cursorBlink: false, customGlyphs: true, scrollback: 8000,
+    theme: { background: "#06080a", foreground: "#e6edf3", cursor: "#7c7cf0" } });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(lgHost);
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/api/login/${encodeURIComponent(runtime)}/terminal`);
+  ws.binaryType = "arraybuffer";
+  const st = LG.open = { ws, term, runtime, said: "", done };
+  const size = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ resize: { cols: term.cols, rows: term.rows } })); };
+  ws.onopen = () => requestAnimationFrame(() => { fit.fit(); size(); term.focus(); });
+  ws.onmessage = e => {
+    // The terminal's bytes come as binary frames; a text frame is the server's own voice.
+    if (typeof e.data === "string") {
+      const said = loginOutcome(e.data);
+      if (said) st.said = said;
+      term.write(e.data);
+    } else term.write(new Uint8Array(e.data));
+  };
+  ws.onclose = () => {
+    if (LG.open !== st) return;
+    LG.open = null;
+    try { term.dispose(); } catch { /* already gone */ }
+    lgShell.hidden = true;
+    lgHost.innerHTML = "";
+    if (st.done) st.done(st.said);
+  };
+  term.onData(d => { if (ws.readyState === 1) ws.send(new TextEncoder().encode(d)); });
+  term.onResize(size);
+}
+// Close: closing the socket is how the flow ends, and the cleanup is `onclose`'s. Called here too,
+// because a socket that never opened may never say it closed.
+function closeLogin() {
+  const st = LG.open;
+  if (st) { try { st.ws.close(); } catch { /* closing anyway */ } st.ws.onclose && st.ws.onclose(); }
+}
+document.getElementById("loginterm-close").addEventListener("click", closeLogin);
 // ---------- Fleet (SKEIN-1594) ----------
 //
 // Every box with what it uses now, and the heavy jobs running, waiting and finished. What each row
@@ -4976,7 +5053,7 @@ document.addEventListener("keydown", e => {
 // Settings until SKEIN-1683, and adding a token, which is the identities page's.
 const FR = {
   health: null, grants: null, listing: null, asked: false, error: "",
-  skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, login: null, drawn: "",
+  skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, drawn: "",
 };
 const frEl = document.getElementById("setup");
 const FR_SKIP = "skein.next.readonly";
@@ -5195,7 +5272,7 @@ frEl && frEl.addEventListener("click", e => {
     const problem = firstRunMachineProblem(name);
     if (problem) { FR.said.machine = { text: problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
     frDo("machine", () => saveMachineName(name));
-  } else if (what === "signin") frLogin(b.dataset.runtime);
+  } else if (what === "signin") openLogin(b.dataset.runtime, () => loadFirstRun());   // login.js
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
@@ -5233,43 +5310,6 @@ function frAfterBoxes() {
     if (none && NX.place === "inbox") go("setup");
   }
 }
-
-// The login terminal: the agent's own sign-in, in the sandbox, over the login route. The socket
-// closing is the end of the flow, success or not; who is signed in is then read again.
-function frLogin(runtime) {
-  if (FR.login) return;
-  const shell = document.getElementById("frlogin"), host = document.getElementById("frlogin-host");
-  shell.hidden = false;
-  host.innerHTML = "";
-  const term = new Terminal({ fontFamily: "ui-monospace,'JetBrains Mono','SF Mono',Menlo,monospace", fontSize: 13,
-    cursorBlink: false, customGlyphs: true, scrollback: 8000,
-    theme: { background: "#06080a", foreground: "#e6edf3", cursor: "#7c7cf0" } });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(host);
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/api/login/${encodeURIComponent(runtime)}/terminal`);
-  ws.binaryType = "arraybuffer";
-  const st = FR.login = { ws, term };
-  const size = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ resize: { cols: term.cols, rows: term.rows } })); };
-  ws.onopen = () => requestAnimationFrame(() => { fit.fit(); size(); term.focus(); });
-  ws.onmessage = e => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
-  ws.onclose = () => {
-    if (FR.login !== st) return;
-    FR.login = null;
-    try { term.dispose(); } catch { /* already gone */ }
-    shell.hidden = true;
-    host.innerHTML = "";
-    loadFirstRun();
-  };
-  term.onData(d => { if (ws.readyState === 1) ws.send(new TextEncoder().encode(d)); });
-  term.onResize(size);
-}
-function frCloseLogin() {
-  const st = FR.login;
-  if (st) { try { st.ws.close(); } catch { /* closing anyway */ } st.ws.onclose && st.ws.onclose(); }
-}
-document.getElementById("frlogin-close").addEventListener("click", frCloseLogin);
 // ---------- the command palette ----------
 //
 // The current cockpit's palette (src/web/app/panels.js), with its matching moved to

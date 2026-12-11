@@ -18,7 +18,7 @@
 // Settings until SKEIN-1683, and adding a token, which is the identities page's.
 const FR = {
   health: null, grants: null, listing: null, asked: false, error: "",
-  skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, login: null, drawn: "",
+  skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, drawn: "",
 };
 const frEl = document.getElementById("setup");
 const FR_SKIP = "skein.next.readonly";
@@ -237,7 +237,7 @@ frEl && frEl.addEventListener("click", e => {
     const problem = firstRunMachineProblem(name);
     if (problem) { FR.said.machine = { text: problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
     frDo("machine", () => saveMachineName(name));
-  } else if (what === "signin") frLogin(b.dataset.runtime);
+  } else if (what === "signin") openLogin(b.dataset.runtime, () => loadFirstRun());   // login.js
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);
     if (made.problem) { FR.said.identity = { text: made.problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
@@ -275,40 +275,3 @@ function frAfterBoxes() {
     if (none && NX.place === "inbox") go("setup");
   }
 }
-
-// The login terminal: the agent's own sign-in, in the sandbox, over the login route. The socket
-// closing is the end of the flow, success or not; who is signed in is then read again.
-function frLogin(runtime) {
-  if (FR.login) return;
-  const shell = document.getElementById("frlogin"), host = document.getElementById("frlogin-host");
-  shell.hidden = false;
-  host.innerHTML = "";
-  const term = new Terminal({ fontFamily: "ui-monospace,'JetBrains Mono','SF Mono',Menlo,monospace", fontSize: 13,
-    cursorBlink: false, customGlyphs: true, scrollback: 8000,
-    theme: { background: "#06080a", foreground: "#e6edf3", cursor: "#7c7cf0" } });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(host);
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/api/login/${encodeURIComponent(runtime)}/terminal`);
-  ws.binaryType = "arraybuffer";
-  const st = FR.login = { ws, term };
-  const size = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ resize: { cols: term.cols, rows: term.rows } })); };
-  ws.onopen = () => requestAnimationFrame(() => { fit.fit(); size(); term.focus(); });
-  ws.onmessage = e => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
-  ws.onclose = () => {
-    if (FR.login !== st) return;
-    FR.login = null;
-    try { term.dispose(); } catch { /* already gone */ }
-    shell.hidden = true;
-    host.innerHTML = "";
-    loadFirstRun();
-  };
-  term.onData(d => { if (ws.readyState === 1) ws.send(new TextEncoder().encode(d)); });
-  term.onResize(size);
-}
-function frCloseLogin() {
-  const st = FR.login;
-  if (st) { try { st.ws.close(); } catch { /* closing anyway */ } st.ws.onclose && st.ws.onclose(); }
-}
-document.getElementById("frlogin-close").addEventListener("click", frCloseLogin);

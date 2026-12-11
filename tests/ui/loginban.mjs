@@ -1,193 +1,127 @@
-// The login-expired banner and its one-click repair terminal (SKEIN-212, the UI half).
+// The login terminal at /next (SKEIN-212, SKEIN-1725): the one-click repair of the fleet's login.
 //
 // The owner's ask, verbatim: "there should be a popup that this happened and ask me to login.
 // There should be an easy way to do it. I just click something, a session opens I login there and
 // then it closes and everything else starts working."
 //
-// Four contracts, each against the real functions lifted out of index.html:
-//   * a health report carrying `expired_logins` puts a ROW above the app that names the runtime;
-//   * a report without any takes it away — the banner is state, not history;
-//   * the "log in" click opens a socket onto exactly GET /api/login/:runtime/terminal;
-//   * the socket CLOSING is the end of the flow: the surface goes, /api/health is re-read once,
-//     the banner repaints from that answer, and the server's last sentence becomes the toast.
+// On /next the "popup" is an Inbox item (`loginItems`, cockpit/src/login.mjs, and its browser half
+// is in next-inbox.mjs), and the "something" opens login.js's terminal. These are that terminal's
+// contracts, against its real functions lifted out of next.html and the real module behind them:
+//   * a press opens a socket onto exactly GET /api/login/:runtime/terminal, and a second press while
+//     one is open opens nothing;
+//   * the server's text frames are its voice: the coaching line is shown and never reported as an
+//     outcome, and the last other sentence is;
+//   * the socket CLOSING is the end of the flow: the surface goes, and whoever opened it is told
+//     once, with what the server last said, to read health again;
+//   * Close ends it even when the socket never says it closed.
+//
+// The updateVerdict half at the end is the old page's (index.html) until Settings → Update moves.
 //
 //   node tests/ui/loginban.mjs
-import { dismissing, grab, harness, pure, stubDom } from "./lift.mjs";
-// The banner prints a moment in the reader's own zone (SKEIN-1264/1298), so the zone is pinned here
-// for the sentences below to be the same on every machine.
-process.env.TZ = "UTC";
+import { grab, harness, nextPage, pure, stubDom } from "./lift.mjs";
 
 const t = harness();
 
-// The page's world, stubbed down to what these functions touch. `health` is what /api/health will
-// answer NEXT — mutable, so a test can flip a login live between two polls, exactly as the server
-// would after a successful login.
-//
-// The DOM half is `stubDom` in `lift.mjs` now, because `healthban.mjs` drives the same `loadHealth`
-// against the same registry and a subtle registry written twice is one that drifts.
-//
-// **`renderModelChoices` is stubbed below, and its absence was cutting `loadHealth` in half**
-// (SKEIN-1009). The page calls it on every poll, this world did not define it, and the whole fetch
-// handler ends in a `.catch` that discards — so the ReferenceError was swallowed and every
-// statement after that call was skipped, silently, in every fixture here. The login banner is
-// painted BEFORE it, which is the only reason these checks were green rather than vacuous; the
-// health banner is painted after it, and was therefore unreachable from this world no matter what
-// a fixture answered. The stub is the fix; the lesson is the swallow, since a lifted world one
-// name short does not fail, it goes quiet halfway down the function.
-function world() {
-  const { reg, document } = stubDom(["loginterm", "lt-host"]);
-  const state = { health: { ok: true, expired_logins: [] }, healthCalls: 0, toasts: [] };
-  const fetch = url => {
-    if (url === "/api/health") { state.healthCalls++; return Promise.resolve({ json: () => Promise.resolve(state.health) }); }
-    return Promise.resolve({ json: () => Promise.resolve({}) });
-  };
+// The page's world, stubbed down to what login.js touches. `quiet` is a socket whose close() says
+// nothing, as one that never opened may not.
+function world({ quiet = false } = {}) {
+  const { reg, document } = stubDom(["loginterm", "loginterm-host", "loginterm-close"]);
+  reg.get("loginterm").hidden = true;
   const sockets = [];
   class WebSocket {
     constructor(url) { this.url = url; this.readyState = 1; this.sent = []; sockets.push(this); }
     send(d) { this.sent.push(d); }
-    close() { this.readyState = 3; this.onclose && this.onclose(); }
+    close() { this.readyState = 3; if (!quiet && this.onclose) this.onclose(); }
   }
+  const terms = [];
   class Terminal {
-    constructor() { this.cols = 80; this.rows = 24; this.written = []; }
-    loadAddon() {} open() {} write(d) { this.written.push(d); } dispose() {} focus() {}
+    constructor() { this.cols = 80; this.rows = 24; this.written = []; this.disposed = false; terms.push(this); }
+    loadAddon() {} open() {} write(d) { this.written.push(d); } dispose() { this.disposed = true; } focus() {}
     onData() {} onResize() {}
   }
   const FitAddon = { FitAddon: class { fit() {} } };
   const location = { protocol: "http:", host: "cockpit.test" };
   const requestAnimationFrame = f => f();
+  reg.get("loginterm-close").addEventListener = () => {};
   const src = `
-    const DEMO = false;
-    let boxes = [];
-    const render = () => {};
-    const renderDiagnostics = () => {};
-    const openSettings = () => {};
-    const renderModelChoices = () => {};
-    const toast = said => state.toasts.push(said);
-    ${grab("esc")}
-    ${pure("ago")}
-    ${grab("lastHealth")}
-    ${grab("loadHealth")}
-    ${grab("renderLoginBanner")}
-    ${dismissing()}
-    // The pure half of Settings -> Update: the verdict on skein's own revision.
-    ${grab("updateVerdict")}
-    ${grab("loginTerminalUrl")}
-    ${grab("loginTermState")}
-    ${grab("openLoginTerminal")}
-    ${grab("closeLoginTerminal")}
-    return {
-      loadHealth: () => loadHealth(),
-      openLoginTerminal: r => openLoginTerminal(r),
-      closeLoginTerminal: () => closeLoginTerminal(),
-      loginTerminalUrl: r => loginTerminalUrl(r),
-      updateVerdict: u => updateVerdict(u),
-    };
+    ${pure("login")}
+    ${grab("LG", nextPage)}
+    ${grab("lgShell", nextPage)}
+    ${grab("lgHost", nextPage)}
+    ${grab("openLogin", nextPage)}
+    ${grab("closeLogin", nextPage)}
+    return { openLogin, closeLogin, LG };
   `;
-  const made = new Function(
-    "fetch", "document", "Terminal", "FitAddon", "WebSocket", "location", "requestAnimationFrame", "state",
-    src,
-  )(fetch, document, Terminal, FitAddon, WebSocket, location, requestAnimationFrame, state);
-  return { ...made, reg, sockets, state };
+  const made = new Function("document", "Terminal", "FitAddon", "WebSocket", "location", "requestAnimationFrame", src)(
+    document, Terminal, FitAddon, WebSocket, location, requestAnimationFrame);
+  return { ...made, reg, sockets, terms };
 }
 
-// What a row says, which since SKEIN-1244 is its body and not the whole row: the row holds its ✕ too.
-const said = ban => ban?.querySelector(".banbody")?.innerHTML ?? "";
-
-// Two promise hops sit between fetch and the paint (r.json(), then the handler); a couple of
-// macrotask turns flushes both.
-const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(r => setTimeout(r, 0)); };
-
-// --- an expired login is a row that names the runtime, and WHICH witness said so ------------------
-//
-// Two witnesses since SKEIN-290, and they can disagree. `witness: "credential"` is the credential
-// file's own expiry date — knowable with nothing running. `witness: "refusal"` is a model call that
-// came back refused, which is a fact about a MOMENT and the only one of the two that can be wrong
-// about right now. Rendered as one sentence, a person cannot tell a credential that is dead from one
-// that was dead a moment ago — and those lead to different actions.
+// --- the press targets exactly the server's login route, once -----------------------------------
 {
   const w = world();
-  w.state.health = { ok: true, expired_logins: [
-    { runtime: "claude", expired_at: "2026-08-22T10:00:00Z", witness: "credential" }] };
-  w.loadHealth();
-  await settle();
-  const ban = w.reg.get("loginban");
-  t.check("an expired login raises the banner row", !!ban, true);
-  // **What would make the date half fail:** printing `expired_at` as the server wrote it — the raw
-  // `2026-08-22T10:00:00Z` the sweep found on the banner (SKEIN-1298).
-  t.check("the credential's own expiry names the runtime, the date and the consequence",
-    !!ban && said(ban).includes("the fleet's claude login expired 2026-08-22 10:00 — summaries, critiques and workflows are declining model calls"),
-    true);
-  t.check("the banner offers the one click", !!ban && said(ban).includes(">log in<"), true);
-}
-{
-  const w = world();
-  w.state.health = { ok: true, expired_logins: [
-    { runtime: "claude", expired_at: "2026-08-22T10:00:00Z", witness: "refusal",
-      said: "invalid API key · run `claude login`" }] };
-  w.loadHealth();
-  await settle();
-  const ban = w.reg.get("loginban");
-  t.check("a refusal says it was refused, and when",
-    !!ban && said(ban).includes("was refused at 2026-08-22 10:00"), true);
-  t.check("and carries the words the runtime used, escaped",
-    !!ban && said(ban).includes("invalid API key · run `claude login`"), true);
-  t.check("the two witnesses do not read the same",
-    !!ban && said(ban).includes("login expired 2026-08-22"), false);
-}
-
-// --- no expired logins, no banner — including after there was one -------------------------------
-{
-  const w = world();
-  w.state.health = { ok: true, expired_logins: [{ runtime: "codex", expired_at: "2026-08-22T10:00:00Z" }] };
-  w.loadHealth();
-  await settle();
-  t.check("the banner is up while the login is dead", !!w.reg.get("loginban"), true);
-  w.state.health = { ok: true, expired_logins: [] };
-  w.loadHealth();
-  await settle();
-  t.check("a live login takes the banner down", w.reg.get("loginban") || null, null);
-}
-
-// --- the click targets exactly the server's login route -----------------------------------------
-{
-  const w = world();
-  t.check("the opener builds the login-terminal path", w.loginTerminalUrl("claude"), "/api/login/claude/terminal");
-  w.openLoginTerminal("claude");
-  t.check("the socket the click opens goes to that path",
+  w.openLogin("claude", () => {});
+  t.check("the socket the press opens goes to the login route",
     w.sockets.map(s => s.url), ["ws://cockpit.test/api/login/claude/terminal"]);
-  t.check("opening shows the overlay", w.reg.get("loginterm").classList.contains("open"), true);
+  t.check("opening shows the terminal", w.reg.get("loginterm").hidden, false);
+  w.openLogin("claude", () => {});
+  t.check("a second press while one is open opens nothing", w.sockets.length, 1);
 }
-
-// --- socket close ends the flow: surface gone, health re-read, banner repainted, outcome toasted --
 {
   const w = world();
-  w.state.health = { ok: true, expired_logins: [{ runtime: "claude", expired_at: "2026-08-22T10:00:00Z" }] };
-  w.loadHealth();
-  await settle();
-  w.openLoginTerminal("claude");
-  const ws = w.sockets[0];
-  // The server's voice arrives as text frames: coaching first, the outcome after the child exits.
-  ws.onmessage({ data: "skein: type /login once it starts, then /exit — `setup-token` returns a token\r\n" });
-  ws.onmessage({ data: "skein: the login reached 3 place(s) that had none\r\n" });
-  const asked = w.state.healthCalls;
-  w.state.health = { ok: true, expired_logins: [] };   // the login IS live now
-  ws.onclose();
-  await settle();
-  t.check("closing the socket closes the surface", w.reg.get("loginterm").classList.contains("open"), false);
-  t.check("health is re-read exactly once on close", w.state.healthCalls, asked + 1);
-  t.check("the banner repaints from that answer — gone, the login is live", w.reg.get("loginban") || null, null);
-  t.check("the server's last sentence is the toast", w.state.toasts.at(-1), "the login reached 3 place(s) that had none");
+  w.openLogin("code x", () => {});
+  t.check("the runtime is encoded into the path", w.sockets[0].url, "ws://cockpit.test/api/login/code%20x/terminal");
 }
 
-// --- and NOT KNOWING is not BEING BEHIND ---------------------------------------------------------
+// --- the close ends the flow, and the caller hears the server's last sentence --------------------
+{
+  const w = world();
+  const told = [];
+  w.openLogin("claude", said => told.push(said));
+  const ws = w.sockets[0];
+  ws.onmessage({ data: "skein: type /login once it starts, then /exit — `setup-token` returns a token\r\n" });
+  ws.onmessage({ data: new Uint8Array([104, 105]).buffer });
+  ws.onmessage({ data: "skein: every new box inherits this claude login, and 3 existing box(es) now hold it: a, b, c\r\n" });
+  t.check("every frame is written to the terminal, the server's voice included", w.terms[0].written.length, 3);
+  ws.onclose();
+  t.check("closing the socket closes the surface", w.reg.get("loginterm").hidden, true);
+  t.check("the terminal is let go", w.terms[0].disposed, true);
+  t.check("the caller is told once, with the server's last sentence",
+    told, ["every new box inherits this claude login, and 3 existing box(es) now hold it: a, b, c"]);
+  ws.onclose();
+  t.check("a second close tells nobody again", told.length, 1);
+  w.openLogin("claude", () => {});
+  t.check("and a new press opens a new terminal", w.sockets.length, 2);
+}
+{
+  const w = world();
+  const told = [];
+  w.openLogin("claude", said => told.push(said));
+  w.sockets[0].onmessage({ data: "skein: type /login once it starts, then /exit\r\n" });
+  w.closeLogin();
+  t.check("a login abandoned after the coaching reports no outcome, not the instruction", told, [""]);
+}
+
+// --- Close ends it even when the socket never says so -------------------------------------------
+{
+  const w = world({ quiet: true });
+  const told = [];
+  w.openLogin("claude", said => told.push(said));
+  w.closeLogin();
+  t.check("Close takes the terminal down without the socket's word", w.reg.get("loginterm").hidden, true);
+  t.check("and the caller is told", told, [""]);
+  t.check("and the next press opens again", (w.openLogin("claude", () => {}), w.sockets.length), 2);
+}
+
+// --- and NOT KNOWING is not BEING BEHIND (the old page's Settings → Update) -----------------------
 //
 // The one way this pane could lie, and the cheapest to get wrong: the remote is empty whenever
 // GitHub has not been asked yet, could not be reached, or refused. A verdict that read those as an
 // update would light the button on a fleet that is current, and somebody who pressed it would
 // rebuild for nothing and learn to ignore the light.
 {
-  const w = world();
-  const said = u => w.updateVerdict(u)[1];
+  const updateVerdict = new Function(`${grab("updateVerdict")}; return updateVerdict;`)();
+  const said = u => updateVerdict(u)[1];
   t.check("an unanswered check says so rather than claiming an update",
     /could not ask GitHub/.test(said({ running: "abc", source: "abc", remote: "", why: "timed out" })), true);
   t.check("a fleet with no checkout says THAT, rather than comparing against nothing",

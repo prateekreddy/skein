@@ -11,6 +11,7 @@ const NX = {
   archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
   queue: [],          // /api/queue's `waiting` rows
   queueAt: 0,         // when they arrived, so their ages keep advancing
+  health: null,       // /api/health, for the logins the Inbox lists (inbox.js, cockpit/src/login.mjs)
   boxesAt: 0,
   jobs: null,         // /api/fleet/jobs
   res: null,          // /api/fleet/resources
