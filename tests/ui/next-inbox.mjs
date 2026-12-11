@@ -185,13 +185,18 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
   const before = await age.innerText();
   if (!/^[1-5][0-9]m ago$/.test(before)) throw new Error(`the question's age reads ${JSON.stringify(before)}`);
   if (!/asked [1-5][0-9]m ago/.test(await asked.innerText())) throw new Error(`the detail says ${await asked.innerText()}`);
+  // No read of the queue answers while the tick is watched: a read is an event, and it brings the
+  // server's own age back (10m), which is right and is not what this check is about. Each read is
+  // held at the route and let through afterwards.
+  let letThrough;
+  const held = new Promise(r => { letThrough = r; });
+  const holdQueue = async route => { await held; await route.fallback().catch(() => {}); };
+  await page.route("**/api/queue", holdQueue);
   await page.evaluate(() => {
     const row = document.querySelector("#inboxlist .qrow");
     row.focus();
     window.__agedRow = row;
-    // Each drawn age is moved 50 minutes into the past, rather than the page's clock into the future:
-    // a queue re-read inside this window stamps its arrival with the page's clock, and a shifted
-    // clock made that re-read look like a fresh answer, setting the age back to 10m on a slow run.
+    // Each drawn age is moved 50 minutes into the past, rather than the page's clock into the future.
     for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - 50 * 60 * 1000);
   });
   try {
@@ -201,8 +206,17 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
       && document.activeElement === window.__agedRow);
     if (!kept) throw new Error("the list was re-drawn to move an age, so the focus on its row was lost");
   } finally {
-    // The shifted stamps go with the next draw; nothing on the page keeps them.
+    letThrough();
+    await page.unroute("**/api/queue", holdQueue);
   }
+  // A read that says the same thing but for its ages leaves the row, and the focus on it, alone
+  // (ibPut): each read stamps its own arrival into every age, and a list compared whole was
+  // replaced on every read, which is what the full tier caught as a 10m that came back.
+  await page.evaluate(() => loadQueue());
+  const keptOverRead = await page.evaluate(() => document.querySelector("#inboxlist .qrow") === window.__agedRow
+    && document.activeElement === window.__agedRow);
+  if (!keptOverRead) throw new Error("a read of the queue that changed only the ages re-drew the list, and the focus on its row was lost");
+  if (!(await until(async () => /^[1-5][0-9]m ago$/.test(await age.innerText()), 3000))) throw new Error(`after the read the age reads ${await age.innerText()}, not the server's own`);
 });
 // The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot
 // be answered from here, so from now on the page is shown the queue without them: the rest of the
