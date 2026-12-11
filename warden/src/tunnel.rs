@@ -629,11 +629,10 @@ mod tests {
             gone = orphan.try_wait().unwrap();
             std::thread::sleep(Duration::from_millis(50));
         }
-        if gone.is_none() {
-            let _ = orphan.kill();
-            let _ = orphan.wait();
-            panic!("the orphaned ssh is still running");
-        }
+        // Waited on either way, so a failure here leaves no process behind it.
+        let _ = orphan.kill();
+        let _ = orphan.wait();
+        assert!(gone.is_some(), "the orphaned ssh is still running");
         assert!(
             stranger.try_wait().unwrap().is_none(),
             "a process the record's pid now names, running another line, was killed"
