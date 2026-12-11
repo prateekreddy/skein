@@ -804,14 +804,14 @@ mod tests {
             BUNDLE.contains("it reads every other box's credentials and conversations"),
             "/next's switch no longer says what the box can read"
         );
-        // These two are on the old page's switch only: `/next`'s names neither yet (SKEIN-1763),
-        // so they read `INDEX` until it does.
+        // The two grants a person cannot see from inside the box (SKEIN-1763). `/next` draws the
+        // hint from `boxSettingRows` in the bundle it loads, so the words are in `BUNDLE`.
         assert!(
-            INDEX.contains("holds the fleet agent token"),
+            BUNDLE.contains("holds the fleet agent token"),
             "the switch offers a grant it does not name"
         );
         assert!(
-            INDEX.contains("the mount cover is off for it"),
+            BUNDLE.contains("the mount cover is off for it"),
             "the one term a person cannot discover by using the box is not on the switch"
         );
     }
@@ -1224,17 +1224,19 @@ mod tests {
                 "{board} still renders the server's formatted string, which no longer advances"
             );
         }
-        // `/next` sums the age with how long ago the list arrived (`ageNow`, cockpit/src/ago.mjs).
+        // `/next` sums the age with how long ago the list arrived (`ageNow`, cockpit/src/ago.mjs):
+        // each age is drawn with the moment its list arrived, and summed from the two.
         assert!(
-            NEXT.contains("ageNow(b.age_secs, since)")
-                && NEXT.contains("const since = Date.now() - NX.boxesAt;")
+            NEXT.contains("agedSpan(b.age_secs, NX.boxesAt,")
+                && NEXT.contains("ageNow(secs, Date.now() - at)")
                 && NEXT.contains("NX.boxesAt = Date.now();"),
             "/next does not add how long ago the row arrived to its age_secs"
         );
-        // Nothing on `/next` advances the ages between events yet (SKEIN-1764), so the tick reads
-        // `INDEX` until it does.
+        // And a timer re-draws them between events (SKEIN-1764), from the numbers the age was
+        // drawn with, so a quiet fleet's ages still move.
         assert!(
-            INDEX.contains("setInterval(tickAges"),
+            NEXT.contains("setInterval(tickAges")
+                && NEXT.contains("querySelectorAll(\"[data-age-at]\")"),
             "nothing advances the ages, so they move only when something else changes"
         );
         // The other half of the sum: a row's age is what it was when observed plus how long ago

@@ -132,6 +132,10 @@ test("the privileged switch is called the skein developer box", () => {
   const off = boxSettingRows({ repo: "alpha", privileged: false }, []).find(r => r.key === "privileged");
   assert.equal(on.label, "skein developer box");
   assert.match(on.hint, /^For developing and debugging skein itself/);
+  // SKEIN-1763: and every grant it makes, as the old page's switch named them.
+  for (const grant of ["credentials and conversations", "acts at fleet scope", "holds the fleet agent token", "the mount cover is off for it"]) {
+    assert.ok(on.hint.includes(grant), `the developer box's hint does not name "${grant}": ${on.hint}`);
+  }
   for (const r of [on, off]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
 });
 
