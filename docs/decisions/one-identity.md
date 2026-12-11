@@ -199,7 +199,7 @@ since 2026-10-15, SKEIN-1241).
   read token is reached only for `Need::Read`.
 - `src/prq/credentials.rs:57` — `token_for`, which every repository-scoped call asks. Its refusal
   names the repository and what to add, and says when the read token was passed over.
-- `src/prq/credentials.rs:93` — `host_token`, for "who am I" only. Its refusal says a GitHub App
+- `src/prq/credentials.rs:94` — `host_token`, for "who am I" only. Its refusal says a GitHub App
   cannot stand in, because an installation token is not a person.
 - `src/prq/write.rs:3-4` — every act on a pull request runs on your own credential for that
   repository.
