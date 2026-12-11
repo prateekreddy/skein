@@ -199,12 +199,14 @@ impl Warden {
             ("POST", "/v1/destroy") => self.doer(request, capability::Capability::Destroy),
             ("POST", "/v1/publish") => self.doer(request, capability::Capability::Publish),
             ("POST", "/v1/unpublish") => self.doer(request, capability::Capability::Unpublish),
+            ("POST", "/v1/tunnel") => self.doer(request, capability::Capability::Tunnel),
             (_, "/v1/fleet")
             | (_, "/v1/audit")
             | (_, "/v1/create")
             | (_, "/v1/destroy")
             | (_, "/v1/publish")
-            | (_, "/v1/unpublish") => {
+            | (_, "/v1/unpublish")
+            | (_, "/v1/tunnel") => {
                 Response::fault(405, "that endpoint does not take this method")
             }
             _ => Response::fault(
@@ -405,6 +407,8 @@ impl Warden {
             capability::Capability::Unpublish => {
                 doer::unpublish(self.approver.as_ref(), &op, reach)
             }
+            #[cfg(feature = "tunnel")]
+            capability::Capability::Tunnel => doer::tunnel(self.approver.as_ref(), &op, reach),
             #[allow(unreachable_patterns)]
             _ => {
                 // A build with no doer at all never crosses. Naming it keeps the reduced build free
@@ -565,7 +569,8 @@ fn env_a_doer_may_carry(which: capability::Capability) -> &'static [&'static str
         capability::Capability::Create => &["DOCKER_SANDBOXES_ROOT_SIZE"],
         capability::Capability::Destroy
         | capability::Capability::Publish
-        | capability::Capability::Unpublish => &[],
+        | capability::Capability::Unpublish
+        | capability::Capability::Tunnel => &[],
     }
 }
 
@@ -1066,6 +1071,7 @@ esac
                 "/v1/unpublish",
                 r#"{"operation":"o","sandbox":"s"}"#,
             ),
+            ("POST", "/v1/tunnel", r#"{"operation":"o","sandbox":"s"}"#),
             // Not an endpoint at all: it must answer 401 rather than 404, or the refusal maps the
             // surface for whoever is guessing.
             ("GET", "/v1/anything", ""),
@@ -2742,5 +2748,112 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         assert!(missing.body.contains("/v1/create"), "{}", missing.body);
         assert_eq!(ask(&w, "GET", "/v1/create", "").code, 405);
         assert_eq!(ask(&w, "POST", "/v1/fleet", "").code, 405);
+    }
+
+    /// **A tunnel is approved once and then kept; asked again while it is kept, nobody is asked
+    /// and nothing runs; once it is not kept, the person is asked again** (SKEIN-1752). And a line
+    /// that is anything but a loopback-to-loopback forward never reaches `ssh`. What would make it
+    /// fail: `doer::undone` answering `None` for a tunnel without looking at [`crate::tunnel::kept`]
+    /// (the third request is replayed with nothing kept), the approval rendered from anything but
+    /// the line that runs (`BatchMode` or the forward missing from what the person saw), or
+    /// `argv_tunnel` accepting a `ProxyCommand` (the fake `ssh` records a second line).
+    #[test]
+    #[cfg(feature = "tunnel")]
+    fn a_tunnel_is_approved_once_kept_and_asked_again_when_it_is_not() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Mutex;
+        let _env = crate::env_lock();
+        let dir = scratch("tunnel");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fake = dir.join("ssh");
+            std::fs::write(
+                &fake,
+                format!("#!/bin/sh\necho \"$@\" >> '{}/ssh-ran'\nexec sleep 30\n", dir.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let real = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{real}", dir.display()));
+
+        struct Saw {
+            calls: AtomicUsize,
+            what: Mutex<String>,
+        }
+        struct Shared(Arc<Saw>);
+        impl Approver for Shared {
+            fn approve(&self, _: &doer::Request, what: &str) -> Result<(), String> {
+                self.0.calls.fetch_add(1, Ordering::SeqCst);
+                *self.0.what.lock().unwrap() = what.to_string();
+                Ok(())
+            }
+        }
+        let saw = Arc::new(Saw {
+            calls: AtomicUsize::new(0),
+            what: Mutex::new(String::new()),
+        });
+        let w = Warden {
+            store: Store::new(dir.join("outcomes"), Duration::from_secs(3600)),
+            log: Log::new(dir.join("warden.jsonl")),
+            approver: Box::new(Shared(Arc::clone(&saw))),
+            doorway: Doorway::new(),
+            secret: crate::secret::Secret::kept_in(&dir),
+        };
+        let line = |forward: &str, option: &str| {
+            serde_json::json!({
+                "operation": "tunnel-mini-01",
+                "sandbox": "skein-fleet",
+                "args": ["-N", "-L", forward, "-p", "22", "-o", option, "-o",
+                         "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--",
+                         "agent@mini-01.lan"],
+            })
+            .to_string()
+        };
+        let good = line("127.0.0.1:41933:127.0.0.1:7879", "ExitOnForwardFailure=yes");
+        let ran = || {
+            std::fs::read_to_string(dir.join("ssh-ran"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+
+        let first = ask(&w, "POST", "/v1/tunnel", &good);
+        assert!(
+            first.code == 200 && first.body.contains(r#""state":"ran""#),
+            "{}",
+            first.body
+        );
+        let what = saw.what.lock().unwrap().clone();
+        assert!(
+            what.contains("ssh -o BatchMode=yes -N -L 127.0.0.1:41933:127.0.0.1:7879 -p 22")
+                && what.contains("-- agent@mini-01.lan"),
+            "the person was shown something other than the line that runs: {what}"
+        );
+        let again = ask(&w, "POST", "/v1/tunnel", &good);
+        assert!(again.body.contains(r#""state":"replayed""#), "{}", again.body);
+        assert_eq!(saw.calls.load(Ordering::SeqCst), 1, "asked twice for a kept tunnel");
+        assert_eq!(ran(), 1, "a kept tunnel was started a second time");
+
+        assert!(crate::tunnel::stop(41933));
+        let after = ask(&w, "POST", "/v1/tunnel", &good);
+        assert!(after.body.contains(r#""state":"ran""#), "{}", after.body);
+        assert_eq!(
+            saw.calls.load(Ordering::SeqCst),
+            2,
+            "a tunnel this warden no longer keeps was answered from the record"
+        );
+
+        let smuggled = line("127.0.0.1:41934:127.0.0.1:7879", "ProxyCommand=sh -c id");
+        let said = ask(&w, "POST", "/v1/tunnel", &smuggled);
+        assert_ne!(said.code, 200, "{}", said.body);
+        let wide = line("0.0.0.0:41935:127.0.0.1:7879", "ExitOnForwardFailure=yes");
+        let said = ask(&w, "POST", "/v1/tunnel", &wide);
+        assert_ne!(said.code, 200, "{}", said.body);
+        assert_eq!(ran(), 2, "a line that is not a loopback forward reached ssh");
+
+        crate::tunnel::stop(41933);
+        std::env::set_var("PATH", real);
     }
 }

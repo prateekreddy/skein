@@ -36,8 +36,13 @@ libc = "0.2"
 # same as every other doer, and nothing makes it pre-approvable (SKEIN-1130). A host that should
 # never open a port into its fleet builds without it.
 [features]
-default = ["create", "destroy", "publish", "unpublish"]
+#
+# `tunnel` keeps an `ssh -N -L` open to another of the person's machines (SKEIN-1752), with this
+# host's own keys; both ends of the forward are loopback. A host that should never open SSH to
+# anything builds without it.
+default = ["create", "destroy", "publish", "unpublish", "tunnel"]
 create = []
 destroy = []
 publish = []
 unpublish = []
+tunnel = []

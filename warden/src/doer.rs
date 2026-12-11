@@ -28,7 +28,8 @@
     feature = "create",
     feature = "destroy",
     feature = "publish",
-    feature = "unpublish"
+    feature = "unpublish",
+    feature = "tunnel"
 ))]
 use crate::outcome::{cross_then, Did, Reach};
 
@@ -122,6 +123,12 @@ pub fn described(
             described_env(request),
             argv_unpublish(request)?.join(" ")
         ),
+        Capability::Tunnel => format!(
+            "`{}ssh {}` — keeps a tunnel open to another of your machines with this Mac's own SSH \
+             keys, and reopens it whenever it drops",
+            described_env(request),
+            argv_tunnel(request)?.join(" ")
+        ),
     })
 }
 
@@ -203,6 +210,20 @@ pub fn undone(
                     request.sandbox
                 )),
                 _ => None,
+            })
+        }
+        // A tunnel is kept by this process and by nothing on the host that a listing could read,
+        // so the look is at this process's own table (`crate::tunnel`). A warden that restarted
+        // keeps nothing, and the record of the approval it no longer acts on is retired.
+        #[cfg(feature = "tunnel")]
+        Capability::Tunnel => {
+            let argv = argv_tunnel(request)?;
+            Ok(match crate::tunnel::kept(tunnel_port(&argv)?, &argv) {
+                true => None,
+                false => Some(format!(
+                    "this warden is not keeping `ssh {}` open any more",
+                    argv.join(" ")
+                )),
             })
         }
         #[allow(unreachable_patterns)]
@@ -520,6 +541,134 @@ pub fn argv_unpublish(request: &Request) -> Result<Vec<String>, String> {
         return refuse("is not exactly `ports <sandbox> --unpublish <mapping>`");
     }
     Ok(argv)
+}
+
+/// Keep an SSH tunnel open to another of the person's machines (SKEIN-1752).
+///
+/// Approved like every other doer, and then kept: [`crate::tunnel::keep`] starts `ssh` and starts
+/// it again whenever it ends, for as long as this process runs.
+#[cfg(feature = "tunnel")]
+pub fn tunnel(approver: &dyn Approver, request: &Request, reach: Reach<'_>) -> Did {
+    let argv = match argv_tunnel(request) {
+        Ok(argv) => argv,
+        Err(why) => return Did::Never(why),
+    };
+    let port = match tunnel_port(&argv) {
+        Ok(port) => port,
+        Err(why) => return Did::Never(why),
+    };
+    let what = match described(request, crate::capability::Capability::Tunnel) {
+        Ok(what) => what,
+        Err(why) => return Did::Never(why),
+    };
+    match approver.approve(request, &what) {
+        Ok(()) => cross_then(reach, || crate::tunnel::keep(port, argv)),
+        Err(why) => Did::Never(why),
+    }
+}
+
+/// The options every tunnel line carries, in this order, after `-N -L <forward> -p <port>`.
+///
+/// `ExitOnForwardFailure` is what makes "still running" mean "holding the port"
+/// ([`crate::tunnel::SETTLE`]); the two `ServerAlive` options make a link that died quietly end
+/// `ssh` within 45 s, so the warden reopens it instead of holding a tunnel to nowhere.
+pub const TUNNEL_OPTIONS: [&str; 6] = [
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
+];
+
+/// The argv for a tunnel, **validated rather than trusted**, and what the warden runs: the line
+/// skein sent, with `-o BatchMode=yes` in front (`crate::tunnel` says why).
+///
+/// Exactly `-N -L 127.0.0.1:LOCAL:127.0.0.1:REMOTE -p PORT <TUNNEL_OPTIONS> -- DESTINATION`, and
+/// each part is load-bearing:
+///
+/// * **`-N`**: no command runs on the other machine. A line without it would be a remote shell.
+/// * **Both ends loopback.** The near end on `127.0.0.1` only, so the opened port answers this
+///   host and not its network; the far end `127.0.0.1` on the other machine, so the forward reaches
+///   its machine port and cannot be aimed at anything else on its network.
+/// * **No other option.** `-o ProxyCommand=…` or `-o LocalCommand=…` would run a command on this
+///   host, `-R` would open this host to the other machine, `-D` would make a proxy. The shape is
+///   fixed, so none of them can be added.
+/// * **`--` before a plain destination**, `[user@]host` of letters, digits, `.`, `_`, `-` and the
+///   colons of an IPv6 address, so it cannot be read as an option either.
+///
+/// Ungated, like every other argv builder here, so [`described`] can render it in every build.
+pub fn argv_tunnel(request: &Request) -> Result<Vec<String>, String> {
+    let args = request.args.clone();
+    let refuse = |why: &str| {
+        Err(format!(
+            "the tunnel for {} {why}, so it is not a tunnel to another machine's port: `ssh {}`",
+            request.sandbox,
+            args.join(" ")
+        ))
+    };
+    if args.len() != 13 {
+        return refuse("is not exactly `-N -L <forward> -p <port> <options> -- <destination>`");
+    }
+    if args[0] != "-N" || args[1] != "-L" || args[3] != "-p" || args[11] != "--" {
+        return refuse("is not exactly `-N -L <forward> -p <port> <options> -- <destination>`");
+    }
+    let forward: Vec<&str> = args[2].split(':').collect();
+    let port = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 5
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|n| n != 0)
+    };
+    match forward.as_slice() {
+        ["127.0.0.1", near, "127.0.0.1", far] if port(near) && port(far) => {}
+        _ => return refuse("forwards something other than a loopback port to the other machine's loopback"),
+    }
+    if !port(&args[4]) {
+        return refuse("names an SSH port that is not a port number");
+    }
+    if args[5..11] != TUNNEL_OPTIONS {
+        return refuse("carries options other than the three every tunnel carries");
+    }
+    if !plain_destination(&args[12]) {
+        return refuse("names a destination that is not `[user@]host`");
+    }
+    let mut argv = vec!["-o".to_string(), "BatchMode=yes".to_string()];
+    argv.extend(args);
+    Ok(argv)
+}
+
+/// The host port a tunnel's near end listens on, read off the argv [`argv_tunnel`] made.
+pub fn tunnel_port(argv: &[String]) -> Result<u16, String> {
+    argv.iter()
+        .position(|a| a == "-L")
+        .and_then(|at| argv.get(at + 1))
+        .and_then(|f| f.split(':').nth(1))
+        .and_then(|p| p.parse().ok())
+        .ok_or_else(|| format!("`ssh {}` forwards no port", argv.join(" ")))
+}
+
+/// `[user@]host`: a user of letters, digits, `.`, `_` and `-`, and a host name or address, and
+/// neither beginning with `-`.
+fn plain_destination(dest: &str) -> bool {
+    let (user, host) = match dest.split_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, dest),
+    };
+    let user_ok = user.is_none_or(|u| {
+        !u.is_empty()
+            && !u.starts_with('-')
+            && u.len() <= 64
+            && u.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    });
+    let host_ok = !host.is_empty()
+        && !host.starts_with('-')
+        && host.len() <= 253
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
+    user_ok && host_ok
 }
 
 /// Run `sbx`.
@@ -1134,5 +1283,60 @@ mod tests {
                 "a listing nobody could read was taken as an answer about a {what}: {got:?}"
             );
         }
+    }
+
+    /// **A tunnel is one loopback port forwarded to the other machine's loopback, and nothing
+    /// else `ssh` could be talked into.** What makes this fail: dropping any one check in
+    /// `argv_tunnel`, so the case that names it comes back `Ok`; or the `BatchMode` the warden
+    /// adds left off the front.
+    #[test]
+    fn a_tunnel_that_is_anything_but_loopback_to_loopback_is_refused() {
+        let good = [
+            "-N",
+            "-L",
+            "127.0.0.1:41900:127.0.0.1:7879",
+            "-p",
+            "22",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+            "--",
+            "agent@mini-01.lan",
+        ];
+        let with = |at: usize, to: &str| Request {
+            args: good
+                .iter()
+                .enumerate()
+                .map(|(i, a)| if i == at { to.to_string() } else { a.to_string() })
+                .collect(),
+            ..asked()
+        };
+        let ran = argv_tunnel(&with(99, "")).expect("the one shape this doer runs");
+        assert_eq!(&ran[..2], ["-o", "BatchMode=yes"]);
+        assert_eq!(ran[2..], good);
+        assert_eq!(tunnel_port(&ran), Ok(41900));
+        assert!(argv_tunnel(&with(12, "fd00::2")).is_ok(), "an IPv6 host is a host");
+        for (at, to, why) in [
+            (0, "-f", "is not exactly"),
+            (2, "0.0.0.0:41900:127.0.0.1:7879", "loopback"),
+            (2, "127.0.0.1:41900:192.168.1.9:22", "loopback"),
+            (2, "41900:127.0.0.1:7879", "loopback"),
+            (4, "22x", "SSH port"),
+            (6, "ProxyCommand=sh -c id", "options other than"),
+            (8, "LocalCommand=id", "options other than"),
+            (11, "-R", "is not exactly"),
+            (12, "-oProxyCommand=id", "destination"),
+            (12, "agent@mini 01", "destination"),
+            (12, "a;b@mini-01", "destination"),
+        ] {
+            let said = argv_tunnel(&with(at, to)).unwrap_err();
+            assert!(said.contains(why), "{to:?} at {at} was refused as: {said}");
+        }
+        let mut longer = with(99, "");
+        longer.args.push("-D1080".into());
+        assert!(argv_tunnel(&longer).unwrap_err().contains("is not exactly"));
     }
 }
