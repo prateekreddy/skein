@@ -695,7 +695,7 @@ await check("a repo moved here is asked its identity and offered the connection 
   if (!(await until(() => visible("#rpgid")))) throw new Error("no identity pick on its page");
   if (!(await text("#rpgidsays")).startsWith("bot and work can each reach gamma here")) throw new Error(`it says ${JSON.stringify(await text("#rpgidsays"))}`);
   const picks = await page.locator("#rpgid option").evaluateAll(els => els.map(e => e.value));
-  if (JSON.stringify(picks) !== JSON.stringify(["", "bot", "work"])) throw new Error(`the pick offers ${picks}`);
+  if (JSON.stringify(picks) !== JSON.stringify(["", "work", "bot"])) throw new Error(`the pick offers ${picks}`);
   if (!(await until(() => visible("#rptrackoffer")))) throw new Error("no tracker offer on its page");
   if (!(await text("#rptrackoffer")).includes("tracked at https://plane.example. Ours here is for the same gateway")) throw new Error(`it offers ${JSON.stringify(await text("#rptrackoffer"))}`);
 
