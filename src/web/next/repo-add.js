@@ -53,6 +53,11 @@ function arForgetFolder() {
 function closeAddRepo() {
   if (AR.busy) return;
   arForgetFolder();
+  // What an add ended with (an SSH origin pushed over HTTPS, the token it used, a master copy kept
+  // from before) outlives the dialog as a notice, which stays until it is closed (SKEIN-1771): the
+  // dialog closes itself once the first box starts, before anyone could read it there.
+  if (AR.added) for (const n of AR.notes) notice(`${AR.added.id}: ${n}`);
+  AR.notes = [];
   AR.open = false;
   arEl.hidden = true;
   arEl.innerHTML = "";
