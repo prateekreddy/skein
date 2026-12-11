@@ -1,0 +1,15 @@
+  /* The wall a visitor without the fleet's token gets (noauth.js), as the old page draws it
+     (src/web/app/cockpit.css): it covers everything, because the board behind it is empty for a
+     reason that is not "no boxes". */
+  #noauth { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center;
+            background:rgba(8,9,11,.92); padding:24px; overflow:auto; }
+  .noauth-card { max-width:620px; padding:22px 24px; border:1px solid var(--border-2); border-radius:var(--radius);
+                 background:var(--panel); }
+  .noauth-t { font-size:15px; font-weight:600; color:var(--text); }
+  .noauth-b { font-size:12.5px; line-height:1.6; color:var(--dim); margin-top:8px; }
+  .noauth-h { font-size:12.5px; line-height:1.6; color:var(--text-2); margin-top:14px; }
+  .noauth-h code { font-family:var(--mono); font-size:12px; }
+  .noauth-c { font-family:var(--mono); font-size:12px; color:var(--text); background:var(--bg);
+              border:1px solid var(--line); border-radius:6px; padding:9px 11px; margin-top:6px;
+              overflow-x:auto; white-space:pre; user-select:all; }
+  .noauth-w { font-size:12.5px; line-height:1.6; color:var(--waiting); margin-top:12px; }
