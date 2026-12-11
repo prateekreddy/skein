@@ -28,6 +28,7 @@
 pub mod look;
 pub mod pair;
 pub mod tls;
+pub mod tunnel;
 
 use serde::Serialize;
 

@@ -467,6 +467,12 @@ impl Warden {
         }
     }
 
+    /// The host this warden is on, as the sandbox reaches it: also where an SSH tunnel the warden
+    /// keeps (or the person opens) listens, since both are on the same Mac (SKEIN-1752).
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     /// What the warden can see, and what it says it can do.
     ///
     /// **The status code is read.** Every field of [`Sighting`] has a serde default, so a refusal —
@@ -554,6 +560,13 @@ impl Warden {
             format!("{host_port}:{sandbox_port}/tcp"),
         ];
         self.doer("unpublish", sandbox, &argv, &[])
+    }
+
+    /// Keep an SSH tunnel open to another machine (SKEIN-1752). `argv` is the `ssh` line without
+    /// the program, exactly as [`Act::Tunnel`] renders it for a person; the warden checks its
+    /// shape and adds `-o BatchMode=yes` (`warden/src/doer.rs::argv_tunnel`).
+    pub fn tunnel(&self, sandbox: &str, argv: &[String]) -> Result<Answered, String> {
+        self.doer("tunnel", sandbox, argv, &[])
     }
 
     /// Tell the warden something worth recording. Best-effort by design: an audit sink that could
@@ -885,6 +898,15 @@ pub enum Act {
         host_port: u16,
         sandbox_port: u16,
     },
+    /// Keep an SSH tunnel open from this Mac's loopback to another machine's machine port
+    /// (SKEIN-1752, `machine::tunnel`). `argv` is the `ssh` line without the program; `peer` is
+    /// what the person calls the other machine, `local_port` where the tunnel listens here.
+    Tunnel {
+        sandbox: String,
+        argv: Vec<String>,
+        peer: String,
+        local_port: u16,
+    },
 }
 
 impl Act {
@@ -934,6 +956,13 @@ impl Act {
                 "--unpublish".into(),
                 format!("{host_port}:{sandbox_port}/tcp"),
             ]),
+            Act::Tunnel { argv, .. } => format!(
+                "ssh {}",
+                argv.iter()
+                    .map(|a| sh_quote(a))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
         }
     }
 
@@ -978,6 +1007,15 @@ impl Act {
                  longer using. This is the one port act that only ever CLOSES something, where a \
                  publish opens one."
             ),
+            Act::Tunnel {
+                peer, local_port, ..
+            } => format!(
+                "{peer} is reached through SSH, and skein in its sandbox has no SSH keys and \
+                 should not have any. This line, run in a terminal on this Mac, uses this Mac's \
+                 own keys to carry :{local_port} here to {peer}'s machine port on its own \
+                 loopback. skein's pinned certificate and pair secret still run inside it, so SSH \
+                 is only the road. Leave it running; the page notices when it is up."
+            ),
         }
     }
 
@@ -1020,6 +1058,11 @@ impl Act {
                  reuse the number — but the way in stays open until somebody runs the line above. \
                  Declining costs a port and an opening, never a working fleet."
             ),
+            Act::Tunnel { peer, .. } => format!(
+                "this machine cannot reach {peer}, so it neither pairs with it nor hears from it, \
+                 and nothing is sent there. Nothing else changes, and nothing is lost: run the \
+                 line whenever you want the two machines to work together."
+            ),
         }
     }
 
@@ -1043,6 +1086,7 @@ impl Act {
                 host_port,
                 sandbox_port,
             } => warden.unpublish(sandbox, *host_port, *sandbox_port),
+            Act::Tunnel { sandbox, argv, .. } => warden.tunnel(sandbox, argv),
         }
     }
 

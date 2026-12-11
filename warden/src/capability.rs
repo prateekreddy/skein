@@ -45,6 +45,15 @@ pub enum Capability {
     /// refuses the other's flag by name (`doer::argv_publish`, `doer::argv_unpublish`), so a
     /// warden built with one cannot be talked into the other.
     Unpublish,
+    /// Keep an SSH tunnel open to another of the person's machines — `ssh -N -L
+    /// 127.0.0.1:LOCAL:127.0.0.1:REMOTE` — and reopen it when it drops (SKEIN-1752). Removable.
+    ///
+    /// **The one doer that keeps something running rather than running something once.** It uses
+    /// the host's own SSH keys and `known_hosts`, which never enter the sandbox, and both ends of
+    /// the forward are loopback: the opened port answers this host alone, and the far end is the
+    /// other machine's own loopback, so the doer cannot be aimed at anything else on its network
+    /// (`crate::tunnel`, and `doer::argv_tunnel` for the shape it accepts).
+    Tunnel,
 }
 
 impl Capability {
@@ -54,6 +63,7 @@ impl Capability {
             Capability::Destroy => "destroy",
             Capability::Publish => "publish",
             Capability::Unpublish => "unpublish",
+            Capability::Tunnel => "tunnel",
         }
     }
 }
@@ -76,6 +86,9 @@ pub fn linked() -> Vec<Capability> {
     }
     if cfg!(feature = "unpublish") {
         all.push(Capability::Unpublish);
+    }
+    if cfg!(feature = "tunnel") {
+        all.push(Capability::Tunnel);
     }
     all
 }
@@ -126,6 +139,7 @@ mod tests {
             Capability::Destroy,
             Capability::Publish,
             Capability::Unpublish,
+            Capability::Tunnel,
         ] {
             assert_eq!(
                 is_linked(capability),
@@ -134,6 +148,7 @@ mod tests {
                     Capability::Destroy => cfg!(feature = "destroy"),
                     Capability::Publish => cfg!(feature = "publish"),
                     Capability::Unpublish => cfg!(feature = "unpublish"),
+                    Capability::Tunnel => cfg!(feature = "tunnel"),
                 },
                 "{} is advertised on evidence other than being compiled",
                 capability.name()

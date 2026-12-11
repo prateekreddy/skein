@@ -75,15 +75,15 @@ repo from a file**, choose it, type the passphrase. The same steps follow.
 The source asks the target for room, both switches and whether it already has a repo with this id
 or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
 source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
-(`src/jobs.rs:1932` is what stops one), and the containers.
+(`src/jobs.rs:1964` is what stops one), and the containers.
 
 ### 2. Stop the repo here: archive it, and mark where it is going
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:536`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:542`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:571`).
+(`src/repos/list.rs:577`).
 
 A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once

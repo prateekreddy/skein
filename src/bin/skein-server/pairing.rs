@@ -49,17 +49,159 @@ pub(super) struct JoinReq {
 }
 
 /// Pair with the machine at `address`, using the code its cockpit shows.
+///
+/// `address` may be an SSH destination (SKEIN-1752, `machine::tunnel`). Then the tunnel is looked
+/// for first; when it is not up the warden is asked to keep it, and with no warden that will, the
+/// answer is a 409 carrying `tunnel`: the line for the person to run, which the page shows with a
+/// copy button while it asks `POST /api/machine/tunnel/up` until the tunnel answers, and then sends
+/// this again. The code stays open on the other machine meanwhile, for its ten minutes.
 pub(super) async fn api_pair_join(Json(req): Json<JoinReq>) -> Response {
     let joined = tokio::task::spawn_blocking(move || {
-        let here = skein::machine::pair::Here::now()?;
-        skein::machine::pair::join(&here, &req.address, &req.code, unix_now())
+        let here = skein::machine::pair::Here::now().map_err(Joined::No)?;
+        if let skein::machine::pair::Way::Ssh(route) =
+            skein::machine::pair::Way::typed(&here.home, &req.address).map_err(Joined::No)?
+        {
+            if skein::machine::tunnel::up(&here.home, &route, None).is_err() {
+                let host = route
+                    .destination
+                    .rsplit('@')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                match skein::machine::tunnel::open(&here.home, &route, &host, None) {
+                    skein::machine::tunnel::Opened::Up => {}
+                    skein::machine::tunnel::Opened::Prompt(prompt) => {
+                        return Err(Joined::Tunnel(skein::machine::tunnel::prompt_json(&prompt)))
+                    }
+                    skein::machine::tunnel::Opened::Unsure(why) => return Err(Joined::No(why)),
+                }
+            }
+        }
+        skein::machine::pair::join(&here, &req.address, &req.code, unix_now()).map_err(Joined::No)
     })
     .await;
     match joined {
         Ok(Ok(peer)) => Json(serde_json::json!({ "peer": peer })).into_response(),
         // A refusal from the other machine and a wrong address read alike to the person: both are
         // theirs to correct, and the sentence says how.
-        Ok(Err(why)) => refused(StatusCode::BAD_GATEWAY, why),
+        Ok(Err(Joined::No(why))) => refused(StatusCode::BAD_GATEWAY, why),
+        Ok(Err(Joined::Tunnel(tunnel))) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "the other machine is reached through SSH, and the tunnel to it is not \
+                          open yet",
+                "tunnel": tunnel,
+            })),
+        )
+            .into_response(),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Why a join did not pair: a sentence, or a tunnel for the person to open first.
+enum Joined {
+    No(String),
+    Tunnel(serde_json::Value),
+}
+
+#[derive(Deserialize)]
+pub(super) struct TunnelUpReq {
+    address: String,
+}
+
+/// Is the tunnel to the SSH destination `address` up yet? What the page asks, every couple of
+/// seconds, while it shows the person the line to run (SKEIN-1752). It asks nobody to open
+/// anything: a TLS handshake at the tunnel's near end, and nothing sent.
+pub(super) async fn api_tunnel_up(Json(req): Json<TunnelUpReq>) -> Response {
+    let home = skein::config::skein_home();
+    let looked = tokio::task::spawn_blocking(move || {
+        match skein::machine::pair::Way::typed(&home, &req.address)? {
+            skein::machine::pair::Way::Ssh(route) => {
+                Ok(skein::machine::tunnel::up(&home, &route, None))
+            }
+            skein::machine::pair::Way::Direct(_) => {
+                Err("that is an address, not an SSH destination; it needs no tunnel".to_string())
+            }
+        }
+    })
+    .await;
+    match looked {
+        Ok(Ok(Ok(()))) => Json(serde_json::json!({ "up": true })).into_response(),
+        Ok(Ok(Err(why))) => Json(serde_json::json!({ "up": false, "said": why })).into_response(),
+        Ok(Err(why)) => refused(StatusCode::BAD_REQUEST, why),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Each machine reached through SSH, and whether its tunnel is up: the tunnel's near end finishes
+/// a handshake with the pinned certificate (SKEIN-1752). A tunnel that is down carries the line a
+/// person would run, so the page can offer it beside asking the warden. Read-only: nothing is
+/// opened here, `POST /api/machine/tunnels/:fleet_id` does that.
+pub(super) async fn api_machine_tunnels() -> Response {
+    let home = skein::config::skein_home();
+    let rows = tokio::task::spawn_blocking(move || {
+        skein::machine::pair::peers(&home)
+            .into_iter()
+            .filter_map(|peer| {
+                let route = peer.ssh.clone()?;
+                let looked = skein::machine::tunnel::up(&home, &route, peer.fingerprint.clone());
+                let prompt = route.act(&peer.name).prompt(None);
+                Some(serde_json::json!({
+                    "fleet_id": peer.fleet_id,
+                    "name": peer.name,
+                    "address": route.shown(),
+                    "up": looked.is_ok(),
+                    "said": looked.err(),
+                    "tunnel": skein::machine::tunnel::prompt_json(&prompt),
+                }))
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    match rows {
+        Ok(rows) => Json(rows).into_response(),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Open the tunnel to a paired machine reached through SSH: the warden keeps it if it can, and
+/// otherwise the answer carries the line for the person (`docs/decisions/warden-or-prompt.md`).
+/// What the page asks when it finds a tunnel down, for instance after the warden restarted.
+pub(super) async fn api_open_tunnel(Path(fleet_id): Path<String>) -> Response {
+    let home = skein::config::skein_home();
+    let opened = tokio::task::spawn_blocking(move || {
+        let peer = skein::machine::pair::peers(&home)
+            .into_iter()
+            .find(|p| p.fleet_id == fleet_id)
+            .ok_or_else(|| "no machine with that id is paired with this one".to_string())?;
+        let route = peer
+            .ssh
+            .clone()
+            .ok_or_else(|| format!("{} is reached at its address, not through SSH", peer.name))?;
+        if skein::machine::tunnel::up(&home, &route, peer.fingerprint.clone()).is_ok() {
+            return Ok(skein::machine::tunnel::Opened::Up);
+        }
+        Ok(skein::machine::tunnel::open(
+            &home,
+            &route,
+            &peer.name,
+            peer.fingerprint.clone(),
+        ))
+    })
+    .await;
+    match opened {
+        Ok(Ok(skein::machine::tunnel::Opened::Up)) => {
+            Json(serde_json::json!({ "up": true })).into_response()
+        }
+        Ok(Ok(skein::machine::tunnel::Opened::Prompt(prompt))) => Json(serde_json::json!({
+            "up": false,
+            "tunnel": skein::machine::tunnel::prompt_json(&prompt),
+        }))
+        .into_response(),
+        Ok(Ok(skein::machine::tunnel::Opened::Unsure(why))) => {
+            refused(StatusCode::BAD_GATEWAY, why)
+        }
+        Ok(Err(why)) => refused(StatusCode::NOT_FOUND, why),
         Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -354,6 +496,15 @@ pub(super) fn start_machine_port(home: std::path::PathBuf) {
 /// request, where a browser opens six per tab; a chosen figure, not a measured one.
 pub(super) const MACHINE_ROOM: usize = 16;
 
+/// The machine port's one doorstep, process-wide as the cockpit's is (`skein::knock::doorstep`),
+/// so `/api/machine/doorstep` can serve its count beside the cockpit's (SKEIN-1793): a flood from
+/// another machine is bounded by it, and would be invisible if its evictions reached nothing.
+pub(super) fn machine_doorstep() -> &'static std::sync::Arc<skein::knock::Doorstep> {
+    static ONE: std::sync::OnceLock<std::sync::Arc<skein::knock::Doorstep>> =
+        std::sync::OnceLock::new();
+    ONE.get_or_init(|| skein::knock::Doorstep::with_room(MACHINE_ROOM))
+}
+
 /// The machine port's accept loop: TLS first, then the routes, with the handshake's two
 /// fingerprints on every request the connection carries. `axum::serve` cannot do the first, so the
 /// connection is served by hand, as the cockpit's is (`main.rs`).
@@ -374,7 +525,7 @@ async fn serve_machine_port(
     use hyper_util::server::conn::auto::Builder as ConnBuilder;
     use hyper_util::service::TowerToHyperService;
     let acceptor = tokio_rustls::TlsAcceptor::from(config);
-    let door = skein::knock::Doorstep::with_room(MACHINE_ROOM);
+    let door = machine_doorstep();
     let grace = skein::knock::grace();
     let mut failing = 0u32;
     loop {

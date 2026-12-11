@@ -134,8 +134,8 @@ cockpit's port, its token and its page must stay out of reach of other machines.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
 - **Reachability [U].** The cockpit's mapping is published to loopback only: the rows the warden's
-  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:779`), and a publish
-  naming an address is refused (`warden/src/doer.rs:357`). The machine port needs a mapping other
+  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:932`), and a publish
+  naming an address is refused (`warden/src/doer.rs:378`). The machine port needs a mapping other
   Macs reach. That is a host act, so it is the warden's to do with the person prompted
   (`docs/decisions/warden-or-prompt.md`), or the person's to type (question 2). Two things are
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound
@@ -156,6 +156,18 @@ shows the exact `ssh -N -L …` command for this Mac's terminal, filled in, with
 notices the tunnel come up and carries on; a dropped tunnel shows the same command again. The same
 holds for publishing the machine port. **[U]**: that the sandbox reaches a loopback port the warden
 opens on the host, checked by build item 1.
+
+**As built (SKEIN-1752).** The address field takes `ssh://user@host`, `user@host`, `:port` for an
+SSH port other than 22 and `/port` for a machine port other than 7879 (`machine::tunnel::parse`).
+The tunnel listens on this Mac at a port from 41000, picked from the destination so the same peer
+gets the same port, and skein dials it at the warden's host (`machine::pair::reach_of`). The warden's
+`tunnel` doer accepts exactly `-N -L 127.0.0.1:LOCAL:127.0.0.1:REMOTE -p PORT`, three fixed
+options, `-- [user@]host`, and runs it with `-o BatchMode=yes` in front, shown in the approval: an
+`ssh` that asked for a passphrase or a new host key would be asking at the terminal the person
+approves at, so it fails instead, and the refusal says to run the line once by hand. The warden keeps
+the tunnel only while it runs; after a restart it is asked, and the person approves, again. The page
+learns a tunnel is up by a TLS handshake at its near end, since `ssh -L` accepts there whether or
+not a machine port answers at the far end. Not built: forgetting a peer does not close its tunnel.
 
 Each machine asks each peer for its status every 10 s (a chosen figure, not a measured one): fleet
 id, protocol version, architecture, cores, cores free, the two switches, and whether it is in
@@ -211,11 +223,11 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    queue rests on today (`src/jobs.rs:22`): a crossing enters a box's namespaces and not its
    cgroup. The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1019`) changes but one rule: visiting jobs rank after the machine's own
+   scheduler (`src/jobs.rs:1050`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write
-   (`src/jobs.rs:145`), and the wrapper prints it and exits with the status. A job stopped from
+   (`src/jobs.rs:154`), and the wrapper prints it and exits with the status. A job stopped from
    either cockpit exits 137, as a local stop does (`src/plugin/bin/skein-job:94`).
 
 **The visiting box** is a box with no agent, no store, no tokens and no `~/shared`. Its repo is

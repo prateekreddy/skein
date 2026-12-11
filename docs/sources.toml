@@ -120,7 +120,21 @@ reaches = {}
 # start; it carries HMAC proofs and no secret, and SKEIN-1766 puts it under pinned TLS. Two
 # spellings for that one reach since SKEIN-1766: the `connect_timeout` that opens it, and the type
 # of the TLS stream it is wrapped in (`Open::tls`). The status, the forget notice and the pairing
+<<<<<<< ours
 # all go through that one `open` (SKEIN-1741, SKEIN-1777).
+||||||| base
+# all go through that one `open` (SKEIN-1741, SKEIN-1777).
+=========
+# `machine` is the reach between two of the person's machines (docs/designs/jobs-on-another-machine.md),
+# the only one skein makes to a host it did not start: one connection, in `pair.rs`
+# (`TcpStream::connect_timeout`), to a peer's machine port, under TLS (SKEIN-1766). Pairing
+# (SKEIN-1740) sends HMAC proofs over it and no secret; after pairing it trusts only the
+# certificate it pinned. The count is 2 because the stream it connects is also named in its type.
+>>>>>>>>> Temporary merge branch 2
+=======
+# all go through that one `open` (SKEIN-1741, SKEIN-1777); after pairing it trusts only the
+# certificate it pinned.
+>>>>>>> theirs
 reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 2, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
@@ -172,3 +186,15 @@ reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place =
 # cannot be told the crossing changed shape — which is how a terminal ends up attached to the wrong
 # machine.
 reaches = { fleet = 1, health = 2, "warden/doer" = 1, "warden/sightings" = 1 }
+
+[ssh]
+# Not a Source: the road an `http` reach to another of the person's machines may take (SKEIN-1752,
+# docs/designs/jobs-on-another-machine.md, "SSH as a second way to reach a machine"). Only the
+# warden spells it, in `warden/tunnel`, and only after the person approves the line at its
+# terminal: `ssh -o BatchMode=yes -N -L 127.0.0.1:LOCAL:127.0.0.1:REMOTE … -- [user@]host`, with
+# the host's own keys and known_hosts, both ends of the forward on loopback, and the shape checked
+# by `doer::argv_tunnel` so no option that runs a command or opens another way can be added. skein
+# never spawns it: in the sandbox there are no keys to spawn it with, and with no warden the person
+# is given the same line to run. What crosses inside it is the machine port's TLS with the pinned
+# certificate, counted under [http] as `machine`.
+reaches = { "warden/tunnel" = 1 }

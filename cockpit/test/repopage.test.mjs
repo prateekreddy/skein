@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoRailNote, repoRemoval, repoRemoveArmed, repoStillOld, repoTracker,
+  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoRailNote, repoRemoval, repoRemoveArmed,
+  repoStillOld, repoTracker,
 } from "../src/repopage.mjs";
 
 const fns = { groupOf, labelOf, railDot };
@@ -127,6 +128,33 @@ test("a repo that lives only on this machine says what each identity choice give
   assert.ok(REPO_SETTING_WHEN.local_identity);
 });
 
+// Broken by: the options leaving out "Not tracked" or a connection not yet usable; the select set
+// to anything but the repo's own choice; one sentence for every case (each match below); the
+// project left out.
+test("a repo's work tracking offers every connection and says what its boxes would claim from", () => {
+  const conns = [
+    { id: "plane", label: "Plane", ready: true, repos: ["acme"] },
+    { id: "half", label: "Half", ready: false, repos: [] },
+  ];
+  const on = repoTracker({ sync_connection: "plane", plane_project: "https://plane.example/w/projects/1/issues" }, conns);
+  assert.equal(on.value, "plane");
+  assert.deepEqual(on.options, [
+    { value: "", label: "Not tracked" },
+    { value: "plane", label: "Plane" },
+    { value: "half", label: "Half (not usable yet)" },
+  ]);
+  assert.match(on.says, /^Its boxes claim work from Plane\. Each is wired up from Wire up/);
+  assert.equal(on.project, "https://plane.example/w/projects/1/issues");
+  const off = repoTracker({ sync_connection: "" }, conns);
+  assert.equal(off.value, "");
+  assert.match(off.says, /claim work from nowhere, unless one is given a connection of its own/);
+  assert.equal(off.project, "");
+  assert.match(repoTracker({ sync_connection: "half" }, conns).says, /^Half is not usable yet: it needs both a gateway URL and a token/);
+  assert.match(repoTracker({ sync_connection: "gone" }, conns).says, /no connection called gone any more/);
+  assert.match(repoTracker({ sync_connection: "" }, []).says, /no connections yet\. Add one under Settings → Work tracking/);
+  assert.ok(REPO_SETTING_WHEN.sync_connection && REPO_SETTING_WHEN.plane_project);
+});
+
 // Broken by: the day read in another order or off by a month, or an unreadable one said as a day.
 test("a move's day reads as the day and the month's name", () => {
   assert.equal(repoMoveDay("2026-12-11T10:00:00Z"), " on 11 Dec");
@@ -172,33 +200,6 @@ test("Unarchive on a repo moving away says it calls the move off", () => {
   const a = repoArchive({ id: "acme", archived: true, moving: { to: { machine: "m" }, arrived: false }, moved_to: "m" }, []);
   assert.equal(a.button, "Unarchive");
   assert.match(a.says, /calls the move off/);
-});
-
-// Broken by: the options leaving out "Not tracked" or a connection not yet usable; the select set
-// to anything but the repo's own choice; one sentence for every case (each match below); the
-// project left out.
-test("a repo's work tracking offers every connection and says what its boxes would claim from", () => {
-  const conns = [
-    { id: "plane", label: "Plane", ready: true, repos: ["acme"] },
-    { id: "half", label: "Half", ready: false, repos: [] },
-  ];
-  const on = repoTracker({ sync_connection: "plane", plane_project: "https://plane.example/w/projects/1/issues" }, conns);
-  assert.equal(on.value, "plane");
-  assert.deepEqual(on.options, [
-    { value: "", label: "Not tracked" },
-    { value: "plane", label: "Plane" },
-    { value: "half", label: "Half (not usable yet)" },
-  ]);
-  assert.match(on.says, /^Its boxes claim work from Plane\. Each is wired up from Wire up/);
-  assert.equal(on.project, "https://plane.example/w/projects/1/issues");
-  const off = repoTracker({ sync_connection: "" }, conns);
-  assert.equal(off.value, "");
-  assert.match(off.says, /claim work from nowhere, unless one is given a connection of its own/);
-  assert.equal(off.project, "");
-  assert.match(repoTracker({ sync_connection: "half" }, conns).says, /^Half is not usable yet: it needs both a gateway URL and a token/);
-  assert.match(repoTracker({ sync_connection: "gone" }, conns).says, /no connection called gone any more/);
-  assert.match(repoTracker({ sync_connection: "" }, []).says, /no connections yet\. Add one under Settings → Work tracking/);
-  assert.ok(REPO_SETTING_WHEN.sync_connection && REPO_SETTING_WHEN.plane_project);
 });
 
 // Broken by: every archived repo said as "archived"; a move not confirmed said as moved; the day left
