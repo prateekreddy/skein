@@ -1335,8 +1335,8 @@ mod tests {
     /// every write refused with the reason, which is what the Inbox shows beside the request.
     ///
     /// Planted and watched to fail it: `box_own_identity` without its machine-only arm (full gets
-    /// no read token or committer), `refresh_tokens` serving grants when `box_reads_only` (reading
-    /// only holds `acme%2Fother`), `local_grant_identity` without its reading-only arm (reading
+    /// no read token or committer), `refresh_tokens` serving grants when `box_reads_only` (the
+    /// grant is tried, refused, and leaves a reason file), `local_grant_identity` without its reading-only arm (reading
     /// only's grant is not refused), and `set_local_identity` without its `machine_only` refusal.
     #[test]
     fn a_machine_only_repos_identity_gives_its_box_all_of_it_reading_only_or_nothing() {
@@ -1432,6 +1432,13 @@ mod tests {
         // For reading only: the read token and the committer; the grant's token is taken back.
         set_local_identity("notes", None, Some(true)).unwrap();
         assert_eq!(held(), ["_any"], "reading only");
+        // Not served at all, rather than served and failed: a failed grant leaves the box a reason
+        // the credential helper reads out with "ask the person to store a token", which no token
+        // would fix here.
+        assert!(
+            !std::path::Path::new(&token_reason_file("notes-main", "acme/other")).exists(),
+            "reading only: the grant was tried and failed"
+        );
         assert_eq!(identity_committer("notes-main").0, "work committer");
         let why = grant_refusal("notes-main", "acme/other").expect("reading only: a grant");
         assert!(
