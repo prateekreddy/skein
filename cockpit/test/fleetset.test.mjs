@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetLimitsApplied,
   fleetMachineSub, fleetPairOffered, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
-  fleetSetSaid, fleetSetWrite,
+  fleetSetSaid, fleetSetWrite, fleetForgetLines, fleetForgetRefused,
 } from "../src/fleetset.mjs";
 
 test("this machine's two switches read as a fresh install has them, and each saves alone", () => {
@@ -137,4 +137,19 @@ test("a refused pairing says the server's sentence, not its JSON", () => {
   // Fails if the `{ error }` body is shown raw.
   assert.equal(fleetPairRefused(502, JSON.stringify({ error: "nothing answered at x:1" })), "Not paired: nothing answered at x:1");
   assert.equal(fleetPairRefused(500, ""), "Not paired: the server answered 500");
+});
+
+test("Forget says its cost and the other machine's half before it acts, and a refusal in the server's words", () => {
+  // Fails if the cost or the other side's sentence stops naming the machine, the cost stops saying
+  // a new pairing is needed at both machines, the other side is said to be told, or a refusal's
+  // JSON is shown raw.
+  const l = fleetForgetLines({ fleet_id: "f1", name: "m3-max" });
+  assert.equal(l.ask, "Forget m3-max?");
+  assert.equal(l.cost, "This machine deletes its record of m3-max and the secret they share. To work with m3-max again, pair again with a new code, at both machines.");
+  assert.equal(l.other, "m3-max is not told: it still lists this machine until you forget this one in its own Fleet page.");
+  assert.equal(l.go, "Forget m3-max");
+  assert.equal(l.done, "Forgot m3-max. It still lists this machine until you forget this one there.");
+  assert.equal(fleetForgetLines({}).go, "Forget the other machine");
+  assert.equal(fleetForgetRefused(404, JSON.stringify({ error: "no machine with that id is paired with this one" })), "Not forgotten: no machine with that id is paired with this one");
+  assert.equal(fleetForgetRefused(500, ""), "Not forgotten: the server answered 500");
 });

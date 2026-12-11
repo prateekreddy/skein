@@ -1982,6 +1982,34 @@ function fleetPairRefused(status, text) {
   return `Not paired: ${raw || `the server answered ${status}`}`;
 }
 
+// What Forget on a paired machine's line says before it acts, and after (SKEIN-1767). The cost
+// first: this machine's record and pair secret for it go, and working together again is a new
+// pairing at both machines. Then the other side's half, plainly: nothing is sent to it, so it
+// still lists this machine until this one is forgotten there too (`machine::pair::forget` says why
+// nothing is sent).
+function fleetForgetLines(peer) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
+  return {
+    ask: `Forget ${name}?`,
+    cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new code, at both machines.`,
+    other: `${name} is not told: it still lists this machine until you forget this one in its own Fleet page.`,
+    go: `Forget ${name}`,
+    done: `Forgot ${name}. It still lists this machine until you forget this one there.`,
+  };
+}
+
+// What a refused forget says, from the status and body `DELETE /api/machine/peers/:fleet_id`
+// answered (`{ error }`).
+function fleetForgetRefused(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  try {
+    const v = JSON.parse(raw);
+    if (v && typeof v.error === "string" && v.error) return `Not forgotten: ${v.error}`;
+  } catch { /* said as it came */ }
+  return `Not forgotten: ${raw || `the server answered ${status}`}`;
+}
+
 // ── fleetsize.mjs ──
 // The size the fleet sandbox has, measured, for the Fleet pane (the owner, 2026-09-27, R1).
 //
