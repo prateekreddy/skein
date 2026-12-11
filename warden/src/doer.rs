@@ -622,7 +622,11 @@ pub fn argv_tunnel(request: &Request) -> Result<Vec<String>, String> {
     };
     match forward.as_slice() {
         ["127.0.0.1", near, "127.0.0.1", far] if port(near) && port(far) => {}
-        _ => return refuse("forwards something other than a loopback port to the other machine's loopback"),
+        _ => {
+            return refuse(
+                "forwards something other than a loopback port to the other machine's loopback",
+            )
+        }
     }
     if !port(&args[4]) {
         return refuse("names an SSH port that is not a port number");
@@ -1310,7 +1314,13 @@ mod tests {
             args: good
                 .iter()
                 .enumerate()
-                .map(|(i, a)| if i == at { to.to_string() } else { a.to_string() })
+                .map(|(i, a)| {
+                    if i == at {
+                        to.to_string()
+                    } else {
+                        a.to_string()
+                    }
+                })
                 .collect(),
             ..asked()
         };
@@ -1318,7 +1328,10 @@ mod tests {
         assert_eq!(&ran[..2], ["-o", "BatchMode=yes"]);
         assert_eq!(ran[2..], good);
         assert_eq!(tunnel_port(&ran), Ok(41900));
-        assert!(argv_tunnel(&with(12, "fd00::2")).is_ok(), "an IPv6 host is a host");
+        assert!(
+            argv_tunnel(&with(12, "fd00::2")).is_ok(),
+            "an IPv6 host is a host"
+        );
         for (at, to, why) in [
             (0, "-f", "is not exactly"),
             (2, "0.0.0.0:41900:127.0.0.1:7879", "loopback"),

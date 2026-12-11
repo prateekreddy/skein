@@ -80,7 +80,9 @@ pub fn keep(port: u16, argv: Vec<String>) -> Result<String, String> {
         let table = table().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(k) = table.get(&port).filter(|k| !k.stop.load(Ordering::SeqCst)) {
             return match k.argv == argv {
-                true => Ok(format!("127.0.0.1:{port} is already kept open by this warden")),
+                true => Ok(format!(
+                    "127.0.0.1:{port} is already kept open by this warden"
+                )),
                 false => Err(format!(
                     "127.0.0.1:{port} is already the near end of another tunnel this warden keeps \
                      (`ssh {}`), so a second one would only fail to bind it",
@@ -257,27 +259,40 @@ mod tests {
         let real = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{real}", dir.display()));
 
-        fake_ssh(&dir, "echo 'agent@mini-01.lan: Permission denied (publickey).' >&2\nexit 255");
+        fake_ssh(
+            &dir,
+            "echo 'agent@mini-01.lan: Permission denied (publickey).' >&2\nexit 255",
+        );
         let refused = keep(41901, argv(41901)).unwrap_err();
         assert!(
-            refused.contains("Permission denied") && refused.contains("run the same line once by hand"),
+            refused.contains("Permission denied")
+                && refused.contains("run the same line once by hand"),
             "{refused}"
         );
-        assert!(!kept(41901, &argv(41901)), "a tunnel that never opened is kept");
+        assert!(
+            !kept(41901, &argv(41901)),
+            "a tunnel that never opened is kept"
+        );
 
         let _ = std::fs::remove_file(dir.join("ssh-ran"));
         fake_ssh(&dir, "exec sleep 7");
         let said = keep(41902, argv(41902)).expect("a held tunnel was refused");
         assert!(said.contains("127.0.0.1:41902"), "{said}");
         assert!(kept(41902, &argv(41902)));
-        assert!(!kept(41902, &argv(41903)), "another line is the same tunnel");
+        assert!(
+            !kept(41902, &argv(41903)),
+            "another line is the same tunnel"
+        );
         // The first `ssh` ends seven seconds in, after SETTLE has called it open; the watcher waits FIRST_WAIT and starts another.
         let deadline = Instant::now() + Duration::from_secs(20);
         while starts(&dir) < 2 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
         }
         let lines = std::fs::read_to_string(dir.join("ssh-ran")).unwrap_or_default();
-        assert!(starts(&dir) >= 2, "the dropped tunnel was not reopened: {lines}");
+        assert!(
+            starts(&dir) >= 2,
+            "the dropped tunnel was not reopened: {lines}"
+        );
         assert!(
             lines.lines().all(|l| l == argv(41902).join(" ")),
             "a reopened tunnel ran another line: {lines}"

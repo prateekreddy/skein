@@ -124,9 +124,7 @@ fn parse_rest(rest: &str) -> Result<Route, String> {
         }
     }
     let (host, ssh_port) = if let Some(inside) = hostport.strip_prefix('[') {
-        let (h, after) = inside
-            .split_once(']')
-            .ok_or_else(|| SSH_HELP.to_string())?;
+        let (h, after) = inside.split_once(']').ok_or_else(|| SSH_HELP.to_string())?;
         match after {
             "" => (h.to_string(), DEFAULT_SSH_PORT),
             p => (
@@ -188,7 +186,10 @@ impl Route {
         let mut argv = vec![
             "-N".to_string(),
             "-L".to_string(),
-            format!("127.0.0.1:{}:127.0.0.1:{}", self.local_port, self.machine_port),
+            format!(
+                "127.0.0.1:{}:127.0.0.1:{}",
+                self.local_port, self.machine_port
+            ),
             "-p".to_string(),
             self.ssh_port.to_string(),
         ];
@@ -212,7 +213,9 @@ impl Route {
     /// as the sandbox reaches it.
     pub fn reach(&self) -> Address {
         Address {
-            host: crate::warden_client::Warden::configured().host().to_string(),
+            host: crate::warden_client::Warden::configured()
+                .host()
+                .to_string(),
             port: self.local_port,
         }
     }
@@ -405,7 +408,10 @@ mod tests {
         let a = parse("agent@mini-01.lan").unwrap().unwrap();
         let placed_a = with_near_end(&home, a.clone());
         assert!((FIRST_LOCAL..FIRST_LOCAL + LOCALS).contains(&placed_a.local_port));
-        assert_eq!(with_near_end(&home, a.clone()).local_port, placed_a.local_port);
+        assert_eq!(
+            with_near_end(&home, a.clone()).local_port,
+            placed_a.local_port
+        );
         assert_ne!(
             pick(&a, &[placed_a.local_port]),
             placed_a.local_port,

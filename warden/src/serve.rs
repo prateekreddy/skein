@@ -206,9 +206,7 @@ impl Warden {
             | (_, "/v1/destroy")
             | (_, "/v1/publish")
             | (_, "/v1/unpublish")
-            | (_, "/v1/tunnel") => {
-                Response::fault(405, "that endpoint does not take this method")
-            }
+            | (_, "/v1/tunnel") => Response::fault(405, "that endpoint does not take this method"),
             _ => Response::fault(
                 404,
                 "this warden serves /v1/fleet, /v1/audit, /v1/create, /v1/destroy, /v1/publish \
@@ -2770,7 +2768,10 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
             let fake = dir.join("ssh");
             std::fs::write(
                 &fake,
-                format!("#!/bin/sh\necho \"$@\" >> '{}/ssh-ran'\nexec sleep 30\n", dir.display()),
+                format!(
+                    "#!/bin/sh\necho \"$@\" >> '{}/ssh-ran'\nexec sleep 30\n",
+                    dir.display()
+                ),
             )
             .unwrap();
             std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2832,8 +2833,16 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
             "the person was shown something other than the line that runs: {what}"
         );
         let again = ask(&w, "POST", "/v1/tunnel", &good);
-        assert!(again.body.contains(r#""state":"replayed""#), "{}", again.body);
-        assert_eq!(saw.calls.load(Ordering::SeqCst), 1, "asked twice for a kept tunnel");
+        assert!(
+            again.body.contains(r#""state":"replayed""#),
+            "{}",
+            again.body
+        );
+        assert_eq!(
+            saw.calls.load(Ordering::SeqCst),
+            1,
+            "asked twice for a kept tunnel"
+        );
         assert_eq!(ran(), 1, "a kept tunnel was started a second time");
 
         assert!(crate::tunnel::stop(41933));
@@ -2851,7 +2860,11 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         let wide = line("0.0.0.0:41935:127.0.0.1:7879", "ExitOnForwardFailure=yes");
         let said = ask(&w, "POST", "/v1/tunnel", &wide);
         assert_ne!(said.code, 200, "{}", said.body);
-        assert_eq!(ran(), 2, "a line that is not a loopback forward reached ssh");
+        assert_eq!(
+            ran(),
+            2,
+            "a line that is not a loopback forward reached ssh"
+        );
 
         crate::tunnel::stop(41933);
         std::env::set_var("PATH", real);
