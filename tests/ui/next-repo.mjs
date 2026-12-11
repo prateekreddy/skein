@@ -55,6 +55,11 @@
 // - repo.js sending `identity_reads_only: false` whatever is picked: "its page gives it a GitHub
 //   identity in full, for reading only, or none, and the server records each" (the server's record
 //   never reads as reading only).
+// - repo-add.js's `arJson` throwing `r.statusText` in place of the refusal's body: "the same name
+//   again is refused on the step that failed, …", and every add check from "a failed clone says
+//   why" on, since each starts from the dialog the one before it left.
+// - repo-add.js drawing Add enabled while `AR.busy`, and separately `AR.notes` leaving out `kept`:
+//   "an add over a removed repo's kept master copy is sent once, says so while it runs, …".
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
 // "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
 // under cockpit/test/addrepo.test.mjs only.
@@ -759,9 +764,9 @@ await check("a one-time copy is made by the real server, which records where it 
   if (await text("#rpcopiedfrom") !== "https://git.example.test/upstream") throw new Error(`its page says ${await text("#rpcopiedfrom")}`);
 });
 // Two adds in a row (SKEIN-1696), on /next's button: the second over the master copy the first's
-// removal kept, so the add ends with a note. **What would make this fail:** `runAddRepo` not
-// refusing a press while `AR.busy` (a second add is sent), the button not drawn "Adding…" and
-// disabled while the add is in hand, or the add's `kept` left out of `AR.notes`.
+// removal kept, so the add ends with a note. **What would make this fail:** the button not drawn
+// "Adding…" and disabled while the add is in hand (a second press could then send it again), or
+// the add's `kept` left out of `AR.notes`.
 await check("an add over a removed repo's kept master copy is sent once, says so while it runs, and the next add is sent once too", async () => {
   const removed = await page.evaluate(async () => (await fetch("/api/repos/notes", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "notes" }) })).status);
   if (removed !== 200) throw new Error(`removing notes answered ${removed}`);

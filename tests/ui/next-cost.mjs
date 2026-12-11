@@ -28,6 +28,11 @@
 // - `costOwn` drawing `own.readings.per_finished` as the old panel did: "no per-reading figure is drawn".
 // - Refresh not sending `refresh=1`: "Refresh asks for a new reading".
 // - the error left undrawn: "a failed answer is said, not drawn as no spend".
+// - `loadCost` asking `?refresh=1` on its first ask: "opening Settings asks once, …", and with it
+//   "Refresh reads again, …" and "after a reload, the head says the age of the stored reading …".
+// - `drawCost` aging the head from now rather than the answer's `read_at`: "after a reload, the
+//   head says the age of the stored reading it shows, not of the request" (and "Refresh asks for
+//   a new reading", which reads the faked answer's age).
 //
 //   node tests/ui/next-cost.mjs
 import { chromium } from "playwright";
