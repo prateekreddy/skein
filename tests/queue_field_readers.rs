@@ -57,6 +57,12 @@ const PAYLOAD_UNITS: [&str; 1] = ["src/prq"];
 ///
 /// The BUNDLE rather than `cockpit/src/*.mjs` directly, because the bundle is what the page actually
 /// loads; `node cockpit/build.mjs --check` is the separate gate that keeps it from going stale.
+///
+/// **`src/web/next.html` is not listed, on purpose** (SKEIN-1731). The census covers one unit,
+/// `src/prq`, the PR review queue, which `/next` does not have and the swap drops (its server half
+/// is cut after it); `cockpit/src/inbox.mjs` leaves pull requests out of the Inbox by design. Listed
+/// here, `/next` could only excuse a field by a coincidence of names. Widen `PAYLOAD_UNITS` to a
+/// payload `/next` reads and `/next` belongs in this list.
 const PAGE: [&str; 2] = ["src/web/index.html", "src/web/vendor/cockpit.js"];
 const DECLARED: &str = "docs/queue-fields.md";
 

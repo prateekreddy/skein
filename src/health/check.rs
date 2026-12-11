@@ -245,6 +245,14 @@ mod tests {
                 page.contains(&format!("{name}:")) || page.contains(&format!("\"{name}\"")),
                 "the cockpit does not mention the `{name}` level at all"
             );
+            // `/next` (SKEIN-1731) compares a check's level with the name, in the page or in the
+            // bundle it calls: first run's sandbox check, the identities page's token checks.
+            let compared = format!("level === \"{name}\"");
+            assert!(
+                crate::cockpit::NEXT.contains(&compared)
+                    || crate::cockpit::BUNDLE.contains(&compared),
+                "/next never compares a check's level with `{name}`"
+            );
         }
     }
 }
