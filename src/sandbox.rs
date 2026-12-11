@@ -3418,8 +3418,9 @@ mod tests {
     /// shell: the attach shell expands `$?` and `$skein_rc` itself, so the status written is the
     /// attach shell's and the record says 0, or nothing); `skein_launch exited` dropped from
     /// [`guarded_agent_command`] (the record still says `started` after the agent is gone);
-    /// `skein_launch started` dropped (nothing is on record while the agent runs); or
-    /// `box-launch.sh` writing under another name than `<box>.agent.json`.
+    /// `skein_launch started` dropped (nothing is on record while the agent runs);
+    /// `box-launch.sh` writing under another name than `<box>.agent.json`; or its lock taken in a
+    /// fixed `/tmp` rather than `$TMPDIR`, which leaves it on the machine (SKEIN-1710).
     #[test]
     fn an_agent_that_exits_is_recorded_by_the_shell_that_ran_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -3542,6 +3543,15 @@ mod tests {
             if !wrong.is_empty() {
                 wrong.push(format!("the shell said:\n{said}"));
             }
+        }
+        // The record's lock is taken in the temp directory `box_shell` gives the script, so the
+        // run leaves nothing on the machine's /tmp (SKEIN-1710).
+        let lock = dir.join(".box-script/tmp/skein-launch.thing-x.lock");
+        if !lock.exists() {
+            wrong.push(format!(
+                "the launch record's lock was not taken in the test's own temp directory, {}",
+                lock.display()
+            ));
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }

@@ -52,6 +52,8 @@ const GIT_POINTERS: [&str; 4] = [
 ///   of it into an enclosing checkout — a `$TMPDIR` inside a worktree would otherwise put one there;
 /// * `$HOME`, `$SKEIN_STATE` and `$SKEIN_FLEET_ROOT` are empty directories beside it,
 ///   so the seen-file, the owner's inbox and the fleet root are this test's;
+/// * `$TMPDIR` is one too, so a lock a script takes in its temp directory (`box-launch.sh`'s, for
+///   one) is left in this test's directory and not on the machine's `/tmp` (SKEIN-1710);
 /// * the box's identity and git's pointers ([`BOX_IDENTITY`], [`GIT_POINTERS`]) are removed.
 ///
 /// A test that needs one of these to be something else — its own fixture tree as the project, its
@@ -63,7 +65,8 @@ pub fn box_shell(dir: &Path) -> Command {
     let state = isolated.join("state");
     let fleet = isolated.join("fleet");
     let project = isolated.join("project");
-    for d in [&home, &state, &fleet, &project] {
+    let tmp = isolated.join("tmp");
+    for d in [&home, &state, &fleet, &project, &tmp] {
         std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("{}: {e}", d.display()));
     }
     let mut shell = Command::new("bash");
@@ -72,7 +75,8 @@ pub fn box_shell(dir: &Path) -> Command {
         .env("CLAUDE_PROJECT_DIR", &project)
         .env("HOME", &home)
         .env("SKEIN_STATE", &state)
-        .env("SKEIN_FLEET_ROOT", &fleet);
+        .env("SKEIN_FLEET_ROOT", &fleet)
+        .env("TMPDIR", &tmp);
     if let Some(parent) = dir.parent() {
         shell.env("GIT_CEILING_DIRECTORIES", parent);
     }

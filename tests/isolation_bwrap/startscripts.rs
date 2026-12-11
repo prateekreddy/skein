@@ -112,7 +112,9 @@ cd "$tree" || exit 1
 # The screen observer asks tmux whether the agent's session is up, and keeps watching while it is:
 # pointed at a socket of this fixture's own, where there is none, so it cannot find a real
 # `skein-agent` on the machine's default tmux server and go on observing it after the test.
-export SKEIN_TMUX_SOCK="$m/no-server.sock" TMUX_TMPDIR="$m"
+# And the launch record's lock (box-launch.sh) is taken in this fixture's temp directory, not left
+# in the machine's /tmp (SKEIN-1710).
+export SKEIN_TMUX_SOCK="$m/no-server.sock" TMUX_TMPDIR="$m" TMPDIR="$m"
 # What the launch record held after each one, since two of them write it.
 n=0
 for invocation in "$@"; do
