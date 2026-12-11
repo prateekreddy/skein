@@ -29,7 +29,9 @@
 // - `listDir` drawing a directory as a file row (`e.dir` read as false): "folders are visible, not
 //   just present in the DOM", and the checks after it that step into one.
 // - `readFile` drawing markdown as raw text: "a markdown file opens and renders".
-// - `readFile` not taking over a relative link's click: "a relative link in a doc opens that file".
+// - `readFile` not taking over a relative link's click: "a relative link in a doc opens that file,
+//   and the list follows it", reading "the link did not land on README". The browser has then
+//   followed the link off the page, so every check after it that needs the page goes red too.
 // - box-transcript.js leaving `m.tools` undrawn: "tool calls are summarised and their payloads left out".
 // - `renderGauges` marking no row hot: "memory close to the ceiling is marked, and a comfortable
 //   fleet is not".
@@ -205,8 +207,10 @@ await check("the box is found in the rail and opens in a tab", async () => {
 });
 
 console.log("\nfiles");
-await openTab("files");
+// Every step is inside a check, so a page that has gone somewhere else fails the checks that need
+// it, by name, rather than ending the run with nothing reported.
 await check("the tab opens on the box's checkout and the list fills", async () => {
+  await openTab("files");
   await mustSee('#bp-files .fent[data-file$="README.md"]', "README.md in the checkout");
   if (!(await text("#fcrumbs")).includes("workspace")) throw new Error(`the crumbs read "${await text("#fcrumbs")}"`);
 });
@@ -319,9 +323,9 @@ await check("a held note is drawn beside the plugin switch only while a SKEIN_* 
 });
 
 console.log("\ntranscript");
-await page.click(`#tabs .tab[data-tab="${BOX}"]`);
-await settle();
 await check("the conversation renders from the box's own record, not the screen", async () => {
+  await page.click(`#tabs .tab[data-tab="${BOX}"]`);
+  await settle();
   await openTab("transcript");
   await mustSee("#bp-transcript .txconv", "the transcript pane");
   await until(async () => /box rebooted/.test(await text("#bp-transcript")), 8000);
