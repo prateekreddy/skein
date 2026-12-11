@@ -26,10 +26,15 @@ async function loadBoxes() {
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
+// As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
+// a read sent before an answer and landing after it cannot put the answered item back (SKEIN-1791).
+let nxQueueSent = 0, nxQueueDrawn = 0;
 async function loadQueue() {
+  const ticket = ++nxQueueSent;
   try {
     const body = await readJson("/api/queue");
-    if (!body || !Array.isArray(body.waiting)) return;
+    if (!body || !Array.isArray(body.waiting) || ticket < nxQueueDrawn) return;
+    nxQueueDrawn = ticket;
     NX.queue = body.waiting;
     NX.queueAt = Date.now();
     renderAll();
