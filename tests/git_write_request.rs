@@ -314,7 +314,7 @@ fn a_github_repo_with_no_token_is_named_on_stderr_and_nothing_else_is() {
         err,
         "skein: this box has no GitHub token for other-org/sub, so git cannot sign in to it. To \
          reach it, ask the person to add other-org/sub as a repo in the cockpit, or to tick it on \
-         a token of this box's identity under Settings → GitHub identities.\n"
+         a token of the identity this box acts as, under Settings → GitHub identities.\n"
     );
     assert!(
         !err.contains("acme") && !err.contains("APP-TOKEN") && !err.contains("READ-ACME"),
@@ -342,8 +342,8 @@ fn a_grant_with_no_token_says_so_instead_of_sending_the_box_to_ask_again() {
     let said = "skein: this box was granted write access to acme/sibling, but skein has no token \
                 to give it: no GitHub App is set up, and no stored token covers it. Asking for \
                 access again will not help; ask the person to tick acme/sibling on a token of \
-                this box's identity, or add one, in the cockpit under Settings → GitHub \
-                identities.\n";
+                the identity this box acts as, or add one, in the cockpit under Settings → \
+                GitHub identities.\n";
 
     let (out, err) = b.credential_said("github.com", "acme/sibling.git");
     assert_eq!(out, "");

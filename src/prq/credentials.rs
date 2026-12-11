@@ -1726,7 +1726,7 @@ mod tests {
         forget_host_token();
         let why = viewer().expect_err("no token, no queue");
         assert!(
-            why.contains("GH_TOKEN") && why.contains("read token"),
+            why.contains("GH_TOKEN") && why.contains("Settings → GitHub identities"),
             "{why}"
         );
         assert!(

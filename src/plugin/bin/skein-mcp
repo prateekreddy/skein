@@ -1569,7 +1569,7 @@ def write_access_now(repo):
         return {
             "state": "no token",
             "why": "Granted, but skein could not make a token: %s. Ask the person to tick %s on "
-            "a token of this box's identity, or add one, under Settings → GitHub identities."
+            "a token of the identity this box acts as, or add one, under Settings → GitHub identities."
             % (said, repo),
         }
     return {
