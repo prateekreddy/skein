@@ -1144,3 +1144,112 @@ fn the_server_log_is_not_written_while_it_is_held() {
         .success());
     assert!(fs::read_to_string(&log).unwrap().contains("line"));
 }
+
+/// **The name a person gives a machine is the name another machine's take-over page shows**
+/// (SKEIN-1714). The owner record used to carry the sandbox's hostname, which is the sandbox's name
+/// and not the Mac's.
+///
+/// What fails it: `this_machine` not reading `machine-name` — fleet b's claim says the sandbox's
+/// hostname, not `mini-01`; `name_machine` not claiming again when it owns the volume — the owner
+/// still says the hostname a adopted with; `name_machine` claiming when fenced — fleet b's naming
+/// takes the volume from a; a name with a space let through — the owner record would carry what
+/// a claim cannot parse.
+#[test]
+fn a_named_machine_is_the_name_another_fleet_is_shown() {
+    let _guard = env_lock();
+    let v = volume("named");
+    let (a, b) = (v.fleet("fleet-a"), v.fleet("fleet-b"));
+    assert!(passes(&v, &a));
+    let adopted = v.owner();
+    assert_ne!(
+        adopted.machine, "mac-studio",
+        "the fixture's hostname is the name"
+    );
+    let mut env = env_pins();
+    env.set("SKEIN_HOME", &v.home);
+    env.unset("SKEIN_BOX");
+
+    env.set("SKEIN_FLEET_ROOT", &a);
+    let why = fence::name_machine(&v.home, "Mac Studio").expect_err("a space is refused");
+    assert!(why.contains("no spaces"), "{why}");
+    assert_eq!(v.owner(), adopted, "a refused name changed the owner");
+    let now = fence::name_machine(&v.home, "mac-studio").expect("a is named");
+    let owner = v.owner();
+    assert_eq!(now.as_ref(), Some(&owner));
+    assert_eq!(
+        (owner.fleet_id.as_str(), owner.epoch, owner.machine.as_str()),
+        (adopted.fleet_id.as_str(), adopted.epoch + 1, "mac-studio"),
+    );
+    assert_eq!(fence::machine_here().name.as_deref(), Some("mac-studio"));
+    assert!(
+        passes(&v, &a),
+        "the owner is still the owner under its new name"
+    );
+    let out = v.skein(&b, &["fleet-owner"]);
+    assert!(said(&out).contains("on mac-studio"), "{}", said(&out));
+
+    env.set("SKEIN_FLEET_ROOT", &b);
+    fence::name_machine(&v.home, "mini-01").expect("b is named");
+    assert_eq!(v.owner(), owner, "naming a fenced fleet took the volume");
+    let out = v.skein(&b, &["fleet-owner", "claim", &owner.fleet_id]);
+    assert!(out.status.success(), "{}", said(&out));
+    let taken = v.owner();
+    assert_eq!(
+        (taken.fleet_id.as_str(), taken.machine.as_str()),
+        (id_of(&b).as_str(), "mini-01")
+    );
+    let out = v.skein(&a, &["fleet-owner"]);
+    assert!(said(&out).contains("on mini-01"), "{}", said(&out));
+}
+
+/// **A machine is named over the cockpit's route, and a fenced fleet's page then shows that name**
+/// (SKEIN-1714): `POST /api/fleet/machine` on the owner, `GET /api/fleet/owner` on the other.
+///
+/// What fails it: the route not registered — the POST is a 404; the refusal not a 400 — a name
+/// with a space reads as saved; `GET /api/fleet/machine` not reading what was stored — its `name`
+/// is null; the claim not made again — fleet b's banner names the hostname.
+#[test]
+fn a_machine_named_over_http_is_the_name_a_fenced_page_shows() {
+    if !have("python3") {
+        skip("the take-over tests run the real doorway, which is python3");
+        return;
+    }
+    let _guard = env_lock();
+    let (v, a, b) = fenced_fixture("server-named", true);
+    let d = door(&v, &a);
+    let (status, body) = http(d.port, "GET", "/api/fleet/machine", Some(TOKEN), "");
+    assert_eq!(status, 200, "{body}");
+    let seen: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(seen["name"].is_null(), "{body}");
+    assert!(seen["hostname"].is_string(), "{body}");
+
+    let (status, body) = http(
+        d.port,
+        "POST",
+        "/api/fleet/machine",
+        Some(TOKEN),
+        r#"{"name":"Mac Studio"}"#,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("no spaces"), "{body}");
+    let (status, body) = http(
+        d.port,
+        "POST",
+        "/api/fleet/machine",
+        Some(TOKEN),
+        r#"{"name":"mac-studio"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let (_, body) = http(d.port, "GET", "/api/fleet/machine", Some(TOKEN), "");
+    let seen: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(seen["name"], "mac-studio", "{body}");
+    assert_eq!(v.owner().machine, "mac-studio");
+    drop(d);
+
+    let d = door(&v, &b);
+    let (status, body) = http(d.port, "GET", "/api/fleet/owner", Some(TOKEN), "");
+    assert_eq!(status, 200, "{body}");
+    let seen: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(seen["fenced"], true, "{body}");
+    assert_eq!(seen["owner"]["machine"], "mac-studio", "{body}");
+}

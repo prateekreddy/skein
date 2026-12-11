@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 34] = [
+const BROWSER_SUITES: [&str; 35] = [
     "actfail",
     // Adding a repo that lives only on this machine from the old page's add dialog: the same route
     // and body as the new cockpit's, a name asked for and no token offered, and a master copy that
@@ -219,6 +219,10 @@ const BROWSER_SUITES: [&str; 34] = [
     // a recipient that is gone, nothing that sends, a new message seen without asking, a failed
     // read said, and no reading after it closes (SKEIN-1726).
     "next-mailbox",
+    // First run at /next: five steps ticked from the server's own readings, an identity made with
+    // who it commits as, the App put under it, and the GitHub step moving on by itself once a fake
+    // GitHub lists an installation, asked only while that step is on screen (SKEIN-1606).
+    "next-firstrun",
     // A repo's memory files at /next: only that repo's files, one opened with its history, a box's
     // change seen, an edit and a delete landing in the store's file as the owner's commits, a
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late
