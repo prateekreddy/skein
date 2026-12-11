@@ -115,6 +115,68 @@ pub struct Peer {
     /// is refused until it pairs again.
     #[serde(default)]
     pub fingerprint: Option<String>,
+    /// How it is reached when that is through SSH (SKEIN-1752, [`super::tunnel`]): then
+    /// [`Peer::address`] is the route as the person typed it, for the page, and this is what is
+    /// used. Absent for a machine reached at its address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<super::tunnel::Route>,
+}
+
+/// Where this machine connects to reach `peer`: the near end of its tunnel when it is reached
+/// through SSH, or its address. Every route to a peer goes through this, so a peer reached through
+/// SSH is never dialled at the `ssh://` text its record shows.
+pub fn reach_of(peer: &Peer) -> Result<Address, String> {
+    if let Some(route) = &peer.ssh {
+        return Ok(route.reach());
+    }
+    let address = peer.address.as_deref().ok_or_else(|| {
+        format!(
+            "this machine does not know where {} is reached: {} paired with this one, so it \
+             reaches this one and not the other way round",
+            peer.name, peer.name
+        )
+    })?;
+    parse_address(address)
+}
+
+/// How the person said to reach the machine they are pairing with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    /// At its address.
+    Direct(Address),
+    /// Through SSH, with the tunnel's near end already placed ([`super::tunnel::with_near_end`]).
+    Ssh(super::tunnel::Route),
+}
+
+impl Way {
+    /// Read what was typed in the address field: an SSH destination, or an address.
+    pub fn typed(home: &Path, typed: &str) -> Result<Way, String> {
+        match super::tunnel::parse(typed) {
+            Some(route) => Ok(Way::Ssh(super::tunnel::with_near_end(home, route?))),
+            None => Ok(Way::Direct(parse_address(typed)?)),
+        }
+    }
+
+    /// Where this machine connects.
+    pub fn reach(&self) -> Address {
+        match self {
+            Way::Direct(at) => at.clone(),
+            Way::Ssh(route) => route.reach(),
+        }
+    }
+}
+
+/// Does a skein machine port finish a TLS handshake at `at`, presenting `pin` when one is given?
+/// Nothing is sent; the connection is dropped once the handshake is done. What a tunnel's
+/// up-detection asks ([`super::tunnel::up`]), since only a machine port can finish it.
+pub fn answers_at(home: &Path, at: &Address, pin: Option<String>) -> Result<(), String> {
+    only_loopback_in_a_test(at)?;
+    let id = identity(home)?;
+    let pin = match pin {
+        Some(fp) => super::tls::Pin::Exactly(fp),
+        None => super::tls::Pin::Learn,
+    };
+    open(&id, at, pin).map(|_| ())
 }
 
 /// The two certificates a pairing binds, by fingerprint: the offering machine's, as the joiner saw
@@ -567,6 +629,7 @@ pub fn answer(
                 address,
                 paired_at: now,
                 fingerprint: Some(seen.joiner.clone()),
+                ssh: None,
             },
             &secret,
         )?;
@@ -587,8 +650,9 @@ pub fn answer(
 /// send a proof of `typed` bound to both certificates, check its answer, and record the pairing
 /// with its certificate pinned.
 pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, String> {
-    let at = parse_address(address)?;
+    let way = Way::typed(&here.home, address)?;
     let code = normalise_code(typed)?;
+    let at = way.reach();
     only_loopback_in_a_test(&at)?;
     let id = identity(&here.home)?;
     let mut open = open(&id, &at, super::tls::Pin::Learn)?;
@@ -633,12 +697,17 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
              Check the address."
         ),
     })?;
+    let (address, ssh) = match way {
+        Way::Direct(at) => (at.to_string(), None),
+        Way::Ssh(route) => (route.shown(), Some(route)),
+    };
     let peer = Peer {
         fleet_id: answer.fleet_id,
         name: answer.machine,
-        address: Some(at.to_string()),
+        address: Some(address),
         paired_at: now,
         fingerprint: Some(seen.offerer),
+        ssh,
     };
     locked(&here.home, |dir| record(dir, peer.clone(), &secret))?;
     Ok(peer)
@@ -791,14 +860,7 @@ pub fn hello(home: &Path, fleet_id: &str) -> Result<Hello, String> {
             peer.name
         )
     })?;
-    let address = peer.address.as_deref().ok_or_else(|| {
-        format!(
-            "this machine does not know where {} is reached: {} paired with this one, so it \
-             reaches this one and not the other way round",
-            peer.name, peer.name
-        )
-    })?;
-    let at = parse_address(address)?;
+    let at = reach_of(&peer)?;
     only_loopback_in_a_test(&at)?;
     let id = identity(home)?;
     let mut open = open(&id, &at, super::tls::Pin::Exactly(pin))?;
