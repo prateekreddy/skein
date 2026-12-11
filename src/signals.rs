@@ -207,10 +207,12 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     //   · everything before the mod's `session.start`: Claude Code's folder-trust dialog, its login
     //     and quota screens (`Blocked::Trust`, `Blocked::Auth`). Trust and login are also failed
     //     health checks now, read off the kit's boot record rather than this screen (SKEIN-1628,
-    //     `health::prompts`); the quota screen is said nowhere else. A start removes the last
-    //     session's engine file, so these are read here as `Absent`. An agent that never started, or exited to a shell, is decided above from
-    //     the launch record, and reaches `Screen::Dead` only in a session made before the guard
-    //     wrote one (a CLI never found is on that record too, SKEIN-1685);
+    //     `health::prompts`); a quota a session's mod saw is the row's `error` and its headline
+    //     (`engine_limit_line`, SKEIN-1703), and one before the mod is said nowhere else. A start
+    //     removes the last session's engine file, so these are read here as `Absent`. An agent
+    //     that never started, or exited to a shell, is decided above from the launch record, and
+    //     reaches `Screen::Dead` only in a session made before the guard wrote one (a CLI never
+    //     found is on that record too, SKEIN-1685);
     //   · a state from a newer mod than this build, and a hook edge of `done`, a person's verdict
     //     the engine does not overrule: both are left to the same fusion.
     // What has to exist before this branch can go is in docs/inventory.md §9.1.
@@ -447,6 +449,11 @@ pub struct EngineSignal {
     /// predates the field, which is how [`engine_names_its_turn`] tells the two apart.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// The highest rate-limit mark a window last crossed, as `onMeasure` in attention.ts wrote it:
+    /// `{kind, mark, percentUsed, resetsAt}`, or null. Kept as written and read only through
+    /// [`engine_limit_line`], so a malformed one costs that line and not the whole signal.
+    #[serde(default)]
+    pub limit: Option<serde_json::Value>,
 }
 
 /// [`EngineSignal::turn`]: the main loop's turn is over, how many questions are open to the
@@ -555,6 +562,50 @@ pub fn engine_stop_line(engine: &EngineRead) -> Option<&'static str> {
         }
         _ => None,
     }
+}
+
+/// The line a row says for a turn the engine says ended on its usage limit (SKEIN-1703): the
+/// state is `error`, and the last rate-limit window the mod saw cross a mark crossed 100% and has
+/// not reset yet. Measured on Claude Code 2.1.332, a subscription's limit reaches the mod as a
+/// `session.measure` at 100% and then the turn's end with `error`, in the same millisecond
+/// (docs/inventory.md §9.1), so the two are read together here.
+///
+/// The row stays `error`: a box at its limit needs nobody to sign in, which is what the `auth`
+/// kind tells a person to do, and nothing to answer. What it needs is the time, so the line says
+/// it. `None` for any other state, a mark below 100, and a reset time missing, unreadable or
+/// past: `limit` is the last crossing and is not cleared when the window resets, so a past
+/// `resetsAt` is an error that is not the quota.
+pub fn engine_limit_line(engine: &EngineRead, now: DateTime<Utc>) -> Option<String> {
+    let EngineRead::Fresh(sig) = engine else {
+        return None;
+    };
+    if sig.state != "error" {
+        return None;
+    }
+    let limit = sig.limit.as_ref()?;
+    if limit.get("mark")?.as_f64()? < 100.0 {
+        return None;
+    }
+    let resets = DateTime::parse_from_rfc3339(limit.get("resetsAt")?.as_str()?)
+        .ok()?
+        .with_timezone(&Utc);
+    if resets <= now {
+        return None;
+    }
+    let what = match limit.get("kind").and_then(|k| k.as_str()).unwrap_or("") {
+        "five_hour" => "5-hour usage limit".to_string(),
+        "seven_day" => "weekly usage limit".to_string(),
+        "spend_limit" => "spending limit".to_string(),
+        "" => "usage limit".to_string(),
+        other => format!("{} limit", other.replace('_', " ")),
+    };
+    let when = match resets - now < chrono::Duration::hours(24) {
+        true => resets.format("%H:%M UTC"),
+        false => resets.format("%a %-d %b, %H:%M UTC"),
+    };
+    Some(format!(
+        "Stopped at its {what}, which resets at {when}. It needs nothing from you until then."
+    ))
 }
 
 /// What [`engine_signal`] found.

@@ -16,8 +16,8 @@
 //! that proves the prediction wrong or out of date: the box's mod reporting after the record was
 //! written ([`got_past`]). A session whose mod loaded is past both prompts.
 //!
-//! The quota screen (`usage limit reached`) is not here: nothing in the box's files says it, so it
-//! stays the screen's until the engine reports it.
+//! The quota screen (`usage limit reached`) is not here: nothing in the box's files says it. A
+//! session's mod hears it, and the row says it (`signals::engine_limit_line`, SKEIN-1703).
 
 use super::*;
 

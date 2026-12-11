@@ -26,7 +26,7 @@ use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
     classify_message, current_status_detail, current_task, engine_health, engine_names_its_turn,
-    engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, read_pane,
+    engine_limit_line, engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, read_pane,
     screen_health, session_signal, title_activity, title_is_fresh, turn_state, EngineRead, Pause,
     Screen, StatusFrom, TurnState,
 };
@@ -256,6 +256,13 @@ pub fn load_views() -> Vec<BoxView> {
             if is_outcome {
                 if let Some(d) = current_status_detail(&name) {
                     headline = Some(d);
+                }
+            }
+            // A turn its engine says ended on the usage limit: when it resets, which the hooks'
+            // "API error: rate limit" does not say (SKEIN-1703).
+            if status_from == StatusFrom::Engine {
+                if let Some(line) = engine_limit_line(&engine, chrono::Utc::now()) {
+                    headline = Some(line);
                 }
             }
             // An agent process its own shell says is gone: the exit status is the reason, or the CLI
