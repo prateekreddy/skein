@@ -1539,15 +1539,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:550"]
+["src/gitgate/identities.rs:575"]
 line = "pub fn box_reads(box_name: &str) -> BoxReads {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/identities.rs:678"]
+["src/gitgate/identities.rs:703"]
 line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
 cited_by = ["docs/decisions/one-identity.md", "docs/designs/move-a-repo.md"]
 
-["src/gitgate/identities.rs:753"]
+["src/gitgate/identities.rs:778"]
 line = "pub fn identity_questions() -> Vec<String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
@@ -1559,27 +1559,27 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:219"]
+["src/gitgate/mint.rs:223"]
 line = "pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:386"]
+["src/gitgate/mint.rs:434"]
 line = "return Err(\"no GitHub App configured: Settings → GitHub & keys → GitHub App ID\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:395"]
+["src/gitgate/mint.rs:443"]
 line = "\"the GitHub App ID must be the numeric id, not {id:?} — Settings → GitHub & keys → GitHub App ID\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:399"]
+["src/gitgate/mint.rs:447"]
 line = "return Err(format!(\"the GitHub App key is not at {key}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:438"]
+["src/gitgate/mint.rs:486"]
 line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:707"]
+["src/gitgate/mint.rs:755"]
 line = "true => std::fs::remove_dir_all(&path), // `read/`, one token per installation owner"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1848,7 +1848,7 @@ cited_by = ["docs/architecture.md", "docs/parity.md"]
 line = "\"the mirror at {} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/record.rs:110"]
+["src/repos/record.rs:121"]
 line = "pub archived: bool,"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -2120,27 +2120,27 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "const SETTINGS: &[&str] = &["
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:196"]
+["src/volume/send.rs:217"]
 line = "if part == \"claude-projects\" {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:222"]
+["src/volume/send.rs:252"]
 line = "let mut unit = Unit::new(format!(\"repo:{}\", plain(&name.to_string_lossy())));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:240"]
+["src/volume/send.rs:270"]
 line = "let mut unit = Unit::new(format!(\"box:{}\", plain(&text)));"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:608"]
+["src/volume/send.rs:638"]
 line = "fn docker_note() -> DockerNote {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:711"]
+["src/volume/send.rs:741"]
 line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/send.rs:760"]
+["src/volume/send.rs:790"]
 line = "if !url_credentials.is_empty() {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -2828,15 +2828,15 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ": `<span class=\"dim\">No GitHub identity yet: add a token or the App under Settings in <a href=\"/\">the current cockpit</a>.</span>`;"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:126"]
+["src/web/next/repo.js:148"]
 line = "`<span class=\"rphint dim\">Chosen by the token you give it, on its card in <a href=\"/\">the current cockpit</a>.</span>`);"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:305"]
+["src/web/next/repo.js:330"]
 line = "async function restartFromRepo(name, btn) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:340"]
+["src/web/next/repo.js:370"]
 line = "async function newBoxFromRepo(id) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 

@@ -41,7 +41,7 @@ not a backup: there is no designing for a lost machine (DECISIONS.md, "Already s
   faster." Then the line "Never sent: tokens and logins. On mac-studio the repo uses the identity
   you choose there."
 - **What is not moved**, said before you press: Docker containers and volumes of the repo's boxes,
-  named, as `migrate send` names them today (`src/volume/send.rs:608`).
+  named, as `migrate send` names them today (`src/volume/send.rs:638`).
 - **A warning when work is in flight**: "2 agents are mid-turn and 1 heavy job is running. They are
   stopped at step 1. Wait for them, or move now and lose the turn in progress."
 - **What happens**, five steps on the right, each ticked as it is done: stop the boxes here; copy to
@@ -77,7 +77,7 @@ anything, so no box can start in between; every start refuses an archived repo's
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
 (`src/repos/list.rs:512`).
 
-A move adds one field beside the flag (`src/repos/record.rs:110`): where the repo went and when,
+A move adds one field beside the flag (`src/repos/record.rs:121`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
 the target confirms, it reads "moved to mac-studio", and **Unarchive** gives way to **Bring it back
 here**. That replaces the per-repo "moved-out" mark the pool design proposed
@@ -86,9 +86,9 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:711`). Its
-units already fall along repo lines: one per repo directory (`src/volume/send.rs:222`), one per
-box (`src/volume/send.rs:240`), and the transcripts of each box (`src/volume/send.rs:196`). A repo's
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:741`). Its
+units already fall along repo lines: one per repo directory (`src/volume/send.rs:252`), one per
+box (`src/volume/send.rs:270`), and the transcripts of each box (`src/volume/send.rs:217`). A repo's
 send takes:
 
 - `repos/<id>`, the mirror, the store, the shared folder, and a machine-only repo's master copy,
@@ -106,7 +106,7 @@ state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs:122`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
-refuses the whole send, as today (`src/volume/send.rs:760`). Placement records are not carried
+refuses the whole send, as today (`src/volume/send.rs:790`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
 
@@ -135,7 +135,7 @@ where things land:
   paths. The local volume move rewrites it this way (`src/volume.rs:703`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
-  chosen as adding a repo chooses one (`src/gitgate/identities.rs:678`), asked only when two
+  chosen as adding a repo chooses one (`src/gitgate/identities.rs:703`), asked only when two
   reach it, and the connection is matched by gateway.
 
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
