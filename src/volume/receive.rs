@@ -20,19 +20,52 @@ use std::path::{Path, PathBuf};
 const WORK_DIR: &str = ".skein-receive";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-struct Done {
-    index: u64,
-    name: String,
-    sha256: String,
+pub(super) struct Done {
+    pub index: u64,
+    pub name: String,
+    pub sha256: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug)]
-struct Receipt {
-    bundle: String,
-    done: Vec<Done>,
+pub(super) struct Receipt {
+    pub bundle: String,
+    pub done: Vec<Done>,
     /// The unit being moved into place, so a crash there can finish it on the next run.
-    publishing: Option<u64>,
-    complete: bool,
+    pub publishing: Option<u64>,
+    pub complete: bool,
+}
+
+/// Where a unit is staged and where it lands: an empty directory for the whole skein's receive,
+/// and a running skein's own home and fleet root for one repo's import (`super::repo`).
+pub(super) trait Landing {
+    /// The directory unit `name` is extracted into. Cleared before and after.
+    fn stage(&self, name: &str) -> PathBuf;
+    /// Where the staged top-level directory `top` (`fleet` or `home`) is merged into, or `None`
+    /// when nothing of this bundle may land there.
+    fn root(&self, top: &str) -> Option<PathBuf>;
+    /// Refuse a staged unit before anything of it is placed. Every unit is admitted by default.
+    fn admit(&self, _name: &str, _stage: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    /// Write the receipt where the next run finds it.
+    fn save(&self, receipt: &Receipt) -> Result<(), String>;
+}
+
+/// The whole skein's receive: everything lands in the one directory it was given.
+struct Restore<'a> {
+    into: &'a Path,
+}
+
+impl Landing for Restore<'_> {
+    fn stage(&self, _name: &str) -> PathBuf {
+        self.into.join(WORK_DIR).join("stage")
+    }
+    fn root(&self, top: &str) -> Option<PathBuf> {
+        Some(self.into.join(top))
+    }
+    fn save(&self, receipt: &Receipt) -> Result<(), String> {
+        save_receipt(self.into, receipt)
+    }
 }
 
 fn receipt_path(into: &Path) -> PathBuf {
@@ -40,7 +73,12 @@ fn receipt_path(into: &Path) -> PathBuf {
 }
 
 fn save_receipt(into: &Path, receipt: &Receipt) -> Result<(), String> {
-    let path = receipt_path(into);
+    write_receipt(&receipt_path(into), receipt)
+}
+
+/// Write a receipt beside itself and rename it into place, so a crash leaves the old one whole.
+pub(super) fn write_receipt(path: &Path, receipt: &Receipt) -> Result<(), String> {
+    let path = path.to_path_buf();
     let next = path.with_extension("json.next");
     let text = serde_json::to_vec(receipt).map_err(|e| e.to_string())?;
     fs::write(&next, text).map_err(|e| format!("writing {}: {e}", next.display()))?;
@@ -122,7 +160,7 @@ fn open_target(into: &Path, bundle: &str) -> Result<Receipt, String> {
 
 /// Move a staged tree into the target. `again` allows replacing what an interrupted publish of
 /// this same unit already moved.
-fn merge(from: &Path, to: &Path, again: bool) -> Result<(), String> {
+pub(super) fn merge(from: &Path, to: &Path, again: bool) -> Result<(), String> {
     let from_meta =
         fs::symlink_metadata(from).map_err(|e| format!("reading {}: {e}", from.display()))?;
     let to_meta = match fs::symlink_metadata(to) {
@@ -156,10 +194,20 @@ fn merge(from: &Path, to: &Path, again: bool) -> Result<(), String> {
     ))
 }
 
-fn apply_dirs(into: &Path, mut dirs: Vec<DirMeta>) -> Result<(), String> {
+fn apply_dirs(landing: &dyn Landing, mut dirs: Vec<DirMeta>) -> Result<(), String> {
     dirs.sort_by_key(|dir| std::cmp::Reverse(dir.path.components().count()));
     for dir in dirs {
-        let path = into.join(&dir.path);
+        let mut parts = dir.path.components();
+        let top = parts
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned());
+        let Some(root) = top.as_deref().and_then(|top| landing.root(top)) else {
+            return Err(format!(
+                "{} lands nowhere this restore writes",
+                dir.path.display()
+            ));
+        };
+        let path = root.join(parts.as_path());
         if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
             return Err(format!("{} is no longer a directory", path.display()));
         }
@@ -170,7 +218,7 @@ fn apply_dirs(into: &Path, mut dirs: Vec<DirMeta>) -> Result<(), String> {
     Ok(())
 }
 
-fn clear_stage(stage: &Path) -> Result<(), String> {
+pub(super) fn clear_stage(stage: &Path) -> Result<(), String> {
     match fs::remove_dir_all(stage) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -181,15 +229,15 @@ fn clear_stage(stage: &Path) -> Result<(), String> {
 /// Take one unit from the bundle into the target.
 fn take_unit<R: Read + Seek>(
     reader: &mut BundleReader<R>,
-    into: &Path,
+    landing: &dyn Landing,
     index: u64,
     name: &str,
     what: &str,
     receipt: &mut Receipt,
 ) -> Result<Trailer, Stop> {
-    let stage = into.join(WORK_DIR).join("stage");
+    let stage = landing.stage(name);
     clear_stage(&stage).map_err(Stop::Bad)?;
-    fs::create_dir(&stage).map_err(|e| Stop::Bad(format!("preparing the stage: {e}")))?;
+    fs::create_dir_all(&stage).map_err(|e| Stop::Bad(format!("preparing the stage: {e}")))?;
     let mut data = reader.unit(what);
     let extracted = extract(&mut data, &stage, what);
     let (entries, dirs) = match extracted {
@@ -206,16 +254,23 @@ fn take_unit<R: Read + Seek>(
             return Err(stop);
         }
     };
+    if let Err(why) = landing.admit(name, &stage) {
+        let _ = clear_stage(&stage);
+        return Err(Stop::Bad(why));
+    }
     let again = receipt.publishing == Some(index);
     receipt.publishing = Some(index);
-    save_receipt(into, receipt).map_err(Stop::Bad)?;
+    landing.save(receipt).map_err(Stop::Bad)?;
     for top in ["fleet", "home"] {
         let staged = stage.join(top);
         if fs::symlink_metadata(&staged).is_ok() {
-            merge(&staged, &into.join(top), again).map_err(Stop::Bad)?;
+            let root = landing.root(top).ok_or_else(|| {
+                Stop::Bad(format!("{what} holds {top}/, which nothing here takes"))
+            })?;
+            merge(&staged, &root, again).map_err(Stop::Bad)?;
         }
     }
-    apply_dirs(into, dirs).map_err(Stop::Bad)?;
+    apply_dirs(landing, dirs).map_err(Stop::Bad)?;
     clear_stage(&stage).map_err(Stop::Bad)?;
     receipt.publishing = None;
     receipt.done.push(Done {
@@ -223,24 +278,27 @@ fn take_unit<R: Read + Seek>(
         name: name.to_string(),
         sha256: trailer.sha256.clone(),
     });
-    save_receipt(into, receipt).map_err(Stop::Bad)?;
+    landing.save(receipt).map_err(Stop::Bad)?;
     Ok(trailer)
 }
 
-fn parse<T: serde::de::DeserializeOwned>(payload: &[u8], what: &str) -> Result<T, Stop> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(payload: &[u8], what: &str) -> Result<T, Stop> {
     serde_json::from_slice(payload).map_err(|_| Stop::Bad(format!("{what} cannot be read")))
 }
 
-struct Outcome {
-    taken: usize,
-    skipped: usize,
-    closing: Closing,
+pub(super) struct Outcome {
+    pub taken: usize,
+    pub skipped: usize,
+    pub closing: Closing,
 }
 
-fn walk_units<R: Read + Seek>(
+/// Take every unit of the bundle in order, stepping over those the receipt holds, then check the
+/// closing manifest against them. The one unit loop both the whole skein's receive and a repo's
+/// import run.
+pub(super) fn walk_units<R: Read + Seek>(
     reader: &mut BundleReader<R>,
     manifest: &Manifest,
-    into: &Path,
+    landing: &dyn Landing,
     receipt: &mut Receipt,
     finished: &mut usize,
 ) -> Result<Outcome, Stop> {
@@ -265,7 +323,7 @@ fn walk_units<R: Read + Seek>(
             skipped += 1;
             trailer
         } else {
-            let trailer = take_unit(reader, into, index, &line.name, &what, receipt)?;
+            let trailer = take_unit(reader, landing, index, &line.name, &what, receipt)?;
             taken += 1;
             trailer
         };
@@ -322,6 +380,13 @@ pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
         .frame(KIND_MANIFEST, "the manifest")
         .map_err(flatten)?;
     let manifest: Manifest = parse(&payload, "the manifest").map_err(flatten)?;
+    if let Some(repo) = &manifest.repo {
+        return Err(format!(
+            "{file} holds one repo, {}, not a whole skein, so nothing was restored. Import it into \
+             a running skein with `skein receive-repo {file}`.",
+            plain(&repo.row.id)
+        ));
+    }
     if manifest.format != FORMAT {
         return Err(format!(
             "{file}: its manifest says format {} and this skein reads format {FORMAT}. Nothing \
@@ -361,7 +426,13 @@ pub fn migrate_receive(file: &str, into: &str) -> Result<String, String> {
 
     let total = manifest.units.len();
     let mut finished = 0;
-    match walk_units(&mut reader, &manifest, into, &mut receipt, &mut finished) {
+    match walk_units(
+        &mut reader,
+        &manifest,
+        &Restore { into },
+        &mut receipt,
+        &mut finished,
+    ) {
         Ok(outcome) => {
             receipt.complete = true;
             save_receipt(into, &receipt)?;

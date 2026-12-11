@@ -348,6 +348,8 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("migrate_plan", &[BWRAP, GIT]),
     ("migrate_rehearsal", &[BWRAP, GIT]),
     ("mail_provenance", &[JQ, FLOCK, GIT]),
+    // A moved box's checkout is a real repository with a worktree (SKEIN-1746, SKEIN-1747).
+    ("move_repo", &[GIT]),
     // The launcher's package-request leg shells out through `jq` to file the request; a machine
     // without it skips both tests that drive that leg.
     ("plugin_tools", &[JQ]),

@@ -6,8 +6,8 @@
 
 use super::bundle::{
     entry_cost, hex, write_body, write_entry_header, write_frame, Closing, DockerNote, EntryKind,
-    LeftOut, Manifest, UnitHead, UnitLine, UnitWriter, FORMAT, KIND_END, KIND_MANIFEST, KIND_UNIT,
-    MAGIC,
+    LeftOut, Manifest, RepoNote, UnitHead, UnitLine, UnitWriter, FORMAT, KIND_END, KIND_MANIFEST,
+    KIND_UNIT, MAGIC,
 };
 use super::plan::{
     declared_output, docker_names, holds_git_history, ignored_by_own_git, never_moves, plain,
@@ -62,20 +62,20 @@ pub struct SendOptions {
     pub skip_unreadable: bool,
 }
 
-struct Root {
-    source: PathBuf,
-    tar: Vec<u8>,
+pub(super) struct Root {
+    pub source: PathBuf,
+    pub tar: Vec<u8>,
 }
 
-struct Unit {
-    name: String,
-    roots: Vec<Root>,
-    caches: HashSet<PathBuf>,
-    build: HashSet<PathBuf>,
+pub(super) struct Unit {
+    pub name: String,
+    pub roots: Vec<Root>,
+    pub caches: HashSet<PathBuf>,
+    pub build: HashSet<PathBuf>,
 }
 
 impl Unit {
-    fn new(name: String) -> Unit {
+    pub(super) fn new(name: String) -> Unit {
         Unit {
             name,
             roots: Vec::new(),
@@ -85,14 +85,14 @@ impl Unit {
     }
 }
 
-fn tar_path(prefix: &str, rest: &OsStr) -> Vec<u8> {
+pub(super) fn tar_path(prefix: &str, rest: &OsStr) -> Vec<u8> {
     let mut path = prefix.as_bytes().to_vec();
     path.push(b'/');
     path.extend_from_slice(rest.as_bytes());
     path
 }
 
-fn sorted_names(dir: &Path) -> Result<Vec<std::ffi::OsString>, String> {
+pub(super) fn sorted_names(dir: &Path) -> Result<Vec<std::ffi::OsString>, String> {
     let listing = match fs::read_dir(dir) {
         Ok(listing) => listing,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -110,12 +110,12 @@ fn sorted_names(dir: &Path) -> Result<Vec<std::ffi::OsString>, String> {
     Ok(names)
 }
 
-fn real_dir(path: &Path) -> bool {
+pub(super) fn real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// The named tool caches of one box, as absolute paths reached through no link.
-fn box_caches(box_dir: &Path) -> HashSet<PathBuf> {
+pub(super) fn box_caches(box_dir: &Path) -> HashSet<PathBuf> {
     tool_caches()
         .filter(|rel| stays_inside(box_dir, Path::new(rel)))
         .map(|rel| box_dir.join(rel))
@@ -124,7 +124,7 @@ fn box_caches(box_dir: &Path) -> HashSet<PathBuf> {
 }
 
 /// Git-ignored build directories of one checkout. Asks the box's git inside the sandbox.
-fn box_build_output(tree: &Path, left: &mut LeftOut) -> HashSet<PathBuf> {
+pub(super) fn box_build_output(tree: &Path, left: &mut LeftOut) -> HashSet<PathBuf> {
     let ignored = match ignored_by_own_git(tree) {
         Ok(ignored) => ignored,
         Err(why) => {
@@ -599,7 +599,7 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 
-fn check_destination(file: &Path) -> Result<PathBuf, String> {
+pub(super) fn check_destination(file: &Path) -> Result<PathBuf, String> {
     if fs::symlink_metadata(file).is_ok() {
         return Err(format!(
             "{} already exists, and a backup never overwrites a file. Name a new one.",
@@ -681,7 +681,7 @@ pub(super) fn docker_text(docker: &DockerNote) -> String {
     text
 }
 
-fn listed(items: &[String]) -> String {
+pub(super) fn listed(items: &[String]) -> String {
     const SHOWN: usize = 5;
     let mut text = items
         .iter()
@@ -728,7 +728,7 @@ pub(super) fn left_out_text(left: &LeftOut) -> String {
     text
 }
 
-fn created_stamp() -> String {
+pub(super) fn created_stamp() -> String {
     let mut seed = Sha256::new();
     let now = chrono::Utc::now();
     seed.update(now.to_rfc3339().as_bytes());
@@ -737,39 +737,31 @@ fn created_stamp() -> String {
     format!("{} {tag}", now.to_rfc3339())
 }
 
-/// Back the whole skein up to `file`, which must not exist yet.
-pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {
-    if let Some(moved) = moved_to() {
-        return Err(format!(
-            "this installation was moved to {moved}, so what is here is the old copy. Set \
-             SKEIN_HOME to it and run this again. Nothing was written."
-        ));
-    }
-    if migrating_path(&skein_home()).exists() {
-        return Err(format!(
-            "{} holds a half-finished move, so it is not a whole installation. Nothing was \
-             written.",
-            skein_home().display()
-        ));
-    }
-    let target = check_destination(Path::new(file))?;
-    let parent = target.parent().unwrap_or(Path::new("/")).to_path_buf();
+/// What [`write_bundle`] wrote: the space line, the file's size and its closing manifest.
+pub(super) struct Written {
+    pub space: String,
+    pub written: u64,
+    pub closing: Closing,
+}
 
-    let mut planned = LeftOut::default();
-    let units = plan_units(options, &mut planned)?;
-    if units.is_empty() {
-        return Err(format!(
-            "found nothing to back up in {} or {}. Nothing was written.",
-            skein_home().display(),
-            fleet_root()
-        ));
-    }
+/// Scan `units`, refuse what a bundle never carries, and write them to `target`, which
+/// [`check_destination`] has cleared. Shared by the whole skein's send and one repo's
+/// (`super::repo`), so the two refuse the same things and write the same format.
+pub(super) fn write_bundle(
+    target: &Path,
+    units: &[Unit],
+    planned: LeftOut,
+    skip_unreadable: bool,
+    docker: DockerNote,
+    repo: Option<RepoNote>,
+) -> Result<Written, String> {
+    let parent = target.parent().unwrap_or(Path::new("/")).to_path_buf();
     let mut scanned = planned.clone();
     let mut secrets = HashSet::new();
     let mut lines = Vec::new();
     let mut url_credentials = Vec::new();
     let mut need = 1024 * 1024u64;
-    for unit in &units {
+    for unit in units {
         let mut scan = Scan::default();
         Walk {
             unit,
@@ -795,7 +787,7 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
             listed(&url_credentials)
         ));
     }
-    if !scanned.unreadable.is_empty() && !options.skip_unreadable {
+    if !scanned.unreadable.is_empty() && !skip_unreadable {
         return Err(format!(
             "{} item(s) cannot be read by this user: {}. Run this as root, or pass \
              --skip-unreadable to leave them out and have them named. Nothing was written.",
@@ -809,7 +801,6 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
         shares_fleet_disk(&parent),
     )?;
 
-    let docker = docker_note();
     let manifest = Manifest {
         format: FORMAT,
         volume_schema: schema_of(&skein_home()).unwrap_or(SCHEMA),
@@ -819,14 +810,15 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
         created: created_stamp(),
         encrypted: false,
         units: lines,
-        docker: docker.clone(),
+        docker,
+        repo,
     };
 
     let created = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&target)
+        .open(target)
         .map_err(|e| format!("creating {}: {e}", target.display()))?;
     let mut out = BufWriter::with_capacity(1 << 20, created);
     let cut = |e: std::io::Error| {
@@ -881,14 +873,58 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
     }
     let closing = Closing {
         units: finished,
-        left_out: left.clone(),
+        left_out: left,
     };
     let payload = serde_json::to_vec(&closing).map_err(|e| e.to_string())?;
     write_frame(&mut out, KIND_END, &payload).map_err(cut)?;
     let file = out.into_inner().map_err(|e| cut(e.into_error()))?;
     file.sync_all().map_err(cut)?;
-
     let written = file.metadata().map_or(0, |m| m.len());
+    Ok(Written {
+        space,
+        written,
+        closing,
+    })
+}
+
+/// Back the whole skein up to `file`, which must not exist yet.
+pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {
+    if let Some(moved) = moved_to() {
+        return Err(format!(
+            "this installation was moved to {moved}, so what is here is the old copy. Set \
+             SKEIN_HOME to it and run this again. Nothing was written."
+        ));
+    }
+    if migrating_path(&skein_home()).exists() {
+        return Err(format!(
+            "{} holds a half-finished move, so it is not a whole installation. Nothing was \
+             written.",
+            skein_home().display()
+        ));
+    }
+    let target = check_destination(Path::new(file))?;
+    let mut planned = LeftOut::default();
+    let units = plan_units(options, &mut planned)?;
+    if units.is_empty() {
+        return Err(format!(
+            "found nothing to back up in {} or {}. Nothing was written.",
+            skein_home().display(),
+            fleet_root()
+        ));
+    }
+    let docker = docker_note();
+    let Written {
+        space,
+        written,
+        closing,
+    } = write_bundle(
+        &target,
+        &units,
+        planned,
+        options.skip_unreadable,
+        docker.clone(),
+        None,
+    )?;
     let entries: u64 = closing.units.iter().map(|u| u.files).sum();
     Ok(format!(
         "Backed up to {}\n{space}\nWritten: {}, {} unit(s), {entries} entries, each unit checked \
@@ -901,7 +937,7 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
         human(written.div_ceil(1024)),
         closing.units.len(),
         docker_text(&docker),
-        left_out_text(&left),
+        left_out_text(&closing.left_out),
         target.display(),
     ))
 }
