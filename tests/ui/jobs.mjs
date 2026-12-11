@@ -1,12 +1,23 @@
-// The heavy-jobs list, and the owner's Stop on a waiting job and on a running one, against the real
-// server's queue and the shipped wrapper (SKEIN-1422).
+// The heavy jobs on /next's Fleet page, and the owner's Stop on a running job and Cancel on a
+// waiting one, against the real server's queue and the shipped wrapper (SKEIN-1422, moved to /next
+// by SKEIN-1732).
 //
-// Two boxes each run `skein-job run` as an agent would: `web-main`'s job asks for every core, is
-// granted them and runs a `sleep`; `api-main`'s, filed after it, waits for a core. `/#jobs` opens
-// the list with both rows and the pool. Stop on the waiting row takes it out of the queue, and its
-// wrapper says the owner stopped it and exits 137 without running its command. Stop on the running
-// row kills its command, and its wrapper says the same and exits 137. `/#jobs-web-main` opens the
-// list narrowed to that box.
+// Two boxes each run `skein-job run` as an agent would: `web-main`'s job is granted a core and runs
+// a `sleep`; `api-main`'s, filed after it and asking for every core, waits. The Fleet page lists
+// one under Running and one under Waiting. Cancel on the waiting line takes it out of the queue,
+// and its wrapper says the owner stopped it and exits 137 without running its command. Stop on the
+// running line kills its command, and its wrapper says the same and exits 137.
+//
+// **Why this is not part of `next-fleet.mjs`, which the swap design says to merge it with.** That
+// suite fakes `/api/fleet/jobs` in the browser, because what it holds is what the page draws from
+// an answer; its Stop check holds only that the press posts the right job. This one holds the other
+// half, which no faked answer can: the press reaching the queue, the queue reading the stop, and
+// what the agent's wrapper then says and how it exits. Merged, either the faked answer would hide
+// the real queue or the real queue would make next-fleet's drawn states unfakeable.
+//
+// What the current cockpit had and /next's Fleet page does not, so it is not checked here: the
+// pool line, the average-over pick (SKEIN-1473), and `/#jobs-<box>` opening the list narrowed to
+// one box.
 //
 //   node tests/ui/jobs.mjs
 import { chromium } from "playwright";
@@ -88,35 +99,33 @@ try {
   const waiting = job("api-main", 4096, ["touch", ran]);
   jobs.push(waiting);
   const pid = Number(fs.readFileSync(said, "utf8").trim());
-  await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  await page.goto(`http://127.0.0.1:${door.port}/#jobs`, { waitUntil: "domcontentloaded" });
-  const panel = page.locator("#jobs");
-  const rows = panel.locator(".jb-row");
-  // **What would make this fail:** `/#jobs` not opening the list, the list not reading the tick's
-  // `fleet.json`, or one box's job left out.
-  check("/#jobs opens the list, with web-main's job running and api-main's waiting",
-    await until(async () => (await panel.isVisible()) && (await rows.count()) === 2
-      && (await panel.locator('.jb-row[data-state="waiting"]').count()) === 1), true);
-  const waitRow = panel.locator('.jb-row[data-state="waiting"]');
-  const runRow = panel.locator('.jb-row[data-state="running"]');
-  check("the waiting row names its box and says why it waits", {
-    box: (await waitRow.locator(".sq-meta b").first().textContent()).trim(),
-    why: /^waiting for \d+ cores \(\d+ free\)$/.test((await waitRow.locator(".jb-why").textContent()).trim()),
-    cmd: (await waitRow.locator(".jb-cmd").textContent()).trim(),
-  }, { box: "api-main", why: true, cmd: "touch it-ran" });
-  check("the running row says its cores and how long it has run",
-    /^\d+ cores? · .*running \d+[smh]$/.test((await runRow.locator(".jb-fig").textContent()).trim()), true);
-  check("the pool is shown, with the running job's one core granted",
-    /^\d+ cores · 1 granted · \d+ free( · machine busy \d+\.\d( \([^)]*\))?)?$/.test((await panel.locator(".jb-pool").textContent()).trim()), true);
-  // The figures are averaged over the span the owner picks, and the pick starts on now (SKEIN-1473).
-  check("the average-over pick is on the page and starts on now",
-    await page.locator("#jobs-over select").inputValue().catch(() => ""), "now");
+  await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  // This fixture has no repo, so first run opens its walk once the boxes are read (`frAfterBoxes`);
+  // wait for that, then open the Fleet page as a person would.
+  await page.waitForFunction(() => FR.opened, null, { timeout: 15000 });
+  await page.locator("#nav-fleet").click();
+  const list = page.locator("#fleetlist .fjobs");
+  const lineOf = box => list.locator(`.fjob[data-job^="${box}/"]`);
+  const waitLine = lineOf("api-main");
+  const runLine = lineOf("web-main");
+  // **What would make this fail:** the page not reading `/api/fleet/jobs` while on the Fleet page,
+  // the list not reading the tick's `fleet.json`, or one box's job left out.
+  check("the Fleet page lists web-main's job running and api-main's waiting",
+    await until(async () => (await runLine.locator("button[data-stop]", { hasText: "Stop" }).count()) === 1
+      && (await waitLine.locator("button[data-stop]", { hasText: "Cancel" }).count()) === 1), true);
+  check("the waiting line names its box and its command, and says how long it has waited", {
+    where: (await waitLine.locator(".fwhere").textContent()).trim(),
+    cmd: (await waitLine.locator(".fcmd").getAttribute("title")),
+    waited: / · waiting \d+(s| min)$/.test((await waitLine.locator(".fjl").textContent()).trim()),
+  }, { where: "api-main", cmd: "touch it-ran", waited: true });
+  check("the running line says its granted cores and how long it has run",
+    /^\d+ cores? granted\b.* · \d+(s| min)$/.test((await runLine.locator(".fjl").textContent()).trim()), true);
 
   // **What would make this fail:** the press not reaching the stop route, the queue not reading
   // the owner's stop, or the wrapper not reading `stopped` in its view.
-  await waitRow.locator("button[data-stop]").click();
-  check("Stop on the waiting row takes it off the list",
-    await until(async () => (await panel.locator('.jb-row[data-state="waiting"]').count()) === 0), true);
+  await waitLine.locator("button[data-stop]").click();
+  check("Cancel on the waiting line takes it off the list",
+    await until(async () => (await waitLine.locator("button[data-stop]").count()) === 0), true);
   await until(async () => waiting.code !== undefined);
   check("the waiting job's wrapper says the owner stopped it, exits 137, and never ran its command", {
     code: waiting.code, said: waiting.err.includes(`${STOPPED}; the command did not run`), ran: fs.existsSync(ran),
@@ -126,23 +135,18 @@ try {
   // wrapper too (it then ends by a signal and says nothing), or the wrapper not looking for the
   // owner's mark after its command was killed.
   check("the running job's command is alive before the stop", alive(pid), true);
-  await runRow.locator("button[data-stop]").click();
-  check("Stop on the running row takes it off the list",
-    await until(async () => (await rows.count()) === 0), true);
+  await runLine.locator("button[data-stop]").click();
+  check("Stop on the running line takes it off the list",
+    await until(async () => (await runLine.locator("button[data-stop]").count()) === 0), true);
   await until(async () => running.code !== undefined || running.signal !== undefined);
   check("the running job's wrapper says the owner stopped it and exits 137", {
     code: running.code, signal: running.signal ?? null, said: running.err.includes(`${STOPPED}; its processes were killed`),
   }, { code: 137, signal: null, said: true });
   check("its command is gone", await until(async () => !alive(pid), 5000), true);
-  check("the empty list says how a box queues work",
-    (await panel.locator(".note").first().textContent()).includes("skein-job run"), true);
-
-  // **What would make this fail:** `#jobs-<box>` not read as that box, or the list not narrowed.
-  await page.locator("#jobs .x").click();
-  await page.goto(`http://127.0.0.1:${door.port}/#jobs-web-main`, { waitUntil: "domcontentloaded" });
-  check("/#jobs-web-main opens the list narrowed to that box",
-    await until(async () => (await panel.isVisible())
-      && ((await panel.locator(".jb-scope").textContent().catch(() => "")) || "").startsWith("web-main's jobs only")), true);
+  check("with nothing left running or waiting, the list says so and how a box queues work", {
+    none: (await list.locator(".note", { hasText: /^Nothing (running|waiting)\.$/ }).count()),
+    how: (await list.locator(".note", { hasText: "skein-job run" }).count()),
+  }, { none: 2, how: 1 });
 
   sayBlips();
   check("the page raised no errors", errors, []);
