@@ -241,7 +241,7 @@ mod tests {
             "-L",
             &format!("127.0.0.1:{port}:127.0.0.1:7879"),
             "--",
-            "agent@mini-01.lan",
+            "agent@mini-01.example.net",
         ]
         .iter()
         .map(|a| a.to_string())
@@ -261,7 +261,7 @@ mod tests {
 
         fake_ssh(
             &dir,
-            "echo 'agent@mini-01.lan: Permission denied (publickey).' >&2\nexit 255",
+            "echo 'agent@mini-01.example.net: Permission denied (publickey).' >&2\nexit 255",
         );
         let refused = keep(41901, argv(41901)).unwrap_err();
         assert!(

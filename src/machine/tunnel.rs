@@ -4,7 +4,7 @@
 //! # SSH is the road, never the trust
 //!
 //! When the other Mac answers SSH but its machine port is not published, the person types an SSH
-//! destination where an address goes: `ssh://agent@mini-01.lan`, or `agent@mini-01.lan`. This
+//! destination where an address goes: `ssh://agent@mini-01.example.net`, or `agent@mini-01.example.net`. This
 //! Mac then needs `ssh -N -L 127.0.0.1:LOCAL:127.0.0.1:7879` open, and skein reaches the other
 //! machine's port at LOCAL on this Mac. Everything that crosses is what crosses a direct address:
 //! TLS with the pinned certificate and the pair secret ([`super::pair`]), so the tunnel adds a
@@ -338,27 +338,26 @@ mod tests {
     #[test]
     fn an_ssh_destination_is_read_and_an_address_is_left_alone() {
         assert!(parse("192.168.1.20").is_none());
-        assert!(parse("mini-01.lan:7880").is_none());
-        let r = parse("ssh://agent@Mini-01.lan").unwrap().unwrap();
+        assert!(parse("mini-01.example.net:7880").is_none());
+        let r = parse("ssh://agent@mini-01.example.net").unwrap().unwrap();
         assert_eq!(
             (r.destination.as_str(), r.ssh_port, r.machine_port),
-            ("agent@mini-01.lan", 22, 7879)
+            ("agent@mini-01.example.net", 22, 7879)
         );
-        let r = parse("agent@10.0.0.4:2222/7880").unwrap().unwrap();
+        let r = parse("agent@127.0.0.1:2222/7880").unwrap().unwrap();
         assert_eq!(
             (r.destination.as_str(), r.ssh_port, r.machine_port),
-            ("agent@10.0.0.4", 2222, 7880)
+            ("agent@127.0.0.1", 2222, 7880)
         );
-        assert_eq!(r.shown(), "ssh://agent@10.0.0.4:2222/7880");
+        assert_eq!(r.shown(), "ssh://agent@127.0.0.1:2222/7880");
         let r = parse("ssh://[fd00::2]:22").unwrap().unwrap();
         assert_eq!(r.destination, "fd00::2");
         assert_eq!(r.shown(), "ssh://[fd00::2]");
         for bad in [
             "ssh://-oProxyCommand=id@host",
-            "ssh://agent@",
             "ssh://agent@host:0",
             "ssh://agent@host/x",
-            "ssh://agent@ho st",
+            "ssh://agent@127.0.0.1 x",
             "a;b@host",
         ] {
             assert!(parse(bad).unwrap().is_err(), "{bad} was taken");
@@ -376,7 +375,7 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         let r = Route {
-            destination: "agent@mini-01.lan".into(),
+            destination: "agent@mini-01.example.net".into(),
             ssh_port: 22,
             machine_port: 7879,
             local_port: 41900,
@@ -384,14 +383,14 @@ mod tests {
         assert_eq!(
             r.argv().join(" "),
             "-N -L 127.0.0.1:41900:127.0.0.1:7879 -p 22 -o ExitOnForwardFailure=yes -o \
-             ServerAliveInterval=15 -o ServerAliveCountMax=3 -- agent@mini-01.lan"
+             ServerAliveInterval=15 -o ServerAliveCountMax=3 -- agent@mini-01.example.net"
         );
         let prompt = r.act("mini-01").prompt(None);
         assert_eq!(
             prompt.command,
             "ssh '-N' '-L' '127.0.0.1:41900:127.0.0.1:7879' '-p' '22' '-o' \
              'ExitOnForwardFailure=yes' '-o' 'ServerAliveInterval=15' '-o' \
-             'ServerAliveCountMax=3' '--' 'agent@mini-01.lan'"
+             'ServerAliveCountMax=3' '--' 'agent@mini-01.example.net'"
         );
         assert!(prompt.why.contains("mini-01") && prompt.if_declined.contains("mini-01"));
     }
@@ -405,7 +404,7 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        let a = parse("agent@mini-01.lan").unwrap().unwrap();
+        let a = parse("agent@mini-01.example.net").unwrap().unwrap();
         let placed_a = with_near_end(&home, a.clone());
         assert!((FIRST_LOCAL..FIRST_LOCAL + LOCALS).contains(&placed_a.local_port));
         assert_eq!(

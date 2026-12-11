@@ -483,12 +483,12 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     let (_max, max) = machine(&max_home, "m3-max", None);
     let port = machine_port(&mini_home);
     let far = port.rsplit(':').next().unwrap().to_string();
-    let typed = format!("ssh://agent@mini-01.lan/{far}");
+    let typed = format!("ssh://agent@mini-01.example.net/{far}");
 
     let (_, offered) = post_json(
         &mini,
         "/api/machine/pair/offer",
-        &serde_json::json!({ "address": "mini-01.lan" }),
+        &serde_json::json!({ "address": "mini-01.example.net" }),
     );
     let code = json_body(&offered)["code"].as_str().unwrap().to_string();
     let ask = serde_json::json!({ "address": typed, "code": code });
@@ -501,7 +501,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     assert!(
         line.starts_with("ssh ")
             && line.contains(&format!("'127.0.0.1:{local}:127.0.0.1:{far}'"))
-            && line.ends_with("'--' 'agent@mini-01.lan'"),
+            && line.ends_with("'--' 'agent@mini-01.example.net'"),
         "{line}"
     );
     assert!(
@@ -649,13 +649,13 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
     let (_, offered) = post_json(
         &mini,
         "/api/machine/pair/offer",
-        &serde_json::json!({ "address": "mini-01.lan" }),
+        &serde_json::json!({ "address": "mini-01.example.net" }),
     );
     let code = json_body(&offered)["code"].as_str().unwrap().to_string();
     let (status, raw) = post_json(
         &max,
         "/api/machine/pair/join",
-        &serde_json::json!({ "address": format!("agent@mini-01.lan/{far}"), "code": code }),
+        &serde_json::json!({ "address": format!("agent@mini-01.example.net/{far}"), "code": code }),
     );
     assert_eq!(status, 200, "{raw}");
     let asked = asked.lock().unwrap().clone();
@@ -666,7 +666,7 @@ fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
     assert_eq!(tunnels.len(), 1, "{asked:?}");
     assert!(
         tunnels[0].contains(&format!(":127.0.0.1:{far}\""))
-            && tunnels[0].contains("\"agent@mini-01.lan\""),
+            && tunnels[0].contains("\"agent@mini-01.example.net\""),
         "{}",
         tunnels[0]
     );

@@ -169,3 +169,15 @@ reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place =
 # cannot be told the crossing changed shape — which is how a terminal ends up attached to the wrong
 # machine.
 reaches = { fleet = 1, health = 2, "warden/doer" = 1, "warden/sightings" = 1 }
+
+[ssh]
+# Not a Source: the road an `http` reach to another of the person's machines may take (SKEIN-1752,
+# docs/designs/jobs-on-another-machine.md, "SSH as a second way to reach a machine"). Only the
+# warden spells it, in `warden/tunnel`, and only after the person approves the line at its
+# terminal: `ssh -o BatchMode=yes -N -L 127.0.0.1:LOCAL:127.0.0.1:REMOTE … -- [user@]host`, with
+# the host's own keys and known_hosts, both ends of the forward on loopback, and the shape checked
+# by `doer::argv_tunnel` so no option that runs a command or opens another way can be added. skein
+# never spawns it: in the sandbox there are no keys to spawn it with, and with no warden the person
+# is given the same line to run. What crosses inside it is the machine port's TLS with the pinned
+# certificate, counted under [http] as `machine`.
+reaches = { "warden/tunnel" = 1 }

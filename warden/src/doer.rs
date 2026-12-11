@@ -1308,7 +1308,7 @@ mod tests {
             "-o",
             "ServerAliveCountMax=3",
             "--",
-            "agent@mini-01.lan",
+            "agent@mini-01.example.net",
         ];
         let with = |at: usize, to: &str| Request {
             args: good

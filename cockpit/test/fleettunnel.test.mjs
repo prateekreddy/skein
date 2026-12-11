@@ -4,7 +4,7 @@ import {
   fleetJoinTunnel, fleetTunnelOpened, fleetTunnelPrompt, fleetTunnelRow, fleetTunnelWaiting,
 } from "../src/fleetset.mjs";
 
-const line = "ssh '-N' '-L' '127.0.0.1:41900:127.0.0.1:7879' '-p' '22' '--' 'agent@mini-01.lan'";
+const line = "ssh '-N' '-L' '127.0.0.1:41900:127.0.0.1:7879' '-p' '22' '--' 'agent@mini-01.example.net'";
 const tunnel = { command: line, why: "mini-01 is reached through SSH", if_declined: "nothing is sent there", warden_said: "the host warden is not answering" };
 
 test("a join that needs a tunnel first carries the line exactly as the server built it", () => {
@@ -32,7 +32,7 @@ test("the page waits for the tunnel until the server says it answers", () => {
 
 test("a paired machine's tunnel says up or down, and down offers the line", () => {
   // Fails if a down tunnel offers no line, an up one offers one, or the name is lost.
-  const down = fleetTunnelRow({ name: "mini-01", address: "ssh://agent@mini-01.lan", up: false, tunnel });
+  const down = fleetTunnelRow({ name: "mini-01", address: "ssh://agent@mini-01.example.net", up: false, tunnel });
   assert.equal(down.tone, "bad");
   assert.match(down.text, /mini-01: the SSH tunnel \(ssh:\/\/agent@mini-01\.lan\) is not up/);
   assert.equal(down.prompt.command, line);

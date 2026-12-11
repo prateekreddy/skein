@@ -597,7 +597,12 @@ depends_on = ["config", "probes"]
 # `secret` and `util` for pairing with another machine (SKEIN-1740, `machine::pair`): each pair
 # secret and the open code are `Secret`s written by the one credential writer, and the HMAC that
 # proves a code is built on `util`'s SHA-256 rather than on a crate.
-depends_on = ["config", "fence", "place", "sbx", "secret", "util"]
+#
+# `warden_client` for a machine reached through SSH (SKEIN-1752, `machine::tunnel`): the tunnel is
+# a privileged host act, so it is `warden_client::Act::Tunnel` put through `perform`, the warden's
+# doer or the person's prompt (docs/decisions/warden-or-prompt.md); and the tunnel listens on the
+# warden's host, so where skein dials it is `Warden::host`.
+depends_on = ["config", "fence", "place", "sbx", "secret", "util", "warden_client"]
 
 [current.mailbox]
 # `fleet` for one path: `box_state`, which is where a box's own inbox lives. §9.5 R10's whole

@@ -2808,7 +2808,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
                 "sandbox": "skein-fleet",
                 "args": ["-N", "-L", forward, "-p", "22", "-o", option, "-o",
                          "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--",
-                         "agent@mini-01.lan"],
+                         "agent@mini-01.example.net"],
             })
             .to_string()
         };
@@ -2829,7 +2829,7 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         let what = saw.what.lock().unwrap().clone();
         assert!(
             what.contains("ssh -o BatchMode=yes -N -L 127.0.0.1:41933:127.0.0.1:7879 -p 22")
-                && what.contains("-- agent@mini-01.lan"),
+                && what.contains("-- agent@mini-01.example.net"),
             "the person was shown something other than the line that runs: {what}"
         );
         let again = ask(&w, "POST", "/v1/tunnel", &good);
