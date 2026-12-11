@@ -1010,17 +1010,39 @@ pub fn give_first_task(name: &str, task: &str) -> Result<(), String> {
     write_atomic(&path, dir, task.as_bytes())
 }
 
-/// Take box `name`'s first task, once: the agent session about to be made opens on it, and no
-/// later one does. Read when the session's shell is built, which is when the first attach after
-/// the create asks for it.
-fn take_first_task(name: &str) -> Option<String> {
+/// Box `name`'s first task, if it has one, **left where it is** (SKEIN-1694). Read when a session's
+/// shell is built, on the host, and that is not when the agent starts: the shell may find no agent
+/// CLI and drop to bash, or the attach may fail before `new-session`. Taken there, a task was gone
+/// before any agent saw it. So the host keeps it, every shell built carries it, and the box decides
+/// in [`first_task_command`] whether it is still to be given. It goes with the box ([`delist_box`]).
+fn pending_first_task(name: &str) -> Option<String> {
     if !valid_name(name) {
         return None;
     }
-    let path = first_task_path(name);
-    let task = fs::read_to_string(&path).ok()?;
-    let _ = fs::remove_file(&path);
+    let task = fs::read_to_string(first_task_path(name)).ok()?;
     Some(task).filter(|t| !t.trim().is_empty())
+}
+
+/// The box-side record that `task` was given to an agent: a file in the box's own home, named for
+/// the task, so a later box of the same name given another task is not taken to have had it.
+fn first_task_marker(task: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(task.as_bytes());
+    let hex: String = hash.finish()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("\"$HOME/.skein-first-task-{hex}\"")
+}
+
+/// The command a session is made with while a first task is pending: `first`, the first-task
+/// start, after writing [`first_task_marker`], when the box has no marker yet; `otherwise` when it
+/// has. The marker is written in the session's own shell, after the attach has found the CLI and
+/// just before the agent is started with the task, the one point that knows the task is being
+/// given, so a first shell that never got there leaves the task for the next.
+fn first_task_command(task: &str, first: &str, otherwise: &str) -> String {
+    let marker = first_task_marker(task);
+    format!("if [ -e {marker} ]; then {otherwise}; else : >{marker}; {first}; fi")
 }
 
 pub(crate) fn agent_attach_argv(
@@ -1087,13 +1109,27 @@ fn agent_session_shell(
     );
     // **A first task is the first session's prompt and no other's** (SKEIN-1675). Substituted
     // after `{box}` and `{plugin}`, so nothing the owner typed is read as either, and shell-quoted,
-    // so it reaches the agent as the words typed. Taken by whichever shell is built first after
-    // the create, which is the one that makes the session: a box just made has none to reattach to.
-    let task = take_first_task(name);
+    // so it reaches the agent as the words typed. Given by whichever session the box first starts
+    // the agent in, which the box records ([`first_task_command`], SKEIN-1694), so a shell that
+    // never started the agent leaves it for the next.
+    let task = pending_first_task(name);
+    let otherwise = crate::runtime::for_box_with(command, name, &plugin);
     let command = match &task {
-        Some(task) => crate::runtime::for_box_with(runtime.interactive_first_task, name, &plugin)
-            .replace("{prompt}", &sh_quote(task)),
-        None => crate::runtime::for_box_with(command, name, &plugin),
+        Some(task) => first_task_command(
+            task,
+            &crate::runtime::for_box_with(runtime.interactive_first_task, name, &plugin)
+                .replace("{prompt}", &sh_quote(task)),
+            &otherwise,
+        ),
+        None => otherwise,
+    };
+    // A box that drops to bash with its first task not yet given says so, and that it is kept.
+    let task_kept = match &task {
+        Some(task) => format!(
+            "[ -e {marker} ] || echo 'skein: the first task this box was given has not reached {agent} yet. It is kept, and {agent} opens on it the next time it starts here.'; ",
+            marker = first_task_marker(task)
+        ),
+        None => String::new(),
     };
     let command = guarded_agent_command(agent, &command);
     // Every `tmux` below is this box's server, socket-qualified because the sandbox is shared: session
@@ -1128,7 +1164,7 @@ fn agent_session_shell(
         ),
     };
     format!(
-        "{setup_wait}{cli_wait}if ! command -v {executable} >/dev/null 2>&1; then echo 'skein: {agent} is not on this box after {AGENT_CLI_WAIT_SECS} s. An install of the agent CLI may be in progress: stop and start the box to try again. If this sandbox has no {agent}, create a {agent} box, or install and authenticate the CLI here to take over.'; {no_cli}; fi; \
+        "{setup_wait}{cli_wait}if ! command -v {executable} >/dev/null 2>&1; then echo 'skein: {agent} is not on this box after {AGENT_CLI_WAIT_SECS} s. An install of the agent CLI may be in progress: stop and start the box to try again. If this sandbox has no {agent}, create a {agent} box, or install and authenticate the CLI here to take over.'; {task_kept}{no_cli}; fi; \
          if ! command -v tmux >/dev/null 2>&1; then echo 'skein: tmux is required for durable sessions but is missing; recreate this box or install tmux'; exit 1; fi; \
          created=0; if ! {tmux} has-session -t {tmux_name} 2>/dev/null; then {instruction}; {tmux} new-session -d -s {tmux_name} {command}; created=1; fi; \
          if [ \"$created\" = 1 ]; then {tmux} set-option -t {tmux_name} @skein-agent-contract {TMUX_AGENT_CONTRACT}; fi; \
@@ -3372,8 +3408,8 @@ mod tests {
     /// Planted and watched to fail it, one at a time: `agent_session_shell` quoting the command
     /// for `new-session` as `{command:?}` again (the substitution runs and the newline arrives as
     /// `\n`); the task put in without `sh_quote` (the shell splits it); `interactive_first_task`
-    /// without its `--` (the task is not after one); and `take_first_task` leaving the file (the
-    /// second session opens on it too).
+    /// without its `--` (the task is not after one); and `first_task_command` not checking its
+    /// marker (the second session opens on it too).
     #[test]
     fn a_first_task_is_the_first_sessions_prompt_as_typed_and_no_later_ones() {
         use std::os::unix::fs::PermissionsExt;
@@ -3472,6 +3508,124 @@ mod tests {
             "the limit is counted in bytes, not characters"
         );
         assert!(first_task_fits(&"é".repeat(FIRST_TASK_MAX_CHARS + 1)).is_err());
+    }
+
+    /// **A first task survives a first session that never started the agent** (SKEIN-1694).
+    ///
+    /// Runs the real shell [`agent_session_shell`] builds three times on one box home, with a stub
+    /// `tmux` that runs the command it is given and a stub `sleep` so the CLI wait is instant:
+    /// first with no `claude` on `PATH` (the shell drops out, as a box whose CLI is missing does),
+    /// then with a stub `claude` that writes down every argv it is started with, then once more.
+    /// The second start opens on the task, exactly once; the third does not.
+    ///
+    /// Planted and watched to fail it, one at a time: `pending_first_task` removing the file as it
+    /// reads it, as it did before (the second start opens idle); the marker written by the
+    /// outer shell before it checks for the CLI (the same); and `task_kept` empty (nothing in the
+    /// box says the task is kept).
+    #[test]
+    fn a_first_task_is_kept_until_an_agent_starts_with_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &*dir);
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let bin = dir.join("bin");
+        let home = dir.join("home");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let script = |path: &Path, body: &str| {
+            fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(
+            &bin.join("tmux"),
+            "case \"$1\" in\n  has-session) exit 1 ;;\n  new-session) sh -c \"$5\" ;;\n  *) exit 0 ;;\nesac",
+        );
+        script(&bin.join("sleep"), "exit 0");
+        let argv = dir.join("claude-argv");
+        let run = |shell: &str| {
+            let out = Command::new("bash")
+                .arg("-c")
+                .arg(shell)
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("HOME", &home)
+                .current_dir(&home)
+                .output()
+                .unwrap();
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        };
+        // Every start of the stub, one argv per line, its arguments NUL-separated.
+        let starts = || -> Vec<Vec<String>> {
+            fs::read(&argv)
+                .unwrap_or_default()
+                .split(|b| *b == b'\n')
+                .filter(|l| !l.is_empty())
+                .map(|l| {
+                    l.split(|b| *b == 0)
+                        .filter(|a| !a.is_empty())
+                        .map(|a| String::from_utf8_lossy(a).into_owned())
+                        .collect()
+                })
+                .collect()
+        };
+        let runtime = resolve_runtime("claude");
+        let shell = || {
+            agent_session_shell(
+                &own_sandbox("thing-x"),
+                "thing-x",
+                runtime,
+                "skein-agent",
+                runtime.interactive_resume,
+                false,
+                OnceCreated::Leave,
+            )
+        };
+        let task = "fix the login bug";
+        give_first_task("thing-x", task).unwrap();
+
+        let said = run(&shell());
+        assert!(
+            said.contains("is not on this box") && starts().is_empty(),
+            "the first shell was meant to find no claude, so this tested nothing: {said}"
+        );
+        assert!(
+            said.contains("has not reached claude yet. It is kept"),
+            "a box whose first task was not given does not say it is kept: {said}"
+        );
+
+        script(
+            &bin.join("claude"),
+            &format!(
+                "printf '%s\\0' \"$@\" >>'{0}'; printf '\\n' >>'{0}'",
+                argv.display()
+            ),
+        );
+        let said = run(&shell());
+        let second = starts();
+        let given = second
+            .iter()
+            .flatten()
+            .filter(|a| a.as_str() == task)
+            .count();
+        assert_eq!(
+            given, 1,
+            "the start after one that never ran the agent did not open on the first task exactly \
+             once. claude was started with {second:?}; the shell said:\n{said}"
+        );
+
+        let said = run(&shell());
+        let third = starts();
+        assert!(
+            third.len() > second.len()
+                && !third[second.len()..].iter().flatten().any(|a| a == task),
+            "a third start opened on the first task again, or never started: {third:?}\n{said}"
+        );
     }
 
     /// **The add dialog's field stops where the server does.**
