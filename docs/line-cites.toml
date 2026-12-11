@@ -101,10 +101,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/answer.rs:223"]
-line = "let page = include_str!(\"web/index.html\");"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["src/apiauth.rs:47"]
 line = "fn token_path() -> std::path::PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
@@ -112,10 +108,6 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 ["src/apiauth.rs:57"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
-
-["src/apiauth.rs:381"]
-line = "let page = include_str!(\"web/index.html\");"
-cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/bin/skein-server.rs:285"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-947 deleted the line along with the ssh_key setting, because skein in the fleet could not load a host key file, so there is no line left to re-point it at. The row stays as the record of what was there."
@@ -750,16 +742,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:862"]
-line = "let page = include_str!(\"web/index.html\");"
-window = "// reason: a row that carries the flag and a page that ignores it look identical from here.\u000blet page = include_str!(\"web/index.html\");\u000bassert!("
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/board.rs:963"]
-line = "let page = include_str!(\"web/index.html\");"
-window = "// the tick — has to go and ask for them.\u000blet page = include_str!(\"web/index.html\");\u000bassert!("
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["src/box-session.sh:131"]
 line = "box_path=\"$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/tools/bin:$HOME/.cargo/bin:$HOME/.skein-bin:$PATH\""
 cited_by = ["docs/threat-model.md"]
@@ -915,42 +897,6 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/cockpit.rs:51"]
 line = "pub const NEXT: &str = include_str!(\"web/next.html\");"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:129"]
-line = "fn the_new_board_reads_the_names_the_server_sends() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:281"]
-line = "fn a_decision_card_shows_a_boxs_words_as_text() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:552"]
-line = "!INDEX.contains(\"fleetPlan.exists\"),"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:775"]
-line = "fn the_workshop_switch_says_what_it_grants() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:837"]
-line = "fn the_setup_surface_writes_the_fields_the_server_reads() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:946"]
-line = "fn the_new_board_listens_and_resizes_in_the_words_the_server_uses() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:965"]
-line = "fn the_new_board_is_one_self_contained_document() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:1183"]
-line = "fn the_first_run_checklist_reads_the_warden_the_server_reports() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["src/cockpit.rs:1405"]
-line = "fn index_html_is_well_formed() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/config.rs:25"]
@@ -1377,10 +1323,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "fn parse_resources(out: &str) -> Option<FleetResources> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resources.rs:500"]
-line = "let page = include_str!(\"../web/index.html\");"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["src/fleet/server.rs:166"]
 line = "return Err(format!(\"invalid session name {session:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
@@ -1595,10 +1537,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "assert!(HealthCheck::unknown(\"x\").fix.is_empty());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/check.rs:226"]
-line = "let page = include_str!(\"../web/index.html\");"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["src/health/disk.rs:60"]
 line = "return HealthCheck::unknown(format!("
 window = "let Some(r) = crate::fleet::fleet_resources() else {\u000breturn HealthCheck::unknown(format!(\u000b\"the sandbox has not answered the disk reading since skein started, and which half \\"
@@ -1655,10 +1593,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "false => HealthCheck::unsatisfied("
 window = "}\u000bfalse => HealthCheck::unsatisfied(\u000bmailbox_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
-
-["src/health/report.rs:1486"]
-line = "let page = include_str!(\"../web/index.html\");"
-cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/health/sandbox.rs:24"]
 line = "(Some(boxes), true) => HealthCheck::unknown(format!("
@@ -1941,10 +1875,6 @@ cited_by = ["docs/citations.toml"]
 ["src/stream.rs:243"]
 line = "pub fn pty_freed() {"
 cited_by = ["docs/recovery-survey.md"]
-
-["src/stream.rs:567"]
-line = "let page = include_str!(\"web/index.html\");"
-cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/testutil.rs:11"]
 line = "use crate::place::{record_place, PlaceRecord};"
@@ -2864,20 +2794,6 @@ cited_by = ["docs/env-lock.toml"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/page_scripts.rs:136"]
-line = "for page in [\"src/web/index.html\", \"src/web/v2.html\"] {"
-window = "\u000bfor page in [\"src/web/index.html\", \"src/web/v2.html\"] {\u000blet html ="
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["tests/page_scripts.rs:190"]
-line = "for page in [\"src/web/index.html\", \"src/web/v2.html\"] {"
-window = "\u000bfor page in [\"src/web/index.html\", \"src/web/v2.html\"] {\u000blet html ="
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["tests/page_scripts.rs:305"]
-line = "std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src/web/index.html\"),"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["tests/parity_numbers.rs:98"]
 line = "let index = read(\"src/web/index.html\");"
 cited_by = ["docs/designs/cockpit-swap.md"]
@@ -2892,10 +2808,6 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["tests/ui/fence.mjs:84"]
 line = "for (const where of [\"/\", \"/v2\"]) {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["tests/ui/lift.mjs:59"]
-line = "export const page = readFileSync(join(root, \"src\", \"web\", \"index.html\"), \"utf8\");"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/ui/updatepane.mjs:180"]

@@ -165,14 +165,13 @@ outputs and `--check` is a gate.
   bundle. Repointed at `next.html`, fields only the old page read (PR rows, the screen badge's)
   fail until they are removed from the payload [U, run it].
 
-**Other readers of the old page**, each repointed or deleted with its feature: the tests in
-`src/cockpit.rs` (tests at `src/cockpit.rs:281`-`src/cockpit.rs:552`, `src/cockpit.rs:775`, `src/cockpit.rs:1183`-`src/cockpit.rs:1405` read `INDEX`; `src/cockpit.rs:129`, `src/cockpit.rs:837`,
-`src/cockpit.rs:946`, `src/cockpit.rs:965` read `V2`); `include_str!` of `index.html` in `src/answer.rs:223`,
-`src/apiauth.rs:381`, `src/board.rs:862` and `src/board.rs:963`, `src/stream.rs:567`,
-`src/health/check.rs:226`, `src/health/report.rs:1486`, `src/fleet/resources.rs:500`;
-`tests/page_scripts.rs:136`, `tests/page_scripts.rs:190`, `tests/page_scripts.rs:305`; `tests/parity_numbers.rs`; `tests/ui/lift.mjs:59`
-(every node suite lifts from `index.html`). Run
-`grep -rln 'web/index.html\|cockpit::INDEX\|web/v2.html' src tests tools cockpit` for the list.
+**Other readers of the old page**, each repointed or deleted with its feature: SKEIN-1731
+repointed the Rust tests that read the page as text (`src/cockpit.rs`, `src/answer.rs`,
+`src/apiauth.rs`, `src/board.rs`, `src/stream.rs`, `src/health/check.rs`, `src/health/report.rs`,
+`src/fleet/resources.rs`, `tests/page_scripts.rs`) to read /next for every kept feature, and left
+the dropped features' tests on `INDEX` for step 4; SKEIN-1732 does the same for the browser suites
+(`tests/ui/lift.mjs`'s `page` and `nextPage`). Run
+`grep -rln 'web/index.html\|cockpit::INDEX\|web/v2.html' src tests tools cockpit` for what is left.
 
 **Pointers.** Server text names old Settings panes: `grep -rn "Settings → " src --include=*.rs
 --include=*.sh` (Git, Repositories, Boxes, Fleet, Diagnostics, Work, Usage, Developer), and
