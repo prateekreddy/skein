@@ -210,9 +210,9 @@ depends_on = ["health", "place", "util"]
 # alternative was a second place that knows where skein keeps credentials.
 #
 # `secret` because the GitHub credential a model call is given is a `Secret` the whole way: it is
-# what `prq::host_token` hands `review`, `review` hands this module, and this module sets on the
-# child's environment. Nothing here reads it — the edge exists so the value cannot have been a
-# printable `String` at any point between the two.
+# what the caller resolves and hands this module, and this module sets on the child's environment.
+# Nothing here reads it — the edge exists so the value cannot have been a printable `String` at any
+# point between the two.
 depends_on = ["config", "fleet", "secret", "signals", "util"]
 
 [current.apiauth]
@@ -267,7 +267,7 @@ depends_on = ["util"]
 # `agentpath` for `doctor`'s `box agent` line — whether the first file named `claude` on a box's
 # PATH is the agent. The edge is here and not in `health` for the same reason `ai` is: it SPAWNS,
 # twice, and the health report is polled every fifteen seconds by every open board.
-depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "prq", "registry", "repos", "runtime", "sandbox", "sbx", "sharedhome", "util", "volume"]
+depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "sharedhome", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -327,7 +327,7 @@ depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fenc
 # `memories` itself still does not depend on `repos`.
 # `boxfile` for the Claude limits route (SKEIN-1631): it reads each box's own status-line file,
 # which the box can write, through `boxfile::Dir` so no link the box planted is followed.
-depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -549,15 +549,15 @@ depends_on = ["secret", "util"]
 # it tells somebody to run (`sbx exec <sandbox> docker system prune -af`). A recipe that cannot be
 # copied is half a recipe, and the alternative — health guessing the name, or printing a
 # placeholder — is worse than the edge.
-# `prq` for the credential deadline check (SKEIN-928). The question — when does each GitHub
-# credential skein holds stop working — has to be asked of the credential that is actually in use,
-# and `prq::credentials` is already the one place that resolves which of four sources that is
-# ($GH_TOKEN, the read token, a stored write PAT, the host's `gh` login). The alternative was for
-# `health` to resolve it a second time, which is the precise shape of SKEIN-547: two answers to one
-# question, agreeing until the day they do not. What crosses the boundary is a reading, never a
-# credential — `health` turns `prq::Life` into the sentence and the recipe, exactly as it already
-# turns `gitgate`'s scope states into the `gitgate` line. The edge adds no cycle: nothing reachable
-# from `prq` depends on `health`.
+# `gitgate` also for the credential deadline check (SKEIN-928). The question — when does each
+# GitHub credential skein holds stop working — has to be asked of the credential that is actually
+# in use, and `gitgate::host` is the one place that resolves which of four sources that is
+# ($GH_TOKEN, the read token, a stored write PAT, the host's `gh` login); it moved there from `prq`
+# when the review queue went (SKEIN-1735). The alternative was for `health` to resolve it a second
+# time, which is the precise shape of SKEIN-547: two answers to one question, agreeing until the day
+# they do not. What crosses the boundary is a reading, never a credential — `health` turns
+# `gitgate::Life` into the sentence and the recipe, exactly as it turns `gitgate`'s scope states
+# into the `gitgate` line.
 # `config` for one number: `Config::stale_build_days`, the age past which a full disk offers
 # compiler output back (SKEIN-974). It is the one figure in this module's disk work that is a
 # judgement rather than a derivation — every other thing `disk_verdict` offers to delete can be
@@ -576,7 +576,7 @@ depends_on = ["secret", "util"]
 # its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
 # reader the board uses, so the check and the row cannot disagree about whether the mod reported.
 # Nothing in `signals` depends on `health`.
-depends_on = ["ai", "board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "prq", "registry", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
+depends_on = ["ai", "board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "registry", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
 
 [current.kit]
 # `repos` and `util` went with local-path repos. `kit` reached for `Repo` to read a checkout
@@ -617,18 +617,11 @@ depends_on = ["config", "util"]
 [current.probes]
 depends_on = ["kit", "registry", "repos", "runtime", "tracking", "util"]
 
-[current.prq]
-# `secret` because the host GitHub credential is one. It is resolved once per process and held in a
-# static for the life of it, which is precisely the value that must not be a `String`: a
-# `Mutex<Option<(GhToken, Option<String>)>>` is the fleet owner's token, in the clear, printable by
-# any `{:?}` that ever reaches it.
-depends_on = ["config", "gitgate", "github", "repos", "secret", "util"]
-
 [current.queue]
-# `board` and `prq` because it merges their two lists, `repos` to know which repos have a review
-# queue at all, and nothing else. The merge is here rather than in either of them: a queue that
-# lived inside `board` would put GitHub on the board's tick, and one inside `prq` would make the
-# review side the owner of an ordering that is mostly about boxes.
+# `board` because its boxes are the queue's first rows. The merge is here rather than in `board`:
+# the ordering is one comparator over every source, and a queue that lived inside `board` would put
+# every request read on the board's tick. (`prq` and `repos` went with the pull-request rows,
+# SKEIN-1735.)
 # `health` because a failing check belongs in the SAME queue as the work: a fleet whose substrate
 # will not install is not a quiet fleet, and putting that somewhere else is how a first run looks
 # like nothing happening.
@@ -645,7 +638,7 @@ depends_on = ["config", "gitgate", "github", "repos", "secret", "util"]
 # `place` for `waits_on_owner`'s sandbox name: the rollout's "truly idle" (SKEIN-1617) reads what
 # a box waits on through these same filters, handed to `fleet` by skein-server, so `fleet` does not
 # read the queue itself.
-depends_on = ["asks", "board", "box_rules", "diskask", "gitgate", "health", "permask", "place", "prq", "repos", "substrate"]
+depends_on = ["asks", "board", "box_rules", "diskask", "gitgate", "health", "permask", "place", "substrate"]
 
 [current.registry]
 depends_on = ["mailbox", "repos", "sbx", "util"]
@@ -779,7 +772,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # Nothing, and that is the claim rather than an accident — but the claim this row makes is a
 # different one from `assets`, `knock` or `doorway` above, and it is worth saying which.
 #
-# **This whole unit is test code.** `src/lib.rs:74` is `mod testutil;` under the `#[cfg(test)]` on
+# **This whole unit is test code.** `src/lib.rs:73` is `mod testutil;` under the `#[cfg(test)]` on
 # the line above it, so
 # not one byte of `src/testutil.rs` is in a release build. The other empty rows say "this module
 # reaches nothing"; this one says "this module is not in the architecture", which is the same rule
@@ -797,7 +790,7 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # `#[cfg(test)] mod tests` block.
 #
 # Empty rather than deleted, so the argument stays where the module is and the failure stays loud:
-# take the `#[cfg(test)]` off `src/lib.rs:74`'s declaration and `place` and `registry` come back,
+# take the `#[cfg(test)]` off `src/lib.rs:73`'s declaration and `place` and `registry` come back,
 # with nothing here allowing them.
 depends_on = []
 
@@ -853,7 +846,7 @@ depends_on = ["source"]
 # `skein_home`, where the log goes. Not `place`: which sandbox to build in is named by the caller,
 # so this module never has to ask where it is.
 #
-# **No `prq`, and that is the point of the token being a parameter.** The credential belongs to
+# **No `gitgate`, and that is the point of the token being a parameter.** The credential belongs to
 # whoever already has a policy about credentials — the server — and an `update` that fetched its own
 # would be a module with an opinion about logins in order to read a public repository's HEAD.
 #

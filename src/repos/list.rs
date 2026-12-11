@@ -275,7 +275,6 @@ pub fn set_repo_settings(
     id: &str,
     plane_project: Option<&str>,
     sync_connection: Option<&str>,
-    review_queue: Option<bool>,
 ) -> Result<(Repo, crate::tracking::TokensRetired), String> {
     if let Some(project) = plane_project.map(str::trim) {
         if !project.is_empty() && plane_project_id(project).is_none() {
@@ -312,9 +311,6 @@ pub fn set_repo_settings(
         }
         if let Some(v) = sync_connection {
             repo.sync_connection = v.trim().to_string();
-        }
-        if let Some(v) = review_queue {
-            repo.review_queue = v;
         }
         Ok(repo.clone())
     })?;
@@ -1077,7 +1073,6 @@ mod tests {
                                 store: String::new(),
                                 plane_project: String::new(),
                                 sync_connection: String::new(),
-                                review_queue: true,
                                 ..Default::default()
                             });
                             Ok(())
@@ -1111,11 +1106,10 @@ mod tests {
             store: dir.join("store").to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
-        assert!(set_repo_settings("web", Some("the backlog one"), None, None).is_err());
+        assert!(set_repo_settings("web", Some("the backlog one"), None).is_err());
         assert_eq!(
             load_repos()[0].plane_project,
             "",
@@ -1124,9 +1118,9 @@ mod tests {
         // The URL is kept verbatim — the uuid is derived, so a board link stays possible.
         let url =
             "https://plane.example.net/acme/projects/1e2a3b4c-5d6e-4f70-8912-abcdefabcdef/issues";
-        set_repo_settings("web", Some(url), None, None).unwrap();
+        set_repo_settings("web", Some(url), None).unwrap();
         assert_eq!(load_repos()[0].plane_project, url);
-        set_repo_settings("web", Some(""), None, None).unwrap();
+        set_repo_settings("web", Some(""), None).unwrap();
         assert_eq!(load_repos()[0].plane_project, "", "empty clears it");
     }
 

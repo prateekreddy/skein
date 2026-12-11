@@ -144,8 +144,9 @@ an identity, and who chose on 2026-12-10 to remove the fleet scope at once rathe
 every repository to have an identity.
 
 **Why.** skein is the person's hand: a review it posts is their review. An approval that is not the
-person's is also worth nothing on a protected branch, so the review path stays on the person's side
-of that line, on every call about a pull request (`src/prq/mod.rs:12-15`). What needed fixing in
+person's is also worth nothing on a protected branch, so the review path stayed on the person's side
+of that line, on every call about a pull request, for as long as skein had a review queue (it went
+in SKEIN-1735). What needed fixing in
 that design was where a credential is put and how long it lives, not whose it is.
 
 The per-repository order exists because the host used to pick "the first stored token in the file"
@@ -156,8 +157,7 @@ repo this way", which is why it outranks `$GH_TOKEN`.
 
 **Rules out.**
 
-- Designing an automated act as a second actor, or a second, quieter credential for automation
-  (`src/prq/credentials.rs:54-56`).
+- Designing an automated act as a second actor, or a second, quieter credential for automation.
 - Answering a credential problem by changing identity instead of placement and lifetime.
 - Handing a GitHub call about one repository a token not ticked for it.
 - Acting for a repository as an identity the person did not assign to it, or carrying one
@@ -169,7 +169,7 @@ repo this way", which is why it outranks `$GH_TOKEN`.
 - Starting a box that skips the launcher's GitHub block, by any setting.
 - Using the read token for anything that writes.
 
-This is about acts on pull requests, which run on the host. A box is narrowed differently: by
+This is about the calls that run on the host. A box is narrowed differently: by
 repository, inside the repository's identity. On the App path a box's git access is an installation token scoped to
 its own repository; on the token path it is the token ticked for that repository, which is yours.
 A token ticked for several repositories reaches all of them from every box that holds it, and one
@@ -195,17 +195,13 @@ since 2026-10-15, SKEIN-1241).
   whose own repository has no identity. `src/gitgate/identities.rs:783` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
 - `src/box-session.sh:3387` — the launcher's GitHub block, a group every box runs.
-- `src/gitgate/credentials.rs:1894` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1889` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
-- `src/prq/credentials.rs:57` — `token_for`, which every repository-scoped call asks. Its refusal
-  names the repository and what to add, and says when the read token was passed over.
-- `src/prq/credentials.rs:94` — `host_token`, for "who am I" only. Its refusal says a GitHub App
-  cannot stand in, because an installation token is not a person.
-- `src/prq/write.rs:3-4` — every act on a pull request runs on your own credential for that
-  repository.
+- `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that
+  names no repository. A GitHub App is not in it, because an installation token is not a person.
 - Tests, each of which fails on the change it names:
-  `prq::credentials::tests::each_repositorys_queue_and_merge_carry_that_repositorys_own_token`,
-  `the_read_token_never_reaches_a_write_and_the_refusal_says_what_to_add`,
+  `gitgate::host::tests::each_repository_is_reached_with_its_own_token`,
+  `the_read_token_never_reaches_a_write`,
   `a_token_replaced_on_disk_is_used_by_the_next_call_without_a_restart`,
   `gh_token_ranks_below_a_repositorys_own_token`,
   `gitgate::mint::tests::inside_an_identity_the_app_goes_before_its_token_and_the_token_is_the_fallback`,

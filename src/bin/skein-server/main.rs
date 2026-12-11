@@ -48,8 +48,6 @@ mod health;
 mod memories;
 mod pairing;
 mod repos;
-mod review;
-mod set_aside;
 mod settings;
 mod terminal;
 mod update;
@@ -67,8 +65,6 @@ use health::*;
 use memories::*;
 use pairing::*;
 use repos::*;
-use review::*;
-use set_aside::*;
 use settings::*;
 use terminal::*;
 use update::*;
@@ -531,23 +527,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             "/api/repos/:id/ci-builds",
             get(api_repo_ci_builds).post(api_set_repo_ci_builds),
         )
-        .route("/api/review", get(api_review_merged))
-        .route("/api/review/counts", get(api_review_counts))
-        .route("/api/repos/:id/review", get(api_review_queue))
-        .route(
-            "/api/repos/:id/review/:number/archive",
-            post(api_review_archive),
-        )
-        .route(
-            "/api/repos/:id/review/:number/snooze",
-            post(api_review_snooze),
-        )
-        // SKEIN-552: an unreadable archive or snooze file, renamed out of the way on request.
-        .route(
-            "/api/repos/:id/set-aside/:file/move-aside",
-            post(api_move_set_aside_aside),
-        )
-        .route("/api/repos/:id/review/:number/act", post(api_review_act))
         .route("/api/settings", get(api_settings).post(api_set_settings))
         .route("/api/fleet/owner", get(fenced::api_fleet_owner))
         .route("/api/fleet/take-over", post(fenced::api_take_over))
@@ -978,9 +957,9 @@ tokio::task_local! {
 /// time and one gets the other's — which is SKEIN-307, and the reason this is a lock rather
 /// than a comment asking people to be careful.
 ///
-/// **At file scope, not inside a test module.** This binary has TWO — `tests` and
-/// `review_routes` — and they are threads of one process. A lock inside either serialises
-/// that module against itself and nothing else, which is how `origin_guard_honours_allowlist`
+/// **At file scope, not inside a test module.** This binary has a test module in most of its
+/// files, and they are threads of one process. A lock inside one serialises that module against
+/// itself and nothing else, which is how `origin_guard_honours_allowlist`
 /// came to write `$SKEIN_ALLOWED_ORIGINS` with three siblings in the other module holding a
 /// lock it could not take (SKEIN-307).
 ///
@@ -992,11 +971,49 @@ fn env_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A minimal, file-local copy of `src/testutil.rs::EnvPins` (SKEIN-711): this binary cannot
+/// reach that one, since `testutil` is `#[cfg(test)] mod testutil` inside the LIBRARY crate and
+/// `skein-server` is a separate `[[bin]]` that only sees the library's `pub` surface —
+/// `tests/common/mod.rs` carries the same copy for the same reason, for the integration
+/// binaries. Restores from `Drop`, so a test that panics still puts these back, which the
+/// `for key in [..] { remove_var(key) }` loop this replaces did not survive. At file scope, beside
+/// [`env_lock`], so every route file's tests pin through it rather than growing a copy each.
+#[cfg(test)]
+pub(crate) struct EnvPins(Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>);
+
+#[cfg(test)]
+pub(crate) fn env_pins() -> EnvPins {
+    EnvPins(Vec::new())
+}
+
+#[cfg(test)]
+impl EnvPins {
+    pub(crate) fn set(&mut self, name: &str, value: impl AsRef<std::ffi::OsStr>) -> &mut EnvPins {
+        self.0.push((name.into(), std::env::var_os(name)));
+        std::env::set_var(name, value);
+        self
+    }
+}
+
+#[cfg(test)]
+impl Drop for EnvPins {
+    fn drop(&mut self) {
+        // Reverse, so the FIRST pin of a name is the last one undone — see the doc comment on
+        // `src/testutil.rs::EnvPins::drop`, which this mirrors.
+        for (name, prior) in self.0.drain(..).rev() {
+            match prior {
+                Some(v) => std::env::set_var(&name, v),
+                None => std::env::remove_var(&name),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 /// A scratch directory for this binary's tests, named so that what looks after the library's test
 /// scratch recognises it too (SKEIN-1007).
 ///
-/// `testutil::tempdir()` itself is out of reach, for the reason `review_routes`' `EnvPins` gives:
+/// `testutil::tempdir()` itself is out of reach, for the reason [`EnvPins`] gives:
 /// `testutil` is `#[cfg(test)]` inside the LIBRARY, and this is a separate `[[bin]]`. So what is
 /// shared is the NAME. `skein-test-` at the head is the prefix `tests/ui/harness/leaks.mjs` derives
 /// from `tempdir()`, so a process carrying this path is a fixture process to it; and it is the one
@@ -1541,6 +1558,23 @@ mod cockpit_routes {
             })
     }
 
+    /// Routes cut before the old page that still asks them is deleted: the PR review queue's,
+    /// cut by SKEIN-1735 while `src/web/index.html` waits for the swap (SKEIN-1734). The design
+    /// drops the pane with the page (`docs/designs/cockpit-swap.md`, step 18), so the old page's
+    /// review pane is broken until then, and only the old page may ask these.
+    ///
+    /// **Both directions are checked**, so the list cannot outlive its reason: a route here that
+    /// the router serves again, or that the old page no longer asks — the swap deleted it — fails
+    /// the test below, and the fix is deleting the line.
+    const CUT_AHEAD_OF_THE_OLD_PAGE: [&str; 6] = [
+        "/api/review",
+        "/api/review/counts",
+        "/api/repos/:id/review/:number/act",
+        "/api/repos/:id/review/:number/archive",
+        "/api/repos/:id/review/:number/snooze",
+        "/api/repos/:id/set-aside/:file/move-aside",
+    ];
+
     #[test]
     fn the_cockpit_never_asks_for_a_route_this_server_does_not_serve() {
         let routes = registered(super::server_source());
@@ -1552,14 +1586,36 @@ mod cockpit_routes {
         );
         let mut asks = 0;
         let mut missing = Vec::new();
+        let mut still_asked = std::collections::BTreeSet::new();
         for (name, page) in scanned() {
             for (line, path, _) in asked_for(page) {
                 asks += 1;
-                if !routes.iter().any(|r| serves(r, &path)) {
-                    missing.push(format!("{name}:{line} asks {path}"));
+                if routes.iter().any(|r| serves(r, &path)) {
+                    continue;
+                }
+                let cut = CUT_AHEAD_OF_THE_OLD_PAGE
+                    .iter()
+                    .find(|cut| serves(cut, &path))
+                    .filter(|_| name == "src/web/index.html");
+                match cut {
+                    Some(cut) => {
+                        still_asked.insert(*cut);
+                    }
+                    None => missing.push(format!("{name}:{line} asks {path}")),
                 }
             }
         }
+        let stale: Vec<&str> = CUT_AHEAD_OF_THE_OLD_PAGE
+            .iter()
+            .filter(|cut| routes.contains(*cut) || !still_asked.contains(*cut))
+            .copied()
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "these are listed as cut ahead of the old page, and the router serves them again or \
+             the old page no longer asks them — delete the lines:\n  {}",
+            stale.join("\n  ")
+        );
         assert!(
             asks > 80,
             "the page scan found {asks} requests — it stopped reading the pages"
@@ -1717,12 +1773,6 @@ mod cockpit_routes {
                 "POST",
                 "a repo's declared CI build output and its cap (SKEIN-1476), set by the owner \
                  through the API until the repo card has its control, SKEIN-1478",
-            ),
-            (
-                "/api/repos/:id/review",
-                "GET",
-                "no caller at all; the pane opens on the merged /api/review. SKEIN-327 is the \
-                 owner's keep-or-delete call, and SKEIN-252 no longer depends on the answer",
             ),
             (
                 "/api/machine/doorstep",

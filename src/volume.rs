@@ -996,8 +996,7 @@ mod tests {
                     "source_tree": "",
                     "store": home.join("repos/inside/store/.claude").to_string_lossy(),
                     "agent": "claude",
-                    "plane_project": "", "sync_connection": "",
-                    "review_queue": true
+                    "plane_project": "", "sync_connection": ""
                 },
                 {
                     "id": "elsewhere",
@@ -1005,8 +1004,7 @@ mod tests {
                     "source_tree": "",
                     "store": outside.to_string_lossy(),
                     "agent": "claude",
-                    "plane_project": "", "sync_connection": "",
-                    "review_queue": true
+                    "plane_project": "", "sync_connection": ""
                 }
             ]))
             .unwrap(),

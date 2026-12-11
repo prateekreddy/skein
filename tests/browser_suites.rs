@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 36] = [
+const BROWSER_SUITES: [&str; 35] = [
     "actfail",
     // Adding a repo that lives only on this machine from the old page's add dialog: the same route
     // and body as the new cockpit's, a name asked for and no token offered, and a master copy that
@@ -261,7 +261,6 @@ const BROWSER_SUITES: [&str; 36] = [
     // click, and the same page served by the new build; and a server with no doorway, which is
     // told so rather than sent anything (SKEIN-1029).
     "restart",
-    "review",
     "smoke",
     // Shift+Enter in a box's terminal: a newline for an agent tab, Enter still submitting, and a
     // shell tab unchanged — read off the socket for a real keypress, because xterm asks a key

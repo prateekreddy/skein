@@ -11,8 +11,6 @@ pub(super) struct RepoSettingsReq {
     plane_project: Option<String>,
     /// which work-tracking connection this repo claims through, by id; empty = not tracked
     sync_connection: Option<String>,
-    /// whether this repo has a review queue the badge may poll
-    review_queue: Option<bool>,
     /// the branch a new box of this repo starts from; empty = the remote's default
     base_branch: Option<String>,
     /// the kinds of project this repo is, which decide its boxes' shared caches (SKEIN-1373):
@@ -94,7 +92,6 @@ pub(super) async fn api_set_repo_settings(
             &id,
             req.plane_project.as_deref(),
             req.sync_connection.as_deref(),
-            req.review_queue,
         )
     })
     .await;

@@ -49,22 +49,9 @@ pub struct Repo {
     // No `anthropic_telemetry` (SKEIN-1607). Whether Claude Code's telemetry plugin runs is one
     // fleet setting now (`config::Config::anthropic_telemetry`); an old `repos.json` that still
     // carries the key reads fine and drops it on its next write.
-    /// Does this repo have a review queue, and may the badge poll it?
-    ///
-    /// **On by default**, and separate from whether summaries are allowed: this is about *this*
-    /// repo, not about AI. A repo you have registered only to run boxes in — a fork, a scratch
-    /// clone, somebody else's project you read — has pull requests that are none of your business,
-    /// and polling it every few minutes to say so would spend `gh` calls to produce a zero.
-    ///
-    /// A repo with no GitHub remote is skipped whether or not this is set: it cannot have a queue.
-    ///
-    /// **A repo registered now starts OFF** (see `add`), and the serde default stays TRUE on
-    /// purpose: the two answer different questions. Absent from the file means the repo predates
-    /// the field, when every queue was on — so reading it as off would switch off a queue somebody
-    /// has been using, on upgrade, without being asked. What a new repo starts as is a choice about
-    /// spending; what an old file means is a fact about the past.
-    #[serde(default = "crate::config::default_true")]
-    pub review_queue: bool,
+    // No `review_queue` (SKEIN-1735). The PR review queue went with the old page, and its switch
+    // with it; an old `repos.json` that still carries the key reads fine and drops it on its next
+    // write.
     /// **What kinds of project this repo is, as the owner chose them** (rust, node, python, go;
     /// `kinds::KINDS`), which decide which of the repo's shared caches its boxes are pointed at
     /// (SKEIN-1373, the owner's decision of 2026-11-06).
@@ -223,11 +210,9 @@ pub struct Arrival {
 /// **What a registry entry with nothing but an id, a source and a store parses as** — and
 /// therefore what a fixture that has no opinion should inherit.
 ///
-/// Written through serde rather than derived, and that is the whole point. `Repo`'s defaults are
-/// not Rust's: `agent` is `default_agent()`, `review_queue` is TRUE because absent means a file
-/// written when every queue was on, A
-/// `#[derive(Default)]` would hand every fixture an empty agent and a switched-off queue, so
-/// tests would inherit a repo that is quietly the opposite of the one they meant.
+/// Written through serde rather than derived, and that is the whole point: the day a field's
+/// serde default is not Rust's (as `agent` and `review_queue` once were), a `#[derive(Default)]`
+/// would hand every fixture a repo that is quietly the opposite of the one it meant.
 ///
 /// Round-tripping the minimal entry means there is no second list of defaults to keep in step with
 /// the serde attributes. Drift is not made unlikely here; it is made unrepresentable.
@@ -242,35 +227,28 @@ impl Default for Repo {
 mod tests {
     use super::*;
 
-    /// A repo registered now does not start polling GitHub, and an older file that never wrote the
-    /// field keeps the queue it has been running with.
-    ///
-    /// The two are deliberately different answers, and conflating them is how an upgrade turns off
-    /// something somebody was watching: what a NEW repo starts as is a choice about spending, and
-    /// what an ABSENT field means is a fact about a file written when every queue was on.
+    /// **A `repos.json` written while the review queue had a switch still loads, and its next write
+    /// drops the key** (SKEIN-1735). What fails it: `Repo` gaining `deny_unknown_fields`, or the
+    /// field coming back — the old file then fails to load, or the key is written again.
     #[test]
-    fn a_new_repo_starts_without_a_queue_and_an_old_file_keeps_its_own() {
-        let old: Repo = serde_json::from_value(serde_json::json!({
-            "id": "written-before-the-field",
-            "source": "https://github.com/acme/thing.git",
-            "source_tree": "",
-            "store": "",
-        }))
-        .unwrap();
-        assert!(
-            old.review_queue,
-            "an upgrade switched off a queue that had been running, without asking"
-        );
-
-        let explicit: Repo = serde_json::from_value(serde_json::json!({
-            "id": "said-so",
-            "source": "https://github.com/acme/thing.git",
-            "source_tree": "",
-            "store": "",
-            "review_queue": false,
-        }))
-        .unwrap();
-        assert!(!explicit.review_queue, "a deliberate off was not honoured");
+    fn a_repo_written_with_the_review_queue_switch_still_loads_and_drops_it() {
+        for on in [true, false] {
+            let old: Repo = serde_json::from_value(serde_json::json!({
+                "id": "written-with-the-switch",
+                "source": "https://github.com/acme/thing.git",
+                "source_tree": "",
+                "store": "",
+                "review_queue": on,
+            }))
+            .expect("an old repos.json row with the switch did not load");
+            assert_eq!(old.id, "written-with-the-switch");
+            assert_eq!(old.source, "https://github.com/acme/thing.git");
+            let written = serde_json::to_value(&old).unwrap();
+            assert!(
+                written.get("review_queue").is_none(),
+                "the dropped switch is written again: {written}"
+            );
+        }
     }
 
     /// **A repo registered before archiving existed is not archived, and an unarchived repo writes
