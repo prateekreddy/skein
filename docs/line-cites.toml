@@ -53,7 +53,7 @@ line = "return { path: \"tracking\", body: { connection: value === \"\" ? null :
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["cockpit/src/identities.mjs:173"]
-line = "says: \"Boxes of this identity read with it and cannot push with it. It cannot be replaced from this page yet.\","
+line = "says: \"Boxes of this identity read with it and cannot push with it. It is replaced or forgotten under Read-only token, beside the identities.\","
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["cockpit/src/saved.mjs:22"]

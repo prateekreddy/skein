@@ -27,6 +27,11 @@
 // the open identity. Its install link is `app_install_url` in `git-grants`, and whether it is
 // installed yet is read from what the identity reaches, asked again every few seconds while the
 // App's line is open and nothing is reached through it.
+// The optional read-only token is kept, replaced and forgotten here too (SKEIN-1728):
+// `POST /api/fleet/git-read-token` with the token stores it, and with an empty one forgets it and
+// answers `{ problems }` once every box has given it back. `read_pat_set` in `git-grants` says
+// whether one is stored; nothing says what it is. An empty field never sends, because an empty
+// token is how the route forgets.
 //
 // A token is typed into a password field and read from it when the request is made. It is never
 // put in `IDS`, in the page's HTML, or in anything said back.
@@ -39,7 +44,7 @@ const IDS = {
   grants: null, repos: [], health: null, error: "", asked: false,
   open: "", filter: "", listing: {}, listErr: {},
   q: {}, page: {},  // each token's own search and page, by credential id
-  form: null,       // { kind: "replace" | "remove" | "add" | "new" | "edit" | "app" | "move", cred, repos: [], repo, to }
+  form: null,       // { kind: "replace" | "remove" | "add" | "new" | "edit" | "app" | "move" | "read" | "readforget", cred, repos: [], repo, to }
   said: {},         // by credential id, and "top" for the page: { text, tone, link }
   busy: "", probe: null, probing: false,
 };
@@ -130,7 +135,7 @@ const idsDetail = id => ((IDS.grants && IDS.grants.credentials) || []).find(c =>
 const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credentials || []).find(c => c.id === id)) || null; };
 
 // What was said about one thing, by its key: a credential's id, "top" and "add", and for the
-// identity's own writes a key no credential id can be (":new", ":edit", ":app", "move:<repo>").
+// identity's own writes a key no credential id can be (":new", ":edit", ":app", ":read", "move:<repo>").
 const idsSaid = key => {
   const s = IDS.said[key];
   return `<div class="idsaid${s && s.tone ? ` ${s.tone}` : ""}" data-said="${esc(key)}" aria-live="polite">${esc((s && s.text) || "")}${s && s.link ? ` ${idsLink(s.link)}` : ""}</div>`;
@@ -230,6 +235,21 @@ function idsAppForm(row) {
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>${a.ready ? "Cancel" : "Close"}</button>`
     + (a.ready ? `<button type="button" class="btn primary" data-ids="app-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : esc(a.button)}</button>` : "") + `</div></div>`;
 }
+// The read-only token's form: a new one typed in, or Forget said before it is done.
+function idsReadForm() {
+  const f = IDS.form;
+  if (!f || (f.kind !== "read" && f.kind !== "readforget")) return "";
+  const busy = IDS.busy === "read";
+  if (f.kind === "readforget") {
+    return `<div class="idform" data-form="readforget"><div id="idsreadsays">${esc(idnReadToken(IDS.grants).forget)}</div>`
+      + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Keep it</button>`
+      + `<button type="button" class="btn danger" data-ids="readforget-go"${busy ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : "Forget it"}</button></div></div>`;
+  }
+  return `<div class="idform" data-form="read"><label>${idnReadToken(IDS.grants).set ? "The new token" : "Token"}<input type="password" id="idsreadtoken" autocomplete="off" spellcheck="false" aria-label="The read-only token"></label>`
+    + `<span class="dim">Give it read access only. It is kept on this machine, readable by skein alone, and is never shown again.</span>`
+    + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
+    + `<button type="button" class="btn primary" data-ids="read-go"${busy ? " disabled" : ""}>${busy ? "Storing…" : "Store it"}</button></div></div>`;
+}
 function idsMoveForm(u) {
   const f = IDS.form;
   const r = IDS.repos.find(x => x.id === u.repo);
@@ -295,7 +315,7 @@ function drawIds() {
     }
     html += `</div>`;
   }
-  html += `</div><aside class="idside" aria-label="Which identity each repo uses, and access given for a while">`;
+  html += `</div><aside class="idside" aria-label="Which identity each repo uses, access given for a while, and the read-only token">`;
   const uses = idnUses(IDS.repos, IDS.grants);
   html += `<div class="csub"><span class="lab">Which identity each repo uses</span><span class="grow"></span><span class="dim">${uses.length} repo${uses.length === 1 ? "" : "s"}</span></div><div id="idsuses">`
     + (uses.length ? uses.map(u => `<div class="iduse" data-use="${esc(u.repo)}"><span class="idul"><button type="button" class="idur" data-repo="${esc(u.repo)}">${esc(u.repo)}</button><span class="mono idwhoo ${u.tone}">${esc(u.who)}</span>`
@@ -315,6 +335,12 @@ function drawIds() {
         + `<span class="pgrow"></span><button type="button" class="btn" data-ids="withdraw" data-from="${esc(p.from)}" data-repo="${esc(p.repo)}">Withdraw</button></span>`
         + `<span class="dim">${p.granted ? `Since ${esc(localStamp(p.granted))}. ` : ""}A box that asks is let in without asking you.</span></div>`).join("") + `</div>`;
   }
+  const rt = idnReadToken(IDS.grants);
+  html += `<div class="csub"><span class="lab">Read-only token</span><span class="grow"></span><span class="idstate ${rt.tone}" id="idsreadstate">${esc(rt.state)}</span></div>`
+    + `<div class="iduse" id="idsread"><span class="dim" id="idsreadline">${esc(rt.says)}</span>`
+    + (IDS.grants ? `<span class="idul"><span class="pgrow"></span>${rt.set ? `<button type="button" class="btn danger" data-ids="readforget">Forget</button>` : ""}`
+      + `<button type="button" class="btn" data-ids="read">${esc(rt.offer)}</button></span>` : "")
+    + `${idsReadForm()}${idsSaid(":read")}</div>`;
   html += `</aside></div>`;
   // The key's file field is the same element across a redraw of the same form, not a copy: a
   // file chosen while a redraw lands (an answer arriving with the picker open) is otherwise chosen
@@ -541,6 +567,41 @@ async function idsMoveRepo() {
   IDS.busy = "";
   await loadIds();
 }
+// Store the read-only token typed in, or replace the one stored. Read from its field here, sent
+// once, and gone when the form closes.
+async function idsStoreRead() {
+  const field = document.getElementById("idsreadtoken");
+  if (!field || !field.value.trim()) { IDS.said[":read"] = { text: "Paste the token. Forget is how a stored one is cleared.", tone: "bad" }; drawIds(); return; }
+  const was = idnReadToken(IDS.grants).set;
+  IDS.busy = "read";
+  delete IDS.said[":read"];
+  drawIds();
+  try {
+    await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: document.getElementById("idsreadtoken").value.trim() }) });
+    IDS.form = null;
+    IDS.said[":read"] = { text: was ? "Replaced. The boxes are being given the new one." : "Stored. The boxes are being given it.", tone: "ok" };
+  } catch (e) {
+    IDS.said[":read"] = { text: `Not stored: ${e.message}`, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+async function idsForgetRead() {
+  IDS.busy = "read";
+  drawIds();
+  try {
+    const d = await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "" }) });
+    const problems = (d && d.problems) || [];
+    IDS.form = null;
+    IDS.said[":read"] = problems.length
+      ? { text: `Forgotten on this machine, but: ${problems.join(" ")}`, tone: "bad" }
+      : { text: "Forgotten, and taken back from every box.", tone: "ok" };
+  } catch (e) {
+    IDS.said[":read"] = { text: `Not forgotten: ${e.message}`, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
 async function idsCheckAll() {
   IDS.probing = true;
   IDS.probe = null;
@@ -612,7 +673,14 @@ if (idsEl) {
       delete IDS.said[`move:${act.dataset.move}`];
       drawIds();
       document.getElementById("idsmoveto")?.focus();
-    } else if (what === "new-go" || what === "edit-go") idsSaveIdentity(what.slice(0, -3));
+    } else if (what === "read" || what === "readforget") {
+      IDS.form = { kind: what, cred: "", repos: [] };
+      delete IDS.said[":read"];
+      drawIds();
+      if (what === "read") document.getElementById("idsreadtoken")?.focus();
+    } else if (what === "read-go") idsStoreRead();
+    else if (what === "readforget-go") idsForgetRead();
+    else if (what === "new-go" || what === "edit-go") idsSaveIdentity(what.slice(0, -3));
     else if (what === "app-go") { if (idnApp(IDS.open, IDS.grants).setup) idsSetUpApp(); else idsUseApp(); }
     else if (what === "move-go") idsMoveRepo();
     else if (what === "replace-go") idsReplace(cred);
@@ -653,6 +721,7 @@ if (idsEl) {
     if (e.key !== "Enter" || !IDS.form) return;
     if (["idsname", "idscname", "idscemail"].includes(e.target.id)) { e.preventDefault(); idsSaveIdentity(IDS.form.kind); return; }
     if (["idsappid", "idsappkey"].includes(e.target.id)) { e.preventDefault(); idsSetUpApp(); return; }
+    if (e.target.id === "idsreadtoken") { e.preventDefault(); idsStoreRead(); return; }
     if (e.target.id !== "idstoken" && e.target.id !== "idsmore") return;
     e.preventDefault();
     if (IDS.form.kind === "replace") idsReplace(IDS.form.cred); else if (IDS.form.kind === "add") idsAdd();

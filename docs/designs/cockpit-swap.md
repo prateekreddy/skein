@@ -123,7 +123,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Add repo: token, tracker, review fields (`src/web/app/shell.html:200`-`src/web/app/shell.html:262`) | | c | A1 "no questions at add time" |
 | New box dialog: agent, tracker, commit name (`src/web/app/settings.js:1063`) | `/api/runtimes` | c | A2 drop; A5 names |
 | GitHub: tokens, App id, probe (`src/web/app/panels.js:913`-`src/web/app/panels.js:1210`) | `git-credentials`, `git-probe` | a | `identities.js` |
-| GitHub: read-only token (`src/web/app/panels.js:1041`) | `git-read-token` | b [U] | `cockpit/src/identities.mjs:173` says it cannot be replaced from /next yet (SKEIN-1728) |
+| GitHub: read-only token (`src/web/app/panels.js:1041`) | `git-read-token` | b [U] | `cockpit/src/identities.mjs:173` points at the Read-only token section that replaces it (SKEIN-1728) |
 | Fleet: sandbox size, resize lines (`src/web/app/settings.js:1769`, `src/web/app/settings.js:1015`) | `/api/fleet/plan` | b | H2 keeps resize; it is host lines |
 | Fleet: ceilings and apply (`src/web/app/settings.js:930`) | `/api/fleet/limits` | d | Q3 |
 | Fleet: save every box (`src/web/app/settings.js:957`) | `/api/fleet/save` | d | Q5 |

@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
-  idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
+  idnReadToken, idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
 
@@ -511,4 +511,26 @@ test("a token's list names every repo it reaches, and asks GitHub for more one p
   const last = idnWithMore(next, "work-pat", { repos: [], more: {} });
   assert.equal(idnMore(last, "work-pat"), 0);
   assert.equal(last.repos.length, 2);
+});
+
+// Broken by: `idnReadToken` reading a stored token from the identities alone rather than from
+// `read_pat_set`; and the forget line not naming whose boxes lose their reads.
+test("the read-only token is said from read_pat_set, names whose boxes read with it, and says what Forget costs", () => {
+  const none = idnReadToken({ ...GRANTS, read_pat_set: false });
+  assert.equal(none.set, false);
+  assert.equal(none.offer, "Add a read-only token");
+  assert.equal(none.forget, "");
+  const held = idnReadToken({ ...GRANTS, read_pat_set: true });
+  assert.equal(held.set, true);
+  assert.equal(held.state, "Stored");
+  assert.equal(held.offer, "Replace token");
+  assert.match(held.says, /^work's boxes read with it/);
+  assert.match(held.forget, /stop being readable to work's boxes/);
+  // Stored, and no identity lists it (an identities file written before it joined one).
+  const loose = idnReadToken({ identities: [], read_pat_set: true });
+  assert.match(loose.says, /^Boxes read with it/);
+  assert.match(loose.forget, /readable to the boxes\./);
+  assert.equal(idnReadToken(null).set, false);
+  // The read token's own line under its identity sends the owner to where it is changed.
+  assert.match(idnCredential({ id: "read", kind: "fine_grained", repos: [], reads_only: true }, null).says, /under Read-only token/);
 });
