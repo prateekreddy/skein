@@ -427,7 +427,7 @@ mod tests {
     fn browser_store_limits_that_do_not_fit_are_refused_and_nothing_is_saved() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1357");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let post = |body: serde_json::Value| {
             tokio::runtime::Builder::new_current_thread()
@@ -487,7 +487,7 @@ mod tests {
     fn holds_off_is_refused_while_a_repo_is_held_and_saved_once_none_is() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1739");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let post = |body: serde_json::Value| {
             tokio::runtime::Builder::new_current_thread()
@@ -564,9 +564,9 @@ mod tests {
     fn a_tracking_choice_that_is_no_connection_id_is_refused_and_an_empty_one_still_clears() {
         let _env = super::env_lock();
         let home = super::scratch_dir("538");
-        // The review routes' `EnvPins`, which restores from `Drop`: this binary cannot reach the
+        // The server's own `EnvPins`, which restores from `Drop`: this binary cannot reach the
         // library's, for the reason its doc gives, and a third copy is how copies drift.
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let file = home.join("boxes/probe-a/tracking");
 

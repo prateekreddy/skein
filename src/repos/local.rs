@@ -207,9 +207,7 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
             (LocalStart::Copy(from), None) => url_without_userinfo(from.trim()),
             _ => String::new(),
         },
-        // The same starting state `add_repo_with_token` decides for a repo with a remote, and for
-        // its reasons: no queue (there is no GitHub to poll).
-        review_queue: false,
+        // The same starting state `add_repo_with_token` decides for a repo with a remote.
         sync_connection: match load_connections().as_slice() {
             [only] => only.id.clone(),
             _ => String::new(),

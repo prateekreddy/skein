@@ -6,9 +6,8 @@ use super::*;
 
 /// Everything that stopped and is waiting on you, most urgent first.
 ///
-/// **Not on the two-second tick.** The pull-request half comes from `prq::queue`'s own 60-second
-/// cache, so a surface rendering this often still reaches GitHub once a minute per repo — but it is
-/// a surface's call rather than the board's, which is what keeps `signal::board_tick` honest.
+/// **Not on the two-second tick.** It is a surface's call rather than the board's, which is what
+/// keeps `signal::board_tick` honest.
 pub(super) async fn api_queue() -> Json<serde_json::Value> {
     let rows = tokio::task::spawn_blocking(skein::queue::who_needs_you)
         .await
@@ -959,7 +958,7 @@ mod tests {
     fn the_destroy_route_refuses_a_press_without_the_box_s_typed_name() {
         let _env = super::super::env_lock();
         let home = super::super::scratch_dir("1596");
-        let mut env = super::super::review::review_routes::env_pins();
+        let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", &home)
             .set("SKEIN_LS_CMD", "printf '[]'")
@@ -1031,7 +1030,7 @@ mod tests {
     fn the_restart_route_refuses_a_box_it_did_not_place_and_a_second_press() {
         let _env = super::super::env_lock();
         let home = super::super::scratch_dir("1326");
-        let mut env = super::super::review::review_routes::env_pins();
+        let mut env = super::super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", &home)
             .set("SKEIN_LS_CMD", "printf '[]'");

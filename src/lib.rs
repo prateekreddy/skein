@@ -54,7 +54,6 @@ pub mod operation;
 pub mod permask;
 pub mod place;
 pub mod probes;
-pub mod prq;
 pub mod queue;
 pub mod registry;
 pub mod repos;

@@ -374,8 +374,7 @@ mod tests {
     /// **No card is drawn without an action, and every kind of decision the server sends has one.**
     ///
     /// Every `Source` arm, spelled the way serde spells it. What would make it fail: a source the
-    /// page has no action for drawn as a card — a setup fault, a pull request, a box that only
-    /// stopped — or a decision source whose tag the page does not know (`git-write` renamed on
+    /// page has no action for drawn as a card — a setup fault or a box that only stopped — or a decision source whose tag the page does not know (`git-write` renamed on
     /// either side), which would silently drop that kind from the inbox.
     #[test]
     fn every_decision_the_server_sends_has_an_action_and_nothing_else_does() {
@@ -388,7 +387,6 @@ mod tests {
             decision_row(Source::GitWrite, "web-main", "acme/docs"),
             asking,
             decision_row(Source::Box, "web-main", "done"),
-            decision_row(Source::PullRequest, "#4", "a pull request"),
             decision_row(Source::Setup, "login", "signed out"),
         ];
         let Some(opens) = run_bundle(
@@ -399,7 +397,7 @@ mod tests {
             return;
         };
         assert_eq!(
-            opens, r#"["askq","subq","gitq","terminal",null,null,null]"#,
+            opens, r#"["askq","subq","gitq","terminal",null,null]"#,
             "a card without an action, or a decision with none"
         );
         let html = run_bundle(&rows, "decisionsHtml(rows, 0, null)").unwrap();

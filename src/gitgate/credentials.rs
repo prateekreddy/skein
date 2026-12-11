@@ -263,8 +263,8 @@ pub(super) fn credential_of(slug: &str, whose: &RepoIdentity) -> Option<(WriteCr
     })
 }
 
-/// Any user PAT this fleet already holds, for the host's one GitHub call that names **no**
-/// repository — "who am I" (`prq::viewer`). A call about a repository asks [`credential_for_repo`],
+/// Any user PAT this fleet already holds, for the host's own login, which names **no** repository
+/// ([`host_token_source`]). A call about a repository asks [`credential_for_repo`],
 /// which never answers with a token filed under some other repository (SKEIN-953).
 ///
 /// The principle: **one credential the user chose, doing every job it is capable of.** A per-repo
@@ -1749,12 +1749,8 @@ pub fn set_read_pat(token: &str) -> Result<(), String> {
 ///
 /// **Which order depends on the question** (the owner's decision of 2026-09-27, SKEIN-953). A call
 /// about one repository asks [`credential_for_repo`], which puts that repository's own stored token
-/// first; the one call that is about nobody's repository — "who am I", `prq::viewer` — asks
-/// `prq`'s host credential, which has no repository to prefer.
-///
-/// Here rather than in `prq` because both of skein's GitHub paths need it: `prq`'s API calls and
-/// `repos`' fleet-side git (`repos::fleet_git`), and `repos` may reach `gitgate` but not `prq`
-/// (`docs/modules.toml`). `prq` re-exports it, so its callers spell it as they always have.
+/// first; the host's own login, which is about nobody's repository, is [`host_token_source`]'s,
+/// which has no repository to prefer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GhToken {
     /// `$GH_TOKEN` / `$GITHUB_TOKEN`.
@@ -1842,8 +1838,8 @@ static GH_CLI: std::sync::Mutex<Option<Option<Secret>>> = std::sync::Mutex::new(
 /// the badge poll — would turn a host with no credential from slow to unusable. So `gh` is asked
 /// once per process, and a host given a `gh` login after startup needs a restart. The routes the
 /// cockpit sends a person to — Settings, which writes the files [`credential_for`] and [`read_pat`]
-/// read — do not. A login GitHub refuses with a 401 is asked for again, once, by `prq::viewer`
-/// (SKEIN-1281), so a `gh` token rotated on the host is picked up without one.
+/// read — do not. The one road that asked again after a 401 (SKEIN-1281) was the review queue's
+/// "who am I", which went with the queue (SKEIN-1735).
 pub fn gh_login() -> Option<Secret> {
     let mut asked = match GH_CLI.lock() {
         Ok(asked) => asked,
@@ -1872,7 +1868,7 @@ pub fn forget_gh_login() {
 
 /// Bumped whenever a credential skein holds is stored, replaced or forgotten here, so an answer
 /// remembered from GitHub about "whichever token was in use" can tell it is about a token that may
-/// be gone (SKEIN-1280: `prq::viewer`). A count rather than the token itself, so nothing holding
+/// be gone (SKEIN-1280). A count rather than the token itself, so nothing holding
 /// the memo ever holds a credential.
 static CREDENTIALS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1896,10 +1892,9 @@ pub fn credentials_generation() -> u64 {
 /// 4. The host's `gh` login.
 /// 5. Nothing.
 ///
-/// Every GitHub API call skein makes about a repository asks this (`prq::token_for`), and so does
-/// the fleet-side git that clones and fetches mirrors (`repos::fleet_git`) — one resolver, so the
-/// queue, the verdict, the merge and the mirror of one repository cannot disagree about which
-/// token reaches it.
+/// Every GitHub API call skein makes about a repository asks this, and so does the fleet-side git
+/// that clones and fetches mirrors (`repos::fleet_git`) — one resolver, so the update check, the
+/// mirror and the page that reports them cannot disagree about which token reaches a repository.
 ///
 /// There is no "any stored token" step. That was the host token's, and it handed repository A's
 /// token to every call about repository B — a fine-grained PAT outside its scope answers 401, so
@@ -1946,7 +1941,6 @@ mod tests {
             store: String::new(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();

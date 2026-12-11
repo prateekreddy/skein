@@ -146,7 +146,7 @@ Not on the old page but on `/next` already: the Inbox's permission prompts, rule
 ## 2. Swap mechanics
 
 **What serves what today.** `src/cockpit.rs:37`, `src/cockpit.rs:44`, `src/cockpit.rs:51` embed `index.html`, `v2.html` and
-`next.html`. `src/bin/skein-server/main.rs:482`-`src/bin/skein-server/main.rs:486` route `/`, `/v2`, `/next`, repeated at
+`next.html`. `src/bin/skein-server/main.rs:478`-`src/bin/skein-server/main.rs:482` route `/`, `/v2`, `/next`, repeated at
 `src/bin/skein-server/fenced.rs:13`-`src/bin/skein-server/fenced.rs:15`; `src/bin/skein-server/door.rs:19` opens all three to
 an unauthenticated visitor and `src/bin/skein-server/door.rs:115`-`src/bin/skein-server/door.rs:132` serve them. `cockpit/build.mjs:143` builds three
 outputs and `--check` is a gate.
@@ -154,16 +154,16 @@ outputs and `--check` is a gate.
 **What the gates will say.** Three tests make the swap more than a route change:
 
 - `every_method_this_router_registers_has_a_caller_or_a_declared_reason`
-  (`src/bin/skein-server/main.rs:1706`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1586`). Every route
+  (`src/bin/skein-server/main.rs:1762`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1642`). Every route
   only the old page calls loses its caller at the swap. The (c) and (d) rows above name them.
 - The bundle stays scanned, so a `cockpit/src` module only the old page uses keeps its routes
   looking called. By the exports each page names, these are old-page only: `announce`, `away`,
   `decisions`, `dismiss`, `filter`, `fleetsize`, `held`, `jobs`, `saved`, `sizes`, `waiting`;
   `density` and `tone` are `/v2` only. Each goes with its tests in `cockpit/test/` [U, per
   export].
-- `tests/queue_field_readers.rs:66` requires every queue field to be read by `index.html` or the
-  bundle. Repointed at `next.html`, fields only the old page read (PR rows, the screen badge's)
-  fail until they are removed from the payload [U, run it].
+- `tests/queue_field_readers.rs` required every PR-queue field to be read by `index.html` or the
+  bundle. It was deleted with the queue's server half (step 18, SKEIN-1735), whose payload it
+  censused.
 
 **Other readers of the old page**, each repointed or deleted with its feature: SKEIN-1731
 repointed the Rust tests that read the page as text (`src/cockpit.rs`, `src/answer.rs`,
@@ -185,8 +185,8 @@ SKEIN-1712 and SKEIN-1717 made every pointer name a /next place, and the pointer
 swap rewrites them as "at `53e4d198`" or drops them [U: how `tools/prose-check.py` treats a
 citation to a deleted file].
 
-**Browser and node suites.** `tests/browser_suites.rs:79` and `tests/browser_suites.rs:131` list them, and
-`tests/browser_suites.rs:840` requires every suite in `tests/ui/` to be in one list.
+**Browser and node suites.** `NODE_SUITES` and `BROWSER_SUITES` in `tests/browser_suites.rs` list them, and
+`tests/browser_suites.rs:829` requires every suite in `tests/ui/` to be in one list.
 
 | Fate | Suites |
 |---|---|
@@ -216,7 +216,7 @@ lane merges them rather than keeping two.
    with the line "cut with the old page, SKEIN-<item>"; nothing server-side is deleted here, so
    the commit stays reviewable.
 5. *Server cuts*, parallel after the swap: each deletes its routes, handlers, modules and tests,
-   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1794`) fails on a `declared`
+   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1844`) fails on a `declared`
    line whose route is gone, so a cut cannot leave one behind.
 
 `src/web/next/` keeps its name; renaming it would touch every citation of it for nothing.
@@ -284,8 +284,9 @@ lanes (`rebuild/firstrun`, `rebuild/firstrun2`), which `onboarding.mjs` needs.
 
 17. **The away digest's server half goes**: `/api/away*`, `tests/away_digest.rs` [U: its module].
 18. **The PR review queue's server half goes**: `/api/review*`, `/api/repos/:id/review*`,
-    set-aside, `src/prq/`, `tests/review_queue.rs`, the queue's `PullRequest` rows
-    (`src/queue.rs:66`).
+    set-aside, `src/prq/`, `tests/review_queue.rs`, the queue's pull-request rows. Done ahead of
+    the swap in SKEIN-1735: the old page's review pane asks routes that are gone until step 4
+    deletes it, and the route gate's `CUT_AHEAD_OF_THE_OLD_PAGE` names them.
 19. **Session and Diff go**: `/:n/session`, `/:n/narrate`, `/:n/diff`; `diff::box_unpushed`
     stays (guide §1.7).
 20. **Per-box resume and "Update rules" go**: `/:n/resume`, `/:n/sync/refresh`.

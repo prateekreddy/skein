@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 34] = [
+const BROWSER_SUITES: [&str; 33] = [
     "actfail",
     // Adding a private repository from /next's add dialog with the token an identity holds, reused
     // by id after GitHub's push check and cloned through it from a private host; the identities
@@ -269,7 +269,6 @@ const BROWSER_SUITES: [&str; 34] = [
     // click, and the same page served by the new build; and a server with no doorway, which is
     // told so rather than sent anything (SKEIN-1029).
     "restart",
-    "review",
     // The cockpit at /next walked against the real server with nothing faked between them: a box
     // found in the rail, its Files over the real whole-box listing and its Transcript from a real
     // record, Settings → Fleet's per-box ceiling, the API gate, and the rail's gauges.

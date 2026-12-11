@@ -96,10 +96,10 @@ fn says_the_credential_is_dead(said: &str) -> bool {
 
 /// The remembered refusal, **if it still describes anything**.
 ///
-/// **A refusal is a fact about one moment, not a standing state.** This is `prq::what_github_said`'s
-/// rule at the credential layer, and the fourth sighting of the pattern SKEIN-281 named: a
-/// per-process memo holding a failure as a fact, outliving the condition that produced it, with
-/// nothing a person can clear. There it was a rate-limited lookup cached as an answer nobody gave;
+/// **A refusal is a fact about one moment, not a standing state.** This is the rule the review
+/// queue's GitHub memo followed (gone with the queue, SKEIN-1735), at the credential layer, and
+/// the fourth sighting of the pattern SKEIN-281 named: a per-process memo holding a failure as a
+/// fact, outliving the condition that produced it, with nothing a person can clear. There it was a rate-limited lookup cached as an answer nobody gave;
 /// here it is a dead credential remembered after somebody replaced it.
 ///
 /// The question this answers came from a live fleet — *"when login is complete from other session
@@ -120,8 +120,8 @@ fn says_the_credential_is_dead(said: &str) -> bool {
 ///     than on a restart.
 ///
 /// **Cleared, not merely hidden.** A stale refusal is dropped from the memo here, so the next call
-/// is made for real and re-plants one if it is still true — the same shape as `what_github_said`
-/// declining to write down what it was never told. Hiding it from the banner while the call path
+/// is made for real and re-plants one if it is still true — the same shape as the review queue's
+/// GitHub memo declining to write down what it was never told. Hiding it from the banner while the call path
 /// went on declining would have fixed the sentence and left the fleet mute.
 fn refusal_still_standing() -> Option<Standing> {
     let mut held = match REFUSED.lock() {
@@ -277,9 +277,8 @@ mod tests {
     /// bar go away?"* It did not. `forget_refusal` runs from THIS process's `skein login`, from a
     /// call that then succeeds, and from a person pressing read — a `/login` in a box, a second
     /// skein or the desktop app reaches none of them, so the memo outlived the credential it was
-    /// about. The fourth sighting of the pattern SKEIN-281 named, and `prq::what_github_said` is
-    /// where the rule is written: a per-process memo holds only what the world actually said, for
-    /// as long as it is still saying it.
+    /// about. The fourth sighting of the pattern SKEIN-281 named, whose rule is: a per-process memo
+    /// holds only what the world actually said, for as long as it is still saying it.
     ///
     /// Driven on the memo itself and NOT only on the banner, because hiding a stale refusal from
     /// `auth_refusal` while `tried` went on answering from it would fix the sentence and leave every
