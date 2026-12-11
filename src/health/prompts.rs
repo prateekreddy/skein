@@ -16,10 +16,28 @@
 //! that proves the prediction wrong or out of date: the box's mod reporting after the record was
 //! written ([`got_past`]). A session whose mod loaded is past both prompts.
 //!
+//! The trust half has two overrides in the agent's environment, which the boot record cannot see
+//! (measured on Claude Code 2.1.332, docs/inventory.md §9.1): `CLAUDE_CODE_SANDBOXED` opens no
+//! dialog even in an untrusted folder, and `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it in a
+//! trusted one at every start. The shell that runs the agent records both in its `started` launch
+//! record (`box-launch.sh`, `signals::AgentLaunch::trust_env`), and that word beats the boot
+//! record's (SKEIN-1705).
+//!
 //! The quota screen (`usage limit reached`) is not here: nothing in the box's files says it. A
 //! session's mod hears it, and the row says it (`signals::engine_limit_line`, SKEIN-1703).
 
 use super::*;
+use crate::signals::AgentLaunch;
+
+/// Why a box's Claude Code will ask whether to trust its tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustPrompt {
+    /// `~/.claude.json` does not hold the tree as trusted (the boot record's `agent_trust`).
+    Untrusted,
+    /// The agent's environment sets `CLAUDE_CODE_IGNORE_PERSISTED_TRUST`, so it asks at every
+    /// start whatever `~/.claude.json` says.
+    IgnoresTrust,
+}
 
 /// What a box's boot record says Claude Code will ask about its login before it can start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,12 +73,30 @@ impl LoginPrompt {
 
 /// What one box's boot record predicts Claude Code will ask: the trust question, and which login
 /// screen, if any. `unknown` and absent fields are no claim, never a fault.
-pub fn prompts_of(boot: &serde_json::Value) -> (bool, Option<LoginPrompt>) {
+///
+/// `launch` is the box's launch record ([`crate::signals::agent_launch`]). A `started` one that
+/// says the agent's environment and is not older than the boot record decides the trust half: a
+/// sandboxed agent is not asked, and one that ignores persisted trust is, whatever the boot record
+/// says. Both set was not measured; sandboxed is taken to win, since it skips the dialog itself.
+pub fn prompts_of(
+    boot: &serde_json::Value,
+    launch: Option<&AgentLaunch>,
+) -> (Option<TrustPrompt>, Option<LoginPrompt>) {
     let field = |key: &str| boot.get(key).and_then(|v| v.as_str()).unwrap_or("");
-    (
-        field("agent_trust") == "asks",
-        LoginPrompt::of(field("agent_login")),
-    )
+    let booted = boot
+        .get("ts")
+        .and_then(|v| v.as_str())
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.timestamp());
+    let env = launch
+        .filter(|l| booted.is_none_or(|booted| l.at >= booted))
+        .and_then(|l| l.trust_env);
+    let trust = match env {
+        Some(env) if env.sandboxed => None,
+        Some(env) if env.ignore_persisted_trust => Some(TrustPrompt::IgnoresTrust),
+        _ => (field("agent_trust") == "asks").then_some(TrustPrompt::Untrusted),
+    };
+    (trust, LoginPrompt::of(field("agent_login")))
 }
 
 /// Whether the box's own mod has reported since its boot record was written: then its session
@@ -91,25 +127,54 @@ fn named(boxes: &[String]) -> String {
 }
 
 /// **The folder-trust check**: the boxes whose Claude Code will ask whether to trust their
-/// own tree before it does anything.
-pub fn trust_health(asking: &[String]) -> HealthCheck {
-    let Some(first) = asking.first() else {
+/// own tree before it does anything, and why each will.
+pub fn trust_health(asking: &[(String, TrustPrompt)]) -> HealthCheck {
+    let Some((first, why)) = asking.first() else {
         return HealthCheck::satisfied("no box is waiting at Claude Code's folder-trust question");
     };
-    HealthCheck::unsatisfied(
-        format!(
+    let of = |kind: TrustPrompt| -> Vec<String> {
+        asking
+            .iter()
+            .filter(|(_, why)| *why == kind)
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    let (untrusted, ignoring) = (of(TrustPrompt::Untrusted), of(TrustPrompt::IgnoresTrust));
+    let their = |boxes: &[String]| match boxes.len() {
+        1 => "its",
+        _ => "their",
+    };
+    let mut said = Vec::new();
+    if !untrusted.is_empty() {
+        said.push(format!(
             "{} will ask \"Do you trust the files in this folder?\" before starting: skein could \
              not mark {} own tree trusted in ~/.claude.json",
-            named(asking),
-            match asking.len() {
-                1 => "its",
-                _ => "their",
-            }
-        ),
-        format!(
-            "answer Yes in {first}'s terminal (it is the tree skein cloned for it), or `skein \
-             restart {first}`, which writes the trust again and says why if it cannot"
-        ),
+            named(&untrusted),
+            their(&untrusted)
+        ));
+    }
+    if !ignoring.is_empty() {
+        said.push(format!(
+            "{} will ask \"Do you trust the files in this folder?\" at every start: {} agent's \
+             environment sets CLAUDE_CODE_IGNORE_PERSISTED_TRUST, which makes Claude Code ignore \
+             the trust skein wrote",
+            named(&ignoring),
+            their(&ignoring)
+        ));
+    }
+    HealthCheck::unsatisfied(
+        said.join("; "),
+        match why {
+            TrustPrompt::Untrusted => format!(
+                "answer Yes in {first}'s terminal (it is the tree skein cloned for it), or `skein \
+                 restart {first}`, which writes the trust again and says why if it cannot"
+            ),
+            TrustPrompt::IgnoresTrust => format!(
+                "answer Yes in {first}'s terminal at each start, or remove \
+                 CLAUDE_CODE_IGNORE_PERSISTED_TRUST from wherever {first}'s agent gets its \
+                 environment and `skein restart {first}`"
+            ),
+        },
     )
 }
 
@@ -143,7 +208,7 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signals::{EngineRead, EngineSignal};
+    use crate::signals::{EngineRead, EngineSignal, LaunchEvent, TrustEnv};
 
     fn boot(trust: &str, login: &str) -> serde_json::Value {
         serde_json::json!({
@@ -159,23 +224,96 @@ mod tests {
     /// login and still opens on the sign-in screen.
     #[test]
     fn only_what_the_kit_saw_is_a_prompt() {
-        assert_eq!(prompts_of(&boot("asks", "live")), (true, None));
-        assert_eq!(prompts_of(&boot("accepted", "live")), (false, None));
-        assert_eq!(prompts_of(&boot("unknown", "unknown")), (false, None));
+        let asks = Some(TrustPrompt::Untrusted);
+        assert_eq!(prompts_of(&boot("asks", "live"), None), (asks, None));
+        assert_eq!(prompts_of(&boot("accepted", "live"), None), (None, None));
+        assert_eq!(prompts_of(&boot("unknown", "unknown"), None), (None, None));
         assert_eq!(
-            prompts_of(&boot("accepted", "absent")),
-            (false, Some(LoginPrompt::Absent))
+            prompts_of(&boot("accepted", "absent"), None),
+            (None, Some(LoginPrompt::Absent))
         );
         assert_eq!(
-            prompts_of(&boot("accepted", "expired")),
-            (false, Some(LoginPrompt::Expired))
+            prompts_of(&boot("accepted", "expired"), None),
+            (None, Some(LoginPrompt::Expired))
         );
         assert_eq!(
-            prompts_of(&boot("accepted", "onboarding")),
-            (false, Some(LoginPrompt::Onboarding))
+            prompts_of(&boot("accepted", "onboarding"), None),
+            (None, Some(LoginPrompt::Onboarding))
         );
         // A kit from before SKEIN-1628, or a box of another runtime: no fields, no claim.
-        assert_eq!(prompts_of(&serde_json::json!({"ts": "x"})), (false, None));
+        assert_eq!(
+            prompts_of(&serde_json::json!({"ts": "x"}), None),
+            (None, None)
+        );
+    }
+
+    /// **The agent's environment decides the trust question over the boot record** (SKEIN-1705):
+    /// `CLAUDE_CODE_SANDBOXED` opens no dialog in an untrusted tree, and
+    /// `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it in a trusted one. What would make it fail:
+    /// the launch record's `trust_env` not consulted (a sandboxed box is a fault, an ignoring one
+    /// is not); a record from before this boot believed, which describes a start that is over;
+    /// or a record with no `env` (an older guard) read as both unset, overruling the boot record.
+    #[test]
+    fn the_agents_environment_decides_the_trust_question() {
+        let launched = |sandboxed: bool, ignore: bool, at: &str| AgentLaunch {
+            agent: "claude".into(),
+            event: LaunchEvent::Started,
+            at: chrono::DateTime::parse_from_rfc3339(at)
+                .unwrap()
+                .timestamp(),
+            trust_env: Some(TrustEnv {
+                sandboxed,
+                ignore_persisted_trust: ignore,
+            }),
+        };
+        // Launched 30s after the boot record, as a start does.
+        let now = "2026-12-10T10:00:30Z";
+        let untrusted = boot("asks", "live");
+        let trusted = boot("accepted", "live");
+        assert_eq!(
+            prompts_of(&untrusted, Some(&launched(true, false, now))).0,
+            None,
+            "a sandboxed agent is not asked, in an untrusted tree"
+        );
+        assert_eq!(
+            prompts_of(&trusted, Some(&launched(false, true, now))).0,
+            Some(TrustPrompt::IgnoresTrust),
+            "an agent ignoring persisted trust is asked, in a trusted tree"
+        );
+        assert_eq!(
+            prompts_of(&trusted, Some(&launched(true, true, now))).0,
+            None
+        );
+        assert_eq!(
+            prompts_of(&untrusted, Some(&launched(false, false, now))).0,
+            Some(TrustPrompt::Untrusted),
+            "neither set: the boot record's word"
+        );
+        let before = launched(true, false, "2026-12-10T09:59:00Z");
+        assert_eq!(
+            prompts_of(&untrusted, Some(&before)).0,
+            Some(TrustPrompt::Untrusted),
+            "a launch from before this boot says nothing of this start"
+        );
+        let older_guard = AgentLaunch {
+            trust_env: None,
+            ..launched(false, false, now)
+        };
+        assert_eq!(
+            prompts_of(&untrusted, Some(&older_guard)).0,
+            Some(TrustPrompt::Untrusted)
+        );
+        // The check says which of the two it is, and the fix for the first box's.
+        let ignoring = trust_health(&[("web-main".into(), TrustPrompt::IgnoresTrust)]);
+        assert!(ignoring.is_fault());
+        assert!(
+            ignoring
+                .detail
+                .contains("CLAUDE_CODE_IGNORE_PERSISTED_TRUST")
+                && ignoring.fix.contains("web-main")
+                && !ignoring.fix.contains('\n'),
+            "{ignoring:?}"
+        );
     }
 
     /// **The mod reporting after the record is what clears it**, and nothing older does. What would
@@ -203,7 +341,7 @@ mod tests {
     fn each_prompt_is_a_fault_with_one_line_that_clears_it() {
         assert!(!trust_health(&[]).is_fault());
         assert!(trust_health(&[]).fix.is_empty());
-        let trust = trust_health(&["web-main".into()]);
+        let trust = trust_health(&[("web-main".into(), TrustPrompt::Untrusted)]);
         assert!(trust.is_fault());
         assert!(trust.detail.contains("web-main"), "{}", trust.detail);
         assert!(trust.fix.contains("web-main"), "{}", trust.fix);

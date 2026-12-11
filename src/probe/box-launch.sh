@@ -16,8 +16,11 @@
 #                                          (SKEIN-1685, `agent_session_shell`)
 #
 # Writes <store>/status/<box>.agent.json = {"box":..,"from":"launch","agent":..,"event":..,
-# "code":..,"ts":..}, whole, by rename; a `missing` record also carries "cli" and "waited". One file per box, the last word only: a new start replaces
-# the last exit. Where the store is and which box this is are box-self.sh's answers, as for every
+# "code":..,"ts":..}, whole, by rename; a `missing` record also carries "cli" and "waited", and a
+# `started` one "env": whether the agent's environment sets the two variables that decide Claude
+# Code's folder-trust dialog (SKEIN-1705), by name and 0 or 1, never a value and never any other
+# variable. One file per box, the last word only: a new start replaces the last exit, and an exit
+# carries no "env". Where the store is and which box this is are box-self.sh's answers, as for every
 # script skein ships into a box. Fail-soft and silent: it runs in the agent's own pane, and nothing
 # it cannot do may keep the agent from starting.
 set -uo pipefail
@@ -26,8 +29,14 @@ event="${1:-}"
 agent="${2:-}"
 code="${3:-}"
 extra=''
+# 1 for a variable set to 1, true, yes or on (any case), else 0. Only `1` was measured (Claude
+# Code 2.1.332, docs/inventory.md §9.1); the other three spellings are assumed, not measured.
+on() { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in 1 | true | yes | on) echo 1 ;; *) echo 0 ;; esac; }
 case "$event" in
-  started) code=null ;;
+  started)
+    code=null
+    extra=",\"env\":{\"CLAUDE_CODE_SANDBOXED\":$(on "${CLAUDE_CODE_SANDBOXED:-}"),\"CLAUDE_CODE_IGNORE_PERSISTED_TRUST\":$(on "${CLAUDE_CODE_IGNORE_PERSISTED_TRUST:-}")}"
+    ;;
   exited) case "$code" in '' | *[!0-9]*) exit 0 ;; esac ;;
   missing)
     cli="${3:-}"

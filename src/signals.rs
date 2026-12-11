@@ -271,6 +271,19 @@ pub struct AgentLaunch {
     pub event: LaunchEvent,
     /// When the shell wrote this, epoch seconds.
     pub at: i64,
+    /// Whether the two variables that decide Claude Code's folder-trust dialog were set in the
+    /// agent's environment, as a `started` record says them (SKEIN-1705). `None` for any other
+    /// event and for a record from before the field.
+    pub trust_env: Option<TrustEnv>,
+}
+
+/// [`AgentLaunch::trust_env`]: measured on Claude Code 2.1.332 (docs/inventory.md §9.1),
+/// `CLAUDE_CODE_SANDBOXED` opens no folder-trust dialog even in an untrusted folder, and
+/// `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it in a trusted one, at every start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrustEnv {
+    pub sandboxed: bool,
+    pub ignore_persisted_trust: bool,
 }
 
 /// What an [`AgentLaunch`] says became of the agent's process.
@@ -311,9 +324,25 @@ pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
         },
         _ => return None,
     };
+    // Names and 0/1 only, as box-launch.sh writes them; a value it would not write is no claim.
+    let set = |env: &serde_json::Value, key: &str| match env.get(key)?.as_i64()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let trust_env = v
+        .get("env")
+        .filter(|_| event == LaunchEvent::Started)
+        .and_then(|env| {
+            Some(TrustEnv {
+                sandboxed: set(env, "CLAUDE_CODE_SANDBOXED")?,
+                ignore_persisted_trust: set(env, "CLAUDE_CODE_IGNORE_PERSISTED_TRUST")?,
+            })
+        });
     Some(AgentLaunch {
         agent: v.get("agent")?.as_str()?.to_string(),
         event,
+        trust_env,
         at: DateTime::parse_from_rfc3339(v.get("ts")?.as_str()?)
             .ok()?
             .timestamp(),

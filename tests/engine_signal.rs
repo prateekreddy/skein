@@ -1043,6 +1043,48 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
         );
     }
 
+    // The shell that ran the agent says its environment (SKEIN-1705), after the boot record:
+    // `CLAUDE_CODE_SANDBOXED` opens no trust dialog, `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it
+    // whatever ~/.claude.json says. Neither touches the login half.
+    let launched = |sandboxed: i64, ignore: i64| {
+        let at = chrono::Utc::now() - chrono::Duration::seconds(30);
+        fs::write(
+            status.join(format!("{NAME}.agent.json")),
+            serde_json::json!({
+                "box": NAME, "from": "launch", "agent": "claude", "event": "started",
+                "code": null,
+                "env": {
+                    "CLAUDE_CODE_SANDBOXED": sandboxed,
+                    "CLAUDE_CODE_IGNORE_PERSISTED_TRUST": ignore,
+                },
+                "ts": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    launched(1, 0);
+    let report = skein::health::health_report();
+    assert!(
+        !report.agent_trust.is_fault() && report.agent_login.is_fault(),
+        "a sandboxed agent's box is still said to be at the trust question, or its login was \
+         cleared with it: {:?} {:?}",
+        report.agent_trust,
+        report.agent_login
+    );
+    launched(0, 1);
+    let report = skein::health::health_report();
+    assert!(
+        report.agent_trust.is_fault()
+            && report
+                .agent_trust
+                .detail
+                .contains("CLAUDE_CODE_IGNORE_PERSISTED_TRUST"),
+        "an agent that ignores persisted trust is not said to be asked why: {:?}",
+        report.agent_trust
+    );
+    fs::remove_file(status.join(format!("{NAME}.agent.json"))).unwrap();
+
     // Its mod reported after the record: the session loaded, so it is past both prompts.
     write_mod(&status, signal("waiting", 0));
     let report = skein::health::health_report();
