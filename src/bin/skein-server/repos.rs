@@ -70,74 +70,6 @@ pub(super) async fn api_set_repo_settings(
     }
 }
 
-/// A repo's modules and whether skein holds a current note on each.
-pub(super) async fn api_modules(Path(id): Path<String>) -> Response {
-    let Some(repo) = skein::repos::load_repos().into_iter().find(|r| r.id == id) else {
-        return (StatusCode::NOT_FOUND, "no such repo").into_response();
-    };
-    match tokio::task::spawn_blocking(move || skein::moduledocs::status(&repo)).await {
-        Ok(list) => Json(list).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct WriteModuleReq {
-    path: String,
-    /// The repo the caller believes this note is about — which is not necessarily the repo in the
-    /// URL, and that is the entire point. See [`note_is_for_this_repo`].
-    #[serde(default)]
-    repo: String,
-}
-
-/// **Is this note about the repo it is being stored against?** (SKEIN-427)
-///
-/// `moduledocs::write` already refuses a path that is not one of the repo's modules, and that check
-/// cannot see this: `src`, `docs` and `tests` are modules of half the repos in a fleet, so repo A's
-/// `src` posted to repo B is a *valid* write of B's `src` — a minute of model time spent
-/// overwriting a note nobody asked about, while the note the reader meant to refresh stays stale.
-/// The cockpit's own defect was exactly that shape (the notes panel kept another repo's rows after
-/// the repo filter moved), and a request carrying only a path gives this handler nothing to notice
-/// it with.
-///
-/// So the note states the repo it is about and the two are compared. An empty claim is accepted:
-/// it is not a wrong one, and a caller that says nothing about provenance — `curl`, a script — is
-/// not the failure this exists for. What it refuses is a caller that names one repo and writes to
-/// another, which is only ever a caller that has lost track of which repo it is showing.
-fn note_is_for_this_repo(id: &str, claimed: &str) -> Result<(), String> {
-    if claimed.is_empty() || claimed == id {
-        return Ok(());
-    }
-    Err(format!(
-        "that note is about {claimed} and this is {id} — nothing was written"
-    ))
-}
-
-/// Write (or rewrite) the standing note for one module.
-///
-/// One module per request, never "write them all": each is a minute of model time, and a single
-/// request that took twenty of them would look like a hang and could not report progress. The
-/// cockpit walks the list itself, so it can show which one is being written and stop partway.
-pub(super) async fn api_write_module(
-    Path(id): Path<String>,
-    Json(req): Json<WriteModuleReq>,
-) -> Json<serde_json::Value> {
-    // Asked of the REQUEST, before anything is looked up: a request that names two repos is
-    // refused as that, and not as whatever the wrong one happens to make of the path.
-    if let Err(why) = note_is_for_this_repo(&id, &req.repo) {
-        return Json(serde_json::json!({ "ok": false, "error": why }));
-    }
-    let Some(repo) = skein::repos::load_repos().into_iter().find(|r| r.id == id) else {
-        return Json(serde_json::json!({ "ok": false, "error": "no such repo" }));
-    };
-    let out = tokio::task::spawn_blocking(move || skein::moduledocs::write(&repo, &req.path)).await;
-    Json(match out {
-        Ok(Ok(doc)) => serde_json::json!({ "ok": true, "path": doc.path, "written": doc.written }),
-        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e }),
-        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-    })
-}
-
 /// List the repos skein manages, each with the GitHub repository it maps to as `slug`.
 ///
 /// `slug` is resolved here rather than in the browser because `source` is not always the answer: an
@@ -229,20 +161,14 @@ pub(super) struct AddRepoReq {
 /// Register a repo: clone its remote, provision its store + kit, record it. A path is a 400, from
 /// `add_repo`. `git clone` can take a while, so run the blocking work off the async runtime.
 ///
-/// **`store` is a CLI affordance and this route does not have it** (SKEIN-535). `add_repo` takes an
-/// arbitrary host path and uses it as one — `ensure_store` (`src/kit.rs`) scaffolds a whole `.claude`
-/// tree wherever it points, and its only guard is that the path is absolute. Over HTTP that made
-/// `{"store":"/tmp/outside/evilstore"}` write that tree anywhere on the host, reproduced against a
-/// running server on 2026-09-05. The request is authenticated, but the fleet API token is printed
-/// into every cockpit URL, so this was a privilege question rather than an open door.
+/// **`store` is refused** (SKEIN-535). It was once an arbitrary host path that `add_repo` used as
+/// one — `ensure_store` (`src/kit.rs`) scaffolds a whole `.claude` tree wherever it points — and
+/// over HTTP `{"store":"/tmp/outside/evilstore"}` wrote that tree anywhere on the host, reproduced
+/// against a running server on 2026-09-05. The CLI's `--store` went too (SKEIN-1607), so
+/// `add_repo` takes no store at all now and a repo's store is always skein's own.
 ///
 /// **Refused rather than ignored.** Silently substituting skein's managed store for the one the
 /// caller named would be the server telling a caller its instruction was obeyed when it was not.
-///
-/// The CLI keeps it: `skein add --store ~/thing-shared/.claude` is a real, wanted use of an
-/// absolute path, and it runs as the person on their own host rather than as a request carrying a
-/// token that is on screen. `add_repo` cannot tell the two apart, so the caller is distinguished
-/// here, at the route, which is the only place that knows.
 pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
     if let Some(local) = r.local.take() {
         return add_local_repo(local, &r).await;
@@ -253,11 +179,8 @@ pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
     if !r.store.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            "`store` is not accepted over HTTP: it is an arbitrary path on the host, and \
-             registering a repo would scaffold a `.claude` store wherever it pointed.\n  \
-             Adopt an existing store from the CLI instead — `skein add <git-url> --store <path>` \
-             — which runs as you, on the host.\n  Leave `store` out and skein manages one under \
-             its own home.",
+            "`store` is not accepted: a repo's store is always skein's own, under its home.\n  \
+             Leave `store` out and skein makes one.",
         )
             .into_response();
     }
@@ -284,13 +207,12 @@ pub(super) async fn api_add_repo(Json(mut r): Json<AddRepoReq>) -> Response {
     };
     let res = tokio::task::spawn_blocking(move || {
         let id = (!r.id.trim().is_empty()).then(|| r.id.trim().to_string());
-        // `None`, always: the only way past the refusal above is not to have named a store.
         let chosen = match (share.is_empty(), token.is_empty()) {
             (false, _) => skein::repos::AddToken::Credential(&share),
             (true, false) => skein::repos::AddToken::Paste(&token),
             (true, true) => skein::repos::AddToken::None,
         };
-        let repo = skein::repos::add_repo_with_token(&source, id.as_deref(), None, chosen)?;
+        let repo = skein::repos::add_repo_with_token(&source, id.as_deref(), chosen)?;
         Ok::<_, String>(record_picked_identity(repo, &picked))
     })
     .await;
@@ -557,17 +479,6 @@ pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -
     }
 }
 
-/// Pull the latest code into a repo's working clone (fast-forward only). `git pull` hits the network,
-/// so run the blocking work off the async runtime.
-pub(super) async fn api_pull_repo(Path(id): Path<String>) -> Response {
-    let res = tokio::task::spawn_blocking(move || skein::repos::pull_repo(&id)).await;
-    match res {
-        Ok(Ok(summary)) => Json(serde_json::json!({ "summary": summary })).into_response(),
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
-    }
-}
-
 /// A repo's tools area and its old download cache, measured, and which of its boxes are running
 /// (SKEIN-1350, SKEIN-1435). Walks both, so it is asked for when the repo's card opens and never on
 /// the board's tick. `"tools"` is the area, its size and its unused tool versions
@@ -679,35 +590,5 @@ pub(super) async fn api_set_repo_ci_builds(
         Ok(Ok(set)) => Json(set).into_response(),
         Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// **A note meant for one repo is not written against another** (SKEIN-427).
-    ///
-    /// The cockpit is where this went wrong and the cockpit is where it is now stopped, so this
-    /// guard is unreachable through the page today. It is here because the page knowing which repo
-    /// it is drawing is a thing that can go wrong again — it already did — and a handler holding a
-    /// bare path has no way to tell a re-write of `src` from a re-write of somebody else's `src`.
-    #[test]
-    fn a_note_meant_for_one_repo_is_not_written_against_another() {
-        // The ordinary write: the page names the repo it is showing, and it is this one.
-        assert!(note_is_for_this_repo("acme", "acme").is_ok());
-        // No claim is not a wrong claim. A caller that says nothing about provenance is left alone
-        // — `moduledocs::write` still refuses a path that is not one of this repo's modules.
-        assert!(note_is_for_this_repo("acme", "").is_ok());
-        // Two repos in one request. This is the shape the panel produced: the path came from the
-        // repo the reader had been looking at, the URL from the repo they had just switched to.
-        let why = note_is_for_this_repo("bravo", "acme").expect_err(
-            "a note claiming one repo was accepted against another, which is what this guard is",
-        );
-        assert!(
-            why.contains("acme") && why.contains("bravo"),
-            "the refusal has to name BOTH repos — a reader who is told only where it went cannot \
-             tell which of their repos the note was about: {why}"
-        );
     }
 }

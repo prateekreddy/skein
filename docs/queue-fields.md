@@ -15,8 +15,8 @@ anyway.** The test refuses any field that is in neither.
 > Every field serialised on a queue payload type is read by `src/web/index.html`, or is named below
 > with the reader that justifies it.
 
-Payload types are the `Serialize`-deriving structs in `src/prq/` and `src/contracts.rs` — the
-queue and the contract signals. The test prints the census it measured when it runs:
+Payload types are the `Serialize`-deriving structs in `src/prq/` — the queue. The contract
+signals, the second set, went with the module notes (SKEIN-1607). The test prints the census it measured when it runs:
 
 ```sh
 cargo test --test queue_field_readers -- --nocapture
@@ -50,7 +50,6 @@ reader, because "used server-side" without a site is the claim that rots.
 |---|---|
 | `Pr.labels_total` | `src/prq/types.rs` — `Pr::labels_whole`, which is what makes the blind-spot sentence (`grep -n 'no-label:' src/prq/types.rs`) say a `no-label:` condition cannot hold |
 | `Pr.reviews_total`, `Pr.reviews_read` | `src/prq/types.rs` — `Pr::reviews_whole`, the pair being what the blind-spot sentence beside it says out loud: a pull request with more than `REVIEWS_FETCHED` reviewers had the rest cut, so `my_review` and `standing_approvals` are floors rather than answers (SKEIN-386) |
-| `Signal.symbol` | `src/shape.rs` — the greppable form of what moved, which is how mention counts are found |
 
 **Dead.** No reader anywhere: not the page, not skein. Kept listed rather than deleted because
 deleting a field changes a payload and a cache shape, and that is a decision with an owner.
@@ -87,7 +86,6 @@ here. Format: a list item whose first backticked span is `Type.field`.
 - `Pr.cross_repository` — no reader since the merge train was removed; kept for the same reason as `Pr.standing_approvals`
 - `Queue.viewer` — no reader since the review engine was removed; kept for the same reason as `Pr.standing_approvals`
 - `Queue.whole` — server-consumed in `src/prq/refresh.rs`: a queue that did not see everything is never remembered over one that did, and its set-aside prunes stand down
-- `Signal.symbol` — server-consumed by `src/shape.rs`
 - The two INPUTS to `Pr.replied_to_me` — its `my_review_at`, and each thread's `last_author`/`last_at` — are `skip_serializing` rather than listed here, because they are consumed at parse time and nothing reads them after a round trip. `replied_to_me` itself left this list on 2026-09-03: the page reads it now (`cockpit/src/move.mjs`, the `replied` lane), which is the exemption having done its job
 
 ## What to do when this test fails

@@ -87,7 +87,7 @@ that a fleet can be destroyed, recreated and remounted with nothing lost. That n
   **Done** (`d1c078c`, `0ad554e`, `5a4179d`, `2f15f38`): the cover is derived per box; declared state
   is not under any mount at all; the volume root and its credentials are stated as a property over a
   *walk of the whole volume*, so a secret written tomorrow at a path nobody listed is private without
-  anybody listing it; and a repo pointed at the volume (`skein add --store ~/.skein`, or `/`) is
+  anybody listing it; and a repo pointed at the volume (the since-removed `skein add --store ~/.skein`, or `/`) is
   refused rather than mounted. The host's working checkout left the sandbox entirely.
 - **`places/` holds the box anchors**, which are volume state but **declared** and under the cover,
   stamped with the sandbox generation (architecture §9.5.1). Moving them without the stamp is how a
@@ -456,9 +456,9 @@ breaks, and none of it was in the first draft.
 - **Journals, diffs, mailbox, handoffs** — deliberately not deleted on box destroy, because for a
   clone-mode box they are the only durable record.
 - **The repo's shared store**, `repos/<id>/store/data` (`store/.claude` before SKEIN-1330) — and stores adopted from outside the state root via
-  `--store`, which must **not** be relocated.
-- **`review/<repo-id>/`** — the PR archive, standing module notes and the summary cache. Parity lists
-  all three as capabilities.
+  the old `--store`, which must **not** be relocated.
+- **`review/<repo-id>/`** — the PR archive, standing module notes (no longer read since SKEIN-1607)
+  and the summary cache.
 - **`connections.json`, `repos.json`, `config.json`** themselves, `places/`, `starts/<name>.err`, and
   local commits or branches in `repos/<id>/work`.
 

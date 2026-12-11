@@ -821,18 +821,6 @@ function saveRepoField(input) {
     })
     .catch(e => { notice(`${id}: ${failText(e)}`); input.focus(); });
 }
-// Sync a repo's working clone to its remote (git pull --ff-only). `x` is the clicked control; it
-// carries the repo id in data-id and shows a brief busy state. Used by each repo's sidebar header.
-function pullRepo(x) {
-  const id = x.dataset.id;
-  if (x.classList.contains("busy")) return;
-  x.classList.add("busy"); x.textContent = "…";
-  fetch(`/api/repos/${encodeURIComponent(id)}/pull`, { method:"POST" })
-    .then(async r => { if (!r.ok) throw await refused(r); return r.json(); })
-    .then(d => toast(`${id}: ${(d.summary || "pulled").split("\n")[0]}`))
-    .catch(e => notice(`pull failed: ${failText(e)}`))
-    .finally(() => { x.classList.remove("busy"); x.textContent = "⟳"; });
-}
 function removeRepo(id) {
   if (!confirm(`Unregister repo "${id}"? Its clone and store stay on disk; only skein's registration is removed.`)) return;
   fetch(`/api/repos/${encodeURIComponent(id)}`, { method:"DELETE" })
@@ -1594,8 +1582,8 @@ function submitAddRepo() {
     if (secs === 240) arSetMsg("still cloning — this gives up at 5 minutes.", "warn");
   }, 1000);
   const settle = () => { clearInterval(tick); go.disabled = false; };
-  // No `store`: the route refuses one outright (SKEIN-535), and adopting an existing store is a
-  // CLI-only affordance now — `skein add <git-url> --store <path>`.
+  // No `store`: the route refuses one outright (SKEIN-535), and no add takes a store any more
+  // (SKEIN-1607): a repo's store is always skein's own.
   //
   // **The token goes with the clone, not after it** (SKEIN-1231). It used to be stored by
   // `arApplySettings` once the add had returned, so a private repo's clone ran with no credential,

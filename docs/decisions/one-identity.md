@@ -145,7 +145,7 @@ every repository to have an identity.
 
 **Why.** skein is the person's hand: a review it posts is their review. An approval that is not the
 person's is also worth nothing on a protected branch, so the review path stays on the person's side
-of that line, on every call about a pull request (`src/prq/mod.rs:13-16`). What needed fixing in
+of that line, on every call about a pull request (`src/prq/mod.rs:12-15`). What needed fixing in
 that design was where a credential is put and how long it lives, not whose it is.
 
 The per-repository order exists because the host used to pick "the first stored token in the file"

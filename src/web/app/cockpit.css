@@ -198,13 +198,9 @@
   .group[data-sid="needs"] .ghead { color:var(--text-2); }
   .group[data-sid="needs"] .glabel { color:var(--text); }
   .group[data-sid="needs"] .gc { color:var(--attn); }
-  /* the repo header's right-side controls: sync-to-remote then new-box. gpull carries the auto margin
-     so both sit together at the right edge (gadd-only sections don't exist — both show iff repoId). */
-  .ghead .gpull, .ghead .gadd { color:var(--dim); font-weight:400; text-transform:none; padding:0 4px;
-                 border-radius:5px; }
-  .ghead .gpull { margin-left:auto; }
-  .ghead .gpull:hover { color:var(--accent); background:var(--line); }
-  .ghead .gpull.busy { color:var(--dim); cursor:default; }
+  /* the repo header's right-side control, new-box, at the right edge (shown iff repoId). */
+  .ghead .gadd { color:var(--dim); font-weight:400; text-transform:none; padding:0 4px;
+                 border-radius:5px; margin-left:auto; }
   .ghead .gadd:hover { color:var(--text); background:var(--line); }
   /* the skein: a faint thread runs down each section behind the cards; the status dots sit on it as
      beads (visible in the 6px gaps between cards), so the fleet reads as strands you're holding.
@@ -723,18 +719,6 @@
   /* The remembered queue, kept on screen when the live one could not be built: dimmed, because
      that is how you tell at a glance it is not live without reading anything (§8.4). */
   .revwrap.notlive .revlane { opacity:.55; }
-  .revmods { border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel);
-             padding:10px 12px; margin-bottom:16px; }
-  .revmodsnote { margin:0 0 9px; font-size:12px; line-height:1.55; color:var(--dim); }
-  .revmod { display:flex; align-items:center; gap:9px; padding:4px 0; font:11.5px var(--mono); }
-  .revmod code { color:var(--text-2); }
-  .revmod .dim { color:var(--faint); }
-  /* Three states, one dot: written and current, written and overtaken, never written. Stale is the
-     interesting one — it is amber rather than red because it is not an error, it is a note doing
-     exactly what it was designed to do, which is admit it is out of date. */
-  .revmodstate { width:7px; height:7px; border-radius:50%; flex:none; background:var(--stale); }
-  .revmodstate.fresh { background:var(--done); }
-  .revmodstate.stale { background:var(--waiting); }
   .revacts { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:11px; }
   .revacts .revspacer { flex:1; }
   .revchip.go { border-color:var(--accent); color:var(--accent-2); }
@@ -1041,13 +1025,6 @@
   .ar-derived { font-family:var(--mono); font-size:11px; color:var(--faint); min-height:14px; }
   .bs-actions { display:flex; gap:8px; flex-wrap:wrap; }
   .ar-derived b { color:var(--accent); font-weight:600; }
-  /* The one command this dialog names, for the capability it no longer offers as a field
-     (SKEIN-535). Built from `.noauth-c`, the page's existing "run this instead" block, and pitched
-     a step quieter: 11px and `--text-2` rather than 12px and `--text`, so it reads as a command
-     without outranking the field labels it sits under. */
-  .ar-cmd { font-family:var(--mono); font-size:11px; color:var(--text-2); background:var(--bg);
-            border:1px solid var(--line); border-radius:4px; padding:6px 8px; margin:5px 0 0;
-            overflow-x:auto; white-space:pre; }
   /* The dialog grew past "paste a URL", so it needs a seam: everything above is how the repo is
      fetched, everything below is what it carries once it exists. */
   .ar-sec { margin-top:8px; padding-top:11px; border-top:1px solid var(--line); font-size:11px;
@@ -1525,7 +1502,7 @@
   /* ---------- narrow widths (SKEIN-1263, SKEIN-1297, SKEIN-1300) ---------- */
   /* A board row is a control: Tab reaches it, and it shows where focus is. */
   .row:focus-visible { outline:2px solid color-mix(in srgb,var(--accent) 75%,transparent); outline-offset:1px; }
-  .ghead .gpull, .ghead .gadd { background:none; border:0; font:inherit; cursor:pointer;
+  .ghead .gadd { background:none; border:0; font:inherit; cursor:pointer;
                                 display:inline-flex; align-items:center; justify-content:center; }
   .ghead .gadd .ic { width:13px; height:13px; }
   /* A long file name is cut with an ellipsis, and its size is never what is pushed out. */
@@ -1577,5 +1554,5 @@
   }
   /* A finger needs a target near 40px; these were 15–24px (SKEIN-1300). */
   @media (pointer: coarse) {
-    .ghead .gpull, .ghead .gadd, .fsbtn { min-width:40px; min-height:40px; }
+    .ghead .gadd, .fsbtn { min-width:40px; min-height:40px; }
   }

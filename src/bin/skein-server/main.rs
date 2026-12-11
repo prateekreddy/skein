@@ -419,7 +419,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             "/api/github/repos",
             get(api_identity_repos).post(api_create_github_repo),
         )
-        .route("/api/repos/:id/pull", post(api_pull_repo))
         .route("/api/repos/:id/settings", post(api_set_repo_settings))
         .route("/api/repos/:id/kinds", get(api_repo_kinds))
         .route("/api/repos/:id/memory", get(api_memory))
@@ -440,8 +439,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         )
         .route("/api/review", get(api_review_merged))
         .route("/api/review/counts", get(api_review_counts))
-        .route("/api/repos/:id/modules", get(api_modules))
-        .route("/api/repos/:id/modules/write", post(api_write_module))
         .route("/api/repos/:id/review", get(api_review_queue))
         .route(
             "/api/repos/:id/review/:number/archive",
@@ -457,10 +454,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             post(api_move_set_aside_aside),
         )
         .route("/api/repos/:id/review/:number/act", post(api_review_act))
-        // The shape of a change: which modules moved and how. The same route shape for both
-        // sources, because the answer is the same question — `?box=` for a box's branch.
-        .route("/api/repos/:id/review/:number/shape", get(api_pr_shape))
-        .route("/api/boxes/:name/shape", get(api_box_shape))
         .route("/api/settings", get(api_settings).post(api_set_settings))
         .route("/api/fleet/owner", get(fenced::api_fleet_owner))
         .route("/api/fleet/take-over", post(fenced::api_take_over))
@@ -1009,7 +1002,7 @@ mod tests {
 /// Does the cockpit only ask for routes this server serves? (SKEIN-246)
 ///
 /// This is the check that would have caught it, and the only one that would: `cockpit/src/change.mjs`
-/// built `/api/pr/:repo/:n/shape`, the router registers `/api/repos/:id/review/:number/shape`, and
+/// built `/api/pr/:repo/:n/shape`, the router registered `/api/repos/:id/review/:number/shape`, and
 /// two tests asserted the wrong string — so the suite was green while clicking "change" on a pull
 /// request in `/v2` got a 404, `answer.json()` threw on the HTML body, and the catch printed the
 /// stand-in "the change could not be read".

@@ -193,15 +193,15 @@ hour instead of Claude Code's five minutes: the kit sets `"subagentPromptCacheTt
 box's own `.claude/settings.local.json` at every start, unless the repo's `.claude/settings.json` or
 that local file already sets the key, so a repo that commits `"5m"` keeps it.
 
-Claude Code's built-in `telemetry` plugin is off in a box unless its repo allows it. At every box
+Claude Code's built-in `telemetry` plugin is off in every box unless the fleet allows it. At every box
 start the launcher sets `"telemetry@builtin": false` under `enabledPlugins` in the box's own
 `~/.claude/settings.json`, the one settings file every Claude session in the box reads, so Claude
 Code does not load that plugin and the analytics rows other built-in plugins log through it are
 neither queued nor sent. That is all it turns off. Claude Code's own usage statistics still go to
 Anthropic, and its feature flags still evaluate, so Remote Control, push notifications and your
-plugins synced from claude.ai behave as they would anyway. To allow the plugin for a repo, set
-`"anthropic_telemetry": true` on that repo in `repos.json`; its boxes pick it up at their next
-start, when the launcher takes skein's `false` back out. A value somebody else wrote for that key
+plugins synced from claude.ai behave as they would anyway. To allow the plugin, set
+`"anthropic_telemetry": true` in skein's `config.json`, one setting for the whole fleet; each box
+picks it up at its next start, when the launcher takes skein's `false` back out. A value somebody else wrote for that key
 is left alone either way. skein's own per-turn telemetry is separate and stays in the repo's store.
 
 Skein installs `jq` and mandates `tmux` as the minimal box substrate. Probe scripts live once in the
@@ -437,7 +437,7 @@ the box's **next start**, because a credential is placed as the box comes up.
 Every managed box exposes the repo's durable working-data directory at
 `/home/agent/shared` (`$HOME/shared`). Its canonical host location is
 `~/.skein/repos/<id>/store/shared-home/`, beside the store (`store/data`) rather than inside it. A
-store kept elsewhere with `--store` keeps it at `<store>/shared-home/`. Writes are visible live in
+store kept elsewhere with the old `--store` (gone since SKEIN-1607) keeps it at `<store>/shared-home/`. Writes are visible live in
 every box for that repo; concurrent edits use ordinary filesystem/last-writer-wins semantics. A box
 writes it without a prompt: it is in the box's `permissions.additionalDirectories`.
 
@@ -474,7 +474,7 @@ written and where it leads, in auto mode and with `--add-dir` alike. Each repo's
 surfaced file asked. It is `store/data` now (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`).
 
 - **When it moves.** At the next start of `skein-server`, by a rename, and `repos.json`'s `store`
-  with it. A store kept elsewhere with `--store` is yours and is not renamed.
+  with it. A store kept elsewhere with the old `--store` is yours and is not renamed.
 - **If it refuses.** Both `store/.claude` and `store/data` holding files, or a link at either name,
   is refused, the server log names both paths, and the repo keeps `store/.claude` and works as it
   did. Move what you want to keep into `store/data`, remove `store/.claude`, and restart the server.

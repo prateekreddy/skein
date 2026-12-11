@@ -245,7 +245,7 @@ fn parse_session_decides(script: &str, inherited: &[String]) -> Vec<String> {
 /// crossing takes them from the session as it takes [`session_decides`]: the value the box's own
 /// session holds, or none. So a crossing into a box whose repo has a managed store gets
 /// `CARGO_HOME`, `npm_config_cache` and the rest with the session's own values, and a crossing into
-/// a box the launcher gave no cache (a store kept elsewhere by `skein add --store`, a cache that is
+/// a box the launcher gave no cache (a store kept elsewhere by the old `skein add --store`, a cache that is
 /// missing or is a link) gets none of them and keeps the box's own `~/.cargo` and `~/.npm`. Whether
 /// a box has a cache is decided once, by the launcher, from `$SKEIN_BOX_STORE`; a crossing working
 /// it out again from the repo's store would be a second copy of that rule, and the first one to be

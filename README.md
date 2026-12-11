@@ -127,8 +127,8 @@ the browser. `sbx ports skein-fleet` on its own lists what is already mapped.
 
 **If you already have repos whose stores live outside `~/.skein`, the second line is not enough.**
 Every directory a box must see is named on the `create`, and **sbx fixes mounts at creation** — no
-verb adds one later (`sbx --help`; `cp` copies into a sandbox, it does not mount). A store you point
-elsewhere (`skein add <git-url> --store …`) lives wherever you keep it, so it has to be on that line
+verb adds one later (`sbx --help`; `cp` copies into a sandbox, it does not mount). A store pointed
+elsewhere (by the old `skein add <git-url> --store …`) lives wherever you keep it, so it has to be on that line
 or its boxes come up with no store, which reads as a broken box rather than a missing mount.
 
 The line above is right for a first install, where every repo will live under `~/.skein/repos`. For

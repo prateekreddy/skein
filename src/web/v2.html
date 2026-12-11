@@ -75,10 +75,6 @@ main { flex: 1; overflow: auto; padding: 14px 22px 40px; }
 .said.done { color: var(--done); }
 .hint { color: var(--faint); font-size: 12px; margin-top: 4px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-/* The one command this page names, for the capability it no longer offers as a field (SKEIN-535).
-   Quieter than an input: it is something to go and do elsewhere, not something to fill in here. */
-.cmd { font-size: 12px; color: var(--dim); background: var(--bg); border: 1px solid var(--line);
-  border-radius: 4px; padding: 6px 8px; margin: 6px 0 0; overflow-x: auto; white-space: pre; }
 
 /* The terminal is the whole of "converse" (§11): commenting back to an agent is an Act against a
    box, and the box's terminal already is one. */
@@ -92,28 +88,6 @@ main { flex: 1; overflow: auto; padding: 14px 22px 40px; }
 #panebar nav { display: flex; gap: 4px; }
 #panebar nav button { margin: 0; }
 #panebar nav button[aria-selected="true"] { color: var(--ink); border-color: var(--faint); }
-#change { flex: 1; overflow: auto; padding: 16px 18px 40px; display: none; }
-#change.on { display: block; }
-#screen.off { display: none; }
-.csum { color: var(--faint); font-size: 12px; margin-bottom: 14px; }
-.mod { border: 1px solid var(--line); border-radius: 5px; background: var(--panel); margin-bottom: var(--row-gap); }
-.mod > summary { display: flex; align-items: baseline; gap: 10px; padding: var(--row-y) 12px; cursor: pointer; list-style: none; }
-.mod > summary::-webkit-details-marker { display: none; }
-.mod > summary::before { content: "▸"; color: var(--faint); }
-.mod[open] > summary::before { content: "▾"; }
-.mpath { font-size: var(--title); font-weight: 600; }
-/* The classification is a word, not a number: SHRANK earns its own because a module that lost more
-   than it gained is usually a deletion or an extraction, and it is read differently. */
-.move { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
-.mnote { color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mnote.stale, .mnote.absent { color: var(--faint); font-style: italic; }
-.mlines { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
-.sig { margin: 0 12px 8px; padding: 7px 10px; border-left: 2px solid var(--warm); background: #1b1d21; border-radius: 0 4px 4px 0; }
-.sig b { color: var(--warm); font-weight: 600; }
-.sig .count { color: var(--faint); font-size: 12px; }
-.files { margin: 0 12px 12px; color: var(--faint); font-size: 12px; }
-.files code { color: var(--dim); }
-.owners { color: var(--faint); font-size: 12px; }
 </style>
 </head>
 <body>
@@ -137,15 +111,10 @@ main { flex: 1; overflow: auto; padding: 14px 22px 40px; }
     <div class="said" id="srcsaid"></div>
     <!-- **No shared-data folder field** (SKEIN-535). It sent an absolute host path as `store`, and
          the server scaffolded a whole `.claude` tree wherever it pointed. `POST /api/repos` refuses
-         `store` outright now; adopting a store you already have is CLI-only — `skein add <git-url>
-         --store <path>`, which runs as the person, on the host.
-
-         **Named here rather than only in index.html**, because the two pages answer the same
-         question and a person reads whichever one they are on. Withdrawing the field in silence on
-         this one would leave its reader believing the capability is gone. -->
-    <div class="hint">The repo's <code>.claude</code> store — memory and mailbox, shared across its
-      boxes — is scaffolded under skein's own home. To adopt a store you already have, from the host:</div>
-    <pre class="cmd mono">skein add &lt;git-url&gt; --store &lt;path&gt;</pre>
+         `store`, and the CLI's `--store` is gone too (SKEIN-1607): a repo's store is always
+         skein's own. -->
+    <div class="hint">The repo's store — memory and mailbox, shared across its boxes — is
+      scaffolded under skein's own home.</div>
     <button class="go" id="addrepo">Add it</button>
     <div class="said" id="addsaid"></div>
   </section>
@@ -166,13 +135,8 @@ main { flex: 1; overflow: auto; padding: 14px 22px 40px; }
 <div id="pane">
   <div id="panebar">
     <b id="panebox"></b><span id="panestate"></span>
-    <nav id="panetabs">
-      <button data-tab="change" aria-selected="true">change</button>
-      <button data-tab="terminal" aria-selected="false">terminal</button>
-    </nav>
     <button id="paneclose">close · esc</button>
   </div>
-  <div id="change"></div>
   <div id="screen"></div>
 </div>
 
@@ -266,100 +230,29 @@ queueEl.addEventListener("click", e => {
   const row = e.target.closest(".row");
   if (!row) return;
   const asked = { source: row.dataset.source, name: row.dataset.name, repo: row.dataset.repo };
-  // A setup fault is not a change and has no terminal — its way out is already on the row, and the
-  // link goes where the fix is.
-  if (!shapeUrl(asked)) {
+  // Only a box has a terminal. A pull request or a setup fault has its way on the row's link: the
+  // pull request on GitHub, the fix where it is. (A change view of modules and their notes was a
+  // tab here until SKEIN-1607 removed module notes.)
+  if (asked.source !== "box") {
     if (row.dataset.url) window.open(row.dataset.url, "_blank", "noopener");
     return;
   }
-  open_(asked, row.querySelector(".state").textContent, row.dataset.url);
+  open_(asked, row.querySelector(".state").textContent);
 });
 
 const pane = document.getElementById("pane");
-const changeEl = document.getElementById("change");
 const screenEl = document.getElementById("screen");
-const tabsEl = document.getElementById("panetabs");
 let live = null;
 let showing = null;
 
-// Understanding a change and talking to the agent are the two things you do with a row, and they
-// are tabs of one pane rather than two places: they are about the same box, and the answer to
-// "what did it change?" is usually what decides whether you need the other one.
-function open_(row, state, url) {
+// The pane is the box's terminal.
+function open_(row, state) {
   closeBox();
-  showing = { row, url };
+  showing = { row };
   document.getElementById("panebox").textContent = row.name;
   document.getElementById("panestate").textContent = state;
-  // A pull request has no terminal — its work happens in a box that may be long gone.
-  tabsEl.querySelector('[data-tab="terminal"]').hidden = row.source !== "box";
   pane.classList.add("open");
-  showTab("change");
-}
-
-function showTab(which) {
-  for (const b of tabsEl.querySelectorAll("button")) b.setAttribute("aria-selected", String(b.dataset.tab === which));
-  changeEl.classList.toggle("on", which === "change");
-  screenEl.classList.toggle("off", which !== "terminal");
-  if (which === "change") return drawChange();
-  if (!live && showing) openBox(showing.row.name);
-  if (live) { live.fit.fit(); live.term.focus(); }
-}
-
-tabsEl.addEventListener("click", e => {
-  const b = e.target.closest("button");
-  if (b) showTab(b.dataset.tab);
-});
-
-// The change view (§11.1). Four levels — module, its standing note, what this change did to it,
-// then the files — and most visits stop at the first.
-async function drawChange() {
-  if (!showing) return;
-  const where = shapeUrl(showing.row);
-  changeEl.innerHTML = `<div class="csum">reading the change…</div>`;
-  let modules;
-  try {
-    const answer = await fetch(where, { headers: { accept: "application/json" } });
-    const body = await answer.json();
-    if (!answer.ok) {
-      // Why, not an empty list: "this touched no module skein knows about" and "the diff could not
-      // be fetched" send a person to different places, and the server distinguishes them.
-      changeEl.innerHTML = `<div class="csum">${esc(body.error || "the change could not be read")}</div>`;
-      return;
-    }
-    modules = body;
-  } catch {
-    changeEl.innerHTML = `<div class="csum">the change could not be read</div>`;
-    return;
-  }
-  const sum = summaryOf(modules);
-  if (!sum.modules) {
-    changeEl.innerHTML = `<div class="csum">nothing here belongs to a module skein has a note for</div>`;
-    return;
-  }
-  const head = `<div class="csum">${sum.modules} module${sum.modules === 1 ? "" : "s"} · +${sum.added} −${sum.removed}${
-    showing.url ? ` · <a class="old" style="float:none" href="${esc(showing.url)}" target="_blank" rel="noopener">the diff itself</a>` : ""}</div>`;
-  // **The server's order, untouched.** A module carrying a contract signal comes first however small
-  // its change, because the signal is the structural consequence a summary missed — `worth_looking_at`
-  // is that rule, and re-sorting here would be a second opinion about attention.
-  changeEl.innerHTML = head + modules.map(m => {
-    const note = noteOf(m);
-    const signals = (m.signals || []).map(g => {
-      const count = mentionsLabel(g);
-      return `<div class="sig">⚠ <b>${esc(g.symbol || g.kind)}</b> ${esc(g.what)}${
-        count ? ` <span class="count">— ${esc(count)}</span>` : ""}</div>`;
-    }).join("");
-    const files = (m.files || []).map(f => `<code>${esc(f)}</code>`).join(" ");
-    return `<details class="mod"${signals ? " open" : ""}>
-      <summary>
-        <span class="mpath">${esc(m.path)}</span>
-        <span class="move">${esc(m.movement)}</span>
-        <span class="mnote ${note.state}">${esc(note.text)}</span>
-        <span class="mlines">+${m.added} −${m.removed}</span>
-      </summary>
-      ${signals}
-      <div class="files">${files}${(m.owners || []).length ? `<div class="owners">${esc((m.owners || []).join(" "))}</div>` : ""}</div>
-    </details>`;
-  }).join("");
+  openBox(row.name);
 }
 
 function openBox(name) {
@@ -393,10 +286,9 @@ function closeBox() {
     live = null;
     screenEl.innerHTML = "";
   }
-  // The pane closes even when no terminal was ever opened — the change view is a reason to have it
-  // open on its own, and an early return on `live` left it stuck on screen.
+  // The pane closes even when no terminal was ever opened: an early return on `live` left it stuck
+  // on screen.
   showing = null;
-  changeEl.innerHTML = "";
   pane.classList.remove("open");
 }
 

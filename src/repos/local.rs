@@ -131,9 +131,8 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
         store: store.to_string_lossy().into_owned(),
         machine_only: true,
         // The same starting state `add_repo_with_token` decides for a repo with a remote, and for
-        // its reasons: no queue (there is no GitHub to poll), no telemetry.
+        // its reasons: no queue (there is no GitHub to poll).
         review_queue: false,
-        anthropic_telemetry: false,
         sync_connection: match load_connections().as_slice() {
             [only] => only.id.clone(),
             _ => String::new(),
@@ -579,7 +578,6 @@ mod tests {
         );
         fetch_mirror(&repo).expect("fetching the mirror from the master copy");
         assert_eq!(in_bare(&mirror, &["rev-list", "--count", "main"]), "2");
-        assert_eq!(pull_repo("notes").unwrap(), "Mirror updated.");
 
         // Where it pushes is skein's record, whatever the master copy's config is made to say:
         // the repo's boxes can write that config. And it is no GitHub repository to anything.
@@ -742,7 +740,7 @@ mod tests {
             why.contains("already a repo that lives only on this machine"),
             "{why}"
         );
-        let why = add_repo("https://github.com/acme/notes.git", Some("notes"), None)
+        let why = add_repo("https://github.com/acme/notes.git", Some("notes"))
             .expect_err("a remote was added over a machine-only repo");
         assert!(why.contains("lives only on this machine"), "{why}");
         assert_eq!(in_bare(&master, &["rev-parse", "main"]), first);

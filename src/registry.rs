@@ -173,8 +173,8 @@ pub(crate) fn all_stores() -> Vec<PathBuf> {
                 eprintln!(
                     "skein: repo {} names its store {:?}, which is not an absolute path — skein \
                      drops it rather than resolving it against its own working directory, so that \
-                     repo's boxes contribute no signals and no mail until it is given a real one \
-                     with `skein add --store <path>`.",
+                     repo's boxes contribute no signals and no mail until repos.json gives it an \
+                     absolute one.",
                     r.id, r.store
                 );
             }
@@ -406,7 +406,8 @@ mod tests {
     /// the scaffold and none of the rest, which is why both changes exist.
     ///
     /// The relative-but-not-empty repo is not a second case: it is the same resolution against the
-    /// same cwd, reachable by hand through `skein add --store some/dir`.
+    /// same cwd, reachable by a hand edit of `repos.json` (or, before SKEIN-1607, through
+    /// `skein add --store some/dir`).
     #[test]
     fn a_repo_whose_store_is_not_absolute_contributes_no_store() {
         let _g = env_lock();

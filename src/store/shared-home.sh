@@ -28,7 +28,7 @@ store="${1:-}"
 canonical="$(skein_shared_home "$store")"
 link="$HOME/shared"
 if [ "$canonical" = "$store/shared-home" ]; then
-  # A store kept elsewhere by `skein add --store`: its shared home is inside it, as it always was.
+  # A store kept elsewhere by the old `skein add --store`: its shared home is inside it, as it always was.
   mkdir -p "$canonical" 2>/dev/null || {
     echo "[skein-shared-home] cannot create canonical directory: $canonical" >&2
     exit 1

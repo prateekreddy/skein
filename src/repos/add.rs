@@ -5,8 +5,8 @@ use super::*;
 /// Add a repo to skein: mirror its remote, provision its shared store and skein's kit, seed gh
 /// auth, and record it in `repos.json`. Returns the stored `Repo`. This is the whole
 /// `skein add <git-url>` flow; the box launch then needs nothing from the repo.
-pub fn add_repo(source: &str, id: Option<&str>, store: Option<&str>) -> Result<Repo, String> {
-    add_repo_with_token(source, id, store, AddToken::None)
+pub fn add_repo(source: &str, id: Option<&str>) -> Result<Repo, String> {
+    add_repo_with_token(source, id, AddToken::None)
 }
 
 /// Which write token a repo being added is to use — the add dialog's choice (SKEIN-1231,
@@ -55,7 +55,6 @@ pub enum AddToken<'a> {
 pub fn add_repo_with_token(
     source: &str,
     id: Option<&str>,
-    store: Option<&str>,
     token: AddToken,
 ) -> Result<Repo, String> {
     let token = match token {
@@ -71,7 +70,7 @@ pub fn add_repo_with_token(
     }
     // **This is the one place a repo id is ever minted**, so it is the one place the id has to be
     // checked — and everything that later joins an id onto a path (`mirror_path` here,
-    // `prq::review_dir`, `moduledocs`) reads it back out of
+    // `prq::review_dir`) reads it back out of
     // `repos.json` and is safe by that. The alternative, a guard at each join, is the shape that
     // left two review routes writing outside `~/.skein`.
     //
@@ -82,19 +81,18 @@ pub fn add_repo_with_token(
     }
     let home = skein_home();
     // The repo's shared-data folder (its store), shared live across all the repo's boxes —
-    // cross-box memory/mailbox/skills/statusline. The caller may point it at an existing rich store
-    // (e.g. thing's `skein-shared/.claude`); otherwise skein manages one under its home, named
-    // `data` and never `.claude` (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`). Either way
-    // `ensure_store` is idempotent (adds the probe, seeds only what's absent), so an existing store is
-    // adopted, not clobbered.
-    let store = match store.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => PathBuf::from(expand_tilde(s)),
-        None => home
-            .join("repos")
-            .join(&id)
-            .join("store")
-            .join(crate::kit::STORE_NAME),
-    };
+    // cross-box memory/mailbox/skills/statusline. Always skein's own, under its home, named `data`
+    // and never `.claude` (SKEIN-1330, `docs/decisions/store-is-not-dot-claude.md`). There used to
+    // be a `--store` that pointed a new repo at a store kept elsewhere; it went with the owner's
+    // product review (SKEIN-1607), and a repo already registered that way keeps its store, because
+    // everything that mounts one reads `Repo::store`. `ensure_store` is idempotent (adds the probe,
+    // seeds only what's absent), so a store left by an earlier add of this id is adopted, not
+    // clobbered.
+    let store = home
+        .join("repos")
+        .join(&id)
+        .join("store")
+        .join(crate::kit::STORE_NAME);
 
     // **A repo is a remote, and a path is not one.** Adopting a local checkout is no longer
     // supported: skein runs inside the fleet sandbox, where no host checkout is reachable at all, so
@@ -131,10 +129,9 @@ pub fn add_repo_with_token(
     }
     // **A store the fleet would refuse to mount is refused here, before anything is written** —
     // the kit, the store, the mirror, `repos.json`. The mounter's rule is the one asked
-    // (`fleet::volume_exposure`), not a copy of it: `add` used to check only that the path was
-    // absolute, so `--store ~/.skein/thing` registered cleanly and every box of the repo came up
-    // with no store and nothing saying so (SKEIN-943). skein's own default is under `repos/`, which
-    // the fleet does mount, so it passes the same question rather than being excused from it.
+    // (`fleet::volume_exposure`), not a copy of it (SKEIN-943, from when `--store` could name any
+    // path). skein's own store is under `repos/`, which the fleet does mount, so it passes the
+    // same question rather than being excused from it.
     if let Some(why) = store_refusal(&store, &id) {
         return Err(why);
     }
@@ -178,9 +175,6 @@ pub fn add_repo_with_token(
         // have its queue turned off by an upgrade — that would be skein deciding, silently, that
         // the thing you were watching yesterday is not worth watching today.
         review_queue: false,
-        // **Off**, as its serde default is: a new repo's boxes run without Claude Code's built-in
-        // telemetry plugin until somebody turns it on for that repo (SKEIN-1225).
-        anthropic_telemetry: false,
         // Set below, once the token it is added with is saved: the identity holding that token;
         // or, added with none, the one identity that reaches it (SKEIN-1638).
         identity: None,
@@ -334,8 +328,8 @@ fn same_remote(a: &str, b: &str) -> bool {
     place(a) == place(b)
 }
 
-/// Why `add` must refuse this store, if the fleet would decline to mount it — worded for the person
-/// who typed it, with where a store can go instead. `None` when the fleet would mount it.
+/// Why `add` must refuse this store, if the fleet would decline to mount it. `None` when the fleet
+/// would mount it, which skein's own store under `repos/` always is.
 pub(super) fn store_refusal(store: &Path, id: &str) -> Option<String> {
     let path = store.to_string_lossy();
     let home = skein_home();
@@ -347,34 +341,10 @@ pub(super) fn store_refusal(store: &Path, id: &str) -> Option<String> {
     Some(format!(
         "{path} {relation} skein's own volume ({home}), and skein never mounts that into a box — a \
          box given it would read the API token, the GitHub credentials and every other box's \
-         state. So this repo's boxes would come up with no store.\n  Give --store a folder \
-         outside {home}, or leave --store out and skein keeps the store at \
-         {home}/repos/{id}/store/data."
+         state. So this repo's boxes would come up with no store.\n  skein keeps a repo's store \
+         at {home}/repos/{id}/store/data, which the fleet does mount; a store anywhere else is \
+         not one skein can be adding."
     ))
-}
-
-/// Bring a repo up to date: **the mirror, which is the whole of the job.**
-///
-/// The mirror is what every box clones from, so advancing it is the part that changes what a new box
-/// starts with — and a repo is a remote, so there is nothing else on this machine to advance.
-///
-/// There used to be a second step for a repo adopted from a local path: `git -C <source_tree> pull
-/// --ff-only` on somebody else's working tree. It went with local-path repos, and nothing about
-/// what a box gets went with it.
-pub fn pull_repo(id: &str) -> Result<String, String> {
-    let repo = load_repos()
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or_else(|| format!("no repo with id {id:?}"))?;
-    // The mirror always has somewhere to fetch from: its `origin` is the remote the repo was
-    // registered by, and that is the whole of what `pull` means now. There used to be a second half
-    // here — fast-forward the user's own checkout — which only ever applied to an adopted repo and
-    // could only run on a host.
-    //
-    // For a repo that lives only on this machine the mirror's origin is its master copy, so this
-    // brings the mirror up to what its boxes have pushed.
-    fetch_mirror(&repo)?;
-    Ok("Mirror updated.".into())
 }
 
 /// The token `gh` is logged in with here, or `None` if it has none.
@@ -404,7 +374,6 @@ mod tests {
     use super::*;
     use crate::repos::testkit::*;
     use crate::testutil::{env_lock, env_pins, tempdir};
-    use crate::util::expand_tilde;
 
     /// **A second repo with the same last segment is refused, and the first is untouched**
     /// (SKEIN-1505).
@@ -427,7 +396,7 @@ mod tests {
         let before = std::fs::read(home.join("repos.json")).unwrap();
 
         let second = "https://127.0.0.1:1/owner-b/tools.git";
-        let why = add_repo(second, None, None).expect_err("the id belongs to another repo");
+        let why = add_repo(second, None).expect_err("the id belongs to another repo");
         assert!(
             why.contains(&first.source) && why.contains(second) && why.contains("--id <id>"),
             "the refusal does not name both repos and a way to choose an id: {why}"
@@ -541,7 +510,7 @@ mod tests {
         let checkout = tempdir();
         origin_repo(&checkout);
 
-        let why = add_repo(&checkout.to_string_lossy(), Some("proj"), None)
+        let why = add_repo(&checkout.to_string_lossy(), Some("proj"))
             .expect_err("a path must not register");
         assert!(
             why.contains("registers repos by remote") && why.contains("remote get-url origin"),
@@ -555,7 +524,7 @@ mod tests {
         // Non-vacuity, WITHOUT touching the network: a URL gets past the path check and fails
         // later, at the clone. What matters is which check rejected it — a bare `is_err()` here
         // would pass just as well if `add_repo` refused everything.
-        let later = add_repo("https://github.com/acme/thing.git", Some("thing"), None)
+        let later = add_repo("https://github.com/acme/thing.git", Some("thing"))
             .expect_err("no such repository exists to clone");
         assert!(
             !later.contains("registers repos by remote"),
@@ -563,108 +532,26 @@ mod tests {
         );
     }
 
-    /// **`--store` is refused at add time when the fleet would refuse to mount it** (SKEIN-943), and
-    /// a refused add writes nothing — no kit, no store, no record.
+    /// **skein's own default store is under the volume and is NOT refused** — the one store a
+    /// repo can be added with since `--store` went (SKEIN-1607).
     ///
-    /// The four shapes a person can type that land in the volume: a directory of credentials inside
-    /// it, the same spelled through `~` and `..`, a path under `repos/` that `..` walks back out of
-    /// (textually "under repos", really beside the credentials), and a symlink outside the volume
-    /// that points into it. Plus a directory holding the volume, which is worded "contains".
-    ///
-    /// What fails each, planted and watched: deleting the `store_refusal` call in `add_repo` fails
-    /// the exact-message `assert_eq!` on the first case; asking `volume_exposure` only the textual
-    /// question fails the `..`-out-of-repos case's `assert_eq!`, with the clone's error where the
-    /// refusal should be — the add got all the way to the network.
-    #[test]
-    fn a_store_inside_skeins_volume_is_refused_at_add_and_nothing_is_written() {
-        let _g = env_lock();
-        let user = tempdir();
-        let home = user.join(".skein");
-        std::fs::create_dir_all(&home).unwrap();
-        let mut env = env_pins();
-        env.set("SKEIN_HOME", &home).set("HOME", &user);
-        // Never reached: every case here must be refused before the clone.
-        let source = "https://127.0.0.1:1/thing.git";
-        let shown = home.display().to_string();
-        let refusal = |path: &str, relation: &str| {
-            format!(
-                "{path} {relation} skein's own volume ({shown}), and skein never mounts that into a \
-                 box — a box given it would read the API token, the GitHub credentials and every \
-                 other box's state. So this repo's boxes would come up with no store.\n  Give \
-                 --store a folder outside {shown}, or leave --store out and skein keeps the store \
-                 at {shown}/repos/thing/store/data."
-            )
-        };
-
-        let pats = home.join("github-pats").to_string_lossy().into_owned();
-        let why = add_repo(source, Some("thing"), Some(&pats))
-            .expect_err("a store among the credentials was accepted");
-        assert_eq!(why, refusal(&pats, "is inside"));
-
-        // Through `~` and `..`: shown as expanded, which is the path skein would have used.
-        let typed = "~/.skein/../.skein/github-pats";
-        let why = add_repo(source, Some("thing"), Some(typed))
-            .expect_err("a store spelled through ~ and .. was accepted");
-        assert_eq!(why, refusal(&expand_tilde(typed), "is inside"));
-
-        // Textually under `repos/`, which the fleet mounts; really beside the credentials.
-        let back_out = format!("{}/repos/../github-pats", home.display());
-        let why = add_repo(source, Some("thing"), Some(&back_out))
-            .expect_err("a store that .. walks out of repos/ was accepted");
-        assert_eq!(why, refusal(&back_out, "is inside"));
-
-        // A symlink outside the volume, into it.
-        let outside = tempdir();
-        std::os::unix::fs::symlink(&home, outside.join("link")).unwrap();
-        let via_link = outside
-            .join("link/github-pats")
-            .to_string_lossy()
-            .into_owned();
-        let why = add_repo(source, Some("thing"), Some(&via_link))
-            .expect_err("a store reached through a symlink into the volume was accepted");
-        assert_eq!(why, refusal(&via_link, "is inside"));
-
-        // A directory holding the volume.
-        let above = user.to_string_lossy().into_owned();
-        let why = add_repo(source, Some("thing"), Some(&above))
-            .expect_err("a store holding the volume was accepted");
-        assert_eq!(why, refusal(&above, "contains"));
-
-        assert!(
-            !home.join("github-pats").exists() && !home.join("kit").exists(),
-            "a refused add scaffolded something anyway"
-        );
-        assert!(load_repos().is_empty(), "a refused add was registered");
-    }
-
-    /// **skein's own default store is under the volume and is NOT refused**, and neither is a store
-    /// the person keeps outside it — the reason `--store` exists.
-    ///
-    /// Both get past the guard and fail later, at the clone of an address that answers nothing, and
-    /// the proof they got past it is that the store was scaffolded: `ensure_store` runs after the
+    /// It gets past the guard and fails later, at the clone of an address that answers nothing,
+    /// and the proof it got past it is that the store was scaffolded: `ensure_store` runs after the
     /// guard and before the clone. Flipping `exposure_among` to refuse everything under the volume
-    /// (dropping the `repos/`/`boxes/` exception) fails the first assertion here.
+    /// (dropping the `repos/`/`boxes/` exception) fails the assertion here.
     #[test]
-    fn the_default_store_and_one_outside_the_volume_are_accepted() {
+    fn the_default_store_is_accepted() {
         let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         let source = "https://127.0.0.1:1/thing.git";
 
-        let why = add_repo(source, Some("thing"), None)
+        let why = add_repo(source, Some("thing"))
             .expect_err("nothing answers at that address, so the clone fails");
         assert!(
             !why.contains("skein's own volume") && home.join("repos/thing/store/data").is_dir(),
             "skein's default store was refused, or not scaffolded: {why}"
-        );
-
-        let elsewhere = tempdir().join("shared/.claude");
-        let why = add_repo(source, Some("other"), Some(&elsewhere.to_string_lossy()))
-            .expect_err("nothing answers at that address, so the clone fails");
-        assert!(
-            !why.contains("skein's own volume") && elsewhere.is_dir(),
-            "a store outside the volume was refused, or not scaffolded: {why}"
         );
     }
 
@@ -899,7 +786,7 @@ mod tests {
         let source = private_github(&home, &mut env);
 
         // No token: refused, and told what to do on the screen they are on.
-        let why = add_repo_with_token(source, Some("private"), None, AddToken::None)
+        let why = add_repo_with_token(source, Some("private"), AddToken::None)
             .expect_err("a private repository was cloned with no token");
         assert!(
             why.contains("Paste a fine-grained token that covers acme/private")
@@ -910,7 +797,7 @@ mod tests {
 
         // A token the repository does not let in: refused, and nothing of it kept anywhere.
         let wrong = "skein-test-token-for-some-other-repo";
-        let why = add_repo_with_token(source, Some("private"), None, AddToken::Paste(wrong))
+        let why = add_repo_with_token(source, Some("private"), AddToken::Paste(wrong))
             .expect_err("a token the repository refuses was accepted");
         assert!(
             why.contains("turned down the token you pasted") && why.contains("nothing was saved"),
@@ -928,7 +815,7 @@ mod tests {
 
         // The retry, over what the two failures left behind (`repos/private/` with its store and
         // the mirror lock): the add works, with the token the person pasted.
-        let repo = add_repo_with_token(source, Some("private"), None, AddToken::Paste(LET_IN))
+        let repo = add_repo_with_token(source, Some("private"), AddToken::Paste(LET_IN))
             .unwrap_or_else(|why| panic!("the pasted token was not the one the clone used: {why}"));
         assert_eq!(repo.id, "private");
         assert!(mirror_is_made(&mirror_path("private")));
@@ -969,7 +856,7 @@ mod tests {
         no_host_credential(&home, &mut env);
         let source = private_github(&home, &mut env);
 
-        add_repo_with_token(source, Some("private"), None, AddToken::Paste(LET_IN)).unwrap();
+        add_repo_with_token(source, Some("private"), AddToken::Paste(LET_IN)).unwrap();
         remove_repo("private").unwrap();
         crate::gitgate::remove_write_credential("acme-private").unwrap();
         assert!(
@@ -978,7 +865,7 @@ mod tests {
         );
 
         let wrong = "skein-test-token-for-some-other-repo";
-        let why = add_repo_with_token(source, Some("private"), None, AddToken::Paste(wrong))
+        let why = add_repo_with_token(source, Some("private"), AddToken::Paste(wrong))
             .expect_err("a token saved without reaching the remote");
         assert!(why.contains("turned down the token you pasted"), "{why}");
         assert!(
@@ -1004,7 +891,6 @@ mod tests {
         let why = add_repo_with_token(
             "https://127.0.0.1:1/thing.git",
             Some("thing"),
-            None,
             AddToken::Paste("skein-test-t"),
         )
         .expect_err("a token for a non-GitHub remote was taken");
@@ -1069,7 +955,7 @@ mod tests {
             "SKEIN_GITHUB_API",
             github_answering(r#"{"permissions":{"push":false}}"#),
         );
-        let why = add_repo_with_token(source, Some("private"), None, AddToken::Credential(&first))
+        let why = add_repo_with_token(source, Some("private"), AddToken::Credential(&first))
             .expect_err("shared although GitHub said it cannot push");
         assert!(
             why.contains("the token acme/first uses cannot push to acme/private"),
@@ -1089,7 +975,7 @@ mod tests {
             "SKEIN_GITHUB_API",
             github_answering(r#"{"permissions":{"push":true}}"#),
         );
-        add_repo_with_token(source, Some("private"), None, AddToken::Credential(&first))
+        add_repo_with_token(source, Some("private"), AddToken::Credential(&first))
             .unwrap_or_else(|why| panic!("the shared token did not add the repo: {why}"));
         let (c, token) = crate::gitgate::credential_for("acme/private")
             .expect("the repo was added and does not have the shared token");
@@ -1176,7 +1062,7 @@ mod tests {
         };
 
         identities(&[("work", "Work")]);
-        let repo = add_repo_with_token(source, Some("private"), None, AddToken::None)
+        let repo = add_repo_with_token(source, Some("private"), AddToken::None)
             .unwrap_or_else(|why| panic!("the add failed: {why}"));
         assert_eq!(repo.identity.as_deref(), Some("work"), "{repo:?}");
         assert_eq!(load_repos()[0].identity.as_deref(), Some("work"));
@@ -1184,7 +1070,7 @@ mod tests {
         // Forgotten, and added again when two identities reach it.
         save_repos(&[]).unwrap();
         identities(&[("work", "Work"), ("home", "Home")]);
-        let repo = add_repo_with_token(source, Some("private"), None, AddToken::None)
+        let repo = add_repo_with_token(source, Some("private"), AddToken::None)
             .unwrap_or_else(|why| panic!("the add failed: {why}"));
         assert_eq!(repo.identity, None, "one of two was chosen: {repo:?}");
         assert_eq!(repo.identity_candidates, ["work", "home"]);

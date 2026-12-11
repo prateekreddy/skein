@@ -32,15 +32,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// The modules whose `Serialize` structs are queue payloads: the queue and the contract
-/// signals. Widening the gate is adding a module here.
+/// The modules whose `Serialize` structs are queue payloads: the queue. (The contract signals
+/// were the second, until SKEIN-1607 removed them with the module notes.) Widening the gate is
+/// adding a module here.
 ///
 /// **Modules, not files** — each entry is read by [`read_unit`], which takes `src/<name>.rs` and
 /// `src/<name>/**.rs` together. A module that outgrows one file and becomes a directory is still
 /// one module, and a hard-coded file would panic on a
 /// directory the moment its module was split (SKEIN-578), and naming the submodules one by
 /// one would have made every future split a silent hole in the census instead of a loud failure.
-const PAYLOAD_UNITS: [&str; 2] = ["src/prq", "src/contracts"];
+const PAYLOAD_UNITS: [&str; 1] = ["src/prq"];
 
 /// **The page is two files, and reading one of them was a bug in this gate** (SKEIN-328).
 ///
@@ -110,8 +111,8 @@ fn walk_rs(dir: &Path) -> Vec<PathBuf> {
 
 /// `Type.field` for every field a `Serialize` struct in `source` puts on the wire.
 ///
-/// Hand-written rather than a syn dependency, for the reason `crate::contracts` gives about
-/// hand-rolled scanners: this is the whole of what would be used from one. It reads what the file
+/// Hand-written rather than a syn dependency, for the reason the contract scanner (removed in
+/// SKEIN-1607) gave about hand-rolled scanners: this is the whole of what would be used from one. It reads what the file
 /// looks like, and the shape it relies on — a top-level struct whose closing brace is in column 0 —
 /// is the shape every payload type in this crate has. A struct it fails to parse is reported as
 /// having no fields, which shows up as a shrinking census rather than as a silent pass, so
@@ -616,8 +617,10 @@ fn the_census_covers_every_payload_type() {
         .iter()
         .map(|f| serialised_fields(&read_unit(f)).len())
         .sum();
+    // Nine is what src/prq holds; the floor was ten while src/contracts added its `Signal`
+    // (removed in SKEIN-1607).
     assert!(
-        types >= 10,
+        types >= 9,
         "only {types} payload types found across {} modules — the scanner has lost its grip",
         PAYLOAD_UNITS.len()
     );

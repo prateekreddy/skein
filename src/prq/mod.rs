@@ -6,9 +6,8 @@
 //! is the object, and a box is something you summon onto a branch when one turns out to need hands.
 //!
 //! Three rules decide membership, and all three are GitHub's answer, not skein's: you were asked to
-//! review it, you opened it, or you were mentioned in it. CODEOWNERS is not consulted for membership
-//! — only for how deeply to explain a change once it's already in your queue. See
-//! [`crate::codeowners`] for why that split matters.
+//! review it, you opened it, or you were mentioned in it. CODEOWNERS is not consulted (it was read
+//! only for the module notes, gone since SKEIN-1607).
 //!
 //! **Identity lives on the host.** Every call here runs as *you*, on your own credential for the
 //! repository it is about — never on a box's. [`crate::gitgate`] narrows each box to its own

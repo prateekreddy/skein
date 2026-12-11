@@ -66,7 +66,7 @@ fn main() {
         "ls" | "status" => cmd_ls(),
         "add" => match rest.first() {
             Some(src) => cmd_add(src, &rest[1..]),
-            None => Err("usage: skein add <git-url> [--id <id>] [--store <path>]".into()),
+            None => Err("usage: skein add <git-url> [--id <id>]".into()),
         },
         "repos" => cmd_repos(),
         "remove" | "rm" => match rest.first() {
@@ -130,7 +130,6 @@ fn main() {
             ),
         },
         "repoint" => skein::volume::repoint_here().map(|report| println!("{report}")),
-        "pull" => cmd_pull(rest.first().map(String::as_str)),
         "login" => cmd_login(rest.first().map(String::as_str)),
         // Every argument is a box name, and there are deliberately no flags: the one choice this
         // verb offers is *which* boxes, and a `--something` in that position is a typo worth
@@ -212,7 +211,6 @@ skein archive <id>    stop a repo's boxes and keep everything; none starts until
 skein start <box>     bring a box up inside the shared sandbox (see fleet_sandbox)\n  \
 skein stop <box>      end every process in the box; its checkout and branch stay\n  \
 skein restart <box>   stop then start — rebuilds the box's isolation from this skein\n  \
-skein pull [<repo>]   refresh the mirror boxes clone from (every repo if none named)\n  \
 skein login <runtime> authenticate once in the shared sandbox; every box inherits it\n  \
 skein save [<box>…]   copy every box's work out of the sandbox onto the host, and say where\n  \
                       each one went (nothing is stopped or destroyed; name boxes for just those)\n  \
@@ -248,10 +246,8 @@ $SKEIN_SHARED/sandboxes.json\n  \
     );
 }
 
-/// `skein add <git-url> [--id <id>] [--store <shared-data-folder>]` — register
-/// a repo so skein can launch + observe boxes for it with zero repo-side setup. `--store` points the
-/// repo at an existing shared `.claude` folder (e.g. thing's `skein-shared/.claude`) so its
-/// memory/skills/mailbox/statusline are live across the repo's boxes; omit it to let skein manage one.
+/// `skein add <git-url> [--id <id>]` — register a repo so skein can launch + observe boxes for it
+/// with zero repo-side setup. skein makes and manages the repo's store, under its own home.
 fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
     let id = flag(opts, "--id");
     // Refused rather than ignored: a flag that is accepted and then does nothing tells the person
@@ -264,8 +260,17 @@ fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
                 .into(),
         );
     }
-    let store = flag(opts, "--store");
-    let repo = skein::repos::add_repo(source, id.as_deref(), store.as_deref())?;
+    // `--store` pointed a new repo at a store kept elsewhere, and went with the owner's product
+    // review (SKEIN-1607). Refused for `--agent`'s reason: ignored, the person would believe their
+    // store was adopted.
+    if opts.iter().any(|a| a == "--store") {
+        return Err(
+            "a repo's store is always skein's own now, under its home: leave out --store and \
+             skein makes one. A repo added with --store before keeps the store it has."
+                .into(),
+        );
+    }
+    let repo = skein::repos::add_repo(source, id.as_deref())?;
     println!("{BOLD}added{RESET} {CYAN}{}{RESET}", repo.id);
     println!("  {DIM}source{RESET}  {}", repo.source);
     println!(
@@ -1132,9 +1137,9 @@ fn cmd_doctor() -> Result<(), String> {
         //
         // **Mounts are fixed at create**, and no verb adds one to a sandbox that already exists
         // (`sbx --help`). So a fleet made with a shorter line than this
-        // cannot be repaired, and a repo whose store is outside `~/.skein` — `skein add <git-url>
-        // --store …` — is invisible to every box until the sandbox is destroyed and remade. That
-        // failure reads as a broken box rather than a missing mount, which is why the line is
+        // cannot be repaired, and a repo whose store is outside `~/.skein` — which the old
+        // `skein add --store` could make — is invisible to every box until the sandbox is
+        // destroyed and remade. That failure reads as a broken box rather than a missing mount, which is why the line is
         // printed rather than described (SKEIN-462).
         //
         // Rendered by `Act::Create::command`, the same function the warden prompt uses, so what is
@@ -1466,52 +1471,6 @@ fn cmd_announce() -> Result<(), String> {
         ),
     }
     Ok(())
-}
-
-/// `skein pull [<repo-id>]` — refresh the mirror boxes clone from.
-///
-/// A verb because skein already told people to run it: `ensure_mirror`'s failure says
-/// "`skein pull <id>` makes one", and until now that printed `unknown command`. The mirror is what
-/// a new box clones from, so a repo without one falls back to cloning from the remote itself —
-/// slower, and only possible where the box can reach it.
-///
-/// Every repo when none is named, because "the mirrors are stale" is the usual shape of the problem
-/// and naming them one at a time is a chore. Failures are collected rather than fatal: one
-/// unreachable remote must not stop the others being refreshed, and the point of running this is
-/// usually the others.
-fn cmd_pull(id: Option<&str>) -> Result<(), String> {
-    let repos = skein::repos::load_repos();
-    let wanted: Vec<_> = match id {
-        Some(id) => repos.iter().filter(|r| r.id == id).collect(),
-        None => repos.iter().collect(),
-    };
-    if wanted.is_empty() {
-        return Err(match id {
-            Some(id) => format!("no registered repo {id:?} — `skein repos` to check"),
-            None => "no repos are registered — `skein add <git-url>` first".into(),
-        });
-    }
-    // The doctor's marks, local to it — borrowed here rather than hoisted, because a listing that
-    // is going to grow a third state is not the reason to make three constants global.
-    const OK: &str = "\x1b[32m✓\x1b[0m";
-    const BAD: &str = "\x1b[31m✗\x1b[0m";
-    let mut failures = Vec::new();
-    for repo in wanted {
-        match skein::repos::fetch_mirror(repo) {
-            Ok(()) => println!("{OK} {} {DIM}mirror refreshed{RESET}", repo.id),
-            Err(why) => {
-                println!("{BAD} {} {DIM}{why}{RESET}", repo.id);
-                failures.push(repo.id.clone());
-            }
-        }
-    }
-    match failures.is_empty() {
-        true => Ok(()),
-        false => Err(format!(
-            "could not refresh {} — a box created now clones from the remote instead",
-            failures.join(", ")
-        )),
-    }
 }
 
 /// `skein stop <box>` — end the box, keep its work.

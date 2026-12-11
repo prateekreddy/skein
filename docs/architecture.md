@@ -364,7 +364,7 @@ but the *cell* is a level signal, and the cell is what is rendered.
 | "what needs me" | a predicate over signals |
 | turn state | level (pane grammar) fused with edges (hooks) that only accelerate it |
 | the review queue | signals whose Source is `http`, subject a pull request |
-| module notes, contract signals | signals whose subject is a **module** — §11.1 |
+| module notes, contract signals (removed, §11.1) | signals whose subject is a **module** — §11.1 |
 | understanding a change | those signals, ranked, with drill-down |
 | voice, notifications, the away digest | signal **transitions** — see below |
 | `doctor` | every operation's check, reported, including `unknown` |
@@ -488,7 +488,7 @@ opposite of that first sentence — *"a local filesystem path is a valid remote,
 server anywhere still works: skein fetches from your path"* — which is a fact about git and not one
 about skein. `registrable_source` (`src/repos/source.rs:28`) requires a scheme and accepts `https://`,
 `http://`, `ssh://` and `git@host:` only; `add_repo` refuses everything else before it clones
-anything (`src/repos/add.rs:108`).
+anything (`src/repos/add.rs:106`).
 
 What is lost, precisely: **a repo with no server anywhere cannot be registered at all**, and with it
 goes the visibility of uncommitted work that adopting a checkout in place used to give. You commit
@@ -990,9 +990,9 @@ path in it (`src/box-session.sh:2487`) and binds back only the one store this bo
   launcher is still in the old state.
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
-  — module notes and a repo pull. Neither exists: the module notes, the diff and CODEOWNERS read the
-  mirror through `repos::Tree` (`src/repos/mirror.rs:277`), and `pull_repo` fetches the mirror and does
-  nothing else (`src/repos/add.rs:364`). What has not changed is that skein still runs git **on the
+  — module notes and a repo pull. Neither exists: the diff reads the mirror through `repos::Tree`
+  (`src/repos/mirror.rs:277`), as the module notes and CODEOWNERS did until they went, and the
+  repo pull that once fetched the mirror is gone. What has not changed is that skein still runs git **on the
   host** against a tree inside `~/.skein/repos` — the mirror, via `fetch_mirror` — so a box that
   could write that mirror's `config` would still get execution as the host user at the next fetch.
   The cover above is what stops it, which means the cover is load-bearing for more than file
@@ -1458,8 +1458,8 @@ other way and a still earlier one claimed the rest waited on the split; neither 
 
 
 2. **The cover is an inversion, derived from the fleet's mount set.** Not from one root: a repo's
-   `store` is an **arbitrary host path chosen at repo-add time** — `--store` takes one and keeps it
-   (`src/repos/add.rs:90`) — so a rule written over the state root alone never reaches
+   `store` is an **arbitrary host path chosen at repo-add time** — the old `--store` took one, and
+   a repo added with it keeps it (`Repo::store`; SKEIN-1607 took the flag) — so a rule written over the state root alone never reaches
    `/home/you/code/thing`. This used to name a second such path, `repo.work`, the host checkout of a
    repo adopted in place; there is no `work` field on `Repo` and no adopted repo to have one (§6),
    and the argument survives its loss intact, because one arbitrary path is enough to defeat a rule
@@ -2151,8 +2151,8 @@ web-main · warden owns fleet lifecycle           3 modules · +412 −180
 Each row opens: the module's **standing note** (what it is for), then what this change did to it, then
 the files, then the code. Four levels, and most of the time you stop at the first.
 
-Two things already in the codebase are the primitives, and they were previously filed as review
-features rather than architecture ones:
+Two things in the codebase were the primitives, and they were previously filed as review features
+rather than architecture ones (both removed since; see the end of this section):
 
 - **standing module notes**, whose freshness is keyed to the commit the module was at, so a stale
   note is never used. That is a continuously-maintained description of how the system decomposes —
@@ -2161,8 +2161,8 @@ features rather than architecture ones:
   boring. That is what fills the `⚠` line: the structural consequence a summary would miss.
 
   The mock-up above said **call sites**, and the number is **mentions** — lines of the base tree that
-  name the symbol. The scanner now records the symbol it matched (`contracts::Signal::symbol`), which
-  is what made any count possible at all; what `git grep` can then answer is how many lines name it,
+  name the symbol. The scanner recorded the symbol it matched, which is what made any count
+  possible at all; what `git grep` can then answer is how many lines name it,
   not how many of them are calls, because it cannot tell a call from a comment or a string. A
   reviewer who trusts "12 call sites" and finds four is worse off than one who was told what was
   counted. A signal whose detector could not name a symbol — a deleted file, a rename — shows **no
@@ -2171,26 +2171,19 @@ features rather than architecture ones:
 
 Both are **signals whose subject is a module** (§2.2). No new machinery.
 
-Begun: `shape::of_diff` is the join. Contract signals are **file**-scoped and module notes are
-**module**-scoped, and the notes already map changed files to modules — so a signal rolls up to the
-module it is about, by the same longest-match rule (`src/web/x` belongs to `src/web`, not to `src`,
-because that is the module whose note is about it). It is served for a pull request *and* for a box's
-own branch, from one function: the shape of a change does not depend on whether it arrived as a PR or
-as work somebody is still doing.
-
-The mock-up's three classifications are computed — `NEW`, `CHANGED`, `SHRANK`, and `GONE` beside them
-— and **`SHRANK` earns its own word rather than being a negative number**: a module that lost more
+The mock-up's three classifications were computed — `NEW`, `CHANGED`, `SHRANK`, and `GONE` beside
+them — and **`SHRANK` earned its own word rather than being a negative number**: a module that lost more
 than it gained is usually a deletion or an extraction, and it is the one shape a reviewer reads
 differently.
 
-**The order is what is worth looking at, not what is biggest.** A module carrying a contract signal
-comes first however small its change, because the signal is exactly the structural consequence a
+**The order was what is worth looking at, not what is biggest.** A module carrying a contract
+signal came first however small its change, because the signal is exactly the structural consequence a
 summary missed — a one-line change that moved a default outranks a thousand-line rename that moved
-nothing. That rule is its own function with its own test, which is how the first version's inverted
+nothing. That rule was its own function with its own test, which is how the first version's inverted
 comparison was caught: it had put the rename first, and the end-to-end test could not see it because
 its fixture produced no signals.
 
-**"N call sites" is not built, and that is a decision rather than an omission.** A contract signal
+**"N call sites" was not built, and that was a decision rather than an omission.** A contract signal
 carries prose — "the default changed" — not a symbol, so there is nothing to search the repository
 for without inventing one, and a confident count about the wrong symbol is worse than no count. It
 needs the scanner to name what moved before the number can be honest.
@@ -2203,6 +2196,12 @@ with the above. Its six actions (approve, request-changes, comment, **merge**, a
 skein to render a diff: what they need is to know *what the change is*, which is what this section
 supplies. So the loop is **skein tells you the shape, you act from skein, and the text is one click
 away on GitHub.** Merge is an Operation of class `destructive`, not an Act (§3).
+
+**Withdrawn (the owner's product review, 2026-11-24, D5 and I7; SKEIN-1607).** The layer this
+section describes was begun — a join of the contract signals onto the module notes, served for a
+pull request and for a box's own branch, and drawn as `/v2`'s change tab — and neither primitive
+was used, so the change view, the module notes, CODEOWNERS reading and the contract scanner were all
+removed. The job stated at the top of this section stands, and nothing in the tree serves it now.
 
 ### 11.2 One queue, many sources
 

@@ -2022,7 +2022,7 @@ fn a_crossing_into_a_box_uses_its_repos_download_cache() {
 ///
 /// The store has the managed shape and the repo's tools area is there, but as a link, which the
 /// launcher refuses (it binds only a descriptor that leads to the area's own path, SKEIN-1431).
-/// That stands for every box with no area: a store kept elsewhere with `skein add --store` names no
+/// That stands for every box with no area: a store kept elsewhere with the old `skein add --store` names no
 /// repo, and leaves `$repo_tools` empty by the same block, before anything is exported. skein-server's own `CARGO_HOME`, `npm_config_cache`
 /// and `PIP_CACHE_DIR` are set in this environment, so a crossing that let them through is seen.
 ///

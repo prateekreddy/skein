@@ -34,10 +34,11 @@ const link = (raw, inner, attrs = 'target="_blank" rel="noopener"') => {
 // so `&#39;` arrives at the parser as `'` and closes the string: measured in Chromium, a button
 // built as `onclick="f('${esc(x)}')"` with `x` = `x'+(window.PWNED=1)+'y` runs the payload, and the
 // same button built with `esc(JSON.stringify(x))` receives the text unharmed. Fifty-two arguments
-// on fifty lines were written the first way. `writeModule` took a `moduledocs::Module::path`
-// — a CODEOWNERS pattern or a top-level directory name of the repository under review, which passes
-// no `valid_name` on the way here (`src/moduledocs.rs`) — so landing a directory on a base branch
-// was enough to reach one. `esc` encodes `'` for the single-quoted attributes elsewhere on the page.
+// on fifty lines were written the first way. One took a module path — a CODEOWNERS pattern or a
+// top-level directory name of the repository under review, which passed no `valid_name` on the way
+// here — so landing a directory on a base branch was enough to reach one (the module notes that
+// took it are gone since SKEIN-1607). `esc` encodes `'` for the single-quoted attributes elsewhere
+// on the page.
 // coerce to integers — these land in innerHTML, so never interpolate raw box-reported values
 const diffBadge = d => d && (d.files||d.ins||d.del)
   ? `<span class="pos">+${d.ins|0}</span> <span class="neg">−${d.del|0}</span>${d.files?` · ${d.files|0}f`:""}` : "";
@@ -204,24 +205,21 @@ function ensureSection(id, repoId) {
     // Buttons, so Tab reaches them; and the ＋ is drawn, because the fullwidth glyph is missing from
     // the fonts a phone falls back to and rendered as an empty box (SKEIN-1300).
     head.innerHTML = `<span class="gcaret"></span><span class="glabel"></span><span class="gc"></span>`
-      + `<button type="button" class="gpull" title="Sync to remote (git pull --ff-only)" aria-label="Sync to remote">⟳</button>`
       + `<button type="button" class="gadd" title="New box in this repo" aria-label="New box in this repo">`
       + `<svg class="ic" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>`;
     const rows = document.createElement("div"); rows.className = "grows";
     section.append(head, rows); fleet.append(section);
-    const add = head.querySelector(".gadd"), pull = head.querySelector(".gpull");
+    const add = head.querySelector(".gadd");
     // clicking the header toggles collapse — except on the per-repo action controls.
-    head.addEventListener("click", e => { if (!e.target.closest(".gadd, .gpull")) toggleCollapse(id); });
+    head.addEventListener("click", e => { if (!e.target.closest(".gadd")) toggleCollapse(id); });
     s = { section, head, label: head.querySelector(".glabel"), count: head.querySelector(".gc"),
-          caret: head.querySelector(".gcaret"), rows, add, pull };
+          caret: head.querySelector(".gcaret"), rows, add };
     sectionEls.set(id, s);
   }
   if (repoId) {
     s.add.style.display = ""; s.add.onclick = e => { e.stopPropagation(); openNewBoxFor(repoId); };
-    s.pull.style.display = ""; s.pull.dataset.id = repoId;
-    s.pull.onclick = e => { e.stopPropagation(); pullRepo(s.pull); };
   } else {
-    s.add.style.display = "none"; s.pull.style.display = "none";
+    s.add.style.display = "none";
   }
   return s;
 }

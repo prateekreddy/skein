@@ -318,7 +318,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     assert_eq!(
         telemetry_plugin_in(name),
         Some(serde_json::Value::Bool(false)),
-        "a new box's Claude Code would run its telemetry plugin although its repo never allowed it"
+        "a new box's Claude Code would run its telemetry plugin although the fleet never allowed it"
     );
 
     // ---- the sandbox cycles: the tree survives, the session does not ----
@@ -539,12 +539,15 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
          its repo never allowed it"
     );
 
-    // ---- the repo's switch allows the plugin again, at the box's next start (SKEIN-1225) ----
-    // Through the setter a person's choice goes through, then a real relaunch. What fails it: the
-    // setter not saving the field, `session_script` not reading it, or the launcher not taking
-    // skein's value back out.
-    skein::repos::set_anthropic_telemetry("demo", true)
-        .expect("allow the telemetry plugin for the repo");
+    // ---- the fleet's setting allows the plugin again, at the box's next start (SKEIN-1225) ----
+    // Through the settings file a person's choice is saved in, then a real relaunch. What fails
+    // it: `session_script` not reading the setting, or the launcher not taking skein's value back
+    // out.
+    skein::config::update_config(|c| {
+        c.anthropic_telemetry = true;
+        Ok(())
+    })
+    .expect("allow the telemetry plugin for the fleet");
     place
         .exec(
             &format!("tmux -S {} kill-server", box_sock(name)),
@@ -557,7 +560,7 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     assert_eq!(
         telemetry_plugin_in(name),
         None,
-        "the repo allowed the telemetry plugin and the relaunched box still carries skein's \
+        "the fleet allowed the telemetry plugin and the relaunched box still carries skein's \
          telemetry@builtin: false"
     );
 

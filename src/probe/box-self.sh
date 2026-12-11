@@ -74,7 +74,7 @@ skein_box_store() {
 # name gone, and the record and the `.claude/skein` link still naming it until its next start. So a
 # store named `.claude` of the managed shape that is not there answers its new name, which the
 # caller still checks is a store. A store the person put at any other `<dir>/.claude` with
-# `skein add --store` moves the same way, to `<dir>/data` (SKEIN-1345), and the host takes that one
+# The old `skein add --store` moves the same way, to `<dir>/data` (SKEIN-1345), and the host takes that one
 # for the store only when it is one, which is the caller's check here too. Prints nothing and
 # returns 1 for anything else.
 _skein_moved_store() {
@@ -110,7 +110,7 @@ _skein_is_store() {
 # docs/decisions/shared-home-outside-claude.md). The host moves an old one across
 # (`kit::ensure_store`), and the launcher binds the sibling back into a covered box beside the store.
 #
-# Any other store keeps `<store>/shared-home`. A store put elsewhere with `skein add --store` is
+# Any other store keeps `<store>/shared-home`. A store put elsewhere with the old `skein add --store` is
 # mounted into the fleet on its own, so nothing beside it is reachable from a box, and its parent is
 # a directory of the person's. The host's half of this rule is `kit::shared_home_dir`.
 skein_shared_home() {

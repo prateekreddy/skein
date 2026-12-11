@@ -231,8 +231,8 @@ fn clone_mirror(
 /// `remote update --prune` the same three are deleted.
 ///
 /// Errors are returned rather than swallowed, and the callers decide. A box created while the
-/// network is down should still be created — from a mirror that is a day old — and a `skein pull`
-/// that could not reach the remote should say so.
+/// network is down should still be created — from a mirror that is a day old — and says so, with
+/// the reason this returns.
 pub fn fetch_mirror(repo: &Repo) -> Result<(), String> {
     // A repo that lives only on this machine is fetched from its master copy, which its boxes
     // push to (`Repo::machine_only`). Said first when that copy is gone: git's own words for it
@@ -276,8 +276,8 @@ pub fn fetch_mirror(repo: &Repo) -> Result<(), String> {
 
 /// A repo's files, read out of its **mirror** rather than off somebody's disk.
 ///
-/// Three host-side features — the diff, the module notes and CODEOWNERS — read `repo.source_tree`
-/// directly, which is a working checkout: it has a branch somebody chose, edits nobody committed,
+/// Three host-side features — the diff, the module notes and CODEOWNERS (the last two gone since
+/// SKEIN-1607) — read `repo.source_tree` directly, which is a working checkout: it has a branch somebody chose, edits nobody committed,
 /// and in-fleet it is not reachable at all. What they actually want is "this repo, as committed",
 /// and that is what a mirror holds.
 ///
@@ -571,7 +571,7 @@ mod tests {
     /// Both used to run `git clone --mirror` into the same directory and git refused the second —
     /// `fatal: cannot copy .../templates/description: File exists` — so **both** failed and the repo
     /// was left with nothing. That is not a transient, because of what the callers do with `None`:
-    /// `moduledocs::modules` returns an empty list.
+    /// the module notes (removed in SKEIN-1607) read it as a repo with no modules.
     ///
     /// **What this test can and cannot see.** It asserts the outcome — every caller gets a usable
     /// mirror — because "both failed" IS the bug, and against the unlocked code it fails reliably at
@@ -628,7 +628,7 @@ mod tests {
     /// A repo that cannot be read says why, distinguishably from a repo with nothing to say.
     ///
     /// `Tree::open` folds both into `None`, and every caller used to read that as "nothing there":
-    /// `moduledocs::modules` answered
+    /// the module notes (removed in SKEIN-1607) answered
     /// "this repo has no modules" about a repo skein could not look at (SKEIN-117). The telling
     /// form is the seam those callers now stand on, so what it promises is pinned here: an
     /// unreadable repo is `Err` with a reason, and a readable one whose files are then absent is

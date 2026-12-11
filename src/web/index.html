@@ -206,13 +206,9 @@
   .group[data-sid="needs"] .ghead { color:var(--text-2); }
   .group[data-sid="needs"] .glabel { color:var(--text); }
   .group[data-sid="needs"] .gc { color:var(--attn); }
-  /* the repo header's right-side controls: sync-to-remote then new-box. gpull carries the auto margin
-     so both sit together at the right edge (gadd-only sections don't exist — both show iff repoId). */
-  .ghead .gpull, .ghead .gadd { color:var(--dim); font-weight:400; text-transform:none; padding:0 4px;
-                 border-radius:5px; }
-  .ghead .gpull { margin-left:auto; }
-  .ghead .gpull:hover { color:var(--accent); background:var(--line); }
-  .ghead .gpull.busy { color:var(--dim); cursor:default; }
+  /* the repo header's right-side control, new-box, at the right edge (shown iff repoId). */
+  .ghead .gadd { color:var(--dim); font-weight:400; text-transform:none; padding:0 4px;
+                 border-radius:5px; margin-left:auto; }
   .ghead .gadd:hover { color:var(--text); background:var(--line); }
   /* the skein: a faint thread runs down each section behind the cards; the status dots sit on it as
      beads (visible in the 6px gaps between cards), so the fleet reads as strands you're holding.
@@ -731,18 +727,6 @@
   /* The remembered queue, kept on screen when the live one could not be built: dimmed, because
      that is how you tell at a glance it is not live without reading anything (§8.4). */
   .revwrap.notlive .revlane { opacity:.55; }
-  .revmods { border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--panel);
-             padding:10px 12px; margin-bottom:16px; }
-  .revmodsnote { margin:0 0 9px; font-size:12px; line-height:1.55; color:var(--dim); }
-  .revmod { display:flex; align-items:center; gap:9px; padding:4px 0; font:11.5px var(--mono); }
-  .revmod code { color:var(--text-2); }
-  .revmod .dim { color:var(--faint); }
-  /* Three states, one dot: written and current, written and overtaken, never written. Stale is the
-     interesting one — it is amber rather than red because it is not an error, it is a note doing
-     exactly what it was designed to do, which is admit it is out of date. */
-  .revmodstate { width:7px; height:7px; border-radius:50%; flex:none; background:var(--stale); }
-  .revmodstate.fresh { background:var(--done); }
-  .revmodstate.stale { background:var(--waiting); }
   .revacts { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:11px; }
   .revacts .revspacer { flex:1; }
   .revchip.go { border-color:var(--accent); color:var(--accent-2); }
@@ -1049,13 +1033,6 @@
   .ar-derived { font-family:var(--mono); font-size:11px; color:var(--faint); min-height:14px; }
   .bs-actions { display:flex; gap:8px; flex-wrap:wrap; }
   .ar-derived b { color:var(--accent); font-weight:600; }
-  /* The one command this dialog names, for the capability it no longer offers as a field
-     (SKEIN-535). Built from `.noauth-c`, the page's existing "run this instead" block, and pitched
-     a step quieter: 11px and `--text-2` rather than 12px and `--text`, so it reads as a command
-     without outranking the field labels it sits under. */
-  .ar-cmd { font-family:var(--mono); font-size:11px; color:var(--text-2); background:var(--bg);
-            border:1px solid var(--line); border-radius:4px; padding:6px 8px; margin:5px 0 0;
-            overflow-x:auto; white-space:pre; }
   /* The dialog grew past "paste a URL", so it needs a seam: everything above is how the repo is
      fetched, everything below is what it carries once it exists. */
   .ar-sec { margin-top:8px; padding-top:11px; border-top:1px solid var(--line); font-size:11px;
@@ -1533,7 +1510,7 @@
   /* ---------- narrow widths (SKEIN-1263, SKEIN-1297, SKEIN-1300) ---------- */
   /* A board row is a control: Tab reaches it, and it shows where focus is. */
   .row:focus-visible { outline:2px solid color-mix(in srgb,var(--accent) 75%,transparent); outline-offset:1px; }
-  .ghead .gpull, .ghead .gadd { background:none; border:0; font:inherit; cursor:pointer;
+  .ghead .gadd { background:none; border:0; font:inherit; cursor:pointer;
                                 display:inline-flex; align-items:center; justify-content:center; }
   .ghead .gadd .ic { width:13px; height:13px; }
   /* A long file name is cut with an ellipsis, and its size is never what is pushed out. */
@@ -1585,7 +1562,7 @@
   }
   /* A finger needs a target near 40px; these were 15–24px (SKEIN-1300). */
   @media (pointer: coarse) {
-    .ghead .gpull, .ghead .gadd, .fsbtn { min-width:40px; min-height:40px; }
+    .ghead .gadd, .fsbtn { min-width:40px; min-height:40px; }
   }
 </style>
 </head>
@@ -1790,20 +1767,10 @@
            nothing for any repo already added. The runtime is one fleet default plus a pick per box,
            in the New box dialog. -->
       <!-- **No shared-data folder field here** (SKEIN-535). It took an absolute host path and sent
-           it as `store`, and the server scaffolded a whole `.claude` tree wherever it pointed —
-           anywhere on the host, for anyone holding the API token that is printed into every cockpit
-           URL. `POST /api/repos` refuses `store` outright now, so a field offering one would be the
-           SKEIN-588/806 shape again: the dialog offering what the server refuses. Adopting a store
-           you already have is CLI-only and deliberate — `skein add <git-url> --store <path>` runs as
-           the person, on the host, rather than as a request carrying a token that is on screen.
-
-           **The command is printed rather than merely not offered.** Deleting the field removed the
-           only place a person could learn that adopting a store is still possible at all, and a
-           capability that is withdrawn in silence reads as a capability that is gone. The 400 says
-           the same sentence, but only to somebody who has already found a way to send `store`;
-           this says it to the person who was about to look for the field. -->
-      <div class="ar-derived">the repo's store — memory + mailbox shared live across this repo's boxes. skein scaffolds one under <code>~/.skein/repos</code>. To adopt a store you already have, from the host:</div>
-      <pre class="ar-cmd">skein add &lt;git-url&gt; --store &lt;path&gt;</pre>
+           it as `store`, and the server scaffolded a whole `.claude` tree wherever it pointed.
+           `POST /api/repos` refuses `store`, and adopting a store you already have is gone from
+           the CLI too (`--store`, SKEIN-1607): a repo's store is always skein's own. -->
+      <div class="ar-derived">the repo's store — memory + mailbox shared live across this repo's boxes. skein scaffolds one under <code>~/.skein/repos</code>.</div>
 
       <!-- Everything else a repo carries, set here rather than found later on its card. All but the
            token are applied *after* the clone lands, because they key on the repo's id and there
@@ -2076,10 +2043,11 @@ const link = (raw, inner, attrs = 'target="_blank" rel="noopener"') => {
 // so `&#39;` arrives at the parser as `'` and closes the string: measured in Chromium, a button
 // built as `onclick="f('${esc(x)}')"` with `x` = `x'+(window.PWNED=1)+'y` runs the payload, and the
 // same button built with `esc(JSON.stringify(x))` receives the text unharmed. Fifty-two arguments
-// on fifty lines were written the first way. `writeModule` took a `moduledocs::Module::path`
-// — a CODEOWNERS pattern or a top-level directory name of the repository under review, which passes
-// no `valid_name` on the way here (`src/moduledocs.rs`) — so landing a directory on a base branch
-// was enough to reach one. `esc` encodes `'` for the single-quoted attributes elsewhere on the page.
+// on fifty lines were written the first way. One took a module path — a CODEOWNERS pattern or a
+// top-level directory name of the repository under review, which passed no `valid_name` on the way
+// here — so landing a directory on a base branch was enough to reach one (the module notes that
+// took it are gone since SKEIN-1607). `esc` encodes `'` for the single-quoted attributes elsewhere
+// on the page.
 // coerce to integers — these land in innerHTML, so never interpolate raw box-reported values
 const diffBadge = d => d && (d.files||d.ins||d.del)
   ? `<span class="pos">+${d.ins|0}</span> <span class="neg">−${d.del|0}</span>${d.files?` · ${d.files|0}f`:""}` : "";
@@ -2246,24 +2214,21 @@ function ensureSection(id, repoId) {
     // Buttons, so Tab reaches them; and the ＋ is drawn, because the fullwidth glyph is missing from
     // the fonts a phone falls back to and rendered as an empty box (SKEIN-1300).
     head.innerHTML = `<span class="gcaret"></span><span class="glabel"></span><span class="gc"></span>`
-      + `<button type="button" class="gpull" title="Sync to remote (git pull --ff-only)" aria-label="Sync to remote">⟳</button>`
       + `<button type="button" class="gadd" title="New box in this repo" aria-label="New box in this repo">`
       + `<svg class="ic" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>`;
     const rows = document.createElement("div"); rows.className = "grows";
     section.append(head, rows); fleet.append(section);
-    const add = head.querySelector(".gadd"), pull = head.querySelector(".gpull");
+    const add = head.querySelector(".gadd");
     // clicking the header toggles collapse — except on the per-repo action controls.
-    head.addEventListener("click", e => { if (!e.target.closest(".gadd, .gpull")) toggleCollapse(id); });
+    head.addEventListener("click", e => { if (!e.target.closest(".gadd")) toggleCollapse(id); });
     s = { section, head, label: head.querySelector(".glabel"), count: head.querySelector(".gc"),
-          caret: head.querySelector(".gcaret"), rows, add, pull };
+          caret: head.querySelector(".gcaret"), rows, add };
     sectionEls.set(id, s);
   }
   if (repoId) {
     s.add.style.display = ""; s.add.onclick = e => { e.stopPropagation(); openNewBoxFor(repoId); };
-    s.pull.style.display = ""; s.pull.dataset.id = repoId;
-    s.pull.onclick = e => { e.stopPropagation(); pullRepo(s.pull); };
   } else {
-    s.add.style.display = "none"; s.pull.style.display = "none";
+    s.add.style.display = "none";
   }
   return s;
 }
@@ -4077,11 +4042,6 @@ function revRenderPane(force) {
   // for waits for the reader's hands.
   if (!force && revRenderHeld()) { revRenderQueued = true; return; }
   revRenderQueued = false;
-  // The notes panel is about a repo, and this is where which repo that is gets decided. Called
-  // before anything below is built so `revModsCount` and `revModsHtml` read a panel that is already
-  // about the repo this render is drawing, rather than one the NEXT render would correct — a repo
-  // filter is changed with the mouse, and the press that follows it can be in the same second.
-  revModsSync();
   // Nine repositories were a strip with counts, until nine of them wrapped into six ragged rows
   // that pushed the queue below the fold (SKEIN-211). Now they are one dropdown — but SKEIN-163's
   // point survives the change of form: every count and every failure mark lives in the option
@@ -4270,7 +4230,6 @@ function revRenderPane(force) {
         oninput="revSearchSet(this.value)"
         onkeydown="if (event.key === 'Escape') { event.stopPropagation(); if (this.value) revSearchSet(''); else this.blur(); }">
       <span class="revspacer"></span>
-      ${revScopeRepo() ? `<button type="button" class="revchip${revModsOpen ? " on" : ""}" onclick="toggleMods()">${revModsCount()}</button>` : ""}
       ${revQueue && revQueue.fresh === false
         ? `<span class="revage" title="These repos are showing the pull requests skein last read; it is fetching their current lists. The others are current — one slow repo does not stale the rest.">${
             esc((revQueue.staleRepos || []).map(r => `${r.repo_id} read ${revAgo(r.as_of)}`).join(", "))} · ${
@@ -4279,7 +4238,7 @@ function revRenderPane(force) {
               : "refreshing"}</span>`
         : ""}
       <button type="button" class="revchip" onclick="loadReview(true)">${revLoading ? "refreshing…" : "refresh"}</button>
-    </div>${revModsHtml()}${body}</div>`;
+    </div>${body}</div>`;
   revFlash = "";   // the hand-off flash is one render's worth of saying so, not a state
 }
 
@@ -4299,180 +4258,7 @@ function revAgo(iso) {
 
 function setRevFilter(k) { revFilter = k; renderReviewNow(); }
 
-// The repo that repo-scoped chrome (the notes pane, the read-ahead switch) belongs to: the filter
-// you chose, or the only repo on screen. With several repos and no filter there is no honest
-// answer, and the chrome waits rather than guessing.
-function revScopeRepo() {
-  if (revRepoFilter) return revRepoFilter;
-  const qs = revQueue && revQueue.queues;
-  return qs && qs.length === 1 ? qs[0].repo_id : "";
-}
 
-// ---------- standing notes on the repo's modules ----------
-//
-// These answer *questions*, not summaries: a diff carries its own before-state, but a question is
-// usually about the thing the diff landed in, which the diff cannot show. Each note records the
-// commit its module was at when it was written, so "out of date" is a fact here rather than a
-// worry — and a stale note is never used to answer anything.
-let revMods = null;        // {modules:[{path, owners, state, written}], unread_because}
-let revModsRepo = "";      // the repo `revMods` is the answer FOR — read it through `revModsShown`
-let revModsOpen = false;
-let revWriting = "";       // the module being written right now
-
-// **What is loaded is one repo's answer, and a module path does not say whose** (SKEIN-427).
-//
-// `src`, `docs` and `tests` are modules of half the repos in a fleet, so a row drawn from repo A's
-// list is a perfectly plausible row of repo B's — on screen, and in a request. `revMods` used to be
-// read directly and was never cleared when the pane's repo changed, so with the panel open you
-// could switch the filter from A to B and press "re-write" on a row that was still A's: the note
-// went to `/api/repos/B/modules/write` carrying A's path, and nothing on the page said so.
-//
-// This is the only way in now. It answers with the list only while the repo it was loaded for is
-// still the repo the pane is scoped to, so every reader of it — the count on the chip, the panel,
-// and the press — is about one repo or about none.
-function revModsShown() {
-  const repo = revScopeRepo();
-  return repo && repo === revModsRepo ? revMods : null;
-}
-
-// Keep the panel about the repo on screen: forget another repo's answer, and ask for this one's
-// while the panel is open.
-//
-// Derived from `revScopeRepo()` rather than cleared where the filter moves, because the scope
-// changes in more ways than one press: `openReview` sets the filter, and a queue that lands with a
-// single repo in it makes THAT repo the scope with nobody pressing anything. A fix that listed the
-// ways would be one `revQueue = …` away from being wrong again.
-//
-// Cheap and idempotent — it returns at once as soon as the two agree — which is what lets the
-// pane's own render call it, the one place that runs on every way the scope can change. It cannot
-// ask twice for the same repo either: `loadModules` stamps `revModsRepo` at the REQUEST, so a load
-// that fails leaves the two agreeing and is not retried on every render.
-function revModsSync() {
-  const repo = revScopeRepo();
-  if (repo === revModsRepo) return;
-  revMods = null;
-  revModsRepo = "";
-  if (revModsOpen && repo) loadModules();
-}
-
-function loadModules() {
-  const repo = revScopeRepo();
-  // Nothing to ask about, and nothing on screen to ask for: `revModsHtml` draws no panel without a
-  // scope either, so this early return no longer strands a panel that cannot refresh itself.
-  if (!repo) return;
-  // Another repo's answer is not this one's, and must not be on screen while this one is fetched.
-  // The same-repo case is left alone on purpose: re-reading after a note is written would otherwise
-  // blank the list it is about to redraw.
-  if (revModsRepo !== repo) revMods = null;
-  revModsRepo = repo;
-  fetch(`/api/repos/${encodeURIComponent(repo)}/modules`).then(r => r.json())
-    .then(ms => {
-      // Overtaken in flight by a change of repo. This answer is about a repo the pane is no longer
-      // showing, and storing it would put exactly the wrong list back under exactly the wrong
-      // queue — the defect above, arriving a second late instead of a second early.
-      if (revModsRepo !== repo) return;
-      revMods = ms && ms.modules ? ms : { modules: [], unread_because: (ms && ms.unread_because) || "" };
-      revModsPaint();
-    })
-    .catch(() => {});
-}
-function toggleMods() {
-  revModsOpen = !revModsOpen;
-  if (revModsOpen && !revModsShown()) loadModules();
-  renderReviewNow();
-}
-function writeModule(path) {
-  if (revWriting) { toast("one at a time — each note takes a minute"); return; }
-  // **A press writes about the repo whose list this row came from, or it writes nothing**
-  // (SKEIN-427). The press used to be unconditional, on the argument that the chip dispatching it
-  // is drawn by `revModsHtml` and so the panel is open by construction. The panel being open was
-  // never the question: the question is which repo it is open ON, and a row can outlive the answer
-  // it was drawn from by exactly as long as it takes to change the filter.
-  const shown = revModsShown();
-  const repo = revScopeRepo();
-  if (!shown || !(shown.modules || []).some(m => m.path === path)) {
-    // What is said is what is KNOWN: the panel is not showing that row for this repo. Whether the
-    // path is a module of it is a different question, and one this pane cannot answer while it is
-    // holding another repo's answer or none.
-    toast(`nothing was written — the notes panel is ${repo ? `on ${repo}` : "not on one repository"} now, and ${path} is not one of the modules it is showing`);
-    revModsPaint();
-    return;
-  }
-  // A press is over in a frame — see `renderReviewNow` — and what it has to put on screen is the
-  // chip going to "writing…" and its siblings going disabled.
-  revWriting = path; renderReviewNow();
-  fetch(`/api/repos/${encodeURIComponent(repo)}/modules/write`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    // The repo travels in the body as well as in the path, and the server refuses the two when
-    // they disagree (`api_write_module`). It is not the same fact twice: the path is where the
-    // PANE is pointing and the body is where the ROW came from, two variables whose disagreement
-    // was the whole of this bug. The guard above makes them equal here — and a page that has lost
-    // track of which repo it is drawing is precisely the thing that cannot notice it has.
-    body: JSON.stringify({ path, repo: revModsRepo }),
-  }).then(r => r.json()).then(d => {
-    revWriting = "";
-    if (!d.ok) { notice(d.error || "could not write that note"); revModsPaint(); return; }
-    toast(`note written for ${path}`);
-    // The success arm paints through `loadModules`: what changes on screen is the row's state dot
-    // and its stamp, and those are the server's answer rather than this one's, so re-reading them
-    // IS the paint.
-    loadModules();
-  }).catch(e => { revWriting = ""; notice(`could not write that note: ${failText(e)}`); revModsPaint(); });
-}
-
-// The answer to a press on the notes panel, painted NOW — while the panel is still what the reader
-// is looking at (SKEIN-422).
-//
-// `writeModule` ended both its arms in `renderReview`, and §6 rule 2 holds that render while the
-// pane owns a caret or a live selection. So "writing…" could sit on the chip after the note had
-// landed, and the row's state dot stayed on the old answer until the reader's hands moved.
-// `loadModules` is here too rather than only in the arm that calls it: `toggleMods` opens the panel
-// on "looking at the repo…", and that sentence is replaced by the list on exactly the same render.
-// That press already forces, so painting its answer takes no caret the press had not taken.
-//
-// `revModsOpen` is that question: `revModsHtml` returns "" when it is false, so with the panel shut
-// there is no element anywhere on the page that this answer would change, and forcing a render
-// would take a caret for nothing.
-function revModsPaint() {
-  if (revModsOpen) renderReviewNow(); else renderReview();
-}
-// The chip's own label carries the state, so opening the panel is a choice rather than the only way
-// to find out whether there is anything to do in it.
-function revModsCount() {
-  const mods = revModsShown();
-  if (!mods) return "notes";
-  // A repo skein could not read has no count to give. "0/0" would be a claim about a repo nobody
-  // looked at — the same conflation SKEIN-117 fixed on the server side.
-  if (mods.unread_because) return "notes ?";
-  const fresh = mods.modules.filter(m => m.state === "fresh").length;
-  return `notes ${fresh}/${mods.modules.length}`;
-}
-function revModsHtml() {
-  // Drawn under exactly the condition the chip that shuts it is drawn under — `revScopeRepo()`, in
-  // the header above. They were two conditions, and the pair had a gap in it: clear the filter with
-  // several repos in the fleet and there is no honest scope, so the chip went and the panel stayed,
-  // on screen with nothing anywhere on the page to close it (SKEIN-427).
-  if (!revModsOpen || !revScopeRepo()) return "";
-  const mods = revModsShown();
-  if (!mods) return `<div class="revmods"><div class="revempty">looking at the repo…</div></div>`;
-  // Three states, and the pane says which: still looking, could not look, looked and found nothing.
-  // The middle one used to wear the last one's sentence.
-  if (mods.unread_because) return `<div class="revmods"><div class="revempty">skein could not read this repo — ${esc(mods.unread_because)}</div></div>`;
-  if (!mods.modules.length) return `<div class="revmods"><div class="revempty">skein read this repo and found no modules in it.</div></div>`;
-  return `<div class="revmods">
-    <p class="revmodsnote">What each part of the repo is, written once and re-written when that part
-      changes. Used to answer your questions about a PR — never to write its summary, and a note
-      whose module has moved since is skipped rather than trusted.</p>
-    ${mods.modules.map(m => `<div class="revmod">
-      <span class="revmodstate ${esc(m.state)}" title="${m.state === "fresh" ? "current" : m.state === "stale" ? "the module has changed since this was written" : "no note yet"}"></span>
-      <code>${esc(m.path)}</code>
-      ${(m.owners || []).length ? `<span class="dim">${esc((m.owners || []).join(" "))}</span>` : ""}
-      <span class="revspacer"></span>
-      <button type="button" class="revchip" onclick="writeModule(${esc(JSON.stringify(m.path))})"${revWriting ? " disabled" : ""}>${
-        revWriting === m.path ? "writing…" : m.state === "absent" ? "write" : "re-write"}</button>
-    </div>`).join("")}
-  </div>`;
-}
 
 // The name of the act, as the control that sends it is labelled. NOT `revReceiptHtml`'s map, which
 // is the past tense of an act that HAPPENED ("merged", "changes requested") and reads as a lie in
@@ -9495,18 +9281,6 @@ function saveRepoField(input) {
     })
     .catch(e => { notice(`${id}: ${failText(e)}`); input.focus(); });
 }
-// Sync a repo's working clone to its remote (git pull --ff-only). `x` is the clicked control; it
-// carries the repo id in data-id and shows a brief busy state. Used by each repo's sidebar header.
-function pullRepo(x) {
-  const id = x.dataset.id;
-  if (x.classList.contains("busy")) return;
-  x.classList.add("busy"); x.textContent = "…";
-  fetch(`/api/repos/${encodeURIComponent(id)}/pull`, { method:"POST" })
-    .then(async r => { if (!r.ok) throw await refused(r); return r.json(); })
-    .then(d => toast(`${id}: ${(d.summary || "pulled").split("\n")[0]}`))
-    .catch(e => notice(`pull failed: ${failText(e)}`))
-    .finally(() => { x.classList.remove("busy"); x.textContent = "⟳"; });
-}
 function removeRepo(id) {
   if (!confirm(`Unregister repo "${id}"? Its clone and store stay on disk; only skein's registration is removed.`)) return;
   fetch(`/api/repos/${encodeURIComponent(id)}`, { method:"DELETE" })
@@ -10268,8 +10042,8 @@ function submitAddRepo() {
     if (secs === 240) arSetMsg("still cloning — this gives up at 5 minutes.", "warn");
   }, 1000);
   const settle = () => { clearInterval(tick); go.disabled = false; };
-  // No `store`: the route refuses one outright (SKEIN-535), and adopting an existing store is a
-  // CLI-only affordance now — `skein add <git-url> --store <path>`.
+  // No `store`: the route refuses one outright (SKEIN-535), and no add takes a store any more
+  // (SKEIN-1607): a repo's store is always skein's own.
   //
   // **The token goes with the clone, not after it** (SKEIN-1231). It used to be stored by
   // `arApplySettings` once the add had returned, so a private repo's clone ran with no credential,

@@ -30,9 +30,9 @@ or says which commit the number was true at. A new count that matters goes in th
 its check in `tests/parity_numbers.rs`.
 
 ```sh
-grep -c '\.route('  src/bin/skein-server/main.rs               # 120  (NOT '.route("' — that gives 105, missing every entry whose path is on the line below)
+grep -c '\.route('  src/bin/skein-server/main.rs               # 115  (NOT '.route("' — that gives 100, missing every entry whose path is on the line below)
 grep -oE 'id="[a-zA-Z0-9_-]+"' src/web/index.html | sort -u | wc -l   # 175 unique, 180 occurrences
-grep -c 'function ' src/web/index.html                          # 457
+grep -c 'function ' src/web/index.html                          # 447
 grep -c 'CheckLabel::named(' src/health/report.rs              # 15 checks on the health banner
 sed -n '16,184p' src/bin/skein.rs                               # the dispatch: subcommands and flags
 ```
@@ -53,7 +53,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 ## 1. Triage
 
 - The board, its ranking, and **collapsible per-repo grouping** with counts, persisted collapse
-  state, and per-group pull and new-box actions.
+  state, and a per-group new-box action (the per-group pull is in §7).
 - Live updates over the event stream; the live/reconnecting pip and a manual reconnect action.
 - Attention states with four decision kinds — permission · question · trust · auth-or-quota — and
   the four-way pause classification (needs-input / fork / proceed / statement) with its ranking.
@@ -137,10 +137,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 - The pull-request queue. **Four actions, not one**: approve, request-changes, comment, **merge**.
   Merge is destructive and must not hide behind a verb. The model-driven ask, draft and reading
   left with the review engine ([`decisions/review-engine-removed.md`](decisions/review-engine-removed.md)).
-- **CODEOWNERS parsing and ownership attribution**, including the gitignore-anchoring rule and the
-  fact that team-requested reviews are not returned by `review-requested:@me`.
-- **Contract signals** — a mechanical diff scanner, capped and deduplicated, drawn on the change
-  view.
 - Review filter chips: all / author / reviewer / mentioned.
 - **An unreadable set-aside file is said, not read as empty** (SKEIN-552). A corrupt `archived.json`
   or `snoozed.json` puts an amber blind-spot line on the queue naming the file, and a `move it aside`
@@ -154,8 +150,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   steps are not in the queue, because a number that claims more than it knows is the defect.
 - **Blind-spot reporting** — the queue states what it could not see rather than under-reporting.
 - Archive; review counts.
-- **Standing module notes**, including the freshness model: each note records the commit its module
-  was at, and a stale note is never used.
 - **The review pane's own interaction rules** (SKEIN-151/154/159/162, SKEIN-288). These were
   argued in a UX review of 23 August 2026 against a fixture of twenty-nine pull requests; the review
   was a dated working note and has left the repository, and what it settled is here, because the
@@ -300,7 +294,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   **The forward survives the move; only the key file does not.** See §7.
 - CLI: `ls`/`status` (**the default command**), `add`, `repos`, `remove`/`rm`, `doctor`, `shared`
   (including `shared import <box> [--include] [--apply]`), `start`, `login`, `resize`, `attach`,
-  `version`, `help`; flags `--branch --agent --attach --handoff --id --store --include --apply
+  `version`, `help`; flags `--branch --agent --attach --handoff --id --include --apply
   --disk --drop-docker --version/-v --help/-h`.
 - **`--drop-docker`**: resize *refuses* rather than warns when Docker holds unpushed images, and
   refuses on "could not ask" too.
@@ -324,9 +318,6 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   a capability nothing else provides. Nothing in the cockpit says any of this, which is how the
   owner came to ask how to "enable voice for writing prompts".
 - **Desktop notifications** — permission, per-box tag and renotify, click focuses and opens the box.
-- **Writing a module note from the cockpit**, with a one-at-a-time lock, a fresh/stale/absent chip,
-  per-module owners, and the rule that notes answer questions about a PR and never write its summary.
-  This matters directly to §11.1's change view.
 - **How inline review comments are delivered**: assembled per file and line and **bracketed-pasted
   into the agent's live terminal**, then cleared. That is *why* "commenting is an Act against a box"
   is true rather than aspirational.
@@ -379,6 +370,24 @@ fork-detector itself, which still ranks the board, labels a real question `asks`
 digest, and the per-box `POST /api/boxes/:name/resume`, which the voice verbs use. AI enrichment
 now does one thing, the narration of a box with no journal.
 
+**Pull is removed: the repo header's ⟳, its route and `skein pull`** (the owner's product review,
+2026-11-24, A1; rebuild plan 2.10, SKEIN-1607). Each refreshed the mirror a repo's boxes clone from,
+through `POST /api/repos/:id/pull` or the CLI verb. Starting a box already refreshes that mirror
+before it clones (`src/fleet/start.rs`, the `fetch_mirror` call in `start_box_inner`), and an agent
+pulls from GitHub itself, so nothing is lost but a way to refresh a mirror no box is about to use.
+A mirror that cannot be made now says the next box start tries again, where it named the verb.
+
+**Module notes, CODEOWNERS reading, contract signals and the change view are removed** (the owner's
+product review, 2026-11-24, D5 and I7; rebuild plan 2.10, SKEIN-1607). The review pane's notes chip
+and panel wrote and listed a standing note per module, through `GET /api/repos/:id/modules` and
+`POST /api/repos/:id/modules/write`, each note keyed to the commit its module was at; CODEOWNERS
+was read to name a module's owners; a diff scanner flagged changed interfaces; and `/v2`'s change
+tab joined the two through `GET /api/repos/:id/review/:number/shape` and
+`GET /api/boxes/:name/shape`. The owner did not use them. The cost: no per-module description of a
+repo and no module-by-module reading of a change in skein; a pull request's diff is on GitHub, and
+a box's agent can describe its own change. `/v2`'s pane is the box's terminal. Notes already
+written stay on disk under the repo's review folder, and nothing reads them.
+
 **Repin is removed** (rebuild plan 0.2, SKEIN-1581). `POST /api/boxes/:name/repin` rewrote a
 box's launch spec to another branch without relaunching it, so a reconnect would stop putting the
 agent back on its creation branch. It had no CLI arm and no UI caller, and the reason for it is gone:
@@ -397,7 +406,7 @@ describe a replacement — "a local filesystem path is a valid git remote, so a 
 still works: skein clones it into the mirror and fetches from your path" — and that replacement was
 never built. It is true of git and false of skein. `registrable_source` (`src/repos/source.rs:28`) requires
 a scheme, accepting only `https://`, `http://`, `ssh://` and `git@host:`, and `add_repo` refuses
-everything else before it clones anything (`src/repos/add.rs:108`), in the words *"is a path, and skein
+everything else before it clones anything (`src/repos/add.rs:106`), in the words *"is a path, and skein
 registers repos by remote"*.
 
 So the cost is larger than the old entry admitted, and it is stated here rather than in the future
@@ -407,9 +416,9 @@ inside the fleet sandbox, where no host checkout is reachable, so a path-registe
 nothing to fetch from, and would differ from a URL repo in nothing a box could observe. Anyone whose
 repo has no server needs a server — a bare repo reachable over `ssh://` is enough.
 
-One consequence the old entry listed as "must be built, not assumed" was in fact built: `diff`,
-`moduledocs` and `codeowners` read the repo's mirror through `repos::Tree` (`src/repos/mirror.rs:277`)
-rather than a working checkout.
+One consequence the old entry listed as "must be built, not assumed" was in fact built: `diff`, and
+the module notes and CODEOWNERS reading while they existed, read the repo's mirror through
+`repos::Tree` (`src/repos/mirror.rs:277`) rather than a working checkout.
 
 **The fleet-wide GitHub secret is no longer seeded, and the control that did it is gone.** Skein
 ran `sbx secret set -g github -t "$(gh auth token)"` once per machine, so a box that had not been
@@ -688,7 +697,7 @@ still seeing every tool installed outside it, and no box deciding what another b
 voice verbs ("show me the diff"), the palette's per-box `Diff:` entries, the refresh and "Send N"
 controls, and the diff tab as an attachment drop target.
 
-**The change view needs machinery that does not exist.** `moduledocs::touched` maps changed files to
+**The change view needs machinery that does not exist.** The module notes mapped changed files to
 modules and contract signals are *file*-scoped — but per-module line counts, the NEW/CHANGED/SHRANK
 classification and "12 call sites" are three new things. "No new machinery" was too strong.
 
@@ -756,17 +765,18 @@ every cockpit URL, which makes it a privilege question rather than an open door.
 The route refuses `store` outright rather than bounding it, and `$SKEIN_HOME` is the wrong bound:
 `fleet::volume_exposure` already declines to *mount* a store under `$SKEIN_HOME` unless it is
 under `repos/` or `boxes/`, so a bounded route would have registered repos whose boxes silently come
-up with no store (SKEIN-943). The CLI asks that same predicate now: `add_repo` refuses a `--store`
-the fleet would not mount, before it writes anything (`src/repos/add.rs`, `store_refusal`). Refused rather than ignored, too — serde drops an unknown field, so
+up with no store (SKEIN-943). `add_repo` asks that same predicate of the store it makes, before it
+writes anything (`src/repos/add.rs`, `store_refusal`). Refused rather than ignored, too — serde drops an unknown field, so
 deleting it from `AddRepoReq` would have let a request naming a store succeed while quietly getting
 skein's own.
 
 What is lost, in the user's terms: **adopting an existing store is no longer something you can do
-from a browser.** It is not lost outright — `skein add <git-url> --store <path>` still does it, and
-runs as the person on their own host rather than as a request carrying a token that is on screen.
-Both dialogs now print that command where the field used to be, because the field was the only place
-anybody could learn the capability exists, and a capability withdrawn in silence reads as one that
-is gone.
+from a browser.** For a while the CLI kept it, as `skein add <git-url> --store <path>`, and both
+dialogs printed that command where the field used to be. The owner's product review then dropped
+`--store` too (2026-11-24, A1; rebuild plan 2.10, SKEIN-1607): `skein add --store` is refused with
+the reason, both dialogs say only that skein scaffolds the store, and **a repo's store is always
+skein's own**. A repo registered with a store elsewhere before that keeps it: everything that
+mounts a store reads `Repo::store`, so only the way to make a new one went.
 
 **Two smaller things go with it, listed so neither is read as an oversight.** `/v2` no longer probes
 a typed path at all: `GET /api/path` answered the shared-data folder field and only that one there —
@@ -808,7 +818,7 @@ Three verdicts, and the middle one is the load-bearing one:
 | §7 entry | at `/v2` | how it is known |
 |---|---|---|
 | Adopt-in-place is removed, and nothing replaced it | **holds** | it was a surface question after all, and this row said it was not: both boards invited a path and both have stopped. `/v2`'s setup hint asserted "a local path is a valid git remote, so it works" and its source field was wired to the path resolver, which answered a typed directory with a green `found: folder` while the server refused that same source on submit. The hint now reads "The repo's git URL"; the probe is gone from the source field (SKEIN-588, SKEIN-806) — and gone from `/v2` altogether, since the store field it was kept for went with SKEIN-535 |
-| Pointing a repo at a store you already have is CLI-only | **holds** | the field is gone from both boards and neither sends `store`; `src/cockpit.rs`'s setup test asserts `/v2` does not, and `tests/ui/onboarding.mjs` asserts `/` has no `#ar-store` and still names `skein add --store` so the capability is discoverable. The route refuses the field for either of them |
+| Pointing a repo at a store you already have is gone | **holds** | the field is gone from both boards and neither sends `store`; `src/cockpit.rs`'s setup test asserts `/v2` does not, and `tests/ui/onboarding.mjs` asserts `/` has no `#ar-store` and no `skein add --store`. The route refuses the field, and the CLI refuses the flag (`tests/server/requests.rs`, `a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written`) |
 | Foreign sandbox display | **holds** | `/v2` reads `/api/queue`, whose rows are boxes, pull requests and setup faults (`queue::Source`). There is no sandbox row and no `foreign:` term in the page |
 | `/api/pick-path` and Browse | **holds, and gone from `/` too** | no path is picked, and none is probed any more. `GET /api/path` is deleted (SKEIN-947): it answered for the sandbox's filesystem, and the last field it served, the SSH key path, named a file on the host. `/v2` lost its path field with SKEIN-535 and `/` lost its own with SKEIN-947, and one test asserts that neither board asks. `pick-path` is not referenced by either page, and one test asserts that of both. SKEIN-106 moved `/`'s three Browse buttons to the same typed path and deleted the route, the handler and `health::pick_path` — it popped the *host's* native dialog, which needs a display the in-fleet skein does not have, and it was already unusable over Tailscale where the advice was "keep typing" |
 | The host ssh-agent path | not a surface question | a credential path, not a screen |
@@ -817,15 +827,15 @@ Three verdicts, and the middle one is the load-bearing one:
 | Resize is a root byte copy | not yet asked | `/v2` has no fleet-resize surface yet |
 | The shared toolchain stops being shared | not a surface question | a mount policy |
 | Everything that travels with the diff pane | **holds** | `/v2` has no diff pane, no `d` shortcut, no `Diff:` palette entry, and no attachment target. It was not ported and will not be |
-| The change view needs machinery that does not exist | **holds** | the machinery exists (`shape::of_diff`, and `mentions` beside each contract signal) and `/v2` renders it: a queue row opens the module list, in the server's order, with each module's standing note only when it is fresh |
+| The change view needs machinery that does not exist | **withdrawn** | the machinery was built and `/v2` rendered it, and the owner's product review removed it with the module notes (§7, SKEIN-1607): `/v2`'s pane is the box's terminal only |
 | The diff pane and its comment composer | **holds** | commenting back to an agent is an Act against a box, and the box's terminal at `/v2` is one |
 | The transcript tab | **holds** | not ported, deliberately; kept in §7 so its removal stays a decision |
 | The CLI stays standalone | not a surface question | settled in architecture §14.1 |
 | The `~/.skein` mount split | not a surface question | a mount inversion, per box |
 | Foreign-sandbox *display* goes, the *state* does not | **holds** | `declared = deleted` is fleet state; `/v2` renders no sandbox rows either way |
 
-**What `/v2` is today**: the queue, the three states said in words (`cockpit/src/tone.mjs`), the
-change view (`cockpit/src/change.mjs`, §11.1), a box's terminal, and setting up — add a repository,
+**What `/v2` is today**: the queue, the three states said in words (`cockpit/src/tone.mjs`), a
+box's terminal, and setting up — add a repository,
 make a box (§11's fifth job, *one action, no configuration exercise*). **What it is not**: the fleet
 controls, and a settings screen — deliberately, since rendering every field of `Config` is one
 of the things this board is a reaction to. What is left reads *not yet asked* above,

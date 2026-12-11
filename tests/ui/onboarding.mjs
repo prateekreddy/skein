@@ -542,16 +542,10 @@ wired to this field and an empty note would not show it is not`);
 // dialog offering what the server refuses. Asserted on the id AND on the disclosure's own heading,
 // because deleting the input and leaving the label is how half a removal reads as a whole one.
 //
-// **And it must still say where the capability went.** Adopting an existing store is CLI-only now,
-// which is a decision rather than a loss — but the field was the only place a person could learn
-// that it is possible at all, and a capability withdrawn in silence reads as one that is gone. The
-// 400 names `skein add --store` too, and reaches only somebody who already found a way to send
-// `store`; this is what the person who came looking for the field reads instead.
-//
-// So the forbidden thing here is the FIELD, not the words: the copy is now expected to talk about
-// adopting a store, and an earlier draft of this check banned that phrase outright — which would
-// have failed the moment the dialog started doing the right thing.
-await check("the add-repo dialog offers no shared-data folder, and says where it went", async () => {
+// The way to adopt a store from the CLI, `skein add --store`, went with the owner's product review
+// (SKEIN-1607), so the dialog no longer points at it either: a repo's store is always skein's own.
+
+await check("the add-repo dialog offers no shared-data folder, and no removed command for one", async () => {
   await page.evaluate(() => openAddRepo());
   await settle(400);
   if (await page.$("#ar-store"))
@@ -561,9 +555,8 @@ await check("the add-repo dialog offers no shared-data folder, and says where it
     throw new Error("the add-repo dialog read as empty — this check read nothing");
   if (/Advanced — shared data folder/i.test(dialog))
     throw new Error("the Advanced shared-data-folder disclosure is back, and the route refuses `store`");
-  if (!/--store/.test(dialog))
-    throw new Error(`the dialog withdrew the shared-data folder without saying where it went, so a \
-person who used that field has no way to find \`skein add --store\`: "${dialog.trim().slice(0, 240)}"`);
+  if (/--store/.test(dialog))
+    throw new Error(`the dialog still offers \`skein add --store\`, which the CLI refuses: "${dialog.trim().slice(0, 240)}"`);
 });
 
 // **This check used to paste a local path, and it was measuring nothing.**

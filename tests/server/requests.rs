@@ -257,30 +257,32 @@ fn a_printed_cockpit_url_carries_a_token_that_opens_the_api() {
     assert_eq!(st, 200, "the token in the printed URL was refused");
 }
 
-/// **`store` is refused over HTTP and still accepted from the CLI** (SKEIN-535).
+/// **`store` is refused over HTTP and from the CLI, and neither writes it** (SKEIN-535,
+/// SKEIN-1607).
 ///
-/// `add_repo` takes `store` as an arbitrary host path and uses it as one: `ensure_store`
+/// `add_repo` once took `store` as an arbitrary host path and used it as one: `ensure_store`
 /// (`src/kit.rs`) scaffolds a whole `.claude` tree — `README.md`, `mailbox/`, `skein/bin/`,
 /// `telemetry/`, a dozen more — wherever it points, and its only guard is that the path is
 /// absolute. Over HTTP that wrote that tree anywhere on the host for anyone holding the API token,
-/// which is printed into every cockpit URL.
+/// which is printed into every cockpit URL. The CLI kept it as `skein add --store` until the
+/// owner's product review dropped it, and `add_repo` takes no store now.
 ///
-/// **Both halves in one test, because each one alone is satisfiable by a wrong fix.** Refusing the
-/// store inside `add_repo` would close the route and break `skein add --store`, which is a real and
-/// wanted use of an absolute path; leaving the route alone keeps the hole. Only the pair pins the
-/// refusal to the route, which is the one place that knows which caller it is talking to.
+/// **Both front doors, because a caller who names a store must be refused rather than quietly
+/// given skein's own**: the route reads `store` only to refuse it, and the CLI refuses `--store`
+/// like `--agent`. Each half goes through its own real front door — the wire for the route, the
+/// actual `skein` binary for the CLI.
 ///
-/// Each half goes through its own real front door — the wire for the route, the actual `skein`
-/// binary for the CLI — so neither is a call to a library function standing in for the thing.
+/// **Asserted on the scaffold as well as on the refusal.** The original bug is a directory tree
+/// appearing on disk, so that is what is measured on both sides.
 ///
-/// **Asserted on the scaffold rather than on a message.** The bug is a directory tree appearing on
-/// disk, so that is what is measured on both sides: the same path, refused into non-existence over
-/// HTTP and created by the CLI.
+/// What fails it: the route's `store` check deleted (the add goes on, to the clone, and answers
+/// with its error rather than this refusal's words), or `cmd_add`'s `--store` check deleted (the
+/// flag is ignored and the CLI's error is the clone's).
 #[test]
-fn a_store_outside_skein_home_is_refused_over_http_and_still_accepted_from_the_cli() {
+fn a_store_is_refused_over_http_and_from_the_cli_and_nothing_is_written() {
     let home = token_home("storeguard");
     // Beside `$SKEIN_HOME`, not under it — the shape the reproduction on 2026-09-05 used
-    // (`/tmp/outside/evilstore`), and the shape `--store ~/thing-shared/.claude` has.
+    // (`/tmp/outside/evilstore`).
     let outside = home
         .to_path_buf()
         .parent()
@@ -288,13 +290,8 @@ fn a_store_outside_skein_home_is_refused_over_http_and_still_accepted_from_the_c
         .join(format!("skein-it-storeguard-out-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&outside);
 
-    // Registrable (so `registrable_source` lets it past) and unconnectable (so the mirror clone
-    // fails on a refused connection instead of a DNS lookup or a real network round trip). Both
-    // halves use the same one, so what differs between them is the store and nothing else.
-    //
-    // The clone failing is expected and is not what either half measures: `add_repo` runs
-    // `ensure_store` BEFORE `ensure_mirror` (`src/repos/add.rs`), so the store is on disk — or refused
-    // — well before the remote is ever reached.
+    // Registrable (so `registrable_source` lets it past) and unconnectable, so that an add which
+    // got past the refusal fails on a refused connection instead of a real network round trip.
     const SOURCE: &str = "https://127.0.0.1:1/storeguard.git";
 
     let (child, addr) = serving(
@@ -321,27 +318,19 @@ fn a_store_outside_skein_home_is_refused_over_http_and_still_accepted_from_the_c
         )
         .as_bytes(),
     );
-    assert_eq!(
-        code, 400,
-        "POST /api/repos did not refuse a `store` outside $SKEIN_HOME: {why}"
-    );
-    // The assertion the whole item is about. It is checked before the wording below because a
-    // refusal that still scaffolds the tree is the bug, whatever it says.
+    assert_eq!(code, 400, "POST /api/repos did not refuse a `store`: {why}");
     assert!(
         !outside.exists(),
         "the HTTP route scaffolded a store outside $SKEIN_HOME at {} — this is SKEIN-535 itself, \
          and the status code above says nothing about it",
         outside.display()
     );
-    // Refused loudly, and pointing at the way through. A 400 that only says "no" leaves the person
-    // who really does want to adopt a store with nowhere to go.
     assert!(
-        why.contains("skein add") && why.contains("--store"),
-        "the refusal does not name the CLI as the way to adopt a store, so it is a dead end: {why}"
+        why.contains("`store` is not accepted") && why.contains("Leave `store` out"),
+        "the 400 is not the route's refusal, so the add went past it: {why}"
     );
 
-    // ── from the CLI: the same path, accepted ────────────────────────────────────────────────
-    // `skein add <url> --store <path>` — the exact line `cmd_add` serves (`src/bin/skein.rs`).
+    // ── from the CLI: the same path, refused ─────────────────────────────────────────────────
     let out = Command::new(env!("CARGO_BIN_EXE_skein"))
         .args([
             "add",
@@ -357,17 +346,15 @@ fn a_store_outside_skein_home_is_refused_over_http_and_still_accepted_from_the_c
         .env_remove("SKEIN_SHARED")
         .output()
         .unwrap();
-    // Two entries `ensure_store` itself writes, so this reads the scaffold rather than the exit
-    // status — the command as a whole fails at the unreachable remote, by construction, and that
-    // failure is downstream of everything being measured here.
+    let said = String::from_utf8_lossy(&out.stderr);
     assert!(
-        outside.join("README.md").is_file() && outside.join("mailbox").is_dir(),
-        "`skein add --store {}` no longer provisions a store outside $SKEIN_HOME — the CLI half of \
-         SKEIN-535 has been broken by fixing the HTTP half in `add_repo` instead of at the route.\n\
-         stdout: {}\n  stderr: {}",
-        outside.display(),
-        String::from_utf8_lossy(&out.stdout).trim(),
-        String::from_utf8_lossy(&out.stderr).trim(),
+        !out.status.success() && said.contains("leave out --store"),
+        "`skein add --store` was not refused in its own words, so the flag was ignored: {said}"
+    );
+    assert!(
+        !outside.exists() && !home.path().join("repos/storeguard").exists(),
+        "a refused `skein add --store` wrote something: {}",
+        outside.display()
     );
 
     let _ = std::fs::remove_dir_all(&outside);

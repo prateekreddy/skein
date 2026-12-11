@@ -50,7 +50,8 @@ pub enum Site {
     Ask = 6,
     /// S7: a review comment drafted from a person's notes.
     Draft = 7,
-    /// S8: a module note.
+    /// S8: a module note. Nothing asks it any more (module notes were removed, SKEIN-1607); it
+    /// stays so a ledger line written before then still reads as S8, and the number is never reused.
     ModuleNote = 8,
     /// S9: a one-line narration of what a box did.
     Narrate = 9,

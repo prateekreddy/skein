@@ -125,8 +125,8 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
         return Err(format!(
             "{:?} is not an absolute path, so it is not a store: skein would resolve it against \
              whatever directory this process is standing in and scaffold a store there. A repo's \
-             `store` in repos.json is a host path — give one with `skein add --store <path>`, or \
-             leave it out and skein manages one under $SKEIN_HOME.",
+             `store` in repos.json is an absolute host path — correct it there, or remove the repo \
+             and add it again and skein makes one under $SKEIN_HOME.",
             store.display().to_string()
         ));
     }
@@ -198,7 +198,7 @@ fn store_freshly_created(store: &Path) -> Result<bool, String> {
 /// path, so while the files lived at `store/.claude/shared-home` every write to `~/shared` asked for
 /// permission (SKEIN-1324, `docs/decisions/shared-home-outside-claude.md`).
 ///
-/// Any other store keeps `<store>/shared-home`. A store put elsewhere with `skein add --store` is
+/// Any other store keeps `<store>/shared-home`. A store put elsewhere with the old `skein add --store` is
 /// mounted into the fleet on its own (`fleet::fleet_mounts`), so nothing beside it reaches a box,
 /// and its parent is a directory of the person's. The box's half of this rule is
 /// `skein_shared_home` in `src/probe/box-self.sh`, which knows the shape but not `$SKEIN_HOME`.
@@ -224,7 +224,7 @@ fn shared_home_beside(store: &Path) -> Option<PathBuf> {
 /// `store/cache`, beside `store/data` and `store/shared-home`, for a store skein manages, and
 /// `None` for any other. Decided from the path's shape, as [`shared_home_dir`] is and for its
 /// reason: the launcher binds this back into a covered box and points the tools at it, knowing the
-/// path and not `$SKEIN_HOME`. A store kept elsewhere by `skein add --store` is mounted on its own,
+/// path and not `$SKEIN_HOME`. A store kept elsewhere by the old `skein add --store` is mounted on its own,
 /// so nothing beside it reaches a box, and a folder of the person's is no place for caches; its
 /// boxes keep their own (`docs/decisions/repos-are-the-trust-boundary.md`).
 pub fn repo_cache_dir(store: &Path) -> Option<PathBuf> {
@@ -302,13 +302,13 @@ pub(crate) fn managed_store_name(store: &Path) -> Option<&'static str> {
 }
 
 /// Whether `store` is at a `.claude` name: a managed
-/// store at `/<…>/repos/<id>/store/.claude`, or a store put elsewhere with `skein add --store` at a
+/// store at `/<…>/repos/<id>/store/.claude`, or a store put elsewhere with the old `skein add --store` at a
 /// path ending in `.claude` ([`custom_store_on_dot_claude`]). Asks nothing of the filesystem.
 pub(crate) fn store_has_old_name(store: &Path) -> bool {
     managed_store_name(store) == Some(OLD_STORE_NAME) || custom_store_on_dot_claude(store)
 }
 
-/// A store of the person's own, put with `skein add --store` at a path ending in `.claude` (the
+/// A store of the person's own, put with the old `skein add --store` at a path ending in `.claude` (the
 /// documented `skein-shared/.claude`; SKEIN-1345). Absolute, with no `.` or `..` and no doubled `/`, at least two
 /// components deep, and not of the managed shape, whose rules are the managed move's own.
 fn custom_store_on_dot_claude(store: &Path) -> bool {
@@ -505,7 +505,7 @@ mod tests {
     /// a denylist that has to grow with the layout is the thing this replaces.
     ///
     /// A relative path that is not empty is here for the same reason and not a separate case: it
-    /// is the same resolution against the same cwd, and `skein add --store some/dir` is how a
+    /// is the same resolution against the same cwd, and the old `skein add --store some/dir` was how a
     /// person reaches it by hand.
     #[test]
     fn a_store_path_that_is_not_absolute_is_refused_and_creates_nothing() {
@@ -730,7 +730,7 @@ mod tests {
     /// and `.claude/skein` link name a store that is gone. What would make this fail:
     /// `_skein_moved_store` gone or not consulted (the box finds no store at all and its hooks go
     /// quiet until a restart), following a name that is still there (an old `store/.claude` that is
-    /// not a store would be passed over for `data`), not following a `--store` store at
+    /// not a store would be passed over for `data`), not following an old `--store` store at
     /// `<dir>/.claude` (SKEIN-1345), or `skein_shared_home` knowing only one of the two names.
     #[test]
     fn a_box_follows_its_store_to_its_new_name() {

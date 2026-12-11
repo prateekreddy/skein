@@ -50,7 +50,6 @@ function board() {
     ${grab("revKeyShowSel")}
     ${grab("revKeyShow")}
     ${grab("revMergeQueues")}
-    ${grab("revScopeRepo")}
     ${grab("revTrunkOf")}
     ${grab("revChains")}
     ${grab("revStackName")}

@@ -1074,7 +1074,7 @@ mod tests {
 
         // **A switch that changes no byte of the launcher** (SKEIN-1331).
         //
-        // Whether a box may run Claude Code's telemetry plugin lives in `repos.json`, and flipping
+        // Whether a box may run Claude Code's telemetry plugin lives in `config.json`, and flipping
         // it leaves `box-session.sh` byte for byte identical — so `launcher_revision`, which hashes
         // that file, cannot see it. A box still running what it was born with would compare equal
         // to the current cover and nobody would be asked to restart it.

@@ -25,8 +25,7 @@ this gate, because the mistake is invisible in a diff and reads as ordinary text
 
 HOW IT TELLS PROSE FROM ALIGNMENT, WHICH IS THE ONLY HARD PART. Deliberate runs of spaces are
 everywhere in this repository and must not be touched: `src/bin/skein.rs` aligns the description
-column of `skein help` and `skein doctor`, `src/signals.rs` holds captured terminal screens,
-`src/contracts.rs` holds diff fixtures.
+column of `skein help` and `skein doctor`, and `src/signals.rs` holds captured terminal screens.
 The distinction is not the run of spaces — both populations have those. It is WHERE the run sits:
 
   * a collapsed continuation sits where a LINE WRAPPED, so there is a full line of prose in front

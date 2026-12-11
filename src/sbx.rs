@@ -299,7 +299,7 @@ pub(crate) fn parse_boxes_checked(json: &str) -> Option<Vec<SbxBox>> {
 }
 
 /// Pick the repo workspace from a box's `workspaces` value: the path that isn't the shared store,
-/// `…/store/data`, or a `.claude` store from before SKEIN-1330 or kept elsewhere with `--store`.
+/// `…/store/data`, or a `.claude` store from before SKEIN-1330 or kept elsewhere with the old `--store`.
 /// Accepts an array or a single string; empty if none.
 fn repo_workspace(ws: &serde_json::Value) -> String {
     use serde_json::Value;
