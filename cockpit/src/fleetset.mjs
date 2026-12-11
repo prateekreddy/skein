@@ -24,7 +24,7 @@ export const FLEETSET_ROWS = [
   {
     key: "takes_jobs", group: "machine", kind: "switch", label: "Takes jobs from other machines",
     when: "Applies at once. Jobs already running finish.",
-    hint: "On, a heavy job a paired machine sends may run here, after this machine's own. No machine is paired yet, so nothing is sent.",
+    hint: "On, a heavy job a paired machine sends may run here, after this machine's own. Paired machines do not send jobs yet, so nothing runs here from one.",
   },
   {
     key: "fleet_memory", group: "next", kind: "text", label: "Memory",
@@ -184,7 +184,7 @@ export function fleetHostLine(plan) {
 // take-over page calls it by, or "" before it answers.
 export function fleetMachineSub(status) {
   const name = status && typeof status.machine === "string" ? status.machine.trim() : "";
-  return name ? `${name}. Other machines are listed here once they are paired.` : "";
+  return name ? `${name}. Paired machines are listed below.` : "";
 }
 
 // What a refused save says, from the status and body `POST /api/settings` answered: the server's
@@ -200,4 +200,45 @@ export function fleetSaveRefused(status, text) {
     } catch { /* not the switch's answer: said as it came */ }
   }
   return { said: `Not saved: ${raw || `the server answered ${status}`}`, repos: [] };
+}
+
+// One paired machine's line, from `GET /api/machine/peers` (`machine::pair::Peer`, SKEIN-1740): its
+// name, where this machine reaches it, and the day it paired. A machine that joined this one is
+// known by name until it says where it is reached, which it does by making a code of its own.
+export function fleetPeerLine(peer, fmtDay) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "a machine";
+  const where = typeof p.address === "string" && p.address
+    ? p.address
+    : "its address is not known here yet";
+  const day = Number.isFinite(p.paired_at) && fmtDay ? `, paired ${fmtDay(p.paired_at)}` : "";
+  return `${name} · ${where}${day}`;
+}
+
+// What the page shows once `POST /api/machine/pair/offer` answers: the code, until when it is
+// good, what to type on the other machine, and a warning when this machine answers no other
+// machine yet, which is the one reason a right code would still not pair.
+export function fleetPairOffered(answer, fmtTime) {
+  const a = answer || {};
+  const code = typeof a.code === "string" ? a.code : "";
+  const until = Number.isFinite(a.expires_at) && fmtTime ? fmtTime(a.expires_at) : "";
+  const address = typeof a.address === "string" ? a.address : "";
+  return {
+    code,
+    line: `Good for one pairing${until ? `, until ${until}` : ""}. On the other machine, open Fleet, `
+      + `Add a machine, Pair with another machine, and type ${address || "this machine's address"} and this code.`,
+    warn: a.answering_at
+      ? ""
+      : "This machine is not answering other machines yet, so the other one cannot reach it with this code.",
+  };
+}
+
+// What a refused pairing says, from the status and body either pairing route answered (`{ error }`).
+export function fleetPairRefused(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  try {
+    const v = JSON.parse(raw);
+    if (v && typeof v.error === "string" && v.error) return `Not paired: ${v.error}`;
+  } catch { /* said as it came */ }
+  return `Not paired: ${raw || `the server answered ${status}`}`;
 }

@@ -2,7 +2,8 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetLimitsApplied,
-  fleetMachineSub, fleetSaveRefused, fleetSetRows, fleetSetSaid, fleetSetWrite,
+  fleetMachineSub, fleetPairOffered, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
+  fleetSetSaid, fleetSetWrite,
 } from "../src/fleetset.mjs";
 
 test("this machine's two switches read as a fresh install has them, and each saves alone", () => {
@@ -28,7 +29,7 @@ test("Holds off refused over held repos says the server's sentence and hands bac
   assert.deepEqual(fleetSaveRefused(409, body), { said: "Not saved: mini-01 holds web, so it cannot be set to hold no repos.", repos: ["web"] });
   assert.deepEqual(fleetSaveRefused(400, "too small"), { said: "Not saved: too small", repos: [] });
   assert.deepEqual(fleetSaveRefused(409, "not json"), { said: "Not saved: not json", repos: [] });
-  assert.equal(fleetMachineSub({ machine: "mini-01" }), "mini-01. Other machines are listed here once they are paired.");
+  assert.equal(fleetMachineSub({ machine: "mini-01" }), "mini-01. Paired machines are listed below.");
   assert.equal(fleetMachineSub(null), "");
 });
 
@@ -108,4 +109,32 @@ test("the host line is the plan's own sentence", () => {
   // Fails if the page composes its own line instead of showing what the route would refuse with.
   assert.deepEqual(fleetHostLine({ lifecycle_refusal: "run on the host: sbx rm x", why: "" }), { line: "run on the host: sbx rm x", why: "" });
   assert.deepEqual(fleetHostLine(null), { line: "", why: "" });
+});
+
+test("a paired machine reads as its name, where it is reached, and when it paired", () => {
+  // Fails if a peer with no address is drawn as "null" or blank, or the day is dropped.
+  const day = s => `day ${s}`;
+  assert.equal(fleetPeerLine({ name: "mini-01", address: "192.168.1.20:7879", paired_at: 5 }, day),
+    "mini-01 · 192.168.1.20:7879, paired day 5");
+  assert.equal(fleetPeerLine({ name: "m3-max", address: null, paired_at: 5 }, day),
+    "m3-max · its address is not known here yet, paired day 5");
+});
+
+test("an offered code says what to type on the other machine, and warns when nothing can reach it", () => {
+  // Fails if the address to type is left out, the expiry is dropped, or a machine that answers no
+  // other machine is shown a code with no warning.
+  const t = s => `t${s}`;
+  const open = fleetPairOffered({ code: "AAAA-BBBB-CCCC-DDDD-EEEE", expires_at: 9, address: "192.168.1.20:7879", answering_at: "0.0.0.0:7879" }, t);
+  assert.equal(open.code, "AAAA-BBBB-CCCC-DDDD-EEEE");
+  assert.match(open.line, /until t9/);
+  assert.match(open.line, /type 192\.168\.1\.20:7879 and this code/);
+  assert.equal(open.warn, "");
+  const shut = fleetPairOffered({ code: "AAAA-BBBB-CCCC-DDDD-EEEE", expires_at: 9, address: "x:1", answering_at: null }, t);
+  assert.match(shut.warn, /not answering other machines/);
+});
+
+test("a refused pairing says the server's sentence, not its JSON", () => {
+  // Fails if the `{ error }` body is shown raw.
+  assert.equal(fleetPairRefused(502, JSON.stringify({ error: "nothing answered at x:1" })), "Not paired: nothing answered at x:1");
+  assert.equal(fleetPairRefused(500, ""), "Not paired: the server answered 500");
 });
