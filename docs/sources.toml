@@ -120,7 +120,21 @@ reaches = {}
 # start; it carries HMAC proofs and no secret, and SKEIN-1766 puts it under pinned TLS. Two
 # spellings for that one reach since SKEIN-1766: the `connect_timeout` that opens it, and the type
 # of the TLS stream it is wrapped in (`Open::tls`). The status, the forget notice and the pairing
+<<<<<<< ours
 # all go through that one `open` (SKEIN-1741, SKEIN-1777).
+||||||| base
+# all go through that one `open` (SKEIN-1741, SKEIN-1777).
+=========
+# `machine` is the reach between two of the person's machines (docs/designs/jobs-on-another-machine.md),
+# the only one skein makes to a host it did not start: one connection, in `pair.rs`
+# (`TcpStream::connect_timeout`), to a peer's machine port, under TLS (SKEIN-1766). Pairing
+# (SKEIN-1740) sends HMAC proofs over it and no secret; after pairing it trusts only the
+# certificate it pinned. The count is 2 because the stream it connects is also named in its type.
+>>>>>>>>> Temporary merge branch 2
+=======
+# all go through that one `open` (SKEIN-1741, SKEIN-1777); after pairing it trusts only the
+# certificate it pinned.
+>>>>>>> theirs
 reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 2, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]

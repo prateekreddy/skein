@@ -255,13 +255,23 @@ pub(super) async fn api_machine_sandboxes() -> Response {
 /// however hard the door is pushed.
 ///
 /// Behind the token like everything else, so the flooder cannot watch its own progress.
+///
+/// The machine port has a doorstep of its own (SKEIN-1780), so its numbers are served beside the
+/// cockpit's under `machine_port`, the same three (SKEIN-1793): a flood from another machine is as
+/// invisible as one at the cockpit unless they are. Zero on a machine whose port is off.
 pub(super) async fn api_machine_doorstep() -> Json<serde_json::Value> {
     let door = skein::knock::doorstep();
+    let machine = super::pairing::machine_doorstep();
     Json(serde_json::json!({
         "room": skein::knock::ROOM,
         "knocking": door.knocking(),
         "turned_away": door.turned_away(),
         "grace_secs": skein::knock::grace().as_secs(),
+        "machine_port": {
+            "room": super::pairing::MACHINE_ROOM,
+            "knocking": machine.knocking(),
+            "turned_away": machine.turned_away(),
+        },
     }))
 }
 

@@ -100,6 +100,15 @@ pub const CLASSES: [&str; 5] = ["build", "test", "ci", "webkit", "train"];
 /// The reason of a job whose wrapper waits for its own box's heavy-work lock (SKEIN-1608).
 pub const BEHIND_OWN_BOX: &str = "behind this box's own job";
 
+/// Every visiting repo's id starts with this: the repo skein records for a visiting box, which runs
+/// another machine's job here (`docs/designs/jobs-on-another-machine.md`, "The visiting box"). A
+/// job of one is [`Job::visiting`]. Read from the repo skein looked up for the box, never from
+/// anything the box wrote, so a visiting job cannot rank itself as this machine's own.
+pub const VISITING: &str = "visiting-";
+
+/// What a visiting job waiting behind this machine's own says.
+pub const BEHIND_LOCAL: &str = "this machine's own jobs go first";
+
 /// How many jobs one box may have waiting or running at once. A box that writes more files than
 /// this has the rest left unread until earlier ones finish: the queue is shared, and one box must
 /// not be able to fill it (architecture §8.5).
@@ -441,6 +450,14 @@ pub fn short_command(argv: &[String]) -> String {
 }
 
 impl Job {
+    /// Whether it is another machine's job, run here in a visiting box: its repo is a visiting
+    /// repo ([`VISITING`]). It ranks after every job of this machine's own (the owner's answer to
+    /// question 3 of `docs/designs/jobs-on-another-machine.md`), so it gets only the cores no
+    /// local job is waiting for.
+    pub fn visiting(&self) -> bool {
+        self.repo.starts_with(VISITING)
+    }
+
     fn is_active(&self) -> bool {
         self.state == "waiting" || self.state == "granted"
     }
@@ -931,15 +948,26 @@ fn cores_by_repo(queue: &Queue) -> BTreeMap<String, u32> {
     per_repo
 }
 
-/// The order waiting jobs go in, as it stands: the job of the repo holding the fewest cores first,
-/// and among equals the one skein saw first. Indices into `queue.jobs`.
+/// The order waiting jobs go in, as it stands: every job of this machine's own before any visiting
+/// one ([`Job::visiting`]); then the job of the repo holding the fewest cores first, and among
+/// equals the one skein saw first. Indices into `queue.jobs`.
 fn waiting_order(queue: &Queue) -> Vec<usize> {
     let per_repo = cores_by_repo(queue);
     let mut order: Vec<usize> = (0..queue.jobs.len())
         .filter(|&i| queue.jobs[i].state == "waiting")
         .collect();
-    order.sort_by_key(|&i| (per_repo.get(&queue.jobs[i].repo).copied().unwrap_or(0), i));
+    order.sort_by_key(|&i| rank(queue, &per_repo, i));
     order
+}
+
+/// Where waiting job `i` goes: [`waiting_order`]'s key, and the one [`schedule`] picks by.
+fn rank(queue: &Queue, per_repo: &BTreeMap<String, u32>, i: usize) -> (bool, u32, usize) {
+    let job = &queue.jobs[i];
+    (
+        job.visiting(),
+        per_repo.get(&job.repo).copied().unwrap_or(0),
+        i,
+    )
 }
 
 fn cores_word(n: u32) -> String {
@@ -982,7 +1010,10 @@ fn gb(mib: u64) -> String {
 ///
 /// **Which job goes next.** The waiting job of the repo that holds the fewest cores, and among
 /// equals the one skein saw first; the counts move as each grant is made. So a repo alone takes
-/// every core, and another repo's job that arrives goes before the busy repo's queued ones.
+/// every core, and another repo's job that arrives goes before the busy repo's queued ones. But a
+/// visiting job ([`Job::visiting`]) goes after every job of this machine's own, however many cores
+/// their repos hold: a local job queued behind it goes first, and since a job that does not fit
+/// holds the cores it waits for, a visiting job gets only the cores no local job is waiting for.
 ///
 /// **Whether it starts.** All three of:
 ///
@@ -1092,7 +1123,7 @@ pub fn schedule(
         let pick = left
             .iter()
             .enumerate()
-            .min_by_key(|&(_, &i)| (per_repo.get(&queue.jobs[i].repo).copied().unwrap_or(0), i))
+            .min_by_key(|&(_, &i)| rank(queue, &per_repo, i))
             .map(|(at, _)| at)
             .unwrap_or(0);
         let job = &mut queue.jobs[left.remove(pick)];
@@ -1109,6 +1140,7 @@ pub fn schedule(
         if let Some(repo) = &held_for {
             job.reason = match *repo == job.repo {
                 true => "an earlier job goes first".into(),
+                false if job.visiting() && !repo.starts_with(VISITING) => BEHIND_LOCAL.into(),
                 false => "another repo's job goes first".into(),
             };
             continue;
@@ -2567,6 +2599,63 @@ mod tests {
 
     fn none_idle(_: &Job) -> bool {
         false
+    }
+
+    /// **A local job queued behind a visiting one is granted first** (SKEIN-1745, the owner's
+    /// answer to question 3). Four cores; `web` holds two, so two are free. A visiting job, seen
+    /// first and of a repo holding nothing, would go first by the repo rule alone; it waits, and
+    /// the local job queued after it takes the two cores. The box's view puts the local job first
+    /// too. Then the local job asks for more than is free: it holds the two free cores it waits
+    /// for, and the visiting job does not get them, saying why.
+    ///
+    /// What would make it fail, each sabotage run: [`rank`] without its first term (the order
+    /// reads `v1` then `l1`); [`schedule`] picking by the repo rule alone while the order keeps
+    /// [`rank`] (`l1` waits and `v1` is granted); the visiting arm of the held reason dropped (`v1`
+    /// says "another repo's job goes first").
+    #[test]
+    fn a_local_job_queued_behind_a_visiting_one_is_granted_first() {
+        let queue = Queue {
+            schema: 1,
+            jobs: vec![
+                job("r1", "web", 2, "granted"),
+                job("v1", "visiting-ab12cd34-synapse", 2, "waiting"),
+                job("l1", "api", 2, "waiting"),
+            ],
+        };
+        assert!(find(&queue, "v1").visiting() && !find(&queue, "l1").visiting());
+        let ids = |q: &Queue| -> Vec<String> {
+            waiting_order(q)
+                .iter()
+                .map(|&i| q.jobs[i].id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&queue), ["l1", "v1"]);
+
+        let mut q = queue.clone();
+        schedule(
+            &mut q,
+            machine(4),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "l1"), "granted", "{q:#?}");
+        assert_eq!(state_of(&q, "v1"), "waiting", "{q:#?}");
+
+        let mut q = queue;
+        q.jobs[2].cores = 4;
+        schedule(
+            &mut q,
+            machine(4),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "l1"), "waiting", "{q:#?}");
+        assert_eq!(state_of(&q, "v1"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "v1").reason, BEHIND_LOCAL);
     }
 
     /// **A repo alone fills the whole machine.** Five two-core jobs of one repo on an eight-core

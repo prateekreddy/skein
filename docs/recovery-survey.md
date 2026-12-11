@@ -521,7 +521,7 @@ grep -rn "sandbox.is_empty()\|sandbox\.trim()\.is_empty()\|fleet\.is_empty()" sr
 - `src/update.rs:488` — `settle(sandbox: &str)` takes its argument, so a caller may pass anything.
 - `src/place/record.rs:337` — a filter over *recorded placements*, where an empty sandbox is a real
   recorded value rather than an impossible configuration.
-- `src/bin/skein-server/fleet.rs:381` — **reachable, and the only live member left.** It reads the field
+- `src/bin/skein-server/fleet.rs:391` — **reachable, and the only live member left.** It reads the field
   inside `update_config`'s closure, and `update_config` loads through `read_config()`
   (`src/config.rs:646`) rather than `load_config()` — so the blank-name repair has not run and a
   `config.json` carrying `"fleet_sandbox": ""` present-and-empty reaches it. Not a survey row (it is
@@ -712,10 +712,29 @@ does it by reaching for
 | `src/bin/skein-server/main.rs:275` | skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay dead and cost a fleet rebuild | **R** — OS thread creation failing (RLIMIT_NPROC) | server start | n — highest stake of the startup family | yes | N |
 | `src/bin/skein-server/main.rs:379` | skein: {warden detail} — the same words as §1, with no fix, since SKEIN-1184 made the warden optional | **R** — start the server with no host warden — the ordinary local state | server start with no warden | y — inherited from §1 | yes | C |
 | `src/bin/skein-server.rs:285` | skein: ssh key not loaded ({e}); SSH git push from boxes may fail | **R** — an ssh key configured while the host agent is unreachable | server start | n | yes — `ssh-add -l` listing a key | N |
+<<<<<<< ours
 | `src/bin/skein-server/main.rs:755` | {doorway::missing()}, then exit 1 | **R** — set the doorway's inherited-only variable and start the binary directly rather than through the supervisor | server start without the doorway | not established — text is `doorway`'s | yes — the doorway appearing | W |
 | `src/bin/skein-server/main.rs:765` | skein-server: {why} for a bad inherited fd, then exit 1 | **R** — **and the survey undersold it as "not established"** — a misconfigured socket-activation supervisor: `LISTEN_FDS=2`, or a `LISTEN_PID` naming another process (`src/doorway.rs:80-107`) | not established — a supervisor handing a bad fd | n | none | N |
 | `src/bin/skein-server/main.rs:856` | skein-server: cannot accept connections ({e}) — N in a row. The usual cause is running out of file descriptors; the cockpit keeps trying. | **R** — fd exhaustion (EMFILE) in the accept loop | a server under fd exhaustion | y — names the cause, and says it keeps trying | yes, and it *does*: this is a retry loop that narrates itself | C |
 | `src/bin/skein-server/main.rs:862` | skein-server: N consecutive accept failures ({e}) and not one connection ever served … Exiting rather than sitting up and quiet, which is indistinguishable from working. | **R** — the same, before a single connection has been served | the same, never having served | y — both branches named | n/a — it exits deliberately | C |
+||||||| base
+<<<<<<<<< Temporary merge branch 1
+| `src/bin/skein-server/main.rs:764` | {doorway::missing()}, then exit 1 | **R** — set the doorway's inherited-only variable and start the binary directly rather than through the supervisor | server start without the doorway | not established — text is `doorway`'s | yes — the doorway appearing | W |
+| `src/bin/skein-server/main.rs:774` | skein-server: {why} for a bad inherited fd, then exit 1 | **R** — **and the survey undersold it as "not established"** — a misconfigured socket-activation supervisor: `LISTEN_FDS=2`, or a `LISTEN_PID` naming another process (`src/doorway.rs:80-107`) | not established — a supervisor handing a bad fd | n | none | N |
+| `src/bin/skein-server/main.rs:865` | skein-server: cannot accept connections ({e}) — N in a row. The usual cause is running out of file descriptors; the cockpit keeps trying. | **R** — fd exhaustion (EMFILE) in the accept loop | a server under fd exhaustion | y — names the cause, and says it keeps trying | yes, and it *does*: this is a retry loop that narrates itself | C |
+| `src/bin/skein-server/main.rs:871` | skein-server: N consecutive accept failures ({e}) and not one connection ever served … Exiting rather than sitting up and quiet, which is indistinguishable from working. | **R** — the same, before a single connection has been served | the same, never having served | y — both branches named | n/a — it exits deliberately | C |
+=========
+| `src/bin/skein-server/main.rs:740` | {doorway::missing()}, then exit 1 | **R** — set the doorway's inherited-only variable and start the binary directly rather than through the supervisor | server start without the doorway | not established — text is `doorway`'s | yes — the doorway appearing | W |
+| `src/bin/skein-server/main.rs:750` | skein-server: {why} for a bad inherited fd, then exit 1 | **R** — **and the survey undersold it as "not established"** — a misconfigured socket-activation supervisor: `LISTEN_FDS=2`, or a `LISTEN_PID` naming another process (`src/doorway.rs:80-107`) | not established — a supervisor handing a bad fd | n | none | N |
+| `src/bin/skein-server/main.rs:841` | skein-server: cannot accept connections ({e}) — N in a row. The usual cause is running out of file descriptors; the cockpit keeps trying. | **R** — fd exhaustion (EMFILE) in the accept loop | a server under fd exhaustion | y — names the cause, and says it keeps trying | yes, and it *does*: this is a retry loop that narrates itself | C |
+| `src/bin/skein-server/main.rs:847` | skein-server: N consecutive accept failures ({e}) and not one connection ever served … Exiting rather than sitting up and quiet, which is indistinguishable from working. | **R** — the same, before a single connection has been served | the same, never having served | y — both branches named | n/a — it exits deliberately | C |
+>>>>>>>>> Temporary merge branch 2
+=======
+| `src/bin/skein-server/main.rs:743` | {doorway::missing()}, then exit 1 | **R** — set the doorway's inherited-only variable and start the binary directly rather than through the supervisor | server start without the doorway | not established — text is `doorway`'s | yes — the doorway appearing | W |
+| `src/bin/skein-server/main.rs:753` | skein-server: {why} for a bad inherited fd, then exit 1 | **R** — **and the survey undersold it as "not established"** — a misconfigured socket-activation supervisor: `LISTEN_FDS=2`, or a `LISTEN_PID` naming another process (`src/doorway.rs:80-107`) | not established — a supervisor handing a bad fd | n | none | N |
+| `src/bin/skein-server/main.rs:844` | skein-server: cannot accept connections ({e}) — N in a row. The usual cause is running out of file descriptors; the cockpit keeps trying. | **R** — fd exhaustion (EMFILE) in the accept loop | a server under fd exhaustion | y — names the cause, and says it keeps trying | yes, and it *does*: this is a retry loop that narrates itself | C |
+| `src/bin/skein-server/main.rs:850` | skein-server: N consecutive accept failures ({e}) and not one connection ever served … Exiting rather than sitting up and quiet, which is indistinguishable from working. | **R** — the same, before a single connection has been served | the same, never having served | y — both branches named | n/a — it exits deliberately | C |
+>>>>>>> theirs
 | `src/bin/skein-server.rs:3245` | skein: ssh key not loaded ({e}) | **R** — Settings → Save with an ssh key skein cannot load | pressing Save in cockpit settings | **cannot tell** — a person causes it and a person will not see it: it goes to the server's stderr while the Save returns 200 | yes | N |
 | `src/bin/skein-server/boxes.rs:81` | invalid box name | **R** — any API call carrying a box name with `/`, a space, a leading `-`/`.`, or `..`; eighteen sites, derived rather than listed: `cat src/bin/skein-server/*.rs | grep -c '"invalid box name"'` | any cockpit action on a name with a disallowed character | **n** — never states the grammar; `warden/src/serve.rs:658` does, for the same class | no — a keystroke, but not one the person can make blind | N |
 | `src/bin/skein-server/memories.rs:51` | no such repo | **R** — remove a repo in Settings while a stale tab still names its id; derived rather than listed: `grep -n '"no such repo"' src/bin/skein-server/*.rs` prints every return | a cockpit action against a repo that was removed | n | yes — the repo record appearing | N |
@@ -810,7 +829,7 @@ is a test doc comment at `src/fleet/resize.rs:1274` explaining why it was delete
 stays deleted. The repository now enforces its absence.
 
 **A second finding worth its own line: a well-written family of refusals is currently unreachable.**
-`resize_fleet` has one caller (`src/bin/skein-server/fleet.rs:422`), gated at `src/bin/skein-server/fleet.rs:419` by
+`resize_fleet` has one caller (`src/bin/skein-server/fleet.rs:432`), gated at `src/bin/skein-server/fleet.rs:429` by
 `fleet_lifecycle_refusal`, which since SKEIN-576 always returns `Some` (`src/fleet/create.rs:126`). So
 every refusal inside `resize_fleet_inner` is dead to a person today. Two of them name no next step,
 and would ship as dead ends the moment that gate changes. They are kept below rather than
