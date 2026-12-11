@@ -821,8 +821,8 @@ mod tests {
     fn where_a_copy_came_from_is_kept_without_its_password() {
         for (given, kept) in [
             (
-                "https://someone:ghp_secret@github.com/acme/web.git",
-                "https://github.com/acme/web.git",
+                "https://someone:skein-test-secret@git.example.test/acme/web.git",
+                "https://git.example.test/acme/web.git",
             ),
             (
                 "https://x-access-token@git.example.test/a/b",
