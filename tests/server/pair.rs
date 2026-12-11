@@ -1,11 +1,13 @@
 //! Pairing two machines (SKEIN-1740): two real servers, each with its own home and fleet root, on
 //! loopback. mini-01 answers other machines on a machine port; m3-max pairs with it from its own
-//! cockpit, as a person would with both pages open.
+//! cockpit, as a person would with both pages open. The machine port speaks TLS, and each side pins
+//! the other's certificate (SKEIN-1766).
 
 use super::*;
 
-/// Start a server for `machine` in `home`, with a machine port when `machine_port` is set.
-fn machine(home: &Scratch, name: &str, machine_port: bool) -> (Kid, String) {
+/// Start a server for `machine` in `home`, answering other machines on `machine_port` when it is
+/// given (`127.0.0.1:0` for a port the kernel picks).
+fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, String) {
     let dot = fleet_root_in(home).join(".skein");
     std::fs::create_dir_all(&dot).unwrap();
     // Two servers in one sandbox share a hostname, so each is given the name a person would.
@@ -18,10 +20,12 @@ fn machine(home: &Scratch, name: &str, machine_port: bool) -> (Kid, String) {
         .env_remove("SKEIN_MACHINE_ADDR")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if machine_port {
+    if let Some(at) = machine_port {
         // Port 0: the kernel picks, and the server writes the number it got beside its records,
-        // so there is no window in which a number is free for a sibling to take (SKEIN-526).
-        cmd.env("SKEIN_MACHINE_ADDR", "127.0.0.1:0");
+        // so there is no window in which a number is free for a sibling to take (SKEIN-526). A
+        // number from an earlier run is removed first, so waiting for the file waits for this one.
+        let _ = std::fs::remove_file(home.join("private/machine/port"));
+        cmd.env("SKEIN_MACHINE_ADDR", at);
     }
     let (child, addr) = serving(&mut cmd);
     (Kid(child), addr)
@@ -64,6 +68,69 @@ fn fleet_id(home: &Scratch) -> String {
         .to_string()
 }
 
+/// The fingerprint of the certificate a machine answers with, read off its own file.
+fn own_fingerprint(home: &Scratch) -> String {
+    skein::machine::tls::fingerprint(&std::fs::read(home.join("private/machine/cert.der")).unwrap())
+}
+
+/// One request to a machine port over TLS, presenting the identity kept in `identity_dir` and
+/// trusting whatever the port presents: what any caller on the network can do.
+fn machine_get(port: &str, identity_dir: &Path, path: &str) -> (u16, String) {
+    let id = skein::machine::tls::identity_in(identity_dir).unwrap();
+    let (conn, _) = skein::machine::tls::client(&id, skein::machine::tls::Pin::Learn).unwrap();
+    let sock = TcpStream::connect(port).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut tls = rustls::StreamOwned::new(conn, sock);
+    write!(
+        tls,
+        "GET {path} HTTP/1.1\r\nHost: {port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut raw = Vec::new();
+    let _ = tls.read_to_end(&mut raw);
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    let status = raw
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    (status, raw)
+}
+
+/// Copy a machine's records into another home, leaving its certificate and key behind: a machine
+/// that knows everything the real one knows, the pair secrets included, and answers with a
+/// certificate of its own.
+fn impostor_of(real: &Scratch, tag: &str) -> Scratch {
+    let fake = token_home(tag);
+    let (from, to) = (real.join("private/machine"), fake.join("private/machine"));
+    copy_tree(&from, &to, &["cert.der", "key", "port"]);
+    let dot = fleet_root_in(&fake).join(".skein");
+    std::fs::create_dir_all(&dot).unwrap();
+    std::fs::copy(
+        fleet_root_in(real).join(".skein/fleet-id"),
+        dot.join("fleet-id"),
+    )
+    .unwrap();
+    fake
+}
+
+fn copy_tree(from: &Path, to: &Path, leave: &[&str]) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if leave.iter().any(|l| name == *l) {
+            continue;
+        }
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to.join(&name), leave);
+        } else {
+            std::fs::copy(entry.path(), to.join(&name)).unwrap();
+        }
+    }
+}
+
 fn pair_secret(home: &Scratch, peer: &str) -> String {
     std::fs::read_to_string(home.join("private/machine/pair").join(peer))
         .unwrap_or_default()
@@ -84,8 +151,8 @@ fn pair_secret(home: &Scratch, peer: &str) -> String {
 #[test]
 fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     let (mini_home, max_home) = (token_home("pair-mini"), token_home("pair-max"));
-    let (_mini, mini) = machine(&mini_home, "mini-01", true);
-    let (_max, max) = machine(&max_home, "m3-max", false);
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
     let port = machine_port(&mini_home);
 
     let (status, offered) = post_json(
@@ -167,11 +234,113 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     );
     assert_eq!(status, 502, "one code paired twice: {again}");
 
+    let stranger = Scratch::temp("skein-it-pair-stranger");
     for path in ["/api/machine/peers", "/api/boxes", "/"] {
-        let (status, raw) = http_get(&port, path);
+        let (status, raw) = machine_get(&port, stranger.path(), path);
         assert_eq!(
             status, 404,
             "the machine port answered the cockpit's {path}: {raw}"
         );
     }
+}
+
+/// **The machine port speaks TLS and nothing else, each machine pins the certificate the other
+/// paired with, and after pairing a request is answered only across both pins.** m3-max asks
+/// mini-01 who it is; a machine holding every one of m3-max's records but not its key is refused
+/// by mini-01; a machine holding every one of mini-01's records, at mini-01's address, but
+/// answering with its own certificate, is refused by m3-max; and mini-01 itself, back at the same
+/// address, is answered again.
+///
+/// What would make each part fail: the port served in plain HTTP (the plain request is answered);
+/// a side recording the wrong fingerprint or none (the pins differ from the certificates); the
+/// server's pinned-route check matching any certificate (the impostor client is answered); the
+/// client's pin comparison removed (the impostor server is believed); a certificate made anew on
+/// every start (mini-01 is refused after its restart).
+#[test]
+fn paired_machines_pin_each_others_certificate() {
+    let (mini_home, max_home) = (token_home("pin-mini"), token_home("pin-max"));
+    let (mini_kid, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+
+    // Plain HTTP, as the port spoke before SKEIN-1766: no HTTP answer comes back, only TLS's
+    // refusal or nothing.
+    let mut plain = TcpStream::connect(&port).unwrap();
+    plain
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    plain
+        .write_all(b"GET /machine/hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut raw = Vec::new();
+    let _ = plain.read_to_end(&mut raw);
+    assert!(
+        !raw.starts_with(b"HTTP/"),
+        "the machine port answered plain HTTP: {}",
+        String::from_utf8_lossy(&raw)
+    );
+
+    let (_, offered) = post_json(
+        &mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": port }),
+    );
+    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
+    let (status, joined) = post_json(
+        &max,
+        "/api/machine/pair/join",
+        &serde_json::json!({ "address": port, "code": code }),
+    );
+    assert_eq!(status, 200, "{joined}");
+    let mini_id = fleet_id(&mini_home);
+    let (_, on_mini) = http_get(&mini, "/api/machine/peers");
+    let (_, on_max) = http_get(&max, "/api/machine/peers");
+    assert_eq!(
+        json_body(&on_max)[0]["fingerprint"],
+        own_fingerprint(&mini_home).as_str(),
+        "m3-max did not pin mini-01's certificate: {on_max}"
+    );
+    assert_eq!(
+        json_body(&on_mini)[0]["fingerprint"],
+        own_fingerprint(&max_home).as_str(),
+        "mini-01 did not pin m3-max's certificate: {on_mini}"
+    );
+
+    let hello = skein::machine::pair::hello(max_home.path(), &mini_id)
+        .expect("m3-max could not reach mini-01 across both pins");
+    assert_eq!(hello.fleet_id, mini_id);
+    assert_eq!(hello.machine, "mini-01");
+
+    // m3-max's records and pair secret, without its key.
+    let fake_max = impostor_of(&max_home, "pin-fake-max");
+    let refused = skein::machine::pair::hello(fake_max.path(), &mini_id)
+        .expect_err("mini-01 answered a certificate it never pinned");
+    assert!(
+        refused.contains("does not know this machine's certificate"),
+        "{refused}"
+    );
+    let (status, raw) = machine_get(&port, &fake_max.join("private/machine"), "/machine/hello");
+    assert_eq!(status, 403, "{raw}");
+
+    // mini-01's records and pair secret, at mini-01's address, without its key.
+    drop(mini_kid);
+    let fake_mini = impostor_of(&mini_home, "pin-fake-mini");
+    let impostor = machine(&fake_mini, "mini-01", Some(port.as_str()));
+    assert_eq!(
+        machine_port(&fake_mini),
+        port,
+        "the impostor is not at mini-01's address"
+    );
+    assert_ne!(own_fingerprint(&fake_mini), own_fingerprint(&mini_home));
+    let refused = skein::machine::pair::hello(max_home.path(), &mini_id)
+        .expect_err("m3-max believed a certificate at mini-01's address that it never pinned");
+    assert!(refused.contains("different certificate"), "{refused}");
+    drop(impostor);
+
+    // The real mini-01, back at the same address with the certificate it paired with.
+    let _mini_again = machine(&mini_home, "mini-01", Some(port.as_str()));
+    assert_eq!(machine_port(&mini_home), port);
+    let hello = skein::machine::pair::hello(max_home.path(), &mini_id)
+        .expect("m3-max refused mini-01 itself after a restart");
+    assert_eq!(hello.fleet_id, mini_id);
 }

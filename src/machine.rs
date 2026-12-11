@@ -26,6 +26,7 @@
 //! destroyed something.
 
 pub mod pair;
+pub mod tls;
 
 use serde::Serialize;
 

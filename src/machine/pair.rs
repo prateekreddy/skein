@@ -15,14 +15,24 @@
 //! A wrong proof counts against the code; [`WRONG_TRIES`] of them withdraw it, so the 100 bits are
 //! not something a caller gets to search.
 //!
-//! # What is not here yet: the certificate pin
+//! # What the proofs bind: both certificates (SKEIN-1766)
 //!
-//! The design's pairing code also carries mini-01's certificate fingerprint, which m3-max pins, and
-//! every later request runs over TLS with both certificates pinned. skein has no TLS library
-//! (`Cargo.toml`), and adding one is its own change, so this module pins nothing and the machine
-//! port speaks plain HTTP. What that costs today is nothing secret: the only route on the machine
-//! port is the pairing, and it carries proofs, not secrets. It is not enough for the routes that
-//! carry a job's files and output (SKEIN-1741 onwards), which must not be built on this alone.
+//! The machine port speaks TLS 1.3 only, each machine with a self-signed certificate of its own
+//! ([`super::tls`]), and pairing is where each learns the other's. The joiner connects trusting
+//! whatever certificate mini-01 presents and presents its own; both proofs then cover **both
+//! fingerprints**, the joiner's as the joiner says it and mini-01's as the joiner saw it, and
+//! mini-01 checks the join proof against the fingerprints *it* saw. So a machine in between, which
+//! has to present its own certificate to each side, makes the two sides see different fingerprints,
+//! and its relayed proof is refused as a wrong code; it cannot make a right one without the code.
+//! Each side then pins the other's fingerprint in its [`Peer`], and every later request is mutual
+//! TLS with both pins: m3-max trusts no certificate at mini-01's address but the pinned one, and
+//! mini-01 serves its pinned routes only to a certificate one of its peers was pinned with.
+//!
+//! The design put mini-01's fingerprint in the code. Binding it into the proofs instead keeps the
+//! code at 20 characters (a SHA-256 fingerprint is 52 more in this alphabet) and protects the same
+//! thing: a fingerprint in the code stops a substituted certificate because the substitute cannot
+//! match it, and a fingerprint under the proof stops it because the substitute cannot make the
+//! proof. Both rest on the code being unguessable, and the code is 100 bits with five tries.
 //!
 //! # Where the records live
 //!
@@ -48,8 +58,12 @@ pub const WRONG_TRIES: u32 = 5;
 /// not measured against anything: SKEIN-1741 publishes the port and may move it.
 pub const DEFAULT_PORT: u16 = 7879;
 
-/// The one route the machine port serves today.
+/// The machine port's pairing route, the one a certificate nobody has pinned yet may call.
 pub const PAIR_PATH: &str = "/machine/pair";
+
+/// The machine port's first pinned route: a paired machine asks the other to say who it is, over
+/// both pins. What SKEIN-1741's status and every later machine route are served beside.
+pub const HELLO_PATH: &str = "/machine/hello";
 
 /// Crockford's base 32: no I, L, O or U, so a code read aloud or off a screen cannot be mistyped
 /// into another valid one by those letters.
@@ -96,6 +110,26 @@ pub struct Peer {
     pub address: Option<String>,
     /// Unix seconds.
     pub paired_at: u64,
+    /// SHA-256 of the certificate it paired with, hex: the only certificate this machine trusts
+    /// from it (SKEIN-1766). `None` on a record from before certificates were pinned; such a peer
+    /// is refused until it pairs again.
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+}
+
+/// The two certificates a pairing binds, by fingerprint: the offering machine's, as the joiner saw
+/// it, and the joining machine's, as the offerer saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fingerprints {
+    pub offerer: String,
+    pub joiner: String,
+}
+
+/// What a machine answers on [`HELLO_PATH`]: who it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub fleet_id: String,
+    pub machine: String,
 }
 
 /// A code just made.
@@ -427,7 +461,15 @@ pub fn offer(here: &Here, address: &str, now: u64) -> Result<Offered, String> {
 
 /// The machine port's half: check a joining machine's proof against the open code and, when it
 /// holds, record the pairing and answer with this machine's proof.
-pub fn answer(here: &Here, asked: &Asked, now: u64) -> Result<Answer, Refusal> {
+///
+/// `seen` is what the TLS handshake showed: this machine's own certificate and the caller's. The
+/// proof is checked against those, never against anything the caller says about them.
+pub fn answer(
+    here: &Here,
+    asked: &Asked,
+    seen: &Fingerprints,
+    now: u64,
+) -> Result<Answer, Refusal> {
     if !fleet_id_ok(&asked.fleet_id) {
         return Err(Refusal::Malformed("fleet_id is not a fleet id".into()));
     }
@@ -454,14 +496,12 @@ pub fn answer(here: &Here, asked: &Asked, now: u64) -> Result<Answer, Refusal> {
             withdraw(dir);
             return Ok(Err(Refusal::NotThisCode));
         }
-        let expected = Secret::new(mac(
+        let expected = Secret::new(join_proof(
             &code,
-            &[
-                b"join",
-                asked.fleet_id.as_bytes(),
-                asked.machine.as_bytes(),
-                asked.nonce.as_bytes(),
-            ],
+            &asked.fleet_id,
+            &asked.machine,
+            &asked.nonce,
+            seen,
         ));
         if !expected.same(&asked.proof.to_ascii_lowercase()) {
             offer.wrong += 1;
@@ -477,27 +517,8 @@ pub fn answer(here: &Here, asked: &Asked, now: u64) -> Result<Answer, Refusal> {
         withdraw(dir);
         let ours = random_hex32()?;
         let theirs = asked.nonce.to_ascii_lowercase();
-        let secret = Secret::new(mac(
-            &code,
-            &[
-                b"pair",
-                here.fleet_id.as_bytes(),
-                asked.fleet_id.as_bytes(),
-                theirs.as_bytes(),
-                ours.as_bytes(),
-            ],
-        ));
-        let proof = mac(
-            &code,
-            &[
-                b"accept",
-                here.fleet_id.as_bytes(),
-                here.machine.as_bytes(),
-                asked.fleet_id.as_bytes(),
-                theirs.as_bytes(),
-                ours.as_bytes(),
-            ],
-        );
+        let secret = derive_secret(&code, &here.fleet_id, &asked.fleet_id, &theirs, &ours, seen);
+        let proof = accept_proof(&code, here, &asked.fleet_id, &theirs, &ours, seen);
         record(
             dir,
             Peer {
@@ -505,6 +526,7 @@ pub fn answer(here: &Here, asked: &Asked, now: u64) -> Result<Answer, Refusal> {
                 name: asked.machine.clone(),
                 address,
                 paired_at: now,
+                fingerprint: Some(seen.joiner.clone()),
             },
             &secret,
         )?;
@@ -521,16 +543,19 @@ pub fn answer(here: &Here, asked: &Asked, now: u64) -> Result<Answer, Refusal> {
     }
 }
 
-/// The cockpit's half on the joining machine: send a proof of `typed` to the machine at
-/// `address`, check its answer, and record the pairing.
+/// The cockpit's half on the joining machine: connect to the machine at `address` over TLS,
+/// send a proof of `typed` bound to both certificates, check its answer, and record the pairing
+/// with its certificate pinned.
 pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, String> {
     let at = parse_address(address)?;
     let code = normalise_code(typed)?;
-    if crate::util::in_test() && !loopback(&at.host) {
-        return Err(format!(
-            "refusing to reach {at} from a test process: a test pairs only over loopback"
-        ));
-    }
+    only_loopback_in_a_test(&at)?;
+    let id = identity(&here.home)?;
+    let mut open = open(&id, &at, super::tls::Pin::Learn)?;
+    let seen = Fingerprints {
+        offerer: open.theirs.clone(),
+        joiner: id.fingerprint.clone(),
+    };
     let nonce = random_hex32()?;
     let own = std::fs::read_to_string(own_address_path(&dir(&here.home)))
         .ok()
@@ -538,20 +563,12 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
     let asked = Asked {
         fleet_id: here.fleet_id.clone(),
         machine: here.machine.clone(),
-        proof: mac(
-            &code,
-            &[
-                b"join",
-                here.fleet_id.as_bytes(),
-                here.machine.as_bytes(),
-                nonce.as_bytes(),
-            ],
-        ),
+        proof: join_proof(&code, &here.fleet_id, &here.machine, &nonce, &seen),
         nonce: nonce.clone(),
         address: own,
     };
     let body = serde_json::to_string(&asked).map_err(|e| e.to_string())?;
-    let (status, reply) = post(&at, PAIR_PATH, &body)?;
+    let (status, reply) = exchange(&mut open, &at, "POST", PAIR_PATH, Some(&body))?;
     match status {
         200 => {}
         403 => {
@@ -569,57 +586,211 @@ pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, S
     }
     let answer: Answer = serde_json::from_str(&reply)
         .map_err(|_| format!("{at} answered, but not as a skein machine port does"))?;
-    let forged = || {
-        format!(
+    let secret = accepted(here, &code, &nonce, &seen, &answer).map_err(|why| match why {
+        Accepted::Itself => format!("{at} is this machine's own fleet; pair with another machine"),
+        Accepted::Forged => format!(
             "{at} answered, but not as the machine that made this code; nothing was recorded. \
              Check the address."
-        )
-    };
-    if !fleet_id_ok(&answer.fleet_id)
-        || crate::fence::machine_name_problem(&answer.machine).is_some()
-        || !is_hex32(&answer.nonce)
-        || !is_hex32(&answer.proof)
-    {
-        return Err(forged());
-    }
-    if answer.fleet_id == here.fleet_id {
-        return Err(format!(
-            "{at} is this machine's own fleet; pair with another machine"
-        ));
-    }
-    let theirs = answer.nonce.to_ascii_lowercase();
-    let expected = Secret::new(mac(
-        &code,
-        &[
-            b"accept",
-            answer.fleet_id.as_bytes(),
-            answer.machine.as_bytes(),
-            here.fleet_id.as_bytes(),
-            nonce.as_bytes(),
-            theirs.as_bytes(),
-        ],
-    ));
-    if !expected.same(&answer.proof.to_ascii_lowercase()) {
-        return Err(forged());
-    }
-    let secret = Secret::new(mac(
-        &code,
-        &[
-            b"pair",
-            answer.fleet_id.as_bytes(),
-            here.fleet_id.as_bytes(),
-            nonce.as_bytes(),
-            theirs.as_bytes(),
-        ],
-    ));
+        ),
+    })?;
     let peer = Peer {
         fleet_id: answer.fleet_id,
         name: answer.machine,
         address: Some(at.to_string()),
         paired_at: now,
+        fingerprint: Some(seen.offerer),
     };
     locked(&here.home, |dir| record(dir, peer.clone(), &secret))?;
     Ok(peer)
+}
+
+/// Why the joiner refuses an answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Accepted {
+    Itself,
+    Forged,
+}
+
+/// The joiner's check of the offerer's answer, and the pair secret when it holds. `seen` is what
+/// the joiner's own handshake showed, so an answer proved over another certificate is refused.
+fn accepted(
+    here: &Here,
+    code: &Secret,
+    nonce: &str,
+    seen: &Fingerprints,
+    answer: &Answer,
+) -> Result<Secret, Accepted> {
+    if !fleet_id_ok(&answer.fleet_id)
+        || crate::fence::machine_name_problem(&answer.machine).is_some()
+        || !is_hex32(&answer.nonce)
+        || !is_hex32(&answer.proof)
+    {
+        return Err(Accepted::Forged);
+    }
+    if answer.fleet_id == here.fleet_id {
+        return Err(Accepted::Itself);
+    }
+    let theirs = answer.nonce.to_ascii_lowercase();
+    let offerer = Here {
+        home: here.home.clone(),
+        fleet_id: answer.fleet_id.clone(),
+        machine: answer.machine.clone(),
+    };
+    let expected = Secret::new(accept_proof(
+        code,
+        &offerer,
+        &here.fleet_id,
+        nonce,
+        &theirs,
+        seen,
+    ));
+    if !expected.same(&answer.proof.to_ascii_lowercase()) {
+        return Err(Accepted::Forged);
+    }
+    Ok(derive_secret(
+        code,
+        &answer.fleet_id,
+        &here.fleet_id,
+        nonce,
+        &theirs,
+        seen,
+    ))
+}
+
+/// The joiner's proof that it holds the code, over who it is, its nonce and both certificates.
+fn join_proof(
+    code: &Secret,
+    fleet_id: &str,
+    machine: &str,
+    nonce: &str,
+    seen: &Fingerprints,
+) -> String {
+    mac(
+        code,
+        &[
+            b"join",
+            fleet_id.as_bytes(),
+            machine.as_bytes(),
+            nonce.as_bytes(),
+            seen.offerer.as_bytes(),
+            seen.joiner.as_bytes(),
+        ],
+    )
+}
+
+/// The offerer's proof back, over who it is, whom it answers, both nonces and both certificates.
+fn accept_proof(
+    code: &Secret,
+    offerer: &Here,
+    joiner_fleet: &str,
+    joiner_nonce: &str,
+    offerer_nonce: &str,
+    seen: &Fingerprints,
+) -> String {
+    mac(
+        code,
+        &[
+            b"accept",
+            offerer.fleet_id.as_bytes(),
+            offerer.machine.as_bytes(),
+            joiner_fleet.as_bytes(),
+            joiner_nonce.as_bytes(),
+            offerer_nonce.as_bytes(),
+            seen.offerer.as_bytes(),
+            seen.joiner.as_bytes(),
+        ],
+    )
+}
+
+/// The pair secret both sides derive, never sent.
+fn derive_secret(
+    code: &Secret,
+    offerer_fleet: &str,
+    joiner_fleet: &str,
+    joiner_nonce: &str,
+    offerer_nonce: &str,
+    seen: &Fingerprints,
+) -> Secret {
+    Secret::new(mac(
+        code,
+        &[
+            b"pair",
+            offerer_fleet.as_bytes(),
+            joiner_fleet.as_bytes(),
+            joiner_nonce.as_bytes(),
+            offerer_nonce.as_bytes(),
+            seen.offerer.as_bytes(),
+            seen.joiner.as_bytes(),
+        ],
+    ))
+}
+
+/// This machine's certificate and key, made at first need under `private/machine`.
+pub fn identity(home: &Path) -> Result<super::tls::Identity, String> {
+    locked(home, super::tls::identity_in)
+}
+
+/// The peer that paired with the certificate `fingerprint`, if any: whom the machine port's pinned
+/// routes serve.
+pub fn peer_with_fingerprint(home: &Path, fingerprint: &str) -> Option<Peer> {
+    peers(home)
+        .into_iter()
+        .find(|p| p.fingerprint.as_deref() == Some(fingerprint))
+}
+
+/// Ask the paired machine `fleet_id` who it is, over both pins: the machine at its recorded address
+/// must present the certificate it paired with, and this machine presents its own.
+pub fn hello(home: &Path, fleet_id: &str) -> Result<Hello, String> {
+    let peer = peers(home)
+        .into_iter()
+        .find(|p| p.fleet_id == fleet_id)
+        .ok_or_else(|| "this machine is not paired with that fleet".to_string())?;
+    let pin = peer.fingerprint.clone().ok_or_else(|| {
+        format!(
+            "{} paired before machines pinned each other's certificates; pair with it again",
+            peer.name
+        )
+    })?;
+    let address = peer.address.as_deref().ok_or_else(|| {
+        format!(
+            "this machine does not know where {} is reached: {} paired with this one, so it \
+             reaches this one and not the other way round",
+            peer.name, peer.name
+        )
+    })?;
+    let at = parse_address(address)?;
+    only_loopback_in_a_test(&at)?;
+    let id = identity(home)?;
+    let mut open = open(&id, &at, super::tls::Pin::Exactly(pin))?;
+    let (status, body) = exchange(&mut open, &at, "GET", HELLO_PATH, None)?;
+    match status {
+        200 => {}
+        403 => {
+            return Err(format!(
+                "{at} does not know this machine's certificate any more; pair with {} again",
+                peer.name
+            ))
+        }
+        n => return Err(format!("{at} refused ({n}): {}", body.trim())),
+    }
+    let hello: Hello = serde_json::from_str(&body)
+        .map_err(|_| format!("{at} answered, but not as a skein machine port does"))?;
+    if hello.fleet_id != peer.fleet_id {
+        return Err(format!(
+            "{at} answered as fleet {}, not as {}, which it paired as",
+            hello.fleet_id, peer.name
+        ));
+    }
+    Ok(hello)
+}
+
+fn only_loopback_in_a_test(at: &Address) -> Result<(), String> {
+    if crate::util::in_test() && !loopback(&at.host) {
+        return Err(format!(
+            "refusing to reach {at} from a test process: a test pairs only over loopback"
+        ));
+    }
+    Ok(())
 }
 
 fn loopback(host: &str) -> bool {
@@ -629,9 +800,14 @@ fn loopback(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// One request, one answer, connection closed.
-fn post(at: &Address, path: &str, body: &str) -> Result<(u16, String), String> {
-    use std::io::{Read, Write};
+/// A finished TLS handshake with another machine's port, and the fingerprint it presented.
+struct Open {
+    tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+    theirs: String,
+}
+
+/// Connect to `at` and finish the handshake, presenting `id` and trusting the server by `pin`.
+fn open(id: &super::tls::Identity, at: &Address, pin: super::tls::Pin) -> Result<Open, String> {
     use std::net::ToSocketAddrs;
     let nothing = |e: &dyn std::fmt::Display| {
         format!(
@@ -653,25 +829,67 @@ fn post(at: &Address, path: &str, body: &str) -> Result<(u16, String), String> {
             Err(e) => last = Some(e),
         }
     }
-    let mut stream = stream.ok_or_else(|| match last {
+    let mut sock = stream.ok_or_else(|| match last {
         Some(e) => nothing(&e),
         None => nothing(&"the name resolved to no address"),
     })?;
-    stream.set_read_timeout(Some(REPLY)).ok();
-    stream.set_write_timeout(Some(REPLY)).ok();
+    sock.set_read_timeout(Some(REPLY)).ok();
+    sock.set_write_timeout(Some(REPLY)).ok();
+    let pinned = match &pin {
+        super::tls::Pin::Exactly(fp) => Some(fp.clone()),
+        super::tls::Pin::Learn => None,
+    };
+    let (mut conn, seen) = super::tls::client(id, pin)?;
+    while conn.is_handshaking() {
+        if let Err(e) = conn.complete_io(&mut sock) {
+            return Err(match (pinned, seen.get()) {
+                (Some(pinned), Some(shown)) if pinned != shown => format!(
+                    "{at} answered with a different certificate from the one it paired with, so \
+                     nothing was sent to it. If that machine was reinstalled, pair with it again; \
+                     if not, something else is answering at its address."
+                ),
+                _ => format!(
+                    "{at} answered, but not as a skein machine port does ({e}). Check the address, \
+                     and that the other machine runs a skein that speaks TLS on its machine port."
+                ),
+            });
+        }
+    }
+    let theirs = super::tls::peer_fingerprint(&conn)
+        .ok_or_else(|| format!("{at} presented no certificate"))?;
+    Ok(Open {
+        tls: rustls::StreamOwned::new(conn, sock),
+        theirs,
+    })
+}
+
+/// One request, one answer, connection closed.
+fn exchange(
+    open: &mut Open,
+    at: &Address,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    use std::io::{Read, Write};
+    let body = body.unwrap_or("");
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {at}\r\nContent-Type: application/json\r\n\
+        "{method} {path} HTTP/1.1\r\nHost: {at}\r\nContent-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    stream
+    open.tls
         .write_all(request.as_bytes())
-        .map_err(|e| nothing(&e))?;
+        .and_then(|_| open.tls.flush())
+        .map_err(|e| format!("{at} stopped answering: {e}"))?;
     let mut raw = Vec::new();
-    stream
-        .take(64 * 1024)
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("{at}'s answer could not be read: {e}"))?;
+    match (&mut open.tls).take(64 * 1024).read_to_end(&mut raw) {
+        Ok(_) => {}
+        // A peer that closes the socket without TLS's close message has still said all it said;
+        // the answer is judged by whether it parses.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
+        Err(e) => return Err(format!("{at}'s answer could not be read: {e}")),
+    }
     let text = String::from_utf8_lossy(&raw);
     let (head, body) = text
         .split_once("\r\n\r\n")
@@ -799,19 +1017,20 @@ mod tests {
         }
     }
 
-    /// What the joining machine would send for `typed`, built the way [`join`] builds it.
-    fn asked_for(joiner: &Here, typed: &str) -> (Asked, String) {
+    /// Two certificates' fingerprints, as a handshake would show them.
+    fn seen() -> Fingerprints {
+        Fingerprints {
+            offerer: "aa".repeat(32),
+            joiner: "bb".repeat(32),
+        }
+    }
+
+    /// What the joining machine would send for `typed` over a handshake that showed `seen`, built
+    /// the way [`join`] builds it.
+    fn asked_over(joiner: &Here, typed: &str, seen: &Fingerprints) -> (Asked, String) {
         let code = normalise_code(typed).unwrap();
         let nonce = random_hex32().unwrap();
-        let proof = mac(
-            &code,
-            &[
-                b"join",
-                joiner.fleet_id.as_bytes(),
-                joiner.machine.as_bytes(),
-                nonce.as_bytes(),
-            ],
-        );
+        let proof = join_proof(&code, &joiner.fleet_id, &joiner.machine, &nonce, seen);
         (
             Asked {
                 fleet_id: joiner.fleet_id.clone(),
@@ -822,6 +1041,10 @@ mod tests {
             },
             nonce,
         )
+    }
+
+    fn asked_for(joiner: &Here, typed: &str) -> (Asked, String) {
+        asked_over(joiner, typed, &seen())
     }
 
     /// **RFC 4231's vectors**, cases 1, 2 and 6 (a key longer than a block). What would make it
@@ -909,7 +1132,7 @@ mod tests {
         assert_eq!(offered.expires_at, 1_000 + 600);
 
         let (asked, nonce) = asked_for(&max, &offered.code_for_the_page());
-        let answered = answer(&mini, &asked, 1_001).expect("the right proof is taken");
+        let answered = answer(&mini, &asked, &seen(), 1_001).expect("the right proof is taken");
         assert_eq!(answered.fleet_id, "fleet-aaaa");
 
         let recorded = peers(&a);
@@ -918,17 +1141,14 @@ mod tests {
             (recorded[0].fleet_id.as_str(), recorded[0].name.as_str()),
             ("fleet-bbbb", "m3-max")
         );
-        // m3-max's side of the derivation, as `join` does it.
-        let theirs = Secret::new(mac(
-            &offered.code,
-            &[
-                b"pair",
-                b"fleet-aaaa",
-                b"fleet-bbbb",
-                nonce.as_bytes(),
-                answered.nonce.as_bytes(),
-            ],
-        ));
+        assert_eq!(
+            recorded[0].fingerprint.as_deref(),
+            Some(seen().joiner.as_str()),
+            "the offerer did not pin the joiner's certificate"
+        );
+        // m3-max's side, as `join` checks the answer and derives the secret.
+        let theirs = accepted(&max, &offered.code, &nonce, &seen(), &answered)
+            .expect("the joiner refused a right answer");
         let kept = pair_secret(&a, "fleet-bbbb").unwrap();
         assert!(
             kept.same(theirs.expose()),
@@ -936,7 +1156,7 @@ mod tests {
         );
 
         assert_eq!(
-            answer(&mini, &asked, 1_002).unwrap_err(),
+            answer(&mini, &asked, &seen(), 1_002).unwrap_err(),
             Refusal::NotThisCode,
             "one code paired twice"
         );
@@ -956,23 +1176,23 @@ mod tests {
         let (wrong, _) = asked_for(&max, "0000-0000-0000-0000-0000");
         for _ in 0..WRONG_TRIES - 1 {
             assert_eq!(
-                answer(&mini, &wrong, 1_001).unwrap_err(),
+                answer(&mini, &wrong, &seen(), 1_001).unwrap_err(),
                 Refusal::NotThisCode
             );
         }
         let (right, _) = asked_for(&max, &offered.code_for_the_page());
         assert!(
-            answer(&mini, &right, 1_001).is_ok(),
+            answer(&mini, &right, &seen(), 1_001).is_ok(),
             "the code was withdrawn before its fifth wrong try"
         );
 
         let offered = offer(&mini, "127.0.0.1", 2_000).unwrap();
         for _ in 0..WRONG_TRIES {
-            let _ = answer(&mini, &wrong, 2_001);
+            let _ = answer(&mini, &wrong, &seen(), 2_001);
         }
         let (right, _) = asked_for(&max, &offered.code_for_the_page());
         assert_eq!(
-            answer(&mini, &right, 2_001).unwrap_err(),
+            answer(&mini, &right, &seen(), 2_001).unwrap_err(),
             Refusal::NotThisCode,
             "five wrong tries left the code open"
         );
@@ -980,10 +1200,75 @@ mod tests {
         let offered = offer(&mini, "127.0.0.1", 3_000).unwrap();
         let (right, _) = asked_for(&max, &offered.code_for_the_page());
         assert_eq!(
-            answer(&mini, &right, 3_000 + 600).unwrap_err(),
+            answer(&mini, &right, &seen(), 3_000 + 600).unwrap_err(),
             Refusal::NotThisCode,
             "an expired code paired"
         );
+    }
+
+    /// **A proof made over another certificate is refused, by either side.** A machine in between
+    /// presents its own certificate to each, so each sees a different fingerprint from the one the
+    /// other proved over. What would make it fail: the fingerprints left out of `join_proof` (the
+    /// offerer takes a proof over the joiner's real certificate while it was shown another), or out
+    /// of `accept_proof` (the joiner takes an answer proved over a certificate it was not shown).
+    #[test]
+    fn a_proof_over_another_certificate_is_refused_by_either_side() {
+        let _g = env_lock();
+        let (a, b) = (tempdir(), tempdir());
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let max = here(&b, "fleet-bbbb", "m3-max");
+        let between = Fingerprints {
+            offerer: seen().offerer,
+            joiner: "cc".repeat(32),
+        };
+
+        let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
+        let (asked, _) = asked_over(&max, &offered.code_for_the_page(), &seen());
+        assert_eq!(
+            answer(&mini, &asked, &between, 1_001).unwrap_err(),
+            Refusal::NotThisCode,
+            "a proof over the joiner's certificate was taken from another certificate"
+        );
+        assert!(peers(&a).is_empty());
+
+        let offered = offer(&mini, "127.0.0.1", 2_000).unwrap();
+        let (asked, nonce) = asked_over(&max, &offered.code_for_the_page(), &seen());
+        let answered = answer(&mini, &asked, &seen(), 2_001).unwrap();
+        let shown_other = Fingerprints {
+            offerer: "dd".repeat(32),
+            joiner: seen().joiner,
+        };
+        assert_eq!(
+            accepted(&max, &offered.code, &nonce, &shown_other, &answered).err(),
+            Some(Accepted::Forged),
+            "the joiner took an answer proved over a certificate it was not shown"
+        );
+    }
+
+    /// **The machine port's pinned routes know a caller only by a certificate a peer paired with.**
+    /// What would make it fail: `peer_with_fingerprint` matching any peer, or a record with no
+    /// fingerprint matching anything.
+    #[test]
+    fn a_caller_is_known_only_by_a_pinned_certificate() {
+        let _g = env_lock();
+        let (a, b) = (tempdir(), tempdir());
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let max = here(&b, "fleet-bbbb", "m3-max");
+        let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
+        let (asked, _) = asked_for(&max, &offered.code_for_the_page());
+        answer(&mini, &asked, &seen(), 1_001).unwrap();
+        assert_eq!(
+            peer_with_fingerprint(&a, &seen().joiner).map(|p| p.fleet_id),
+            Some("fleet-bbbb".to_string())
+        );
+        assert_eq!(peer_with_fingerprint(&a, &"cc".repeat(32)), None);
+        assert_eq!(peer_with_fingerprint(&a, &seen().offerer), None);
+        // A record from before pins: no fingerprint, so no certificate is it.
+        let dir = dir(&a);
+        let mut old = read_peers(&dir);
+        old[0].fingerprint = None;
+        write_json(&dir, &peers_path(&dir), &old).unwrap();
+        assert_eq!(peer_with_fingerprint(&a, &seen().joiner), None);
     }
 
     /// **A machine does not pair with its own fleet.** What would make it fail: the check removed,
@@ -995,7 +1280,10 @@ mod tests {
         let mini = here(&a, "fleet-aaaa", "mini-01");
         let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
         let (asked, _) = asked_for(&mini, &offered.code_for_the_page());
-        assert_eq!(answer(&mini, &asked, 1_001).unwrap_err(), Refusal::Itself);
+        assert_eq!(
+            answer(&mini, &asked, &seen(), 1_001).unwrap_err(),
+            Refusal::Itself
+        );
         assert!(peers(&a).is_empty());
     }
 
@@ -1015,7 +1303,7 @@ mod tests {
         let offer_json = std::fs::read_to_string(dir(&a).join("offer.json")).unwrap();
         assert!(!offer_json.contains(&code), "the code is in offer.json");
         let (asked, _) = asked_for(&max, &offered.code_for_the_page());
-        answer(&mini, &asked, 1_001).unwrap();
+        answer(&mini, &asked, &seen(), 1_001).unwrap();
         let secret = pair_secret(&a, "fleet-bbbb").unwrap();
         let peers_json = std::fs::read_to_string(dir(&a).join("peers.json")).unwrap();
         assert!(
