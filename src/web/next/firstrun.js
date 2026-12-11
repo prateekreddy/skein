@@ -40,7 +40,7 @@ function openFirstRun() {
 async function loadFirstRun() {
   const ticket = ++FR.ticket;
   try {
-    const [machine, health, grants] = await Promise.all([loadMachine(), readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
+    const [machine, health, grants] = await Promise.all([loadMachineName(), readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
     if (ticket !== FR.ticket) return;
     FR.machine = machine || FR.machine;
     FR.health = health || FR.health;
@@ -86,12 +86,12 @@ function frSchedule() {
 // This machine's name (SKEIN-1714): what another machine's take-over page calls this one. Read and
 // given here and on Fleet; the server keeps it beside the fleet's id and claims the volume again
 // under it.
-async function loadMachine() {
+async function loadMachineName() {
   const m = await readJson("/api/fleet/machine").catch(() => null);
   if (m) NX.machine = m;
   return m;
 }
-async function nameMachine(name) {
+async function saveMachineName(name) {
   const r = await fetch("/api/fleet/machine", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -236,7 +236,7 @@ frEl && frEl.addEventListener("click", e => {
     const name = document.getElementById("frmachine").value.trim();
     const problem = firstRunMachineProblem(name);
     if (problem) { FR.said.machine = { text: problem, tone: "bad" }; FR.drawn = ""; drawFirstRun(); return; }
-    frDo("machine", () => nameMachine(name));
+    frDo("machine", () => saveMachineName(name));
   } else if (what === "signin") frLogin(b.dataset.runtime);
   else if (what === "identity") {
     const made = firstRunIdentityBody(document.getElementById("frname").value, document.getElementById("frcommit").value);

@@ -67,7 +67,7 @@ document.getElementById("fleetmachine").addEventListener("click", async e => {
   const problem = firstRunMachineProblem(name);
   if (!problem) {
     b.disabled = true;
-    try { await nameMachine(name); FL.naming = false; FL.machineSaid = ""; drawFleetMachine(); return; }
+    try { await saveMachineName(name); FL.naming = false; FL.machineSaid = ""; drawFleetMachine(); return; }
     catch (err) { FL.machineSaid = err.message; }
   } else FL.machineSaid = problem;
   editFleetMachine();
@@ -82,7 +82,7 @@ document.getElementById("fleetmachine").addEventListener("keydown", e => {
 function renderFleet() {
   if (NX.place === "fleet" && NX.machine === undefined && !FL.machineAsked) {
     FL.machineAsked = true;
-    loadMachine().then(drawFleetMachine);
+    loadMachineName().then(drawFleetMachine);
   }
   drawFleetMachine();
   const list = document.getElementById("fleetlist");
