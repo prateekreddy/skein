@@ -1178,3 +1178,172 @@ fn joining_a_token_refused_for_sso_names_githubs_address() {
     assert!(said.contains("SAML enforcement"), "{said}");
     assert_eq!(sso, "", "an address off github.com was served");
 }
+
+/// A GitHub that is App 123, `skein-test-app`, and knows its private key `right`: `GET /app` is
+/// answered only for a JWT whose signature is the one `right` gives its claim, which is GitHub's
+/// own check made the other way round (RS256 signs deterministically). Anything else is GitHub's
+/// 401. Never the real one.
+fn github_knowing_the_app_key(right: PathBuf) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let url = head.split_whitespace().nth(1).unwrap_or("").to_string();
+            let jwt = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("authorization")
+                        .then(|| v.trim().trim_start_matches("Bearer ").to_string())
+                })
+                .unwrap_or_default();
+            let signed = jwt.rsplit_once('.').is_some_and(|(claim, sig)| {
+                let mut openssl = Command::new("openssl")
+                    .args(["dgst", "-sha256", "-binary", "-sign"])
+                    .arg(&right)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                openssl
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(claim.as_bytes())
+                    .unwrap();
+                let out = openssl.wait_with_output().unwrap();
+                skein::gitgate::b64url(&out.stdout) == sig
+            });
+            let (status, body) = match (url.as_str(), signed) {
+                ("/app", true) => (
+                    200,
+                    r#"{"id":123,"slug":"skein-test-app","name":"skein test app","owner":{"login":"acme"}}"#,
+                ),
+                ("/app", false) => (
+                    401,
+                    r#"{"message":"A JSON web token could not be decoded"}"#,
+                ),
+                _ => (404, r#"{"message":"Not Found"}"#),
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// **`POST /api/fleet/github-app` refuses a key that is not the App's in words and keeps nothing,
+/// keeps the right one under the identity named, and the App's install link is served beside its
+/// id; the key is in no answer** (SKEIN-1683).
+///
+/// Through the real server, so the route is wired where the page sends it. What makes this fail:
+/// the route missing from the router (404 for both); the key kept before GitHub accepts it
+/// (`github-app.pem` exists after the refusal); a refusal or an answer carrying the key; the slug
+/// not kept, or `git-grants` not serving `app_install_url`; the identity sent not given the App.
+#[test]
+fn the_app_is_set_up_through_its_route_only_when_github_accepts_the_key() {
+    let home = token_home("app-setup");
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[]}]}"#,
+    )
+    .unwrap();
+    let keys = Scratch::temp("skein-it-app-keys");
+    let key = |name: &str| -> (PathBuf, String) {
+        let path = keys.join(name);
+        let made = Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&path)
+            .arg("2048")
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let pem = std::fs::read_to_string(&path).unwrap();
+        (path, pem)
+    };
+    let (right, right_pem) = key("right.pem");
+    let (_, wrong_pem) = key("wrong.pem");
+    let inside = |pem: &str| pem.lines().nth(3).unwrap().to_string();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_GITHUB_API", github_knowing_the_app_key(right))
+            .env_remove("SKEIN_SHARED")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let send = |pem: &str| {
+        http_post(
+            &addr,
+            "/api/fleet/github-app",
+            "Content-Type: application/json\r\n",
+            serde_json::json!({ "app_id": "123", "key": pem, "identity": "me" })
+                .to_string()
+                .as_bytes(),
+        )
+    };
+
+    let (st, raw) = send(&wrong_pem);
+    assert_eq!(st, 400, "{raw}");
+    assert!(
+        raw.contains("GitHub did not accept App ID 123 with this private key"),
+        "{raw}"
+    );
+    assert!(
+        !raw.contains(&inside(&wrong_pem)),
+        "the refusal quotes the key"
+    );
+    assert!(
+        !home.join("github-app.pem").exists(),
+        "a refused key was kept"
+    );
+
+    let (st, raw) = send(&right_pem);
+    assert_eq!(st, 200, "{raw}");
+    assert!(
+        !raw.contains(&inside(&right_pem)),
+        "the answer carries the key"
+    );
+    let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+    let made: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    assert_eq!(
+        made["install_url"],
+        "https://github.com/apps/skein-test-app/installations/new"
+    );
+    assert!(home.join("github-app.pem").exists());
+
+    let (st, raw) = http_get(&addr, "/api/fleet/git-grants");
+    assert_eq!(st, 200, "{raw}");
+    assert!(
+        !raw.contains(&inside(&right_pem)),
+        "git-grants carries the key"
+    );
+    let grants: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap_or("")).expect("JSON");
+    assert_eq!(
+        (&grants["app_id"], &grants["app_install_url"]),
+        (
+            &serde_json::json!("123"),
+            &serde_json::json!("https://github.com/apps/skein-test-app/installations/new")
+        )
+    );
+    assert_eq!(
+        grants["identities"][0]["credentials"][0]["id"], "app",
+        "the identity named was not given the App: {grants}"
+    );
+}

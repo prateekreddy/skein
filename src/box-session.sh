@@ -843,14 +843,14 @@ inherited_env=(
   ANTHROPIC_API_KEY OPENAI_API_KEY GOOGLE_API_KEY MISTRAL_API_KEY NEBIUS_API_KEY OPENROUTER_API_KEY
   XAI_API_KEY SBX_CRED_ANTHROPIC_MODE SBX_CRED_OPENAI_MODE SBX_CRED_GOOGLE_MODE SBX_CRED_MISTRAL_MODE
   SBX_CRED_NEBIUS_MODE SBX_CRED_OPENROUTER_MODE SBX_CRED_XAI_MODE
-  # The sandbox's `github` secret. A `fleet`-scoped box keeps it on purpose; a scoped box has it
-  # removed further down, and reads its own-repo token from a file on every call instead.
+  # The sandbox's `github` secret. Every box has it removed in the GitHub block further down
+  # (SKEIN-1643), and reads its own-repo token from a file on every call instead.
   GH_TOKEN
   # The sandbox's MCP gateway, which the runtimes' MCP servers are reached through.
   MCP_GATEWAY_URL MCP_SENTINEL_TOKEN_NAME
-  # The forwarded ssh-agent and its gateway. A `fleet`-scoped box keeps both; a scoped box has a
-  # file bound over the socket further down, and the gateway is reachable by owner decision
-  # (SKEIN-929, docs/threat-model.md).
+  # The forwarded ssh-agent and its gateway. Every box has a file bound over the socket in the
+  # GitHub block further down (SKEIN-1643); the gateway stays reachable from every box by owner
+  # decision (SKEIN-929, docs/threat-model.md).
   SSH_AUTH_SOCK SSH_AUTH_SOCK_GATEWAY
   # Which sandbox this is. The probes fall back to SANDBOX_VM_ID for an identity outside a fleet.
   SANDBOX_ID SANDBOX_NAME SANDBOX_VM_ID

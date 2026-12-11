@@ -67,6 +67,13 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
         // *what by*. The key it pairs with is a path that never leaves the host.
         "app_id": skein::config::load_config().github_app_id,
         "app_problem": skein::gitgate::app_credentials().err().unwrap_or_default(),
+        // Where the App is installed from, made from the name GitHub gave it when it was set up
+        // on the identities page (SKEIN-1683). Empty for an App whose id was typed into the
+        // settings, which skein has not asked GitHub about.
+        "app_slug": skein::config::load_config().github_app_slug,
+        "app_install_url": skein::gitgate::app_install_url(
+            &skein::config::load_config().github_app_slug
+        ).unwrap_or_default(),
         // Each repository the App's last token could not read CI results on, and which of Checks:
         // read and Actions: read to grant it (SKEIN-1344). Pushing works either way; this is the
         // flag on the repo card and the status line.
@@ -281,6 +288,35 @@ pub(super) async fn api_identity_app(Path(id): Path<String>) -> Response {
             identity_answer(&now)
         }
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct AppSetupReq {
+    app_id: String,
+    /// The private key, as pasted or read from its file. Never said back, never logged.
+    key: String,
+    /// The identity the App is put under, as the identities page sends the one that is open.
+    #[serde(default)]
+    identity: Option<String>,
+}
+
+/// **Set up the GitHub App from its id and private key** (SKEIN-1683): asked of GitHub before
+/// anything is kept, so a wrong pair is a 400 in words and the App before it stays. Answers what
+/// GitHub said the App is, with its install link, and never any part of the key. Every box is
+/// refreshed behind the answer, as putting the App under an identity does.
+pub(super) async fn api_github_app_setup(Json(r): Json<AppSetupReq>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        skein::gitgate::set_up_app(&r.app_id, &r.key, r.identity.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(made)) => {
+            refresh_every_box_behind();
+            Json(made).into_response()
+        }
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 

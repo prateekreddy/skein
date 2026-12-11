@@ -52,9 +52,9 @@ can hold the matching switch off, and never on. The branch a new box starts from
 card (`base_branch` in `repos.json`), and `fleet::base_branch` checks it against what the remote
 actually has (`git ls-remote --symref`) before using it.
 
-**Git auth inside boxes.** HTTPS remotes push with no setup. A scoped box reaches GitHub **direct**
+**Git auth inside boxes.** HTTPS remotes push with no setup. Every box reaches GitHub **direct**
 (the GitHub hosts are in `NO_PROXY`), so git presents the per-repo token skein placed and GitHub
-enforces it; a `fleet`-mode box instead keeps the sbx proxy, which injects the account credential —
+enforces it; no box keeps the sbx proxy's account credential for GitHub any more (SKEIN-1643) —
 see [One repo to write, the rest to read](#one-repo-to-write-the-rest-to-read), and SKEIN-548. skein
 speaks only HTTPS to git hosts (`docs/decisions/https-only.md`): `skein add` refuses an SSH address
 (`git@…`/`ssh://…`) and names the https one to give instead, and a repo registered by a GitHub SSH
@@ -373,10 +373,10 @@ one, a list naming several that was not written by a share is refused where toke
 a token of its own from its card, leaves the share without taking the token from the others.
 
 `skein doctor` names which path you are on, and says so plainly when you are on none — boxes then
-hold no GitHub credential of their own. For a scoped box that means what it says: with nothing placed
+hold no GitHub credential of their own. For every box that means what it says: with nothing placed
 and the GitHub hosts in `NO_PROXY`, the box reaches GitHub direct and unauthenticated, so it clones
-public repos and is refused everything else. (A `fleet`-mode box on none is the exception — it stays
-on the proxy, so it still reaches GitHub as the account.) `skein doctor` also carries a reachability
+public repos and is refused everything else. There is no exception since SKEIN-1643: no box stays on
+the proxy for GitHub, so none reaches it as the account. `skein doctor` also carries a reachability
 line: if the sandbox's egress policy blocks GitHub, the direct path cannot connect, and it prints the
 one `sbx policy allow network` command that clears it rather than silently falling back to the proxy.
 

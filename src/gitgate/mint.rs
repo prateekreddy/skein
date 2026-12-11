@@ -424,10 +424,7 @@ pub fn app_credentials() -> Result<(String, String), String> {
     let config = crate::config::load_config();
     let id = config.github_app_id.trim().to_string();
     let key = match config.github_app_key.trim() {
-        "" => crate::config::skein_home()
-            .join("github-app.pem")
-            .to_string_lossy()
-            .into_owned(),
+        "" => app_key_default().to_string_lossy().into_owned(),
         p => crate::util::expand_tilde(p),
     };
     if id.is_empty() {
@@ -447,6 +444,12 @@ pub fn app_credentials() -> Result<(String, String), String> {
         return Err(format!("the GitHub App key is not at {key}"));
     }
     Ok((id, key))
+}
+
+/// Where the App's private key is kept when the settings name no other path: beside them, 0600.
+/// [`set_up_app`] writes it here.
+pub(super) fn app_key_default() -> std::path::PathBuf {
+    crate::config::skein_home().join("github-app.pem")
 }
 
 /// Where a write token [`mint_token_from`] gave came from.

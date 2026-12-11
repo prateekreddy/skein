@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 31] = [
+const BROWSER_SUITES: [&str; 32] = [
     "actfail",
     // Adding a repo that lives only on this machine from the old page's add dialog: the same route
     // and body as the new cockpit's, a name asked for and no token offered, and a master copy that
@@ -209,6 +209,11 @@ const BROWSER_SUITES: [&str; 31] = [
     // probe, each repo's identity, a box's access ended (SKEIN-1602), and a standing grant for a
     // pair of repos withdrawn alone (SKEIN-1702).
     "next-identities",
+    // The GitHub App set up from the identities page at /next against a fake GitHub that checks
+    // every JWT: a key that is not the App's refused with nothing kept, the right one read from its
+    // file and set up under the open identity with the key nowhere on the page, and the App's line
+    // giving its install link and noticing the install without a reload (SKEIN-1683).
+    "next-appsetup",
     // A repo's memory files at /next: only that repo's files, one opened with its history, a box's
     // change seen, an edit and a delete landing in the store's file as the owner's commits, a
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late

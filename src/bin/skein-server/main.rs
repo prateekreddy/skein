@@ -592,6 +592,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/identities", post(api_identity_create))
         .route("/api/fleet/identities/:id", post(api_identity_edit))
         .route("/api/fleet/identities/:id/app", post(api_identity_app))
+        // A GitHub App set up from its id and private key, checked with GitHub first (SKEIN-1683).
+        .route("/api/fleet/github-app", post(api_github_app_setup))
         .route("/api/fleet/repo-token", post(api_git_credential_alone))
         .route("/api/fleet/repo-share", post(api_git_join_share))
         .route("/api/fleet/git-read-token", post(api_git_read_token))
