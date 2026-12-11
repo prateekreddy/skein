@@ -1,6 +1,6 @@
 # Moving one repo to another machine
 
-SKEIN-1626 (plan 7.5, screen 13). A design for the owner to agree. Nothing here is built. Written
+SKEIN-1626 (plan 7.5, screen 13). A design the owner agreed. Build items 1 to 5 are built, each "As built" note says how. Written
 against master `ffaf5008`, 2026-12-11. A claim marked **[U]** is unverified and is checked by the
 build item that rests on it.
 
@@ -154,6 +154,17 @@ against the head the manifest recorded. Then the target confirms to the source, 
 record reads "moved to mac-studio". Only after that does the target unarchive the repo and start
 the boxes that were running.
 
+As built (SKEIN-1748): the heads are read off each checkout's ref files at pack time, never by
+running git in a checkout a box can write, and a copy that fails either check is not registered.
+The row lands archived with an arrival waiting, which a plain unarchive refuses. The confirmation is
+two short codes, so it works by file and before the link between machines exists: the import ends
+with the start of the bundle's id, which only the machine that packed that bundle accepts
+(`skein repo-arrived <id> <code>`); that machine records the move as arrived and answers a second
+code derived from the bundle id, which only the target holding that bundle accepts
+(`skein unarchive <id> --arrived <code>`). The link between paired machines will carry the same two
+codes itself. Before the import, it rewrites the remotes that name the old home's mirror or master
+copy, in each box's checkout and in the mirror, as text (SKEIN-1755).
+
 ### Never running on both
 
 There is no lock shared across two independent skeins, so this holds by order:
@@ -167,6 +178,12 @@ There is no lock shared across two independent skeins, so this holds by order:
 
 That last case is the one an order cannot close, and it is your decision, never skein's. Taking
 over is never automatic (DECISIONS.md, H, 2026-11-23).
+
+As built (SKEIN-1749): until the link exists, the target is never asked, so **Bring it back here**
+(`skein bring-back <id>`) is always the confirm-in-words case and takes the repo's name given
+again. **Delete the copy here** (`skein delete-copy <id>`) lists each path with its size and takes
+the name given again; its boxes go first as a box's Delete does, the row last. The repo page's two
+buttons are not built yet.
 
 ### Moving the current boxes and repos to this version
 
@@ -217,7 +234,9 @@ files every current repo already has.
 3. Import into a running skein: stage in the volume, row last and archived, paths rewritten, the
    receipt, refusals for a taken id or key.
 4. Check on the target: hashes, `git fsck`, branch heads; then the confirm back to the source.
+   Built (SKEIN-1748), with the confirmation carried as two codes.
 5. The source's after state: "moved to", **Bring it back here** with its two checks, **Delete the
-   copy here**.
+   copy here**. Built on the command line (SKEIN-1749); the page's buttons and asking the target
+   wait for the dialog and the link.
 6. The dialog (screen 13), the preflight, the progress, and the file route with its seal.
 7. Identity and tracker on arrival, asked on the repo's page.
