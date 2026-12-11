@@ -1149,7 +1149,7 @@ fn the_server_log_is_not_written_while_it_is_held() {
 /// (SKEIN-1714). The owner record used to carry the sandbox's hostname, which is the sandbox's name
 /// and not the Mac's.
 ///
-/// What fails it: `this_machine` not reading `machine-name` — fleet b's claim says the sandbox's
+/// What fails it: `machine_name` not reading `machine-name` — fleet b's claim says the sandbox's
 /// hostname, not `mini-01`; `name_machine` not claiming again when it owns the volume — the owner
 /// still says the hostname a adopted with; `name_machine` claiming when fenced — fleet b's naming
 /// takes the volume from a; a name with a space let through — the owner record would carry what
