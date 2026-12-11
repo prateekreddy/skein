@@ -75,7 +75,7 @@ repo from a file**, choose it, type the passphrase. The same steps follow.
 The source asks the target for room, both switches and whether it already has a repo with this id
 or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
 source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
-(`src/jobs.rs:1932` is what stops one), and the containers.
+(`src/jobs.rs:1971` is what stops one), and the containers.
 
 ### 2. Stop the repo here: archive it, and mark where it is going
 
@@ -140,7 +140,7 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:721`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:722`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:708`), asked only when two
