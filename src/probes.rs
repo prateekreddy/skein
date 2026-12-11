@@ -1352,14 +1352,14 @@ mod tests {
             trace = trace.display(),
             listed = root.join("listed").display(),
         );
-        let mut writer = std::process::Command::new("sh")
+        let mut writer = box_shell(root)
             .arg("-c")
             .arg(r#"cat > "$1" && chmod 755 "$1""#)
             .arg("sh")
             .arg(bin.join("claude"))
             .stdin(std::process::Stdio::piped())
             .spawn()
-            .expect("sh to write the fake claude");
+            .expect("a shell to write the fake claude");
         std::io::Write::write_all(&mut writer.stdin.take().unwrap(), script.as_bytes()).unwrap();
         assert!(
             writer.wait().unwrap().success(),
