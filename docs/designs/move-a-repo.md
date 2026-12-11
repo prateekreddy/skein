@@ -1,0 +1,221 @@
+# Moving one repo to another machine
+
+SKEIN-1626 (plan 7.5, screen 13). A design for the owner to agree. Nothing here is built. Written
+against master `ffaf5008`, 2026-12-11. A claim marked **[U]** is unverified and is checked by the
+build item that rests on it.
+
+## Open questions for the owner
+
+1. **The repo is already on the other machine** (two skeins can each have added the same GitHub
+   repo). Recommended: refuse, and say to remove or archive it there first. Importing it under a
+   second name would rename every box, since a box's key starts with its repo's id.
+2. **A file carried by hand.** Recommended: always sealed with a passphrase you type on both
+   cockpits. It holds conversations and `.env` files. The seal exists today.
+3. **The primary button when agents are mid-turn.** The sketch makes "Move now" primary, which
+   loses the turn in progress. Recommended: "Wait for the agents, then move" primary.
+4. **Which boxes start on arrival.** Recommended: those that were running when the move began; the
+   rest arrive stopped.
+5. **The copy left behind.** The sketch keeps it, switched off, until you delete it. Recommended:
+   no reminder. The repo page and disk usage show it.
+
+## The problem, in the owner's words
+
+Each machine keeps its own repos, and a repo is moved deliberately (DECISIONS.md, H,
+2026-12-09). Moving one takes its boxes with their work, its shared folder, memories, rules and
+settings, and never its tokens or logins. It is never running on both machines. This is a move,
+not a backup: there is no designing for a lost machine (DECISIONS.md, "Already settled").
+
+## What the person sees and does
+
+**On the repo page, Move to another machine** opens the dialog drawn as screen 13:
+
+- **To.** Each paired machine (`docs/designs/jobs-on-another-machine.md`), with cores, memory, free
+  disk and "seen 5 s ago". A machine with **Holds repos and boxes** off is listed greyed: "Takes
+  jobs only. Turn on Holds repos and boxes there to move a repo to it." Below: "A machine that is
+  not listed, or not reachable from here?" with **Save to a file to carry over**.
+- **What goes**, as ticks with sizes: the boxes with their work (checkouts, branches, unpushed
+  commits, uncommitted files, conversations); the shared folder; memories and rules; the repo's
+  settings. Download caches are unticked: "They rebuild by themselves; leaving them out is
+  faster." Then the line "Never sent: tokens and logins. On mac-studio the repo uses the identity
+  you choose there."
+- **What is not moved**, said before you press: Docker containers and volumes of the repo's boxes,
+  named, as `migrate send` names them today (`src/volume/send.rs:608`).
+- **A warning when work is in flight**: "2 agents are mid-turn and 1 heavy job is running. They are
+  stopped at step 1. Wait for them, or move now and lose the turn in progress."
+- **What happens**, five steps on the right, each ticked as it is done: stop the boxes here; copy to
+  mac-studio, with the size and a time; check the copy there; start the boxes there; keep the copy
+  here, switched off.
+
+**On the source, afterwards**, the repo stays in the rail, folded, as "synapse · moved to
+mac-studio on 11 Dec". Its page has two buttons: **Delete the copy here**, which lists what goes
+and its size, and **Bring it back here**.
+
+**On the target**, the repo appears in the rail with its boxes, which start as their conversations
+were. If no identity there reaches the repo, its page says so and offers to pick one, and the
+boxes run without a GitHub token until then. A tracker connection with the same gateway is used;
+otherwise the page offers to connect one.
+
+**By file.** The source writes a sealed file and says where. On the target: Settings, **Import a
+repo from a file**, choose it, type the passphrase. The same steps follow.
+
+## Mechanism
+
+### 1. Check, before anything stops
+
+The source asks the target for room, both switches and whether it already has a repo with this id
+or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
+source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
+(`src/jobs.rs:1932` is what stops one), and the containers.
+
+### 2. Stop the repo here: archive it, and mark where it is going
+
+Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
+anything, so no box can start in between; every start refuses an archived repo's box
+(`src/repos/list.rs:477`, called from the create route, the restart, `fleet::start_box` and
+`fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
+(`src/repos/list.rs:512`).
+
+A move adds one field beside the flag (`src/repos/record.rs:110`): where the repo went and when,
+written in the same update. While it reads "moving", the page shows the move's progress. Once
+the target confirms, it reads "moved to mac-studio", and **Unarchive** gives way to **Bring it back
+here**. That replaces the per-repo "moved-out" mark the pool design proposed
+(`~/shared/skein-notes/pool-design/DESIGN.md` §9): archive already is a per-repo mark that stops a
+repo's boxes and keeps everything.
+
+### 3. Pack the repo
+
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:711`). Its
+units already fall along repo lines: one per repo directory (`src/volume/send.rs:222`), one per
+box (`src/volume/send.rs:240`), and the transcripts of each box (`src/volume/send.rs:196`). A repo's
+send takes:
+
+- `repos/<id>`, the mirror, the store, the shared folder, and a machine-only repo's master copy,
+  which is its only upstream (`src/repos/local.rs:44`);
+- each box of the repo, the box's repo read as every start reads it (`src/repos/boxes.rs:15`),
+  with its checkout and home, and download caches out unless ticked;
+- each box's transcripts, its owner rules (`src/box_rules.rs:8`), and its declared files
+  (`src/fleet/declared.rs:105`);
+- the repo's own rules (`src/box_rules.rs:25`) and its memory history (`src/memories.rs:193`);
+- the repo's one row of `repos.json`, and nothing else of the settings.
+
+The last three bullets name things today's whole-skein send leaves behind: its allow-list has no
+rules and no memory history (`src/volume/send.rs:28`), and only transcripts travel from a box's
+state. That gap is its own item, SKEIN-1716.
+
+What never travels is the list a bundle already keeps out (`src/volume/plan.rs:122`): tokens,
+logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
+refuses the whole send, as today (`src/volume/send.rs:760`). Placement records are not carried
+**[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
+The packing item checks that.
+
+The format is the bundle's as it is: units, each with its SHA-256, a manifest with architecture and
+the skein revision, and a file cut anywhere valid up to its last whole unit (`src/volume/bundle.rs:1`).
+
+### 4. Carry it
+
+To a paired machine it is streamed over the machine port, encrypted and authenticated as that
+design says. The target writes it to its own disk as it arrives, so a dropped link resumes at the
+last whole unit. To a file it is written and then sealed (`src/volume/seal.rs:1`).
+
+### 5. Import into a running skein
+
+`skein migrate receive` restores a whole skein into an **empty** directory, a unit at a time, each
+staged, checked by hash and moved into place, with a receipt so a rerun continues
+(`src/volume/receive.rs:306`). An import reuses that unit loop and its receipt, and differs in
+where things land:
+
+- each unit is staged on the disk it lands on, so placing it is a rename: a repo's directory on
+  the volume, a box's checkout on the sandbox's own disk, which is a different filesystem
+  (`docs/architecture.md` §5);
+- the repo's row is written **last**, and written archived, so nothing of it can start while it is
+  half there;
+- the store's absolute path in that row is rewritten, since the Macs can have different home
+  paths. The local volume move rewrites it this way (`src/volume.rs:703`); the whole-skein receive
+  does not, which is one more reason an import is not a receive;
+- the identity id and tracker connection id in the row are this machine's question: the identity is
+  chosen as adding a repo chooses one (`src/gitgate/identities.rs:678`), asked only when two
+  reach it, and the connection is matched by gateway.
+
+Box checkouts land at the same path they had, because a box's root is the fleet root and its key
+(`src/fleet/paths.rs:107`), and the fleet root is `/boxes` on every install **[U]**: it is read from
+the environment (`src/util.rs:66`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
+another directory cannot promise it (`src/volume/receive.rs:374`).
+
+**Architecture.** When the target's architecture differs, build output and caches are left out at
+the source, and the dialog says so before you press. By file the source cannot know the target, so
+a file is made without build output unless you tick it.
+
+### 6. Check the copy there
+
+Every unit's hash is checked as it lands. Then `git fsck` on the mirror, and every box's branch head
+against the head the manifest recorded. Then the target confirms to the source, and the source's
+record reads "moved to mac-studio". Only after that does the target unarchive the repo and start
+the boxes that were running.
+
+### Never running on both
+
+There is no lock shared across two independent skeins, so this holds by order:
+
+- the source stops the repo before the first byte leaves, and refuses every start from then on;
+- the target holds the repo archived until the copy is checked, and starts nothing before that;
+- the copy left behind cannot be unarchived. **Bring it back here** asks the target first and
+  refuses while the repo runs there: "synapse is running on mac-studio. Move it back from there."
+  When the target cannot be reached, or the move went by file, it asks you to confirm in words:
+  "skein cannot see mac-studio. If synapse runs there, both machines will work on it."
+
+That last case is the one an order cannot close, and it is your decision, never skein's. Taking
+over is never automatic (DECISIONS.md, H, 2026-11-23).
+
+### Moving the current boxes and repos to this version
+
+No old format is read (no backwards compatibility, as long as current boxes and repos can move to
+the new version). Both machines run the same skein: they update themselves, and an import of a
+bundle from another revision of the format is refused with "update the older machine first". The
+first import of a repo made before this change needs nothing extra, because the packing reads the
+files every current repo already has.
+
+## Which primitives it composes
+
+- **State.** Declared: the repo row with its archived flag and where it went. Recorded: the bundle,
+  the receipt. Every file that travels keeps its kind on the target.
+- **Operation.** Archive, idempotent and already built. "The repo is here and checked", whose check
+  is the receipt plus the hashes, so a crashed import is resumed by running it again. Deleting the
+  copy left behind is **destructive**: never driven by itself, only by your press.
+- **Act.** Starting the move. Doing it twice is refused: a repo that reads moving or moved cannot be
+  moved again from here.
+- **Source.** `file` for the bundle and the volume, `http` stream to the paired machine.
+- **Signal.** A level per repo: here, moving, or moved to a named machine, with when.
+
+## Failure cases and what the person is told
+
+| What happens | What is said | What stays |
+|---|---|---|
+| Target refuses (room, switch, same repo) | the reason, in the dialog | nothing has stopped |
+| Link drops while copying | "Copying paused: mac-studio stopped answering. It continues from 61% when it answers." | source stopped; **Cancel** brings it back here |
+| A unit fails its hash | "The copy of amber-fox did not check out on mac-studio, so it was discarded and sent again." | target keeps the other units |
+| Target disk fills mid-import | "mac-studio ran out of disk at amber-fox. Free room there and it continues." | stage kept with its receipt |
+| You press Cancel before step 6 | "synapse runs here again. Nothing was started on mac-studio." | source unarchived; target removes its stage |
+| A wrong passphrase on import | "That passphrase does not open this file." | nothing written |
+| No identity on the target reaches the repo | on its page: "No identity here can reach synapse. Pick one; until then its boxes cannot push." | boxes run |
+
+## Out of scope
+
+- Moving one box, or moving the whole skein (`skein migrate send` and `receive` already do the
+  second).
+- Merging into a machine that has the repo already.
+- Backups, and anything for a machine that is lost after the move.
+- Tokens, logins, Docker containers and volumes.
+- skein moving a repo by itself, or a repo running on two machines at once.
+
+## Build items, in order
+
+1. Repo-scoped send: the units above, the "moving" record, and a test that a second repo's files
+   never appear in the bundle.
+2. Carry the owner's rules and memory history in every send (SKEIN-1716), which this needs too.
+3. Import into a running skein: stage in the volume, row last and archived, paths rewritten, the
+   receipt, refusals for a taken id or key.
+4. Check on the target: hashes, `git fsck`, branch heads; then the confirm back to the source.
+5. The source's after state: "moved to", **Bring it back here** with its two checks, **Delete the
+   copy here**.
+6. The dialog (screen 13), the preflight, the progress, and the file route with its seal.
+7. Identity and tracker on arrival, asked on the repo's page.
