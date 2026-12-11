@@ -16,8 +16,9 @@ the owner's machines before the item that rests on it is built.
    only cores no local job is waiting for, so lending cores never slows the machine's own work.
 4. **The switches on another machine's row in Fleet.** Recommended: shown but read-only, and
    changed in that machine's own cockpit. The sketch draws them as working switches on both rows.
-5. **Downloads in a visiting job.** Recommended: a visiting job may fetch crates and packages, as
-   any box can. It gets no token, login or `~/shared`.
+5. **What a visiting job may reach.** Recommended: it may fetch crates and packages, as any box
+   can, and gets no token, login, `~/shared` or Docker. No Docker is an exception to "Docker stays
+   on for every box" (`docs/decisions/repos-are-the-trust-boundary.md`), so it is yours to make.
 
 ## The problem, in the owner's words
 
@@ -87,7 +88,7 @@ Two settings in this machine's `config.json`, written as every setting is, under
 - **Takes jobs from other machines.** Off: a new visiting job is refused with "mini-01 does not take
   jobs from other machines now". Jobs already running finish.
 
-A fresh install starts with the first on and the second off. Each machine reports both in its
+A fresh install starts, as recommended here, with the first on and the second off. Each machine reports both in its
 status, so the others draw them and never offer a machine that would refuse.
 
 ### Finding and trusting each other without a hub
@@ -104,8 +105,9 @@ network namespace (`docs/architecture.md` §9.4): connecting is not authenticati
 cockpit's port, its token and its page must stay out of reach of other machines.
 
 - **Encryption.** TLS, each machine with a self-signed certificate made at first run. The pairing
-  code carries the fingerprint, so neither side trusts a name or a certificate authority, and a
-  machine in between cannot read or alter a bundle. skein has no TLS library today (`Cargo.toml`
+  code carries mini-01's fingerprint, and m3-max presents its own certificate in the pairing
+  request, which mini-01 accepts only with the code and then pins. Neither side trusts a name or a
+  certificate authority, and a machine in between cannot read or alter what crosses. skein has no TLS library today (`Cargo.toml`
   has none); this adds one.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
@@ -121,7 +123,7 @@ cockpit's port, its token and its page must stay out of reach of other machines.
 Each machine asks each peer for its status every 10 s (a chosen figure, not a measured one): fleet
 id, protocol version, architecture, cores, cores free, the two switches, and whether it is in
 charge of its fleet. A machine that SKEIN-1624 has stepped back answers "stepped back" and takes
-no jobs. The answer is what Fleet's row and the wait line show, with its age. A peer that does not
+no jobs, once that item lands. The answer is what Fleet's row and the wait line show, with its age. A peer that does not
 answer is "not heard from since 14:02", never "dead": skein cannot tell a sleeping Mac from a lost
 one, and nothing is done about it (no building for lost machines, DECISIONS.md).
 
@@ -131,7 +133,7 @@ one, and nothing is done about it (no building for lost machines, DECISIONS.md).
    today (`src/plugin/bin/skein-job:533`), with the machine named. It also lists the checkout's
    files with `git ls-files -co --exclude-standard -z` into a file beside the request. That runs
    in the box because a box controls its own `.git/config`, and skein runs git only where no box
-   can write (`docs/architecture.md` §6, §9.1).
+   can write (`docs/architecture.md` §9.1).
 2. **Check.** skein-server refuses, and the job runs here in the local queue with the reason said,
    when the repo's switch is off, the machine is not paired, its status is older than 30 s, it does
    not take jobs, or its architecture differs. That is the wrapper's rule today: it never strands
@@ -144,10 +146,12 @@ one, and nothing is done about it (no building for lost machines, DECISIONS.md).
    freshness checks hold and a second run is incremental. Ignored files, build output among them,
    are never sent.
 4. **Unpack.** mini-01 unpacks into the checkout of a **visiting box**, one per sending box, kept
-   between jobs so its build output stays warm. The bundle extractor already trusts nothing it
-   reads: no path out of the tree, no set-uid bit (`src/volume/bundle.rs:39`).
-5. **Run.** mini-01 starts `skein-job run -- <argv>` in the visiting box's session, so the wrapper
-   is a child of the box's tmux server and inside the box's cgroup. That is the condition the
+   between jobs so its build output stays warm. The bundle's extractor already trusts nothing it
+   reads (`src/volume/bundle.rs:1`): nothing is created through a link (`src/volume/bundle.rs:741`)
+   and no set-uid bit is restored (`src/volume/bundle.rs:39`).
+5. **Run.** mini-01 starts `skein-job run -- <argv>` in a new window of the visiting box's own
+   session, so the wrapper is a child of the box's tmux server and inside the box's cgroup **[U]**:
+   nothing in skein opens a window in a box today, so item 5 proves the cgroup by reading it. That is the condition the
    queue rests on today (`src/jobs.rs:22`): a crossing enters a box's namespaces and not its
    cgroup. The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
@@ -202,7 +206,7 @@ Exit 75 is the wrapper's existing status for a job that ended without running
 - A hub, or one cockpit over several machines (DECISIONS.md, H: the hub plan is no longer first).
 - skein choosing to send a job elsewhere, or moving waiting jobs between machines.
 - Bringing build output back. A job's result is its status and its output.
-- Docker in a visiting job, and jobs needing credentials or `.env` files.
+- Jobs needing credentials or `.env` files.
 - A machine that disappears: nothing fails over, and nothing is rescheduled.
 - Running across architectures.
 

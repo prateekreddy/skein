@@ -124,21 +124,26 @@ staged, checked by hash and moved into place, with a receipt so a rerun continue
 (`src/volume/receive.rs:306`). An import reuses that unit loop and its receipt, and differs in
 where things land:
 
-- the stage is inside the target's own volume, so placing a unit is a rename;
+- each unit is staged on the disk it lands on, so placing it is a rename: a repo's directory on
+  the volume, a box's checkout on the sandbox's own disk, which is a different filesystem
+  (`docs/architecture.md` §5);
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths; the whole-skein move already rewrites it the same way (`src/volume.rs:703`);
+  paths. The local volume move rewrites it this way (`src/volume.rs:703`); the whole-skein receive
+  does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:678`), asked only when two
   reach it, and the connection is matched by gateway.
 
-Box checkouts land at the same path they had, because the fleet root is `/boxes` on both
-(`src/fleet/paths.rs:107`). That is what keeps a box's git worktrees working; a restore into
+Box checkouts land at the same path they had, because a box's root is the fleet root and its key
+(`src/fleet/paths.rs:107`), and the fleet root is `/boxes` on every install **[U]**: it is read from
+the environment (`src/util.rs:66`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
 another directory cannot promise it (`src/volume/receive.rs:374`).
 
-**Architecture.** When the bundle's architecture differs from the target's, build output and caches
-are left out at the source, and the dialog says so before you press.
+**Architecture.** When the target's architecture differs, build output and caches are left out at
+the source, and the dialog says so before you press. By file the source cannot know the target, so
+a file is made without build output unless you tick it.
 
 ### 6. Check the copy there
 
@@ -176,8 +181,8 @@ files every current repo already has.
 - **Operation.** Archive, idempotent and already built. "The repo is here and checked", whose check
   is the receipt plus the hashes, so a crashed import is resumed by running it again. Deleting the
   copy left behind is **destructive**: never driven by itself, only by your press.
-- **Act.** Starting the move. Doing it twice is refused, because the source is archived after the
-  first.
+- **Act.** Starting the move. Doing it twice is refused: a repo that reads moving or moved cannot be
+  moved again from here.
 - **Source.** `file` for the bundle and the volume, `http` stream to the paired machine.
 - **Signal.** A level per repo: here, moving, or moved to a named machine, with when.
 
