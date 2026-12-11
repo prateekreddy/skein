@@ -212,3 +212,8 @@ date = "2026-08-03T09:35:48Z"
 commit = "e8ff1468ac864761f916a82b2f71d6de1ced9aac"
 subject = "docs: survey every place skein tells a person something went wrong (SKEIN-752)"
 date = "2026-09-09T17:16:40Z"
+
+[citations."ffaf5008"]
+commit = "ffaf500821e4bf050ffbba204b85ce94cfaf8659"
+subject = "Merge branch 'rebuild/idscreen'"
+date = "2026-12-11T03:29:17Z"
