@@ -882,7 +882,7 @@ mod tests {
         assert_eq!(at("[fd00::2]:9000").unwrap(), "[fd00::2]:9000");
         for bad in [
             "",
-            "http://192.168.1.20",
+            "http://mini-01.example",
             "192.168.1.20/x",
             "mini 01",
             "host:0",
