@@ -5,9 +5,11 @@
 // first, Cancel changes nothing, a page whose owner has gone stale is refused and shows the new one,
 // and a take-over brings the normal cockpit back with no manual restart.
 //
-// What fails it: the script tag gone from a page (the banner checks), the confirmation step skipped
-// (the Cancel check), the route's owner comparison removed (the stale check), or the doorway restart
-// not happening (the "comes back" check).
+// What fails it: the script tag gone from a page (the banner checks: taken out of /next's shell, the
+// five /next banner checks went red and the take-over checks after them, which start on /next, could
+// not run), the confirmation step skipped (the Cancel check), the route's owner comparison removed
+// (the stale check), or the doorway restart not happening (the "comes back" check). Only the first
+// was planted against /next.
 //
 //   node tests/ui/fence.mjs
 import { chromium } from "playwright";

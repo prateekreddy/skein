@@ -10,9 +10,9 @@
 // # What is asserted, and where
 //
 // The bytes ON THE SOCKET, for a real keypress in a real xterm. The key is pressed by Playwright's
-// keyboard, so it arrives as the browser's own keydown/keypress pair — which matters, because xterm
-// asks a custom key handler about both, and a handler that only refuses keydown still sends "\r"
-// from keypress. A lifted function driven by a hand-built event would not see that.
+// keyboard, so it arrives as the browser's own keydown/keypress pair, and xterm asks a custom key
+// handler about both. A lifted function driven by a hand-built event would not see what xterm then
+// sends.
 //
 // The socket is Playwright's `routeWebSocket` rather than the server's terminal route, because what
 // the box does with the byte was settled by trying it on the real TUIs (the receipt on SKEIN-1243)
@@ -27,8 +27,9 @@
 // - Skip the `attachCustomKeyEventHandler` call (`if (false)`): "Shift+Enter in an agent tab sends
 //   a newline and not a carriage return" fails, reading "\r" off the socket.
 // - Have the handler return `true` for Shift+Enter: the same check fails, reading "\n\r".
-// - Have it return `true` for keypress only: the same check fails, reading "\n\r" — the reason the
-//   handler refuses every event type.
+// - Have it return `true` for keypress only: nothing goes red. Measured against /next's xterm, Enter
+//   is sent from keydown alone, so a keypress let through adds no "\r"; the handler refuses every
+//   event type anyway, in case an xterm that sends from keypress is vendored.
 // - Send the newline for the shell too (the handler not looking at `kind`): "Shift+Enter in a
 //   shell tab still sends a carriage return" fails, reading "\n".
 //
