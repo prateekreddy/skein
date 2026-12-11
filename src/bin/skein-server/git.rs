@@ -39,6 +39,12 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
     })
     .await
     .unwrap_or_default();
+    // The App's name, for its install link: kept when it was set up on the identities page, and
+    // asked of GitHub once for an App whose id was typed into the settings (SKEIN-1709). Blocking
+    // because that one ask is a request to GitHub.
+    let app_slug = tokio::task::spawn_blocking(skein::gitgate::app_slug)
+        .await
+        .unwrap_or_default();
     let on_record = skein::gitgate::grants_on_record();
     let now = chrono::Utc::now();
     // The identities the credentials below belong to (SKEIN-1599): names, logins and committers,
@@ -67,13 +73,10 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
         // *what by*. The key it pairs with is a path that never leaves the host.
         "app_id": skein::config::load_config().github_app_id,
         "app_problem": skein::gitgate::app_credentials().err().unwrap_or_default(),
-        // Where the App is installed from, made from the name GitHub gave it when it was set up
-        // on the identities page (SKEIN-1683). Empty for an App whose id was typed into the
-        // settings, which skein has not asked GitHub about.
-        "app_slug": skein::config::load_config().github_app_slug,
-        "app_install_url": skein::gitgate::app_install_url(
-            &skein::config::load_config().github_app_slug
-        ).unwrap_or_default(),
+        // Where the App is installed from, made from the name GitHub gave it (SKEIN-1683,
+        // SKEIN-1709). Empty while no App is set up or GitHub could not be asked its name.
+        "app_install_url": skein::gitgate::app_install_url(&app_slug).unwrap_or_default(),
+        "app_slug": app_slug,
         // Each repository the App's last token could not read CI results on, and which of Checks:
         // read and Actions: read to grant it (SKEIN-1344). Pushing works either way; this is the
         // flag on the repo card and the status line.
