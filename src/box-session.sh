@@ -930,7 +930,7 @@ unset SKEIN_FLEET_LIMITS
 visiting=""
 [ "${SKEIN_BOX_VISITING-}" = "1" ] && visiting=1
 unset SKEIN_BOX_VISITING
-if [ -n "$visiting" ]; then
+if [ -n "${visiting-}" ]; then
   SKEIN_BOX_PRIVILEGED=0
   # One name list per line, never continued: `place::crossing` reads these unsets out of this text,
   # so a crossing into the box takes them from its session (and so carries none of them) too.
@@ -1293,7 +1293,7 @@ pin_dir claude_at "$home_at/.claude"
 # loop: a box that has the file owns it. Everything else in the sandbox's file is the privileged
 # box's: its projects, its device and user ids, its tips and caches. Nothing to copy, or no python3
 # to copy it with, and the box starts with no file, which Claude Code creates for itself.
-if [ -z "$visiting" ] && [ ! -e "$home_at/.claude.json" ] && [ -s "$HOME/.claude.json" ] && command -v python3 >/dev/null 2>&1; then
+if [ -z "${visiting-}" ] && [ ! -e "$home_at/.claude.json" ] && [ -s "$HOME/.claude.json" ] && command -v python3 >/dev/null 2>&1; then
   python3 - "$HOME/.claude.json" "$home_at/.claude.json" 2>/dev/null <<'PY' || true
 import json, os, sys, tempfile
 src, dst = sys.argv[1], sys.argv[2]
@@ -1530,7 +1530,7 @@ command -v python3 >/dev/null 2>&1 \
 # recoverable inconvenience, announced below. A poisoned fleet-wide credential is neither.
 # None for a visiting box (see `visiting`).
 login_rels=(".claude/.credentials.json")
-[ -n "$visiting" ] && login_rels=()
+[ -n "${visiting-}" ] && login_rels=()
 for rel in "${login_rels[@]}"; do
   canon="$HOME/$rel"
   # The box's copy is reached through its held directory (SKEIN-1287).
@@ -2664,7 +2664,7 @@ case "${SKEIN_BOX_STORE-}" in
     ;;
 esac
 # A visiting box has no store to read its repo's id out of, so it is named outright (see `visiting`).
-[ -z "$repo_tools_id" ] && [ -n "$visiting" ] && repo_tools_id="${SKEIN_BOX_TOOLS-}"
+[ -z "$repo_tools_id" ] && [ -n "${visiting-}" ] && repo_tools_id="${SKEIN_BOX_TOOLS-}"
 unset SKEIN_BOX_TOOLS
 case "$repo_tools_id" in "" | .* | -* | *..* | *[!A-Za-z0-9._-]*) repo_tools_id="" ;; esac
 if [ -n "$repo_tools_id" ] &&
@@ -2777,7 +2777,7 @@ if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
 fi
 # A visiting box reaches no Docker (see `visiting`): an empty read-only file over the socket, as the
 # shell-environment file below is covered, so connecting to it is refused.
-if [ -n "$visiting" ] && [ -S /run/docker.sock ]; then
+if [ -n "${visiting-}" ] && [ -S /run/docker.sock ]; then
   exec {docker_fd}</dev/null
   binds+=(--ro-bind-data "$docker_fd" /run/docker.sock)
   unset docker_fd
@@ -2834,7 +2834,7 @@ peer_socks="$runtime_dir/cc-socks"
 # fresh sandbox would otherwise get discovery and no transport — the exact half-state.
 # Neither half for a visiting box (see `visiting`): another machine's code puts no text in front of
 # this machine's agents.
-if [ -z "$visiting" ] && mkdir -p "$HOME/.claude/sessions" 2>/dev/null && mkdir -p "$peer_socks" 2>/dev/null; then
+if [ -z "${visiting-}" ] && mkdir -p "$HOME/.claude/sessions" 2>/dev/null && mkdir -p "$peer_socks" 2>/dev/null; then
   binds+=(--bind "$HOME/.claude/sessions" "$HOME/.claude/sessions")
   binds+=(--bind "$peer_socks" "$peer_socks")
 fi
