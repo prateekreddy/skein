@@ -1,94 +1,110 @@
-// Can the board tell a calm fleet from a dead server?
+// Can the page tell a calm fleet from a dead server, and does a calm fleet cost it nothing?
 //
-// It could not, and the failure was guaranteed rather than intermittent. The staleness banner ages
-// `lastTickAt`, which only advanced when box data arrived — and the stream deliberately sends none
-// while nothing moves, with a re-sync floor of ten minutes. So every quiet afternoon put up "board
-// is Ns stale — reconnecting…" on a fleet where everything was fine, and the reconnects underneath
-// it were real: ten minutes of a connection carrying zero bytes is a connection anything in the path
-// may drop, and each reconnect costs a fresh fleet snapshot.
+// On the current cockpit it could not: the staleness banner aged the last box data, the stream
+// deliberately sends none while nothing moves, so every quiet afternoon put up "board is Ns stale —
+// reconnecting…" on a fleet where everything was fine. The producer now sends an `alive` event
+// every ten seconds (`stream::ALIVE_EVERY`), which Rust proves is SENT, so the connection under a
+// quiet fleet never goes ten minutes carrying zero bytes.
 //
-// The producer now sends an `alive` event every ten seconds (`stream::ALIVE_EVERY`). Rust proves it
-// is SENT; this proves the page LISTENS, which is the half that made the banner wrong. Both halves
-// are needed and neither implies the other — a heartbeat nobody reads changes nothing on screen.
+// /next (`follow`, src/web/next/boot.js) has no banner to age: the stream is the trigger and the
+// routes are the data. Its pip says "live" from the stream's own open and "reconnecting" from its
+// error, which a quiet fleet never raises. So what is held here is the page's half of that:
 //
-// Runs the page's real `connect()` against a fake EventSource rather than asserting on its source
-// text, because "the string `alive` appears in index.html" would pass on a listener that renders the
-// wrong thing or on one that was commented out.
+// - a data event (`snapshot`, `changed`, `behind`) asks the routes again — once for a burst;
+// - the heartbeat asks nothing, so the ten-second beat costs the page no fetch;
+// - the pip is live once open, says reconnecting on an error, and the stream is opened again;
+// - `pty-freed` reopens a terminal refused for the cap (box.js's `termsWaiting`).
+//
+// It runs the page's real `follow` and `askSoon`, lifted out of next.html, against a fake
+// EventSource and a fake clock, because "the string `changed` appears in next.html" would pass on a
+// listener that asks for the wrong thing or on one that was commented out.
+//
+// # How each check is made to fail
+//
+// Each was planted in src/web/next/boot.js, the page rebuilt, and the suite run; the check named
+// went red:
+//
+// - `changed` left out of the listened names: "a change asks the fleet and the queue again".
+// - `askSoon` calling the routes at once instead of after its timer: "a burst of events is asked
+//   about once".
+// - `alive` added to the listened names: "the heartbeat asks for nothing".
+// - `onerror` not scheduling `follow` again: "and the stream is opened again".
 //
 //   node tests/ui/stream.mjs
-import { grab, harness } from "./lift.mjs";
+import { grab, harness, nextPage } from "./lift.mjs";
 
 const t = harness();
 
-// The page's world, stubbed down to what `connect` actually touches.
-function board() {
-  const listeners = {};
-  let renders = 0;
+// The page's world, stubbed down to what `follow` touches.
+function page() {
+  const streams = [];
   class FakeEventSource {
-    static OPEN = 1;
     constructor(url) {
       this.url = url;
-      this.readyState = FakeEventSource.OPEN;
+      this.listeners = {};
+      this.closed = false;
+      streams.push(this);
     }
-    addEventListener(name, fn) {
-      listeners[name] = fn;
-    }
-    close() {}
+    addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
+    close() { this.closed = true; }
+    fire(name) { for (const fn of this.listeners[name] || []) fn({ data: "" }); }
   }
+  const el = { live: { on: false, classList: null }, livetext: { textContent: "" } };
+  el.live.classList = { add: c => { if (c === "on") el.live.on = true; }, remove: c => { if (c === "on") el.live.on = false; } };
+  const timers = [];
+  const asked = { boxes: 0, queue: 0, waiting: [] };
   const body = `
-    let es = null;
-    let lastTickAt = 0;
-    let boxes = [];
-    const receivedAt = new Map();
-    const render = () => { bump(); };
-    // Every real snapshot reaches the board through fleetArrived (SKEIN-1293), which renders.
-    const fleetArrived = list => render(list);
-    ${grab("connect")}
-    connect();
-    return {
-      fire: (name, data) => listeners[name]({ data }),
-      has: name => typeof listeners[name] === "function",
-      at: () => lastTickAt,
-      url: () => es.url,
-    };
+    let nxAskTimer = 0;
+    ${grab("askSoon", nextPage)}
+    ${grab("follow", nextPage)}
+    follow();
   `;
-  const made = new Function(
-    "EventSource",
-    "listeners",
-    "bump",
-    "fetch",
-    "console",
-    body,
-  )(
+  new Function("EventSource", "document", "setTimeout", "clearTimeout", "loadBoxes", "loadQueue", "termsWaiting", body)(
     FakeEventSource,
-    listeners,
-    () => { renders++; },
-    async () => ({ json: async () => [] }),
-    console,
+    { getElementById: id => el[id] },
+    (fn, ms) => { timers.push({ fn, ms, done: false }); return timers.length; },
+    id => { if (timers[id - 1]) timers[id - 1].done = true; },
+    () => { asked.boxes++; },
+    () => { asked.queue++; },
+    why => { asked.waiting.push(why); },
   );
-  return { ...made, renders: () => renders };
+  // Run every timer due within `ms`, as a clock moving on would.
+  const tick = ms => {
+    for (const x of timers.splice(0)) {
+      if (!x.done && x.ms <= ms) x.fn(); else if (!x.done) timers.push({ ...x, ms: x.ms - ms });
+    }
+  };
+  return { streams, el, asked, tick, last: () => streams[streams.length - 1] };
 }
 
-const b = board();
+const p = page();
+t.check("the page opens the event stream", p.last().url, "/api/events");
 
-t.check("the board opens the event stream", b.url(), "/api/events");
-t.check("it listens for the heartbeat", b.has("alive"), true);
+p.last().fire("changed");
+p.tick(250);
+t.check("a change asks the fleet and the queue again", [p.asked.boxes, p.asked.queue], [1, 1]);
 
-// The heartbeat's whole job: mark the board as current. Without this the banner measures time since
-// the FLEET changed, which on a quiet fleet is unbounded.
-const before = b.at();
-b.fire("alive", "");
-t.check("a heartbeat marks the board current", b.at() > before, true);
+for (const name of ["snapshot", "changed", "behind", "changed"]) p.last().fire(name);
+p.tick(250);
+t.check("a burst of events is asked about once", [p.asked.boxes, p.asked.queue], [2, 2]);
 
-// And it says nothing about the fleet, so it must not redraw one. A heartbeat that rendered would
-// reset every row's age on a fleet where nothing had happened — the board would look busy while
-// being told the opposite.
-t.check("a heartbeat does not redraw the board", b.renders(), 0);
+// The heartbeat's whole job is to keep bytes on the connection. A page that refetched on it would
+// ask the server for every box and the queue every ten seconds on a fleet where nothing moved.
+for (let i = 0; i < 6; i++) p.last().fire("alive");
+p.tick(250);
+t.check("the heartbeat asks for nothing", [p.asked.boxes, p.asked.queue], [2, 2]);
 
-// The data events still do both, or the heartbeat has replaced something rather than added to it.
-const fresh = board();
-fresh.fire("snapshot", JSON.stringify({ event: "snapshot", boxes: [] }));
-t.check("a snapshot still redraws", fresh.renders(), 1);
-t.check("a snapshot still marks the board current", fresh.at() > 0, true);
+p.last().fire("pty-freed");
+t.check("a freed terminal slot reopens the terminals waiting for one", p.asked.waiting, ["wait-pty"]);
+
+const q = page();
+q.last().onopen();
+t.check("the pip says live once the stream is open", [q.el.live.on, q.el.livetext.textContent], [true, "live"]);
+q.last().onerror();
+t.check("an error says reconnecting", [q.el.live.on, q.el.livetext.textContent], [false, "reconnecting"]);
+t.check("closes the stream that failed", q.streams[0].closed, true);
+q.tick(4000);
+t.check("and the stream is opened again", q.streams.length, 2);
+t.check("having asked the routes meanwhile, so the rail does not freeze", [q.asked.boxes, q.asked.queue], [1, 1]);
 
 t.done();
