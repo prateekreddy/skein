@@ -16,6 +16,9 @@ fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, Stri
     cmd.env("SKEIN_HOME", home.path())
         .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
         .env("SKEIN_WARDEN", "127.0.0.1:1")
+        // A look at each paired machine every second rather than ten (`machine::look`), so a test
+        // sees one without waiting the design's cadence.
+        .env("SKEIN_MACHINE_LOOK", "1")
         .env_remove("SKEIN_SHARED")
         .env_remove("SKEIN_MACHINE_ADDR")
         .stdout(Stdio::null())
@@ -76,6 +79,16 @@ fn own_fingerprint(home: &Scratch) -> String {
 /// One request to a machine port over TLS, presenting the identity kept in `identity_dir` and
 /// trusting whatever the port presents: what any caller on the network can do.
 fn machine_get(port: &str, identity_dir: &Path, path: &str) -> (u16, String) {
+    machine_req(port, identity_dir, "GET", path, "")
+}
+
+fn machine_req(
+    port: &str,
+    identity_dir: &Path,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, String) {
     let id = skein::machine::tls::identity_in(identity_dir).unwrap();
     let (conn, _) = skein::machine::tls::client(&id, skein::machine::tls::Pin::Learn).unwrap();
     let sock = TcpStream::connect(port).unwrap();
@@ -84,7 +97,9 @@ fn machine_get(port: &str, identity_dir: &Path, path: &str) -> (u16, String) {
     let mut tls = rustls::StreamOwned::new(conn, sock);
     write!(
         tls,
-        "GET {path} HTTP/1.1\r\nHost: {port}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {port}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     )
     .unwrap();
     let mut raw = Vec::new();
@@ -96,6 +111,69 @@ fn machine_get(port: &str, identity_dir: &Path, path: &str) -> (u16, String) {
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
     (status, raw)
+}
+
+/// A status as a machine sends it on a hello, for a test that calls one itself.
+fn a_status(fleet_id: &str, machine: &str) -> skein::machine::pair::Hello {
+    skein::machine::pair::Hello {
+        fleet_id: fleet_id.to_string(),
+        machine: machine.to_string(),
+        protocol: skein::machine::pair::PROTOCOL,
+        arch: std::env::consts::ARCH.to_string(),
+        cores: 1,
+        cores_free: None,
+        holds_repos: true,
+        takes_jobs: false,
+    }
+}
+
+/// A hello from the certificate in `identity_dir`, with a status that names `fleet_id`.
+fn hello_from(port: &str, identity_dir: &Path, fleet_id: &str) -> (u16, String) {
+    let body = serde_json::to_string(&a_status(fleet_id, "caller")).unwrap();
+    machine_req(
+        port,
+        identity_dir,
+        "POST",
+        skein::machine::pair::HELLO_PATH,
+        &body,
+    )
+}
+
+/// `/api/machine/peers`, as its `peers` list.
+fn peers_on(addr: &str) -> serde_json::Value {
+    let (status, raw) = http_get(addr, "/api/machine/peers");
+    assert_eq!(status, 200, "{raw}");
+    json_body(&raw)["peers"].clone()
+}
+
+/// `/api/machine/peers`, as its `forgotten_by` notes.
+fn notes_on(addr: &str) -> serde_json::Value {
+    json_body(&http_get(addr, "/api/machine/peers").1)["forgotten_by"].clone()
+}
+
+/// Wait up to 20 s for `f` to hold, saying `what` if it never does.
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !f() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Pair `max` with `mini` through both cockpits, as a person would, at the machine port `port`.
+fn pair_through_the_pages(mini: &str, max: &str, port: &str) {
+    let (_, offered) = post_json(
+        mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": port }),
+    );
+    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
+    let (status, joined) = post_json(
+        max,
+        "/api/machine/pair/join",
+        &serde_json::json!({ "address": port, "code": code }),
+    );
+    assert_eq!(status, 200, "{joined}");
 }
 
 /// Copy a machine's records into another home, leaving its certificate and key behind: a machine
@@ -176,9 +254,8 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     );
     assert_eq!(status, 502, "a wrong code was not refused: {wrong}");
     assert!(wrong.contains("did not take that code"), "{wrong}");
-    let (_, peers) = http_get(&mini, "/api/machine/peers");
     assert_eq!(
-        json_body(&peers),
+        peers_on(&mini),
         serde_json::json!([]),
         "a wrong code paired"
     );
@@ -195,7 +272,10 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     assert_ne!(mini_id, max_id);
     let (_, on_mini) = http_get(&mini, "/api/machine/peers");
     let (_, on_max) = http_get(&max, "/api/machine/peers");
-    let (on_mini_v, on_max_v) = (json_body(&on_mini), json_body(&on_max));
+    let (on_mini_v, on_max_v) = (
+        json_body(&on_mini)["peers"].clone(),
+        json_body(&on_max)["peers"].clone(),
+    );
     assert_eq!(on_mini_v[0]["fleet_id"], max_id.as_str(), "{on_mini}");
     assert_eq!(on_mini_v[0]["name"], "m3-max", "{on_mini}");
     assert_eq!(on_max_v[0]["fleet_id"], mini_id.as_str(), "{on_max}");
@@ -252,47 +332,57 @@ fn http_delete(addr: &str, path: &str) -> (u16, String) {
     send(addr, &format!("DELETE {path}"), raw.as_bytes())
 }
 
-/// **Forgetting a paired machine removes the pairing on this side only: its record and its secret
-/// file go here, and the other machine still lists this one and holds its copy** (SKEIN-1767).
+/// **Forgetting a paired machine tells it when it can be reached, and it forgets this one too; when
+/// this machine has no address for it, it finds out at its next look; and when it cannot be
+/// reached, the pairing is forgotten here all the same** (SKEIN-1767, SKEIN-1777). After each, the
+/// machine port refuses the forgotten machine's certificate, and the side that was forgotten says
+/// so on its page until the person dismisses it.
 ///
-/// What would make each part fail: the route not registered or not removing the record (mini-01
-/// still lists m3-max); the secret file left behind (it still holds 64 characters); the forget
-/// reaching the other machine (m3-max no longer lists mini-01, or its secret is gone); a forget
-/// answer carrying the secret; a second forget of the same machine answered as a success.
+/// What would make each part fail: the notice not sent (mini-01 still lists m3-max after m3-max
+/// forgot it); `machine_forget` not removing the record or the secret (either is still on mini-01);
+/// no note written (`forgotten_by` empty); `told` not reported (the answer's `told` is not `yes`);
+/// the look not treating a refusal from the pinned machine as having been forgotten (m3-max still
+/// lists mini-01 after mini-01 forgot it with no address); `forget` stopping at an unreachable
+/// machine (the third forget answered as an error, or m3-max still listing mini-01); a forgotten
+/// certificate still served (the hello answered 200); a dismiss that leaves the note.
 #[test]
-fn forgetting_a_machine_removes_its_record_and_secret_here_and_leaves_the_other_side() {
+fn forgetting_a_machine_tells_it_and_it_forgets_this_one_too() {
     let (mini_home, max_home) = (token_home("forget-mini"), token_home("forget-max"));
-    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (mini_kid, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
     let (_max, max) = machine(&max_home, "m3-max", None);
     let port = machine_port(&mini_home);
-    let (_, offered) = post_json(
-        &mini,
-        "/api/machine/pair/offer",
-        &serde_json::json!({ "address": port }),
-    );
-    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
-    let (status, joined) = post_json(
-        &max,
-        "/api/machine/pair/join",
-        &serde_json::json!({ "address": port, "code": code }),
-    );
-    assert_eq!(status, 200, "{joined}");
-    let (mini_id, max_id) = (fleet_id(&mini_home), fleet_id(&max_home));
+    let (mini_id, max_id) = {
+        pair_through_the_pages(&mini, &max, &port);
+        (fleet_id(&mini_home), fleet_id(&max_home))
+    };
+    let max_identity = max_home.join("private/machine");
     let secret = pair_secret(&mini_home, &max_id);
     assert_eq!(secret.len(), 64, "mini-01 holds no pair secret for m3-max");
+    assert_eq!(
+        hello_from(&port, &max_identity, &max_id).0,
+        200,
+        "paired, and not answered"
+    );
 
-    let (status, gone) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    // m3-max joined, so it has mini-01's address, and tells it.
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
     assert_eq!(status, 200, "{gone}");
-    assert_eq!(json_body(&gone)["forgotten"]["name"], "m3-max", "{gone}");
+    let gone_v = json_body(&gone);
+    assert_eq!(gone_v["forgotten"]["name"], "mini-01", "{gone}");
+    assert_eq!(gone_v["told"]["told"], "yes", "{gone}");
     assert!(
         !gone.contains(&secret),
         "the forget answer carries the pair secret"
     );
-    let (_, on_mini) = http_get(&mini, "/api/machine/peers");
     assert_eq!(
-        json_body(&on_mini),
+        peers_on(&max),
         serde_json::json!([]),
-        "mini-01 still lists m3-max"
+        "m3-max still lists mini-01"
+    );
+    assert_eq!(
+        peers_on(&mini),
+        serde_json::json!([]),
+        "mini-01 was told and still lists m3-max"
     );
     assert!(
         !mini_home
@@ -301,20 +391,175 @@ fn forgetting_a_machine_removes_its_record_and_secret_here_and_leaves_the_other_
             .exists(),
         "mini-01 kept the pair secret's file"
     );
-
-    let (_, on_max) = http_get(&max, "/api/machine/peers");
-    assert_eq!(
-        json_body(&on_max)[0]["fleet_id"],
-        mini_id.as_str(),
-        "the other side's record went too: {on_max}"
-    );
     assert!(
-        pair_secret(&max_home, &mini_id) == secret,
-        "the other side's secret went too"
+        !max_home
+            .join("private/machine/pair")
+            .join(&mini_id)
+            .exists(),
+        "m3-max kept the pair secret's file"
     );
+    let notes = notes_on(&mini);
+    assert_eq!(
+        notes[0]["name"], "m3-max",
+        "mini-01 does not say m3-max forgot it: {notes}"
+    );
+    assert_eq!(
+        notes_on(&max),
+        serde_json::json!([]),
+        "the side that forgot was noted as forgotten"
+    );
+    let (status, raw) = hello_from(&port, &max_identity, &max_id);
+    assert_eq!(status, 403, "a forgotten certificate was served: {raw}");
 
+    let (status, dismissed) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    assert_eq!(status, 200, "{dismissed}");
+    assert_eq!(
+        json_body(&dismissed)["dismissed"]["name"],
+        "m3-max",
+        "{dismissed}"
+    );
+    assert_eq!(
+        notes_on(&mini),
+        serde_json::json!([]),
+        "the note is still there"
+    );
     let (status, again) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
     assert_eq!(status, 404, "a machine forgotten twice: {again}");
+
+    // mini-01 offered the code, so it has no address for m3-max: m3-max is not told, and finds out
+    // at its next look, when mini-01 refuses its certificate.
+    pair_through_the_pages(&mini, &max, &port);
+    assert_eq!(peers_on(&mini)[0]["address"], serde_json::Value::Null);
+    let (status, gone) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    assert_eq!(status, 200, "{gone}");
+    assert_eq!(json_body(&gone)["told"]["told"], "no_address", "{gone}");
+    until("m3-max never found out that mini-01 forgot it", || {
+        peers_on(&max) == serde_json::json!([])
+    });
+    assert!(
+        !max_home
+            .join("private/machine/pair")
+            .join(&mini_id)
+            .exists(),
+        "m3-max kept the pair secret's file once it found out"
+    );
+    let notes = notes_on(&max);
+    assert_eq!(
+        notes[0]["name"], "mini-01",
+        "m3-max does not say mini-01 forgot it: {notes}"
+    );
+
+    // mini-01 switched off: forgetting it still forgets it here, and says it was not told.
+    pair_through_the_pages(&mini, &max, &port);
+    assert_eq!(
+        notes_on(&max),
+        serde_json::json!([]),
+        "paired again, and still noted as forgotten"
+    );
+    drop(mini_kid);
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
+    assert_eq!(status, 200, "{gone}");
+    let gone_v = json_body(&gone);
+    assert_eq!(gone_v["told"]["told"], "unreachable", "{gone}");
+    assert!(
+        gone_v["told"]["why"]
+            .as_str()
+            .unwrap_or("")
+            .contains("nothing answered"),
+        "{gone}"
+    );
+    assert_eq!(
+        peers_on(&max),
+        serde_json::json!([]),
+        "an unreachable machine was not forgotten"
+    );
+    assert!(
+        pair_secret(&mini_home, &max_id).len() == 64,
+        "mini-01, switched off, lost its record anyway"
+    );
+}
+
+/// **Each paired machine is heard from with its status and its age, both ways; a machine port
+/// answers paired machines only; and a machine that stops answering keeps its last status and is
+/// "not heard from since", never removed** (SKEIN-1741). m3-max looks at mini-01, whose address it
+/// typed; mini-01 has no address for m3-max and hears it when m3-max asks.
+///
+/// What would make each part fail: the look thread not started (m3-max never hears mini-01); the
+/// hello not carrying the caller's status, or `machine_hello` not recording it (mini-01 never
+/// hears m3-max); `our_hello` sending a constant in place of a switch (the flip of mini-01's Takes
+/// jobs never reaches m3-max); `ago` not worked out (absent); the pinned layer taken off the hello
+/// (a stranger's certificate answered 200); `missed` clearing what was heard (`at` or `status`
+/// gone once mini-01 stops); a machine that stops answering being forgotten (m3-max no longer lists
+/// it).
+#[test]
+fn paired_machines_hear_each_others_status_with_its_age() {
+    let (mini_home, max_home) = (token_home("heard-mini"), token_home("heard-max"));
+    let (mini_kid, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    let (mini_id, max_id) = (fleet_id(&mini_home), fleet_id(&max_home));
+
+    let stranger = Scratch::temp("skein-it-heard-stranger");
+    let (status, raw) = hello_from(&port, stranger.path(), &max_id);
+    assert_eq!(
+        status, 403,
+        "a certificate nobody paired with was answered: {raw}"
+    );
+
+    until("m3-max never heard from mini-01", || {
+        peers_on(&max)[0]["heard"]["status"]["fleet_id"] == mini_id.as_str()
+    });
+    let row = peers_on(&max)[0].clone();
+    let heard = &row["heard"];
+    assert_eq!(heard["status"]["machine"], "mini-01", "{row}");
+    assert_eq!(
+        heard["status"]["protocol"],
+        skein::machine::pair::PROTOCOL,
+        "{row}"
+    );
+    assert_eq!(heard["status"]["arch"], std::env::consts::ARCH, "{row}");
+    assert!(heard["status"]["cores"].as_u64().unwrap_or(0) > 0, "{row}");
+    assert_eq!(heard["status"]["holds_repos"], true, "{row}");
+    assert_eq!(heard["status"]["takes_jobs"], false, "{row}");
+    assert!(heard["ago"].as_u64().is_some_and(|a| a < 10), "{row}");
+    assert_eq!(heard["missed"], serde_json::Value::Null, "{row}");
+
+    until(
+        "mini-01 never heard from m3-max, which it has no address for",
+        || peers_on(&mini)[0]["heard"]["status"]["fleet_id"] == max_id.as_str(),
+    );
+    assert_eq!(peers_on(&mini)[0]["address"], serde_json::Value::Null);
+
+    let (status, saved) = post_json(
+        &mini,
+        "/api/settings",
+        &serde_json::json!({ "takes_jobs": true }),
+    );
+    assert_eq!(status, 200, "{saved}");
+    until("mini-01's Takes jobs never reached m3-max", || {
+        peers_on(&max)[0]["heard"]["status"]["takes_jobs"] == true
+    });
+
+    drop(mini_kid);
+    until("m3-max never noticed mini-01 stop answering", || {
+        peers_on(&max)[0]["heard"]["missed"].is_string()
+    });
+    let row = peers_on(&max)[0].clone();
+    assert_eq!(
+        row["fleet_id"],
+        mini_id.as_str(),
+        "a machine that stopped answering was removed"
+    );
+    assert!(
+        row["heard"]["at"].is_u64(),
+        "when it was last heard from went: {row}"
+    );
+    assert_eq!(
+        row["heard"]["status"]["fleet_id"],
+        mini_id.as_str(),
+        "what it said last went: {row}"
+    );
 }
 
 /// **The machine port speaks TLS and nothing else, each machine pins the certificate the other
@@ -369,30 +614,34 @@ fn paired_machines_pin_each_others_certificate() {
     let (_, on_mini) = http_get(&mini, "/api/machine/peers");
     let (_, on_max) = http_get(&max, "/api/machine/peers");
     assert_eq!(
-        json_body(&on_max)[0]["fingerprint"],
+        json_body(&on_max)["peers"][0]["fingerprint"],
         own_fingerprint(&mini_home).as_str(),
         "m3-max did not pin mini-01's certificate: {on_max}"
     );
     assert_eq!(
-        json_body(&on_mini)[0]["fingerprint"],
+        json_body(&on_mini)["peers"][0]["fingerprint"],
         own_fingerprint(&max_home).as_str(),
         "mini-01 did not pin m3-max's certificate: {on_mini}"
     );
 
-    let hello = skein::machine::pair::hello(max_home.path(), &mini_id)
+    let max_id = fleet_id(&max_home);
+    let ours = a_status(&max_id, "m3-max");
+    let hello = skein::machine::pair::hello(max_home.path(), &mini_id, &ours)
         .expect("m3-max could not reach mini-01 across both pins");
     assert_eq!(hello.fleet_id, mini_id);
     assert_eq!(hello.machine, "mini-01");
 
     // m3-max's records and pair secret, without its key.
     let fake_max = impostor_of(&max_home, "pin-fake-max");
-    let refused = skein::machine::pair::hello(fake_max.path(), &mini_id)
+    let refused = skein::machine::pair::hello(fake_max.path(), &mini_id, &ours)
         .expect_err("mini-01 answered a certificate it never pinned");
     assert!(
-        refused.contains("does not know this machine's certificate"),
-        "{refused}"
+        refused
+            .said()
+            .contains("does not know this machine's certificate"),
+        "{refused:?}"
     );
-    let (status, raw) = machine_get(&port, &fake_max.join("private/machine"), "/machine/hello");
+    let (status, raw) = hello_from(&port, &fake_max.join("private/machine"), &max_id);
     assert_eq!(status, 403, "{raw}");
 
     // mini-01's records and pair secret, at mini-01's address, without its key.
@@ -405,15 +654,18 @@ fn paired_machines_pin_each_others_certificate() {
         "the impostor is not at mini-01's address"
     );
     assert_ne!(own_fingerprint(&fake_mini), own_fingerprint(&mini_home));
-    let refused = skein::machine::pair::hello(max_home.path(), &mini_id)
+    let refused = skein::machine::pair::hello(max_home.path(), &mini_id, &ours)
         .expect_err("m3-max believed a certificate at mini-01's address that it never pinned");
-    assert!(refused.contains("different certificate"), "{refused}");
+    assert!(
+        refused.said().contains("different certificate"),
+        "{refused:?}"
+    );
     drop(impostor);
 
     // The real mini-01, back at the same address with the certificate it paired with.
     let _mini_again = machine(&mini_home, "mini-01", Some(port.as_str()));
     assert_eq!(machine_port(&mini_home), port);
-    let hello = skein::machine::pair::hello(max_home.path(), &mini_id)
+    let hello = skein::machine::pair::hello(max_home.path(), &mini_id, &ours)
         .expect("m3-max refused mini-01 itself after a restart");
     assert_eq!(hello.fleet_id, mini_id);
 }

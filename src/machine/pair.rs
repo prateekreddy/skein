@@ -61,8 +61,9 @@ pub const DEFAULT_PORT: u16 = 7879;
 /// The machine port's pairing route, the one a certificate nobody has pinned yet may call.
 pub const PAIR_PATH: &str = "/machine/pair";
 
-/// The machine port's first pinned route: a paired machine asks the other to say who it is, over
-/// both pins. What SKEIN-1741's status and every later machine route are served beside.
+/// The machine port's first pinned route: a paired machine tells the other its status and is
+/// answered with the other's, over both pins (SKEIN-1741). Every later machine route is served
+/// beside it.
 pub const HELLO_PATH: &str = "/machine/hello";
 
 /// Crockford's base 32: no I, L, O or U, so a code read aloud or off a screen cannot be mistyped
@@ -125,12 +126,43 @@ pub struct Fingerprints {
     pub joiner: String,
 }
 
-/// What a machine answers on [`HELLO_PATH`]: who it is.
+/// What a machine says about itself on [`HELLO_PATH`], both ways (SKEIN-1741): the caller sends
+/// its own in the request and the answer is the other's, so a machine that has no address for its
+/// peer still hears from it whenever the peer asks. The design's status: who it is, the protocol it
+/// speaks, its architecture, its cores and those free now, and its two switches.
+///
+/// Every field past the first two has a default, so an answer from a skein that sends fewer reads
+/// as protocol 0, which is not [`PROTOCOL`], and the page says that machine runs a different skein
+/// rather than drawing zeros as its status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub fleet_id: String,
     pub machine: String,
+    #[serde(default)]
+    pub protocol: u32,
+    /// `std::env::consts::ARCH`.
+    #[serde(default)]
+    pub arch: String,
+    /// The cores its heavy-work queue grants from (`jobs::limits`).
+    #[serde(default)]
+    pub cores: u32,
+    /// What a waiting job could start with there now, from its queue's last tick; `None` when its
+    /// queue has not ticked recently, which is not the same as none free.
+    #[serde(default)]
+    pub cores_free: Option<u32>,
+    #[serde(default)]
+    pub holds_repos: bool,
+    #[serde(default)]
+    pub takes_jobs: bool,
 }
+
+/// The machine routes' protocol. One number, and no older one is spoken: two machines on different
+/// numbers see each other's rows, and nothing else crosses between them.
+pub const PROTOCOL: u32 = 1;
+
+/// The machine port's route a paired machine calls when it forgets this one (SKEIN-1777), pinned
+/// like [`HELLO_PATH`]: the certificate that calls is the peer that forgot.
+pub const FORGET_PATH: &str = "/machine/forget";
 
 /// A code just made.
 pub struct Offered {
@@ -410,8 +442,16 @@ fn record(dir: &Path, peer: Peer, secret: &Secret) -> Result<(), String> {
     crate::secret::write(&pairs.join(&peer.fleet_id), secret)?;
     let mut peers = read_peers(dir);
     peers.retain(|p| p.fleet_id != peer.fleet_id);
+    let fleet_id = peer.fleet_id.clone();
     peers.push(peer);
-    write_json(dir, &peers_path(dir), &peers)
+    write_json(dir, &peers_path(dir), &peers)?;
+    // Paired again: a note that this fleet forgot this machine is over.
+    let mut notes = read_notes(dir);
+    if notes.iter().any(|n| n.fleet_id == fleet_id) {
+        notes.retain(|n| n.fleet_id != fleet_id);
+        write_json(dir, &notes_path(dir), &notes)?;
+    }
+    Ok(())
 }
 
 /// The machines this one is paired with.
@@ -428,43 +468,191 @@ pub fn pair_secret(home: &Path, fleet_id: &str) -> Option<Secret> {
     Some(Secret::new(text))
 }
 
-/// Forget the machine paired as `fleet_id` (SKEIN-1767): its record and its pair secret go, under
-/// the pairing lock, and the machine it names is answered as unpaired from then on. `Ok(None)` when
+/// Whether the other machine was told it was forgotten (SKEIN-1777), as [`forget`] found out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "told", content = "why", rename_all = "snake_case")]
+pub enum Told {
+    /// It answered the notice, and has removed its record of this machine and its secret.
+    Yes,
+    /// It answered that it had no record of this machine already: it forgot this one first.
+    Already,
+    /// This machine does not know where it is reached (`Peer::address` is `None`: it joined with
+    /// a code made here and has never made one itself), so nothing could be sent. It still finds
+    /// out: it has this machine's address, since it typed it to pair, and the next time it looks
+    /// for this one ([`super::look`]) this machine refuses its certificate, and it forgets this one
+    /// then and says so on its own Fleet page.
+    NoAddress,
+    /// It could not be reached, or did not answer as a machine port does; the sentence says which.
+    /// It keeps its record until it next reaches this machine, when it is refused and forgets this
+    /// one as [`Told::NoAddress`] says, or until it is forgotten there by hand.
+    Unreachable(String),
+}
+
+/// A machine forgotten here, and whether it was told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forgot {
+    pub peer: Peer,
+    pub told: Told,
+}
+
+/// Forget the machine paired as `fleet_id` (SKEIN-1767), and tell it (SKEIN-1777). `Ok(None)` when
 /// no record here names that fleet (a secret with no record is removed all the same).
 ///
-/// **Only this side.** The other machine keeps its own record and its copy of the secret until it
-/// forgets this one too; nothing is sent to it. A notice over the machine port was the other
-/// choice, and it is not taken: the port speaks plain HTTP until SKEIN-1766 pins certificates, and
-/// the pairing's own design says no route that acts on a pairing is built on that alone; and a
-/// machine that offered the code often does not know the other's address (`Peer::address`), so a
-/// notice could not reach it anyway. The page says the other side's half in a sentence instead.
+/// **Forgotten here first, then told, best-effort.** The notice is sent from the record as it was,
+/// after the record is gone, so whatever it meets, unreachable included, the pairing is already
+/// forgotten here and Forget works with the other machine switched off. The other order has a
+/// window in which the other machine has forgotten this one and this one still lists it, and a
+/// look at it then ([`super::look::look_once`]) is refused and would note that *it* forgot *this*
+/// machine. The notice crosses the machine port like every other machine request: mutual TLS, this machine's
+/// key against the certificate the other pinned, so it is acted on only from the machine that
+/// paired, and no secret is on the wire. What happens when it cannot be sent is [`Told`]'s.
+///
+/// What a pairing's going does to the work that rides on it is the design's (`docs/designs/
+/// jobs-on-another-machine.md`): the visiting box "is removed with its pairing", and jobs already
+/// running finish while new ones follow the change. No visiting box and no job crosses machines yet,
+/// so there is nothing here to stop; that work removes its box from here.
+pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Forgot>, String> {
+    if !fleet_id_ok(fleet_id) {
+        return Ok(None);
+    }
+    let Some(peer) = forget_here(home, fleet_id)? else {
+        return Ok(None);
+    };
+    let told = tell_forgotten(home, &peer);
+    Ok(Some(Forgot { peer, told }))
+}
+
+/// This side's half of a forget: the record and the pair secret go, under the pairing lock, and
+/// the machine it names is answered as unpaired from then on.
 ///
 /// **The secret goes first.** A failure between the two steps then leaves a record with no secret,
 /// which the page still lists and a second forget clears; the other order could leave a secret no
 /// record names, which nothing would show or ever remove.
-///
-/// What a pairing's going does to the work that rides on it is the design's (`docs/designs/
-/// jobs-on-another-machine.md`): the visiting box "is removed with its pairing", and jobs already
-/// running finish while new ones follow the change. No visiting box and no job crosses machines yet
-/// (SKEIN-1741 onwards), so there is nothing here to stop; that work removes its box from here.
-pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
+fn forget_here(home: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
+    if !fleet_id_ok(fleet_id) {
+        return Ok(None);
+    }
+    locked(home, |dir| forget_in(dir, fleet_id))
+}
+
+fn forget_in(dir: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
+    let secret = pair_dir(dir).join(fleet_id);
+    match std::fs::remove_file(&secret) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("removing {}: {e}", secret.display())),
+    }
+    let mut peers = read_peers(dir);
+    let Some(at) = peers.iter().position(|p| p.fleet_id == fleet_id) else {
+        return Ok(None);
+    };
+    let peer = peers.remove(at);
+    write_json(dir, &peers_path(dir), &peers)?;
+    Ok(Some(peer))
+}
+
+/// Send `peer` the notice that this machine forgets it, over both pins.
+fn tell_forgotten(home: &Path, peer: &Peer) -> Told {
+    let Some(address) = peer.address.as_deref() else {
+        return Told::NoAddress;
+    };
+    let Some(pin) = peer.fingerprint.clone() else {
+        return Told::Unreachable(format!(
+            "{} paired before machines pinned each other's certificates, so nothing is sent to it",
+            peer.name
+        ));
+    };
+    let sent = (|| {
+        let at = parse_address(address)?;
+        only_loopback_in_a_test(&at)?;
+        let id = identity(home)?;
+        let mut open = open(&id, &at, super::tls::Pin::Exactly(pin))?;
+        exchange(&mut open, &at, "POST", FORGET_PATH, Some("{}"))
+    })();
+    match sent {
+        Ok((200, _)) => Told::Yes,
+        Ok((403, _)) => Told::Already,
+        Ok((n, body)) => Told::Unreachable(format!(
+            "{address} refused the notice ({n}): {}",
+            body.trim()
+        )),
+        Err(why) => Told::Unreachable(why),
+    }
+}
+
+/// A machine that forgot this one, as this one was told or found out (SKEIN-1777): what the Fleet
+/// page says in place of its row, until the two pair again or the person dismisses it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgottenBy {
+    pub fleet_id: String,
+    /// The name it paired under.
+    pub name: String,
+    /// Unix seconds: when this machine learned it.
+    pub at: u64,
+}
+
+fn notes_path(dir: &Path) -> PathBuf {
+    dir.join("forgotten-by.json")
+}
+
+fn read_notes(dir: &Path) -> Vec<ForgottenBy> {
+    std::fs::read_to_string(notes_path(dir))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// The machines that forgot this one, oldest first.
+pub fn forgotten_by(home: &Path) -> Vec<ForgottenBy> {
+    read_notes(&dir(home))
+}
+
+/// `peer` forgot this machine: its record and secret go here too, and a note says so. Under one
+/// hold of the pairing lock, so the page never shows the peer both paired and gone. `Ok(None)` when
+/// no record here names it any more (forgotten here already, or paired again since).
+pub fn was_forgotten_by(home: &Path, peer: &Peer, now: u64) -> Result<Option<ForgottenBy>, String> {
+    if !fleet_id_ok(&peer.fleet_id) {
+        return Ok(None);
+    }
+    locked(home, |dir| {
+        // Only the record the caller was judged by: a pairing made again since has another
+        // certificate, and is not what forgot this machine.
+        let still = read_peers(dir)
+            .into_iter()
+            .any(|p| p.fleet_id == peer.fleet_id && p.fingerprint == peer.fingerprint);
+        if !still {
+            return Ok(None);
+        }
+        let Some(gone) = forget_in(dir, &peer.fleet_id)? else {
+            return Ok(None);
+        };
+        let note = ForgottenBy {
+            fleet_id: gone.fleet_id,
+            name: gone.name,
+            at: now,
+        };
+        let mut notes = read_notes(dir);
+        notes.retain(|n| n.fleet_id != note.fleet_id);
+        notes.push(note.clone());
+        write_json(dir, &notes_path(dir), &notes)?;
+        Ok(Some(note))
+    })
+}
+
+/// The person has read that `fleet_id` forgot this machine: the note goes. `Ok(None)` when there
+/// is none.
+pub fn dismiss(home: &Path, fleet_id: &str) -> Result<Option<ForgottenBy>, String> {
     if !fleet_id_ok(fleet_id) {
         return Ok(None);
     }
     locked(home, |dir| {
-        let secret = pair_dir(dir).join(fleet_id);
-        match std::fs::remove_file(&secret) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("removing {}: {e}", secret.display())),
-        }
-        let mut peers = read_peers(dir);
-        let Some(at) = peers.iter().position(|p| p.fleet_id == fleet_id) else {
+        let mut notes = read_notes(dir);
+        let Some(at) = notes.iter().position(|n| n.fleet_id == fleet_id) else {
             return Ok(None);
         };
-        let peer = peers.remove(at);
-        write_json(dir, &peers_path(dir), &peers)?;
-        Ok(Some(peer))
+        let note = notes.remove(at);
+        write_json(dir, &notes_path(dir), &notes)?;
+        Ok(Some(note))
     })
 }
 
@@ -778,48 +966,74 @@ pub fn peer_with_fingerprint(home: &Path, fingerprint: &str) -> Option<Peer> {
         .find(|p| p.fingerprint.as_deref() == Some(fingerprint))
 }
 
-/// Ask the paired machine `fleet_id` who it is, over both pins: the machine at its recorded address
-/// must present the certificate it paired with, and this machine presents its own.
-pub fn hello(home: &Path, fleet_id: &str) -> Result<Hello, String> {
+/// Why a look at a paired machine heard nothing from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unheard {
+    /// The machine at its address showed the certificate it paired with, and refused this one's:
+    /// it has no record of this machine. Only the paired machine itself can say this, since the
+    /// pin is checked before anything is sent, so it is believed: it forgot this machine.
+    Forgot(String),
+    /// Nothing answered, something else answered, or this machine cannot reach it; in words.
+    Missed(String),
+}
+
+impl Unheard {
+    pub fn said(&self) -> &str {
+        match self {
+            Unheard::Forgot(s) | Unheard::Missed(s) => s,
+        }
+    }
+}
+
+/// Tell the paired machine `fleet_id` this one's status `ours`, and hear its own, over both pins:
+/// the machine at its recorded address must present the certificate it paired with, and this
+/// machine presents its own.
+pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard> {
+    let missed = Unheard::Missed;
     let peer = peers(home)
         .into_iter()
         .find(|p| p.fleet_id == fleet_id)
-        .ok_or_else(|| "this machine is not paired with that fleet".to_string())?;
+        .ok_or_else(|| missed("this machine is not paired with that fleet".to_string()))?;
     let pin = peer.fingerprint.clone().ok_or_else(|| {
-        format!(
+        missed(format!(
             "{} paired before machines pinned each other's certificates; pair with it again",
             peer.name
-        )
+        ))
     })?;
     let address = peer.address.as_deref().ok_or_else(|| {
-        format!(
+        missed(format!(
             "this machine does not know where {} is reached: {} paired with this one, so it \
              reaches this one and not the other way round",
             peer.name, peer.name
-        )
+        ))
     })?;
-    let at = parse_address(address)?;
-    only_loopback_in_a_test(&at)?;
-    let id = identity(home)?;
-    let mut open = open(&id, &at, super::tls::Pin::Exactly(pin))?;
-    let (status, body) = exchange(&mut open, &at, "GET", HELLO_PATH, None)?;
+    let at = parse_address(address).map_err(missed)?;
+    only_loopback_in_a_test(&at).map_err(missed)?;
+    let id = identity(home).map_err(missed)?;
+    let mut open = open(&id, &at, super::tls::Pin::Exactly(pin)).map_err(missed)?;
+    let body = serde_json::to_string(ours).map_err(|e| missed(e.to_string()))?;
+    let (status, body) =
+        exchange(&mut open, &at, "POST", HELLO_PATH, Some(&body)).map_err(missed)?;
     match status {
         200 => {}
         403 => {
-            return Err(format!(
-                "{at} does not know this machine's certificate any more; pair with {} again",
+            return Err(Unheard::Forgot(format!(
+                "{at} does not know this machine's certificate any more: {} forgot this machine",
                 peer.name
-            ))
+            )))
         }
-        n => return Err(format!("{at} refused ({n}): {}", body.trim())),
+        n => return Err(missed(format!("{at} refused ({n}): {}", body.trim()))),
     }
-    let hello: Hello = serde_json::from_str(&body)
-        .map_err(|_| format!("{at} answered, but not as a skein machine port does"))?;
+    let hello: Hello = serde_json::from_str(&body).map_err(|_| {
+        missed(format!(
+            "{at} answered, but not as a skein machine port does"
+        ))
+    })?;
     if hello.fleet_id != peer.fleet_id {
-        return Err(format!(
+        return Err(missed(format!(
             "{at} answered as fleet {}, not as {}, which it paired as",
             hello.fleet_id, peer.name
-        ));
+        )));
     }
     Ok(hello)
 }
@@ -1356,7 +1570,9 @@ mod tests {
         let gone = forget(&a, "fleet-bbbb")
             .unwrap()
             .expect("m3-max was paired");
-        assert_eq!(gone.name, "m3-max");
+        assert_eq!(gone.peer.name, "m3-max");
+        // It joined with a code made here, so this machine has no address to tell it at.
+        assert_eq!(gone.told, Told::NoAddress);
         assert!(
             pair_secret(&a, "fleet-bbbb").is_none(),
             "the secret is still here"
@@ -1369,6 +1585,76 @@ mod tests {
             "another peer's secret went too"
         );
         assert_eq!(forget(&a, "fleet-bbbb").unwrap(), None, "forgotten twice");
+    }
+
+    /// **A peer that forgot this machine is forgotten here too, with a note, and only the pairing
+    /// it was judged by; the note goes when the two pair again or the person dismisses it**
+    /// (SKEIN-1777). What would make it fail: `was_forgotten_by` leaving the record or the secret
+    /// (the page would list a machine that refuses this one), writing no note (the page could not
+    /// say why it went), matching the record by fleet alone (a pairing made again since, with
+    /// another certificate, would be forgotten for the old one's refusal), `record` not clearing
+    /// the note (a machine paired again still read as having forgotten this one), or `dismiss`
+    /// leaving it.
+    #[test]
+    fn a_peer_that_forgot_this_machine_is_forgotten_here_with_a_note() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let pair_with = |fleet: &str, name: &str, at: u64| {
+            let offered = offer(&mini, "127.0.0.1", at).unwrap();
+            let joiner = here(&a, fleet, name);
+            let (asked, _) = asked_for(&joiner, &offered.code_for_the_page());
+            answer(&mini, &asked, &seen(), at + 1).unwrap();
+        };
+        pair_with("fleet-bbbb", "m3-max", 1_000);
+        pair_with("fleet-cccc", "air", 1_100);
+        let max = peers(&a)
+            .into_iter()
+            .find(|p| p.fleet_id == "fleet-bbbb")
+            .unwrap();
+
+        let stale = Peer {
+            fingerprint: Some("ee".repeat(32)),
+            ..max.clone()
+        };
+        assert_eq!(was_forgotten_by(&a, &stale, 1_500).unwrap(), None);
+        assert!(
+            pair_secret(&a, "fleet-bbbb").is_some(),
+            "a pairing it was not judged by went"
+        );
+
+        let note = was_forgotten_by(&a, &max, 2_000)
+            .unwrap()
+            .expect("m3-max was paired");
+        assert_eq!((note.name.as_str(), note.at), ("m3-max", 2_000));
+        assert!(
+            pair_secret(&a, "fleet-bbbb").is_none(),
+            "the secret is still here"
+        );
+        let left: Vec<String> = peers(&a).into_iter().map(|p| p.fleet_id).collect();
+        assert_eq!(left, ["fleet-cccc"]);
+        assert_eq!(forgotten_by(&a), vec![note.clone()]);
+
+        pair_with("fleet-bbbb", "m3-max", 3_000);
+        assert!(
+            forgotten_by(&a).is_empty(),
+            "paired again, and still noted as forgotten"
+        );
+
+        let max = peers(&a)
+            .into_iter()
+            .find(|p| p.fleet_id == "fleet-bbbb")
+            .unwrap();
+        was_forgotten_by(&a, &max, 4_000).unwrap().unwrap();
+        assert_eq!(
+            dismiss(&a, "fleet-bbbb").unwrap().map(|n| n.at),
+            Some(4_000)
+        );
+        assert!(
+            forgotten_by(&a).is_empty(),
+            "a dismissed note is still there"
+        );
+        assert_eq!(dismiss(&a, "fleet-bbbb").unwrap(), None);
     }
 
     /// **No secret is in a peer record or under a path a box is given.** The records are what a

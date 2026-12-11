@@ -411,6 +411,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
     // machine, on a listener of its own that serves none of the cockpit's routes.
     start_machine_port(skein::config::skein_home());
+    // Each paired machine's status, every ten seconds (SKEIN-1741), with or without a machine port
+    // of this machine's own: a machine that only joined still looks at the ones it joined.
+    start_machine_look(skein::config::skein_home());
     // The fleet's usage once an hour, and each box's own spend from it (SKEIN-1384).
     tokio::spawn(health::warm_usage());
     // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372): new ones fetched and tested
