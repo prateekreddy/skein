@@ -985,6 +985,9 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
     // Where nothing listens: `health_report` asks the warden, and a test asks no real one.
     pins.set("SKEIN_WARDEN", "127.0.0.1:1")
         .set(disk, figures)
+        // `health_report` asks `claude --help` for the model list on a thread of its own; a test
+        // spawns no real agent CLI, and this list is not what it is about.
+        .set("SKEIN_CLAUDE_BIN", "/bin/false")
         .unset("SKEIN_LS_CMD");
     let _crossing = skein::place::seam::doing_nothing();
     // The box's repo, so its boot record and its mod's signal are read from this store.
