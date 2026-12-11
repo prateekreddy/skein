@@ -60,6 +60,9 @@
 // - `idnSsoUrl` passing any address: "an address that is not on github.com is never a link".
 // - `saveView` forgetting the setting: "a reload comes back to the identities, and a repo's name
 //   there opens its page".
+// - `idnPairs` drawing no pair, and separately `gitgate::withdraw_pair` withdrawing every pair:
+//   "each standing grant for a pair of repos is listed, and Withdraw ends that one alone"
+//   (SKEIN-1702).
 //
 //   node tests/ui/next-identities.mjs
 import { chromium } from "playwright";
