@@ -66,7 +66,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Demo mode (`src/web/app/boot.js:1434`) | | c | B9 |
 | Phone key bar (`src/web/app/shell.html:60`, `src/web/app/box.js:804`) | | c | B9, I11 |
 | Beep (`src/web/app/box.js:851`) | | c | B "Alerts" |
-| Tab count in the title (`src/web/app/box.js:827`) | | a | `src/web/next/inbox.js:48` |
+| Tab count in the title (`src/web/app/box.js:827`) | | a | `src/web/next/inbox.js:53` |
 | Desktop alerts button (`src/web/app/shell.html:34`) | | d | Q1 |
 | Voice button and push-to-talk (`src/web/app/shell.html:35`, `voice.js`) | | c | B8 |
 | Away digest (`src/web/app/panels.js:111`) | `/api/away`, `/api/away/seen` | c | B3, H7 |

@@ -2812,7 +2812,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "// doubles the window. Its search (`/transcript/search`) is not carried yet."
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/inbox.js:48"]
+["src/web/next/inbox.js:53"]
 line = "document.title = n ? `(${n}) skein` : \"skein\";"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
