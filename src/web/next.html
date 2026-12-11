@@ -922,6 +922,7 @@ const NX = {
   boxes: [],          // /api/boxes
   repos: [],          // /api/repos ids, so a repo with no box still has its line
   archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
+  archivedNotes: {},  // what the rail says after each archived one's name: moved, moving, archived (SKEIN-1778)
   queue: [],          // /api/queue's `waiting` rows
   queueAt: 0,         // when they arrived, so their ages keep advancing
   health: null,       // /api/health, for the logins the Inbox lists (inbox.js, cockpit/src/login.mjs)
@@ -1198,7 +1199,7 @@ function renderRail() {
       + `<span class="chev">${shut ? "▸" : "▾"}</span><span class="rn">Archived repos</span>`
       + `<span class="rc">${tree.archived.length}</span></button>`;
     if (!shut) html += tree.archived.map(id => `<button type="button" class="rbox" data-arepo="${esc(id)}">`
-      + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">archived</span></button>`).join("");
+      + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">${esc(NX.archivedNotes[id] || "archived")}</span></button>`).join("");
   }
   if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   railBody.innerHTML = html;
@@ -7156,6 +7157,7 @@ async function loadRepos() {
     if (Array.isArray(repos)) {
       NX.repos = repos.map(r => r.id).filter(Boolean);
       NX.archived = repos.filter(r => r.archived).map(r => r.id);
+      NX.archivedNotes = Object.fromEntries(repos.filter(r => r.archived).map(r => [r.id, repoRailNote(r)]));
       NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
       renderRail();
       // The walk's repo step reads these, so an add from the dialog ticks it (firstrun.js).

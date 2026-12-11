@@ -261,3 +261,14 @@ export function repoMove(rec) {
     },
   };
 }
+
+// What the rail's line of archived repos says after a repo's name (SKEIN-1778): where a moved repo
+// went, from `repoMove`, as the design's "synapse · moved to mac-studio on 11 Dec"; "archived" for one
+// archived by hand.
+export function repoRailNote(rec) {
+  const mv = repoMove(rec);
+  if (!mv) return "archived";
+  if (mv.kind === "arrival") return "waiting to start";
+  if (mv.kind === "moving") return `moving to ${mv.to}`;
+  return `moved to ${mv.to}${repoMoveDay(rec.moving.at)}`;
+}

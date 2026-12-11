@@ -44,7 +44,7 @@ function renderRail() {
       + `<span class="chev">${shut ? "▸" : "▾"}</span><span class="rn">Archived repos</span>`
       + `<span class="rc">${tree.archived.length}</span></button>`;
     if (!shut) html += tree.archived.map(id => `<button type="button" class="rbox" data-arepo="${esc(id)}">`
-      + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">archived</span></button>`).join("");
+      + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">${esc(NX.archivedNotes[id] || "archived")}</span></button>`).join("");
   }
   if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   railBody.innerHTML = html;
