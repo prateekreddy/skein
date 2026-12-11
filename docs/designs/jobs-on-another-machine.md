@@ -8,7 +8,8 @@ the owner's machines before the item that rests on it is built.
 
 On 2026-12-11 the owner took all five recommendations, with one refinement to the first: the
 other machine is reachable at an IP address, so pairing asks for an address (an IP or a name) and
-never relies on name lookup. The questions below now read as decided.
+never relies on name lookup. Then, the same day: a machine reachable only over SSH is supported
+too ("SSH as a second way to reach a machine", below). The questions below now read as decided.
 
 1. **The network between the machines.** Can skein assume the Macs reach each other by name, on
    one network or on Tailscale? skein encrypts on its own either way (below), so this is only
@@ -123,6 +124,18 @@ cockpit's port, its token and its page must stay out of reach of other machines.
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound
   traffic reaches another Mac on the network rather than only the internet. A spike on the two
   Macs answers both before anything is built.
+
+**SSH as a second way to reach a machine.** When the other Mac answers SSH but its machine port is
+not published, the pairing records "through SSH" with a host, user and port. The warden, on this
+Mac, keeps an `ssh -N -L` tunnel open from a loopback port to the peer's machine port on the
+peer's own loopback, using this Mac's own SSH keys and known_hosts: the key never enters the
+sandbox, and no box reaches the tunnel (it is the warden's, on the host). Everything inside it is
+unchanged: TLS with the pinned certificate and the pair secret, so SSH is only the road, never the
+trust. The far Mac then needs no port opened beyond loopback, only SSH (Remote Login). This is
+machine-to-machine only; skein still speaks only HTTPS to git hosts
+(`docs/decisions/https-only.md`). A tunnel that drops is reopened by the warden, and until it is
+the peer reads "not heard from since". **[U]**: that the sandbox reaches a loopback port the warden
+opens on the host, checked by build item 1.
 
 Each machine asks each peer for its status every 10 s (a chosen figure, not a measured one): fleet
 id, protocol version, architecture, cores, cores free, the two switches, and whether it is in
