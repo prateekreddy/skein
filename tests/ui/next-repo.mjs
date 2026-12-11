@@ -52,6 +52,11 @@
 // - repo.js sending `identity_reads_only: false` whatever is picked: "its page gives it a GitHub
 //   identity in full, for reading only, or none, and the server records each" (the server's record
 //   never reads as reading only).
+// - repo-arrival.js's `repoGithubIdentityRow` drawing the read-only row whatever the record
+//   (`ask` forced to null): "a repo moved here is asked its identity and offered the connection
+//   for its gateway, and the server records each" ("no identity pick on its page"); its
+//   `[data-tracker-use]` click saving nothing: the same check (the server's record keeps no
+//   connection and its gateway).
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
 // "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
 // under cockpit/test/addrepo.test.mjs only.
