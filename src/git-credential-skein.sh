@@ -126,12 +126,12 @@ if [ ! -s "${SKEIN_GIT_TOKENS}/${owner}%2F${name}" ] && [ -r "${SKEIN_GIT_TOKENS
   why="$(head -n 1 "${SKEIN_GIT_TOKENS}/why/${owner}%2F${name}" 2>/dev/null)"
 fi
 if [ -n "$why" ]; then
-  printf 'skein: this box was granted write access to %s/%s, but skein has no token to give it: %s. Asking for access again will not help; ask the person to store a token for %s/%s in the cockpit, under Settings → GitHub & keys → Write tokens.\n' \
+  printf 'skein: this box was granted write access to %s/%s, but skein has no token to give it: %s. Asking for access again will not help; ask the person to tick %s/%s on a token of the identity this box acts as, or add one, in the cockpit under Settings → GitHub identities.\n' \
     "$owner" "$name" "$why" "$owner" "$name" >&2
 fi
 if [ -z "$token" ]; then
   [ -n "$why" ] && exit 0
-  printf 'skein: this box has no GitHub token for %s/%s, so git cannot sign in to it. To reach it, ask the person to add %s/%s as a repo in the cockpit, share a write token with it from its card, or store a read-only token under Settings → GitHub & keys.\n' \
+  printf 'skein: this box has no GitHub token for %s/%s, so git cannot sign in to it. To reach it, ask the person to add %s/%s as a repo in the cockpit, or to tick it on a token of the identity this box acts as, under Settings → GitHub identities.\n' \
     "$owner" "$name" "$owner" "$name" >&2
   exit 0
 fi

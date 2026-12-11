@@ -478,6 +478,100 @@ function noteFor(b, group) {
   return VERB[b.blocked_kind] || (b.pause === "proceed" ? "wants to continue" : "needs you");
 }
 
+// ── arrival.mjs ──
+// A repo's GitHub identity and its tracker, asked on its page when skein could not settle them
+// itself (SKEIN-1751, `docs/designs/move-a-repo.md` "On the target"). A repo moved here from another
+// machine is given the one identity here that reaches it and the connection here for the gateway it
+// was tracked at (`gitgate::identity_on_arrival`, `volume::repo::row_for_here`); otherwise its record
+// keeps the question, and these say what the page asks.
+
+// The identity a repo on GitHub with none is asked to pick, from its record as `GET /api/repos`
+// gives it and `ids`, `GET /api/fleet/git-grants`'s `identities`. `null` for a repo that has one, or
+// that lives only on this machine (whose page has its own row, `repoLocalIdentity`). Otherwise
+// `{ says, choices }`: the record's own sentence (`Repo::identity_note`), and the identities to pick
+// from, those that each reach it first when skein found more than one (`identity_candidates`).
+function repoIdentityAsk(rec, ids) {
+  if (!rec || rec.machine_only || rec.identity) return null;
+  const all = (ids || []).map(i => ({ id: i.id, label: (i.name || "").trim() || i.id }));
+  const reach = rec.identity_candidates || [];
+  const choices = reach.length > 1
+    ? [...all.filter(c => reach.includes(c.id)), ...all.filter(c => !reach.includes(c.id))]
+    : all;
+  const says = (rec.identity_note || "").trim()
+    || `No identity acts for ${rec.id}, so its boxes cannot push. Pick one.`;
+  return {
+    says,
+    choices,
+    none: !all.length ? "You have no GitHub identity yet. Add one under Settings → GitHub identities." : "",
+  };
+}
+
+// The tracker a repo moved here was tracked with on the machine it left, when no connection here
+// was for that gateway at the import (`Repo::tracker_gateway`), and `connections`, `GET /api/sync`'s.
+// `null` once it has a connection or kept no gateway. Otherwise `{ says, use }`: `use` is a
+// connection added here since, for the same gateway, to choose with one press; with none, `says`
+// sends the owner to add one.
+function repoTrackerOffer(rec, connections) {
+  if (!rec || rec.sync_connection || !rec.tracker_gateway) return null;
+  const gateway = rec.tracker_gateway;
+  const bare = u => String(u || "").replace(/\/+$/, "");
+  const c = (connections || []).find(x => bare(x.gateway_url) === bare(gateway));
+  if (c) {
+    const name = c.label || c.id;
+    return {
+      says: `On the machine it came from, its work was tracked at ${gateway}. ${name} here is for the same gateway.`,
+      use: { id: c.id, button: `Use ${name}` },
+    };
+  }
+  return {
+    says: `On the machine it came from, its work was tracked at ${gateway}, and no connection here is for that gateway, so its boxes claim no work. Connect one under Settings → Work tracking.`,
+    use: null,
+  };
+}
+
+// ── attach.mjs ──
+// Attaching files to a box's agent at /next (SKEIN-1721): the words and the handover, as leaf
+// functions. The uploading and the terminal are src/web/next/box-attach.js.
+
+// Where a slow attach's time actually went, as a clause to hang off what the page says. Empty when
+// it was quick (under `slowMs`), because a number nobody was waiting on is noise.
+//
+// `waited` is the browser's clock, from just before the request to the parsed reply, which counts
+// time the request spent queued in the browser before it was sent; `served` is the server's own
+// (`ms.total` on the upload's answer), which starts when its handler does. Only the gap between
+// them says which end held it (SKEIN-269). `served < 0` means the server sent no clock at all, and
+// then the honest thing is to report the wait and claim nothing about where it went.
+function attachWaitWord(waited, served, slowMs) {
+  if (!(waited >= slowMs)) return "";
+  const s = n => (n / 1000).toFixed(1) + "s";
+  if (!(served >= 0)) return ` — ${s(waited)}, and this skein does not say where it went`;
+  return served * 2 < waited
+    ? ` — ${s(waited)}, of which the box took ${s(served)}: the rest went before the request left this browser`
+    : ` — ${s(waited)}, and ${s(served)} of it was the box`;
+}
+
+// What is handed to the terminal for the in-box `paths` the server returned for one drop. Each
+// attached folder collapses to its directory, since one path beats three hundred and the agent can
+// list it itself; loose files are named one by one. Derived from the server's paths (it sanitises
+// names), never the local ones, so what is handed over is exactly what exists in the box.
+//
+// `text` is the paths, space-separated; `paste` is what the terminal is sent: a bracketed paste,
+// because Claude Code only recognises an image path that arrives as a paste (that is what makes it
+// an inline [Image #N]) and Codex reads it as a file reference, then the separating space as a
+// keystroke AFTER the closing marker, since inside the paste it would be part of the path. Never a
+// newline: an attach does not decide the reader has finished typing.
+function attachHandover(paths) {
+  const list = (paths || []).filter(Boolean);
+  const dir = list.length ? list[0].split("/").slice(0, 3).join("/") : "";
+  const dirs = new Set(), loose = [];
+  for (const p of list) {
+    const rest = dir && p.startsWith(dir + "/") ? p.slice(dir.length + 1) : "";
+    if (rest.includes("/")) dirs.add(dir + "/" + rest.split("/")[0]); else loose.push(p);
+  }
+  const text = [...dirs, ...loose].join(" ");
+  return { text, paste: text ? `\x1b[200~${text}\x1b[201~ ` : "" };
+}
+
 // ── away.mjs ──
 // What the away digest lists, from the server's journal of state changes (`GET /api/away`).
 //
@@ -743,7 +837,12 @@ function boxSettingRows(cur, connections = []) {
     key: "privileged", label: "skein developer box", when: BOX_SETTING_WHEN.privileged, kind: "switch",
     value: !!c.privileged,
     hint: c.privileged
-      ? "For developing and debugging skein itself: it reads every other box's credentials and conversations."
+      // Every grant, named where the switch is (SKEIN-1763), as the old page's switch named them.
+      // The mount cover is the one a person cannot discover by using the box: it is what keeps
+      // other boxes' folders and the fleet agent's token out of an ordinary box.
+      ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
+        + "acts at fleet scope, holds the fleet agent token, and the mount cover is off for it, so nothing "
+        + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
       : "Off: the box sees only its own repo's files.",
   });
   rows.push({ key: "agent", label: "Agent", when: BOX_SETTING_WHEN.agent, kind: "fact", value: c.agent || "claude" });
@@ -882,6 +981,90 @@ function savedSays(file, branches) {
 function destroyNotice(name, answer) {
   const warning = answer && typeof answer.warning === "string" ? answer.warning.trim() : "";
   return warning ? `${name} is deleted, but ${warning}` : "";
+}
+
+// ---------- Restart (SKEIN-1720) ----------
+//
+// **One Restart, and skein chooses** (SKEIN-1326, the owner's call), as on the old page. Restarting
+// the agent alone leaves the box in the namespace it was born with (its mounts, its isolation, where
+// `~/shared` points), and those are built only when the whole box starts. So a box whose row reads
+// `cover: "older"` (started before a decision skein would now make differently; `stale` says which,
+// `fleet::why_cover_is_stale`'s keys) is restarted whole, through `POST /api/boxes/<name>/restart`,
+// which is `skein restart`'s own path. Every other box gets `POST …/restart-agent`, which leaves a
+// dev server somebody left running alone.
+//
+// Restart ends the agent's process mid-turn, so an agent-only restart asks first only when the box
+// is working: an idle one has no turn to interrupt, and a question in front of the cheap case
+// teaches people to click through the expensive one (SKEIN-1262). The whole-box one always asks,
+// because it stops everything in the box, and says why it is the one on offer.
+
+// What each `stale` key means to the person it happened to. A key with no words here reads as the
+// last update, which is what every one of them is in the end.
+const BOX_RESTART_REASONS = {
+  launcher: "the last update",
+  scope: "its GitHub access was changed",
+  workshop: "its skein developer box setting was changed",
+  exposure: "its repository was added or removed",
+  telemetry: "the telemetry setting was changed",
+  "agent-cli": "a new agent CLI version was rolled out",
+  "rust-toolchain": "a new Rust toolchain was rolled out",
+  // Not a `stale` key: a box at Claude Code's sign-in screen once the fleet holds a working login
+  // (`loginRestarts`, cockpit/src/login.mjs). The launcher hands a box the fleet's login, and marks
+  // its onboarding done, only as the box starts (`box-session.sh`), so the agent alone restarted
+  // would open on the same screen (SKEIN-1760).
+  login: "the fleet held a working Claude login",
+};
+
+const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
+
+// What pressing Restart on `box` (an `/api/boxes` row) does, or null for no box. Each answer is
+//   can       whether there is anything running to restart (a stopped box, a start under way or a
+//             failed one has none; starting a box is not a restart);
+//   whole     the whole box (true) or the agent alone;
+//   ask       whether the page asks before sending;
+//   path      the route under `/api/boxes/<name>/`;  body   what it is sent (null for none);
+//   question, says, button   the confirmation's heading, what it costs, and the button that does it;
+//   title     the Restart button's tooltip;
+//   doing, done, failed      what the page says while it runs, after, and before a refusal's reason.
+// `also` is what else only the box's start would pick up, as `BOX_RESTART_REASONS` keys, known to
+// the caller rather than to the row: `login` for a box at the sign-in screen. Any one of them makes
+// it the whole-box restart, said with the row's own reasons.
+function boxRestartPlan(box, groupOf, also = []) {
+  if (!box || !box.name) return null;
+  const state = box.state || "";
+  // `not-reporting` is a box that is up with an agent gone quiet, which a restart is for, though
+  // the rail's groups file it under `stale`.
+  const can = state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale");
+  const name = box.name;
+  const label = boxAgentWord(box.agent);
+  const extra = (Array.isArray(also) ? also : []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+  if (box.cover === "older" || extra.length) {
+    const stale = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+    const older = box.cover !== "older" ? [] : stale.length ? stale : [BOX_RESTART_REASONS.launcher];
+    const reasons = [...new Set([...older, ...extra])];
+    const before = reasons.join(" and before ");
+    return {
+      can, whole: true, ask: true, path: "restart", body: null,
+      question: `Restart ${name}?`,
+      says: `This box started before ${before}, so restarting ${label} alone won't pick `
+        + `${reasons.length > 1 ? "them" : "it"} up. Restarting the box stops everything running in it `
+        + `(${label}, its shell and anything left running in the background) and starts it again. `
+        + "Its files and conversation stay.",
+      button: "Restart box",
+      title: `Restart the whole box: it started before ${before}, so restarting ${label} alone would not pick that up`,
+      doing: `Restarting ${name}…`, done: `${name} restarted.`, failed: `${name} not restarted`,
+    };
+  }
+  return {
+    can, whole: false, ask: groupOf(state) === "working", path: "restart-agent", body: { runtime: box.agent || "claude" },
+    question: `Restart ${label} in ${name}?`,
+    says: "Restart cuts off what the agent is doing right now. Its conversation and the files it wrote "
+      + "stay, and it picks up where it left off.",
+    button: "Restart",
+    title: `Restart ${label}: it picks up its conversation where it left off`,
+    doing: `Restarting ${label} in ${name}…`, done: `${label === "the agent" ? "The agent" : label} restarted in ${name}.`,
+    failed: `${label === "the agent" ? "The agent" : label} not restarted in ${name}`,
+  };
 }
 
 // ── decisions.mjs ──
@@ -1156,6 +1339,196 @@ function boardRows(all, rawFilter, foreign) {
     .filter(b => (wantsManaged(q) ? !!b.managed : true));
   const text = withoutManagedTerm(withoutForeignTerm(q));
   return text ? eligible.filter(b => matchesFilter(b, text)) : eligible;
+}
+
+// ── firstrun.mjs ──
+// First run at /next (SKEIN-1606, plan 2.9, screen 9): six steps, each ticked from what the
+// server already reports, so leaving and coming back carries on from where it was. Pure: the page
+// (src/web/next/firstrun.js) asks the routes and draws what these say.
+//
+// The steps and what ticks each one:
+//   1 machine   `GET /api/fleet/machine`'s `name`: this machine has been given one (SKEIN-1714).
+//               First because it is about the machine, not GitHub, and asks one word; the name is
+//               what another machine's take-over page calls this one, and the Mac's own name is
+//               not visible from inside the sandbox, so only the person can say it.
+//   2 sign-in   `GET /api/health`'s `logins`: an agent signed in once, for the whole fleet.
+//   3 identity  `GET /api/fleet/git-grants`'s `identities`: one exists.
+//   4 access    some identity holds a write token, or one holds the GitHub App and the App is
+//               installed on at least one account (`GET /api/github/repos?identity=`'s
+//               `app_installed_on`, which counts an installation given no repository yet), or the
+//               owner chose reading only on this page.
+//   5 repo      `GET /api/repos`: one that is not archived.
+//   6 box       `GET /api/boxes`: one skein made.
+//
+// The warden is not a step and is never asked about (docs/decisions/warden-or-prompt.md): with
+// none, skein shows the person the command instead, so a fleet without one is ready.
+
+const FIRST_RUN_STEPS = [
+  { key: "machine", title: "This machine" },
+  { key: "signin", title: "Sign in" },
+  { key: "identity", title: "GitHub identity" },
+  { key: "access", title: "GitHub App or token" },
+  { key: "repo", title: "First repo" },
+  { key: "box", title: "First box" },
+];
+
+// How often the open GitHub step asks whether the App has been installed, in milliseconds. Each
+// ask is a round trip to GitHub per installation, so it is asked only while that step is open.
+const FIRST_RUN_POLL_MS = 4000;
+
+const holdsApp = i => (i.credentials || []).some(c => c.kind === "app");
+
+// The identity the walk's actions are about ("Use it for", "Add a token to", and whose listing
+// says where the App is installed): the one holding the App when one does, else the first.
+// Whether the GitHub step is done is read from every identity, not only this one.
+function firstRunIdentity(grants) {
+  const ids = (grants && grants.identities) || [];
+  return ids.find(holdsApp) || ids[0] || null;
+}
+
+// The accounts the App is installed on, from a listing of an identity holding it: every
+// installation GitHub has, one given no repository yet included. Its repository list is not read
+// for this, because such an installation lists nothing there.
+function firstRunInstalledOn(listing) {
+  const out = [];
+  for (const owner of (listing && listing.app_installed_on) || []) {
+    if (owner && !out.includes(owner)) out.push(owner);
+  }
+  return out;
+}
+
+// What is wrong with a machine name, or "" when it can be kept. The same rule as the server's
+// (`fence::machine_name_problem`), asked first so the refusal is said without a round trip.
+function firstRunMachineProblem(name) {
+  const n = String(name || "").trim();
+  if (!n) return "Give this machine a name, such as mac-studio.";
+  if (n.length > 63) return "A machine name is at most 63 characters.";
+  if (!/^[A-Za-z0-9._-]+$/.test(n)) return "Use letters, digits, '.', '-' and '_' in a machine name, with no spaces: mac-studio, not Mac Studio.";
+  return "";
+}
+
+// The GitHub step's own state, for the page to draw. `kind` is one of:
+//   token    done: the identity holds a write token.
+//   app      done: the App is installed on `owners`.
+//   skipped  done: reading only, chosen on this page.
+//   waiting  the identity holds the App and it can mint, but no installation has been seen: the
+//            page shows the install link (`install`, the App's own install page, or "" while the
+//            server does not know the App's name) and asks again until one is.
+//   broken   the identity holds the App and it cannot mint (`problem` says why).
+//   offer    the App is set up on this machine and not under this identity yet.
+//   none     no App is set up on this machine; setting one up is done on Settings → GitHub identities.
+//
+// Every identity is read: a write token under any of them is done, and so is the App under any of
+// them once it is installed somewhere.
+function firstRunAccess(grants, listing, skipped) {
+  const ids = (grants && grants.identities) || [];
+  for (const i of ids) {
+    const token = (i.credentials || []).find(c => c.kind !== "app" && !c.reads_only);
+    if (!token) continue;
+    const detail = ((grants && grants.credentials) || []).find(c => c.id === token.id);
+    return { kind: "token", done: true, label: (detail && detail.label) || token.id, identity: (i.name || "").trim() || i.id };
+  }
+  const holds = ids.some(holdsApp);
+  const owners = holds ? firstRunInstalledOn(listing) : [];
+  if (owners.length) return { kind: "app", done: true, owners };
+  if (skipped) return { kind: "skipped", done: true };
+  const appId = String((grants && grants.app_id) || "").trim();
+  if (holds && grants && grants.app_ready) return { kind: "waiting", done: false, appId, install: firstRunInstallUrl(grants.app_install_url) };
+  if (holds) return { kind: "broken", done: false, appId, problem: (grants && grants.app_problem) || "" };
+  if (appId && grants && grants.app_ready) return { kind: "offer", done: false, appId };
+  return { kind: "none", done: false, appId };
+}
+
+// `git-grants`' `app_install_url` when it is a GitHub App's own install page, else "" (SKEIN-1709).
+// The page draws it as a link, so it is checked rather than trusted; the App's own page installs
+// it on whichever account owns it, which the owner's list of their Apps does not for an App an
+// organisation owns.
+function firstRunInstallUrl(url) {
+  const u = String(url || "");
+  return /^https:\/\/github\.com\/apps\/[A-Za-z0-9_-]{1,100}\/installations\/new$/.test(u) ? u : "";
+}
+
+// The steps, each `done`, `now` (the first one not done) or `todo`, with the line it shows.
+// `state` is what the page has read: `{ machine, health, grants, listing, repos, boxes, skipped }`,
+// any of which may still be missing; a step whose answer has not arrived is not done.
+function firstRunSteps(state) {
+  const s = state || {};
+  const logins = (s.health && s.health.logins) || [];
+  const identity = firstRunIdentity(s.grants);
+  const access = firstRunAccess(s.grants, s.listing, s.skipped);
+  const repos = (s.repos || []).filter(r => r && !r.archived);
+  const boxes = (s.boxes || []).filter(b => b && !b.foreign);
+  const named = identity ? ((identity.name || "").trim() || identity.id) : "";
+  const machine = String((s.machine && s.machine.name) || "");
+  const done = {
+    machine: !!machine,
+    signin: logins.length > 0,
+    identity: !!identity,
+    access: !!identity && access.done,
+    repo: repos.length > 0,
+    box: boxes.length > 0,
+  };
+  const note = {
+    machine: done.machine
+      ? `Called ${machine}. If another machine is ever asked to take this fleet over, it is told this name.`
+      : "A name for this Mac, such as mac-studio. Another machine taking this fleet over is told it; the sandbox cannot see the Mac's own name.",
+    signin: done.signin
+      ? `Signed in (${logins.join(", ")}). Every box uses this login.`
+      : "Once for the whole fleet: every box inherits it, and without it each one waits at a sign-in prompt.",
+    identity: done.identity
+      ? `${named}${identity.commit_name ? `, committing as ${identity.commit_name}${identity.commit_email ? ` <${identity.commit_email}>` : ""}` : ""}. You can add more later.`
+      : "How boxes read and push, and who they commit as. You can add more later.",
+    access: !identity ? "Comes after the identity."
+      : access.kind === "token" ? `Boxes push with the token ${access.label}${access.identity !== named ? `, under ${access.identity}` : ""}.`
+      : access.kind === "app" ? `The GitHub App is installed on ${access.owners.join(", ")}.`
+      : access.kind === "skipped" ? "Reading only: boxes read public repos and cannot push until you add a token or the App."
+      : access.kind === "waiting" ? "Install the App on GitHub. This step completes by itself when it is installed."
+      : "A GitHub App, a token, or reading only for now.",
+    repo: done.repo
+      ? `${repos.length} repo${repos.length === 1 ? "" : "s"}: ${repos.map(r => r.id).join(", ")}.`
+      : "Pick a repo. skein clones it into the sandbox.",
+    box: done.box
+      ? `${boxes.length} box${boxes.length === 1 ? "" : "es"}: ${boxes.map(b => b.name).join(", ")}.`
+      : "One agent with its own checkout and branch.",
+  };
+  let current = "";
+  const steps = FIRST_RUN_STEPS.map((step, i) => {
+    let at = done[step.key] ? "done" : current ? "todo" : "now";
+    if (at === "now") current = step.key;
+    return { ...step, n: i + 1, state: at, note: note[step.key] };
+  });
+  const left = steps.filter(x => x.state !== "done").length;
+  const all = steps.length;
+  return {
+    steps, current, access, identity,
+    left,
+    head: left ? `${all - left} of ${all} done. You can leave and come back; it carries on from where it was.`
+      : "All done.",
+  };
+}
+
+// Whether the open page should be asking about the App now: only while the GitHub step is the one
+// open and waits on an installation.
+function firstRunPolls(walk) {
+  return !!walk && walk.current === "access" && walk.access && walk.access.kind === "waiting";
+}
+
+// Whether a page just loaded should open on the walk rather than the Inbox: the fleet has been
+// read and skein has made no box in it.
+function firstRunOpens(boxes, boxesRead) {
+  return !!boxesRead && !(boxes || []).some(b => b && !b.foreign);
+}
+
+// The identity form's body for `POST /api/fleet/identities`, and what is wrong with it first.
+// "Commits as" is `Name <email>`, or empty for the fleet's own committer.
+function firstRunIdentityBody(name, commitsAs) {
+  const n = String(name || "").trim();
+  if (!n) return { problem: "Give the identity a name, so you can tell it from any you add later." };
+  const c = String(commitsAs || "").trim();
+  if (!c) return { body: { name: n } };
+  const m = /^(.*?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(c);
+  if (!m || !m[1].trim()) return { problem: "Write who it commits as like this: Your Name <you@example.com>, or leave it empty." };
+  return { body: { name: n, commit_name: m[1].trim(), commit_email: m[2] } };
 }
 
 // ── fleet.mjs ──
@@ -1439,6 +1812,374 @@ function fleetSandbox(view) {
   return null;
 }
 
+// ── fleetset.mjs ──
+// Settings → Fleet at /next (SKEIN-1729): what this sandbox has, what the next one is made with and
+// the host line that makes it, and the settings every box shares, which the owner kept (the swap's
+// Q3, 2026-12-11): per-box memory ceilings and applying them to running boxes, the default disk
+// share, the two day counts, the browser store budget, skein in every agent's session, and Claude
+// Code's telemetry plugin, which is a fleet setting with nowhere else to be turned on (SKEIN-1784).
+//
+// Leaf functions only, like every module here. The page part (`src/web/next/fleetset.js`) asks the
+// routes and draws; what each row says, what saving one sends and what is said after is here.
+//
+// Every field is a key of `config::Config`, read from `GET /api/settings` and saved through
+// `POST /api/settings`, which merges what it is sent onto what is stored. So a row's save sends its
+// own key and nothing else (CONTRIBUTING rule 4): a field this page does not draw is never sent
+// back, and two tabs saving two fields do not undo each other.
+
+// Claude Code's built-in telemetry plugin in every box (`Config::anthropic_telemetry`, SKEIN-1784).
+// The launcher reads it at each box start as `SKEIN_BOX_TELEMETRY` and writes it into the box's own
+// `~/.claude/settings.json`; a running box keeps what it was born with, and the board's cover check
+// names this setting as its Restart's reason (`BOX_RESTART_REASONS.telemetry`, boxview.mjs). Off,
+// `"telemetry@builtin": false` is added only where the box's file names no value for it, and on,
+// only skein's `false` is taken out, so a value somebody wrote there stays (`box-session.sh`).
+const FLEETSET_TELEMETRY_ROW = {
+  key: "anthropic_telemetry", group: "agents", kind: "switch", label: "Claude Code's telemetry plugin",
+  when: "From each box's next start. A running box keeps what it started with, and its Restart says why.",
+  hint: "On, Claude Code may load its built-in telemetry plugin, which sends Anthropic the analytics other built-in plugins log. Off, skein turns that plugin off in every box. Either way Claude Code's own usage statistics still go to Anthropic, a box whose own Claude settings turn the plugin on keeps it on, and skein's own per-turn telemetry stays in the repo's store.",
+};
+const FLEETSET_TELEMETRY_SAVED = "Saved. Each box picks this up at its next start; the ones running now keep what they started with until they are restarted.";
+// The telemetry switch's after-save sentence when it changed, else "".
+function fleetTelemetrySaid(before, after) {
+  return !!before !== !!after ? FLEETSET_TELEMETRY_SAVED : "";
+}
+
+// The rows, in drawn order, by group. `kind` is "text" | "days" | "switch"; `blank` is what an
+// empty field saves as, where the server's own default is not what blank means.
+const FLEETSET_ROWS = [
+  // The two switches (docs/designs/jobs-on-another-machine.md, SKEIN-1739). This machine's only:
+  // other machines' rows come with pairing.
+  {
+    key: "holds_repos", group: "machine", kind: "switch", label: "Holds repos and boxes",
+    when: "Applies at once.",
+    hint: "Off, nothing can be put on this machine: adding a repo, creating a box and importing a repo are refused. It cannot be turned off while the machine holds a repo.",
+  },
+  {
+    key: "takes_jobs", group: "machine", kind: "switch", label: "Takes jobs from other machines",
+    when: "Applies at once. Jobs already running finish.",
+    hint: "On, a heavy job a paired machine sends may run here, after this machine's own. Paired machines do not send jobs yet, so nothing runs here from one.",
+  },
+  {
+    key: "fleet_memory", group: "next", kind: "text", label: "Memory",
+    placeholder: "26g",
+    when: "When the sandbox is next made.",
+    hint: "Box ceilings are shares of what the sandbox has, so this reaches them only once a sandbox is made at it.",
+  },
+  {
+    key: "fleet_cpus", group: "next", kind: "text", label: "CPUs",
+    placeholder: "all but one",
+    when: "When the sandbox is next made.",
+    hint: "Blank leaves the host one core, so the machine keeps answering while the fleet compiles.",
+  },
+  {
+    key: "fleet_disk", group: "next", kind: "text", label: "Disk",
+    placeholder: "20g",
+    when: "When the sandbox is next made.",
+    hint: "One filesystem every box shares.",
+  },
+  {
+    key: "fleet_one_disk", group: "next", kind: "switch", label: "Docker shares the fleet disk",
+    when: "When the sandbox is next made.",
+    hint: "On, Docker keeps its data beside the boxes and Disk sizes both. Off, Docker has a disk of its own, and a runaway docker build cannot fill the boxes'.",
+  },
+  {
+    key: "box_memory_max", group: "boxes", kind: "text", label: "Per-box memory cap",
+    placeholder: "70% of the boxes' share",
+    when: "For a box's next start; Apply to running boxes changes the running ones now.",
+    hint: "The most one box may use (memory.max). Past it, that box's process is killed, not another box's.",
+  },
+  {
+    key: "box_memory_high", group: "boxes", kind: "text", label: "Per-box throttle",
+    placeholder: "55% of the boxes' share",
+    when: "For a box's next start; Apply to running boxes changes the running ones now.",
+    hint: "Where the kernel slows a box down instead (memory.high). Keep it below the cap.",
+  },
+  {
+    key: "box_disk_max", group: "boxes", kind: "text", label: "Per-box disk share",
+    placeholder: "10g",
+    when: "Applies at once.",
+    hint: "How much of the shared disk a box may hold before it is asked to clear some. Measured, not enforced. A box can be given its own in its settings.",
+  },
+  {
+    key: "stale_build_days", group: "boxes", kind: "days", label: "Offer old build output after",
+    placeholder: "5",
+    when: "From skein's next look at the disk.",
+    hint: "Days a compiler artefact may go untouched before a full disk offers it. 0 turns this off.",
+  },
+  {
+    key: "unused_tool_days", group: "boxes", kind: "days", label: "List unused tool versions after",
+    placeholder: "30",
+    when: "From skein's next look at the disk.",
+    hint: "Days a tool version in a repo's tools area may go unrun before it is listed for removal. 0 turns this off.",
+  },
+  {
+    key: "browser_store_budget", group: "browsers", kind: "text", label: "Browser store budget",
+    placeholder: "6g", blank: "6g",
+    when: "For the next browser request.",
+    hint: "The most the fleet's shared Playwright browsers may take. Lowering it removes nothing.",
+  },
+  {
+    key: "browser_fill_cap", group: "browsers", kind: "text", label: "Largest browser fetch",
+    placeholder: "2g", blank: "2g",
+    when: "For the next browser request.",
+    hint: "The most one browser request may add: at least 512m, and no more than the budget.",
+  },
+  {
+    key: "box_plugin", group: "agents", kind: "switch", label: "skein in every agent's session",
+    when: "From each box's next session. A running agent keeps what it started with.",
+    // The words the owner approved for this switch on SKEIN-1057, as the current page has them.
+    hint: "Lets skein hold one command when a box is short of disk, memory or processes, and gives agents skein's own tools: their box's resources and largest processes, asking you a question, and requesting a package or a repo write. Off, agents get neither.",
+  },
+  FLEETSET_TELEMETRY_ROW,
+];
+
+const FLEETSET_GROUPS = [
+  { key: "machine", title: "This machine", sub: "" },
+  { key: "next", title: "The next sandbox", sub: "What the sandbox is made with. The one running now keeps its size until it is made again." },
+  { key: "boxes", title: "Every box", sub: "Shared by every box, unless a box has its own." },
+  { key: "browsers", title: "Shared browsers", sub: "" },
+  { key: "agents", title: "Agents", sub: "" },
+];
+
+// A switch whose server default is on: a payload without the key reads as on.
+const FLEETSET_DEFAULT_ON = ["box_plugin", "holds_repos"];
+
+// The rows with the stored values of `settings` (`GET /api/settings`). A day count of 0 is shown
+// as 0, since it is the setting that turns the offer off, not a blank.
+function fleetSetRows(settings) {
+  const s = settings || {};
+  return FLEETSET_ROWS.map(r => {
+    let value;
+    if (r.kind === "switch") value = FLEETSET_DEFAULT_ON.includes(r.key) ? s[r.key] !== false : !!s[r.key];
+    else if (r.kind === "days") value = s[r.key] == null ? "" : String(s[r.key]);
+    else value = s[r.key] == null ? "" : String(s[r.key]);
+    return { ...r, value };
+  });
+}
+
+// What saving row `key` with `raw` (the field's text, or a switch's boolean) sends to
+// `POST /api/settings`, as `{ body }`, or `{ error }` in words when it cannot be sent. One key.
+function fleetSetWrite(key, raw) {
+  const r = FLEETSET_ROWS.find(x => x.key === key);
+  if (!r) return { error: "This is not a fleet setting." };
+  if (r.kind === "switch") return { body: { [key]: !!raw } };
+  const text = String(raw == null ? "" : raw).trim();
+  if (r.kind === "days") {
+    if (text === "") return { body: { [key]: 0 } };
+    if (!/^\d+$/.test(text)) return { error: "A whole number of days, or 0 to turn it off." };
+    return { body: { [key]: parseInt(text, 10) } };
+  }
+  return { body: { [key]: text === "" && r.blank ? r.blank : text } };
+}
+
+// What is said under a row once it saved: `before` and `after` are the stored values either side.
+// The box plugin's own sentence is said only when it changed, as on the current page (SKEIN-1057).
+const FLEETSET_PLUGIN_SAVED = "Saved. Boxes pick this up at their next session; the ones running now keep what they started with.";
+function fleetSetSaid(key, before, after) {
+  if (key === "box_plugin" && (before !== false) !== (after !== false)) return FLEETSET_PLUGIN_SAVED;
+  if (key === "anthropic_telemetry" && fleetTelemetrySaid(before, after)) return fleetTelemetrySaid(before, after);
+  if (before === after) return "Saved. Nothing changed.";
+  return "Saved.";
+}
+
+// What the shared browser store holds now, from `GET /api/fleet/browsers` (`StoreView`: `bytes`,
+// `budget`, `fill_cap`, `entries`, `limits_problem`), or "" before it answers. `fmt` formats bytes.
+function fleetBrowserUse(v, fmt) {
+  if (!v || typeof v.bytes !== "number") return "";
+  const n = Array.isArray(v.entries) ? v.entries.length : 0;
+  let said = `The store holds ${fmt(v.bytes)} of ${fmt(v.budget)} now, in ${n} browser${n === 1 ? "" : "s"}.`;
+  if (v.bytes + (v.fill_cap || 0) > v.budget) said += " New browser requests wait until there is room for one more fetch.";
+  if (v.limits_problem) said += ` ${v.limits_problem}`;
+  return said;
+}
+
+// What "Apply to running boxes" says, from `POST /api/fleet/limits` (`{ failed: [box] }`).
+function fleetLimitsApplied(res) {
+  const failed = (res && Array.isArray(res.failed) ? res.failed : []).filter(x => typeof x === "string");
+  if (!failed.length) return { said: "Applied to every running box.", tone: "ok" };
+  return {
+    said: `Applied. ${failed.join(", ")} ${failed.length === 1 ? "has" : "have"} no memory group and ${failed.length === 1 ? "was" : "were"} left as ${failed.length === 1 ? "it is" : "they are"}.`,
+    tone: "warn",
+  };
+}
+
+// The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
+// which carries the `sbx` lines to run on the host, shown as it is so what somebody is told to type
+// and what skein would have run cannot drift; `why` is why sbx could not be asked about the
+// sandbox. Each is "" when the plan has none.
+function fleetHostLine(plan) {
+  const p = plan || {};
+  return {
+    line: typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "",
+    why: typeof p.why === "string" ? p.why : "",
+  };
+}
+
+// The line under "This machine", from `GET /api/machine/status` (`machine::Status`): the name the
+// take-over page calls it by, or "" before it answers.
+function fleetMachineSub(status) {
+  const name = status && typeof status.machine === "string" ? status.machine.trim() : "";
+  return name ? `${name}. Paired machines are listed below.` : "";
+}
+
+// What a refused save says, from the status and body `POST /api/settings` answered: the server's
+// sentence, and for Holds repos and boxes turned off over held repos (a 409 carrying
+// `{ error, repos }`), the repos, so the page can offer each one's page to move or remove it.
+function fleetSaveRefused(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  if (status === 409) {
+    try {
+      const v = JSON.parse(raw);
+      const repos = Array.isArray(v.repos) ? v.repos.filter(x => typeof x === "string") : [];
+      if (typeof v.error === "string" && v.error) return { said: `Not saved: ${v.error}`, repos };
+    } catch { /* not the switch's answer: said as it came */ }
+  }
+  return { said: `Not saved: ${raw || `the server answered ${status}`}`, repos: [] };
+}
+
+// One paired machine's line, from `GET /api/machine/peers` (`machine::pair::Peer`, SKEIN-1740): its
+// name, where this machine reaches it, and the day it paired. A machine that joined this one is
+// known by name until it says where it is reached, which it does by making a code of its own.
+function fleetPeerLine(peer, fmtDay) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "a machine";
+  const where = typeof p.address === "string" && p.address
+    ? p.address
+    : "its address is not known here yet";
+  const day = Number.isFinite(p.paired_at) && fmtDay ? `, paired ${fmtDay(p.paired_at)}` : "";
+  return `${name} · ${where}${day}`;
+}
+
+// What the page shows once `POST /api/machine/pair/offer` answers: the code, until when it is
+// good, what to type on the other machine, and a warning when this machine answers no other
+// machine yet, which is the one reason a right code would still not pair.
+function fleetPairOffered(answer, fmtTime) {
+  const a = answer || {};
+  const code = typeof a.code === "string" ? a.code : "";
+  const until = Number.isFinite(a.expires_at) && fmtTime ? fmtTime(a.expires_at) : "";
+  const address = typeof a.address === "string" ? a.address : "";
+  return {
+    code,
+    line: `Good for one pairing${until ? `, until ${until}` : ""}. On the other machine, open Fleet, `
+      + `Add a machine, Pair with another machine, and type ${address || "this machine's address"} and this code.`,
+    warn: a.answering_at
+      ? ""
+      : "This machine is not answering other machines yet, so the other one cannot reach it with this code.",
+  };
+}
+
+// What a refused pairing says, from the status and body either pairing route answered (`{ error }`).
+function fleetPairRefused(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  try {
+    const v = JSON.parse(raw);
+    if (v && typeof v.error === "string" && v.error) return `Not paired: ${v.error}`;
+  } catch { /* said as it came */ }
+  return `Not paired: ${raw || `the server answered ${status}`}`;
+}
+
+// What Forget on a paired machine's line says before it acts (SKEIN-1767, SKEIN-1777). The cost
+// first: this machine's record and pair secret for it go, and working together again is a new
+// pairing at both machines. Then the other side's half: it is told when it can be reached, and
+// forgets this one too; when it cannot, the pairing goes here all the same.
+function fleetForgetLines(peer) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
+  return {
+    ask: `Forget ${name}?`,
+    cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new code, at both machines.`,
+    other: `${name} is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.`,
+    go: `Forget ${name}`,
+  };
+}
+
+// What is said once `DELETE /api/machine/peers/:fleet_id` forgot a machine, from its answer's
+// `told` (`machine::pair::Told`: `{ told, why }`): whether the other machine was told, and when it
+// was not, what happens to its record of this one.
+function fleetForgetDone(peer, answer) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
+  const t = (answer && answer.told) || {};
+  const why = typeof t.why === "string" && t.why ? t.why.trim().replace(/\.$/, "") : "";
+  switch (t.told) {
+    case "yes": return `Forgot ${name}, and told it: it no longer lists this machine.`;
+    case "already": return `Forgot ${name}. It had already forgotten this machine.`;
+    case "no_address": return `Forgot ${name}. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.`;
+    default: return `Forgot ${name}, but it could not be told${why ? ` (${why})` : ""}. It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.`;
+  }
+}
+
+// The peers answer, `GET /api/machine/peers`: `{ peers, forgotten_by, fresh_for, protocol }`.
+// Anything else reads as no peers and no notes.
+function fleetPeersOf(answer) {
+  const a = answer && typeof answer === "object" && !Array.isArray(answer) ? answer : {};
+  return {
+    peers: Array.isArray(a.peers) ? a.peers : [],
+    forgottenBy: Array.isArray(a.forgotten_by) ? a.forgotten_by : [],
+    freshFor: Number.isFinite(a.fresh_for) ? a.fresh_for : 30,
+    protocol: Number.isFinite(a.protocol) ? a.protocol : null,
+  };
+}
+
+// How long ago, in the words the row uses: "12 s", "3 min", "2 h".
+function fleetAgo(secs) {
+  if (secs < 60) return `${secs} s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)} min`;
+  return `${Math.floor(secs / 3600)} h`;
+}
+
+// A paired machine's status with its age (SKEIN-1741), from its row's `heard` (`machine::look::Heard`
+// with `ago` worked out by the server): `{ line, why, fresh }`. Seen within `freshFor` seconds, its
+// status: architecture, cores and those free, and its switches. Heard from before but not since,
+// "not heard from since" the time it last was, never "dead": skein cannot tell a sleeping machine
+// from a lost one. A machine on another protocol is said to run a different skein, and its status
+// is not drawn. `why` is why the last look did not reach it, when one did not.
+function fleetPeerHeard(peer, fmtTime, freshFor = 30, protocol = null) {
+  const p = peer || {};
+  const h = p.heard || {};
+  const s = h.status || null;
+  const name = typeof p.name === "string" && p.name ? p.name : "It";
+  const why = typeof h.missed === "string" ? h.missed : "";
+  const known = typeof p.address === "string" && p.address;
+  if (!Number.isFinite(h.at) || !s) {
+    return {
+      line: known ? "Not heard from yet." : "Not heard from yet: this machine does not know where it is reached, so it is heard from when it asks this one.",
+      why, fresh: false,
+    };
+  }
+  const ago = Number.isFinite(h.ago) ? h.ago : Infinity;
+  if (ago > freshFor || why) {
+    return { line: `Not heard from since ${fmtTime ? fmtTime(h.at) : "its last answer"}.`, why, fresh: false };
+  }
+  if (protocol != null && s.protocol !== protocol) {
+    return { line: `Seen ${fleetAgo(ago)} ago. ${name} runs a different skein from this one, so nothing more is shown of it until both run the same.`, why: "", fresh: true };
+  }
+  const free = Number.isFinite(s.cores_free) ? `, ${s.cores_free} free` : ", free cores not known";
+  const parts = [`Seen ${fleetAgo(ago)} ago`, s.arch || "architecture not said", `${s.cores} cores${free}`,
+    s.takes_jobs ? "takes jobs" : "takes no jobs"];
+  if (s.holds_repos === false) parts.push("holds no repos");
+  return { line: parts.join(" · ") + ".", why: "", fresh: true };
+}
+
+// A machine that forgot this one (SKEIN-1777, `machine::pair::ForgottenBy`), in place of its row.
+function fleetForgottenByLine(note, fmtDay, fmtTime) {
+  const n = note || {};
+  const name = typeof n.name === "string" && n.name ? n.name : "A machine";
+  const when = Number.isFinite(n.at) && fmtDay && fmtTime ? ` on ${fmtDay(n.at)} at ${fmtTime(n.at)}` : "";
+  return `${name} forgot this machine${when}, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.`;
+}
+
+// What a refused forget says, from the status and body `DELETE /api/machine/peers/:fleet_id`
+// answered (`{ error }`).
+function fleetForgetRefused(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  try {
+    const v = JSON.parse(raw);
+    if (v && typeof v.error === "string" && v.error) return `Not forgotten: ${v.error}`;
+  } catch { /* said as it came */ }
+  return `Not forgotten: ${raw || `the server answered ${status}`}`;
+}
+
 // ── fleetsize.mjs ──
 // The size the fleet sandbox has, measured, for the Fleet pane (the owner, 2026-09-27, R1).
 //
@@ -1457,6 +2198,28 @@ function sandboxSize(r, fmt) {
     `${fmt(r.mem_total)} memory`,
     r.disk_total ? `${fmt(r.disk_total)} disk` : "",
   ].filter(Boolean).join(" · ");
+}
+
+// ── gonetabs.mjs ──
+// Which open tabs name a box the fleet no longer has (SKEIN-1776).
+//
+// **An empty list is not evidence.** The server answers with an empty, or the last good, list
+// while `sbx ls` is slow or failing, and the current cockpit once read such an answer as "none of
+// these boxes exist any more", dropped every tab, and saved that over the only record of them
+// (`openPending` in src/web/app/board.js, and tests/ui/tabs.mjs for the story). So the same rule
+// here: nothing is given up while the fleet lists no box at all — which is also what "not loaded
+// yet" looks like — and a box missing from a list that does name boxes is gone.
+//
+// **Only a box the page has known goes.** `known` is every box this page has seen listed, plus the
+// tabs it restored from the saved view: a box that was there and is now missing is gone. A tab
+// opened for a box no list has named yet — one being created, or one the pane is waiting for
+// (box.js's "wait-box") — is waiting, not gone, and is kept until it arrives.
+//
+// `boxes` is `/api/boxes` as the page holds it; anything but an array is no answer.
+function goneTabs(tabs, boxes, known) {
+  if (!Array.isArray(tabs) || !Array.isArray(boxes) || !boxes.length) return [];
+  const listed = new Set(boxes.map(b => b && b.name));
+  return tabs.filter(name => !listed.has(name) && !!known && known.has(name));
 }
 
 // ── groups.mjs ──
@@ -1687,7 +2450,7 @@ function idnCredential(c, detail, now, login) {
   if (c.reads_only) {
     return {
       id: c.id, title: "Read-only token", state: "Reading only", tone: "dim", token: false, ticks: false,
-      says: "Boxes of this identity read with it and cannot push with it. It is replaced on the current cockpit.",
+      says: "Boxes of this identity read with it and cannot push with it. It is replaced or forgotten under Read-only token, beside the identities.",
     };
   }
   const title = `Token ${(d.label || "").trim() || c.id}`;
@@ -1898,14 +2661,71 @@ function idnApp(id, grants) {
   const from = ids.find(holds);
   const name = i => (i.name || "").trim() || i.id;
   if (!String(g.app_id || "").trim()) {
-    return { can: true, ready: false, button: "", says: "skein has no GitHub App set up on this machine yet. Make one on GitHub, then put its numeric id in the settings as the GitHub App ID and its private key at github-app.pem in skein's home. After that it can be used here." };
+    return { can: true, ready: false, setup: true, button: "Check with GitHub and use it here", offer: "Set up a GitHub App",
+      says: `skein has no GitHub App set up on this machine yet. Make one on GitHub, under Settings, Developer settings, GitHub Apps, with Contents, Pull requests and Issues set to read and write and Checks and Actions to read, and generate a private key for it. Then give its App ID and that key here. GitHub is asked whether they belong together before either is kept, and ${name(mine)}'s repos then push through it wherever you install it.` };
   }
   return {
-    can: true, ready: true, button: "Use the App here",
+    can: true, ready: true, button: "Use the App here", offer: "Use the GitHub App",
     says: `${name(mine)}'s repos will push through GitHub App ${g.app_id} wherever it is installed on them, with a token as the fallback.`
       + (from ? ` It leaves ${name(from)}, whose repos then push with their tokens alone.` : "")
       + (g.app_problem ? ` It cannot make tokens just now: ${g.app_problem}.` : ""),
   };
+}
+
+// The read-only token (SKEIN-1728): one per machine, optional, kept by `POST
+// /api/fleet/git-read-token` and forgotten by posting it empty. `read_pat_set` says whether one is
+// stored and never what it is; the identity whose boxes read with it is the one whose credentials
+// list it as `reads_only`. `forget` is what is said before it is forgotten.
+function idnReadToken(grants) {
+  const g = grants || {};
+  const holder = (g.identities || []).find(i => (i.credentials || []).some(c => c.reads_only));
+  const name = holder ? (holder.name || "").trim() || holder.id : "";
+  if (!g.read_pat_set) {
+    return { set: false, state: "None stored", tone: "dim", offer: "Add a read-only token", forget: "",
+      says: "Optional, and most setups need none. With one, boxes read private repos that no GitHub App or write token of theirs covers. Nothing pushes with it." };
+  }
+  const whose = name ? `${name}'s boxes` : "Boxes";
+  return {
+    set: true, state: "Stored", tone: "ok", offer: "Replace token",
+    says: `${whose} read with it, and nothing pushes with it. Replacing it changes nothing else.`,
+    forget: `Forget the read-only token? Private repos that no GitHub App or write token covers stop being readable to ${name ? whose : "the boxes"}. It is taken back from every box before this answers.`,
+  };
+}
+
+// The body that sets up the GitHub App from its id and private key (SKEIN-1683), or why it cannot
+// be sent. The key is checked only for being one at all; whether it is the App's is GitHub's to
+// say, and the server asks. No problem quotes the key.
+function idnAppSetupBody({ appId = "", key = "", identity = "" } = {}) {
+  const id = String(appId).trim();
+  if (!id) return { problem: "Give the App ID: the number on the App's settings page on GitHub, under About." };
+  if (!/^\d{1,20}$/.test(id)) return { problem: `The App ID is a number, as GitHub shows it under About, not ${id}.` };
+  const k = String(key);
+  if (!k.trim()) return { problem: "Paste the App's private key, or choose the .pem file GitHub gave you." };
+  if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(k)) return { problem: "That is not a private key. Paste the whole .pem file GitHub gave you, from -----BEGIN to -----END, or choose the file." };
+  return { body: { app_id: id, key: k, identity } };
+}
+
+// Whether the GitHub App is installed anywhere yet, said on its line under the identity that holds
+// it (SKEIN-1683). `listing` is what that identity reaches (`GET /api/github/repos?identity=`, the
+// App's repos named by the credential "app"), `null` while it is being asked; `failed` is why it
+// could not be. `watch` is whether the page keeps asking: until a repo reached through the App
+// appears. `link` is the App's install link, when the server has its name.
+function idnAppInstall(grants, listing, failed) {
+  const g = grants || {};
+  const href = idnSsoUrl(g.app_install_url);
+  const link = href ? { href, text: "Install it on GitHub" } : null;
+  const through = ((listing && listing.repos) || []).filter(r => (r.credentials || [r.credential]).includes("app"));
+  if (through.length) {
+    const owners = [...new Set(through.map(r => String(r.slug || "").split("/")[0]).filter(Boolean))];
+    return { state: "installed", tone: "ok", watch: false, link: null,
+      says: `Installed: it reaches ${idnPlural(through.length, "repo")}${owners.length ? ` of ${owners.join(", ")}` : ""}. Which repos is chosen on GitHub, where it is installed.` };
+  }
+  const asked = (listing && listing.notes || []).find(n => /^The GitHub App could not be asked/.test(n)) || (failed ? `GitHub could not be asked: ${failed}` : "");
+  if (asked) return { state: "unknown", tone: "wait", watch: true, link, says: `${asked}. skein asks again while this is open.` };
+  if (listing === null || listing === undefined) return { state: "asking", tone: "dim", watch: true, link, says: "Asking GitHub where it is installed…" };
+  return { state: "waiting", tone: "wait", watch: true, link,
+    says: link ? "It is not installed on any repo yet. Install it on GitHub on the repos its boxes push to; this line says so when it is."
+      : "It is not installed on any repo yet. Install it from its page on GitHub, under Install App; this line says so when it is." };
 }
 
 // What "Change" beside repo `r` offers: every identity but the one it has, and what moving does.
@@ -2202,8 +3022,8 @@ const INBOX_WRITE_GRANTS = [
 ];
 
 // The answers an item offers, numbered as the keys that press them: each is
-// `{ label, note, send: { url, body } }`, or `{ label, open: <box> }` for one only the box's
-// terminal can take. `reply` says whether the item also takes a line typed in the owner's own
+// `{ label, note, send: { url, body } }`, `{ label, open: <box> }` for one only the box's
+// terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can, or `{ label, restart: <box> }` for a box to restart. `reply` says whether the item also takes a line typed in the owner's own
 // words, and `dismiss` is the quiet answer that is not one of the numbered ones.
 function inboxAnswers(item, record) {
   const none = { choices: [], reply: false, dismiss: null };
@@ -2211,6 +3031,16 @@ function inboxAnswers(item, record) {
   const enc = encodeURIComponent;
   if (item.source === "box") {
     return { ...none, choices: [{ label: "Open its terminal", note: "Only its terminal can take this answer", open: item.box }] };
+  }
+  // A login only the agent's own sign-in can renew (cockpit/src/login.mjs): `login` is the runtime,
+  // and the page opens its terminal rather than sending anything.
+  if (item.login) {
+    return { ...none, choices: [{ label: `Log in to ${item.login}`, note: "Opens its own sign-in in a terminal here; closing it ends the sign-in", login: item.login }] };
+  }
+  // Boxes at the sign-in screen once the fleet's login works (cockpit/src/login.mjs): `restart` is
+  // the box, and the page restarts it as the box view's Restart does, asking first.
+  if (Array.isArray(item.restarts) && item.restarts.length) {
+    return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
   }
   if (item.source === "permission") {
     const p = item.permission;
@@ -2293,8 +3123,10 @@ function inboxAnswers(item, record) {
 // pending request, and `refusal` is the same in parts): nothing can mint a token for the
 // repository, or the box's identity may not act for it at all — a box of a repository that lives
 // only on this machine has none. `step` is the next step in this page's words, and `setting` the
-// Settings page it is taken on, when there is one: a missing token is added on GitHub identities;
-// an identity's refusal no token fixes, so Deny is all that is left to do.
+// Settings page it is taken on, when there is one: a missing token is added on GitHub identities,
+// and so is the identity of a box's own repository that has none yet (`unassigned`, SKEIN-1717),
+// with Change beside it there; any other identity's refusal no token fixes, so Deny is all that is
+// left to do.
 function inboxWriteBlocked(item, record) {
   if (!item || item.source !== "git-write" || !record) return null;
   const blocked = String(record.blocked || "").trim();
@@ -2307,6 +3139,10 @@ function inboxWriteBlocked(item, record) {
   if (parts.by === "credential") {
     return { says, setting: "identities",
       step: `Add a token that covers ${repo} to the identity this box acts as, on GitHub identities, then grant this. Until then it can only be denied.` };
+  }
+  if (parts.by === "unassigned") {
+    return { says, setting: "identities",
+      step: "Choose an identity for this box's own repo with Change beside it, on GitHub identities, then grant this. Until then it can only be denied." };
   }
   return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }
@@ -2705,8 +3541,9 @@ function shortcutFor(event, where) {
   const mod = !!(event && (event.metaKey || event.ctrlKey));
 
   // ⌘K and ⌘N are deliberately *before* the guard: they open the palette and the new-box dialog, and
-  // somebody typing in a field is exactly who wants them. Every browser reserves the same pair, so
-  // no field is expected to swallow them.
+  // somebody typing in a field is exactly who wants them. No field is expected to swallow them —
+  // but ⌘N reaches a page only in an installed-app window or full screen; in a Chrome or Firefox
+  // tab the browser opens a window with it first (NEXT_PLAIN, below, says where that is written).
   if (mod && key.toLowerCase() === "k") return "palette";
   if (mod && key.toLowerCase() === "n") return "new-box";
   // ⌘F and Ctrl+F search the open box's transcript (SKEIN-1323) — from a field or from inside its
@@ -2738,6 +3575,35 @@ function shortcutFor(event, where) {
   return FLEET[key] || null;
 }
 
+// ---- /next's own plain keys (SKEIN-1759) -------------------------------------------------------
+//
+// **⌘N does not reach a page in an ordinary browser tab.** Chromium handles a "reserved" command
+// before the page sees the key, and IDC_NEW_WINDOW is one (`kReservedCommandIds` in
+// chrome/browser/ui/accelerator_table.cc, consulted by BrowserView::PreHandleKeyboardEvent),
+// except in an installed-app window or full screen (`IsReservedCommandOrKey`,
+// chrome/browser/ui/browser_command_controller.cc). Firefox marks accel+N `reserved="true"`
+// (`key_newNavigator`, browser/base/content/browser-sets.inc.xhtml), and a reserved key is never
+// dispatched to web content (`MarkAsReservedByChrome`, widget/BasicEvents.h) unless full-screen
+// keyboard lock is on. ⌘K is reserved by neither. So new-box also has a plain `n`, which every
+// browser delivers, and ⌘N stays bound for where it does arrive. A plain letter is behind the
+// guard like every fleet key: typed into a terminal or a field it is the terminal's or the field's.
+//
+// /next's alone: the current cockpit's dispatcher does not act on it, and its sheet is built from
+// FLEET, so putting `n` there would list a key that page ignores.
+const NEXT_PLAIN = {
+  n: "new-box",
+};
+
+// What a key means on /next: everything `shortcutFor` says, and failing that one of NEXT_PLAIN —
+// never while a dialog is open, somebody is typing, or a modifier is held.
+function nextShortcutFor(event, where) {
+  const action = shortcutFor(event, where);
+  if (action) return action;
+  const { inTerm = false, inField = false, dialogOpen = false } = where || {};
+  if (!event || event.metaKey || event.ctrlKey || event.altKey || dialogOpen || inTerm || inField) return null;
+  return NEXT_PLAIN[event.key] || null;
+}
+
 // Every action this can return, so a caller that switches on it can be checked for completeness.
 const ACTIONS = [
   ...new Set([
@@ -2746,6 +3612,7 @@ const ACTIONS = [
     ...Object.values(REVIEW),
     ...Object.values(REVIEW_CHORD),
     ...Object.values(TABS),
+    ...Object.values(NEXT_PLAIN),
     ...Array.from({ length: 9 }, (_, i) => `tab-${i + 1}`),
     ...Array.from({ length: 9 }, (_, i) => `rev-repo-${i + 1}`),
   ]),
@@ -2874,6 +3741,74 @@ function boundKeys() {
 function platformKeys(text, mac) {
   return mac ? text
     : String(text).replaceAll("⌘", "Ctrl+").replaceAll("⌃", "Ctrl+").replaceAll("⌥", "Alt+").replaceAll("⇧", "Shift+");
+}
+
+
+// ---- the key sheet of the new cockpit at /next (SKEIN-1727) ---------------------------------
+//
+// **Only what /next acts on.** `keySheet` above is the current cockpit's, and most of what it lists
+// — the board's j/k, `d`, the review queue — is not bound on /next. A sheet that lists a key the
+// page ignores teaches a reflex that does nothing, so this one takes `acts`, the actions the
+// page's dispatcher actually handles (the keys of `NX_KEY_ACTS` in src/web/next/boot.js), and a
+// row appears only when its action is among them. The keys come from the same tables, so a key
+// that moves moves here too.
+//
+// The Inbox's keys are `inboxKeyFor` (cockpit/src/inbox.mjs), which this module cannot import, so
+// they are written here and `keys.test.mjs` holds each one to what `inboxKeyFor` answers.
+const NEXT_SAYS = {
+  palette: "command palette",
+  "new-box": "new box: pick its repo, ↵ starts it (the repo you are in comes first)",
+  // Not an action of its own: the words for new-box's modifier chord, which reaches the page only
+  // where the browser lets it (the paragraph above NEXT_PLAIN).
+  "new-box-chord": "the same from a terminal or a field, in the installed app or full screen; a Chrome or Firefox tab keeps this key for a new window",
+  "tx-search": "search the transcript of the open box",
+  "close-dialog": "close the palette",
+  keys: "this list",
+  filter: "filter the boxes by name, branch or repo",
+  "tab-previous": "previous / next tab",
+  "tab-next": "previous / next tab",
+};
+
+const NEXT_INBOX_KEYS = [
+  [["j", "↓"], "move the selection"],
+  [["k", "↑"], "move the selection"],
+  [["1", "…", "9"], "give the selected item that answer"],
+  [["r"], "reply in your own words"],
+  [["↵"], "open the box it came from"],
+  [["esc"], "leave the reply field, or close the open item"],
+];
+
+function nextKeySheet(mac = true, acts = []) {
+  const has = new Set(acts);
+  const anywhere = [
+    ["palette", ["⌘K"]],
+    ["new-box", Object.keys(NEXT_PLAIN).filter(k => NEXT_PLAIN[k] === "new-box")],
+    ["new-box", ["⌘N"], "new-box-chord"],
+    ["tx-search", ["⌘F"]],
+    ["filter", ["/"]],
+    ["keys", ["?"]],
+    ["close-dialog", ["esc"]],
+  ].filter(([action]) => has.has(action)).map(([action, keys, says]) => [keys, NEXT_SAYS[says || action]]);
+  // The tab keys from TABS itself, grouped by their words as `rowsOf` does.
+  const tabs = [];
+  if (has.has("tab-1")) tabs.push([["⌥1", "…", "⌥9"], "switch to the nth open tab (⌥9 is always the last)"]);
+  const tabRows = new Map();
+  for (const [key, action] of Object.entries(TABS)) {
+    if (!has.has(action) || !NEXT_SAYS[action]) continue;
+    if (!tabRows.has(NEXT_SAYS[action])) tabRows.set(NEXT_SAYS[action], []);
+    tabRows.get(NEXT_SAYS[action]).push(key);
+  }
+  tabs.push(...[...tabRows].map(([says, keys]) => [keys, says]));
+  return [
+    { sec: "Anywhere", items: anywhere },
+    { sec: "Tabs, from anywhere, a terminal included", items: tabs },
+    { sec: "Inbox", items: NEXT_INBOX_KEYS.map(([keys, says]) => [[...keys], says]) },
+    { sec: "In a box's terminal", items: [
+      [["⇧↵"], "a new line in the agent's prompt, without sending it"],
+      [["⌃C"], "interrupt: goes through to the agent, never intercepted"],
+      [[mac ? "⌘V" : "⌃⇧V", "file"], "paste a file, or drop one, to hand it to the agent"],
+    ] },
+  ].filter(s => s.items.length);
 }
 
 // ── limits.mjs ──
@@ -3098,6 +4033,202 @@ function safeHref(raw, base) {
     if (!SAFE_SCHEMES.includes(scheme)) return null;
   }
   return seen;
+}
+
+// ── login.mjs ──
+// The fleet's agent login, as the Inbox lists it and as its terminal reports it (SKEIN-1725).
+//
+// **Two things in `/api/health` say a login needs the owner.** `expired_logins` is the fleet's own
+// login for a runtime, found dead (`fleet::expired_logins`): every box is handed that login when it
+// starts, so while it is dead a box that starts or restarts has no working one. It is not a check,
+// so `/api/queue` has no row for it, and the Inbox makes one here. The `agent_login` check is a box
+// that will open on Claude Code's sign-in screen (`health::prompts::login_health`); that is a queue
+// row already, a failed check, and its fix starts with `skein login` when the fleet holds no working
+// Claude login (`logins` does not list it). Both get the same answer: the agent's own sign-in, in a
+// terminal on the page, over `GET /api/login/<runtime>/terminal`.
+//
+// **What the terminal says is the server's.** Its text frames are skein's own voice: first the
+// coaching line for Claude ("type /login once it starts…"), then, after the login exits, what became
+// of it (`fleet::after_login`, or "login exited N — nothing changed"). The last of those that is not
+// the coaching is the outcome the page shows when the terminal closes.
+
+// The Inbox's items for the fleet's dead logins, one per runtime, ahead of the queue's rows: a
+// login is what every box's next start depends on. `stamp` formats the server's UTC moment in the
+// reader's zone (`localStamp`). Every word the server or the runtime wrote is escaped by the page.
+//
+// Two witnesses, two sentences, as on the old banner: the credential's own expiry date is knowable
+// with nothing running, while a refusal is something that happened at a moment, and says so.
+function loginItems(health, stamp = s => s) {
+  const dead = health && Array.isArray(health.expired_logins) ? health.expired_logins : [];
+  const seen = new Set();
+  const out = [];
+  for (const l of dead) {
+    const runtime = l && typeof l.runtime === "string" ? l.runtime.trim() : "";
+    if (!runtime || seen.has(runtime)) continue;
+    seen.add(runtime);
+    const at = l.expired_at ? stamp(l.expired_at) : "";
+    const said = String(l.said || "").trim();
+    const text = l.witness === "refusal"
+      ? `The fleet's ${runtime} login was refused${at ? ` at ${at}` : ""}${said ? `: ${said.replace(/[.\s]+$/, "")}` : ""}.`
+      : `The fleet's ${runtime} login expired${at ? ` ${at}` : ""}.`;
+    out.push({
+      key: `login/${runtime}`,
+      source: "login",
+      tag: "Sign in",
+      bad: true,
+      box: "",
+      check: `${runtime} login`,
+      repo: "",
+      text,
+      why: "",
+      // What a dead login stops, drawn under "What it stops"; `why` is a box's own words, and
+      // this is skein's.
+      stops: "Every box is handed the fleet's login when it starts, so until this one is renewed a box that starts or restarts has no working login, and skein's own model calls are refused.",
+      fix: `Log in below, in the terminal it opens. \`skein login\` in a shell does the same, and this goes once either works.`,
+      blocked: "",
+      id: "",
+      asked: "",
+      secs: null,
+      login: runtime,
+    });
+  }
+  return out;
+}
+
+// The runtime whose login the `agent_login` check's row is to offer, or "" when it is not to offer
+// one: only while the fleet holds no working Claude login, because then there is no login for a
+// restart to hand the box, which is what the check's own fix says. With one, the fix is the restart.
+function loginForCheck(item, health) {
+  if (!item || item.source !== "setup" || item.check !== "agent_login") return "";
+  const live = health && Array.isArray(health.logins) ? health.logins : null;
+  // Not read yet: no claim either way, so no button that may be the wrong answer.
+  if (!live) return "";
+  return live.includes("claude") ? "" : "claude";
+}
+
+// The boxes `/api/health`'s `agent_login` check names as waiting at Claude Code's sign-in screen,
+// by name (`HealthCheck::boxes`, SKEIN-1760), whatever the fleet's login is.
+const signInBoxes = health => {
+  const named = health && health.agent_login && Array.isArray(health.agent_login.boxes) ? health.agent_login.boxes : [];
+  return [...new Set(named.filter(n => typeof n === "string" && n.trim()).map(n => n.trim()))];
+};
+
+// The boxes the `agent_login` check's row is to offer a Restart for: each box it names, once the
+// fleet holds a working Claude login, which is when the check's own fix is the restart; none while
+// it holds none (that row offers the login, `loginForCheck`) or before health is read.
+function loginRestarts(item, health) {
+  if (!item || item.source !== "setup" || item.check !== "agent_login") return [];
+  const live = health && Array.isArray(health.logins) ? health.logins : null;
+  if (!live || !live.includes("claude")) return [];
+  return signInBoxes(health);
+}
+
+// What else a restart of box `name` must pick up, as `boxRestartPlan`'s `also`
+// (cockpit/src/boxview.mjs): `login` while it is at the sign-in screen and the fleet holds a working
+// login, because the launcher hands a box that login only as the box starts. One answer for the
+// Inbox's Restart and the box view's, so the two are the same restart, asked the same way.
+function loginRestartAlso(name, health) {
+  const live = health && Array.isArray(health.logins) && health.logins.includes("claude");
+  return live && signInBoxes(health).includes(name) ? ["login"] : [];
+}
+
+// What the Inbox says once a restart it sent for a box at the sign-in screen has answered and
+// health has been read again. `plan` is the `boxRestartPlan` it sent, `answer` the route's `{ok,
+// error}`. A refusal is the server's reason and what to do; a restart that worked is judged by
+// health, not by the answer: `ok` only once the check no longer names the box.
+function loginRestarted(name, plan, answer, health) {
+  if (!answer || !answer.ok) {
+    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell.` };
+  }
+  if (!signInBoxes(health).includes(name)) {
+    return { ok: true, text: `${plan.done} It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.` };
+  }
+  return { ok: false, text: `${plan.done} It still opens on Claude Code's sign-in screen, so its start did not take the fleet's login. Open the box to see its screen, or restart it again.` };
+}
+
+// The Inbox's whole list: the fleet's dead logins first, then the queue's items, the `agent_login`
+// row among them carrying the login it offers (`loginForCheck`) or the boxes it offers to restart
+// (`loginRestarts`).
+function loginsAndItems(items, health, stamp) {
+  const rest = (Array.isArray(items) ? items : []).map(i => {
+    const login = loginForCheck(i, health);
+    if (login) return { ...i, login };
+    const restarts = loginRestarts(i, health);
+    return restarts.length ? { ...i, restarts } : i;
+  });
+  return [...loginItems(health, stamp), ...rest];
+}
+
+// The server's sentence in one text frame of the login terminal, or "" for a frame that is not an
+// outcome: the "skein: " it is said under taken off, and the coaching line left out, so a login
+// abandoned before it began does not report an instruction as what happened.
+function loginOutcome(frame) {
+  const line = String(frame || "").replace(/^\s*skein:\s*/, "").trim();
+  if (!line || line.startsWith("type /login")) return "";
+  return line;
+}
+
+// What the page says once the terminal has closed and health has been read again: whether the
+// runtime is signed in now, and what the server last said. `live` is `/api/health`'s answer read
+// after the close: true when the runtime is no longer among `expired_logins` and is among `logins`.
+function loginClosed(runtime, said, live) {
+  const told = String(said || "").trim();
+  const close = s => (/[.!?]$/.test(s) ? s : `${s}.`);
+  if (live) return { ok: true, text: told ? `Signed in to ${runtime}: ${close(told)}` : `Signed in to ${runtime}.` };
+  return {
+    ok: false,
+    text: told
+      ? `${close(told.charAt(0).toUpperCase() + told.slice(1))} ${runtime} is still not signed in; log in again, or run \`skein login\` in a shell.`
+      : `The sign-in closed and ${runtime} is still not signed in. Log in again, and type /login once it starts; or run \`skein login\` in a shell.`,
+  };
+}
+
+// Whether `/api/health` says a runtime's fleet login works: listed as signed in, and not dead.
+function loginLive(health, runtime) {
+  if (!health) return false;
+  const dead = Array.isArray(health.expired_logins) && health.expired_logins.some(l => l && l.runtime === runtime);
+  return !dead && Array.isArray(health.logins) && health.logins.includes(runtime);
+}
+
+// ── mailbox.mjs ──
+// The mailbox at /next, read only (SKEIN-1726): what each message between boxes says, who it is
+// from as far as skein can tell, and who it was for. Pure: the page part (src/web/next/mailbox.js)
+// asks `GET /api/mailbox` and draws what these say. Nothing is sent from /next.
+
+// Who a message was for, in words. `broadcast`, `all-projects` and `project:<id>` are the
+// addresses `src/mailbox.rs` reads as more than one box; anything else is one box's name.
+function mailboxTo(to) {
+  if (!to) return "?";
+  if (to === "broadcast") return "every box";
+  if (to === "all-projects") return "every project";
+  if (to.startsWith("project:")) return `project ${to.slice("project:".length)}`;
+  return to;
+}
+
+// The rows to draw, in the server's order (newest first). `sender` is the server's attribution,
+// and it is shown as it came: "you" for what skein itself delivered, and a box's own claim, named
+// as unchecked, for the rest. `null` when the answer is not a list, so the page can say it could
+// not read the mailbox rather than draw an empty one.
+function mailboxRows(answer) {
+  if (!Array.isArray(answer)) return null;
+  return answer.map(m => ({
+    from: (m && m.sender) || "?",
+    fromYou: !!m && m.sender === "you",
+    to: mailboxTo(m && m.to),
+    kind: (m && m.kind) || "note",
+    branch: (m && m.branch) || "",
+    at: (m && m.ts) || "",
+    body: (m && m.body) || "",
+    gone: !!(m && m.recipientGone),
+    seenBy: (m && Array.isArray(m.seenBy) ? m.seenBy : []).filter(s => typeof s === "string" && s),
+  }));
+}
+
+// The line under the title.
+function mailboxCount(rows) {
+  if (!rows) return "";
+  if (!rows.length) return "no messages";
+  return rows.length === 1 ? "1 message" : `${rows.length} messages`;
 }
 
 // ── memories.mjs ──
@@ -3496,6 +4627,18 @@ function paletteMatches(commands, q) {
   return (commands || []).filter(c => !query || paletteFuzzy(query, c.label));
 }
 
+// The repos ⌘N offers a new box in (SKEIN-1727), in order: every registered repo that is not
+// archived (an archived repo's page offers no New box either), sorted, with `here` — the repo
+// on screen, or the open box's — moved to the front, so ⌘N then ↵ is a box where you already are.
+// A `here` that is archived or not registered is not offered.
+function newBoxRepos(repos, archived, here) {
+  const away = new Set(archived || []);
+  const ids = [...new Set((repos || []).filter(id => id && !away.has(id)))].sort();
+  const i = here ? ids.indexOf(here) : -1;
+  if (i > 0) ids.unshift(...ids.splice(i, 1));
+  return ids;
+}
+
 // ── rail.mjs ──
 // The rail's box list: which repos are open, which fold to one line, and where stopped boxes go.
 //
@@ -3627,6 +4770,99 @@ function railOrder(tree) {
   return out;
 }
 
+// ── reconnect.mjs ──
+// A box's terminal on /next after its socket closes: what it does next by itself, and what it says
+// meanwhile (SKEIN-1730). Leaf functions only; box.js keeps the timers and the sockets.
+//
+// Carried from the current cockpit (`src/web/app/board.js`, `RECOVERY`, `scheduleRetry`,
+// `showRecovery`), with one change the owner made (docs/designs/cockpit-swap.md Q2): **a terminal
+// that simply dropped now reconnects by itself** on the same backoff `retry` uses, where the old
+// page put up "click to reconnect" and waited. What did not come across is the strip under a pane
+// waiting for a slot or for its box: the server's own sentence in the terminal already says it
+// reopens on its own, and the pane then does.
+//
+// The server's half is `src/bin/skein-server/terminal.rs`: `CLOSE_NOTHING_TO_RECONNECT` (4001) on
+// every close skein writes on purpose, and the first word of its reason (`AFTER_*`) saying what the
+// pane should do instead. Any other code is the connection going away (a browser reports 1006 for a
+// socket that died, never a 4xxx).
+
+// Spelled here and in terminal.rs, agreed between the two; tests/ui/closecode.mjs checks it arrives.
+const TERM_NOTHING_TO_RECONNECT = 4001;
+
+// The owner's delays (2026-09-23), for skein's own `retry` and now for a dropped connection too. The
+// fifth try ends 223s after the first close, which the words below round to four minutes.
+const TERM_RETRY_MS = [3000, 10000, 30000, 60000, 120000];
+
+// The least time between two automatic tries of one terminal, whatever woke them. A box that is on
+// the board but still refused `wait-box` would otherwise be retried on every fleet reload.
+const TERM_RETRY_FLOOR_MS = 3000;
+
+const AFTER_WORDS = ["child-ended", "wait-pty", "wait-box", "retry", "no-watch"];
+
+// What a close means: "drop" for a connection that went away, else the server's word. A 4001 whose
+// word this page does not know is `no-watch`: the one case where it cannot claim to be watching.
+function termAfterClose(code, reason) {
+  if (code !== TERM_NOTHING_TO_RECONNECT) return "drop";
+  const word = String(reason || "").split(" ")[0];
+  return AFTER_WORDS.includes(word) ? word : "no-watch";
+}
+
+// What the pane does next, given what closed it and how many automatic tries this terminal has
+// already had since it was last live.
+//
+// `cover`: the "not connected" card goes over the pane. Only for a drop; every 4001 left something
+//   in the terminal worth reading (a refusal, a finished command's last words).
+// `retryIn`: try again after this many ms; 0 for no timed try.
+// `waitFor`: "wait-pty" or "wait-box", tried again when the fleet says the slot or the box is there.
+// `offer`: nothing will reopen it by itself, so the page offers Try again.
+function termNext(after, tries) {
+  const none = { cover: false, retryIn: 0, waitFor: "", offer: false };
+  if (after === "child-ended") return none;
+  if (after === "wait-pty" || after === "wait-box") return { ...none, waitFor: after };
+  if (after === "drop" || after === "retry") {
+    const cover = after === "drop";
+    if (tries >= TERM_RETRY_MS.length) return { ...none, cover, offer: true };
+    return { ...none, cover, retryIn: TERM_RETRY_MS[tries] };
+  }
+  return { ...none, offer: true };
+}
+
+// What the pane says while it is closed, or null when the terminal itself says all there is.
+//
+// `next` is the pane's `termNext` answer; `tries` the tries made so far including the pending one;
+// `retryAt` when the pending one goes, against `now`. A pane that is trying says when, and has no
+// button; a pane that is not offers the button and says why. Never both, never neither.
+function termSays(after, next, tries, retryAt, now) {
+  const of = TERM_RETRY_MS.length;
+  const secs = Math.max(0, Math.ceil((retryAt - now) / 1000));
+  if (after === "drop") {
+    if (next.retryIn) {
+      return { title: "terminal not connected",
+        body: `Reconnecting by itself: next try in ${secs}s (${tries} of ${of}).`, offer: false };
+    }
+    return { title: "terminal not connected",
+      body: `It tried to reconnect ${of} times over 4 minutes. Try again once skein is reachable.`, offer: true };
+  }
+  if (after === "retry") {
+    if (next.retryIn) {
+      return { title: "skein could not open this terminal — trying again",
+        body: `It retries on its own: next try in ${secs}s (${tries} of ${of}). Nothing in your box is wrong.`, offer: false };
+    }
+    return { title: "skein could not open this terminal",
+      body: `It tried ${of} times over 4 minutes. Press Try again once the cause above is fixed.`, offer: true };
+  }
+  if (next.offer) {
+    return { title: "skein could not open this terminal",
+      body: "There is no condition to wait for, so nothing will reopen it by itself.", offer: true };
+  }
+  return null;
+}
+
+// Whether an automatic try may go now: the floor above, per terminal.
+function termMayTry(lastTriedAt, now) {
+  return !lastTriedAt || now - lastTriedAt >= TERM_RETRY_FLOOR_MS;
+}
+
 // ── repopage.mjs ──
 // A repo's page at /next (SKEIN-1604, screen 4; its Remove is screen 11): which of the fleet's
 // boxes are this repo's, when each of its settings takes effect, and what removing it would lose.
@@ -3666,7 +4902,34 @@ const REPO_SETTING_WHEN = {
   kinds: "From each box's next start. A running box keeps the caches it started with until it is restarted.",
   identity: "Its boxes push as it from skein's next token refresh, and commit as it from their next start.",
   local_identity: "Its boxes' GitHub tokens change at skein's next token refresh, and who they commit as at each box's next start.",
+  // Both read when a box is wired up (`tracking::sync_provision_box`, through `connection_for_box`
+  // and the repo's `plane_project`). A change of connection also revokes, at once, the token each
+  // box that follows the repo holds from the old one (`tracking::retire_tokens_for_repo_change`,
+  // SKEIN-1753); a change of project revokes nothing.
+  sync_connection: "From each box's next wiring. A box already wired has its old token revoked at once, and claims no work until it is wired up again. A box with a connection of its own keeps it.",
+  plane_project: "From each box's next wiring: a box's tracker token is bound to the project when it is minted.",
 };
+
+// The repo's work tracking (SKEIN-1723): which connection its boxes claim work through, from
+// `Repo::sync_connection` and `GET /api/sync`'s connections, and the Plane project their tokens
+// bind to. A box can choose its own connection in its settings, which outranks this one.
+function repoTracker(rec, connections) {
+  const conns = connections || [];
+  const value = (rec && rec.sync_connection) || "";
+  const options = [{ value: "", label: "Not tracked" },
+    ...conns.map(c => ({ value: c.id, label: c.ready ? c.label || c.id : `${c.label || c.id} (not usable yet)` }))];
+  const c = conns.find(x => x.id === value);
+  const says = !conns.length
+    ? "There are no connections yet. Add one under Settings → Work tracking."
+    : !value
+      ? "Its boxes claim work from nowhere, unless one is given a connection of its own in its settings."
+      : !c
+        ? `skein has no connection called ${value} any more, so its boxes claim work from nowhere.`
+        : !c.ready
+          ? `${c.label || c.id} is not usable yet: it needs both a gateway URL and a token, under Settings → Work tracking.`
+          : `Its boxes claim work from ${c.label || c.id}. Each is wired up from Wire up in its own settings.`;
+  return { value, options, says, project: (rec && rec.plane_project) || "" };
+}
 
 // A repo that lives only on this machine and the GitHub identity the owner gave it (SKEIN-1605):
 // none, one in full, or one for reading only (`Repo::identity` and `Repo::identity_reads_only`,
@@ -3966,6 +5229,310 @@ function headlineOf(standing) {
   // Not a state — the answer has not arrived. Distinct from calm on purpose: "we have not asked yet"
   // and "we asked and nothing is waiting" are the two things this board must never conflate.
   return { tone: "grey", title: "…", sub: "asking" };
+}
+
+// ── tracking.mjs ──
+// Settings → Work tracking at /next (SKEIN-1723): the connections, and wiring one running box.
+// Pure: the page (src/web/next/tracking.js, and box-settings.js for the wiring) asks the routes and
+// draws what these say.
+//
+// A connection is one backlog: a `sync` gateway URL and the Plane token skein mints each box its
+// own token with, on this machine. `GET /api/sync` lists them (`tracking::sync_status`): `id`,
+// `label`, `gateway_url`, `token_set`, `ready` (both a URL and a token) and `repos`, the repos that
+// choose it. No route reads a token back.
+
+const trkList = names => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+// What the page says above the connections.
+function trkNote(status) {
+  const conns = (status && status.connections) || [];
+  if (!conns.length) {
+    return {
+      tone: "",
+      says: "No connections yet. A connection is one backlog: the sync gateway your boxes claim work through, and the Plane token skein mints each box its own token with. Add one, then choose it on a repo's page.",
+    };
+  }
+  const half = conns.filter(c => !c.ready).map(c => c.label || c.id);
+  if (!half.length) {
+    return {
+      tone: "ok",
+      says: "Ready. Each box is wired up on its own, from Wire up in its settings: it gets its own token, so two boxes never hold the same item. Deleting a box revokes its token.",
+    };
+  }
+  return {
+    tone: "wait",
+    says: `${trkList(half)} ${half.length === 1 ? "is" : "are"} not usable yet: a connection needs both a gateway URL and a token before it can mint a box anything.`,
+  };
+}
+
+// One connection's card: its state, who uses it, and whether Remove can be pressed. The server
+// refuses to remove a connection a repo still chooses (`tracking::remove_connection`), so the card
+// says so before it is pressed rather than after.
+function trkCard(c) {
+  const repos = (c && c.repos) || [];
+  const label = (c && (c.label || c.id)) || "";
+  return {
+    state: c.ready ? "ready" : c.token_set ? "no gateway URL" : "no token",
+    tone: c.ready ? "ok" : "wait",
+    used: repos.length ? `Used by ${trkList(repos)}.` : "No repo uses it yet.",
+    canRemove: !repos.length,
+    removeSays: repos.length
+      ? `${trkList(repos)} ${repos.length === 1 ? "uses" : "use"} it: choose another connection on ${repos.length === 1 ? "that repo's page" : "those repos' pages"} first.`
+      : `Remove ${label}? skein forgets it and its Plane token.`,
+    forgetSays: `Forget the Plane token for ${label}? Boxes already wired keep theirs; a box wired up on it after this gets none until another is pasted.`,
+    tokenHint: c.token_set ? "stored on this machine" : "plane_api_…",
+  };
+}
+
+// What saving a card sends to `POST /api/sync/connections`: the whole card in one request, so a URL
+// and its token are never half-saved against each other. `id` empty makes a new connection. A blank
+// token is left out, which leaves the stored one alone: Forget is the deliberate act.
+function trkSaveBody(id, { label, gateway_url, token }) {
+  const body = { id: id || null, label: String(label || "").trim(), gateway_url: String(gateway_url || "").trim() };
+  const t = String(token || "").trim();
+  if (t) body.token = t;
+  return body;
+}
+
+// Wiring one box: what its settings' Wire up button says and whether it can be pressed, from
+// `GET /api/boxes/<name>/settings` (`effective_connection`, the connection's label, and `wired`,
+// whether a token is in the box) and whether the box is running. Only `POST /api/boxes/<name>/sync`
+// mints a token (`tracking::sync_provision_box`), and only for a running box: the token is written
+// inside it. Choosing a connection (`POST …/tracking`) mints nothing.
+function trkBoxWire(cur, running) {
+  const conn = (cur && cur.effective_connection) || "";
+  if (!conn) return { disabled: true, label: "Wire up", says: "It claims work from nowhere: choose a connection above, or on its repo's page, first." };
+  if (!running) return { disabled: true, label: `Wire up ${conn}`, says: "It is not running. Its token is written inside it, so start it first." };
+  if (cur.wired) return { disabled: false, label: `Mint a new token at ${conn}`, says: `It holds a tracker token already. A new one from ${conn} replaces it.` };
+  return { disabled: false, label: `Wire up ${conn}`, says: `Mints it its own token at ${conn} and registers the tracker inside it. Its agent sees the tracker from its next start.` };
+}
+
+// ── txfind.mjs ──
+// Searching a box's transcript on /next (SKEIN-1722): what the search asks, and what its answer
+// says, as functions the page draws from.
+//
+// The search itself is the server's (`transcript::search_transcript`, GET
+// `/api/boxes/<name>/transcript/search?q=&who=&scope=`): it reads every line of the session, or of
+// every session, where the page only ever holds a window. A hit names its record and its message's
+// byte offset, and the page opens the record there, so a match older than the loaded window, or in
+// another session, is one click away like any other.
+
+// The query string for one search. `who` is `user`, `assistant` or `both` (the server's `Who`);
+// anything else is `both`, the server's own default, rather than a request it would refuse.
+function txFindQuery({ q, who, all } = {}) {
+  const side = who === "user" || who === "assistant" ? who : "both";
+  return new URLSearchParams({ q: String(q || "").trim(), who: side, scope: all ? "all" : "session" }).toString();
+}
+
+// The line over the results: how many, whether the server stopped counting, and across how many
+// sessions when every session was asked.
+function txFindHead(d, all) {
+  const n = Array.isArray(d && d.hits) ? d.hits.length : 0;
+  let head = d && d.capped ? `showing the newest ${n} matches` : n ? `${n} match${n === 1 ? "" : "es"}` : "no matches";
+  if (all && d && d.sessions > 1) head += ` in ${d.sessions} sessions`;
+  return head;
+}
+
+// Which session a hit is in, said only when every session was searched: the box's newest record
+// is "this session", any other is named by the start of its id.
+function txFindWhere(hit, d, all) {
+  if (!all) return "";
+  const s = String(hit && hit.session || "");
+  return s && s === (d && d.current) ? "this session" : `session ${s.slice(0, 8)}`;
+}
+
+// The way back from a window opened at a found message: to the current session when the window is
+// an earlier one, to the latest messages when it stopped short of them, and nothing when it is
+// already the live tail.
+function txFindBack(view) {
+  if (!view) return "";
+  if (view.current === false) return "back to the current session";
+  if (view.latest === false) return "back to the latest";
+  return "";
+}
+
+// Every case-insensitive occurrence of `q` in `text`, as [start, end) pairs, for the page to mark.
+// Plain text, the way the server matches: a query's regex characters mean themselves.
+function txFindRanges(text, q) {
+  const needle = String(q || "").trim().toLowerCase();
+  const hay = String(text || "").toLowerCase();
+  const out = [];
+  if (!needle) return out;
+  for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + needle.length)) out.push([i, i + needle.length]);
+  return out;
+}
+
+// ── update.mjs ──
+// Settings → Update on /next (SKEIN-1724): skein's own build, and the versions boxes start on.
+//
+// The current cockpit's pane (src/web/app/boot.js, `loadUpdate` to `tailUpdate`), with what it
+// decides moved here so it can be called: which revisions disagree, how a revision is cut, what a
+// refused token or a refused restart says, when a quiet log counts as no progress, and which
+// version rows offer a press. The page (src/web/next/update.js) fetches, polls and draws.
+//
+// The routes: GET `/api/update` (`update::Reading`), POST `/api/update/start`, GET
+// `/api/update/log?from=`, POST `/api/update/cancel {run}`, GET and POST `/api/update/restart`, GET
+// `/api/fleet/versions`, POST `/api/fleet/versions/rollout {component, entry}` and
+// `/api/fleet/versions/clean {kind, names}`.
+
+// Every sentence the pane puts in front of a person, in one place, so it can be read as a whole.
+const UPD_WORDS = {
+  noCheckout: "No checkout to build from: this skein was not installed by bootstrap.",
+  noRemote: why => `Could not ask GitHub: ${why || "no reason recorded"}.`,
+  behind: "A newer skein is on GitHub.",
+  restartable: "A newer build is installed than the one answering this page. Restart to run it.",
+  unbuilt: "The running binary is not the checkout beside it: a build that did not finish, or one from an edited tree.",
+  newest: "This is the newest skein.",
+  rows: {
+    running: "the binary answering this page",
+    dirty: "built from an edited tree",
+    source: "what a rebuild would compile",
+    installed: "the build on disk, which a restart would run",
+  },
+  unknown: "unknown",
+  // GitHub refused the token the check ran on, and the check asked again without it (SKEIN-1172);
+  // by where that token came from (SKEIN-1179), because only some are replaced in the cockpit.
+  tokenRefused: source => ({
+    env: "GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (for a fleet: sbx secret set github --sandbox <fleet> on your host), then restart skein.",
+    repo: "GitHub refused the token you stored for this repository, so the check asked without it. Replace it under Settings → GitHub identities.",
+    read: "GitHub refused your read token, so the check asked without it. Replace it under Settings → GitHub identities → Read-only token.",
+    gh: "GitHub refused the host's gh login, so the check asked without it. Run gh auth login again on the host, then restart skein.",
+  })[source] || "GitHub refused your stored token, so the check asked without it. Replace it under Settings → GitHub identities.",
+  update: "Update skein",
+  updating: "Updating…",
+  starting: "Starting…",
+  updateSays: "Fetches, rebuilds in the sandbox and restarts the cockpit. It takes minutes, and this page reconnects by itself.",
+  startFailed: why => `Could not start the update: ${why}`,
+  updated: "skein is updated. Reloading…",
+  failed: "The update failed. The log says where.",
+  stalled: mins => `No progress: nothing has been written to the update log for ${mins} minutes.`,
+  stalledWhy: "It may be waiting on a network that has stopped answering, or on one long build step. The log's last lines are below.",
+  cancelCost: "Cancel stops this update where it is. If it had not yet installed the new build, the skein you are running is unchanged. Either way you can press Update skein again.",
+  cancel: "Cancel update",
+  cancelling: "Cancelling…",
+  cancelled: "You cancelled the update. The log below shows where it stopped; press Update skein to try again.",
+  cancelFailed: why => `Could not cancel the update: ${why}`,
+  restart: "Restart on new build",
+  restartSays: "Restarts the cockpit behind the same port. This page reconnects by itself in a few seconds.",
+  restarting: "Restarting…",
+  waiting: want => `Restarting on ${want}. Waiting for it to answer…`,
+  nowRunning: build => `Now running ${build}.`,
+  nothingNewer: "Nothing to restart: the build answering this page is already the installed one.",
+  noDoorway: h => h && h.doorway
+    ? `Not restarted: the doorway (pid ${h.doorway}) holds port ${h.port}, but this server (pid ${h.server}) is not the one behind it, so a reload would replace a different process. Stopping this one takes this page down until something starts the installed build in its place:`
+    : `Not restarted: no skein doorway holds port ${h && h.port}, so this server (pid ${h && h.server}) was started some other way and a reload would not replace it. Stopping it takes this page down until something starts the installed build in its place:`,
+  didNotTake: (h, want, secs) => h
+    ? `The restart did not take: after ${secs} seconds this page is still served by ${h.build} (pid ${h.server}), not ${want}. ${h.doorway ? `The doorway (pid ${h.doorway}) holds port ${h.port}.` : `No skein doorway holds port ${h.port}.`} What the doorway says is here:`
+    : `The restart did not take: nothing has answered this page for ${secs} seconds. The doorway should be starting ${want}; what it says is here:`,
+  restartFailed: why => `Could not restart: ${why}`,
+  copy: "Copy",
+  copied: "Copied",
+  // The fleet's versions (SKEIN-1372). Claude Code rolls out by itself above its floor (SKEIN-1617),
+  // so it offers no Roll out (SKEIN-1655); a Rust toolchain changes only when Roll out is pressed.
+  versions: "Agent versions",
+  title: c => c === "rust" ? "Rust toolchain" : `${c} CLI`,
+  current: e => `New boxes start on ${e}.`,
+  none: c => c === "rust"
+    ? "Nothing rolled out: boxes use the toolchain the sandbox was set up with."
+    : `Nothing rolled out: boxes run the sandbox's own ${c}.`,
+  upstream: v => `Newest on npm: ${v}.`,
+  floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
+  rollout: "Roll out",
+  remove: "Remove",
+  keep: "Cancel",
+  askRollout: e => `Roll out ${e}? Boxes started from now run it. Running boxes keep their version until they are idle, then restart onto it with their conversation reopened.`,
+  askRemove: e => `Remove ${e}? No box uses it, and it is not the current version or the one kept for rollback.`,
+  rolled: e => `Rolled out ${e}.`,
+  removed: (e, size) => `Removed ${e} (${size}).`,
+  rolloutFailed: (e, why) => `Could not roll out ${e}: ${why}`,
+  removeFailed: (e, why) => `Could not remove ${e}: ${why}`,
+  typescriptTitle: "TypeScript",
+  typescript: (e, published) => `skein's mod is type-checked with ${e} before a claude version can be rolled out. `
+    + (published ? "It is in the fleet's store." : "Not fetched yet: claude versions are tested once skein has it.")
+    + " Moving it is a change to src/typescript.version, checked in CI first.",
+};
+
+// Which of the revisions disagree, as one sentence and its tone. The order matters: "there is a
+// newer skein" is what somebody opened this for, and "the binary is not its checkout" is a rarer,
+// different thing that must not be phrased as the same one. Not knowing the remote is never
+// being behind: a verdict that read it so would light the button on a fleet that is current.
+function updVerdict(u) {
+  u = u || {};
+  if (!u.source) return { tone: "", text: UPD_WORDS.noCheckout };
+  if (!u.remote) return { tone: "", text: UPD_WORDS.noRemote(u.why) };
+  if (u.behind) return { tone: "behind", text: UPD_WORDS.behind };
+  if (u.restartable) return { tone: "warn", text: UPD_WORDS.restartable };
+  if (u.unbuilt) return { tone: "warn", text: UPD_WORDS.unbuilt };
+  return { tone: "ok", text: UPD_WORDS.newest };
+}
+
+// Whether the remote is settled either way. The check runs on skein's clock and behind the
+// caller, so the first read of a cold server answers "not asked yet"; the page asks again until
+// this is true, and only while the pane is open.
+function updSettled(u) {
+  u = u || {};
+  return !!u.remote || (!!u.why && u.why !== "not asked yet");
+}
+
+// A revision cut to twelve characters by cutting the sha, never the string: `git describe --dirty`
+// appends a marker, and a blind cut turned `89cf36b-dirty` into `89cf36b-dirt`. The marker is said in
+// words by the row, so it is dropped here. "" for no revision.
+function updRev(r) {
+  if (!r) return "";
+  const s = String(r);
+  return (s.endsWith("-dirty") ? s.slice(0, -"-dirty".length) : s).slice(0, 12);
+}
+
+// Seconds the log has gone unwritten, from one `/api/update/log` reading, while that counts as no
+// progress: the server's `stalled` decides, never a clock here, and a run that ended is not stalled.
+function updQuiet(r) {
+  return r && r.stalled && !r.done ? Number(r.quiet) || 0 : 0;
+}
+// The quiet as whole minutes, never under five (the server's threshold).
+function updStalledMinutes(quiet) {
+  return Math.max(5, Math.floor((Number(quiet) || 0) / 60));
+}
+
+// What a refused restart says: `{ tone, text, cmd }`, `cmd` a command to copy when there is one.
+function updRestartRefused(r) {
+  r = r || {};
+  if (r.why === "no-doorway") return { tone: "warn", text: UPD_WORDS.noDoorway(r.holder), cmd: r.holder ? `kill ${r.holder.server}` : "" };
+  if (r.why === "nothing-newer") return { tone: "", text: UPD_WORDS.nothingNewer, cmd: "" };
+  return { tone: "warn", text: UPD_WORDS.restartFailed(r.error || r.why || "no reason given"), cmd: "" };
+}
+
+// One version's state, in words.
+function updVersionStatus(e) {
+  if (e.current) return "current";
+  if (e.previous) return "kept for rollback";
+  if (!e.tested) return "not tested yet";
+  return e.tested.ok ? "passed its tests" : "failed its tests";
+}
+
+// `/api/fleet/versions` as what the pane draws: each component with anything to say, its rows
+// newest first, and on each row whether Roll out and Remove are offered. Roll out: never for a
+// component that rolls out by itself or for the current version, and for an agent CLI only one that
+// passed its tests. Remove: whatever the server says is removable, which it checks again.
+function updVersionView(view) {
+  const comps = view && Array.isArray(view.components) ? view.components : [];
+  const components = comps.filter(c => (c.entries || []).length || c.current).map(c => ({
+    component: c.component,
+    kind: c.kind,
+    title: UPD_WORDS.title(c.component),
+    line: (c.current ? UPD_WORDS.current(c.current) : UPD_WORDS.none(c.component)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
+    floor: c.floor ? UPD_WORDS.floor(c.component, c.floor) : "",
+    waiting: Array.isArray(c.waiting_to_restart) ? c.waiting_to_restart : [],
+    entries: [...(c.entries || [])].reverse().map(e => ({
+      name: e.name,
+      status: updVersionStatus(e),
+      bytes: Number(e.bytes) || 0,
+      boxes: Array.isArray(e.boxes) ? e.boxes : [],
+      rollout: !c.automatic && !e.current && (c.kind !== "agent-cli" || !!(e.tested && e.tested.ok)),
+      remove: !!e.removable,
+    })),
+  }));
+  const ts = view && view.typescript;
+  return { components, typescript: ts ? UPD_WORDS.typescript(ts.entry, ts.published) : "" };
 }
 
 // ── usage.mjs ──

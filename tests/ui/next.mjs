@@ -27,8 +27,31 @@
 //   folded line.
 // - the capture-phase tab key listener ignoring every key: "⌥1 from inside a terminal goes to the
 //   first tab" alone.
+// - palette.js's `newBoxRepos` call given no `here`: "⌘N from inside a box's terminal asks which
+//   repo, the box's own first".
+// - `palNewBoxIn` not calling `newBoxFromRepo`: "↵ asks for a box in that repo, from its page, ...".
+// - `nextKeySheet` given every action (`ACTIONS`) rather than `NX_KEY_ACTS`'s: "? lists the keys
+//   /next acts on, and none it ignores".
+// - box.js's terminal no longer handing ⌘N back: "⌘N from inside a box's terminal asks which repo,
+//   the box's own first".
+// - keys.js without its `loadView` wrap: "a reload comes back to the key list".
+// - `goneTabs` reading an empty list as every box gone: "an empty fleet list closes no tab", and
+//   the check after it, which starts from the tabs that one leaves (none).
+// - loadBoxes not calling `goneTabs` at all: "a list that names boxes and leaves one out closes its
+//   tab, moves off it and saves that" alone.
+// - boot.js's dispatcher back on `shortcutFor` rather than `nextShortcutFor`: "n, with nothing
+//   focused, asks which repo a new box is for" alone.
+// - `nextShortcutFor` without its typing guard: "n typed into the filter is a letter of the
+//   filter, and opens nothing", and the two key-list checks after it, under the palette that
+//   n left open. "n typed into a box's terminal ..." stays green then: xterm
+//   stops the keydown of a printable key itself, so the page's listener never sees it. That check
+//   is about the terminal keeping the letter, which no change in keys.mjs can break.
 // - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
 //   /next", and everything after it, since the page never loads.
+// - noauth.js's `fetch` wrapper not calling `wallUnauthorised`: "a visitor with no token is told
+//   how to open the cockpit, not shown an empty fleet", and the check after it.
+// - `askAgain` not reloading on an answer that is not a 401: "the wall notices the token arrive
+//   and opens the cockpit by itself" alone.
 //
 //   node tests/ui/next.mjs
 import { chromium } from "playwright";
@@ -241,12 +264,165 @@ await check("Inbox and Fleet list what the server sent", async () => {
   await page.locator("#nav-inbox").click();
   if (!(await visible("#place-inbox"))) throw new Error("the Inbox is not on screen");
 });
+
+console.log("\n⌘N and the key list (SKEIN-1727)");
+// The box is not really made: the two routes are answered here, the second with a refusal, so the
+// check reads what the page asked for and where it said the answer, with no ghost box left behind.
+const creates = [];
+await page.route("**/api/repos/*/box-name", r => r.fulfill({ status: 200, contentType: "application/json",
+  body: JSON.stringify({ name: "quiet-lynx", box: `${new URL(r.request().url()).pathname.split("/")[3]}-quiet-lynx` }) }));
+await page.route("**/api/boxes/*/create", r => {
+  creates.push({ box: decodeURIComponent(new URL(r.request().url()).pathname.split("/")[3]), body: JSON.parse(r.request().postData() || "null") });
+  r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "refused by the test" }) });
+});
+const palLabels = () => page.locator("#pal-list .pal-item .lbl").allInnerTexts();
+await check("⌘N from inside a box's terminal asks which repo, the box's own first", async () => {
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("beta-docs");
+  await page.keyboard.press("Enter");
+  await page.locator("#place-box .thost.on .xterm").click();
+  await page.keyboard.press("Control+n");
+  if (!(await until(() => visible("#pal.open")))) throw new Error("⌘N did not open the palette");
+  const ask = await page.locator("#pal-input").getAttribute("placeholder");
+  if (ask !== "New box in which repo…") throw new Error(`the palette asks ${JSON.stringify(ask)}`);
+  const got = await palLabels();
+  if (JSON.stringify(got) !== JSON.stringify(["beta", "alpha", "gamma", "Add a repo…"])) throw new Error(`it offers ${JSON.stringify(got)}`);
+  if ((await page.locator("#pal-list .pal-item.on .lbl").innerText()) !== "beta") throw new Error("beta is not the one selected");
+});
+await check("↵ asks for a box in that repo, from its page, and a refusal is said there", async () => {
+  await page.keyboard.press("Enter");
+  if (!(await until(async () => creates.length === 1))) throw new Error("no box was asked for");
+  if (creates[0].box !== "beta-quiet-lynx" || JSON.stringify(creates[0].body) !== JSON.stringify({ repo: "beta" })) {
+    throw new Error(`asked for ${JSON.stringify(creates[0])}`);
+  }
+  if (!(await until(() => visible("#place-repo")))) throw new Error("the repo page is not on screen");
+  if (!(await until(async () => (await page.locator("#rpnewsaid").count()) && (await page.locator("#rpnewsaid").innerText()).includes("refused by the test")))) {
+    throw new Error("the refusal is not said on the repo page");
+  }
+});
+await page.unroute("**/api/repos/*/box-name");
+await page.unroute("**/api/boxes/*/create");
+// SKEIN-1759: an ordinary Chrome or Firefox tab keeps ⌘N for a new window, and Playwright's key
+// reaches the page over CDP past that, so the checks above cannot say whether ⌘N works for a
+// person. `n` is the key that does, and it must stay the terminal's while a terminal has the focus.
+await check("n, with nothing focused, asks which repo a new box is for", async () => {
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press("n");
+  if (!(await until(() => visible("#pal.open")))) throw new Error("n did not open the palette");
+  const ask = await page.locator("#pal-input").getAttribute("placeholder");
+  if (ask !== "New box in which repo…") throw new Error(`the palette asks ${JSON.stringify(ask)}`);
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => !(await visible("#pal.open"))))) throw new Error("esc did not close the palette");
+});
+await check("n typed into a box's terminal reaches the box, and opens nothing", async () => {
+  await page.locator('#tabs [data-tab="beta-docs"]').click();
+  await page.locator("#place-box .thost.on .xterm").click();
+  await page.keyboard.type("nnn-in-term");
+  await page.keyboard.press("Enter");
+  const twice = async () => ((await screen("beta-docs")).match(/nnn-in-term/g) || []).length >= 2;
+  if (!(await until(twice))) throw new Error(`the terminal shows ${JSON.stringify(await screen("beta-docs"))}`);
+  if (await visible("#pal.open")) throw new Error("n in the terminal opened the palette");
+});
+await check("n typed into the filter is a letter of the filter, and opens nothing", async () => {
+  await page.locator("#rfilter").click();
+  await page.keyboard.type("n");
+  if (await visible("#pal.open")) throw new Error("n in the filter opened the palette");
+  const typed = await page.locator("#rfilter").inputValue();
+  await page.locator("#rfilter").fill("");
+  await page.keyboard.press("Escape");
+  if (typed !== "n") throw new Error(`the filter holds ${JSON.stringify(typed)}`);
+});
+await check("? lists the keys /next acts on, and none it ignores", async () => {
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press("?");
+  if (!(await until(() => visible("#keysheet")))) throw new Error("? did not open the key list");
+  const said = await page.locator("#keysheet").innerText();
+  for (const want of ["Ctrl+N", "Ctrl+K", "new box", "installed app or full screen", "Alt+1", "reply in your own words"]) {
+    if (!said.includes(want)) throw new Error(`the list does not say ${JSON.stringify(want)}`);
+  }
+  // The current cockpit's board and review keys, which /next does not bind.
+  for (const not of ["open its diff", "load by box", "move the current tab left"]) {
+    if (said.includes(not)) throw new Error(`the list says ${JSON.stringify(not)}, which /next does not act on`);
+  }
+  // ⌘F is bound in keys.mjs for the current cockpit; listed here only once /next acts on it.
+  const acts = await page.evaluate(() => Object.keys(NX_KEY_ACTS));
+  if (!acts.includes("tx-search") && said.includes("search the transcript")) throw new Error("the list offers ⌘F, which /next does not act on");
+  if ((await page.locator('.setnav [data-setting="keys"]').getAttribute("aria-current")) !== "page") throw new Error("its nav entry is not marked current");
+});
+await check("a reload comes back to the key list", async () => {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  if (!(await until(() => visible("#keysheet")))) throw new Error("the key list is not on screen after the reload");
+  if (await visible("#cost")) throw new Error("Cost is on screen too");
+});
+console.log("\na tab for a box the fleet no longer lists (SKEIN-1776)");
+// The fleet's answer is rewritten here rather than a box destroyed: what is under test is the
+// page's reading of the list, and the two answers it must tell apart are an empty list (a slow
+// `sbx ls`, or the fleet not read yet) and a list that names boxes and leaves one out.
+const tabNames = () => page.locator("#tabs [data-tab]").evaluateAll(els => els.map(e => e.dataset.tab));
+const savedTabs = () => page.evaluate(() => JSON.parse(localStorage.getItem("skein.next.view") || "{}").tabs || []);
+let answer = null;
+await page.route("**/api/boxes", async r => {
+  const real = await (await r.fetch()).json();
+  r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer(real)) });
+});
+await check("an empty fleet list closes no tab", async () => {
+  await page.locator('#tabs [data-tab="beta-docs"]').click();
+  const before = await tabNames();
+  if (!before.includes("beta-docs")) throw new Error(`the tabs are ${JSON.stringify(before)}, want beta-docs among them`);
+  answer = () => [];
+  await page.evaluate(() => loadBoxes());
+  const after = await tabNames();
+  if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error(`the tabs went from ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+  if (!(await visible("#place-box"))) throw new Error("the box is no longer on screen");
+});
+await check("a list that names boxes and leaves one out closes its tab, moves off it and saves that", async () => {
+  answer = real => real.filter(b => b.name !== "beta-docs");
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(async () => !(await tabNames()).includes("beta-docs")))) throw new Error(`the tabs are still ${JSON.stringify(await tabNames())}`);
+  if ((await page.evaluate(() => NX.box)) === "beta-docs" && (await page.evaluate(() => NX.place)) === "box") throw new Error("beta-docs is still on screen");
+  const saved = await savedTabs();
+  if (saved.includes("beta-docs") || !saved.length) throw new Error(`the saved tabs are ${JSON.stringify(saved)}`);
+});
+await page.unroute("**/api/boxes");
 if (process.env.SKEIN_NEXT_SHOT) {
   await page.locator('#railbody .rbox[data-box="alpha-main"]').click();
   await page.waitForTimeout(600);
   await page.screenshot({ path: process.env.SKEIN_NEXT_SHOT });
   console.log(`screenshot: ${process.env.SKEIN_NEXT_SHOT}`);
 }
+console.log("\na visitor without the token");
+// SKEIN-1762. A browser with no cookie gets a 401 from every /api route, and `readJson` turns each
+// into a null, so before the wall this was an empty rail and an empty Inbox with nothing saying a
+// token exists. Its own context, so it carries no cookie from the checks above.
+const visitorCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const visitor = await visitorCtx.newPage();
+visitor.setDefaultTimeout(6000);
+await check("a visitor with no token is told how to open the cockpit, not shown an empty fleet", async () => {
+  await visitor.goto(`${base}/next`, { waitUntil: "domcontentloaded" });
+  await visitor.waitForSelector("#noauth", { state: "visible", timeout: 8000 });
+  const said = await visitor.locator("#noauth").innerText();
+  // `apiauth::OPEN_FROM_THE_HOST`, as the API's own refusal gives it.
+  const line = 'open "http://127.0.0.1:7878/?t=$(cat ~/.skein/api-token)"';
+  for (const want of ["token", line, "skein doctor"]) {
+    if (!said.includes(want)) throw new Error(`the wall never says ${JSON.stringify(want)}: ${said}`);
+  }
+  // It covers the page: the empty rail behind it is not to be read as "no boxes".
+  const top = await visitor.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("#noauth") != null);
+  if (!top) throw new Error("the wall is not what is on top of the page");
+});
+await check("the wall notices the token arrive and opens the cockpit by itself", async () => {
+  // The way it arrives in life: the `?t=` link opened in another tab of the same browser, which
+  // sets the cookie. The walled tab is not touched, and it must be walled to start with, or the
+  // wall going away proves nothing.
+  if (!(await visitor.locator("#noauth").isVisible())) throw new Error("there is no wall to lift");
+  const other = await visitorCtx.newPage();
+  await other.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await other.close();
+  const gone = await until(async () => !(await visitor.locator("#noauth").count())
+    && (await visitor.locator("#railbody").innerText().catch(() => "")).includes("alpha"), 10000);
+  if (!gone) throw new Error(`the wall is still up: ${await visitor.locator("#noauth").innerText().catch(() => "(gone, but the rail is empty)")}`);
+});
+await visitorCtx.close();
 await check("the page raised no errors", () => {
   page.seen.sayBlips();
   if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));

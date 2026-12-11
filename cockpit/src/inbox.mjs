@@ -172,8 +172,8 @@ const INBOX_WRITE_GRANTS = [
 ];
 
 // The answers an item offers, numbered as the keys that press them: each is
-// `{ label, note, send: { url, body } }`, or `{ label, open: <box> }` for one only the box's
-// terminal can take. `reply` says whether the item also takes a line typed in the owner's own
+// `{ label, note, send: { url, body } }`, `{ label, open: <box> }` for one only the box's
+// terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can, or `{ label, restart: <box> }` for a box to restart. `reply` says whether the item also takes a line typed in the owner's own
 // words, and `dismiss` is the quiet answer that is not one of the numbered ones.
 export function inboxAnswers(item, record) {
   const none = { choices: [], reply: false, dismiss: null };
@@ -181,6 +181,16 @@ export function inboxAnswers(item, record) {
   const enc = encodeURIComponent;
   if (item.source === "box") {
     return { ...none, choices: [{ label: "Open its terminal", note: "Only its terminal can take this answer", open: item.box }] };
+  }
+  // A login only the agent's own sign-in can renew (cockpit/src/login.mjs): `login` is the runtime,
+  // and the page opens its terminal rather than sending anything.
+  if (item.login) {
+    return { ...none, choices: [{ label: `Log in to ${item.login}`, note: "Opens its own sign-in in a terminal here; closing it ends the sign-in", login: item.login }] };
+  }
+  // Boxes at the sign-in screen once the fleet's login works (cockpit/src/login.mjs): `restart` is
+  // the box, and the page restarts it as the box view's Restart does, asking first.
+  if (Array.isArray(item.restarts) && item.restarts.length) {
+    return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
   }
   if (item.source === "permission") {
     const p = item.permission;
@@ -263,8 +273,10 @@ export function inboxAnswers(item, record) {
 // pending request, and `refusal` is the same in parts): nothing can mint a token for the
 // repository, or the box's identity may not act for it at all — a box of a repository that lives
 // only on this machine has none. `step` is the next step in this page's words, and `setting` the
-// Settings page it is taken on, when there is one: a missing token is added on GitHub identities;
-// an identity's refusal no token fixes, so Deny is all that is left to do.
+// Settings page it is taken on, when there is one: a missing token is added on GitHub identities,
+// and so is the identity of a box's own repository that has none yet (`unassigned`, SKEIN-1717),
+// with Change beside it there; any other identity's refusal no token fixes, so Deny is all that is
+// left to do.
 export function inboxWriteBlocked(item, record) {
   if (!item || item.source !== "git-write" || !record) return null;
   const blocked = String(record.blocked || "").trim();
@@ -277,6 +289,10 @@ export function inboxWriteBlocked(item, record) {
   if (parts.by === "credential") {
     return { says, setting: "identities",
       step: `Add a token that covers ${repo} to the identity this box acts as, on GitHub identities, then grant this. Until then it can only be denied.` };
+  }
+  if (parts.by === "unassigned") {
+    return { says, setting: "identities",
+      step: "Choose an identity for this box's own repo with Change beside it, on GitHub identities, then grant this. Until then it can only be denied." };
   }
   return { says, setting: "", step: "Adding a token does not change this, so denying it is the only answer it can take." };
 }

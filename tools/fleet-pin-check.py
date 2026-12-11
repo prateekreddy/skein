@@ -384,11 +384,10 @@ def test_only_modules():
 
     **Clause C found this, on the first run of this gate, and it is the reason that clause exists.**
     A file under `src/` is normally test code only inside its own `#[cfg(test)]` items, so that is
-    what the structural walk cut for. But four files here carry no such attribute and are test code
-    all the way down, because the attribute is on the `mod` line in the PARENT:
+    what the structural walk cut for. But four files here carried no such attribute and were test
+    code all the way down, because the attribute is on the `mod` line in the PARENT:
 
         src/lib.rs:72        #[cfg(test)] mod testutil;
-        src/prq/mod.rs:44    #[cfg(test)] mod fixtures;
 
     `src/review/testkit.rs::drafting_fixture_for` sets `$SKEIN_HOME` at file scope with no
     attribute above it, so the span cut placed it in no test region and the structural walk did not

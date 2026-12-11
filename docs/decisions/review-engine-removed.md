@@ -36,9 +36,9 @@ the rethink and is not meant to be restored as it was.
 - The review pane: the queue, stacks, a pull request's conversation and change view (the change
   view went later, in SKEIN-1607), verdicts, line
   notes, set-aside and undo. None of it depended on the engine.
-- The merge button. `merge_by_hand` moved to `src/prq/handmerge.rs` with both its guards: the head
-  the reader saw, and the refusal to land a stacked child on its parent's branch.
-- GitHub access and tokens, in `src/gitgate` and `src/prq`.
+- The merge button, with both its guards: the head the reader saw, and the refusal to land a
+  stacked child on its parent's branch. It went later with the review queue itself (SKEIN-1735).
+- GitHub access and tokens, in `src/gitgate`.
 - Standing module notes (`moduledocs`, removed by SKEIN-1607). A person presses for one, so it is not unattended.
   `review_summaries` and `review_model` still govern it, and keep their names so existing configs
   still apply. (Removed later with the change view, by the owner's product review: SKEIN-1607.)

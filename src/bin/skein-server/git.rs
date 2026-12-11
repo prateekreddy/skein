@@ -14,8 +14,8 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
         .unwrap_or_default();
     // **Your GitHub identity, per repository** (SKEIN-1179): which credential skein reads each
     // managed repository with and which it posts, merges and labels with — the same answer
-    // `prq::token_for` gives the queue, the verdict and the tick, from the same resolver, so the
-    // page cannot describe a credential the calls do not use. Blocking because the last source is
+    // `gitgate::credential_for_repo` gives every call about the repository, so the page cannot
+    // describe a credential the calls do not use. Blocking because the last source is
     // the host's `gh` login, which is a subprocess the first time it is asked.
     let identity = tokio::task::spawn_blocking(|| {
         let repos: Vec<serde_json::Value> = skein::repos::load_repos()
@@ -25,20 +25,26 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
                 Some(serde_json::json!({
                     "repo": repo.id,
                     "slug": slug,
-                    "reads": skein::prq::repo_token_source(&slug, skein::prq::Need::Read).key(),
-                    "writes": skein::prq::repo_token_source(&slug, skein::prq::Need::Write).key(),
+                    "reads": skein::gitgate::repo_token_source(&slug, skein::gitgate::Need::Read).key(),
+                    "writes": skein::gitgate::repo_token_source(&slug, skein::gitgate::Need::Write).key(),
                 }))
             })
             .collect();
         serde_json::json!({
-            // "Who am I" — the one call that names no repository, and so the one that may be
-            // answered by a token stored for some other repository.
-            "viewer": skein::prq::host_token_source().key(),
+            // The host's own login — what names no repository, and so may be a token stored for
+            // some other repository.
+            "viewer": skein::gitgate::host_token_source().key(),
             "repos": repos,
         })
     })
     .await
     .unwrap_or_default();
+    // The App's name, for its install link: kept when it was set up on the identities page, and
+    // asked of GitHub once for an App whose id was typed into the settings (SKEIN-1709). Blocking
+    // because that one ask is a request to GitHub.
+    let app_slug = tokio::task::spawn_blocking(skein::gitgate::app_slug)
+        .await
+        .unwrap_or_default();
     let on_record = skein::gitgate::grants_on_record();
     let now = chrono::Utc::now();
     // The identities the credentials below belong to (SKEIN-1599): names, logins and committers,
@@ -67,6 +73,10 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
         // *what by*. The key it pairs with is a path that never leaves the host.
         "app_id": skein::config::load_config().github_app_id,
         "app_problem": skein::gitgate::app_credentials().err().unwrap_or_default(),
+        // Where the App is installed from, made from the name GitHub gave it (SKEIN-1683,
+        // SKEIN-1709). Empty while no App is set up or GitHub could not be asked its name.
+        "app_install_url": skein::gitgate::app_install_url(&app_slug).unwrap_or_default(),
+        "app_slug": app_slug,
         // Each repository the App's last token could not read CI results on, and which of Checks:
         // read and Actions: read to grant it (SKEIN-1344). Pushing works either way; this is the
         // flag on the repo card and the status line.
@@ -284,6 +294,35 @@ pub(super) async fn api_identity_app(Path(id): Path<String>) -> Response {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct AppSetupReq {
+    app_id: String,
+    /// The private key, as pasted or read from its file. Never said back, never logged.
+    key: String,
+    /// The identity the App is put under, as the identities page sends the one that is open.
+    #[serde(default)]
+    identity: Option<String>,
+}
+
+/// **Set up the GitHub App from its id and private key** (SKEIN-1683): asked of GitHub before
+/// anything is kept, so a wrong pair is a 400 in words and the App before it stays. Answers what
+/// GitHub said the App is, with its install link, and never any part of the key. Every box is
+/// refreshed behind the answer, as putting the App under an identity does.
+pub(super) async fn api_github_app_setup(Json(r): Json<AppSetupReq>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        skein::gitgate::set_up_app(&r.app_id, &r.key, r.identity.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(made)) => {
+            refresh_every_box_behind();
+            Json(made).into_response()
+        }
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// **Every box is given the tokens it may hold and loses the ones it may not, now** — and what went
 /// wrong is the answer, each line naming its box (SKEIN-1278).
 ///
@@ -475,10 +514,12 @@ pub(super) async fn api_git_grant_decide(
         .await
         .unwrap_or_else(|e| Err(e.to_string()))
     };
+    // Recorded or refused, the cached queue is read again: a refusal is usually "already
+    // answered", which is proof the cache still holds the request as pending (SKEIN-1769).
+    skein::queue::forget_decisions();
     match decided {
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
         Ok(req) => {
-            skein::queue::forget_decisions();
             // The grant is recorded; the token that makes it usable is minted off the request
             // thread, because it is two round trips to GitHub and the answer should not wait on
             // them. The box picks it up the moment it lands.
@@ -570,7 +611,7 @@ mod tests {
     fn the_identity_routes_make_rename_move_and_refuse_in_words() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1668");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
             .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
@@ -684,7 +725,7 @@ mod tests {
             Some("work")
         );
         // A save that does not name an identity leaves it.
-        let (status, body) = settings(serde_json::json!({ "review_queue": false }));
+        let (status, body) = settings(serde_json::json!({}));
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             skein::repos::load_repos()[0].identity.as_deref(),
@@ -723,7 +764,7 @@ mod tests {
     fn a_machine_only_repos_identity_is_set_in_full_for_reading_only_or_none() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1605");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
             .set("SKEIN_REGISTRY", home.join("sandboxes.json"))

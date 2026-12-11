@@ -1,4 +1,5 @@
-// "Restart on new build" in Settings -> Update, against a real doorway (SKEIN-1029).
+// "Restart on new build" in Settings → Update on /next, against a real doorway (SKEIN-1029; on /next
+// since SKEIN-1756).
 //
 // **The old build is running and the new one is installed**, which is the state an install that
 // could not swap the cockpit leaves behind, and the state the owner asked for one button out of.
@@ -92,18 +93,19 @@ const logs = [];
 async function openPane(port) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   const seen = erring(page, { say: (kind, text) => `${kind}: ${text}` });
-  await page.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(800);
-  await page.evaluate(() => openSettings("update"));
+  await page.goto(`http://127.0.0.1:${port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => typeof go === "function" && typeof showUpdate === "function");
+  await page.evaluate(() => go("settings"));
+  await page.click('.setnav [data-setting="update"]');
   return { page, ...seen };
 }
 const until = async (page, f, ms = 8000) => {
   for (let t = 0; t < ms; t += 250) { if (await f()) return true; await page.waitForTimeout(250); }
   return !!(await f());
 };
-const said = page => page.$eval("#upd-restart-said", e => e.firstChild.textContent.trim()).catch(() => "");
+const said = page => page.$eval("#updrestartsaid", e => e.firstChild.textContent.trim()).catch(() => "");
 const buttonShown = async page => {
-  const box = await page.locator("#upd-restart").first().boundingBox({ timeout: 500 }).catch(() => null);
+  const box = await page.locator("#updrestart").first().boundingBox({ timeout: 500 }).catch(() => null);
   return !!box && box.width > 0 && box.height > 0;
 };
 const health = port => fetch(`http://127.0.0.1:${port}/api/health`, {
@@ -132,21 +134,21 @@ try {
     const doorBefore = doorPid();
 
     const { page, errors, sayBlips } = await openPane(port);
-    await until(page, async () => (await page.$("#set-update .set-revs")) !== null);
+    await until(page, async () => (await page.$("#update .updrevs")) !== null);
     value("with the running build installed, there is no restart to offer",
       { build: await health(port), button: await buttonShown(page) }, { build: OLD, button: false });
 
     install(server);
-    await page.evaluate(() => loadUpdate());
+    await page.evaluate(() => loadUpdate(false));
     await until(page, () => buttonShown(page));
     value("once a new build is installed, the pane offers to restart onto it",
-      { installed: await page.evaluate(() => updateState.skein.installed), button: await buttonShown(page) },
+      { installed: await page.evaluate(() => UPD.state.skein.installed), button: await buttonShown(page) },
       { installed: NEW, button: true });
 
     // A mark on this page, so "the page is served by the new build" cannot be satisfied by a reload
     // that threw the page away and loaded a fresh one.
     await page.evaluate(() => { window.__before_restart = 1; });
-    await page.locator("#upd-restart").first().click();
+    await page.locator("#updrestart").first().click();
     let text = "";
     await until(page, async () => (text = await said(page)).startsWith("Now running"), 45000);
     // **The check the sabotage fails by name.** With the reload never sent, the pane's own wait runs
@@ -172,12 +174,12 @@ try {
     logs.push(["no doorway", log]);
     const { page, errors, sayBlips } = await openPane(port);
     await until(page, () => buttonShown(page));
-    await page.locator("#upd-restart").first().click();
+    await page.locator("#updrestart").first().click();
     let text = "";
     await until(page, async () => (text = await said(page)).startsWith("Not restarted"));
     value("with no doorway behind the server, the press says so and names the process on the port",
       { says: text.startsWith(`Not restarted: no skein doorway holds port ${port}, so this server (pid ${srv.pid})`),
-        command: await page.$eval("#upd-restart-cmd", e => e.textContent.trim()).catch(() => ""),
+        command: await page.$eval("#updrestartcmd", e => e.textContent.trim()).catch(() => ""),
         stillServing: await health(port) },
       { says: true, command: `kill ${srv.pid}`, stillServing: OLD });
     sayBlips();

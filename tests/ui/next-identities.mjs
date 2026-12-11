@@ -71,6 +71,12 @@
 // - `idnPairs` drawing no pair, and separately `gitgate::withdraw_pair` withdrawing every pair:
 //   "each standing grant for a pair of repos is listed, and Withdraw ends that one alone"
 //   (SKEIN-1702).
+// - `idsStoreRead` sending an empty field, which the route reads as Forget; the read form drawn
+//   without `idform`, so a redraw drops what is typed in it; and the typed token written into the
+//   field's `value` attribute: "the read-only token is stored from its own field through the real
+//   route, and what is typed survives a redraw and is never on the page" (SKEIN-1728).
+// - Forget's button forgetting at once: "Forget says whose boxes stop reading, and forgets only
+//   when confirmed, through the real route".
 //
 //   node tests/ui/next-identities.mjs
 import { chromium } from "playwright";
@@ -83,6 +89,7 @@ import { stopThenRemove } from "./harness/teardown.mjs";
 
 const API_TOKEN = "c".repeat(64);
 const TYPED = "typed-in-a-test-and-not-a-token-1602";
+const READ_TYPED = "typed-in-a-test-and-not-a-read-token-1728";
 const root = freshFixture(fixtureRoot(), "skein-next-identities-ui");
 const home = path.join(root, "home");
 const fleet = path.join(root, "fleet");
@@ -143,6 +150,9 @@ const held = {
   // More of a credential's entry, by id, as `api_git_grants` serves it: `expires` and
   // `expiry_asked`, `turned_down`, `sso_url` and `sso_asked`. Set by the check that reads it.
   more: {},
+  // Whether a read-only token is stored, as `api_git_grants` says it: set from what the real
+  // `POST /api/fleet/git-read-token` did, by the check that sends one.
+  readSet: false,
   grants: [{ box: "alpha-main", repo: "acme/docs", granted: "2026-12-10T12:00:00Z", expires: new Date(Date.now() + 48 * 60e3 + 20e3).toISOString(), access: "granted" }],
 };
 // Two standing grants for a pair of repos, where `gitgate::pair_grants` reads them.
@@ -163,6 +173,7 @@ const grantsBody = () => ({
   // The standing grants for a pair of repos, read from the real file the real withdraw route
   // writes (SKEIN-1702), so what the page shows after a withdrawal is what the server left.
   pairs: pairsOnDisk(),
+  read_pat_set: held.readSet,
 });
 let grantsAsks = 0;
 const grantEnds = [];
@@ -211,6 +222,16 @@ await page.route("**/api/fleet/identities/**", passThrough(w => {
   } else Object.assign(i, w.body);
 }));
 await page.route("**/api/repos/*/settings", passThrough());
+// The read-only token goes to the real route, which keeps it in `github-read-token` and records it
+// in the real `identities.json`; `held` follows what is on disk afterwards.
+const READ_FILE = path.join(home, "github-read-token");
+const realIdentities = () => JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities || [];
+await page.route("**/api/fleet/git-read-token", passThrough(() => {
+  held.readSet = fs.existsSync(READ_FILE);
+  const holder = realIdentities().find(i => (i.credentials || []).some(c => c.id === "read"));
+  for (const i of held.identities) i.credentials = i.credentials.filter(c => c.id !== "read");
+  if (holder) held.identities.find(i => i.id === holder.id).credentials.push({ id: "read", kind: "fine_grained", repos: [], reads_only: true });
+}));
 const deletes = [];
 await page.route("**/api/fleet/git-credentials/*", async route => {
   const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop());
@@ -246,7 +267,7 @@ await page.route("**/api/fleet/git-probe", route => {
   probes++;
   route.fulfill(json([{ repo: "alpha", ok: true, detail: "work-pat" }, { repo: "beta", ok: false, detail: "infra cannot write acme/beta — expired, revoked, or scoped to another repository" }]));
 });
-let healthAsks = 0;      // only this page reads the health report at /next, so it counts the page's own loads
+let healthAsks = 0;      // the Inbox reads the health report too (its login items), so this counts every reader
 await page.route("**/api/health", route => { healthAsks++; route.fulfill(json({
   token_expiry: { level: "unsatisfied", detail: "work-pat expires in 3 day(s), on 2026-12-13", recipe: "regenerate it" },
 })); });
@@ -283,11 +304,15 @@ await check("identities are asked for only when their page is opened", async () 
   await page.locator("#nav-settings").click();
   if (!(await visible("#cost"))) throw new Error("Settings did not open on Cost");
   await page.waitForTimeout(400);
-  if (healthAsks !== 0) throw new Error(`the identities page read ${healthAsks} times with Cost on screen`);
+  // The Inbox reads health and git-grants as well, so the page's own state says whether it loaded.
+  const loaded = () => page.evaluate(() => ({ grants: IDS.grants !== null, health: IDS.health !== null }));
+  const before = await loaded();
+  if (before.grants || before.health) throw new Error(`the identities page loaded with Cost on screen: ${JSON.stringify(before)}`);
+  const asked = { grants: grantsAsks, health: healthAsks };
   await page.locator('.setnav [data-setting="identities"]').click();
   if (!(await until(async () => (await page.locator("#identities .idrow").count()) === 3))) throw new Error("the three identities were not listed");
   if (await visible("#cost")) throw new Error("Cost is still on screen");
-  if (!(await until(() => grantsAsks >= 1 && healthAsks === 1, 3000))) throw new Error(`opening it asked for the identities ${grantsAsks} times and the expiry ${healthAsks}`);
+  if (!(await until(async () => grantsAsks > asked.grants && healthAsks > asked.health && (await loaded()).grants && (await loaded()).health, 3000))) throw new Error(`opening it asked for the identities ${grantsAsks - asked.grants} times and the expiry ${healthAsks - asked.health}`);
   const rows = await names("#identities .idrow");
   if (!rows[0].includes("Me <me@example.org>") || !rows[0].includes("GitHub App") || !rows[0].includes("No repo uses it yet")) throw new Error(`personal reads ${rows[0]}`);
   if (!rows[1].includes("2 tokens") || !rows[1].includes("2 repos use it") || !rows[1].includes("Working")) throw new Error(`work reads ${rows[1]}`);
@@ -676,6 +701,58 @@ await check("Change moves a repo to another identity through the real route", as
   if (!(await until(async () => (await said("move:alpha")).startsWith("alpha now uses Client A.")))) throw new Error(`it says ${await said("move:alpha")}`);
   if (!(await until(async () => (await text('#idsuses [data-use="alpha"] .idwhoo')) === "Client A · nothing ticked"))) throw new Error(`alpha reads ${await text('#idsuses [data-use="alpha"]')}`);
   if (!(await text('#idsuses [data-use="beta"] .idwhoo')).startsWith("Day job")) throw new Error("beta moved too");
+});
+console.log("\nthe read-only token");
+const readPosts = () => writes.filter(w => w.path === "/api/fleet/git-read-token");
+await check("the read-only token is stored from its own field through the real route, and what is typed survives a redraw and is never on the page", async () => {
+  writes.length = 0;
+  if (!(await until(async () => (await text("#idsreadstate")) === "None stored"))) throw new Error(`it reads ${await text("#idsreadstate")}`);
+  if (await page.locator('#idsread [data-ids="readforget"]').count()) throw new Error("Forget is offered with nothing stored");
+  await page.locator('#idsread [data-ids="read"]').click();
+  if (!(await until(async () => await visible("#idsreadtoken")))) throw new Error("no field for the token");
+  // Store with nothing typed: an empty token is how the route forgets, so nothing may be sent.
+  await page.locator('#idsread [data-ids="read-go"]').click();
+  if (!(await until(async () => (await said(":read")).startsWith("Paste the token.")))) throw new Error(`it says ${await said(":read")}`);
+  await page.waitForTimeout(300);
+  if (readPosts().length) throw new Error(`an empty field sent ${JSON.stringify(readPosts().map(w => w.body))}`);
+  await page.locator("#idsreadtoken").fill(READ_TYPED);
+  // A redraw while it is typed: the page is chosen again, which reads the identities and draws.
+  await readAgain();
+  await page.waitForTimeout(300);
+  if (await page.locator("#idsreadtoken").inputValue() !== READ_TYPED) throw new Error("the redraw lost what was typed");
+  if ((await page.content()).includes(READ_TYPED)) throw new Error("the typed token is in the page's HTML");
+  await page.locator('#idsread [data-ids="read-go"]').click();
+  if (!(await until(() => readPosts().length === 1))) throw new Error("nothing was sent");
+  const w = readPosts()[0];
+  if (JSON.stringify(w.body) !== JSON.stringify({ token: READ_TYPED })) throw new Error("it sent something other than the token alone");
+  if (w.status !== 204) throw new Error(`the server answered ${w.status} ${w.text}`);
+  if (!fs.existsSync(READ_FILE) || fs.readFileSync(READ_FILE, "utf8").trim() !== READ_TYPED) throw new Error("the real route did not keep the token typed");
+  if (!realIdentities().some(i => i.id === "personal" && (i.credentials || []).some(c => c.id === "read" && c.reads_only))) throw new Error("the real identities do not list it");
+  if (!(await until(async () => (await said(":read")).startsWith("Stored.")))) throw new Error(`it says ${await said(":read")}`);
+  if (!(await until(async () => (await text("#idsreadstate")) === "Stored"))) throw new Error(`it reads ${await text("#idsreadstate")}`);
+  if (!(await text("#idsreadline")).startsWith("personal's boxes read with it")) throw new Error(`the line says ${await text("#idsreadline")}`);
+  if (await visible("#idsreadtoken")) throw new Error("the field is still open");
+  if ((await page.content()).includes(READ_TYPED)) throw new Error("the token is on the page after it was stored");
+});
+await check("Forget says whose boxes stop reading, and forgets only when confirmed, through the real route", async () => {
+  writes.length = 0;
+  await page.locator('#idsread [data-ids="readforget"]').click();
+  if (!(await until(async () => await visible("#idsreadsays")))) throw new Error("nothing was said first");
+  if (!(await text("#idsreadsays")).includes("stop being readable to personal's boxes")) throw new Error(`it says ${await text("#idsreadsays")}`);
+  await page.waitForTimeout(300);
+  if (readPosts().length) throw new Error("it forgot before anything was confirmed");
+  await page.locator('#idsread [data-ids="cancel"]').click();
+  await page.waitForTimeout(200);
+  if (readPosts().length || !fs.existsSync(READ_FILE)) throw new Error("Keep it forgot the token");
+  await page.locator('#idsread [data-ids="readforget"]').click();
+  await page.locator('#idsread [data-ids="readforget-go"]').click();
+  if (!(await until(() => readPosts().length === 1))) throw new Error("nothing was sent");
+  const w = readPosts()[0];
+  if (JSON.stringify(w.body) !== JSON.stringify({ token: "" }) || w.status !== 200) throw new Error(`it sent ${JSON.stringify(w.body)} and was answered ${w.status} ${w.text}`);
+  if (fs.existsSync(READ_FILE)) throw new Error("the real route kept the token");
+  if (realIdentities().some(i => (i.credentials || []).some(c => c.id === "read"))) throw new Error("the real identities still list it");
+  if (!(await until(async () => (await said(":read")) === "Forgotten, and taken back from every box."))) throw new Error(`it says ${await said(":read")}`);
+  if (!(await until(async () => (await text("#idsreadstate")) === "None stored"))) throw new Error(`it reads ${await text("#idsreadstate")}`);
 });
 // Last before the reload, which drops what it adds: the repos it lists would be offered by every
 // later check that lists what the identity reaches.

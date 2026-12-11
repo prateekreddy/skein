@@ -476,8 +476,9 @@ fn already_here(import: &Import) -> Vec<String> {
 }
 
 /// The row as this machine keeps it: archived, with no move of its own, its paths under the home
-/// it left rewritten for this one, no identity until one is chosen here, and the tracker
-/// connection this machine has for the same gateway, if it has one.
+/// it left rewritten for this one, the identity here that reaches it, if exactly one does
+/// ([`crate::gitgate::identity_on_arrival`]), and the tracker connection this machine has for the
+/// same gateway, or that gateway kept for its page to offer when it has none. Asks GitHub.
 fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
     let mut row = note.row.clone();
     row.archived = true;
@@ -501,19 +502,21 @@ fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
     if let Some(rest) = below(&row.store, &note.home) {
         row.store = format!("{here}{rest}");
     }
-    row.identity = None;
-    row.identity_candidates = Vec::new();
-    row.identity_reads_only = false;
-    row.identity_note =
-        "It was moved here from another machine, so it has no identity here yet.".to_string();
+    // Its identity there is that machine's: chosen here as an add chooses one (SKEIN-1751).
+    crate::gitgate::identity_on_arrival(&mut row);
     row.sync_connection = if note.gateway.is_empty() {
         String::new()
     } else {
         crate::tracking::load_connections()
             .into_iter()
-            .find(|c| c.gateway_url == note.gateway)
+            .find(|c| c.gateway_url.trim_end_matches('/') == note.gateway.trim_end_matches('/'))
             .map(|c| c.id)
             .unwrap_or_default()
+    };
+    // Tracked there at a gateway no connection here is for: kept, so its page offers to connect one.
+    row.tracker_gateway = match row.sync_connection.is_empty() {
+        true => note.gateway.clone(),
+        false => String::new(),
     };
     row
 }
@@ -527,6 +530,11 @@ fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
 /// then moved into place, with a receipt so a rerun continues. The repo's row is written last and
 /// archived, so nothing of it can start while it is half here.
 pub fn receive_repo(file: &str) -> Result<String, String> {
+    // Before anything is read or staged, and again where the row is recorded, under the repo
+    // list's lock, so a switch turned off during the import refuses the record ([`record_row`]).
+    if let Some(why) = crate::config::holds_refusal() {
+        return Err(why);
+    }
     if super::seal::is_sealed(Path::new(file)) {
         return Err(format!(
             "{file} is sealed, so nothing was imported: run `skein migrate unseal <sealed-file> \
@@ -713,19 +721,8 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
         Some([]) | None => "None of its boxes was running there, so none is started.".to_string(),
         Some(start) => format!("It starts {}, which were running there.", start.join(", ")),
     };
-    update_repos(|repos| {
-        if repos.iter().any(|r| r.id == id) {
-            if registered {
-                return Ok(());
-            }
-            return Err(format!(
-                "{id} was registered here while it was being imported, so its row was not \
-                 written. Its files are in place."
-            ));
-        }
-        repos.push(row);
-        Ok(())
-    })?;
+    let settled_said = arrival_settled(&row);
+    record_row(row, registered)?;
     receipt.complete = true;
     import.save(&receipt)?;
     clear_stage(&import.work_home().join("stage"))?;
@@ -744,12 +741,63 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
          placed now, {} already in place); {checked}.{remotes_said}\nIt is archived here until \
          the machine it left records the move. On that machine run:\n  skein repo-arrived {id} \
          {code}\nIt answers with a code; then here run:\n  skein unarchive {id} --arrived \
-         <that code>\n{start_said} No identity here is chosen for it yet, and tokens and logins \
-         never travel.\n{}",
+         <that code>\n{start_said} {settled_said} Tokens and logins never travel.\n{}",
         outcome.taken,
         outcome.skipped,
         left_out_text(&outcome.closing.left_out),
     ))
+}
+
+/// What the import chose here for the identity and the tracker of `row`, and what it left for its
+/// page to ask (SKEIN-1751), in the sentences the import ends with.
+fn arrival_settled(row: &Repo) -> String {
+    let identity = match (&row.identity, row.identity_note.trim()) {
+        (Some(chosen), _) => {
+            format!("It acts as {chosen} here, the one identity here that reaches it.")
+        }
+        (None, "") => {
+            "It acts as no GitHub identity here until one is given it on its page.".to_string()
+        }
+        (None, note) => note.to_string(),
+    };
+    let tracker = match (row.sync_connection.trim(), row.tracker_gateway.trim()) {
+        ("", "") => String::new(),
+        ("", gateway) => format!(
+            " Its work was tracked at {gateway} there and no connection here is for that gateway, \
+             so its boxes claim no work until one is connected on its page."
+        ),
+        (conn, _) => format!(
+            " Its work is tracked here through {conn}, the connection for the same gateway."
+        ),
+    };
+    format!("{identity}{tracker}")
+}
+
+/// Write the imported repo's row, under the repo list's lock, unless this machine was set to hold
+/// no repos while the import ran (`repos::unless_holding` takes the same lock, so the switch and
+/// the row cannot both land) or another add took the id. `registered` says the row was already
+/// here when the import began, a rerun that finishes one.
+fn record_row(row: Repo, registered: bool) -> Result<(), String> {
+    let id = row.id.clone();
+    update_repos(|repos| {
+        if let Some(why) = crate::config::holds_refusal() {
+            return Err(format!(
+                "{why}. {id}'s files are in place and it is not registered here: turn the switch \
+                 back on and import the same file again to finish it."
+            ));
+        }
+        if repos.iter().any(|r| r.id == id) {
+            if registered {
+                return Ok(());
+            }
+            return Err(format!(
+                "{id} was registered here while it was being imported, so its row was not \
+                 written. Its files are in place."
+            ));
+        }
+        repos.push(row);
+        Ok(())
+    })
 }
 
 /// A config value that names `old`'s mirror or master copy, said for `here` instead; `None` for any
@@ -930,6 +978,37 @@ mod tests {
         assert!(confined(&stage, Path::new(""), &allowed).is_err());
     }
 
+    /// **A switch turned off while an import ran refuses its row with the switch's sentence, and
+    /// writes nothing to the repo list** (SKEIN-1758).
+    ///
+    /// What fails it: [`record_row`] not asking `config::holds_refusal` (the row is written over
+    /// the switch).
+    #[test]
+    fn a_row_is_refused_on_a_machine_set_to_hold_no_repos() {
+        let _g = crate::testutil::env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        let said = crate::config::holds_refusal().expect("the switch is off");
+        let row = Repo {
+            id: "web".into(),
+            archived: true,
+            ..Default::default()
+        };
+        let why = record_row(row.clone(), false).expect_err("recorded over the switch");
+        assert!(why.starts_with(&said), "{why}");
+        assert!(why.contains("not registered here"), "{why}");
+        assert!(
+            load_repos().is_empty(),
+            "the row was written over the switch"
+        );
+
+        fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        record_row(row, false).expect("recorded with the switch on");
+        assert_eq!(load_repos().len(), 1);
+    }
+
     /// **The row lands archived, with no move of its own, its store under this home, and no
     /// identity from the other machine.**
     ///
@@ -985,6 +1064,79 @@ mod tests {
         assert_eq!(
             row_for_here(&note(&row), &here, "b").store,
             "/somewhere/else/store"
+        );
+    }
+
+    /// **A repo moved here is tracked through the connection here for the gateway it was tracked
+    /// at there, and keeps that gateway for its page to offer when there is none; and its identity
+    /// there is never carried** (SKEIN-1751). What fails it: matching no connection, or another
+    /// one; dropping the gateway when none matched, or keeping it when one did; and keeping the
+    /// identity, or the note it had there, instead of the question asked here.
+    #[test]
+    fn the_row_takes_the_connection_for_its_gateway_and_asks_its_identity_here() {
+        let _g = crate::testutil::env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        crate::tracking::upsert_connection(Some("other"), "other", "https://other.example", None)
+            .unwrap();
+        crate::tracking::upsert_connection(Some("ours"), "ours", "https://plane.example/", None)
+            .unwrap();
+        let row = Repo {
+            id: "web".into(),
+            source: "https://github.com/acme/web.git".into(),
+            store: "/old/skein/repos/web/store/data".into(),
+            identity: Some("work".into()),
+            identity_note: "from there".into(),
+            sync_connection: "theirs".into(),
+            ..Default::default()
+        };
+        let note = |gateway: &str| RepoNote {
+            row: row.clone(),
+            home: "/old/skein".into(),
+            fleet_root: "/boxes".into(),
+            gateway: gateway.into(),
+            home_spelled: String::new(),
+            heads: BTreeMap::new(),
+            boxes: Vec::new(),
+        };
+        let here = home.join("skein");
+
+        let matched = row_for_here(&note("https://plane.example"), &here, "b");
+        assert_eq!(
+            (
+                matched.sync_connection.as_str(),
+                matched.tracker_gateway.as_str()
+            ),
+            ("ours", "")
+        );
+        assert_eq!(matched.identity, None);
+        assert_eq!(
+            matched.identity_note,
+            "No identity here can reach web. Pick one; until then its boxes cannot push."
+        );
+
+        let unmatched = row_for_here(&note("https://elsewhere.example"), &here, "b");
+        assert_eq!(
+            (
+                unmatched.sync_connection.as_str(),
+                unmatched.tracker_gateway.as_str()
+            ),
+            ("", "https://elsewhere.example")
+        );
+        let said = arrival_settled(&unmatched);
+        assert!(
+            said.contains("tracked at https://elsewhere.example there"),
+            "{said}"
+        );
+
+        let untracked = row_for_here(&note(""), &here, "b");
+        assert_eq!(
+            (
+                untracked.sync_connection.as_str(),
+                untracked.tracker_gateway.as_str()
+            ),
+            ("", "")
         );
     }
 

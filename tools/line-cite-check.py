@@ -87,7 +87,9 @@ WHAT THIS COVERS
   a citation added without     Fails until `--record` is run, so a new citation's anchor lands in
   a recorded anchor            the same commit as the citation and the reviewer sees both.
   a whole file renamed away    `prose-check.py` already fails on this; this gate would see it as
-                               an unresolvable path and leaves it there rather than double-report.
+                               an unresolvable path and leaves it there rather than double-report
+                               — but `--record` keeps a `historical` entry the citation still
+                               names, which is what lets `prose-check.py` excuse it (SKEIN-1718).
   a file that became a          Followed, which is the one rename with a mechanical answer. A Rust
   directory                     unit is `src/<name>.rs` OR `src/<name>/**/*.rs` (`rustcut.units`),
                                 so when `src/fleet.rs` is split into `src/fleet/` the anchor is
@@ -885,7 +887,7 @@ def scan(sources=None, index=None, everything=False, tree=None):
     sources = prose.citation_sources() if sources is None else sources
     index = prose.tree_files() if index is None else index
     tree = Tree() if tree is None else tree
-    out, skipped = [], {"pinned": 0, "ambiguous": 0, "unresolvable": 0, "split": 0}
+    out, skipped = [], {"pinned": 0, "ambiguous": 0, "unresolvable": 0, "split": 0, "gone": {}}
     for label, body, markdown in sources:
         if label == LEDGER_REL:
             continue
@@ -904,13 +906,17 @@ def scan(sources=None, index=None, everything=False, tree=None):
             # A split file is gone, so `target` is empty and the path as written is the unit; an
             # assembled one resolves like any file, and its heirs are asked of what it resolved to.
             heirs = tree.successors(path if target == "" else target)
+            m = re.search(r":(\d+)(?:-(\d+))?$", text)
             if target == "" and not heirs:
                 skipped["unresolvable"] += 1
+                # Kept by address, for `record` alone: a `historical` entry for a file deleted with
+                # no heir is claimed by nothing else, so `--record` pruned it and `prose-check.py`
+                # then reported the citation it excused as "no such file" (SKEIN-1718).
+                skipped["gone"].setdefault(f"{path}:{m.group(1)}", set()).add(label)
                 continue
             if heirs:
                 target = target or path
                 skipped["split"] += 1
-            m = re.search(r":(\d+)(?:-(\d+))?$", text)
             last = int(m.group(2)) if m.group(2) else None
             row = rows[doc_line - 1] if doc_line <= len(rows) else ""
             cite = Cite(label, doc_line, text, target, int(m.group(1)), last, row)
@@ -1437,8 +1443,12 @@ def rekey(ledger, cites, moves):
     return fresh, collisions
 
 
-def record(cites, ledger, tree):
+def record(cites, ledger, tree, gone=None):
     """Add an anchor for every citation that has not got one. Returns (added, refused, pruned).
+
+    `gone` is `scan`'s `skipped["gone"]`: `{key: {document}}` for citations whose file is deleted
+    with no heir. They are not judged here, but a `historical` entry one of them still names is
+    not pruned, and its `cited_by` is the documents that still make it (SKEIN-1718).
 
     It does not touch an entry that exists. That is the anti-rubber-stamp rule, and it is stronger
     than `citation-check.py`'s ("never overwrite an entry whose citation has stopped resolving")
@@ -1448,6 +1458,9 @@ def record(cites, ledger, tree):
     by_key = {}
     for cite in cites:
         by_key.setdefault(cite.key, []).append(cite.doc)
+    for key, docs in (gone or {}).items():
+        if "historical" in ledger.get(key, {}):
+            by_key.setdefault(key, []).extend(docs)
     for cite in cites:
         if cite.key in ledger:
             continue
@@ -2457,6 +2470,26 @@ def self_check():
     if check([elsewhere], hist_row, FakeTree(SELF_TARGET)):
         bad.append("a citation declared `historical` was still reported as misanchored")
 
+    # 31. A `historical` ENTRY FOR A FILE DELETED WITH NO HEIR SURVIVES `--record` (SKEIN-1718).
+    #     Nothing in `scan`'s citations claims it, because a file that is gone and was not split is
+    #     `unresolvable`; `record` pruned it, and `prose-check.py` then reported the citation it
+    #     existed to excuse as "no such file". An entry whose citation is gone too is still pruned.
+    lost = "src/zz-self-check-gone.rs"
+    gone_doc = [("docs/fake.md", f"The refusal was at `{lost}:2`.\n", True)]
+    gone_cites, gone_skipped = scan(gone_doc, ["docs/fake.md"], True, FakeTree(SELF_TARGET))
+    gone_ledger = {
+        f"{lost}:2": {"historical": "the record of a refusal SKEIN-1718's fixture deleted"},
+        f"{lost}:9": {"historical": "a citation no document makes any more"},
+    }
+    _, _, pruned = record(gone_cites, gone_ledger, FakeTree(SELF_TARGET), gone_skipped["gone"])
+    if gone_cites or pruned != [f"{lost}:9"] or gone_ledger.get(f"{lost}:2", {}).get("cited_by") != [
+        "docs/fake.md"
+    ]:
+        bad.append(
+            "--record did not keep a `historical` entry for a deleted file its document still cites,"
+            f" with that document as `cited_by` — pruned {pruned}, ledger {gone_ledger}"
+        )
+
     return bad
 
 
@@ -2577,7 +2610,7 @@ def main(argv):
         )
 
     if doing_record:
-        added, refused, pruned = record(cites, ledger, tree)
+        added, refused, pruned = record(cites, ledger, tree, skipped["gone"])
         write_ledger(ledger)
         print(f"{len(added)} anchor(s) recorded, {len(pruned)} pruned, into {LEDGER_REL}")
         for cite in added:

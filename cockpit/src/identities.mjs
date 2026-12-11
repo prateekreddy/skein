@@ -170,7 +170,7 @@ export function idnCredential(c, detail, now, login) {
   if (c.reads_only) {
     return {
       id: c.id, title: "Read-only token", state: "Reading only", tone: "dim", token: false, ticks: false,
-      says: "Boxes of this identity read with it and cannot push with it. It is replaced on the current cockpit.",
+      says: "Boxes of this identity read with it and cannot push with it. It is replaced or forgotten under Read-only token, beside the identities.",
     };
   }
   const title = `Token ${(d.label || "").trim() || c.id}`;
@@ -381,14 +381,71 @@ export function idnApp(id, grants) {
   const from = ids.find(holds);
   const name = i => (i.name || "").trim() || i.id;
   if (!String(g.app_id || "").trim()) {
-    return { can: true, ready: false, button: "", says: "skein has no GitHub App set up on this machine yet. Make one on GitHub, then put its numeric id in the settings as the GitHub App ID and its private key at github-app.pem in skein's home. After that it can be used here." };
+    return { can: true, ready: false, setup: true, button: "Check with GitHub and use it here", offer: "Set up a GitHub App",
+      says: `skein has no GitHub App set up on this machine yet. Make one on GitHub, under Settings, Developer settings, GitHub Apps, with Contents, Pull requests and Issues set to read and write and Checks and Actions to read, and generate a private key for it. Then give its App ID and that key here. GitHub is asked whether they belong together before either is kept, and ${name(mine)}'s repos then push through it wherever you install it.` };
   }
   return {
-    can: true, ready: true, button: "Use the App here",
+    can: true, ready: true, button: "Use the App here", offer: "Use the GitHub App",
     says: `${name(mine)}'s repos will push through GitHub App ${g.app_id} wherever it is installed on them, with a token as the fallback.`
       + (from ? ` It leaves ${name(from)}, whose repos then push with their tokens alone.` : "")
       + (g.app_problem ? ` It cannot make tokens just now: ${g.app_problem}.` : ""),
   };
+}
+
+// The read-only token (SKEIN-1728): one per machine, optional, kept by `POST
+// /api/fleet/git-read-token` and forgotten by posting it empty. `read_pat_set` says whether one is
+// stored and never what it is; the identity whose boxes read with it is the one whose credentials
+// list it as `reads_only`. `forget` is what is said before it is forgotten.
+export function idnReadToken(grants) {
+  const g = grants || {};
+  const holder = (g.identities || []).find(i => (i.credentials || []).some(c => c.reads_only));
+  const name = holder ? (holder.name || "").trim() || holder.id : "";
+  if (!g.read_pat_set) {
+    return { set: false, state: "None stored", tone: "dim", offer: "Add a read-only token", forget: "",
+      says: "Optional, and most setups need none. With one, boxes read private repos that no GitHub App or write token of theirs covers. Nothing pushes with it." };
+  }
+  const whose = name ? `${name}'s boxes` : "Boxes";
+  return {
+    set: true, state: "Stored", tone: "ok", offer: "Replace token",
+    says: `${whose} read with it, and nothing pushes with it. Replacing it changes nothing else.`,
+    forget: `Forget the read-only token? Private repos that no GitHub App or write token covers stop being readable to ${name ? whose : "the boxes"}. It is taken back from every box before this answers.`,
+  };
+}
+
+// The body that sets up the GitHub App from its id and private key (SKEIN-1683), or why it cannot
+// be sent. The key is checked only for being one at all; whether it is the App's is GitHub's to
+// say, and the server asks. No problem quotes the key.
+export function idnAppSetupBody({ appId = "", key = "", identity = "" } = {}) {
+  const id = String(appId).trim();
+  if (!id) return { problem: "Give the App ID: the number on the App's settings page on GitHub, under About." };
+  if (!/^\d{1,20}$/.test(id)) return { problem: `The App ID is a number, as GitHub shows it under About, not ${id}.` };
+  const k = String(key);
+  if (!k.trim()) return { problem: "Paste the App's private key, or choose the .pem file GitHub gave you." };
+  if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(k)) return { problem: "That is not a private key. Paste the whole .pem file GitHub gave you, from -----BEGIN to -----END, or choose the file." };
+  return { body: { app_id: id, key: k, identity } };
+}
+
+// Whether the GitHub App is installed anywhere yet, said on its line under the identity that holds
+// it (SKEIN-1683). `listing` is what that identity reaches (`GET /api/github/repos?identity=`, the
+// App's repos named by the credential "app"), `null` while it is being asked; `failed` is why it
+// could not be. `watch` is whether the page keeps asking: until a repo reached through the App
+// appears. `link` is the App's install link, when the server has its name.
+export function idnAppInstall(grants, listing, failed) {
+  const g = grants || {};
+  const href = idnSsoUrl(g.app_install_url);
+  const link = href ? { href, text: "Install it on GitHub" } : null;
+  const through = ((listing && listing.repos) || []).filter(r => (r.credentials || [r.credential]).includes("app"));
+  if (through.length) {
+    const owners = [...new Set(through.map(r => String(r.slug || "").split("/")[0]).filter(Boolean))];
+    return { state: "installed", tone: "ok", watch: false, link: null,
+      says: `Installed: it reaches ${idnPlural(through.length, "repo")}${owners.length ? ` of ${owners.join(", ")}` : ""}. Which repos is chosen on GitHub, where it is installed.` };
+  }
+  const asked = (listing && listing.notes || []).find(n => /^The GitHub App could not be asked/.test(n)) || (failed ? `GitHub could not be asked: ${failed}` : "");
+  if (asked) return { state: "unknown", tone: "wait", watch: true, link, says: `${asked}. skein asks again while this is open.` };
+  if (listing === null || listing === undefined) return { state: "asking", tone: "dim", watch: true, link, says: "Asking GitHub where it is installed…" };
+  return { state: "waiting", tone: "wait", watch: true, link,
+    says: link ? "It is not installed on any repo yet. Install it on GitHub on the repos its boxes push to; this line says so when it is."
+      : "It is not installed on any repo yet. Install it from its page on GitHub, under Install App; this line says so when it is." };
 }
 
 // What "Change" beside repo `r` offers: every identity but the one it has, and what moving does.

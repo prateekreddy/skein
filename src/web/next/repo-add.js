@@ -53,6 +53,11 @@ function arForgetFolder() {
 function closeAddRepo() {
   if (AR.busy) return;
   arForgetFolder();
+  // What an add ended with (an SSH origin pushed over HTTPS, the token it used, a master copy kept
+  // from before) outlives the dialog as a notice, which stays until it is closed (SKEIN-1771): the
+  // dialog closes itself once the first box starts, before anyone could read it there.
+  if (AR.added) for (const n of AR.notes) notice(`${AR.added.id}: ${n}`);
+  AR.notes = [];
   AR.open = false;
   arEl.hidden = true;
   arEl.innerHTML = "";
@@ -106,7 +111,7 @@ function renderAddRepo() {
     .map(([k, t]) => `<button type="button" data-armode="${k}" aria-pressed="${AR.mode === k}"${AR.busy || AR.added ? " disabled" : ""}>${t}</button>`).join("");
   const asMenu = AR.ids.length
     ? `<select id="aras" aria-label="The identity to add it as"${AR.busy ? " disabled" : ""}>${AR.ids.map(i => `<option value="${esc(i.id)}"${i.id === AR.identity ? " selected" : ""}>${esc(i.label)}${i.login ? ` (${esc(i.login)})` : ""} · ${esc(i.holds)}</option>`).join("")}</select>`
-    : `<span class="dim">No GitHub identity yet: add a token or the App under Settings in <a href="/">the current cockpit</a>.</span>`;
+    : `<span class="dim">No GitHub identity yet: add one, with a token or the App, under Settings → GitHub identities.</span>`;
   let body = "";
   if (AR.mode === "github") {
     const rows = arRows();
@@ -294,7 +299,8 @@ async function runAddRepo() {
 }
 
 arEl.addEventListener("click", e => {
-  if (e.target === arEl || e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
+  // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
+  if (e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
   const mode = e.target.closest("[data-armode]");
   if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.failed = ""; renderAddRepo(); return; }
   if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }
@@ -338,7 +344,4 @@ arEl.addEventListener("change", e => {
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
     renderAddRepo();
   }
-});
-document.addEventListener("keydown", e => {
-  if (AR.open && e.key === "Escape") { e.preventDefault(); closeAddRepo(); }
 });

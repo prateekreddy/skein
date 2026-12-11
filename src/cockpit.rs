@@ -336,13 +336,45 @@ mod tests {
             INDEX.contains("/disk-ask`"),
             "the page no longer posts a disk decision"
         );
+        // `/next` (SKEIN-1731): the same row, drawn as an Inbox item and answered from it. Both
+        // answers post the ask's own id and size back to the box's `disk-ask` route.
+        let sent = run_bundle(
+            &rows_of_disk(),
+            "JSON.stringify(inboxAnswers(inboxItems(rows)[0], null).choices.map(c => c.send))",
+        )
+        .unwrap();
+        for approve in ["true", "false"] {
+            assert!(
+                sent.contains(&format!(
+                    "{{\"url\":\"/api/boxes/web-main/disk-ask\",\"method\":\"POST\",\
+                     \"body\":{{\"id\":\"d-0000aaaa\",\"mb\":20480,\"approve\":{approve}}}}}"
+                )),
+                "/next's Inbox does not send the disk ask back: {sent}"
+            );
+        }
+        assert!(
+            NEXT.contains("inboxAnswers("),
+            "/next does not answer from the bundle"
+        );
+    }
+
+    fn rows_of_disk() -> Vec<crate::queue::Row> {
+        let mut disk = decision_row(
+            crate::queue::Source::Disk,
+            "web-main",
+            "asks for 20 GB disk (now 10 GB, using 12.6 GB)",
+        );
+        disk.disk = Some(crate::queue::DiskRef {
+            id: "d-0000aaaa".into(),
+            mb: 20480,
+        });
+        vec![disk]
     }
 
     /// **No card is drawn without an action, and every kind of decision the server sends has one.**
     ///
     /// Every `Source` arm, spelled the way serde spells it. What would make it fail: a source the
-    /// page has no action for drawn as a card — a setup fault, a pull request, a box that only
-    /// stopped — or a decision source whose tag the page does not know (`git-write` renamed on
+    /// page has no action for drawn as a card — a setup fault or a box that only stopped — or a decision source whose tag the page does not know (`git-write` renamed on
     /// either side), which would silently drop that kind from the inbox.
     #[test]
     fn every_decision_the_server_sends_has_an_action_and_nothing_else_does() {
@@ -355,7 +387,6 @@ mod tests {
             decision_row(Source::GitWrite, "web-main", "acme/docs"),
             asking,
             decision_row(Source::Box, "web-main", "done"),
-            decision_row(Source::PullRequest, "#4", "a pull request"),
             decision_row(Source::Setup, "login", "signed out"),
         ];
         let Some(opens) = run_bundle(
@@ -366,7 +397,7 @@ mod tests {
             return;
         };
         assert_eq!(
-            opens, r#"["askq","subq","gitq","terminal",null,null,null]"#,
+            opens, r#"["askq","subq","gitq","terminal",null,null]"#,
             "a card without an action, or a decision with none"
         );
         let html = run_bundle(&rows, "decisionsHtml(rows, 0, null)").unwrap();
@@ -465,17 +496,25 @@ mod tests {
             "function resizeFleet",
             "applyDeployment",
         ] {
-            assert!(
-                !INDEX.contains(gone),
-                "`{gone}` is back in the page: pressing it destroys the sandbox this page is served \
-                 from, and the last thing rendered would be `resize failed:`"
-            );
+            for (board, page) in [("/", INDEX), ("/next", NEXT)] {
+                assert!(
+                    !page.contains(gone),
+                    "`{gone}` is back on {board}: pressing it destroys the sandbox this page is \
+                     served from, and the last thing rendered would be `resize failed:`"
+                );
+            }
         }
         // And something still stands in its place, or the pane is a dead end: a person who came
-        // here to change fleet memory has to leave knowing what to do instead.
+        // here to change fleet memory has to leave knowing what to do instead. On `/next` that is
+        // Settings → Fleet's host row (`src/web/next/fleetset.js`), drawn from `fleetHostLine`.
         assert!(
             INDEX.contains(r#"id="set-resize-infleet""#),
-            "nothing takes the rebuild row's place, so the pane offers nothing at all"
+            "nothing takes the rebuild row's place on /, so the pane offers nothing at all"
+        );
+        assert!(
+            NEXT.contains("Making it again is a job for the host")
+                && NEXT.contains("const host = fleetHostLine(FS.plan);"),
+            "nothing takes the rebuild row's place on /next, so the pane offers nothing at all"
         );
         // The two sentences `/api/fleet/plan` has always carried. `why` is why sbx could not be
         // asked — in-fleet the correct answer rather than a fault — and without it an `exists` of
@@ -485,11 +524,13 @@ mod tests {
             "the plan stopped carrying why sbx could not be asked"
         );
         assert!(
-            INDEX.contains("p.why"),
-            "the page still never renders why sbx could not be asked"
+            INDEX.contains("p.why") && BUNDLE.contains("p.why"),
+            "a page still never renders why sbx could not be asked"
         );
         assert!(
-            server.contains("\"lifecycle_refusal\"") && INDEX.contains("p.lifecycle_refusal"),
+            server.contains("\"lifecycle_refusal\"")
+                && INDEX.contains("p.lifecycle_refusal")
+                && BUNDLE.contains("p.lifecycle_refusal"),
             "the in-fleet row has no lines to run on the host, which is the whole of what it can \
              usefully say"
         );
@@ -539,17 +580,20 @@ mod tests {
             r#"id="fn-mem-of""#,
             r#"id="fn-cpu-of""#,
         ] {
-            assert!(
-                !INDEX.contains(gone),
-                "`{gone}` is back in the page: it belongs to a dialog that opens on \
-                 `exists === false`, which an in-fleet skein can never report about its own fleet"
-            );
+            for (board, page) in [("/", INDEX), ("/next", NEXT)] {
+                assert!(
+                    !page.contains(gone),
+                    "`{gone}` is back on {board}: it belongs to a dialog that opens on \
+                     `exists === false`, which an in-fleet skein can never report about its own \
+                     fleet"
+                );
+            }
         }
         // And the launch is not gated on it. This is the half that mattered to a person: with the
         // gate still in the page and the field gone from the wire, `fleetPlan.exists === false`
         // would simply never be true — silently right, for a reason nothing states.
         assert!(
-            !INDEX.contains("fleetPlan.exists"),
+            !INDEX.contains("fleetPlan.exists") && !NEXT.contains("plan.exists"),
             "launching a box still branches on `fleetPlan.exists`, which no longer exists on the \
              wire — a gate that is passed because its input is missing is not a gate"
         );
@@ -746,17 +790,26 @@ mod tests {
                 "the start-up banner no longer names `{term}`: {banner}"
             );
         }
-        // And the switch itself, where the decision is actually made, named for its purpose.
+        // And the switch itself, where the decision is actually made, named for its purpose. On
+        // `/next` it is a row of the box's settings (`boxSettingRows`, cockpit/src/boxview.mjs).
         assert!(
-            INDEX.contains("skein developer box</label>"),
+            INDEX.contains("skein developer box</label>")
+                && BUNDLE.contains("key: \"privileged\", label: \"skein developer box\"")
+                && NEXT.contains("boxSettingRows("),
             "the switch is not named as skein's developer box"
         );
         assert!(
-            INDEX.contains("holds the fleet agent token"),
+            BUNDLE.contains("it reads every other box's credentials and conversations"),
+            "/next's switch no longer says what the box can read"
+        );
+        // The two grants a person cannot see from inside the box (SKEIN-1763). `/next` draws the
+        // hint from `boxSettingRows` in the bundle it loads, so the words are in `BUNDLE`.
+        assert!(
+            BUNDLE.contains("holds the fleet agent token"),
             "the switch offers a grant it does not name"
         );
         assert!(
-            INDEX.contains("the mount cover is off for it"),
+            BUNDLE.contains("the mount cover is off for it"),
             "the one term a person cannot discover by using the box is not on the switch"
         );
     }
@@ -856,26 +909,28 @@ mod tests {
         // speaking SSH to git hosts at all (SKEIN-1671): no key or agent is used by skein or a box,
         // so a Settings line about one would send the owner to set up something nothing reads.
         //
-        // The `pick-path` half is asserted of BOTH boards, because that one is about Browse rather
-        // than about any particular field, and it must not come back on either.
-        for (board, page) in [("/", INDEX), ("/v2", V2)] {
+        // The `pick-path` half is asserted of every board, because that one is about Browse rather
+        // than about any particular field, and it must not come back on any of them.
+        for (board, page) in [("/", INDEX), ("/v2", V2), ("/next", NEXT)] {
             assert!(
                 !page.contains("/api/path?"),
                 "{board} asks the server about a typed path again. `/api/path` is gone (SKEIN-947): \
                  it answered for the sandbox's filesystem, not the host a person types a path for"
             );
         }
-        assert!(
-            !INDEX.contains("id=\"set-sshkey\""),
-            "the SSH key path field is back on /. skein in the fleet cannot read a key file on the \
-             host, so whatever it is typed into does nothing (SKEIN-947)"
-        );
-        assert!(
-            !INDEX.contains("id=\"set-sshagent\"") && !INDEX.contains("ssh-add"),
-            "Settings tells the owner about an SSH key or agent again, and skein speaks only HTTPS \
-             to git hosts: nothing reads one (SKEIN-1671)"
-        );
-        for (board, page) in [("/", INDEX), ("/v2", V2)] {
+        for (board, page) in [("/", INDEX), ("/next", NEXT)] {
+            assert!(
+                !page.contains("id=\"set-sshkey\""),
+                "the SSH key path field is back on {board}. skein in the fleet cannot read a key \
+                 file on the host, so whatever it is typed into does nothing (SKEIN-947)"
+            );
+            assert!(
+                !page.contains("id=\"set-sshagent\"") && !page.contains("ssh-add"),
+                "Settings on {board} tells the owner about an SSH key or agent again, and skein \
+                 speaks only HTTPS to git hosts: nothing reads one (SKEIN-1671)"
+            );
+        }
+        for (board, page) in [("/", INDEX), ("/v2", V2), ("/next", NEXT)] {
             assert!(
                 !page.contains("pick-path"),
                 "Browse came back on {board} — it needs a host display the in-fleet skein cannot \
@@ -1124,9 +1179,16 @@ mod tests {
     /// the field is ever renamed, this fails here rather than as a blank step on a first run.
     #[test]
     fn the_first_run_checklist_reads_the_warden_the_server_reports() {
+        for (board, page) in [("/", INDEX), ("/next", NEXT)] {
+            assert!(
+                page.contains("h.warden"),
+                "the checklist on {board} does not read the warden, so a first run is never told \
+                 what one adds"
+            );
+        }
         assert!(
-            INDEX.contains("h.warden"),
-            "the checklist does not read the warden, so a first run is never told what one adds"
+            NEXT.contains("h.warden.detail"),
+            "/next's first run reads the warden check but not its sentence"
         );
         // `warden_report` ASKS a warden, which a wire-shape assertion has no need to do — and
         // unpinned it asks whatever warden the machine running the suite can reach, which
@@ -1150,16 +1212,29 @@ mod tests {
     /// (`age_secs`), and must not read the one it no longer maintains.
     #[test]
     fn the_page_ages_a_row_rather_than_reading_a_frozen_string() {
+        for (board, page) in [("/", INDEX), ("/next", NEXT)] {
+            assert!(
+                page.contains("b.age_secs"),
+                "{board} does not read the observation's age, so it cannot age the row itself"
+            );
+            assert!(
+                !page.contains(".textContent = b.age;") && !page.contains("esc(b.age)"),
+                "{board} still renders the server's formatted string, which no longer advances"
+            );
+        }
+        // `/next` sums the age with how long ago the list arrived (`ageNow`, cockpit/src/ago.mjs):
+        // each age is drawn with the moment its list arrived, and summed from the two.
         assert!(
-            INDEX.contains("b.age_secs"),
-            "the page does not read the observation's age, so it cannot age the row itself"
+            NEXT.contains("agedSpan(b.age_secs, NX.boxesAt,")
+                && NEXT.contains("ageNow(secs, Date.now() - at)")
+                && NEXT.contains("NX.boxesAt = Date.now();"),
+            "/next does not add how long ago the row arrived to its age_secs"
         );
+        // And a timer re-draws them between events (SKEIN-1764), from the numbers the age was
+        // drawn with, so a quiet fleet's ages still move.
         assert!(
-            !INDEX.contains(".textContent = b.age;"),
-            "the page still renders the server's formatted string, which no longer advances"
-        );
-        assert!(
-            INDEX.contains("setInterval(tickAges"),
+            NEXT.contains("setInterval(tickAges")
+                && NEXT.contains("querySelectorAll(\"[data-age-at]\")"),
             "nothing advances the ages, so they move only when something else changes"
         );
         // The other half of the sum: a row's age is what it was when observed plus how long ago
@@ -1187,11 +1262,14 @@ mod tests {
             "const groupOf =",
             "const NEEDS_YOU =",
             "function ago(",
+            "function ageNow(",
         ] {
-            assert!(
-                !INDEX.contains(gone),
-                "`{gone}` is still defined in the page as well as in the bundle"
-            );
+            for (board, page) in [("/", INDEX), ("/next", NEXT)] {
+                assert!(
+                    !page.contains(gone),
+                    "`{gone}` is still defined in {board} as well as in the bundle"
+                );
+            }
         }
         // And the bundle really does define them, so removing them from the page did not remove
         // them from the product.
@@ -1340,5 +1418,18 @@ mod tests {
         assert!(!html.contains("cdn.jsdelivr"));
         assert!(html.contains("id=\"drestart\""));
         assert!(!html.contains(">Create PR</button>"));
+        // What of this `/next` keeps (SKEIN-1731). The rest of the old page's frame is in
+        // `the_next_cockpit_is_one_self_contained_document`.
+        assert!(
+            NEXT.contains("customGlyphs: true"),
+            "/next's terminals draw box glyphs from the font"
+        );
+        assert!(!NEXT.contains("/vendor/addon-webgl.js"));
+        assert!(!NEXT.contains(">Create PR</button>"));
+        // A box restarts from its own view (`boxRestartPlan`, cockpit/src/boxview.mjs).
+        assert!(
+            NEXT.contains("id=\"boxrestartbtn\"") && NEXT.contains("boxRestartPlan("),
+            "a box on /next has no restart"
+        );
     }
 }

@@ -22,38 +22,38 @@
 // `POST /api/fleet/identities/<id>` renames it or changes its committer, sending only what changed,
 // `POST /api/fleet/identities/<id>/app` puts the App under it, and `POST /api/repos/<id>/settings`
 // with `identity` moves a repo.
+// The App itself is set up here too (SKEIN-1683): `POST /api/fleet/github-app` with its id and
+// private key, which the server checks with GitHub before keeping either, and which puts it under
+// the open identity. Its install link is `app_install_url` in `git-grants`, and whether it is
+// installed yet is read from what the identity reaches, asked again every few seconds while the
+// App's line is open and nothing is reached through it.
+// The optional read-only token is kept, replaced and forgotten here too (SKEIN-1728):
+// `POST /api/fleet/git-read-token` with the token stores it, and with an empty one forgets it and
+// answers `{ problems }` once every box has given it back. `read_pat_set` in `git-grants` says
+// whether one is stored; nothing says what it is. An empty field never sends, because an empty
+// token is how the route forgets.
 //
 // A token is typed into a password field and read from it when the request is made. It is never
 // put in `IDS`, in the page's HTML, or in anything said back.
+//
+// A private key is treated as a token is: read from its field, or from the chosen file into that
+// field, when the request is made, and never put in `IDS`, the page's HTML or anything said back.
 //
 // Not here: making a GitHub App and installing it on a repo, which is done on GitHub.
 const IDS = {
   grants: null, repos: [], health: null, error: "", asked: false,
   open: "", filter: "", listing: {}, listErr: {},
   q: {}, page: {},  // each token's own search and page, by credential id
-  form: null,       // { kind: "replace" | "remove" | "add" | "new" | "edit" | "app" | "move", cred, repos: [], repo, to }
+  form: null,       // { kind: "replace" | "remove" | "add" | "new" | "edit" | "app" | "move" | "read" | "readforget", cred, repos: [], repo, to }
   said: {},         // by credential id, and "top" for the page: { text, tone, link }
   busy: "", probe: null, probing: false,
 };
 const idsEl = document.getElementById("identities");
 let idsTicket = 0;
 let idsFormDrawn = "";
-
-// Which of Settings' pages is on screen. `go("settings")` comes here.
-function showSetting(which) {
-  if (which) NX.setting = which;
-  const on = NX.setting === "identities" ? "identities" : "cost";
-  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
-    b.classList.toggle("on", b.dataset.setting === on);
-    if (b.dataset.setting === on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
-  }
-  document.getElementById("cost").hidden = on !== "cost";
-  idsEl.hidden = on !== "identities";
-  if (NX.place !== "settings") return;
-  if (on === "cost") renderCost();
-  else { drawIds(); loadIds(); }
-  saveView();
-}
+// The one pending ask of where the App is installed, while its line is open (`idsWatchInstall`).
+let idsInstallTimer = 0;
+const IDS_INSTALL_EVERY = 4000;
 
 async function loadIds() {
   const ticket = ++idsTicket;
@@ -118,7 +118,7 @@ const idsDetail = id => ((IDS.grants && IDS.grants.credentials) || []).find(c =>
 const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credentials || []).find(c => c.id === id)) || null; };
 
 // What was said about one thing, by its key: a credential's id, "top" and "add", and for the
-// identity's own writes a key no credential id can be (":new", ":edit", ":app", "move:<repo>").
+// identity's own writes a key no credential id can be (":new", ":edit", ":app", ":read", "move:<repo>").
 const idsSaid = key => {
   const s = IDS.said[key];
   return `<div class="idsaid${s && s.tone ? ` ${s.tone}` : ""}" data-said="${esc(key)}" aria-live="polite">${esc((s && s.text) || "")}${s && s.link ? ` ${idsLink(s.link)}` : ""}</div>`;
@@ -205,9 +205,33 @@ function idsAppForm(row) {
   if (!f || f.kind !== "app") return "";
   const a = idnApp(row.id, IDS.grants);
   const busy = IDS.busy === "app";
+  if (a.setup) {
+    return `<div class="idform" data-form="app"><div id="idsappsays">${esc(a.says)}</div>`
+      + `<div class="idfields"><label>App ID<input type="text" id="idsappid" inputmode="numeric" placeholder="123456" autocomplete="off" spellcheck="false" aria-label="The GitHub App's App ID"></label>`
+      + `<label>Private key<input type="password" id="idsappkey" autocomplete="off" spellcheck="false" placeholder="the .pem file's contents" aria-label="The App's private key"></label>`
+      + `<label>or its file<input type="file" data-appfile accept=".pem,application/x-pem-file" aria-label="The App's private key file"></label></div>`
+      + `<span class="dim">The key is kept on this machine only, readable by skein alone, and is never shown again.</span>`
+      + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
+      + `<button type="button" class="btn primary" data-ids="app-go"${busy ? " disabled" : ""}>${busy ? "Asking GitHub…" : esc(a.button)}</button></div></div>`;
+  }
   return `<div class="idform" data-form="app"><div id="idsappsays">${esc(a.says)}</div>`
     + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>${a.ready ? "Cancel" : "Close"}</button>`
     + (a.ready ? `<button type="button" class="btn primary" data-ids="app-go"${busy ? " disabled" : ""}>${busy ? "Saving…" : esc(a.button)}</button>` : "") + `</div></div>`;
+}
+// The read-only token's form: a new one typed in, or Forget said before it is done.
+function idsReadForm() {
+  const f = IDS.form;
+  if (!f || (f.kind !== "read" && f.kind !== "readforget")) return "";
+  const busy = IDS.busy === "read";
+  if (f.kind === "readforget") {
+    return `<div class="idform" data-form="readforget"><div id="idsreadsays">${esc(idnReadToken(IDS.grants).forget)}</div>`
+      + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Keep it</button>`
+      + `<button type="button" class="btn danger" data-ids="readforget-go"${busy ? " disabled" : ""}>${busy ? "Taking it back from the boxes…" : "Forget it"}</button></div></div>`;
+  }
+  return `<div class="idform" data-form="read"><label>${idnReadToken(IDS.grants).set ? "The new token" : "Token"}<input type="password" id="idsreadtoken" autocomplete="off" spellcheck="false" aria-label="The read-only token"></label>`
+    + `<span class="dim">Give it read access only. It is kept on this machine, readable by skein alone, and is never shown again.</span>`
+    + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`
+    + `<button type="button" class="btn primary" data-ids="read-go"${busy ? " disabled" : ""}>${busy ? "Storing…" : "Store it"}</button></div></div>`;
 }
 function idsMoveForm(u) {
   const f = IDS.form;
@@ -229,8 +253,9 @@ function drawIds() {
   // through this function's own variables and nowhere else.
   // Only while the same form stays open: a field of one token's form is never carried into another's.
   const formKey = IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
-  const typed = formKey && formKey === idsFormDrawn
-    ? [...idsEl.querySelectorAll(".idform input[id]")].filter(i => i.type !== "checkbox").map(i => ({ id: i.id, value: i.value })) : [];
+  const same = !!formKey && formKey === idsFormDrawn;
+  const typed = same
+    ? [...idsEl.querySelectorAll(".idform input[id]")].filter(i => i.type !== "checkbox" && i.type !== "file").map(i => ({ id: i.id, value: i.value })) : [];
   idsFormDrawn = formKey;
   const focus = document.activeElement && idsEl.contains(document.activeElement) ? document.activeElement.id : "";
   const caret = focus ? (() => { try { return document.activeElement.selectionStart; } catch { return null; } })() : null;
@@ -258,7 +283,7 @@ function drawIds() {
       + `<span class="idstate ${r.tone}">${esc(r.state)}</span></button>`;
     if (!open) continue;
     html += `<div class="idopen" data-open="${esc(r.id)}"><div class="idacts idhead"><span class="dim">${r.login ? `Answers on GitHub as ${esc(r.login)}.` : "skein has not been able to ask GitHub which account it is."}</span><span class="pgrow"></span>`
-      + (idnApp(r.id, IDS.grants).can ? `<button type="button" class="btn" data-ids="app">Use the GitHub App</button>` : "")
+      + (idnApp(r.id, IDS.grants).can ? `<button type="button" class="btn" data-ids="app">${esc(idnApp(r.id, IDS.grants).offer)}</button>` : "")
       + `<button type="button" class="btn" data-ids="edit">Edit</button>`
       + `<button type="button" class="btn" data-ids="add">Add a token</button></div>${idsIdentityForm(idsIdentity(r.id))}${idsSaid(":edit")}${idsAppForm(r)}${idsSaid(":app")}${idsAddForm(r)}${idsSaid("add")}`;
     if (!r.creds.length) html += `<div class="note">It holds no credential, so its repos' boxes cannot push.</div>`;
@@ -266,13 +291,14 @@ function drawIds() {
       html += `<div class="idcred" data-cred="${esc(c.id)}"><div class="idcl"><span class="idct">${esc(c.title)}</span><span class="idstate ${c.tone}">${esc(c.state)}</span><span class="pgrow"></span>`
         + (c.token ? `<button type="button" class="btn" data-ids="replace" data-cred="${esc(c.id)}">Replace token</button><button type="button" class="btn danger" data-ids="remove" data-cred="${esc(c.id)}">Remove</button>` : "")
         + `</div><span class="idsays">${esc(c.says)}</span>`
+        + (c.id === "app" ? idsInstallLine() : "")
         + (c.link ? `<span class="idsso">${idsLink(c.link)} <span class="dim">${esc(c.link.note)}</span></span>` : "")
         + `${idsForm(c)}${idsSaid(c.id)}`
         + (c.ticks ? idsTicks(idsCred(c.id)) : "") + `</div>`;
     }
     html += `</div>`;
   }
-  html += `</div><aside class="idside" aria-label="Which identity each repo uses, and access given for a while">`;
+  html += `</div><aside class="idside" aria-label="Which identity each repo uses, access given for a while, and the read-only token">`;
   const uses = idnUses(IDS.repos, IDS.grants);
   html += `<div class="csub"><span class="lab">Which identity each repo uses</span><span class="grow"></span><span class="dim">${uses.length} repo${uses.length === 1 ? "" : "s"}</span></div><div id="idsuses">`
     + (uses.length ? uses.map(u => `<div class="iduse" data-use="${esc(u.repo)}"><span class="idul"><button type="button" class="idur" data-repo="${esc(u.repo)}">${esc(u.repo)}</button><span class="mono idwhoo ${u.tone}">${esc(u.who)}</span>`
@@ -292,10 +318,22 @@ function drawIds() {
         + `<span class="pgrow"></span><button type="button" class="btn" data-ids="withdraw" data-from="${esc(p.from)}" data-repo="${esc(p.repo)}">Withdraw</button></span>`
         + `<span class="dim">${p.granted ? `Since ${esc(localStamp(p.granted))}. ` : ""}A box that asks is let in without asking you.</span></div>`).join("") + `</div>`;
   }
+  const rt = idnReadToken(IDS.grants);
+  html += `<div class="csub"><span class="lab">Read-only token</span><span class="grow"></span><span class="idstate ${rt.tone}" id="idsreadstate">${esc(rt.state)}</span></div>`
+    + `<div class="iduse" id="idsread"><span class="dim" id="idsreadline">${esc(rt.says)}</span>`
+    + (IDS.grants ? `<span class="idul"><span class="pgrow"></span>${rt.set ? `<button type="button" class="btn danger" data-ids="readforget">Forget</button>` : ""}`
+      + `<button type="button" class="btn" data-ids="read">${esc(rt.offer)}</button></span>` : "")
+    + `${idsReadForm()}${idsSaid(":read")}</div>`;
   html += `</aside></div>`;
+  // The key's file field is the same element across a redraw of the same form, not a copy: a
+  // file chosen while a redraw lands (an answer arriving with the picker open) is otherwise chosen
+  // on an element no longer on the page, whose change reaches nothing and the choice is lost.
+  const file = same ? idsEl.querySelector(".idform input[data-appfile]") : null;
   idsEl.innerHTML = html;
+  if (file) idsEl.querySelector(".idform input[data-appfile]")?.replaceWith(file);
 
   for (const t of typed) { const el = document.getElementById(t.id); if (el) el.value = t.value; }
+  idsWatchInstall();
   if (focus) {
     const el = document.getElementById(focus);
     if (el) { el.focus(); try { if (caret != null) el.setSelectionRange(caret, caret); } catch { /* not a text field */ } }
@@ -433,6 +471,65 @@ async function idsUseApp() {
   IDS.busy = "";
   await loadIds();
 }
+// Set the App up from its id and key, under the open identity. The key is read from its field
+// here, sent once, and goes when the form closes.
+async function idsSetUpApp() {
+  const id = IDS.open;
+  const val = el => (document.getElementById(el) || {}).value || "";
+  const made = idnAppSetupBody({ appId: val("idsappid"), key: val("idsappkey"), identity: id });
+  if (made.problem) { IDS.said[":app"] = { text: made.problem, tone: "bad" }; drawIds(); return; }
+  IDS.busy = "app";
+  delete IDS.said[":app"];
+  drawIds();
+  try {
+    const app = await idsSend("/api/fleet/github-app", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(made.body) });
+    IDS.form = null;
+    const href = idnSsoUrl(app && app.install_url);
+    IDS.said[":app"] = {
+      text: `GitHub knows this as ${(app && app.name) || "the App"}, App ${(app && app.app_id) || made.body.app_id}${app && app.owner ? ` of ${app.owner}` : ""}. It is set up and under this identity. Install it on the repos its boxes push to:`,
+      tone: "ok", link: href ? { href, text: "Install it on GitHub" } : null,
+    };
+    IDS.listing = {};
+  } catch (e) {
+    IDS.said[":app"] = { text: `Not set up: ${e.message}`, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+// Where the App is installed, on its line under the identity that holds it.
+function idsInstallLine() {
+  const s = idnAppInstall(IDS.grants, IDS.listing[IDS.open], IDS.listErr[IDS.open]);
+  return `<span class="idsays ${s.tone}" id="idsappinstall" data-install="${esc(s.state)}">${esc(s.says)}${s.link ? ` ${idsLink(s.link)}` : ""}</span>`;
+}
+// While the open identity holds the App and nothing is reached through it yet, ask again what the
+// identity reaches every few seconds, quietly: the line changes when GitHub's answer does. Stops
+// when the identity is closed, the page left, or the App is seen installed.
+function idsWatchInstall() {
+  const open = IDS.open;
+  const holds = ((idsIdentity(open) || {}).credentials || []).some(c => c.kind === "app");
+  const showing = NX.place === "settings" && NX.setting === "identities";
+  if (!holds || !showing || !idnAppInstall(IDS.grants, IDS.listing[open], IDS.listErr[open]).watch || IDS.listing[open] === null) {
+    if (idsInstallTimer && (!holds || !showing)) { clearTimeout(idsInstallTimer); idsInstallTimer = 0; }
+    return;
+  }
+  if (idsInstallTimer) return;
+  idsInstallTimer = setTimeout(async () => {
+    idsInstallTimer = 0;
+    if (IDS.open !== open) return;
+    try {
+      const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(open)}`, { method: "GET" });
+      if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+      const got = await r.json();
+      if (IDS.open !== open) return;
+      IDS.listing[open] = got;
+      delete IDS.listErr[open];
+    } catch (e) {
+      if (IDS.open !== open) return;
+      IDS.listErr[open] = e.message;
+    }
+    drawIds();
+  }, IDS_INSTALL_EVERY);
+}
 async function idsMoveRepo() {
   const f = IDS.form;
   const repo = f.repo;
@@ -449,6 +546,41 @@ async function idsMoveRepo() {
     IDS.said[key] = { text: `${repo} now uses ${(i && (i.name || "").trim()) || to}. Its boxes are being given that identity's token; one that is running commits as before until it restarts.`, tone: "ok" };
   } catch (e) {
     IDS.said[key] = { text: `Not moved: ${e.message}`, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+// Store the read-only token typed in, or replace the one stored. Read from its field here, sent
+// once, and gone when the form closes.
+async function idsStoreRead() {
+  const field = document.getElementById("idsreadtoken");
+  if (!field || !field.value.trim()) { IDS.said[":read"] = { text: "Paste the token. Forget is how a stored one is cleared.", tone: "bad" }; drawIds(); return; }
+  const was = idnReadToken(IDS.grants).set;
+  IDS.busy = "read";
+  delete IDS.said[":read"];
+  drawIds();
+  try {
+    await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: document.getElementById("idsreadtoken").value.trim() }) });
+    IDS.form = null;
+    IDS.said[":read"] = { text: was ? "Replaced. The boxes are being given the new one." : "Stored. The boxes are being given it.", tone: "ok" };
+  } catch (e) {
+    IDS.said[":read"] = { text: `Not stored: ${e.message}`, tone: "bad" };
+  }
+  IDS.busy = "";
+  await loadIds();
+}
+async function idsForgetRead() {
+  IDS.busy = "read";
+  drawIds();
+  try {
+    const d = await idsSend("/api/fleet/git-read-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "" }) });
+    const problems = (d && d.problems) || [];
+    IDS.form = null;
+    IDS.said[":read"] = problems.length
+      ? { text: `Forgotten on this machine, but: ${problems.join(" ")}`, tone: "bad" }
+      : { text: "Forgotten, and taken back from every box.", tone: "ok" };
+  } catch (e) {
+    IDS.said[":read"] = { text: `Not forgotten: ${e.message}`, tone: "bad" };
   }
   IDS.busy = "";
   await loadIds();
@@ -518,14 +650,21 @@ if (idsEl) {
       IDS.form = { kind: what, cred: "", repos: [] };
       delete IDS.said[`:${what}`];
       drawIds();
-      document.getElementById("idsname")?.focus();
+      document.getElementById(what === "app" ? "idsappid" : "idsname")?.focus();
     } else if (what === "move") {
       IDS.form = { kind: "move", cred: "", repos: [], repo: act.dataset.move, to: "" };
       delete IDS.said[`move:${act.dataset.move}`];
       drawIds();
       document.getElementById("idsmoveto")?.focus();
-    } else if (what === "new-go" || what === "edit-go") idsSaveIdentity(what.slice(0, -3));
-    else if (what === "app-go") idsUseApp();
+    } else if (what === "read" || what === "readforget") {
+      IDS.form = { kind: what, cred: "", repos: [] };
+      delete IDS.said[":read"];
+      drawIds();
+      if (what === "read") document.getElementById("idsreadtoken")?.focus();
+    } else if (what === "read-go") idsStoreRead();
+    else if (what === "readforget-go") idsForgetRead();
+    else if (what === "new-go" || what === "edit-go") idsSaveIdentity(what.slice(0, -3));
+    else if (what === "app-go") { if (idnApp(IDS.open, IDS.grants).setup) idsSetUpApp(); else idsUseApp(); }
     else if (what === "move-go") idsMoveRepo();
     else if (what === "replace-go") idsReplace(cred);
     else if (what === "remove-go") idsRemove(cred);
@@ -542,6 +681,20 @@ if (idsEl) {
   idsEl.addEventListener("change", e => {
     const t = e.target;
     if (t.id === "idsmoveto" && IDS.form) { IDS.form.to = t.value; return; }
+    // The key's file is read into the key's field, which shows it as dots, and the choice cleared:
+    // the field is what is sent, and the only place the key is held.
+    if (t.dataset.appfile !== undefined && t.files && t.files[0]) {
+      const file = t.files[0];
+      t.value = "";
+      file.text().then(text => {
+        const field = document.getElementById("idsappkey");
+        if (!field) return;
+        field.value = text;
+        IDS.said[":app"] = { text: `Read ${file.name}. Its key is in the field above, hidden.`, tone: "" };
+        drawIds();
+      }).catch(e => { IDS.said[":app"] = { text: `${file.name} could not be read: ${e.message}`, tone: "bad" }; drawIds(); });
+      return;
+    }
     if (t.dataset.tick) { idsTick(t.closest("[data-ticks]").dataset.ticks, t.dataset.tick, t.checked); return; }
     if (t.dataset.addrepo && IDS.form) {
       IDS.form.repos = t.checked ? [...IDS.form.repos, t.dataset.addrepo] : IDS.form.repos.filter(s => s !== t.dataset.addrepo);
@@ -550,12 +703,10 @@ if (idsEl) {
   idsEl.addEventListener("keydown", e => {
     if (e.key !== "Enter" || !IDS.form) return;
     if (["idsname", "idscname", "idscemail"].includes(e.target.id)) { e.preventDefault(); idsSaveIdentity(IDS.form.kind); return; }
+    if (["idsappid", "idsappkey"].includes(e.target.id)) { e.preventDefault(); idsSetUpApp(); return; }
+    if (e.target.id === "idsreadtoken") { e.preventDefault(); idsStoreRead(); return; }
     if (e.target.id !== "idstoken" && e.target.id !== "idsmore") return;
     e.preventDefault();
     if (IDS.form.kind === "replace") idsReplace(IDS.form.cred); else if (IDS.form.kind === "add") idsAdd();
-  });
-  document.querySelector(".setnav")?.addEventListener("click", e => {
-    const b = e.target.closest("[data-setting]");
-    if (b) showSetting(b.dataset.setting);
   });
 }

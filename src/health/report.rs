@@ -507,8 +507,7 @@ pub fn health_report() -> HealthReport {
     // actually tries the binary. That is a command a person runs, so it can afford the subprocess
     // and the answer arrives when somebody is asking the question.
     let ai = HealthCheck::satisfied(if !crate::ai::ai_enabled() {
-        "off — Settings → Boxes turns it on: a one-line summary for boxes with no journal"
-            .to_string()
+        "off — a one-line summary for boxes with no journal".to_string()
     } else if !program_on_path("claude") {
         "on, but `claude` is not on PATH — every call falls back to the free signals".to_string()
     } else {
@@ -1019,7 +1018,6 @@ mod tests {
             store: home.join("gone/.claude").to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
@@ -1487,7 +1485,7 @@ mod tests {
         let page = include_str!("../web/index.html");
         for own in ["const CHECKS = [", "const CHECKED = ["] {
             assert!(
-                !page.contains(own),
+                !page.contains(own) && !crate::cockpit::NEXT.contains(own),
                 "the page keeps no label table of its own, and `{own}` is one: the banner and the \
                  diagnostics pane render from the report's `labels`"
             );

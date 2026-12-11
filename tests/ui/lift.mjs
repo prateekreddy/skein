@@ -57,10 +57,16 @@ process.env[testMarker(root)] ??= "1";
 // hand runs, so the hand-run case is exactly the one that has to work.
 process.env.SKEIN_TEST_WORKTREE ??= root;
 export const page = readFileSync(join(root, "src", "web", "index.html"), "utf8");
+const PAGE = page;
+// The cockpit at /next, built the same way, for a suite whose feature has moved there (`grab`'s
+// second argument).
+export const nextPage = readFileSync(join(root, "src", "web", "next.html"), "utf8");
 
 // Brace-matched rather than regex-to-end-of-line, because these span lines; a wrong slice throws
 // here rather than silently testing a truncated function.
-export function grab(name) {
+export function grab(name, from) {
+  // `.map(grab)` passes the index as the second argument, so only a string is a page.
+  const page = typeof from === "string" ? from : PAGE;
   // `async function` is listed before `function` on purpose: `indexOf("\nfunction attachFiles(")`
   // simply misses an async declaration, and the miss reads as "did it get renamed?" — which is a
   // confusing thing to be told about a function that is right there.
@@ -86,7 +92,7 @@ export function grab(name) {
       else if (c === "\n" && depth === 0) return page.slice(from, i);
     }
   }
-  throw new Error(`could not lift \`${name}\` out of index.html — did it get renamed?`);
+  throw new Error(`could not lift \`${name}\` out of ${from === nextPage ? "next.html" : "index.html"} — did it get renamed?`);
 }
 
 // The page's own `esc`, as a callable — for a world built with `new Function("esc", …)` rather than
@@ -414,11 +420,15 @@ Rebuild it: cargo build --bin skein-server --bin skein`);
 //
 // Measured rather than argued: with the server holding the inherited socket, a second `listen` on
 // the same port answers EADDRINUSE. That is the named check in `attach.mjs`.
-export function openDoor() {
+//
+// `port` is for a suite that kills its server and starts another where the page expects it
+// (panecover.mjs, a dropped terminal reconnecting by itself). That rebind is the one window this
+// otherwise closes, opened on purpose and only for the port the suite already held.
+export function openDoor(port = 0) {
   return new Promise((resolve, reject) => {
     const door = createServer();
     door.once("error", reject);
-    door.listen(0, "127.0.0.1", () => {
+    door.listen(port, "127.0.0.1", () => {
       const { port } = door.address();
       // Private, and checked rather than assumed: node exposes no supported way to read a
       // listener's descriptor, and `stdio: [..., undefined]` would be spawned as a pipe — a server

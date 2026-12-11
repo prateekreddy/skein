@@ -1,0 +1,41 @@
+/* First run (SKEIN-1606, screen 9): five steps on the left, what you get and the checks beside them. */
+  .frpage { flex:1 1 auto; min-height:0; display:flex; flex-wrap:wrap; overflow:auto; }
+  .frmain { flex:999 1 520px; min-width:0; display:flex; flex-direction:column; }
+  .frstep { display:flex; flex-direction:column; border-bottom:1px solid var(--line); }
+  .frstep.now { background:var(--panel); }
+  .frline { display:flex; align-items:center; gap:12px; padding:11px 20px; flex-wrap:wrap; }
+  .frn { flex:none; width:20px; height:20px; border-radius:50%; box-sizing:border-box; display:flex; align-items:center;
+    justify-content:center; font-family:var(--mono); font-size:11px; font-weight:700; border:1px solid var(--border-3); color:var(--dim); }
+  .frstep.done .frn { background:var(--done); border-color:var(--done); color:#0a0c0f; }
+  .frstep.now .frn { border-color:var(--accent); color:var(--accent-2); }
+  .frt { flex:0 0 190px; font-weight:500; }
+  .frstep.now .frt { font-weight:650; }
+  .frstep.todo .frt { color:var(--text-2); }
+  .frnote { flex:1 1 220px; min-width:0; font-size:12px; color:var(--dim); }
+  .frbody { display:flex; flex-direction:column; gap:10px; padding:4px 20px 16px 52px; font-size:12px; }
+  .fract { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .fract a.btn { display:inline-flex; align-items:center; text-decoration:none; box-sizing:border-box; }
+  .frform { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px; }
+  .frform label { flex:0 1 180px; display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--dim); }
+  .frform label.wide { flex:1 1 240px; }
+  .frform input { height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
+    background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; width:100%; }
+  .frchoices { display:flex; flex-wrap:wrap; gap:10px; }
+  .frchoice { flex:1 1 240px; min-width:0; display:flex; flex-direction:column; gap:6px; padding:11px 12px; border-radius:8px;
+    border:1px solid var(--border-3); color:var(--text-2); }
+  .frchoice.on { border-color:var(--accent); background:var(--accent-bg); }
+  .frchoice b { color:var(--text); font-weight:600; font-size:13px; }
+  .frchoice a:not(.btn) { color:var(--accent-2); }
+  .frwatch { color:var(--text-2); }
+  .frsaid { font-size:12px; color:var(--text-2); }
+  .frsaid.bad { color:var(--attn); }
+  .phead + .frsaid { padding:8px 16px; }
+  .frdone { padding:14px 20px; }
+  .frside { flex:1 1 280px; max-width:360px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line); padding:14px 16px;
+    display:flex; flex-direction:column; gap:6px; font-size:12px; color:var(--text-2); }
+  .frside .lab { margin-top:8px; }
+  .frside b { color:var(--text); }
+  .frcheck .ok { color:var(--done); }
+  .frcheck .no, .frinfo { color:var(--dim); }
+  .frlogcard { flex-basis:900px; }
+  .frloghost { height:420px; padding:8px; background:#06080a; border-radius:0 0 10px 10px; }

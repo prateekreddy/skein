@@ -75,7 +75,8 @@ pub(super) struct FleetGit {
     /// address, where the remote is the thing a person has to go and fix and the repo id is not.
     remote: String,
     /// This git is the clone that adds the repo, so there is no card yet to store a token on: a
-    /// refusal points at the add dialog's token field instead (SKEIN-1231).
+    /// refusal points at Settings → GitHub identities, where a token is entered, and back to Add
+    /// (SKEIN-1231; the add dialog has no token field, SKEIN-1768).
     adding: bool,
     /// The token sent is the one the person chose in the add dialog — pasted, or shared from another
     /// repo — rather than one skein resolved for itself.
@@ -293,8 +294,9 @@ pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String 
     if !refused_for_want_of_a_credential(stderr) {
         return format!("{doing}: {stderr}");
     }
-    // The add's own clone. There is no card to send anybody to yet, and the token field is on the
-    // screen they are looking at, so that is the next step named (SKEIN-1231).
+    // The add's own clone. There is no card to send anybody to yet, and the add dialog takes no
+    // token, so the next step named is the identities page, where tokens are entered (SKEIN-1231,
+    // SKEIN-1768).
     if let (true, Some(slug)) = (auth.adding, &auth.slug) {
         let account = match (auth.given, &auth.sent) {
             (true, Some(from)) => format!(
@@ -311,8 +313,9 @@ pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String 
             ),
         };
         return format!(
-            "{doing}: {account}. Paste a fine-grained token that covers {slug}, with Contents \
-             read and write, into the token field and press Add again. git said: {stderr}"
+            "{doing}: {account}. Give one of your identities a fine-grained token that covers \
+             {slug}, with Contents read and write, under Settings → GitHub identities, and press \
+             Add again. git said: {stderr}"
         );
     }
     let account = match (&auth.slug, &auth.sent) {
@@ -324,8 +327,8 @@ pub(super) fn git_refusal(doing: &str, stderr: &str, auth: &FleetGit) -> String 
             "skein had no GitHub credential to send for {slug}, which is exactly how a private \
              repository answers. It looks in {} for a stored token ticked for {slug} (the token \
              itself is then at {}), at $GH_TOKEN and $GITHUB_TOKEN, for a read-only token at {}, \
-             and at the host's `gh` login; none had one. Store a token for {slug} on its card under \
-             Settings → Repositories",
+             and at the host's `gh` login; none had one. Tick {slug} on a token of its identity, or add one, under \
+             Settings → GitHub identities",
             stored_credentials_path().display(),
             stored_credential_path("<id>").display(),
             read_credential_path().display(),

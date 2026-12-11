@@ -27,8 +27,8 @@ pub const RENEW_WINDOW_DAYS: i64 = 30;
 /// halves that were learned the hard way (SKEIN-928): the permissions the replacement needs, so the
 /// new token is not narrower than the one it replaces, and the fact that a fleet rebuild drops it
 /// again, because `sbx rm` deletes a sandbox-scoped secret with the sandbox.
-pub(crate) fn renew_recipe(source: crate::prq::GhToken, fleet: &str) -> String {
-    use crate::prq::GhToken::*;
+pub(crate) fn renew_recipe(source: crate::gitgate::GhToken, fleet: &str) -> String {
+    use crate::gitgate::GhToken::*;
     match source {
         Environment => format!(
             "regenerate it on github.com under Settings → Developer settings → personal access \
@@ -38,12 +38,12 @@ pub(crate) fn renew_recipe(source: crate::prq::GhToken, fleet: &str) -> String {
         ),
         // Each is replaced where it is stored, and a recipe naming the other place would send
         // somebody to a field that does not hold it. A write token is replaced on its own line of
-        // the GitHub identities page (SKEIN-1669). The read token is listed there and not replaced
-        // there yet (`idnCredential`'s "It is replaced on the current cockpit"), so its recipe
-        // still names the field that holds it, and says which cockpit that is.
+        // the GitHub identities page (SKEIN-1669). The read token is replaced on the same page but
+        // not on a line of its own: in its "Read-only token" section beside the identities, whose
+        // button says Replace token once one is stored (`idnReadToken`, SKEIN-1728).
         ReadToken => "regenerate it on github.com with the same repositories and permissions, \
-                      then paste it over the old one in the current cockpit, under Settings → \
-                      GitHub & keys → Your GitHub identity"
+                      then open Settings → GitHub identities → Read-only token, press Replace \
+                      token and paste the new one"
             .to_string(),
         WritePat => "regenerate it on github.com for the same repositories and permissions, then \
                      open Settings → GitHub identities, press Replace token on that token's own \
@@ -64,8 +64,11 @@ pub(crate) fn renew_recipe(source: crate::prq::GhToken, fleet: &str) -> String {
 /// deadline inside the window is a fault, a reading skein could not take is an `unknown`, and only
 /// when neither of those is true is this a pass. An `unknown` can therefore never hide a fault, and
 /// a fault can never be downgraded by something else failing to answer.
-pub(crate) fn token_expiry_line(lives: &[crate::prq::CredentialLife], fleet: &str) -> HealthCheck {
-    use crate::prq::Life;
+pub(crate) fn token_expiry_line(
+    lives: &[crate::gitgate::CredentialLife],
+    fleet: &str,
+) -> HealthCheck {
+    use crate::gitgate::Life;
     if lives.is_empty() {
         return HealthCheck::satisfied(
             "no GitHub credential is stored, so there is nothing here to expire",
@@ -159,8 +162,8 @@ pub fn token_expiry_health() -> HealthCheck {
 /// **Asked again at once when a credential is stored, replaced or forgotten**: a reading that says
 /// a token is refused must not outlive the token, or the person who just replaced it is told for
 /// an hour that the new one is refused. `None` from a test, which must not reach GitHub.
-pub(crate) fn credential_readings() -> Option<Vec<crate::prq::CredentialLife>> {
-    static GATE: crate::util::Gate<Vec<crate::prq::CredentialLife>> = crate::util::Gate::new();
+pub(crate) fn credential_readings() -> Option<Vec<crate::gitgate::CredentialLife>> {
+    static GATE: crate::util::Gate<Vec<crate::gitgate::CredentialLife>> = crate::util::Gate::new();
     static READ_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // Whether the reading the gate holds has a refusal in it, which decides how long it is believed.
     static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -173,7 +176,7 @@ pub(crate) fn credential_readings() -> Option<Vec<crate::prq::CredentialLife>> {
     }
     let fresh = readings_fresh(REFUSED.load(std::sync::atomic::Ordering::Relaxed));
     GATE.get(fresh, || {
-        let lives = crate::prq::credential_lives(chrono::Utc::now());
+        let lives = crate::gitgate::credential_lives(chrono::Utc::now());
         REFUSED.store(
             lives.iter().any(|c| c.life.refused()),
             std::sync::atomic::Ordering::Relaxed,
@@ -208,7 +211,7 @@ pub(crate) fn readings_fresh(refused: bool) -> std::time::Duration {
 /// check carries one recipe.
 pub(crate) fn credential_refusal_line(
     reach: HealthCheck,
-    lives: &[crate::prq::CredentialLife],
+    lives: &[crate::gitgate::CredentialLife],
     slugs: &[String],
     fleet: &str,
 ) -> HealthCheck {
@@ -223,7 +226,7 @@ pub(crate) fn credential_refusal_line(
         .filter(|c| c.life.refused())
         .map(|c| c.label.clone())
         .collect();
-    let repos = crate::prq::refused_repos(lives, slugs);
+    let repos = crate::gitgate::refused_repos(lives, slugs);
     let reach_them = match repos.as_slice() {
         [] => "No managed repository reads with it; anything else that uses it fails".to_string(),
         some => format!(
@@ -250,9 +253,9 @@ mod tests {
     /// One credential reading, for the expiry tests below. Nothing here reaches GitHub — the whole
     /// point of [`token_expiry_line`] being pure is that the sentence and the threshold are proven
     /// without a network or a credential.
-    fn reading(label: &str, life: crate::prq::Life) -> crate::prq::CredentialLife {
-        crate::prq::CredentialLife {
-            source: crate::prq::GhToken::Environment,
+    fn reading(label: &str, life: crate::gitgate::Life) -> crate::gitgate::CredentialLife {
+        crate::gitgate::CredentialLife {
+            source: crate::gitgate::GhToken::Environment,
             label: label.to_string(),
             id: String::new(),
             repos: Vec::new(),
@@ -260,10 +263,10 @@ mod tests {
         }
     }
 
-    fn expires(label: &str, days: i64) -> crate::prq::CredentialLife {
+    fn expires(label: &str, days: i64) -> crate::gitgate::CredentialLife {
         reading(
             label,
-            crate::prq::Life::Expires {
+            crate::gitgate::Life::Expires {
                 when: "2026-10-15 13:19:49 UTC".into(),
                 days,
             },
@@ -350,12 +353,12 @@ mod tests {
     /// stored token's sentence said for `$GH_TOKEN` too (the last).
     #[test]
     fn a_stored_tokens_deadline_names_the_repositories_that_lose_it() {
-        let stored = |repos: &[&str]| crate::prq::CredentialLife {
-            source: crate::prq::GhToken::WritePat,
+        let stored = |repos: &[&str]| crate::gitgate::CredentialLife {
+            source: crate::gitgate::GhToken::WritePat,
             label: "work-pat".into(),
             id: "work-pat".into(),
             repos: repos.iter().map(|r| r.to_string()).collect(),
-            life: crate::prq::Life::Expires {
+            life: crate::gitgate::Life::Expires {
                 when: "2026-10-15 13:19:49 UTC".into(),
                 days: 3,
             },
@@ -422,7 +425,7 @@ mod tests {
         let reachable = HealthCheck::satisfied("available");
         let refused = [reading(
             "$GH_TOKEN",
-            crate::prq::Life::Unanswered("GitHub answered 401: Bad credentials".into()),
+            crate::gitgate::Life::Unanswered("GitHub answered 401: Bad credentials".into()),
         )];
 
         let line = credential_refusal_line(reachable.clone(), &refused, &slugs, "thing-fleet");
@@ -443,7 +446,7 @@ mod tests {
 
         let slow = [reading(
             "$GH_TOKEN",
-            crate::prq::Life::Unanswered("GitHub did not answer within 10s".into()),
+            crate::gitgate::Life::Unanswered("GitHub did not answer within 10s".into()),
         )];
         assert!(
             !credential_refusal_line(reachable, &slow, &slugs, "thing-fleet").is_fault(),
@@ -483,7 +486,7 @@ mod tests {
         let unsure = token_expiry_line(
             &[reading(
                 "$GH_TOKEN",
-                crate::prq::Life::Unanswered("GitHub said 401: Bad credentials".into()),
+                crate::gitgate::Life::Unanswered("GitHub said 401: Bad credentials".into()),
             )],
             "thing-fleet",
         );
@@ -502,7 +505,7 @@ mod tests {
             &[
                 reading(
                     "the read token in Settings",
-                    crate::prq::Life::Unanswered("GitHub did not answer within 20s".into()),
+                    crate::gitgate::Life::Unanswered("GitHub did not answer within 20s".into()),
                 ),
                 expires("$GH_TOKEN", 2),
             ],
@@ -515,7 +518,7 @@ mod tests {
         );
 
         let endless = token_expiry_line(
-            &[reading("$GH_TOKEN", crate::prq::Life::Endless)],
+            &[reading("$GH_TOKEN", crate::gitgate::Life::Endless)],
             "thing-fleet",
         );
         assert_eq!(
@@ -541,7 +544,7 @@ mod tests {
     /// the answer nobody can copy.
     #[test]
     fn the_recipe_names_the_step_that_replaces_this_credential() {
-        use crate::prq::GhToken;
+        use crate::gitgate::GhToken;
         let fleet = renew_recipe(GhToken::Environment, "thing-fleet");
         assert!(
             fleet.contains("sbx secret set github --sandbox thing-fleet"),
@@ -560,28 +563,28 @@ mod tests {
         for stored in [GhToken::ReadToken, GhToken::WritePat] {
             let recipe = renew_recipe(stored, "thing-fleet");
             assert!(
-                recipe.contains("Settings → "),
-                "a token stored in Settings is replaced in Settings: {recipe}"
-            );
-            assert!(
                 !recipe.contains("sbx secret set"),
                 "a token stored in Settings must not be told to run an sbx command: {recipe}"
             );
         }
-        // And each stored token is sent to the field that holds it (SKEIN-1179, SKEIN-1669): the
-        // read token lives in "Your GitHub identity" on the current cockpit, a write token on its
-        // own line of the GitHub identities page, which replaces it keeping its ticks. Collapsing
-        // the two arms back into one sentence, or sending a write token back to the current
-        // cockpit's panes, makes one of these fail.
+        // And each stored token is sent to the field that holds it (SKEIN-1179, SKEIN-1669,
+        // SKEIN-1728): the read token to the "Read-only token" section of the GitHub identities
+        // page, a write token to its own line of that page, which replaces it keeping its ticks.
+        // Collapsing the two arms back into one sentence, or sending either back to the old
+        // page's panes, makes one of these fail.
         let read = renew_recipe(GhToken::ReadToken, "thing-fleet");
         assert!(
-            read.contains("Your GitHub identity") && !read.contains("Replace token"),
+            read.contains("Settings → GitHub identities → Read-only token")
+                && read.contains("Replace token")
+                && !read.contains("GitHub & keys")
+                && !read.contains("Your GitHub identity"),
             "the read token's recipe names somewhere else: {read}"
         );
         let repo = renew_recipe(GhToken::WritePat, "thing-fleet");
         assert!(
             repo.contains("Settings → GitHub identities")
                 && repo.contains("Replace token")
+                && !repo.contains("Read-only token")
                 && !repo.contains("GitHub & keys")
                 && !repo.contains("Settings → Repositories"),
             "a write token's recipe names somewhere else: {repo}"

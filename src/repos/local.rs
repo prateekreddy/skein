@@ -159,6 +159,10 @@ pub fn box_master_copy(box_name: &str) -> String {
 /// removed from skein is added back with its history. The other two starts refuse over it, since
 /// they would have to replace it.
 pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyAdded, String> {
+    // Before the master copy is made, and again under the lock, as `add_repo_with_token` does.
+    if let Some(why) = crate::config::holds_refusal() {
+        return Err(why);
+    }
     let id = id.trim().to_string();
     if !valid_name(&id) {
         return Err(repo_id_refusal(&id));
@@ -203,9 +207,7 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
             (LocalStart::Copy(from), None) => url_without_userinfo(from.trim()),
             _ => String::new(),
         },
-        // The same starting state `add_repo_with_token` decides for a repo with a remote, and for
-        // its reasons: no queue (there is no GitHub to poll).
-        review_queue: false,
+        // The same starting state `add_repo_with_token` decides for a repo with a remote.
         sync_connection: match load_connections().as_slice() {
             [only] => only.id.clone(),
             _ => String::new(),
@@ -227,6 +229,9 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
     ensure_kit().map_err(undo)?;
     ensure_store(&store).map_err(undo)?;
     let repo = update_repos(|repos| {
+        if let Some(why) = crate::config::holds_refusal() {
+            return Err(why);
+        }
         // Again under the lock: another add may have taken the id while the copy was made.
         if let Some(why) = held_by_another(repos, &id) {
             return Err(why);
@@ -574,6 +579,101 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         no_host_credential(&home, &mut env);
         (home, env)
+    }
+
+    /// **On a machine set to hold no repos every way of adding one is refused with the switch's
+    /// sentence and leaves nothing behind; and the switch cannot be turned off while the machine
+    /// holds a repo, the refusal naming it** (SKEIN-1739).
+    ///
+    /// What would make it fail: `add_repo_with_token` not asking `config::holds_refusal` before
+    /// it clones, `add_machine_only_repo` asking it nowhere, or `begin_folder_upload` not asking
+    /// it ("<path> was not refused"); `unless_holding` running its write with a repo held
+    /// ("turned off over notes"), or not running it with none ("never written"). The machine-only
+    /// add's early ask alone is not proved here: without it the ask under the lock still refuses,
+    /// and the add's undo removes the master copy it made.
+    #[test]
+    fn holds_off_refuses_every_add_and_cannot_be_turned_off_over_a_repo() {
+        let _g = env_lock();
+        let (home, _env) = home();
+        std::fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        let said = crate::config::holds_refusal().expect("the switch is off");
+        assert!(
+            said.ends_with(
+                "is set to hold no repos; turn on Holds repos and boxes in its Fleet page"
+            ),
+            "{said}"
+        );
+        let refused: [(&str, Result<(), String>); 3] = [
+            (
+                "skein add",
+                add_repo("https://github.com/o/n.git", None).map(|_| ()),
+            ),
+            (
+                "add --local",
+                add_machine_only_repo("notes", LocalStart::Empty).map(|_| ()),
+            ),
+            (
+                "the folder upload",
+                begin_folder_upload("t-1", "a.txt").map(|_| ()),
+            ),
+        ];
+        for (path, got) in refused {
+            assert_eq!(
+                got.err().as_deref(),
+                Some(said.as_str()),
+                "{path} was not refused"
+            );
+        }
+        assert!(load_repos().is_empty());
+        assert!(
+            !master_path("notes").exists(),
+            "the refused add left a master copy"
+        );
+
+        // On again, a repo is added; turning it off over that repo is refused and names it.
+        std::fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        add_machine_only_repo("notes", LocalStart::Empty).expect("added with Holds on");
+        let off = || {
+            crate::config::update_config(|c| {
+                c.holds_repos = false;
+                Ok(())
+            })
+        };
+        match unless_holding(off) {
+            Err(still) => {
+                assert_eq!(still.repos, vec!["notes".to_string()]);
+                assert!(
+                    still
+                        .said
+                        .contains("holds notes, so it cannot be set to hold no repos"),
+                    "{}",
+                    still.said
+                );
+                assert!(
+                    still
+                        .said
+                        .contains("Move it to another machine or remove it"),
+                    "{}",
+                    still.said
+                );
+            }
+            Ok(_) => panic!("turned off over notes"),
+        }
+        assert!(
+            crate::config::load_config().holds_repos,
+            "turned off over notes"
+        );
+
+        // With none held, the write runs, under the lock.
+        update_repos(|repos| {
+            repos.clear();
+            Ok(())
+        })
+        .unwrap();
+        unless_holding(off)
+            .expect("refused with no repo")
+            .expect("written");
+        assert!(!crate::config::load_config().holds_repos, "never written");
     }
 
     /// What `git` says in the bare repository `at`.

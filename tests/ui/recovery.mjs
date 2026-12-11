@@ -1,4 +1,13 @@
-// When skein refuses a terminal, can the person get out — without being told to press anything?
+// When skein refuses a terminal on /next, can the person get out — without being told to press
+// anything?
+//
+// Carried from the current cockpit to /next by SKEIN-1730. What did not come with it is the strip
+// under a pane that is waiting for a slot or for its box (the owner's answer to Q2 in
+// docs/designs/cockpit-swap.md): the server's own sentence in the terminal says it reopens on its
+// own, and the pane then does. So the two checks that read that strip ("a pane that is watching says
+// what for, and offers no button", and the box refusal's "waiting for the box") are now "and the
+// page adds nothing to it": no line, no button. skein's own failure (`retry`) is said in the box's
+// header instead of a strip under the pane, in the same words.
 //
 // Three refusals, three different answers, and the point of this suite is that they are different
 // (SKEIN-702). `terminal_session`, `login_session` and `pump_pty` used to write a sentence and
@@ -33,16 +42,17 @@
 //
 //   - "the pane comes back on its own when a terminal closes" — delete the `skein::stream::pty_freed()`
 //     call in `PtySlot::drop` (src/bin/skein-server/terminal.rs). The slot still frees; nothing says so; the
-//     pane waits for ever and this times out.
-//   - "…and nobody had to click anything to make it" — have `es.addEventListener("pty-freed", …)`
-//     call nothing. Same red, and the two together separate the two halves of the mechanism.
+//     pane waits for ever and this times out. (Done against the old page; not re-run on /next.)
 //   - "the refusal is uncovered, every line of it" — send an ordinary close instead of 4001 from
-//     `refuse`, so the page takes the dropped-connection branch and the card goes back up.
-//   - "a pane that is watching says what for, and offers no button" — give `wait-pty` the
-//     `no-watch` row in `RECOVERY` (src/web/index.html), so a watching pane grows a button.
-//   - "a pane that is watching nothing offers the control and says why" — the same edit backwards.
-//   - "the box arriving brings its pane back" — drop the `retryWaiting("wait-box", …)` loop from
-//     `applyTick`.
+//     `refuse`, so the page takes the dropped-connection branch and the card goes back up. (Done
+//     against the old page; not re-run on /next.)
+//   - "the pane comes back on its own…" and "the recovered pane is a working terminal…" — the
+//     `pty-freed` listener in src/web/next/boot.js removed (SKEIN-1730, on /next).
+//   - "a pane that is waiting adds nothing to the terminal's sentence" and the box refusal's "and
+//     that refusal is uncovered too" — `termNext` answering `offer: true` for both waits
+//     (cockpit/src/reconnect.mjs), so a waiting pane grows a line and a button.
+//   - "the box arriving brings its pane back" — the `termsWaiting("wait-box")` call dropped from
+//     `loadBoxes` (src/web/next/boot.js).
 //
 //   node tests/ui/recovery.mjs
 import { chromium } from "playwright";
@@ -192,8 +202,8 @@ const noise = [];
 page.on("pageerror", e => noise.push(`[pageerror] ${e.message}`));
 page.on("response", r => { if (r.status() >= 500) noise.push(`[${r.status()}] ${r.url()}`); });
 
-await page.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-await page.waitForFunction(() => typeof createSession === "function" && typeof sessions !== "undefined");
+await page.goto(`http://127.0.0.1:${port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
 
 // **Every click anywhere on this page, counted in the capture phase.** "No click was needed" is the
 // claim this whole suite exists to make, and a suite that merely refrains from clicking is asserting
@@ -208,12 +218,8 @@ await page.evaluate(() => {
 });
 const clicksSoFar = () => page.evaluate(() => window.__clicks);
 
-/** Open a box terminal the way a tab click does, and put it in front. */
-const open = (box, branch = null) => page.evaluate(([b, br]) => {
-  createSession(b, "agent", br, "claude");
-  view = { box: b, mode: "term", kind: "agent" };
-  applyView();
-}, [box, branch]);
+/** Open a box and its Agent terminal, as the rail does. */
+const open = box => page.evaluate(b => openBox(b), box);
 
 /** What the reader of this pane has in front of them.
  *
@@ -221,13 +227,12 @@ const open = (box, branch = null) => page.evaluate(([b, br]) => {
  * assertion: these refusals are several lines long, and a cover that starts below the first one is
  * the same defect one line down. */
 const probe = box => page.evaluate(b => {
-  const s = sessions.get(sidOf(b, "agent"));
+  const s = terms.get(b);
   if (!s) return { missing: true };
   const at = (x, y) => {
     const el = document.elementFromPoint(x, y);
     if (!el) return "nothing";
     if (el.closest(".disco")) return "the reconnect overlay";
-    if (el.closest(".recover")) return "the recovery strip";
     return `${el.tagName.toLowerCase()}.${el.className || "-"}`;
   };
   const buf = s.term.buffer.active;
@@ -241,34 +246,33 @@ const probe = box => page.evaluate(b => {
     written.push({ text: lines[i].trim().slice(0, 70), on: at(er.left + 24, er.top + rowH * i + rowH / 2) });
   }
   const disco = s.host.querySelector(".disco");
-  const recover = s.host.querySelector(".recover");
+  const line = document.getElementById("boxtermsaid");
   return {
     dead: !!s.dead,
     ended: !!s.ended,
-    waitFor: s.waitFor || "",
+    waitFor: s.after || "",
     written,
-    // Only the two things this page can put between a reader and the terminal. Everything else at
-    // those pixels is one of xterm's own layers, which IS the sentence being drawn.
-    covered: written.filter(w => w.on === "the reconnect overlay" || w.on === "the recovery strip"),
+    // The one thing this page can put between a reader and the terminal. Everything else at those
+    // pixels is one of xterm's own layers, which IS the sentence being drawn.
+    covered: written.filter(w => w.on === "the reconnect overlay"),
     offscreen: written.filter(w => w.on === "nothing"),
     discoDisplay: disco ? getComputedStyle(disco).display : "no overlay in the pane at all",
     discoArea: disco ? Math.round(disco.getBoundingClientRect().width * disco.getBoundingClientRect().height) : 0,
-    strip: recover ? recover.textContent.replace(/\s+/g, " ").trim() : "",
-    stripShown: recover ? getComputedStyle(recover).display !== "none" : false,
-    button: !!recover?.querySelector(".recover-go"),
-    watching: !!recover?.querySelector(".recover-w"),
+    // What the page adds about this terminal: the header's line, and any Try again anywhere.
+    strip: line ? line.textContent.replace(/\s+/g, " ").trim() : "",
+    button: !!(document.getElementById("boxtermretry") || disco?.querySelector(".disco-go")),
     said: window.__unwrapped(buf),
   };
 }, box);
 
 const dead = box => page.waitForFunction(
-  b => !!sessions.get(sidOf(b, "agent"))?.dead, box, { timeout: 20000 });
+  b => !!terms.get(b)?.dead, box, { timeout: 20000 });
 const alive = (box, ms) => page.waitForFunction(
-  b => { const s = sessions.get(sidOf(b, "agent")); return !!s && !s.dead && s.ws.readyState === 1; },
+  b => { const s = terms.get(b); return !!s && !s.dead && s.ws.readyState === 1; },
   box, { timeout: ms });
 const says = (box, what, ms = 20000) => page.waitForFunction(
   ([b, w]) => {
-    const s = sessions.get(sidOf(b, "agent"));
+    const s = terms.get(b);
     if (!s) return false;
     const buf = s.term.buffer.active;
     for (let i = 0; i < buf.length; i++) {
@@ -277,7 +281,7 @@ const says = (box, what, ms = 20000) => page.waitForFunction(
     return false;
   }, [box, what], { timeout: ms });
 
-/** Hold `n` terminal permits with raw sockets the page owns but `sessions` does not know about.
+/** Hold `n` terminal permits with raw sockets the page owns but `terms` does not know about.
  *
  * Raw, because the cap counts SOCKETS and these must not be panes: a pane per permit would be
  * twenty-four xterms fighting the one this suite is about for the viewport. They are opened from
@@ -337,11 +341,9 @@ try {
     if (capped.waitFor !== "wait-pty") throw new Error(`the close reason's first word is ${JSON.stringify(capped.waitFor)}`);
   });
 
-  await check("a pane that is watching says what for, and offers no button", () => {
-    if (!capped.stripShown) throw new Error("the pane says nothing about what happens next");
-    if (!/waiting for a terminal to close/.test(capped.strip)) throw new Error(`the strip reads "${capped.strip}"`);
-    if (!capped.watching) throw new Error("nothing on the pane shows it is waiting rather than stuck");
-    if (capped.button) throw new Error(`a pane that reconnects itself is also asking to be clicked: "${capped.strip}"`);
+  await check("a pane that is waiting adds nothing to the terminal's sentence: no line, no button", () => {
+    if (capped.strip) throw new Error(`the header says "${capped.strip}"`);
+    if (capped.button) throw new Error("a pane that reconnects itself is also asking to be clicked");
   });
 
   // ---------- and the recovery itself ----------
@@ -365,7 +367,7 @@ try {
   const back = await probe(CAPPED);
   await check("the recovered pane is a working terminal, with its own history above it", () => {
     if (back.dead) throw new Error("the pane reconnected and closed again");
-    if (back.stripShown) throw new Error(`the recovery strip is still up on a live pane: "${back.strip}"`);
+    if (back.strip) throw new Error(`the header still says "${back.strip}" over a live pane`);
     if (!/too many terminals open/.test(back.said)) throw new Error("the refusal that explains the gap was thrown away on the way back");
     if (!back.said.includes(ATTACHED)) throw new Error(`the recovered pane never attached: ${JSON.stringify(back.said.slice(-240))}`);
   });
@@ -397,8 +399,8 @@ try {
         + ghost.covered.map(w => `"${w.text}" → ${w.on}`).join(" | "));
     }
     if (ghost.waitFor !== "wait-box") throw new Error(`the close reason's first word is ${JSON.stringify(ghost.waitFor)}`);
-    if (ghost.button) throw new Error(`a pane that reconnects itself is also asking to be clicked: "${ghost.strip}"`);
-    if (!/waiting for the box/.test(ghost.strip)) throw new Error(`the strip reads "${ghost.strip}"`);
+    if (ghost.button) throw new Error("a pane that reconnects itself is also asking to be clicked");
+    if (ghost.strip) throw new Error(`the header says "${ghost.strip}"`);
   });
 
   // The box arrives: a placement record is the whole of what skein knows about a box in the fleet,
@@ -424,9 +426,10 @@ try {
   // no earlier than its delay. The sockets are counted off the wire rather than read from the page,
   // so "it tried" is a connection the server saw and not a counter the code under test keeps.
   //
-  // How each is made to fail: `scheduleRetry` given `[3000, 3000, 3000, 3000, 3000]` fails "no
-  // earlier than its delay" at the second try; letting it run past the fifth (`n >= 6`) fails "and
-  // stops after the fifth"; the server closing with `no-watch` again fails the first check below.
+  // How each is made to fail: `TERM_RETRY_MS` given `[3000, 3000, 3000, 3000, 3000]` fails "no
+  // earlier than its delay" at the second try; `termNext` letting it run past the fifth
+  // (`tries >= 6`) fails "and stops after the fifth"; the server closing with `no-watch` again fails
+  // the first check below.
   console.log("\na terminal skein itself could not open");
   const page2 = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   page2.setDefaultTimeout(8000);
@@ -440,8 +443,8 @@ try {
     tries.push(w.url());
     if (tries.length === 1) w.on("framereceived", f => { if (typeof f.payload === "string") told.push(f.payload); });
   });
-  await page2.goto(`http://127.0.0.1:${port2}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  await page2.waitForFunction(() => typeof createSession === "function" && typeof sessions !== "undefined");
+  await page2.goto(`http://127.0.0.1:${port2}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page2.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
   await page2.evaluate(UNWRAP);
   // From here the page's clock only moves when this says so, so every delay below is measured
   // exactly. Node-side waits only: a paused clock stops the page's own animation frames, which is
@@ -451,29 +454,26 @@ try {
   const nap = ms => new Promise(r => setTimeout(r, ms));
   const settled = async k => {
     for (const end = Date.now() + 20000; Date.now() < end; await nap(50)) {
-      if (tries.length === k && await page2.evaluate(() => !!sessions.get(sidOf("recovery-nospawn", "agent"))?.dead)) return true;
+      if (tries.length === k && await page2.evaluate(() => !!terms.get("recovery-nospawn")?.dead)) return true;
     }
     return false;
   };
-  await page2.evaluate(() => {
-    createSession("recovery-nospawn", "agent", "x", "claude");
-    view = { box: "recovery-nospawn", mode: "term", kind: "agent" };
-    applyView();
-  });
+  await page2.evaluate(() => openBox("recovery-nospawn"));
   if (!await settled(1)) throw new Error("the terminal skein could not open never came back refused");
+  // What the box's header says of its terminal: the title and the sentence, without the button.
   const pane = () => page2.evaluate(() => {
-    const s = sessions.get(sidOf("recovery-nospawn", "agent"));
+    const s = terms.get("recovery-nospawn");
     const buf = s.term.buffer.active;
-    const recover = s.host.querySelector(".recover");
+    const line = document.getElementById("boxtermsaid");
     const disco = s.host.querySelector(".disco");
     return {
-      waitFor: s.waitFor || "",
+      waitFor: s.after || "",
       dead: !!s.dead,
       said: window.__unwrapped(buf),
-      strip: recover ? [...recover.children].filter(e => e.tagName !== "BUTTON")
+      strip: line ? [...line.children].filter(e => e.tagName !== "BUTTON")
         .map(e => e.textContent).filter(Boolean).join(" / ") : "",
-      stripShown: recover ? getComputedStyle(recover).display !== "none" : false,
-      button: !!recover?.querySelector(".recover-go"),
+      stripShown: !!line,
+      button: !!line?.querySelector("#boxtermretry"),
       discoDisplay: disco ? getComputedStyle(disco).display : "no overlay in the pane at all",
     };
   });
@@ -503,7 +503,7 @@ try {
       const k = i + 1;
       // What is left of the wait, on a clock that has not moved since the refusal landed — so it IS
       // the delay this try was scheduled with.
-      const left = await page2.evaluate(() => sessions.get(sidOf("recovery-nospawn", "agent")).retryAt - Date.now());
+      const left = await page2.evaluate(() => terms.get("recovery-nospawn").retryAt - Date.now());
       if (left !== wait) throw new Error(`try ${k} was scheduled ${left}ms out, not ${wait}ms`);
       const now = await pane();
       const told = `It retries on its own: next try in ${wait / 1000}s (${k} of 5). Nothing in your box is wrong.`;

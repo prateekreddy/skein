@@ -696,6 +696,11 @@ fn identity_reaches(i: &Identity, slug: &str) -> Result<bool, String> {
     }
 }
 
+/// Where a repository's identity is chosen, as the notes [`choose_identity_with`] keeps end: the
+/// GitHub identities page lists which identity each repo uses, with Change beside each. The health
+/// row that asks says it once in its fix, and leaves the sentence holding this out of each question.
+pub const CHOOSE_STEP: &str = "with Change beside it, under Settings → GitHub identities";
+
 /// **Which identity a repository added with none belongs to** (SKEIN-1638): each identity's reach
 /// is tried ([`identity_reaches`]); exactly one that reaches it, with every other asked, is the
 /// answer; more than one is a question for the owner; none, or an answer GitHub could not give,
@@ -722,7 +727,8 @@ pub(super) fn choose_identity_with(
     if ids.identities.is_empty() {
         return IdentityChoice::Undecided(format!(
             "skein has no GitHub identity yet, so {slug} was added with no identity and its boxes \
-             get no GitHub access. Add a token or the GitHub App under Settings → GitHub & keys"
+             get no GitHub access. Add an identity, and a token or the GitHub App to it, under \
+             Settings → GitHub identities"
         ));
     }
     let mut reached: Vec<&Identity> = Vec::new();
@@ -741,14 +747,13 @@ pub(super) fn choose_identity_with(
             ids: reached.iter().map(|i| i.id.clone()).collect(),
             why: format!(
                 "{} can each reach {slug}, so skein did not choose which of them acts for it. \
-                 Choose on its card under Settings → Repositories, by giving it a token of the \
-                 identity it belongs to",
+                 Choose one {CHOOSE_STEP}",
                 and_list(&named)
             ),
         },
         (_, false) => IdentityChoice::Undecided(format!(
             "{}skein could not ask GitHub whether {} can reach {slug}, so it was added with no \
-             identity. Choose one on its card under Settings → Repositories",
+             identity. Choose one {CHOOSE_STEP}",
             match named.as_slice() {
                 [] => String::new(),
                 some => format!("{} can reach {slug}, but ", and_list(some)),
@@ -759,7 +764,7 @@ pub(super) fn choose_identity_with(
             "none of your GitHub identities ({}) can reach {slug}: no token of theirs is ticked \
              for it or can push to it, and no GitHub App of theirs is installed on it. It was \
              added with no identity and its boxes get no GitHub access; tick a token for it or \
-             install the App on it, under Settings → GitHub & keys",
+             install the App on it, under Settings → GitHub identities",
             and_list(
                 &ids.identities
                     .iter()
@@ -767,6 +772,96 @@ pub(super) fn choose_identity_with(
                     .collect::<Vec<_>>()
             )
         )),
+    }
+}
+
+/// **The identity a repo moved here from another machine acts as here** (SKEIN-1751,
+/// `docs/designs/move-a-repo.md` §5): chosen as adding a repo chooses one ([`choose_identity`]),
+/// since the identity it had there is that machine's and never travels. Exactly one reaching it is
+/// given to it; more than one, or none, leave it with none and the sentence its page and the Inbox
+/// put to the owner (`identity_note`, [`identity_questions`]), and its boxes run with no GitHub
+/// token until one is picked ([`set_repo_identity`]). A repo that lives only on that machine has
+/// no GitHub side to reach, so it is left for its page's own choice (`set_local_identity`). Asks
+/// GitHub, so the import calls it once, before the row is written.
+pub fn identity_on_arrival(repo: &mut crate::repos::Repo) {
+    forget_identity(repo);
+    let Some(slug) = slug_from_url(&repo.source) else {
+        return;
+    };
+    match load_identities() {
+        Ok(ids) => arrive_with(repo, &slug, &ids, &mut identity_reaches),
+        Err(why) => {
+            repo.identity_note = format!(
+                "skein cannot read your GitHub identities here ({why}), so none acts for {}. Pick \
+                 one; until then its boxes cannot push.",
+                repo.id
+            )
+        }
+    }
+}
+
+/// What a repo's identity was on the machine it left, none of which holds here.
+fn forget_identity(repo: &mut crate::repos::Repo) {
+    repo.identity = None;
+    repo.identity_candidates = Vec::new();
+    repo.identity_reads_only = false;
+    repo.identity_note = String::new();
+}
+
+/// [`identity_on_arrival`] over `ids`, with each identity's reach answered by `reaches`.
+pub(super) fn arrive_with(
+    repo: &mut crate::repos::Repo,
+    slug: &str,
+    ids: &Identities,
+    reaches: &mut dyn FnMut(&Identity, &str) -> Result<bool, String>,
+) {
+    forget_identity(repo);
+    // Which identities GitHub could not be asked about: "none reaches it" is said only when every
+    // one was asked.
+    let mut unasked: Vec<String> = Vec::new();
+    let choice = choose_identity_with(ids, slug, &mut |i, s| {
+        let answer = reaches(i, s);
+        if answer.is_err() {
+            unasked.push(identity_named(i));
+        }
+        answer
+    });
+    let id = repo.id.clone();
+    let named = |of: &[String]| {
+        and_list(
+            &of.iter()
+                .map(|c| {
+                    ids.identities
+                        .iter()
+                        .find(|i| &i.id == c)
+                        .map(identity_named)
+                        .unwrap_or_else(|| c.clone())
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    match choice {
+        IdentityChoice::One(chosen) => answer_identity(repo, &chosen),
+        IdentityChoice::Several { ids: reached, .. } => {
+            repo.identity_note = format!(
+                "{} can each reach {id} here, so skein did not choose which of them acts for it. \
+                 Pick one; until then its boxes cannot push.",
+                named(&reached)
+            );
+            repo.identity_candidates = reached;
+        }
+        IdentityChoice::Undecided(_) if unasked.is_empty() => {
+            repo.identity_note = format!(
+                "No identity here can reach {id}. Pick one; until then its boxes cannot push."
+            );
+        }
+        IdentityChoice::Undecided(_) => {
+            repo.identity_note = format!(
+                "skein could not ask GitHub whether {} can reach {id}, so no identity here acts \
+                 for it. Pick one; until then its boxes cannot push.",
+                and_list(&unasked)
+            );
+        }
     }
 }
 
@@ -1462,5 +1557,85 @@ mod tests {
         let repos = crate::repos::load_repos();
         assert!(repos.iter().all(|r| !r.identity_reads_only), "{repos:?}");
         assert_eq!(repos[0].identity, None);
+    }
+
+    /// **A repo moved here is given the one identity here that reaches it, and otherwise the
+    /// sentence its page asks with** (SKEIN-1751, `docs/designs/move-a-repo.md` §5 and its
+    /// failure table). What fails it: keeping the identity it had on the machine it left
+    /// (`there`); choosing the first of two that reach it; a note that does not say none here
+    /// reaches it in the design's words; saying none reaches it when GitHub could not be asked
+    /// about one; or asking about a repo that lives only on that machine, which its page asks
+    /// about by its own rules.
+    #[test]
+    fn a_repo_moved_here_is_given_the_identity_here_that_reaches_it_or_is_asked() {
+        let ids = Identities {
+            identities: vec![
+                Identity {
+                    id: "me".into(),
+                    name: "Personal".into(),
+                    ..Default::default()
+                },
+                Identity {
+                    id: "work".into(),
+                    name: "Work".into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let moved = || crate::repos::Repo {
+            id: "synapse".into(),
+            source: "https://github.com/acme/synapse.git".into(),
+            identity: Some("there".into()),
+            identity_note: "a note from there".into(),
+            ..Default::default()
+        };
+        let arrive = |reach: &dyn Fn(&str) -> Result<bool, String>| {
+            let mut repo = moved();
+            arrive_with(&mut repo, "acme/synapse", &ids, &mut |i, _| reach(&i.id));
+            repo
+        };
+
+        let one = arrive(&|id| Ok(id == "work"));
+        assert_eq!(one.identity.as_deref(), Some("work"));
+        assert_eq!(one.identity_note, "", "{one:?}");
+
+        let two = arrive(&|_| Ok(true));
+        assert_eq!(two.identity, None, "one of two was chosen: {two:?}");
+        assert_eq!(two.identity_candidates, ["me", "work"]);
+        assert!(
+            two.identity_note
+                .starts_with("Personal and Work can each reach synapse here"),
+            "{}",
+            two.identity_note
+        );
+
+        let none = arrive(&|_| Ok(false));
+        assert_eq!(none.identity, None);
+        assert_eq!(
+            none.identity_note,
+            "No identity here can reach synapse. Pick one; until then its boxes cannot push."
+        );
+
+        let unasked = arrive(&|id| match id {
+            "me" => Err("GitHub did not answer".into()),
+            _ => Ok(false),
+        });
+        assert_eq!(unasked.identity, None);
+        assert!(
+            unasked
+                .identity_note
+                .starts_with("skein could not ask GitHub whether Personal can reach synapse"),
+            "said none reaches it while one was not asked: {}",
+            unasked.identity_note
+        );
+
+        // A repo with no GitHub side: nothing asked, and nothing carried over from there.
+        let mut local = crate::repos::Repo {
+            source: String::new(),
+            machine_only: true,
+            ..moved()
+        };
+        identity_on_arrival(&mut local);
+        assert_eq!((local.identity, local.identity_note), (None, String::new()));
     }
 }

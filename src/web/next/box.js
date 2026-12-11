@@ -8,10 +8,17 @@
 // redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
 // box's shell), the same binary PTY frames one way and keystrokes the other, the same
 // `{"resize":{"cols","rows"}}` frame the server's terminal route parses, the same OSC 52 copy, and
-// the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243). What is not carried yet is the
-// old page's recovery machinery around it (automatic retries, the waiting-for-a-slot strip); a
-// dropped terminal says so and a click reconnects it.
-const NX_CLOSE_NOTHING_TO_RECONNECT = 4001;   // the server's close code for a session that ended
+// the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243).
+//
+// A closed terminal recovers by itself (SKEIN-1730): what each close means and what the pane says
+// meanwhile is cockpit/src/reconnect.mjs; the timers and the sockets are here. A dropped connection
+// is tried again at 3s, 10s, 30s, 60s and 120s under a card that says so, then offers Try again; a
+// refusal for the terminal cap or a missing box is tried again when the fleet says the slot or the
+// box is there; skein's own failure is tried on the same backoff, said in the header; a finished
+// command is left alone, its last words uncovered.
+//
+// The header carries Restart (SKEIN-1720: skein picks the agent alone or the whole box, and asks in
+// the page when a restart costs something) and Attach (box-attach.js, SKEIN-1721).
 const terms = new Map();                       // box name -> its agent's terminal session
 const shells = new Map();                      // box name -> its shell's terminal session
 const termsEl = document.getElementById("terms");
@@ -34,26 +41,103 @@ function renderBoxHead() {
   const b = boxNamed(name);
   if (!b) {
     head.innerHTML = `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>`;
+      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine();
     renderBoxTabs();
     return;
   }
   const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot });
+  const rs = boxRestartPlan(b, groupOf, loginRestartAlso(b.name, NX.health));
+  const mine = boxRestart.name === name ? boxRestart : null;
+  // The header is drawn afresh on every change the fleet reports, so the focus inside it (the
+  // confirmation's Cancel, most of all) is put back where it was.
+  const focused = head.contains(document.activeElement) ? document.activeElement.id : "";
   head.innerHTML = `<span class="dot ${st.dot}"></span><span class="bname">${esc(b.name)}</span>`
     + (b.repo ? `<span class="dim">${esc(b.repo)}</span>` : "")
     + (b.branch ? `<span class="mono" style="color:var(--text-2)">${esc(b.branch)}</span>` : "")
     + `<span class="bstate${st.tone ? ` ${st.tone}` : ""}" id="boxstate">${esc(st.word)}</span>`
     + `<span class="grow"></span>`
+    + `<button type="button" class="btn" id="boxattachbtn" title="Attach files to this box's agent (shift-click for a folder). Pasting or dropping a file does the same.">Attach</button>`
+    + `<button type="button" class="btn" id="boxrestartbtn" title="${esc(rs.can ? rs.title : "It is not running, so there is nothing to restart.")}"`
+    + `${rs.can && !(mine && (mine.busy || mine.asking)) ? "" : " disabled"}>${mine && mine.busy ? "Restarting…" : "Restart"}</button>`
     + `<button type="button" class="btn${boxSetOpen ? " on" : ""}" id="boxsetbtn" aria-pressed="${boxSetOpen}" title="This box's settings">Settings</button>`
     + (st.detail ? `<div class="bdetail${st.tone === "attn" ? " bad" : ""}" id="boxdetail">${esc(st.detail)}</div>` : "")
     // Where a start is, or where a failed one stopped and what that leaves to do.
     + (st.step ? `<div class="bdetail" id="boxstep">${esc(st.step)}</div>` : "")
-    + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "");
+    + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "")
+    + restartLine(mine)
+    + termLine();
+  if (focused) document.getElementById(focused)?.focus();
   renderBoxTabs();
+}
+// The confirmation, built into the page rather than `confirm()`, whose buttons say OK and Cancel:
+// the button that does it says what it does. Or, after a press, what became of it.
+function restartLine(r) {
+  if (!r) return "";
+  if (r.asking) {
+    return `<div class="bdetail" id="boxrestartask" role="group" aria-label="${esc(r.plan.question)}">`
+      + `<b>${esc(r.plan.question)}</b> <span id="boxrestartsays">${esc(r.plan.says)}</span> `
+      + `<button type="button" class="btn" id="boxrestartno">Cancel</button> `
+      + `<button type="button" class="btn primary" id="boxrestartyes">${esc(r.plan.button)}</button></div>`;
+  }
+  return r.said ? `<div class="bdetail${r.tone === "bad" ? " bad" : ""}" id="boxrestartsaid" aria-live="polite">${esc(r.said)}</div>` : "";
 }
 document.getElementById("boxhead").addEventListener("click", e => {
   if (e.target.closest("#boxsetbtn")) toggleBoxSettings();
+  else if (e.target.closest("#boxattachbtn")) pickAttachment(NX.box, e.shiftKey);
+  else if (e.target.closest("#boxrestartbtn")) pressBoxRestart(NX.box);
+  else if (e.target.closest("#boxrestartno")) cancelBoxRestart();
+  else if (e.target.closest("#boxtermretry")) { const s = termOnScreen(); if (s) reconnectTerm(s.name, s.kind); }
+  else if (e.target.closest("#boxrestartyes") && boxRestart.asking) restartBoxNow(boxRestart.name, boxRestart.plan);
 });
+document.getElementById("boxhead").addEventListener("keydown", e => {
+  if (e.key === "Escape" && boxRestart.asking) { e.preventDefault(); cancelBoxRestart(); }
+});
+
+// ---------- Restart (SKEIN-1720) ----------
+//
+// Which restart, and whether to ask, is cockpit/src/boxview.mjs's `boxRestartPlan`, with what a box
+// at the sign-in screen adds to it (`loginRestartAlso`, cockpit/src/login.mjs); this asks and
+// sends. One restart at a time per box: the button is disabled while one is asked or in flight,
+// and what was agreed to is the plan the question showed, even if the box moved on meanwhile.
+let boxRestart = { name: "", plan: null, asking: false, busy: false, said: "", tone: "" };
+function pressBoxRestart(name) {
+  const plan = boxRestartPlan(boxNamed(name), groupOf, loginRestartAlso(name, NX.health));
+  if (!plan || !plan.can || (boxRestart.name === name && (boxRestart.busy || boxRestart.asking))) return;
+  if (!plan.ask) { restartBoxNow(name, plan); return; }
+  boxRestart = { name, plan, asking: true, busy: false, said: "", tone: "" };
+  renderBoxHead();
+  // Cancel has the focus, so a stray Enter costs nothing.
+  document.getElementById("boxrestartno")?.focus();
+}
+function cancelBoxRestart() {
+  boxRestart = { name: "", plan: null, asking: false, busy: false, said: "", tone: "" };
+  renderBoxHead();
+  const s = termOnScreen();
+  if (s) s.term.focus();
+}
+// Whether a box's terminals are held closed: during a whole-box restart, whose stop ends their tmux
+// server. A terminal left open would reconnect into the middle of the start, and the reconnect
+// starts a box that has no session, which is the restart's own job.
+const restartHolds = name => boxRestart.name === name && boxRestart.busy && !!boxRestart.plan?.whole;
+async function restartBoxNow(name, plan) {
+  boxRestart = { name, plan, asking: false, busy: true, said: plan.doing, tone: "" };
+  if (plan.whole) { dropTerm(terms, name); dropTerm(shells, name); }
+  if (NX.place === "box" && NX.box === name) showBox(name); else renderBoxHead();
+  let d;
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, plan.body
+      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.body) }
+      : { method: "POST" });
+    d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
+  } catch (e) { d = { ok: false, error: e.message }; }
+  boxRestart = { name, plan: null, asking: false, busy: false,
+    said: d.ok ? plan.done : `${plan.failed}: ${d.error || "no reason given"}`, tone: d.ok ? "ok" : "bad" };
+  // The agent's terminal was attached to the session that just ended: drop it, so showing the box
+  // opens one onto the new session.
+  if (d.ok && !plan.whole) dropTerm(terms, name);
+  if (NX.place === "box" && NX.box === name) showBox(name); else renderBoxHead();
+  loadBoxes();
+}
 
 function renderBoxTabs() {
   const el = document.getElementById("boxtabs");
@@ -82,8 +166,9 @@ function createTerm(name, kind) {
   termsEl.append(host);
   const disco = document.createElement("div");
   disco.className = "disco";
-  disco.innerHTML = `<div class="disco-card"><div class="t">session not connected</div><div class="b">click to reconnect</div></div>`;
-  disco.addEventListener("click", () => reconnectTerm(name, kind));
+  // Drawn by `drawTermState` once the socket closes. Only its Try again button acts: a card that
+  // says it reconnects by itself is not also asking to be pressed.
+  disco.addEventListener("click", e => { if (e.target.closest(".disco-go")) reconnectTerm(name, kind); });
   host.append(disco);
   // cursorBlink off, as on the current cockpit: a blinking cursor reads as typing lag.
   const term = new Terminal({ fontFamily: "ui-monospace,'JetBrains Mono','SF Mono',Menlo,monospace", fontSize: 13,
@@ -113,24 +198,48 @@ function createTerm(name, kind) {
     ? new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`)
     : new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`);
   ws.binaryType = "arraybuffer";
-  const s = { name, kind, term, fit, ws, host, dead: false, ended: false };
+  const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false,
+    after: "", next: null, retryAt: 0 };
   (kind === "shell" ? shells : terms).set(name, s);
-  ws.onopen = () => { if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s); };
-  ws.onmessage = e => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
-  // A session that ended (4001) is not covered: its last words are the explanation. Anything else
-  // is a terminal that dropped, and the cover offers to reconnect it.
+  ws.onopen = () => {
+    if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
+    // An attachment that waited for this terminal (box-attach.js) is handed over now.
+    flushAttach(attachSid(name, kind));
+  };
+  ws.onmessage = e => {
+    // PTY bytes arrive binary and a refusal's sentence as text, so the first binary frame is the
+    // terminal live again: the end of any run of tries.
+    if (typeof e.data !== "string") termTries.delete(termKey(name, kind));
+    term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
+  };
+  // A close skein wrote (4001) is not covered: what the terminal last said is the explanation. Any
+  // other close is the connection gone, and the card says it is being reconnected.
   ws.onclose = e => {
+    // A terminal the page let go of on purpose (a tab closed, a whole-box restart) is not recovered.
+    if ((kind === "shell" ? shells : terms).get(name) !== s) return;
     s.dead = true;
-    s.ended = e.code === NX_CLOSE_NOTHING_TO_RECONNECT;
+    s.after = termAfterClose(e.code, e.reason);
+    s.ended = s.after !== "drop";
     host.classList.add("dead");
     host.classList.toggle("ended", s.ended);
+    const key = termKey(name, kind);
+    const tries = termTries.get(key) || 0;
+    s.next = termNext(s.after, tries);
+    if (s.next.retryIn) {
+      termTries.set(key, tries + 1);
+      s.retryAt = Date.now() + s.next.retryIn;
+      clearTimeout(termTimers.get(key));
+      termTimers.set(key, setTimeout(() => { termTimers.delete(key); tryTermAgain(s); }, s.next.retryIn));
+    }
+    drawTermState(s);
   };
   term.attachCustomKeyEventHandler(e => {
     // The tab keys belong to the page even inside a terminal; the page's capture listener acts on
     // them, and xterm must not also send them.
     if (tabShortcutFor(e)) return false;
-    if (shortcutFor(e, { inTerm: true, boxOpen: true }) === "palette") return false;
-    if (e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return true;
+    if (["palette", "new-box"].includes(shortcutFor(e, { inTerm: true, boxOpen: true }))) return false;
+    // Shift+Enter is a new line in an agent's prompt; a shell is sent it as Enter, as xterm would.
+    if (kind !== "agent" || e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return true;
     if (e.type === "keydown") {
       e.preventDefault();
       if (ws.readyState === 1) ws.send(new TextEncoder().encode("\n"));
@@ -151,13 +260,90 @@ function fitTerm(s) {
 function dropTerm(map, name) {
   const s = map.get(name);
   if (!s) return;
+  const key = termKey(name, s.kind);
+  clearTimeout(termTimers.get(key)); termTimers.delete(key);
+  map.delete(name);
   try { s.ws.close(); } catch { /* already closed */ }
-  s.term.dispose(); s.host.remove(); map.delete(name);
+  s.term.dispose(); s.host.remove();
 }
+// A person reconnecting (Try again, an attachment for a dead terminal): a fresh run of tries, since
+// pressing it is somebody saying the cause is fixed.
 function reconnectTerm(name, kind) {
+  termTries.delete(termKey(name, kind));
   dropTerm(kind === "shell" ? shells : terms, name);
   showBox(name);
 }
+
+// ---------- recovery (SKEIN-1730) ----------
+//
+// Per terminal (`<kind>:<box>`), so the count outlives the session object each try replaces.
+const termKey = (name, kind) => `${kind}:${name}`;
+const termTries = new Map();     // automatic tries since the terminal was last live
+const termTimers = new Map();    // the pending timed try
+const termTriedAt = new Map();   // when the last automatic try went, for the floor
+// An automatic try: a fresh socket in place of the closed one, keeping what the old one showed so
+// the refusal that explains the gap stays above. It does not bring the box to the front; it is
+// shown only if it already was.
+function tryTermAgain(s) {
+  const map = s.kind === "shell" ? shells : terms;
+  if (map.get(s.name) !== s || !s.dead || restartHolds(s.name)) return;
+  termTriedAt.set(termKey(s.name, s.kind), Date.now());
+  const carried = termText(s);
+  dropTerm(map, s.name);
+  const t = createTerm(s.name, s.kind);
+  if (carried) t.term.write(carried + "\r\n\x1b[2m── reconnected ──\x1b[0m\r\n");
+  if (NX.place === "box" && NX.box === s.name) showBox(s.name);
+}
+function termText(s) {
+  try {
+    const buf = s.term.buffer.active, lines = [];
+    for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    return lines.slice(-2000).join("\r\n");
+  } catch { return ""; }
+}
+// The fleet said what a refused terminal waits for: a slot came free (`pty-freed` on the events
+// stream), or the box list was read again (`wait-box`, tried only for a box now on it).
+function termsWaiting(what) {
+  const now = Date.now();
+  for (const s of [...terms.values(), ...shells.values()]) {
+    if (!s.dead || s.next?.waitFor !== what) continue;
+    if (what === "wait-box" && !boxNamed(s.name)) continue;
+    if (!termMayTry(termTriedAt.get(termKey(s.name, s.kind)), now)) continue;
+    tryTermAgain(s);
+  }
+}
+// What a closed terminal says: on its card for a drop, in the box's header for the rest.
+function termSaid(s) {
+  if (!s || !s.dead || !s.next) return null;
+  return termSays(s.after, s.next, termTries.get(termKey(s.name, s.kind)) || 0, s.retryAt, Date.now());
+}
+function drawTermState(s) {
+  const said = termSaid(s);
+  s.disco.innerHTML = said && s.after === "drop"
+    ? `<div class="disco-card"><div class="t">${esc(said.title)}</div><div class="b">${esc(said.body)}</div>`
+      + (said.offer ? `<button type="button" class="btn disco-go">Try again</button>` : "") + `</div>`
+    : "";
+  if (s === termOnScreen()) renderBoxHead();
+}
+function termLine() {
+  const s = termOnScreen();
+  const said = s && s.after !== "drop" ? termSaid(s) : null;
+  if (!said) return "";
+  return `<div class="bdetail${said.offer ? " bad" : ""}" id="boxtermsaid" aria-live="polite"><b>${esc(said.title)}</b> `
+    + `<span id="boxtermwhen">${esc(said.body)}</span>`
+    + (said.offer ? ` <button type="button" class="btn" id="boxtermretry">Try again</button>` : "") + `</div>`;
+}
+// The countdowns, a second at a time, in place: the card's line and the header's.
+setInterval(() => {
+  for (const s of [...terms.values(), ...shells.values()]) {
+    if (!s.dead || !s.next?.retryIn) continue;
+    const said = termSaid(s);
+    if (!said) continue;
+    const el = s.after === "drop" ? s.disco.querySelector(".b") : s === termOnScreen() ? document.getElementById("boxtermwhen") : null;
+    if (el) el.textContent = said.body;
+  }
+}, 1000);
 // The terminal on screen, if the open tab is one.
 function termOnScreen() {
   if (NX.place !== "box" || !NX.box) return null;
@@ -168,12 +354,13 @@ function termOnScreen() {
 // switching tabs never drops a session; the other tabs ask the box again each time they are shown.
 function showBox(name) {
   renderBoxHead();
+  renderAttachSaid();
   const pane = paneOf(name);
   const isTerm = pane === "agent" || pane === "shell";
   termsEl.classList.toggle("on", isTerm);
   for (const el of document.querySelectorAll("#place-box .bpane")) el.classList.toggle("on", el.id === `bp-${pane}`);
   let s = null;
-  if (isTerm) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
+  if (isTerm && !restartHolds(name)) s = (pane === "shell" ? shells : terms).get(name) || createTerm(name, pane);
   for (const t of [...terms.values(), ...shells.values()]) t.host.classList.toggle("on", t === s);
   if (s) requestAnimationFrame(() => { fitTerm(s); s.term.focus(); });
   else if (pane === "files") showFiles(name);
@@ -195,6 +382,7 @@ function closeBox(name) {
   NX.tabs.splice(i, 1);
   dropTerm(terms, name);
   dropTerm(shells, name);
+  for (const kind of ["agent", "shell"]) termTries.delete(termKey(name, kind));
   if (NX.place === "box" && NX.box === name) {
     const next = NX.tabs[Math.min(i, NX.tabs.length - 1)];
     if (next) go("box", next); else go("inbox");

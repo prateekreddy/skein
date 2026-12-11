@@ -8,13 +8,22 @@ async function readJson(url) {
   if (r.status !== 200) return null;
   return r.json();
 }
+// Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
+let NX_KNOWN_BOXES = null;
 async function loadBoxes() {
   try {
     const boxes = await readJson("/api/boxes");
     if (!Array.isArray(boxes)) return;
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
+    // A tab for a box this page knew and this list leaves out goes, and the view is saved without
+    // it (closeBox). The tabs restored from the saved view are known from the first list on.
+    if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
+    for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+    for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
     renderAll();
+    frAfterBoxes();
+    termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
 async function loadQueue() {
@@ -34,6 +43,8 @@ async function loadRepos() {
       NX.archived = repos.filter(r => r.archived).map(r => r.id);
       NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
       renderRail();
+      // The walk's repo step reads these, so an add from the dialog ticks it (firstrun.js).
+      if (NX.place === "setup") drawFirstRun();
     }
   } catch { /* the rail still lists every repo that has a box */ }
 }
@@ -52,6 +63,7 @@ function renderAll() {
   renderFleet();
   if (NX.place === "box") renderBoxHead();
   if (NX.place === "repo") renderRepo();
+  if (NX.place === "setup") drawFirstRun();
 }
 let nxAskTimer = 0;
 function askSoon() {
@@ -62,6 +74,8 @@ function follow() {
   const live = document.getElementById("live");
   const events = new EventSource("/api/events");
   for (const name of ["snapshot", "changed", "behind"]) events.addEventListener(name, askSoon);
+  // A terminal slot came free: a terminal refused for the cap reopens (box.js).
+  events.addEventListener("pty-freed", () => termsWaiting("wait-pty"));
   events.onopen = () => { live.classList.add("on"); document.getElementById("livetext").textContent = "live"; };
   events.onerror = () => {
     live.classList.remove("on");
@@ -72,26 +86,42 @@ function follow() {
   };
 }
 
-// The keys. Which key is which is cockpit/src/keys.mjs; this only acts. The tab keys are taken in
-// the capture phase so they work while a terminal has the focus.
+// The keys. Which key is which is cockpit/src/keys.mjs; this only acts, and `NX_KEY_ACTS` is the
+// whole of what it acts on: Settings → Keyboard shortcuts lists exactly its keys (keys.js), so an
+// action added here is listed there and one the page ignores is not. The tab keys are taken in the
+// capture phase so they work while a terminal has the focus; ⌘K and ⌘N reach the bubble listener
+// from a terminal because the terminal hands them back (box.js).
+const NX_KEY_ACTS = {
+  palette: () => (pal.classList.contains("open") && palMode === "" ? closePalette() : openPalette()),
+  "new-box": () => (pal.classList.contains("open") && palMode === "new-box" ? closePalette() : openPalette("new-box")),
+  "close-dialog": () => closePalette(),
+  filter: () => { railFilter.focus(); railFilter.select(); },
+  keys: () => openKeySheet(),
+  "tab-1": () => jumpTab(1), "tab-2": () => jumpTab(2), "tab-3": () => jumpTab(3),
+  "tab-4": () => jumpTab(4), "tab-5": () => jumpTab(5), "tab-6": () => jumpTab(6),
+  "tab-7": () => jumpTab(7), "tab-8": () => jumpTab(8), "tab-9": () => jumpTab(9),
+  "tab-next": () => stepTab(1),
+  "tab-previous": () => stepTab(-1),
+};
 document.addEventListener("keydown", e => {
   const action = tabShortcutFor(e);
-  if (!action) return;
+  if (!action || !NX_KEY_ACTS[action]) return;
   e.preventDefault(); e.stopPropagation();
-  const nth = /^tab-([1-9])$/.exec(action);
-  if (nth) jumpTab(+nth[1]);
-  else if (action === "tab-next") stepTab(1);
-  else if (action === "tab-previous") stepTab(-1);
+  NX_KEY_ACTS[action]();
 }, true);
 document.addEventListener("keydown", e => {
   const t = e.target;
   const inTerm = !!t.closest?.(".thost");
   const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
-  const dialogOpen = pal.classList.contains("open");
-  const action = shortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
-  if (action === "palette") { e.preventDefault(); dialogOpen ? closePalette() : openPalette(); }
-  else if (action === "close-dialog") { e.preventDefault(); closePalette(); }
-  else if (action === "filter") { e.preventDefault(); railFilter.focus(); railFilter.select(); }
+  // Any popup, not only the palette (dialog.js): "/" behind Add a repo reached the rail filter.
+  const dialogOpen = dlgOpen();
+  const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
+  if (!action || !NX_KEY_ACTS[action]) return;
+  e.preventDefault();
+  // ⌘K and ⌘N open nothing over another popup; the palette's own toggle still closes it. A popup's
+  // Escape ("close-dialog") is the dialog layer's, taken before this listener sees it.
+  if ((action === "palette" || action === "new-box") && dialogOpen && !pal.classList.contains("open")) return;
+  NX_KEY_ACTS[action]();
 });
 
 document.getElementById("host").textContent = location.hostname;

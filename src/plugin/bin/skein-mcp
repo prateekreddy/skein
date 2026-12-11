@@ -609,8 +609,9 @@ def holders(paths):
     process found. Empty when the box's processes cannot be listed.
 
     The process's own words for the paths, read through `/proc/<pid>` here inside the box, so its
-    spelling is the box's, which `in_box` gives the listed paths too. Read only for an item that is
-    already refused, to say who holds it; whether it is refused is skein's word and the lock's.
+    spelling is the box's, which `in_box` gives the listed paths too. Read for every item nothing
+    else refuses, at the call (SKEIN-1736): one held now is refused though skein's list says it is
+    not; and for an item already refused, to say who holds it.
     """
     cgroup = own_cgroup()
     pids = own_pids(cgroup) if cgroup is not None else None
@@ -635,6 +636,15 @@ def holders(paths):
                 named.append(os.readlink(os.path.join(base, "fd", fd)))
             except OSError:
                 pass
+        # A file mapped and closed, as a native module or a shared library is, as skein reads it
+        # (`fleet::process_paths`): the path is what follows the fifth field.
+        try:
+            for line in read_text(os.path.join(base, "maps")).splitlines():
+                bits = line.split(None, 5)
+                if len(bits) == 6 and bits[5].startswith("/"):
+                    named.append(bits[5])
+        except OSError:
+            pass
         hit = None
         for name in named:
             if name.endswith(" (deleted)"):
@@ -766,6 +776,20 @@ def clean_rows(sig):
             if isinstance(it.get("worktree"), str) and it["worktree"]:
                 row["worktree"] = it["worktree"]
         rows.append(row)
+    # **Read now, not believed from the list** (SKEIN-1736). skein's `live` is a tick old, and a
+    # run that started since — a CI run reading a worktree's `node_modules` — is as much in use as
+    # one skein saw. So every row nothing else refuses is checked against this box's processes at
+    # the call: one that works in it, runs from it, holds a file in it open or has one mapped makes
+    # it unsafe now, whatever skein said. When the processes cannot be listed, skein's word stands.
+    free = [i for i, r in enumerate(rows) if r["safe_now"] and r["where"] == "box"]
+    if free:
+        now = holders([rows[i]["in_box"] for i in free])
+        for i in free:
+            who = now.get(rows[i]["in_box"])
+            if who is not None:
+                rows[i]["safe_now"] = False
+                rows[i]["why_not"] = "%s in this box is using it now" % who
+                rows[i]["held_by"] = who
     if held:
         named = holders([rows[i]["in_box"] for i in held])
         for i in held:
@@ -1544,8 +1568,9 @@ def write_access_now(repo):
     if said:
         return {
             "state": "no token",
-            "why": "Granted, but skein could not make a token: %s. Ask the person to store one "
-            "for %s in Settings, under GitHub & keys." % (said, repo),
+            "why": "Granted, but skein could not make a token: %s. Ask the person to tick %s on "
+            "a token of the identity this box acts as, or add one, under Settings → GitHub identities."
+            % (said, repo),
         }
     return {
         "state": "no token",

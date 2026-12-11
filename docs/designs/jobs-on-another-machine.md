@@ -45,7 +45,7 @@ page allows it."
 1. On mini-01: Fleet, **Add a machine**, then **Let another machine pair with this one**. The
    page shows a pairing code, good for 10 minutes, and asks for the address other Macs reach this
    one at: an IP address, or a name if your network resolves one. The sandbox cannot see the Mac's name
-   (`src/fence.rs:251` reads the sandbox's own hostname).
+   (`src/fence.rs:266` reads the sandbox's own hostname).
 2. On m3-max: Fleet, **Add a machine**, then **Pair with another machine**. Type mini-01's address and
    the code. Both cockpits then show the other's row.
 
@@ -98,11 +98,11 @@ status, so the others draw them and never offer a machine that would refuse.
 
 ### Finding and trusting each other without a hub
 
-Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs:39`
+Pairing leaves each machine with a record per peer: its fleet id (the identity `src/fence.rs:43`
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs:47`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:666`). The peer pairs again.
+carries the warden's pairing secret (`src/volume.rs:679`). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
@@ -114,6 +114,23 @@ cockpit's port, its token and its page must stay out of reach of other machines.
   request, which mini-01 accepts only with the code and then pins. Neither side trusts a name or a
   certificate authority, and a machine in between cannot read or alter what crosses. skein has no TLS library today (`Cargo.toml`
   has none); this adds one.
+
+  **As built (SKEIN-1766).** rustls on its ring backend, TLS 1.3 only, with the certificate made by
+  rcgen (the owner's choice: no aws-lc-rs, no OpenSSL). Each machine's certificate is made at first
+  need, not at first run: when its machine port starts or it first joins (`machine::pair::identity`),
+  as `private/machine/cert.der`, with its key at `private/machine/key` through the credential writer.
+  One change from the text above: **the code does not carry mini-01's fingerprint; both proofs bind
+  both fingerprints instead**, each side using the fingerprints its own handshake showed, so the
+  code stays 20 characters. A machine in between has to show each side a certificate of its own,
+  the two sides then prove over different fingerprints, and it cannot make a right proof without
+  the code (`src/machine/pair.rs`, "What the proofs bind"). Each `Peer` records the other's
+  fingerprint. The machine port asks every caller for a certificate; the pairing route serves any
+  certificate (and pairs only with the code), and every other route is served only to a certificate
+  a peer paired with. A joining machine trusts any certificate while pairing and only the pinned one
+  afterwards, so a different certificate at a peer's address is refused before anything is sent.
+  The first pinned route is `GET /machine/hello`, a machine saying who it is. rustls 0.23.48
+  deprecates the ring backend because ring has no post-quantum key exchange, so the exchange is
+  classical X25519.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
 - **Reachability [U].** The cockpit's mapping is published to loopback only: the rows the warden's
@@ -147,6 +164,25 @@ no jobs, once that item lands. The answer is what Fleet's row and the wait line 
 answer is "not heard from since 14:02", never "dead": skein cannot tell a sleeping Mac from a lost
 one, and nothing is done about it (no building for lost machines, DECISIONS.md).
 
+**As built (SKEIN-1741, SKEIN-1777, SKEIN-1780).** The status is `POST /machine/hello`, pinned, and
+it goes both ways: the caller sends its own status and is answered with the other's, so the machine
+that offered the code, which often has no address for the one that joined (`Peer::address`), still
+hears from it whenever it asks (`src/machine/look.rs`). It carries the fleet id, `PROTOCOL`, the
+architecture, the cores, the cores free from the heavy-work queue's last recent tick, and the two
+switches; a status is fresh for 30 s (`FRESH_FOR`), and is kept in the server's memory rather than
+on the volume, so a restart reads "not heard from yet" until its first look. Three things differ
+from the text above. **The pin replaces the pair secret on each request**: every pinned request is
+mutual TLS against the certificate the other side paired with, which proves the key that the
+secret would only have repeated, and a machine holding every record and the secret but not the key
+is refused (`tests/server/pair.rs`). **"Stepped back" is not in the status**: a stepped-back
+server serves only the take-over page and starts no machine port, so its peers read "not heard
+from since". **Forget tells the other machine** (`FORGET_PATH`) when this one has its address, and
+forgets here first whatever the notice meets; when it has no address, the other machine finds out
+at its next look, when its certificate is refused by the machine it pinned, and forgets this one
+then. Either way the side that was forgotten says so on its Fleet page until dismissed. The machine
+port admits connections through a doorstep of its own (`MACHINE_ROOM`, `src/knock.rs`), and a
+connection leaves it by finishing its handshake with a certificate a peer paired with.
+
 ### A job, end to end
 
 1. **Ask.** `skein-job run --on mini-01 -- <argv>` files its request in the box's drop-box as
@@ -167,7 +203,7 @@ one, and nothing is done about it (no building for lost machines, DECISIONS.md).
    are never sent.
 4. **Unpack.** mini-01 unpacks into the checkout of a **visiting box**, one per sending box, kept
    between jobs so its build output stays warm. The bundle's extractor already trusts nothing it
-   reads (`src/volume/bundle.rs:1`): nothing is created through a link (`src/volume/bundle.rs:741`)
+   reads (`src/volume/bundle.rs:1`): nothing is created through a link (`src/volume/bundle.rs:774`)
    and no set-uid bit is restored (`src/volume/bundle.rs:39`).
 5. **Run.** mini-01 starts `skein-job run -- <argv>` in a new window of the visiting box's own
    session, so the wrapper is a child of the box's tmux server and inside the box's cgroup **[U]**:

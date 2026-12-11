@@ -27,10 +27,15 @@
 //
 //   node cockpit/build.mjs           rewrite the bundle and both pages
 //   node cockpit/build.mjs --check   fail if any committed output is not what its sources build
+//
+// Either way it first refuses a page whose scripts declare one top-level name twice — two parts, or
+// a part and a `cockpit/src` module — since they all share one global scope; cockpit/names.mjs says
+// why, and how a deliberate wrap is allowed.
 
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { clashes } from "./names.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = join(here, "src");
@@ -113,11 +118,40 @@ export function buildPage(dir = app) {
   return out.join("");
 }
 
+// The scripts of one page in the order the browser runs them, each as `{ file, text }` with `file` a
+// path from the repository root: the bundle's modules as `cockpit/src` spells them, then the page's
+// `.js` parts in the order its shell includes them. They share one global scope, which is what
+// `clashes` in names.mjs is about.
+export function pageScripts(dir = app) {
+  const where = `src/web/${basename(dir)}`;
+  const modules = readdirSync(src)
+    .filter(f => f.endsWith(".mjs"))
+    .sort()
+    .map(name => ({ file: `cockpit/src/${name}`, text: readFileSync(join(src, name), "utf8") }));
+  const parts = [];
+  for (const line of readFileSync(join(dir, "shell.html"), "utf8").split("\n")) {
+    const m = INCLUDE.exec(line);
+    if (m && m[1].endsWith(".js")) parts.push({ file: `${where}/${m[1]}`, text: readFileSync(join(dir, m[1]), "utf8") });
+  }
+  return [...modules, ...parts];
+}
+
 // Run as a command only. Importing this file for `buildPage` must not rewrite the committed page as
 // a side effect of the import, which is what an unguarded top level did to it once already.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();
 
 function main() {
+  // Before anything is written or compared: a page whose parts declare one name twice builds into a
+  // page that is wrong in a way no other check here can see (SKEIN-1757, cockpit/names.mjs).
+  const problems = [app, next].flatMap(dir => clashes(pageScripts(dir)));
+  if (problems.length) {
+    console.error(
+      `${problems.length} top-level name clash(es) between the scripts of one page. The bundle and ` +
+        "every part of a page share one global scope:\n\n" +
+        problems.map(p => `  - ${p}`).join("\n")
+    );
+    process.exit(1);
+  }
   const outputs = [
     [bundle, build(), "cockpit/src has changed and src/web/vendor/cockpit.js has not"],
     [

@@ -1284,6 +1284,13 @@ pub fn restart_agent_session(name: &str, runtime: Option<&str>) -> Result<(), St
 /// cannot be started is refused in the same words wherever it was asked from — and, for a restart,
 /// refused *before* anything is stopped.
 pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), String> {
+    // `skein start` of a box that is not on disk yet makes one, so it is refused as the create
+    // route is on a machine set to hold no repos. A box already here is left to the rules below.
+    if !crate::fleet::name_taken(name) {
+        if let Some(why) = crate::config::holds_refusal() {
+            return Err(why);
+        }
+    }
     // **Not answerable with `--uncovered`, and saying so is the point.** A box whose name matches
     // no repository is uncovered (`fleet::refuse_if_uncovered`), but that is the smaller half of
     // what is missing here: there is no remote to clone from and no store to link, so there is no
@@ -1517,7 +1524,6 @@ mod tests {
             store: store.to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
         // box name is the slug `thing-feat-auth`; the REAL branch (with the slash) is feat/auth.
@@ -1602,7 +1608,6 @@ mod tests {
                 .into(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
@@ -1656,7 +1661,6 @@ mod tests {
                 .into(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();
@@ -1914,7 +1918,6 @@ mod tests {
             store: store.to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
@@ -2023,6 +2026,35 @@ mod tests {
             Vec::<String>::new(),
             "the restart crossed into the sandbox before refusing"
         );
+    }
+
+    /// **`skein start` of a box not yet on disk is refused on a machine set to hold no repos, and
+    /// a box already there is not refused for it** (SKEIN-1739). What would make it fail:
+    /// `start_target` not asking `config::holds_refusal` (the new box is given its repo), or
+    /// asking it for every box (the one on disk is refused with the switch's sentence).
+    #[test]
+    fn starting_a_new_box_is_refused_while_holds_is_off_and_an_existing_one_is_not() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        save_repos(&[Repo {
+            id: "thing".into(),
+            source: "https://github.com/o/thing.git".into(),
+            store: dir.join("store/.claude").to_string_lossy().into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        std::fs::write(dir.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        let said = crate::config::holds_refusal().expect("the switch is off");
+        assert_eq!(start_target("thing-new", None).err(), Some(said.clone()));
+        std::fs::create_dir_all(fleet.join("thing-old/tree")).unwrap();
+        assert!(
+            crate::fleet::name_taken("thing-old"),
+            "the fixture box is not on disk"
+        );
+        assert_ne!(start_target("thing-old", None).err(), Some(said));
     }
 
     /// **`fleet::start_box` itself refuses a box of an archived repo before it crosses into the

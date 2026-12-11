@@ -57,6 +57,14 @@ were. If no identity there reaches the repo, its page says so and offers to pick
 boxes run without a GitHub token until then. A tracker connection with the same gateway is used;
 otherwise the page offers to connect one.
 
+As built (SKEIN-1751): the import asks as an add does (`gitgate::identity_on_arrival`): the one
+identity here that reaches the repo is given to it, and with two, or none, its row keeps the
+sentence the page and the Inbox ask with, the failure table's below for none. The repo page's
+GitHub identity row then offers each identity, those that reach it first, and saves the pick as
+Change does. A gateway no connection here is for is kept on the row (`Repo::tracker_gateway`); the
+page's work tracking row says where it was tracked and offers a connection for that gateway added
+since, or Settings → Work tracking, and choosing a connection clears it.
+
 **By file.** The source writes a sealed file and says where. On the target: Settings, **Import a
 repo from a file**, choose it, type the passphrase. The same steps follow.
 
@@ -73,11 +81,11 @@ source it lists the repo's boxes, which are running, which are mid-turn, the hea
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:477`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:536`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:512`).
+(`src/repos/list.rs:571`).
 
-A move adds one field beside the flag (`src/repos/record.rs:121`): where the repo went and when,
+A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
 the target confirms, it reads "moved to mac-studio", and **Unarchive** gives way to **Bring it back
 here**. That replaces the per-repo "moved-out" mark the pool design proposed
@@ -86,7 +94,7 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:741`). Its
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:891`). Its
 units already fall along repo lines: one per repo directory (`src/volume/send.rs:252`), one per
 box (`src/volume/send.rs:270`), and the transcripts of each box (`src/volume/send.rs:217`). A repo's
 send takes:
@@ -106,7 +114,7 @@ state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs:122`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
-refuses the whole send, as today (`src/volume/send.rs:790`). Placement records are not carried
+refuses the whole send, as today (`src/volume/send.rs:782`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
 
@@ -123,7 +131,7 @@ last whole unit. To a file it is written and then sealed (`src/volume/seal.rs:1`
 
 `skein migrate receive` restores a whole skein into an **empty** directory, a unit at a time, each
 staged, checked by hash and moved into place, with a receipt so a rerun continues
-(`src/volume/receive.rs:306`). An import reuses that unit loop and its receipt, and differs in
+(`src/volume/receive.rs:364`). An import reuses that unit loop and its receipt, and differs in
 where things land:
 
 - each unit is staged on the disk it lands on, so placing it is a rename: a repo's directory on
@@ -132,16 +140,16 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:703`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:721`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
-  chosen as adding a repo chooses one (`src/gitgate/identities.rs:703`), asked only when two
+  chosen as adding a repo chooses one (`src/gitgate/identities.rs:708`), asked only when two
   reach it, and the connection is matched by gateway.
 
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
 (`src/fleet/paths.rs:107`), and the fleet root is `/boxes` on every install **[U]**: it is read from
 the environment (`src/util.rs:66`), so the import checks the two agree and refuses if not. That is what keeps a box's git worktrees working; a restore into
-another directory cannot promise it (`src/volume/receive.rs:374`).
+another directory cannot promise it (`src/volume/receive.rs:445`).
 
 **Architecture.** When the target's architecture differs, build output and caches are left out at
 the source, and the dialog says so before you press. By file the source cannot know the target, so
@@ -245,4 +253,4 @@ files every current repo already has.
    copy here**. Built on the command line (SKEIN-1749) and on the repo page (SKEIN-1774); asking
    the target waits for the link.
 6. The dialog (screen 13), the preflight, the progress, and the file route with its seal.
-7. Identity and tracker on arrival, asked on the repo's page.
+7. Identity and tracker on arrival, asked on the repo's page. Built (SKEIN-1751).

@@ -111,7 +111,7 @@ fn every_fix_line_names_a_command_the_cli_has() {
 }
 
 /// **A fix line names a repo's write token by its one name** (SKEIN-1319). SKEIN-1269 settled the
-/// cockpit on "write token", entered on the repo's card under Settings → Repositories; the health
+/// cockpit on "write token", ticked for its repos under Settings → GitHub identities; the health
 /// line and `skein doctor` went on saying "per-repo token", a name the cockpit no longer shows
 /// anywhere, so a person following them looked for a thing that is not there. Comments may keep
 /// the old phrase (it describes the mechanism), and so may a file's tests; a string a person is
@@ -179,7 +179,7 @@ fn no_line_skein_prints_calls_a_write_token_a_per_repo_token() {
     );
     assert!(
         found.is_empty(),
-        "say \"write token\", and where it goes (its repo's card under Settings → Repositories):\n  {}",
+        "say \"write token\", and where it goes (ticked for its repo under Settings → GitHub identities):\n  {}",
         found.join("\n  ")
     );
 }

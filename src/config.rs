@@ -105,6 +105,12 @@ pub struct Config {
     /// on every settings save. The key is read by `openssl` and never enters skein's memory.
     #[serde(default)]
     pub github_app_key: String,
+    /// The App's name in GitHub's addresses (`GET /app`'s `slug`), kept when it is set up from the
+    /// identities page so its install link, `https://github.com/apps/<slug>/installations/new`, is
+    /// served without asking GitHub (SKEIN-1683). Public, like the id. One whose id was typed in by
+    /// hand gets it when `gitgate::app_slug` asks GitHub for it (SKEIN-1709).
+    #[serde(default)]
+    pub github_app_slug: String,
     /// Spend *rationed* Haiku calls on the Claude subscription to enrich the board: a one-line
     /// summary for a box with no journal.
     ///
@@ -331,6 +337,46 @@ pub struct Config {
     /// all they ask for. `0` ⇒ `jobs::DEFAULT_OVERSUBSCRIBE`, 1.5.
     #[serde(default)]
     pub jobs_oversubscribe: f64,
+    /// **Holds repos and boxes**: whether this machine may be given a repo or a box
+    /// (`docs/designs/jobs-on-another-machine.md`, "The two switches"). On for a fresh install.
+    ///
+    /// Off, adding a repo, creating a box and importing a repo are refused with
+    /// [`holds_refusal`]'s sentence. It cannot be turned off while the machine holds a repo: the
+    /// settings route asks `repos::unless_holding`, which names them.
+    #[serde(default = "default_true")]
+    pub holds_repos: bool,
+    /// **Takes jobs from other machines**: whether a heavy job another machine sends may run here.
+    /// Off for a fresh install. Nothing sends one yet; the machine's status answer reports it, so
+    /// another machine never offers one that would refuse.
+    #[serde(default)]
+    pub takes_jobs: bool,
+}
+
+/// Why [`Config::holds_repos`] cannot be turned off while this machine holds `repos` (by id), with
+/// the two ways out: moving each to another machine, or removing it from skein.
+pub fn still_holding_said(repos: &[String]) -> String {
+    let one = repos.len() == 1;
+    format!(
+        "{} holds {}, so it cannot be set to hold no repos. Move {} to another machine or remove {} \
+         from skein first.",
+        crate::fence::machine_name(),
+        repos.join(", "),
+        if one { "it" } else { "each" },
+        if one { "it" } else { "them" },
+    )
+}
+
+/// The sentence a repo add, a box create or a repo import is refused with on a machine whose
+/// [`Config::holds_repos`] is off, or `None` when it is on.
+///
+/// The machine is named as the take-over page names it ([`crate::fence::machine_name`]).
+pub fn holds_refusal() -> Option<String> {
+    (!load_config().holds_repos).then(|| {
+        format!(
+            "{} is set to hold no repos; turn on Holds repos and boxes in its Fleet page",
+            crate::fence::machine_name()
+        )
+    })
 }
 
 /// The sandbox a fleet lives in unless told otherwise. One name, because a host with two fleets has
@@ -673,6 +719,7 @@ impl Default for Config {
             default_agent: default_agent(),
             github_app_id: String::new(),
             github_app_key: String::new(),
+            github_app_slug: String::new(),
             ai_enrichment: false,
             review_summaries: default_true(),
             box_plugin: default_true(),
@@ -695,6 +742,8 @@ impl Default for Config {
             jobs_repo_cap: 0,
             jobs_max_cores_per_job: 0,
             jobs_oversubscribe: 0.0,
+            holds_repos: true,
+            takes_jobs: false,
         }
     }
 }
@@ -741,6 +790,41 @@ mod tests {
 
     use super::*;
     use crate::testutil::{env_lock, env_pins, tempdir};
+
+    /// **A fresh install holds repos and takes no jobs, and Holds off is refused in the design's
+    /// sentence, naming the machine the take-over page names** (SKEIN-1739).
+    ///
+    /// What would make it fail: either field's serde default changed (no file, and `{}`, read
+    /// another way), `Config::default` disagreeing with the serde defaults, or `holds_refusal`
+    /// reading the switch the wrong way round or saying another sentence.
+    #[test]
+    fn a_fresh_install_holds_repos_takes_no_jobs_and_holds_off_says_so() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        for written in [None, Some("{}")] {
+            if let Some(text) = written {
+                std::fs::write(home.join("config.json"), text).unwrap();
+            }
+            let c = load_config();
+            assert!(c.holds_repos, "{written:?}: a fresh install holds no repos");
+            assert!(!c.takes_jobs, "{written:?}: a fresh install takes jobs");
+            assert_eq!(holds_refusal(), None, "{written:?}");
+        }
+        assert!(Config::default().holds_repos && !Config::default().takes_jobs);
+        std::fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        assert_eq!(
+            holds_refusal().as_deref(),
+            Some(
+                format!(
+                    "{} is set to hold no repos; turn on Holds repos and boxes in its Fleet page",
+                    crate::fence::machine_name()
+                )
+                .as_str()
+            )
+        );
+    }
 
     /// **The volume marker asks `util::fleet_root` where the fleet is, so it inherits its refusal**
     /// (SKEIN-694).

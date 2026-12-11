@@ -293,9 +293,8 @@ fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
     // their choice was kept when it was not.
     if flag(opts, "--agent").is_some() {
         return Err(
-            "a repo has no runtime of its own any more: a box runs the fleet's Default agent \
-                    (Settings → Boxes), or the one you pick for it — `skein start <box> --agent \
-                    <runtime>`"
+            "a repo has no runtime of its own any more: a box runs the fleet's default agent, \
+                    or the one you pick for it — `skein start <box> --agent <runtime>`"
                 .into(),
         );
     }
@@ -914,8 +913,8 @@ fn cmd_doctor() -> Result<(), String> {
         let wanted = skein::ai::model_wanted();
         if wanted.is_empty() {
             println!(
-                "{DIM}·{RESET} model         {DIM}nothing asks for it — Settings → Boxes turns on \
-                 box summaries, and the review pane its own{RESET}"
+                "{DIM}·{RESET} model         {DIM}nothing asks for it — box summaries and review \
+                 summaries are both off{RESET}"
             );
         } else {
             match skein::ai::model_reachable() {
@@ -973,8 +972,8 @@ fn cmd_doctor() -> Result<(), String> {
         // Which credential answers "who are you" — the one GitHub call that names no repository.
         // It matters because only one of the sources can reach the system keyring, and that is the
         // one people were being pushed onto.
-        use skein::prq::GhToken;
-        match skein::prq::host_token_source() {
+        use skein::gitgate::GhToken;
+        match skein::gitgate::host_token_source() {
             GhToken::Environment => {
                 println!(
                     "{OK} github token  {DIM}$GH_TOKEN — nothing is read, nothing prompts{RESET}"
@@ -993,9 +992,9 @@ fn cmd_doctor() -> Result<(), String> {
             ),
             GhToken::None => println!(
                 "{WARN} github token  none — the review queue reads PRs as you, and nothing here \
-                 names a user.\n              {DIM}Store a token on a repository's card under \
-                 Settings → Repositories, add a read token under Settings → GitHub & keys → Your \
-                 GitHub identity, export GH_TOKEN, or run `gh auth login` on this host. A GitHub \
+                 names a user.\n              {DIM}Tick a repository on a token under Settings → \
+                 GitHub identities, add a read-only token under Settings → GitHub identities → \
+                 Read-only token, export GH_TOKEN, or run `gh auth login` on this host. A GitHub \
                  App cannot do this one: an installation token is not a person{RESET}"
             ),
         }
@@ -1003,11 +1002,11 @@ fn cmd_doctor() -> Result<(), String> {
         // workflows act with (SKEIN-953) — the same answer Settings → GitHub & keys → Your GitHub
         // identity shows, from the same resolver.
         for repo in skein::repos::load_repos() {
-            let Some(slug) = skein::prq::repo_slug(&repo) else {
+            let Some(slug) = skein::gitgate::repo_slug(&repo) else {
                 continue;
             };
-            let reads = skein::prq::repo_token_source(&slug, skein::prq::Need::Read);
-            let writes = skein::prq::repo_token_source(&slug, skein::prq::Need::Write);
+            let reads = skein::gitgate::repo_token_source(&slug, skein::gitgate::Need::Read);
+            let writes = skein::gitgate::repo_token_source(&slug, skein::gitgate::Need::Write);
             let named = |source: GhToken| match source {
                 GhToken::WritePat => "its own stored token",
                 GhToken::None => "nothing",
@@ -1186,43 +1185,6 @@ fn cmd_doctor() -> Result<(), String> {
         if repos.is_empty() { WARN } else { OK },
         repos.len()
     );
-    // The review queue, per repo, and what it is looking at. Its own line because the badge is the
-    // only place this surfaces in the cockpit, and a badge cannot say "I did not look" — a repo whose
-    // queue is off, or that resolves to no GitHub repository, produced exactly the empty badge that a
-    // clean queue produces. Spends `gh` calls, so it is a thing you run rather than a poll.
-    //
-    // **One fault per cause, not one per repo.** Nine repos with no GitHub token produced nine
-    // identical paragraphs — the same sentence about `GH_TOKEN` nine times, burying every other line
-    // on the page in a wall a reader scrolls past. The rule is the codebase's own, and it is already
-    // tested twice elsewhere: `a_missing_tool_is_one_fault_and_not_five` and
-    // `a_repo_with_no_store_is_one_fault_and_not_nine`. This list had escaped it.
-    let counts = skein::prq::counts();
-    let mut by_error: std::collections::BTreeMap<String, Vec<String>> =
-        std::collections::BTreeMap::new();
-    for count in &counts {
-        let id = count.repo_id.clone();
-        if !count.skipped.is_empty() {
-            println!(
-                "{DIM}·{RESET} review        {id}: not looked at — {}",
-                count.skipped
-            );
-        } else if !count.error.is_empty() {
-            by_error.entry(count.error.clone()).or_default().push(id);
-        } else {
-            println!("{OK} review        {id}: {} need you", count.needs_you);
-        }
-    }
-    for (why, repos) in &by_error {
-        // The repos are named because which ones failed is a fact, and dropping it to save a line
-        // would trade the wall for a mystery. It is the SENTENCE that is said once.
-        println!(
-            "{BAD} review        {}: {why}",
-            match repos.as_slice() {
-                [only] => only.clone(),
-                many => format!("{} repos ({})", many.len(), many.join(", ")),
-            }
-        );
-    }
     let kit = skein::config::skein_home().join("kit").join("spec.yaml");
     if kit.exists() {
         println!("{OK} kit           {DIM}{}{RESET}", kit.display());
@@ -1263,7 +1225,7 @@ fn cmd_doctor() -> Result<(), String> {
             println!(
                 "{WARN} boxes push    nothing chosen — no GitHub credential is placed in a box"
             );
-            println!("              {DIM}Settings → GitHub & keys: a GitHub App, or a write token on each repo's card under Settings → Repositories.{RESET}");
+            println!("              {DIM}Add a GitHub App, or a write token ticked for each repo, to an identity under Settings → GitHub identities.{RESET}");
         }
         other => println!("{OK} boxes push    with {}", other.label()),
     }
@@ -2073,7 +2035,7 @@ mod tests {
         )
         .expect_err("a repo has no runtime of its own to set");
         assert!(
-            why.contains("Default agent") && why.contains("--agent <runtime>"),
+            why.contains("default agent") && why.contains("--agent <runtime>"),
             "{why}"
         );
         let _ = std::fs::remove_dir_all(&home);

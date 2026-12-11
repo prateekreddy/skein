@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
-  idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
+  IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnAppInstall, idnAppSetupBody, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnPairs, idnOrgToAuthorise, idnProbe,
+  idnReadToken, idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
   IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
 
@@ -305,8 +305,49 @@ test("using the GitHub App says which identity it leaves, and is not offered whe
   assert.match(idnApp("work", { ...ready, app_problem: "the GitHub App key is not at /x" }).says, /cannot make tokens just now: the GitHub App key is not at \/x\./);
   const none = idnApp("work", GRANTS);
   assert.equal(none.ready, false);
-  assert.equal(none.button, "");
+  assert.equal(none.setup, true);
+  assert.equal(none.offer, "Set up a GitHub App");
   assert.match(none.says, /^skein has no GitHub App set up on this machine yet/);
+  assert.match(none.says, /give its App ID and that key here/);
+  assert.equal(a.setup, undefined);
+});
+
+// Broken by: an id that is not a number sent; a key that is not one sent; a problem that quotes
+// what was typed as the key; the open identity left out of the body.
+test("setting up the App sends its id, its key and the open identity, and refuses what is neither", () => {
+  // Shaped like a key and not one; put together so the tree holds no key header (residue-check).
+  const KEY = ["-----BEGIN", "RSA PRIVATE KEY-----MIIEtypedinatest-----END RSA PRIVATE KEY-----"].join(" ");
+  assert.match(idnAppSetupBody({ appId: "", key: KEY }).problem, /^Give the App ID/);
+  assert.match(idnAppSetupBody({ appId: "12a", key: KEY }).problem, /is a number/);
+  assert.match(idnAppSetupBody({ appId: "123", key: "" }).problem, /^Paste the App's private key/);
+  const notKey = idnAppSetupBody({ appId: "123", key: "skein-test-typedinatest" });
+  assert.match(notKey.problem, /^That is not a private key/);
+  assert.doesNotMatch(notKey.problem, /typedinatest/);
+  assert.deepEqual(idnAppSetupBody({ appId: " 123 ", key: KEY, identity: "work" }), { body: { app_id: "123", key: KEY, identity: "work" } });
+});
+
+// Broken by: a repo another credential reaches counted as the App's; the page stopping its asking
+// before the App is seen installed, or going on after; a link drawn that is not GitHub's.
+test("the App's line says it is waiting to be installed, with its link, until a repo is reached through it", () => {
+  const g = { app_install_url: "https://github.com/apps/skein-test-app/installations/new" };
+  const asking = idnAppInstall(g, null, "");
+  assert.equal(asking.watch, true);
+  const waiting = idnAppInstall(g, { repos: [{ slug: "acme/x", credential: "work-pat", credentials: ["work-pat"] }], notes: [] }, "");
+  assert.equal(waiting.state, "waiting");
+  assert.equal(waiting.watch, true);
+  assert.deepEqual(waiting.link, { href: g.app_install_url, text: "Install it on GitHub" });
+  assert.equal(idnAppInstall({ app_install_url: "https://evil.example/apps/x" }, { repos: [], notes: [] }, "").link, null);
+  const failed = idnAppInstall(g, { repos: [], notes: ["The GitHub App could not be asked: GitHub said 401: Bad credentials"] }, "");
+  assert.equal(failed.state, "unknown");
+  assert.equal(failed.watch, true);
+  const done = idnAppInstall(g, { repos: [
+    { slug: "acme/a", credential: "app", credentials: ["app"] },
+    { slug: "me/b", credential: "work-pat", credentials: ["work-pat", "app"] },
+  ], notes: [] }, "");
+  assert.equal(done.state, "installed");
+  assert.equal(done.watch, false);
+  assert.equal(done.link, null);
+  assert.match(done.says, /^Installed: it reaches 2 repos of acme, me\./);
 });
 
 // Broken by: the identity a repo already has offered as somewhere to move it; a repo that is not on
@@ -470,4 +511,26 @@ test("a token's list names every repo it reaches, and asks GitHub for more one p
   const last = idnWithMore(next, "work-pat", { repos: [], more: {} });
   assert.equal(idnMore(last, "work-pat"), 0);
   assert.equal(last.repos.length, 2);
+});
+
+// Broken by: `idnReadToken` reading a stored token from the identities alone rather than from
+// `read_pat_set`; and the forget line not naming whose boxes lose their reads.
+test("the read-only token is said from read_pat_set, names whose boxes read with it, and says what Forget costs", () => {
+  const none = idnReadToken({ ...GRANTS, read_pat_set: false });
+  assert.equal(none.set, false);
+  assert.equal(none.offer, "Add a read-only token");
+  assert.equal(none.forget, "");
+  const held = idnReadToken({ ...GRANTS, read_pat_set: true });
+  assert.equal(held.set, true);
+  assert.equal(held.state, "Stored");
+  assert.equal(held.offer, "Replace token");
+  assert.match(held.says, /^work's boxes read with it/);
+  assert.match(held.forget, /stop being readable to work's boxes/);
+  // Stored, and no identity lists it (an identities file written before it joined one).
+  const loose = idnReadToken({ identities: [], read_pat_set: true });
+  assert.match(loose.says, /^Boxes read with it/);
+  assert.match(loose.forget, /readable to the boxes\./);
+  assert.equal(idnReadToken(null).set, false);
+  // The read token's own line under its identity sends the owner to where it is changed.
+  assert.match(idnCredential({ id: "read", kind: "fine_grained", repos: [], reads_only: true }, null).says, /under Read-only token/);
 });

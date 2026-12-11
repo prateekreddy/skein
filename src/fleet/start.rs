@@ -1984,7 +1984,6 @@ mod tests {
             store: store.to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
         let write = |rel: &str, body: &str| fs::write(store.join(rel), body).unwrap();
@@ -2123,7 +2122,6 @@ mod tests {
             store: store.to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();

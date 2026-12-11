@@ -49,7 +49,7 @@ function renderRail() {
   if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   railBody.innerHTML = html;
   // What the Inbox lists, not every row of the queue: a working box is a row there too.
-  const n = inboxItems(NX.queue).length;
+  const n = ibItems().length;   // inbox.js: the queue's items and the fleet's dead logins
   const count = document.getElementById("inboxcount");
   count.textContent = String(n);
   count.hidden = !n;

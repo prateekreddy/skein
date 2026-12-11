@@ -30,11 +30,11 @@ or says which commit the number was true at. A new count that matters goes in th
 its check in `tests/parity_numbers.rs`.
 
 ```sh
-grep -c '\.route('  src/bin/skein-server/main.rs               # 123  (NOT '.route("' — that gives 108, missing every entry whose path is on the line below)
+grep -c '\.route('  src/bin/skein-server/main.rs               # 123  (NOT '.route("' — that gives 109, missing every entry whose path is on the line below)
 grep -oE 'id="[a-zA-Z0-9_-]+"' src/web/index.html | sort -u | wc -l   # 180 unique, 185 occurrences
 grep -c 'function ' src/web/index.html                          # 452
 grep -c 'CheckLabel::named(' src/health/report.rs              # 17 checks on the health banner
-sed -n '16,184p' src/bin/skein.rs                               # the dispatch: subcommands and flags
+sed -n '16,197p' src/bin/skein.rs                               # the dispatch: subcommands and flags
 ```
 
 **Line citations below are grep-able rather than numbered wherever a name exists**, because the
@@ -134,74 +134,7 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
   `Answer::from_host` / `Answer::from_box` labelling, and a fallback whose target exists — **§7
   frames the fallback's target as being removed later; it is already unreliable now.**
 - **Inline diff comment composer**, comments interleaved between diff lines, `⌘↵` to save.
-- The pull-request queue. **Four actions, not one**: approve, request-changes, comment, **merge**.
-  Merge is destructive and must not hide behind a verb. The model-driven ask, draft and reading
-  left with the review engine ([`decisions/review-engine-removed.md`](decisions/review-engine-removed.md)).
-- Review filter chips: all / author / reviewer / mentioned.
-- **An unreadable set-aside file is said, not read as empty** (SKEIN-552). A corrupt `archived.json`
-  or `snoozed.json` puts an amber blind-spot line on the queue naming the file, and a `move it aside`
-  chip renames it to `<file>.unreadable-<date>` beside itself (`prq::move_set_aside_aside`) —
-  never a delete, and only while it still will not read.
-- **Stacks, as trees rather than lines** (`revChains`, SKEIN-147/160/288). Detection is
-  `base_ref → head_ref` over the queue the pane already holds — no network, no model — severed at the
-  repo's own `trunk` by NAME, so a trunk pull request cannot dissolve every stack rooted on it and a
-  FORK is not mistaken for a trunk. Steps are laid out depth-first, a branch says which step it left
-  from, and a step's number is its DEPTH — carrying `+` ("at least") whenever the stack's lowest
-  steps are not in the queue, because a number that claims more than it knows is the defect.
-- **Blind-spot reporting** — the queue states what it could not see rather than under-reporting.
-- Archive; review counts.
-- **The review pane's own interaction rules** (SKEIN-151/154/159/162, SKEIN-288). These were
-  argued in a UX review of 23 August 2026 against a fixture of twenty-nine pull requests; the review
-  was a dated working note and has left the repository, and what it settled is here, because the
-  code cites it. Each rule names where it lives.
-  - **The keyboard.** While the review pane has the dock, `REVIEW` in `cockpit/src/keys.mjs` is
-    consulted *instead of* `FLEET`, and a miss does not fall through: a fleet key pressed behind the
-    pane would move a selection the reader cannot see, which is data-loss-shaped with a composer
-    open. `j`/`k` walk rows, `n`/`N` walk rows not yet decided, `→` enters a stack and `←`/`Esc`
-    leave it one level at a time, `↵`/`o` open the row (`rev-open`), `e` sets aside, `u` undoes,
-    `/` searches, and `g h` is the only route to GitHub. `c`, `r`, `]` and `[` addressed hunks and
-    files in the reading view that CKP-7 removed (§7); they stay bound, each answering with a
-    sentence that names the chip or key that took the job (SKEIN-568), because being in `REVIEW` is
-    what keeps them out of `FLEET`.
-  - **Three deliberate absences.** `m` (merge) is unbound: it is the one act this pane cannot undo,
-    so it is a chip behind a confirm that names the head sha (`revAct`, SKEIN-365). `a` is bound
-    and refuses out loud: *no verdict from a surface that is not showing you the change*, and a
-    collapsed row shows none — the verdict chips are drawn in the row's body (`revVerdictHtml`).
-    `o` means "open it here", as it does on the board; leaving the product is `g h`.
-  - **A verdict's feedback lands where the eye is** (SKEIN-162). A press is held for eight seconds
-    by `revPending` and its receipt is painted into the row itself by `revPendingPaint` — not a
-    toast in a far corner. The row is marked in place and does not vanish, because a row vanishing
-    from a list being walked by keyboard loses the reader's place; `u` inside the window cancels it;
-    a verdict GitHub refused stays on screen with its reason rather than disappearing, because a
-    verdict that silently did not land is the worst thing this surface can produce. Set-aside
-    follows the same shape: grey in place, undoable, gone on the next load.
-  - **One open row.** Opening a row closes every other row and any open stack
-    (`src/web/app/review-keys.js`). Unbounded expansion grew the pane's scroll height by three
-    quarters over five opens and survived every refetch.
-  - **A queue's lanes come from readiness, not from what you have done** (`prq::Lane`, derived in
-    `build_pr`). *Your move* (`NeedsYou`): somebody is waiting on your review and nothing stops you
-    giving it. *Their move* (`Waiting`): you wrote it, your verdict stands and GitHub has not asked
-    you again (SKEIN-354), or GitHub's own `reviewDecision` already reads `APPROVED` (SKEIN-142).
-    *Not ready* (`NotReady`): a draft or a conflict, drawn as a count with its reasons rather than as
-    rows. Failing checks deliberately do not demote a row: where CI runs only after review, red is the
-    ordinary state of a pull request awaiting you. The rule replaced one that derived the lane from
-    whether you had reviewed the current commit, which a review of 23 August 2026 found putting all
-    twenty-nine open pull requests in one lane; that review has left the repository.
-  - **The move mark says whose move it is, and nothing else.** Your move is the only lit mark in
-    the column; `.mv.blocked` is a stack step whose base you have not reviewed, found by branch name
-    and not by position; red CI is said once for the repo rather than on twenty-five rows. The age
-    column is shown because it is the sort key — a queue sorted by a field it does not display
-    cannot be audited.
-  - **A queue that could not be refreshed keeps its remembered copy** (SKEIN-154). `loadReview`'s
-    failure path shows the last queue `revSeen` holds, marks it `remembered`, and does not write it
-    back there, because a failure is not an answer; `.revwrap.notlive` dims it, and the dimming is how a
-    reader tells at a glance that it is not live. One repo of several failing never reaches this
-    path: it is a `.revfail` line above the rows the other repos still fill.
-  - **"Clear" is a claim, made only about queues that were read** (SKEIN-154/245). `revClearHtml`
-    draws the calm screen for the your-move lane only when nothing has narrowed it; `revUnasked`
-    decides what the headline may say. A repo whose queue is switched off arrives in
-    `MergedQueue::skipped` and reads *skein did not ask about …*, a repo whose queue failed reads
-    *skein could not read …*, and an unasked repo shows `—` where a count would be, never `0`.
+- The pull-request queue is removed with its server half (§7, SKEIN-1735).
 
 ## 4. Box and fleet management
 
@@ -359,6 +292,18 @@ a row no longer carries a model's summary. A person still reads, comments, appro
 and merges there, and an agent in a box can review with its own tools.
 [`decisions/review-engine-removed.md`](decisions/review-engine-removed.md) says what it did and how
 to recover it.
+
+**The pull-request review queue is removed, its server half with it** (settled before the
+owner's product review, 2026-11-24; the cockpit swap's step 18, SKEIN-1735). The review pane listed
+every open pull request in a repo that was yours to review, opened, or mentioned you, laned by
+readiness, with approve, request changes, comment, merge, set aside and snooze, through
+`GET /api/review`, `GET /api/review/counts` and `/api/repos/:id/review*`; `skein doctor` printed a
+count per repo; and each repo had a switch for whether its queue was polled. The cost: skein no
+longer shows or acts on pull requests — they are read and reviewed on GitHub, and an agent in a box
+can review with its own tools. Set-aside files already written stay on disk under the repo's review
+folder, and nothing reads them; an old `repos.json` that carries the switch still loads, and drops
+it on its next write. The old page's pane still asks those routes until the old page goes
+(SKEIN-1734), and is broken until then, as the swap plan intends.
 
 **Continue N is removed, with its batch-resume route, its AI hold-back and the `proceed?` chip**
 (rebuild plan 0.2, SKEIN-1582). The header's **▸ Continue N** resumed every box the fork-detector

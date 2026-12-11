@@ -1,31 +1,29 @@
-// Searching a box's transcript, the way a person does it: type in the Transcript view, narrow by
-// whose words, widen to every session, and click a result — one older than the window the view
-// has loaded, and one in another session — to land on that message with the match marked
-// (SKEIN-1323). And ⌘F / Ctrl+F, which opens that search from anywhere a box is open, the box's
-// own terminal included.
+// Searching a box's transcript on /next, the way a person does it (SKEIN-1323, carried to /next by
+// SKEIN-1722): type in the Transcript tab, narrow by whose words, widen to every session, and click
+// a result — one older than the window the tab has loaded, and one in another session — to land on
+// that message with the match marked. And ⌘F / Ctrl+F, which opens that search from anywhere a box
+// is open, the box's own terminal included.
 //
 // The server and the records are real: `skein-server` reads a fleet box's `claude-projects/` off
 // the fixture's host state, exactly as it reads a real box's. Only the terminal socket is
-// Playwright's (`routeWebSocket`), as in `termkeys.mjs`, because what is asserted there is the
-// bytes the page sends — that Ctrl+F is NOT one of them.
+// Playwright's (`routeWebSocket`), because what is asserted there is the bytes the page sends —
+// that Ctrl+F is NOT one of them.
 //
 // # How each check is made to fail
 //
-// Planted, run and restored, each turning the named check red:
+// Planted, the page rebuilt, run and restored, each turning the named check red:
 //
-// - `.txtop` without `position:sticky`: "the search row stays pinned while the conversation scrolls".
-// - The `who` parameter dropped from the search request: "you", "Claude" each fail.
-// - `scope` always `session`: "all sessions finds the earlier session's message too".
-// - The server ignoring `at` (`read_transcript_at` reading the tail): "a result older than the
-//   loaded window opens at that message, marked".
+// - `txFindQuery` sending `who: "both"` always: "you", "agent" each fail.
+// - `txFindQuery` sending `scope: "session"` always: "all sessions finds the earlier session's message too".
+// - `showTranscript` dropping `&session=&at=`: "a result older than the loaded window opens at that
+//   message, marked", "the way back…" and "a result in another session…".
 // - `txMark` returning at once: the same check, on its mark.
-// - The input's Escape branch removed: "Escape in the field clears the search".
-// - `.txfind` with `flex-wrap:nowrap`: "at phone width the choice and toggle wrap under the field".
-// - The terminals' `tx-search` hand-back removed: "Ctrl+F from inside the terminal…".
-// - `mod` narrowed to `ctrlKey` for F in `keys.mjs`: "Cmd+F opens the search too".
-// - The `boxOpen` test dropped from `keys.mjs`: "with no box open, Ctrl+F is left to the browser".
-// - `if (popupOpen()) return;` removed from boot.js: "with a popup open, Ctrl+F does nothing".
-// - The Shift+Enter branch made to return `true`: "Shift+Enter in the agent tab still sends a newline".
+// - The field's Escape branch removed: "Escape in the field clears the search".
+// - `.txfind` with `flex-wrap:nowrap`: "in a narrow window the choice and toggle wrap under the field".
+// - The capture-phase ⌘F listener in box-transcript.js made a bubble-phase one: "Ctrl+F from inside
+//   the terminal…" (the terminal sees ^F first).
+// - Its `boxOpen` test dropped: "with no box open, Ctrl+F is left to the browser".
+// - Its `dialogOpen` test dropped: "with the palette open, Ctrl+F does nothing".
 //
 //   node tests/ui/txsearch.mjs
 import { chromium } from "playwright";
@@ -109,7 +107,7 @@ page.on("pageerror", e => noise.push(`[pageerror] ${e.message}`));
 const sent = { agent: [], shell: [] };
 await page.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, ws => {
   const kind = new URL(ws.url()).searchParams.get("shell") === "1" ? "shell" : "agent";
-  ws.onMessage(m => { if (typeof m !== "string") sent[kind].push(Buffer.from(m).toString("latin1")); });
+  ws.onMessage(m => { sent[kind].push(typeof m === "string" ? m : Buffer.from(m).toString("latin1")); });
 });
 
 const until = async (what, f, ms = 6000) => {
@@ -121,156 +119,164 @@ const until = async (what, f, ms = 6000) => {
     await page.waitForTimeout(100);
   }
 };
-const hits = () => page.$$eval("#txpane .txhit", bs => bs.map(b => ({
+const P = "#bp-transcript";
+const hits = () => page.$$eval(`${P} .txhit`, bs => bs.map(b => ({
   who: b.querySelector(".txhitwho span").textContent,
   mark: b.querySelector("mark")?.textContent || "",
   text: b.querySelector(".txsnip").textContent,
   where: b.querySelectorAll(".txhitwho span")[2]?.textContent || "",
 })));
-const count = () => page.$eval("#txpane .txrcount", e => e.textContent).catch(() => "");
-// Wait for a search to have answered: the header is no longer "searching…".
+const count = () => page.$eval(`${P} #txcount`, e => e.textContent).catch(() => "");
+// A search has answered once the header is no longer "searching…".
 const answered = () => until("the search to answer", async () => { const c = await count(); return c && c !== "searching…" ? c : null; });
 const openTx = async () => {
-  await page.evaluate(b => showBox(b, "tx"), BOX);
-  await until("the transcript", () => page.$("#txpane .txmsg"));
+  await page.evaluate(b => { openBox(b); setPane(b, "transcript"); showBox(b); }, BOX);
+  await until("the transcript", () => page.$(`${P} .txmsg`));
 };
-// Whether `sel` is drawn inside the transcript's scrolling area, below the pinned rows, and on top.
+// Whether `sel` is drawn inside the conversation's scrolling area and on top.
 const onScreen = sel => page.evaluate(sel => {
-  const el = document.querySelector(sel), wrap = document.querySelector("#txpane .txwrap");
-  if (!el || !wrap) return false;
-  const r = el.getBoundingClientRect(), w = wrap.getBoundingClientRect(), top = document.querySelector("#txpane .txtop").getBoundingClientRect();
-  const y = Math.min(r.bottom - 2, Math.max(r.top + 2, top.bottom + 2));
+  const el = document.querySelector(sel), conv = document.querySelector("#txconv");
+  if (!el || !conv) return false;
+  const r = el.getBoundingClientRect(), c = conv.getBoundingClientRect();
+  const y = Math.min(r.bottom - 2, Math.max(r.top + 2, c.top + 2));
   const hit = document.elementFromPoint(r.left + Math.min(20, r.width / 2), y);
-  return r.bottom > top.bottom && r.top < w.bottom && !!hit && el.contains(hit);
+  return r.bottom > c.top && r.top < c.bottom && !!hit && el.contains(hit);
 }, sel);
 
-await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-await page.waitForFunction(() => typeof showBox === "function" && typeof createSession === "function");
+await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.waitForFunction(() => typeof openBox === "function" && typeof showTranscript === "function");
 
 console.log("\nthe search row");
 await openTx();
 await check("the loaded window does not reach the session's first message (the control)", async () => {
-  const body = await page.textContent("#txpane .txconv");
+  const body = await page.textContent("#txconv");
   if (body.includes("find the gearbox early on")) throw new Error("the first message is already loaded; the fixture is not testing the older window");
   if (!body.includes("the newest ask")) throw new Error("the transcript did not render");
 });
 await check("the search row is there, with the field, the three-way choice and the scope toggle", async () => {
   const got = await page.evaluate(() => ({
-    placeholder: document.querySelector("#txpane .txq")?.placeholder,
-    who: [...document.querySelectorAll("#txpane .txwhosel button")].map(b => `${b.textContent}${b.classList.contains("on") ? "*" : ""}`),
-    all: document.querySelector("#txpane .txall")?.textContent.trim(),
+    placeholder: document.querySelector("#txq")?.placeholder,
+    who: [...document.querySelectorAll("#txwho button")].map(b => `${b.textContent}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`),
+    all: document.querySelector("#bp-transcript .txall")?.textContent.trim(),
   }));
-  const want = { placeholder: "Search this conversation", who: ["you", "Claude", "both*"], all: "all sessions" };
+  const want = { placeholder: "Search this conversation", who: ["you", "agent", "both*"], all: "all sessions" };
   if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`got ${JSON.stringify(got)}`);
 });
-await check("the search row stays pinned while the conversation scrolls", async () => {
+await check("the search row stays put while the conversation scrolls", async () => {
   const at = () => page.evaluate(() => {
-    const q = document.querySelector("#txpane .txq").getBoundingClientRect();
+    const q = document.querySelector("#txq").getBoundingClientRect();
     const hit = document.elementFromPoint(q.left + 10, q.top + q.height / 2);
-    return { top: Math.round(q.top), onTop: hit?.classList.contains("txq") || false };
+    return { top: Math.round(q.top), onTop: hit?.id === "txq" };
   });
-  await page.evaluate(() => { document.querySelector("#txpane .txwrap").scrollTop = 0; });
+  const conv = await page.evaluate(() => { const c = document.querySelector("#txconv"); return c.scrollHeight > c.clientHeight + 200; });
+  if (!conv) throw new Error("the conversation does not scroll, so this proves nothing");
+  await page.evaluate(() => { document.querySelector("#txconv").scrollTop = 0; });
   const top = await at();
-  await page.evaluate(() => { const w = document.querySelector("#txpane .txwrap"); w.scrollTop = w.scrollHeight / 2; });
+  await page.evaluate(() => { const c = document.querySelector("#txconv"); c.scrollTop = c.scrollHeight / 2; });
   const middle = await at();
-  await page.evaluate(() => { const w = document.querySelector("#txpane .txwrap"); w.scrollTop = w.scrollHeight; });
+  await page.evaluate(() => { const c = document.querySelector("#txconv"); c.scrollTop = c.scrollHeight; });
   const bottom = await at();
   if (!(top.onTop && middle.onTop && bottom.onTop) || top.top !== middle.top || top.top !== bottom.top)
     throw new Error(`the field moved or was covered: ${JSON.stringify({ top, middle, bottom })}`);
 });
 
 console.log("\nsearching");
-await page.fill("#txpane .txq", "GEARBOX");
+await page.fill("#txq", "GEARBOX");
 await check("typing searches the whole session, and a list replaces the conversation", async () => {
   const c = await answered();
   if (c !== "2 matches") throw new Error(`header ${JSON.stringify(c)}, want "2 matches"`);
-  const shown = await page.evaluate(() => ({ conv: document.querySelector("#txpane .txconv").hidden, list: document.querySelector("#txpane .txresults").hidden }));
+  const shown = await page.evaluate(() => ({ conv: document.querySelector("#txconv").hidden, list: document.querySelector("#txresults").hidden }));
   if (!shown.conv || shown.list) throw new Error(`conversation hidden ${shown.conv}, list hidden ${shown.list}`);
+  if (!(await page.isVisible("#txresults .txhit")) || await page.isVisible("#txconv")) throw new Error("the list is not what is on screen");
   const h = await hits();
-  if (JSON.stringify(h.map(x => [x.who, x.mark])) !== JSON.stringify([["Claude", "gearbox"], ["you", "gearbox"]]))
+  if (JSON.stringify(h.map(x => [x.who, x.mark])) !== JSON.stringify([["agent", "gearbox"], ["you", "gearbox"]]))
     throw new Error(`results ${JSON.stringify(h)}`);
 });
-for (const [label, want] of [["you", [["you", "gearbox"]]], ["Claude", [["Claude", "gearbox"]]], ["both", [["Claude", "gearbox"], ["you", "gearbox"]]]]) {
+for (const [label, want] of [["you", [["you", "gearbox"]]], ["agent", [["agent", "gearbox"]]], ["both", [["agent", "gearbox"], ["you", "gearbox"]]]]) {
   await check(`"${label}" lists only ${label === "both" ? "both sides" : "that side's"} messages`, async () => {
-    await page.click(`#txpane .txwhosel button:text-is("${label}")`);
+    await page.click(`#txwho button:text-is("${label}")`);
     await answered();
     const h = (await hits()).map(x => [x.who, x.mark]);
     if (JSON.stringify(h) !== JSON.stringify(want)) throw new Error(`results ${JSON.stringify(h)}`);
   });
 }
 await check("a result older than the loaded window opens at that message, marked", async () => {
-  await page.click("#txpane .txhit:has-text('early on')");
+  await page.click("#txresults .txhit:has-text('early on')");
   await until("the message", () => page.evaluate(() =>
-    document.querySelector("#txpane .txmsg.txfound .txtext")?.textContent.includes("early on")));
+    document.querySelector("#bp-transcript .txmsg.txfound .txtext")?.textContent.includes("early on")));
   const got = await page.evaluate(() => ({
-    text: document.querySelector("#txpane .txmsg.txfound .txtext").textContent,
-    mark: [...document.querySelectorAll("#txpane .txmsg.txfound mark.txmark")].map(m => m.textContent),
-    query: document.querySelector("#txpane .txq").value,
-    listHidden: document.querySelector("#txpane .txresults").hidden,
+    text: document.querySelector("#bp-transcript .txmsg.txfound .txtext").textContent,
+    mark: [...document.querySelectorAll("#bp-transcript .txmsg.txfound mark.txmark")].map(m => m.textContent),
+    query: document.querySelector("#txq").value,
+    listHidden: document.querySelector("#txresults").hidden,
   }));
   if (got.text !== "find the gearbox early on, before anything else" || JSON.stringify(got.mark) !== '["gearbox"]'
       || got.query !== "GEARBOX" || !got.listHidden) throw new Error(JSON.stringify(got));
-  if (!(await onScreen("#txpane .txmsg.txfound"))) throw new Error("the message is not on screen");
-  if (!(await page.textContent("#txpane .txback")).includes("back to the latest")) throw new Error("no way back to the latest");
+  if (!(await onScreen("#bp-transcript .txmsg.txfound"))) throw new Error("the message is not on screen");
+  if ((await page.textContent("#txback").catch(() => "")) !== "back to the latest") throw new Error("no way back to the latest");
+});
+await check("the way back returns to the latest messages", async () => {
+  await page.click("#txback");
+  await until("the latest", async () => (await page.textContent("#txconv").catch(() => "")).includes("the newest ask") && !(await page.$("#txback")));
 });
 await check("coming back to the field brings the list back", async () => {
-  await page.focus("#txpane .txq");
-  await until("the list", () => page.evaluate(() => !document.querySelector("#txpane .txresults").hidden));
+  await page.focus("#txq");
+  await until("the list", () => page.evaluate(() => !document.querySelector("#txresults").hidden && !!document.querySelector("#txresults .txhit")));
 });
 await check("all sessions finds the earlier session's message too, and says which session", async () => {
-  await page.check("#txpane .txallbox");
+  await page.check("#txall");
   await until("three matches", async () => (await count()).startsWith("3 matches"));
-  const h = await hits();
-  const where = h.map(x => x.where);
-  if (JSON.stringify(where) !== JSON.stringify(["this session", "this session", "session older"])) throw new Error(JSON.stringify(h));
+  const where = (await hits()).map(x => x.where);
+  if (JSON.stringify(where) !== JSON.stringify(["this session", "this session", "session older"])) throw new Error(JSON.stringify(where));
+  if ((await count()) !== "3 matches in 2 sessions") throw new Error(`header ${await count()}`);
 });
 await check("a result in another session opens that session at the message, marked", async () => {
-  await page.click("#txpane .txhit:has-text('earlier session')");
+  await page.click("#txresults .txhit:has-text('earlier session')");
   await until("the earlier session's message", () => page.evaluate(() =>
-    document.querySelector("#txpane .txmsg.txfound .txtext")?.textContent.includes("earlier session")));
+    document.querySelector("#bp-transcript .txmsg.txfound .txtext")?.textContent.includes("earlier session")));
   const got = await page.evaluate(() => ({
-    text: document.querySelector("#txpane .txmsg.txfound .txtext").textContent,
-    mark: [...document.querySelectorAll("#txpane .txmsg.txfound mark.txmark")].map(m => m.textContent),
-    meta: document.querySelector("#txpane .txmeta").textContent,
-    back: document.querySelector("#txpane .txback")?.textContent,
+    text: document.querySelector("#bp-transcript .txmsg.txfound .txtext").textContent,
+    mark: [...document.querySelectorAll("#bp-transcript .txmsg.txfound mark.txmark")].map(m => m.textContent),
+    meta: document.querySelector("#txmeta").textContent,
+    back: document.querySelector("#txback")?.textContent,
   }));
   if (got.text !== "is the gearbox from the earlier session fixed?" || JSON.stringify(got.mark) !== '["gearbox"]'
       || !got.meta.includes("an earlier session") || got.back !== "back to the current session") throw new Error(JSON.stringify(got));
-  if (!(await onScreen("#txpane .txmsg.txfound"))) throw new Error("the message is not on screen");
+  if (!(await onScreen("#bp-transcript .txmsg.txfound"))) throw new Error("the message is not on screen");
 });
 await check("no matches says so, and how many sessions it read", async () => {
-  await page.fill("#txpane .txq", "nothing-like-this-anywhere");
+  await page.fill("#txq", "nothing-like-this-anywhere");
   await until("no matches", async () => (await count()) === "no matches in 2 sessions");
 });
 await check("Escape in the field clears the search and shows the conversation", async () => {
-  await page.focus("#txpane .txq");
+  await page.focus("#txq");
   await page.keyboard.press("Escape");
   const got = await page.evaluate(() => ({
-    value: document.querySelector("#txpane .txq").value,
-    list: document.querySelector("#txpane .txresults").hidden,
-    conv: document.querySelector("#txpane .txconv").hidden,
-    marks: document.querySelectorAll("#txpane mark.txmark").length,
+    value: document.querySelector("#txq").value,
+    list: document.querySelector("#txresults").hidden,
+    conv: document.querySelector("#txconv").hidden,
+    marks: document.querySelectorAll("#bp-transcript mark.txmark").length,
   }));
   if (JSON.stringify(got) !== JSON.stringify({ value: "", list: true, conv: false, marks: 0 })) throw new Error(JSON.stringify(got));
 });
-await check("the ✕ on the list clears it too", async () => {
-  await page.fill("#txpane .txq", "gearbox");
+await check("Clear on the list clears it too", async () => {
+  await page.fill("#txq", "gearbox");
   await answered();
-  await page.click("#txpane .txrx");
-  const got = await page.evaluate(() => ({ value: document.querySelector("#txpane .txq").value, conv: document.querySelector("#txpane .txconv").hidden }));
+  await page.click("#txclear");
+  const got = await page.evaluate(() => ({ value: document.querySelector("#txq").value, conv: document.querySelector("#txconv").hidden }));
   if (got.value !== "" || got.conv) throw new Error(JSON.stringify(got));
 });
 
-console.log("\nat a phone's width");
-await check("at phone width the choice and toggle wrap under the field, and nothing scrolls sideways", async () => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.evaluate(b => showBox(b, "tx"), BOX);
-  await until("the transcript", () => page.$("#txpane .txq"));
+console.log("\nin a narrow window");
+await check("in a narrow window the choice and toggle wrap under the field, and nothing scrolls sideways", async () => {
+  // Wide enough that the rail stays beside the view (under 720 it goes above it), narrow enough
+  // that the field and its options do not fit on one line.
+  await page.setViewportSize({ width: 740, height: 844 });
   await page.waitForTimeout(300);
   const got = await page.evaluate(() => {
-    const q = document.querySelector("#txpane .txq").getBoundingClientRect();
-    const o = document.querySelector("#txpane .txopts").getBoundingClientRect();
-    const pane = document.querySelector("#txpane .txwrap");
+    const q = document.querySelector("#txq").getBoundingClientRect();
+    const o = document.querySelector("#bp-transcript .txopts").getBoundingClientRect();
+    const pane = document.querySelector("#bp-transcript");
     return { wrapped: o.top >= q.bottom, inside: o.right <= innerWidth && q.right <= innerWidth && q.width > 150,
              page: document.documentElement.scrollWidth <= innerWidth, pane: pane.scrollWidth <= pane.clientWidth };
   });
@@ -280,21 +286,16 @@ await page.setViewportSize({ width: 1400, height: 900 });
 
 console.log("\n⌘F / Ctrl+F");
 const openAgent = async () => {
-  await page.evaluate(b => {
-    if (!sessions.get(sidOf(b, "agent"))) createSession(b, "agent", null, "claude");
-    view = { box: b, mode: "term", kind: "agent" };
-    applyView();
-  }, BOX);
-  await page.waitForFunction(b => sessions.get(sidOf(b, "agent"))?.ws.readyState === 1, BOX);
+  await page.evaluate(b => { setPane(b, "agent"); showBox(b); }, BOX);
+  await page.waitForFunction(b => terms.get(b)?.ws.readyState === 1, BOX);
 };
-const searchFocused = () => page.evaluate(() => view.mode === "tx" && document.activeElement?.classList.contains("txq"));
+const searchFocused = () => page.evaluate(() => paneOf(NX.box) === "transcript" && document.activeElement?.id === "txq");
 await check("Ctrl+F from inside the terminal opens the search, with the last query selected, and sends the terminal nothing", async () => {
-  await page.evaluate(b => { showBox(b, "tx"); }, BOX);
-  await until("the field", () => page.$("#txpane .txq"));
-  await page.fill("#txpane .txq", "gearbox");
+  await openTx();
+  await page.fill("#txq", "gearbox");
   await answered();
   await openAgent();
-  await page.evaluate(b => sessions.get(sidOf(b, "agent")).term.focus(), BOX);
+  await page.evaluate(b => terms.get(b).term.focus(), BOX);
   sent.agent.length = 0;
   await page.keyboard.press("Control+f");
   await until("the focused search", searchFocused);
@@ -302,12 +303,6 @@ await check("Ctrl+F from inside the terminal opens the search, with the last que
   if (JSON.stringify(sel) !== JSON.stringify(["gearbox", 0, 7])) throw new Error(`field ${JSON.stringify(sel)}`);
   await page.waitForTimeout(300);
   if (sent.agent.join("").includes("\x06")) throw new Error("the terminal was sent ^F");
-});
-await check("Ctrl+F from the board with a box open opens the search", async () => {
-  await openAgent();
-  await page.evaluate(() => document.activeElement?.blur());
-  await page.keyboard.press("Control+f");
-  await until("the focused search", searchFocused);
 });
 await check("Cmd+F opens the search too", async () => {
   await openAgent();
@@ -318,29 +313,20 @@ await check("Cmd+F opens the search too", async () => {
 // Whether the page took the key from the browser: a listener after every one of the page's.
 await page.evaluate(() => { window.__lastF = null; window.addEventListener("keydown", e => { if (e.key === "f") window.__lastF = e.defaultPrevented; }); });
 await check("with no box open, Ctrl+F is left to the browser", async () => {
-  await page.evaluate(() => { view = { box: null, mode: "term", kind: "agent" }; applyView(); document.activeElement?.blur(); });
+  await page.evaluate(() => { go("inbox"); document.activeElement?.blur(); });
   await page.keyboard.press("Control+f");
-  const got = await page.evaluate(() => [window.__lastF, view.mode]);
-  if (JSON.stringify(got) !== JSON.stringify([false, "term"])) throw new Error(`defaultPrevented, mode: ${JSON.stringify(got)}`);
+  const got = await page.evaluate(() => [window.__lastF, NX.place]);
+  if (JSON.stringify(got) !== JSON.stringify([false, "inbox"])) throw new Error(`defaultPrevented, place: ${JSON.stringify(got)}`);
 });
-await check("with a popup open, Ctrl+F does nothing", async () => {
+await check("with the palette open, Ctrl+F does nothing", async () => {
+  await page.evaluate(b => openBox(b), BOX);
   await openAgent();
   await page.evaluate(() => openPalette());
   await page.keyboard.press("Control+f");
   await page.waitForTimeout(300);
-  const got = await page.evaluate(() => [view.mode, document.getElementById("pal").classList.contains("open")]);
+  const got = await page.evaluate(() => [paneOf(NX.box), document.getElementById("pal").classList.contains("open")]);
   await page.evaluate(() => closePalette());
-  if (JSON.stringify(got) !== JSON.stringify(["term", true])) throw new Error(`mode, palette open: ${JSON.stringify(got)}`);
-});
-await check("Shift+Enter in the agent tab still sends a newline", async () => {
-  await openAgent();
-  await page.evaluate(b => sessions.get(sidOf(b, "agent")).term.focus(), BOX);
-  sent.agent.length = 0;
-  await page.keyboard.press("Shift+Enter");
-  await page.keyboard.press("x");
-  await until("the marker", async () => sent.agent.join("").endsWith("x"));
-  const got = sent.agent.join("").slice(0, -1);
-  if (got !== "\n") throw new Error(`the socket had ${JSON.stringify(got)}`);
+  if (JSON.stringify(got) !== JSON.stringify(["agent", true])) throw new Error(`pane, palette open: ${JSON.stringify(got)}`);
 });
 
 await check("no page errors", () => { if (noise.length) throw new Error(noise.slice(0, 5).join(" | ")); });

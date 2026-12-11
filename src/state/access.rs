@@ -235,8 +235,10 @@ pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {
             true,
         );
     }
-    let store_step =
-        format!("Store a token for {repo} under Settings → GitHub & keys → Write tokens");
+    let store_step = format!(
+        "Tick {repo} on a token of the identity that acts for it, or add one, under Settings → \
+         GitHub identities"
+    );
     if record.observed.turned_down {
         return shown(
             "token_refused",
@@ -266,7 +268,7 @@ pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {
             "token expired",
             format!(
                 "The token in this box has expired, so it cannot push to {repo}. skein replaces \
-                 it within 20 minutes. If this stays, check Settings → GitHub & keys."
+                 it within 20 minutes. If this stays, check Settings → GitHub identities."
             ),
             true,
         ),
@@ -284,7 +286,7 @@ pub fn derive(repo: &str, record: &Record, now: DateTime<Utc>) -> Shown {
             "waiting for token",
             format!(
                 "Granted, but the token for {repo} is not in the box yet. skein places it within \
-                 20 minutes. If this stays, check Settings → GitHub & keys."
+                 20 minutes. If this stays, check Settings → GitHub identities."
             ),
             true,
         ),

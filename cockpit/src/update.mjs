@@ -1,0 +1,171 @@
+// Settings → Update on /next (SKEIN-1724): skein's own build, and the versions boxes start on.
+//
+// The current cockpit's pane (src/web/app/boot.js, `loadUpdate` to `tailUpdate`), with what it
+// decides moved here so it can be called: which revisions disagree, how a revision is cut, what a
+// refused token or a refused restart says, when a quiet log counts as no progress, and which
+// version rows offer a press. The page (src/web/next/update.js) fetches, polls and draws.
+//
+// The routes: GET `/api/update` (`update::Reading`), POST `/api/update/start`, GET
+// `/api/update/log?from=`, POST `/api/update/cancel {run}`, GET and POST `/api/update/restart`, GET
+// `/api/fleet/versions`, POST `/api/fleet/versions/rollout {component, entry}` and
+// `/api/fleet/versions/clean {kind, names}`.
+
+// Every sentence the pane puts in front of a person, in one place, so it can be read as a whole.
+export const UPD_WORDS = {
+  noCheckout: "No checkout to build from: this skein was not installed by bootstrap.",
+  noRemote: why => `Could not ask GitHub: ${why || "no reason recorded"}.`,
+  behind: "A newer skein is on GitHub.",
+  restartable: "A newer build is installed than the one answering this page. Restart to run it.",
+  unbuilt: "The running binary is not the checkout beside it: a build that did not finish, or one from an edited tree.",
+  newest: "This is the newest skein.",
+  rows: {
+    running: "the binary answering this page",
+    dirty: "built from an edited tree",
+    source: "what a rebuild would compile",
+    installed: "the build on disk, which a restart would run",
+  },
+  unknown: "unknown",
+  // GitHub refused the token the check ran on, and the check asked again without it (SKEIN-1172);
+  // by where that token came from (SKEIN-1179), because only some are replaced in the cockpit.
+  tokenRefused: source => ({
+    env: "GitHub refused the token in $GH_TOKEN, so the check asked without it. Set a new one where skein-server gets its environment (for a fleet: sbx secret set github --sandbox <fleet> on your host), then restart skein.",
+    repo: "GitHub refused the token you stored for this repository, so the check asked without it. Replace it under Settings → GitHub identities.",
+    read: "GitHub refused your read token, so the check asked without it. Replace it under Settings → GitHub identities → Read-only token.",
+    gh: "GitHub refused the host's gh login, so the check asked without it. Run gh auth login again on the host, then restart skein.",
+  })[source] || "GitHub refused your stored token, so the check asked without it. Replace it under Settings → GitHub identities.",
+  update: "Update skein",
+  updating: "Updating…",
+  starting: "Starting…",
+  updateSays: "Fetches, rebuilds in the sandbox and restarts the cockpit. It takes minutes, and this page reconnects by itself.",
+  startFailed: why => `Could not start the update: ${why}`,
+  updated: "skein is updated. Reloading…",
+  failed: "The update failed. The log says where.",
+  stalled: mins => `No progress: nothing has been written to the update log for ${mins} minutes.`,
+  stalledWhy: "It may be waiting on a network that has stopped answering, or on one long build step. The log's last lines are below.",
+  cancelCost: "Cancel stops this update where it is. If it had not yet installed the new build, the skein you are running is unchanged. Either way you can press Update skein again.",
+  cancel: "Cancel update",
+  cancelling: "Cancelling…",
+  cancelled: "You cancelled the update. The log below shows where it stopped; press Update skein to try again.",
+  cancelFailed: why => `Could not cancel the update: ${why}`,
+  restart: "Restart on new build",
+  restartSays: "Restarts the cockpit behind the same port. This page reconnects by itself in a few seconds.",
+  restarting: "Restarting…",
+  waiting: want => `Restarting on ${want}. Waiting for it to answer…`,
+  nowRunning: build => `Now running ${build}.`,
+  nothingNewer: "Nothing to restart: the build answering this page is already the installed one.",
+  noDoorway: h => h && h.doorway
+    ? `Not restarted: the doorway (pid ${h.doorway}) holds port ${h.port}, but this server (pid ${h.server}) is not the one behind it, so a reload would replace a different process. Stopping this one takes this page down until something starts the installed build in its place:`
+    : `Not restarted: no skein doorway holds port ${h && h.port}, so this server (pid ${h && h.server}) was started some other way and a reload would not replace it. Stopping it takes this page down until something starts the installed build in its place:`,
+  didNotTake: (h, want, secs) => h
+    ? `The restart did not take: after ${secs} seconds this page is still served by ${h.build} (pid ${h.server}), not ${want}. ${h.doorway ? `The doorway (pid ${h.doorway}) holds port ${h.port}.` : `No skein doorway holds port ${h.port}.`} What the doorway says is here:`
+    : `The restart did not take: nothing has answered this page for ${secs} seconds. The doorway should be starting ${want}; what it says is here:`,
+  restartFailed: why => `Could not restart: ${why}`,
+  copy: "Copy",
+  copied: "Copied",
+  // The fleet's versions (SKEIN-1372). Claude Code rolls out by itself above its floor (SKEIN-1617),
+  // so it offers no Roll out (SKEIN-1655); a Rust toolchain changes only when Roll out is pressed.
+  versions: "Agent versions",
+  title: c => c === "rust" ? "Rust toolchain" : `${c} CLI`,
+  current: e => `New boxes start on ${e}.`,
+  none: c => c === "rust"
+    ? "Nothing rolled out: boxes use the toolchain the sandbox was set up with."
+    : `Nothing rolled out: boxes run the sandbox's own ${c}.`,
+  upstream: v => `Newest on npm: ${v}.`,
+  floor: (c, v) => `${c} ${v} is the floor: the oldest version boxes may run, and the one CI checks skein's mod against. Each newer version that passes skein's own test of the mod rolls out by itself, and boxes move onto it when idle. Moving the floor is a change to src/claude-code.version, checked in CI first.`,
+  rollout: "Roll out",
+  remove: "Remove",
+  keep: "Cancel",
+  askRollout: e => `Roll out ${e}? Boxes started from now run it. Running boxes keep their version until they are idle, then restart onto it with their conversation reopened.`,
+  askRemove: e => `Remove ${e}? No box uses it, and it is not the current version or the one kept for rollback.`,
+  rolled: e => `Rolled out ${e}.`,
+  removed: (e, size) => `Removed ${e} (${size}).`,
+  rolloutFailed: (e, why) => `Could not roll out ${e}: ${why}`,
+  removeFailed: (e, why) => `Could not remove ${e}: ${why}`,
+  typescriptTitle: "TypeScript",
+  typescript: (e, published) => `skein's mod is type-checked with ${e} before a claude version can be rolled out. `
+    + (published ? "It is in the fleet's store." : "Not fetched yet: claude versions are tested once skein has it.")
+    + " Moving it is a change to src/typescript.version, checked in CI first.",
+};
+
+// Which of the revisions disagree, as one sentence and its tone. The order matters: "there is a
+// newer skein" is what somebody opened this for, and "the binary is not its checkout" is a rarer,
+// different thing that must not be phrased as the same one. Not knowing the remote is never
+// being behind: a verdict that read it so would light the button on a fleet that is current.
+export function updVerdict(u) {
+  u = u || {};
+  if (!u.source) return { tone: "", text: UPD_WORDS.noCheckout };
+  if (!u.remote) return { tone: "", text: UPD_WORDS.noRemote(u.why) };
+  if (u.behind) return { tone: "behind", text: UPD_WORDS.behind };
+  if (u.restartable) return { tone: "warn", text: UPD_WORDS.restartable };
+  if (u.unbuilt) return { tone: "warn", text: UPD_WORDS.unbuilt };
+  return { tone: "ok", text: UPD_WORDS.newest };
+}
+
+// Whether the remote is settled either way. The check runs on skein's clock and behind the
+// caller, so the first read of a cold server answers "not asked yet"; the page asks again until
+// this is true, and only while the pane is open.
+export function updSettled(u) {
+  u = u || {};
+  return !!u.remote || (!!u.why && u.why !== "not asked yet");
+}
+
+// A revision cut to twelve characters by cutting the sha, never the string: `git describe --dirty`
+// appends a marker, and a blind cut turned `89cf36b-dirty` into `89cf36b-dirt`. The marker is said in
+// words by the row, so it is dropped here. "" for no revision.
+export function updRev(r) {
+  if (!r) return "";
+  const s = String(r);
+  return (s.endsWith("-dirty") ? s.slice(0, -"-dirty".length) : s).slice(0, 12);
+}
+
+// Seconds the log has gone unwritten, from one `/api/update/log` reading, while that counts as no
+// progress: the server's `stalled` decides, never a clock here, and a run that ended is not stalled.
+export function updQuiet(r) {
+  return r && r.stalled && !r.done ? Number(r.quiet) || 0 : 0;
+}
+// The quiet as whole minutes, never under five (the server's threshold).
+export function updStalledMinutes(quiet) {
+  return Math.max(5, Math.floor((Number(quiet) || 0) / 60));
+}
+
+// What a refused restart says: `{ tone, text, cmd }`, `cmd` a command to copy when there is one.
+export function updRestartRefused(r) {
+  r = r || {};
+  if (r.why === "no-doorway") return { tone: "warn", text: UPD_WORDS.noDoorway(r.holder), cmd: r.holder ? `kill ${r.holder.server}` : "" };
+  if (r.why === "nothing-newer") return { tone: "", text: UPD_WORDS.nothingNewer, cmd: "" };
+  return { tone: "warn", text: UPD_WORDS.restartFailed(r.error || r.why || "no reason given"), cmd: "" };
+}
+
+// One version's state, in words.
+export function updVersionStatus(e) {
+  if (e.current) return "current";
+  if (e.previous) return "kept for rollback";
+  if (!e.tested) return "not tested yet";
+  return e.tested.ok ? "passed its tests" : "failed its tests";
+}
+
+// `/api/fleet/versions` as what the pane draws: each component with anything to say, its rows
+// newest first, and on each row whether Roll out and Remove are offered. Roll out: never for a
+// component that rolls out by itself or for the current version, and for an agent CLI only one that
+// passed its tests. Remove: whatever the server says is removable, which it checks again.
+export function updVersionView(view) {
+  const comps = view && Array.isArray(view.components) ? view.components : [];
+  const components = comps.filter(c => (c.entries || []).length || c.current).map(c => ({
+    component: c.component,
+    kind: c.kind,
+    title: UPD_WORDS.title(c.component),
+    line: (c.current ? UPD_WORDS.current(c.current) : UPD_WORDS.none(c.component)) + (c.upstream ? ` ${UPD_WORDS.upstream(c.upstream)}` : ""),
+    floor: c.floor ? UPD_WORDS.floor(c.component, c.floor) : "",
+    waiting: Array.isArray(c.waiting_to_restart) ? c.waiting_to_restart : [],
+    entries: [...(c.entries || [])].reverse().map(e => ({
+      name: e.name,
+      status: updVersionStatus(e),
+      bytes: Number(e.bytes) || 0,
+      boxes: Array.isArray(e.boxes) ? e.boxes : [],
+      rollout: !c.automatic && !e.current && (c.kind !== "agent-cli" || !!(e.tested && e.tested.ok)),
+      remove: !!e.removable,
+    })),
+  }));
+  const ts = view && view.typescript;
+  return { components, typescript: ts ? UPD_WORDS.typescript(ts.entry, ts.published) : "" };
+}

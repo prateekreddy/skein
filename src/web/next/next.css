@@ -229,6 +229,11 @@
            display:flex; flex-direction:column; }
   .fjhead { display:flex; align-items:center; gap:10px; min-height:40px; padding:0 16px; border-bottom:1px solid var(--line); }
   .fjtitle { font-weight:650; }
+  .fmachine { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 16px; font-size:12px; color:var(--text-2); border-bottom:1px solid var(--line); }
+  .fmachine:empty { display:none; }
+  .fmachine b { color:var(--text); font-family:var(--mono); font-weight:600; }
+  .fmachine input { height:26px; box-sizing:border-box; padding:0 9px; border-radius:6px; border:1px solid var(--border-2); background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; min-width:0; width:200px; }
+  .fmsaid.bad { color:var(--attn); flex-basis:100%; }
   .fsub { display:flex; align-items:center; gap:8px; padding:12px 16px 6px; }
   .fcount { font-family:var(--mono); font-size:11px; }
   .fjob { display:flex; align-items:center; gap:10px; padding:7px 16px; border-bottom:1px solid var(--line); }
@@ -270,12 +275,13 @@
   .thost { position:absolute; inset:0; padding:8px 0 0 10px; display:none; }
   .thost.on { display:block; }
   .thost .xterm { height:100%; }
-  .disco { position:absolute; inset:0; display:none; align-items:center; justify-content:center; cursor:pointer;
-           background:rgba(6,8,10,.72); }
+  .disco { position:absolute; inset:0; display:none; align-items:center; justify-content:center;
+           background:rgba(6,8,10,.72); z-index:6; }
   .thost.dead:not(.ended) .disco { display:flex; }
   .disco-card { padding:12px 16px; border:1px solid var(--border-3); border-radius:var(--radius-sm); background:var(--overlay); text-align:center; }
   .disco-card .t { font-weight:600; }
   .disco-card .b { color:var(--dim); font-size:12px; }
+  .disco-card .disco-go { margin-top:8px; }
   .bpane { flex:1 1 auto; min-height:0; display:none; }
   .bpane.on { display:flex; }
   /* Files: the listing beside the open file */
@@ -315,6 +321,29 @@
   .txtext { overflow-wrap:anywhere; line-height:1.5; }
   .txtext p { margin:0 0 6px; }
   .txtool { font-size:11px; color:var(--dim); overflow-wrap:anywhere; }
+  /* Transcript search (SKEIN-1722): pinned above the conversation, which scrolls on its own; at a
+     narrow width the choice and the toggle wrap under the field */
+  .txtop { flex:none; border-bottom:1px solid var(--line); }
+  .txtop .txhead { border-bottom:0; }
+  .txfind { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:0 16px 8px; }
+  .txfind input[type=search] { flex:1 1 240px; min-width:0; height:28px; padding:0 9px; border-radius:6px; border:1px solid var(--border-2);
+                               background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; }
+  .txfind input[type=search]:focus { outline:none; border-color:var(--accent); }
+  .txopts { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:12px; color:var(--text-2); }
+  .txall { display:flex; align-items:center; gap:5px; cursor:pointer; }
+  .txconv[hidden], .txresults[hidden] { display:none; }
+  .txresults { flex:1 1 auto; min-height:0; overflow:auto; padding:6px 16px 16px; display:flex; flex-direction:column; gap:4px; }
+  .txrhead { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-2); padding:2px 0 4px; }
+  .txrnote { font-size:12px; padding-bottom:4px; }
+  .txhit { display:flex; flex-direction:column; gap:3px; width:100%; max-width:860px; padding:7px 10px; border:1px solid var(--line); border-radius:6px;
+           background:transparent; color:var(--text); text-align:left; cursor:pointer; font:inherit; }
+  .txhit:hover { background:var(--elevated); }
+  .txhitwho { display:flex; flex-wrap:wrap; gap:8px; font-size:11px; font-weight:600; color:var(--text-2); }
+  .txhitwho .dim { font-weight:400; }
+  .txsnip { overflow-wrap:anywhere; font-size:12px; }
+  .txsnip mark, mark.txmark { background:rgba(125,128,242,.38); color:var(--text); border-radius:2px; }
+  .txmsg.txfound { border-color:var(--accent); }
+  .txlatest { display:flex; justify-content:center; padding:6px 0; }
   /* Rules */
   #bp-rules.on { flex-direction:column; overflow:auto; }
   .rhd { display:flex; align-items:baseline; gap:10px; padding:16px 20px 6px; }
@@ -347,7 +376,7 @@
   .sw.on { background:var(--accent-bg); border-color:var(--accent); }
   .sw.on span { left:16px; background:var(--accent); }
   .bshint { flex:1 0 100%; font-size:11px; }
-  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); }
+  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); white-space:pre-line; }
   .bssaid:empty { display:none; }
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }

@@ -263,8 +263,8 @@ pub(super) fn credential_of(slug: &str, whose: &RepoIdentity) -> Option<(WriteCr
     })
 }
 
-/// Any user PAT this fleet already holds, for the host's one GitHub call that names **no**
-/// repository — "who am I" (`prq::viewer`). A call about a repository asks [`credential_for_repo`],
+/// Any user PAT this fleet already holds, for the host's own login, which names **no** repository
+/// ([`host_token_source`]). A call about a repository asks [`credential_for_repo`],
 /// which never answers with a token filed under some other repository (SKEIN-953).
 ///
 /// The principle: **one credential the user chose, doing every job it is capable of.** A per-repo
@@ -491,10 +491,15 @@ pub fn repo_credential_id(slug: &str) -> String {
 /// words and carries the address GitHub gave when it turned the token down for an organisation's
 /// single sign-on ([`Refusal::sso_url`], SKEIN-1700): the same answer the identities page's
 /// routes give, for the repo card's "use the token … uses" and the add dialog alike.
+///
+/// The next step each refusal names is [`an_identity_with_a_token_for`]: /next's add dialog reuses a
+/// stored token by id and has no field to paste one into (SKEIN-1782), so "paste a token" there
+/// names nothing.
 pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), Refusal> {
     let Some(c) = write_credentials().into_iter().find(|c| c.id == id) else {
         return Err(format!(
-            "there is no stored token called {id:?} any more. Paste a token for {slug} instead"
+            "there is no stored token called {id:?} any more. Give {}",
+            an_identity_with_a_token_for(slug)
         )
         .into());
     };
@@ -507,8 +512,8 @@ pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), Refusal
         .flatten()
     else {
         return Err(format!(
-            "{whose} has no token stored any more, so there is nothing to share. Paste a token for \
-             {slug} instead"
+            "{whose} has no token stored any more, so there is nothing to share. Give {}",
+            an_identity_with_a_token_for(slug)
         )
         .into());
     };
@@ -516,8 +521,9 @@ pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), Refusal
         (Answer::Pushes(_), _) => Ok((token, whose)),
         (Answer::TurnedDown(said), heard) => Err(Refusal {
             why: format!(
-                "{whose} cannot push to {slug}: {said}. Nothing was saved. Paste a new token for \
-                 {slug} instead, or add {slug} to that token's repositories on GitHub and try again"
+                "{whose} cannot push to {slug}: {said}. Nothing was saved. Add {slug} to that \
+                 token's repositories on GitHub, or give {}",
+                an_identity_with_a_token_for(slug)
             ),
             sso_url: heard.sso_url.unwrap_or_default(),
         }),
@@ -526,6 +532,16 @@ pub fn shareable_token(id: &str, slug: &str) -> Result<(Secret, String), Refusal
         )
         .into()),
     }
+}
+
+/// The next step a refused share names, after "Give": where a token for `slug` is entered, and
+/// back to Add. The words of the add's own clone refusal (`git_refusal` in src/repos/fleetgit.rs,
+/// SKEIN-1768).
+fn an_identity_with_a_token_for(slug: &str) -> String {
+    format!(
+        "one of your identities a fine-grained token that covers {slug}, with Contents read and \
+         write, under Settings → GitHub identities, and press Add again"
+    )
 }
 
 /// Add `slug` to the coverage of stored credential `id` and mark it shared — the save half of a
@@ -1649,7 +1665,8 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
                         ok: false,
                         detail: format!(
                             "{source} cannot write {slug} — expired, revoked, or scoped to another \
-                             repository. Store a new one under Settings → GitHub & keys{fallback}"
+                             repository. Press Replace token on it under Settings → GitHub \
+                             identities{fallback}"
                         ),
                     },
                     Err(e) => ProbeResult {
@@ -1732,12 +1749,8 @@ pub fn set_read_pat(token: &str) -> Result<(), String> {
 ///
 /// **Which order depends on the question** (the owner's decision of 2026-09-27, SKEIN-953). A call
 /// about one repository asks [`credential_for_repo`], which puts that repository's own stored token
-/// first; the one call that is about nobody's repository — "who am I", `prq::viewer` — asks
-/// `prq`'s host credential, which has no repository to prefer.
-///
-/// Here rather than in `prq` because both of skein's GitHub paths need it: `prq`'s API calls and
-/// `repos`' fleet-side git (`repos::fleet_git`), and `repos` may reach `gitgate` but not `prq`
-/// (`docs/modules.toml`). `prq` re-exports it, so its callers spell it as they always have.
+/// first; the host's own login, which is about nobody's repository, is [`host_token_source`]'s,
+/// which has no repository to prefer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GhToken {
     /// `$GH_TOKEN` / `$GITHUB_TOKEN`.
@@ -1825,8 +1838,8 @@ static GH_CLI: std::sync::Mutex<Option<Option<Secret>>> = std::sync::Mutex::new(
 /// the badge poll — would turn a host with no credential from slow to unusable. So `gh` is asked
 /// once per process, and a host given a `gh` login after startup needs a restart. The routes the
 /// cockpit sends a person to — Settings, which writes the files [`credential_for`] and [`read_pat`]
-/// read — do not. A login GitHub refuses with a 401 is asked for again, once, by `prq::viewer`
-/// (SKEIN-1281), so a `gh` token rotated on the host is picked up without one.
+/// read — do not. The one road that asked again after a 401 (SKEIN-1281) was the review queue's
+/// "who am I", which went with the queue (SKEIN-1735).
 pub fn gh_login() -> Option<Secret> {
     let mut asked = match GH_CLI.lock() {
         Ok(asked) => asked,
@@ -1855,7 +1868,7 @@ pub fn forget_gh_login() {
 
 /// Bumped whenever a credential skein holds is stored, replaced or forgotten here, so an answer
 /// remembered from GitHub about "whichever token was in use" can tell it is about a token that may
-/// be gone (SKEIN-1280: `prq::viewer`). A count rather than the token itself, so nothing holding
+/// be gone (SKEIN-1280). A count rather than the token itself, so nothing holding
 /// the memo ever holds a credential.
 static CREDENTIALS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1879,10 +1892,9 @@ pub fn credentials_generation() -> u64 {
 /// 4. The host's `gh` login.
 /// 5. Nothing.
 ///
-/// Every GitHub API call skein makes about a repository asks this (`prq::token_for`), and so does
-/// the fleet-side git that clones and fetches mirrors (`repos::fleet_git`) — one resolver, so the
-/// queue, the verdict, the merge and the mirror of one repository cannot disagree about which
-/// token reaches it.
+/// Every GitHub API call skein makes about a repository asks this, and so does the fleet-side git
+/// that clones and fetches mirrors (`repos::fleet_git`) — one resolver, so the update check, the
+/// mirror and the page that reports them cannot disagree about which token reaches a repository.
 ///
 /// There is no "any stored token" step. That was the host token's, and it handed repository A's
 /// token to every call about repository B — a fine-grained PAT outside its scope answers 401, so
@@ -1929,7 +1941,6 @@ mod tests {
             store: String::new(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
@@ -2125,7 +2136,7 @@ mod tests {
         let why = mint_token("b/other").unwrap_err();
         assert!(why.contains("b/other"), "{why}");
         assert!(
-            why.contains("GitHub & keys"),
+            why.contains("Settings → GitHub identities"),
             "the error must say where to add a token: {why}"
         );
     }
@@ -2345,6 +2356,56 @@ mod tests {
         assert!(
             credential_for("a/two").is_none(),
             "the check saved the share by itself"
+        );
+    }
+
+    /// **A refused share names the place a token is entered, Settings → GitHub identities, and
+    /// back to Add** (SKEIN-1782): /next's add dialog reuses a stored token by id and has no field
+    /// to paste one into, so "paste a token" would name nothing. Each of the three refusals that
+    /// send the person somewhere is read whole. What fails it: any of them saying "Paste a token
+    /// for …" again, or naming a Settings page /next does not have.
+    #[test]
+    fn a_refused_share_names_settings_github_identities_and_add_never_a_paste() {
+        let (_lock, _home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let next = "one of your identities a fine-grained token that covers a/two, with Contents \
+                    read and write, under Settings → GitHub identities, and press Add again";
+
+        let gone = shareable_token("no-such-token", "a/two")
+            .expect_err("a token that is not stored was shared")
+            .why;
+        assert_eq!(
+            gone,
+            format!("there is no stored token called \"no-such-token\" any more. Give {next}")
+        );
+
+        let id = store_repo_token("a/one", "skein-test-shared").unwrap();
+        env.set(
+            "SKEIN_GITHUB_API",
+            stub_github(200, r#"{"permissions":{"push":false}}"#),
+        );
+        let turned_down = shareable_token(&id, "a/two")
+            .expect_err("a token that cannot push was offered for sharing")
+            .why;
+        assert_eq!(
+            turned_down,
+            format!(
+                "the token a/one uses cannot push to a/two: it can read a/two but not push to it. \
+                 Nothing was saved. Add a/two to that token's repositories on GitHub, or give \
+                 {next}"
+            )
+        );
+
+        std::fs::remove_file(credential_token_path(&id)).unwrap();
+        let emptied = shareable_token(&id, "a/two")
+            .expect_err("a token with no bytes stored was shared")
+            .why;
+        assert_eq!(
+            emptied,
+            format!(
+                "the token a/one uses has no token stored any more, so there is nothing to share. \
+                 Give {next}"
+            )
         );
     }
 

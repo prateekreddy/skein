@@ -248,6 +248,170 @@ await check("Rules lists the box's standing rules, with their count on the tab",
   if (!(await until(async () => (await page.locator("#rulesnote").count()) && (await text("#rulesnote")).includes("No standing rules")))) throw new Error(`the pane says ${await text("#bp-rules")}`);
 });
 
+console.log("\nRestart");
+// The two restart routes are faked: a real one ends this fixture's session. What is under test is
+// which one the page picks for a row, whether it asks first, and what it does with the terminals.
+const restarts = [];
+let restartAnswer = { ok: true };
+const browserDialogs = [];
+page.on("dialog", d => { browserDialogs.push(d.message()); d.dismiss().catch(() => {}); });
+for (const what of ["restart", "restart-agent"]) {
+  await page.route(`**/api/boxes/${BOX}/${what}`, async route => {
+    // Which terminals were still open when the request went: a whole-box restart closes both first.
+    const open = await page.evaluate(n => ({ agent: terms.has(n), shell: shells.has(n) }), BOX);
+    restarts.push({ what, body: JSON.parse(route.request().postData() || "null"), open });
+    route.fulfill(json(restartAnswer));
+  });
+}
+const rowIs = async over => {
+  rowOver = { agent: "claude", cover: "", stale: [], ...over };
+  await page.evaluate(() => loadBoxes());
+  const want = !["stale", "unknown", "failed", "starting"].includes(over.state);
+  if (!(await until(async () => (await page.locator("#boxrestartbtn").isEnabled()) === want))) throw new Error(`Restart is ${want ? "disabled" : "enabled"}: ${await text("#boxhead")}`);
+};
+const agentSockets = () => sockets.filter(q => q.startsWith("?agent=")).length;
+await check("an idle box's Restart restarts its agent alone, at once, and opens a terminal onto the new session", async () => {
+  await tab("agent").click();
+  await rowIs({ state: "idle" });
+  const before = agentSockets();
+  await page.locator("#boxrestartbtn").click();
+  if (await page.locator("#boxrestartask").count()) throw new Error("an idle box was asked about");
+  if (!(await until(async () => (await page.locator("#boxrestartsaid").count()) && (await text("#boxrestartsaid")) === "Claude restarted in alpha-main."))) throw new Error(`the header says ${await text("#boxhead")}`);
+  if (JSON.stringify(restarts.map(r => [r.what, r.body])) !== JSON.stringify([["restart-agent", { runtime: "claude" }]])) throw new Error(`sent ${JSON.stringify(restarts)}`);
+  if (!(await until(() => agentSockets() === before + 1))) throw new Error(`the agent's terminal was not opened again (${agentSockets() - before} new sockets)`);
+  if (!(await until(async () => (await screenOf("agent", BOX)).includes(AGENT_READY)))) throw new Error("the new agent terminal shows nothing");
+});
+await check("a working box asks in the page first, with Cancel focused, and Cancel and Escape send nothing", async () => {
+  restarts.length = 0;
+  await rowIs({ state: "working" });
+  await page.locator("#boxrestartbtn").click();
+  if (!(await until(async () => (await page.locator("#boxrestartask").count()) === 1))) throw new Error(`no question: ${await text("#boxhead")}`);
+  const ask = await text("#boxrestartask");
+  if (!ask.includes("Restart Claude in alpha-main?") || !ask.includes("cuts off what the agent is doing")) throw new Error(`it asks ${JSON.stringify(ask)}`);
+  if ((await page.evaluate(() => document.activeElement?.id)) !== "boxrestartno") throw new Error("Cancel does not have the focus");
+  if (!(await page.locator("#boxrestartbtn").isDisabled())) throw new Error("Restart can be pressed again while it is asking");
+  await page.locator("#boxrestartno").click();
+  if (!(await until(async () => (await page.locator("#boxrestartask").count()) === 0))) throw new Error("Cancel left the question");
+  await page.locator("#boxrestartbtn").click();
+  await until(async () => (await page.locator("#boxrestartask").count()) === 1);
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => (await page.locator("#boxrestartask").count()) === 0))) throw new Error("Escape left the question");
+  await page.waitForTimeout(300);
+  if (restarts.length) throw new Error(`a cancelled restart sent ${JSON.stringify(restarts)}`);
+  await page.locator("#boxrestartbtn").click();
+  await until(async () => (await page.locator("#boxrestartyes").count()) === 1);
+  if ((await text("#boxrestartyes")) !== "Restart") throw new Error(`the button says ${await text("#boxrestartyes")}`);
+  await page.locator("#boxrestartyes").click();
+  if (!(await until(() => restarts.length === 1))) throw new Error("the agreed restart sent nothing");
+  if (restarts[0].what !== "restart-agent") throw new Error(`sent ${JSON.stringify(restarts)}`);
+});
+await check("a box under an older cover restarts whole, says why, and closes its terminals before it asks the server", async () => {
+  restarts.length = 0;
+  await tab("shell").click();
+  await until(async () => (await screenOf("shell", BOX)).includes(SHELL_READY));
+  await tab("agent").click();
+  await rowIs({ state: "idle", cover: "older", stale: ["scope"] });
+  if (!(await page.locator("#boxrestartbtn").getAttribute("title")).includes("its GitHub access was changed")) throw new Error(`its title is ${await page.locator("#boxrestartbtn").getAttribute("title")}`);
+  await page.locator("#boxrestartbtn").click();
+  if (!(await until(async () => (await page.locator("#boxrestartask").count()) === 1))) throw new Error("a whole-box restart did not ask");
+  const ask = await text("#boxrestartask");
+  if (!ask.includes("Restart alpha-main?") || !ask.includes("started before its GitHub access was changed") || !ask.includes("stops everything running in it")) throw new Error(`it asks ${JSON.stringify(ask)}`);
+  if ((await text("#boxrestartyes")) !== "Restart box") throw new Error(`the button says ${await text("#boxrestartyes")}`);
+  const before = agentSockets();
+  await page.locator("#boxrestartyes").click();
+  if (!(await until(() => restarts.length === 1))) throw new Error("nothing was sent");
+  if (JSON.stringify(restarts.map(r => [r.what, r.body, r.open])) !== JSON.stringify([["restart", null, { agent: false, shell: false }]])) throw new Error(`sent ${JSON.stringify(restarts)}`);
+  if (!(await until(async () => (await page.locator("#boxrestartsaid").count()) && (await text("#boxrestartsaid")) === "alpha-main restarted."))) throw new Error(`the header says ${await text("#boxhead")}`);
+  if (!(await until(() => agentSockets() === before + 1))) throw new Error("the agent's terminal did not come back");
+});
+await check("a refused restart says the server's reason, and a stopped box has nothing to restart", async () => {
+  restarts.length = 0;
+  restartAnswer = { ok: false, error: "the box would not stop" };
+  await rowIs({ state: "idle" });
+  await page.locator("#boxrestartbtn").click();
+  if (!(await until(async () => (await page.locator("#boxrestartsaid.bad").count()) && (await text("#boxrestartsaid")) === "Claude not restarted in alpha-main: the box would not stop"))) throw new Error(`the header says ${await text("#boxhead")}`);
+  restartAnswer = { ok: true };
+  await rowIs({ state: "stale" });
+  if (browserDialogs.length) throw new Error(`a browser dialog was used: ${JSON.stringify(browserDialogs)}`);
+  rowOver = null;
+  await page.evaluate(() => loadBoxes());
+});
+
+console.log("\nAttach");
+// The upload is faked, answering as `upload.rs` does; tests/ui/attach.mjs drives the real one into a
+// real box. What is under test here is that each of the three ways in reaches the upload and the
+// path reaches the agent's terminal.
+const uploads = [];
+await page.route(`**/api/boxes/${BOX}/upload`, route => {
+  const h = route.request().headers();
+  const name = decodeURIComponent(h["x-skein-name"] || "");
+  uploads.push({ name, type: h["content-type"], size: (route.request().postDataBuffer() || Buffer.alloc(0)).length });
+  route.fulfill(json({ ok: true, path: `/tmp/skein-drop-${h["x-skein-drop"]}/${name}`, ms: { chose: 0, body: 1, verdict: 0, total: 1 } }));
+});
+const attachSays = async (pathEnd) => until(async () => {
+  const el = page.locator("#boxattach");
+  return (await el.count()) && (await el.innerText()).startsWith("attached → /tmp/skein-drop-") && (await el.innerText()).includes(pathEnd);
+});
+await check("Attach picks a file, uploads it, and types its in-box path into the Agent, even from another tab", async () => {
+  await tab("files").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.locator("#boxattachbtn").click();
+  await (await chooser).setFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.alloc(64, 7) });
+  if (!(await until(() => uploads.length === 1))) throw new Error("nothing was uploaded");
+  if (JSON.stringify(uploads[0]) !== JSON.stringify({ name: "shot.png", type: "image/png", size: 64 })) throw new Error(`uploaded ${JSON.stringify(uploads)}`);
+  if ((await tab("agent").getAttribute("aria-selected")) !== "true") throw new Error("the Agent tab was not opened for the handover");
+  if (!(await until(async () => /\/tmp\/skein-drop-\S+\/shot\.png/.test((await screenOf("agent", BOX)).replace(/\n/g, ""))))) throw new Error(`the agent shows ${JSON.stringify(await screenOf("agent", BOX))}`);
+  if (!(await attachSays("/shot.png"))) throw new Error(`the page says ${JSON.stringify(await page.locator("#boxattach").innerText().catch(() => ""))}`);
+});
+await check("a pasted file is attached, and pasted text still goes to the terminal as text", async () => {
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(8)], "pasted.png", { type: "image/png" }));
+    document.querySelector("#place-box .thost.on textarea").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  if (!(await until(() => uploads.length === 2))) throw new Error("the pasted file was not uploaded");
+  if (uploads[1].name !== "pasted.png") throw new Error(`uploaded ${JSON.stringify(uploads)}`);
+  if (!(await until(async () => /\/tmp\/skein-drop-\S+\/pasted\.png/.test((await screenOf("agent", BOX)).replace(/\n/g, ""))))) throw new Error("the pasted file's path did not reach the agent");
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "plain-words-pasted");
+    document.querySelector("#place-box .thost.on textarea").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  if (!(await until(async () => (await screenOf("agent", BOX)).replace(/\n/g, "").includes("plain-words-pasted")))) throw new Error("pasted text did not reach the terminal");
+  if (uploads.length !== 2) throw new Error(`pasted text was uploaded: ${JSON.stringify(uploads)}`);
+});
+const dropOn = (sel, name) => page.evaluate(([sel, name]) => {
+  const dt = new DataTransfer();
+  dt.items.add(new File(["dropped"], name, { type: "text/plain" }));
+  const el = document.querySelector(sel);
+  // Whether the DROP's default was left to the browser: each of the three must be taken, and the
+  // first two being taken says nothing of the third.
+  let kept = true;
+  for (const type of ["dragenter", "dragover", "drop"]) kept = el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+  return kept;
+}, [sel, name]);
+await check("a file dropped on the box is attached, and the browser is never left to open it", async () => {
+  const kept = await dropOn("#terms", "dropped.txt");
+  if (kept) throw new Error("the drop was left to the browser, which would navigate to the file");
+  if (!(await until(() => uploads.length === 3))) throw new Error("the dropped file was not uploaded");
+  if (!(await until(async () => /\/tmp\/skein-drop-\S+\/dropped\.txt/.test((await screenOf("agent", BOX)).replace(/\n/g, ""))))) throw new Error("the dropped file's path did not reach the agent");
+});
+await check("a drop on a box's row in the rail attaches to that box, and a drop with no box says so", async () => {
+  await page.evaluate(() => go("inbox"));
+  await dropOn("#inboxlist", "nowhere.txt");
+  if (!(await until(async () => (await page.locator("#notices .ntext").count()) === 1))) throw new Error("a drop with no box said nothing");
+  if (!(await text("#notices .ntext")).startsWith("Open a box first")) throw new Error(`it says ${await text("#notices .ntext")}`);
+  await page.evaluate(() => { notices.length = 0; renderNotices(); });
+  if (uploads.length !== 3) throw new Error(`a drop with no box uploaded: ${JSON.stringify(uploads)}`);
+  await dropOn(`#railbody [data-box="${BOX}"]`, "onrow.txt");
+  if (!(await until(() => uploads.length === 4))) throw new Error("the drop on the row was not uploaded");
+  if (uploads[3].name !== "onrow.txt") throw new Error(`uploaded ${JSON.stringify(uploads)}`);
+  if (!(await until(async () => (await page.evaluate(() => NX.place === "box" && NX.box)) === BOX))) throw new Error("the box was not opened");
+  if (!(await until(async () => /\/tmp\/skein-drop-\S+\/onrow\.txt/.test((await screenOf("agent", BOX)).replace(/\n/g, ""))))) throw new Error("the path did not reach the agent");
+  // The checks below begin on the Rules tab, where the ones above found the box.
+  await tab("rules").click();
+});
+
 console.log("\nSettings");
 await check("the settings open beside the tab, each saying when it takes effect", async () => {
   await page.locator("#boxsetbtn").click();

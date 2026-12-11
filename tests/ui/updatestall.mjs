@@ -1,15 +1,20 @@
-// Settings -> Update when a run has stopped making progress, and the Cancel it offers (SKEIN-1037).
+// Settings → Update on /next when a run has stopped making progress, and the Cancel it offers
+// (SKEIN-1037, carried to /next by SKEIN-1724).
 //
 // **Why a browser suite and not only the unit tests in `src/update.rs`.** Those hold the two halves
 // the server owns — `stalled` from the log's mtime, and a cancel that stops exactly one tmux
 // session. What a person sees is the wiring between them: a poll that has to carry `stalled` into
 // a notice, a button that has to hand back the run's name, and a pane that has to come out of
-// "updating…" afterwards and say what to do next. Every one of those is a fetch, a timer and a
+// "Updating…" afterwards and say what to do next. Every one of those is a fetch, a timer and a
 // DOM node, which is what this tier exists to see.
 //
 // The run is real enough to be stopped: a tmux session called `skein-update` on a socket of this
 // fixture's own (`TMUX_TMPDIR`), holding a process in the place a hung `git fetch` would be, and
 // beside it a session whose name merely begins the same, which Cancel must not touch.
+//
+// On /next (SKEIN-1724), each planted alone, the page rebuilt and the suite run: `UPD.quiet` held
+// at 0 in the tail fails "a log nobody has written to for ten minutes raises the no-progress
+// notice"; Cancel sending `run: ""` fails "the run's session is gone after Cancel".
 //
 //   node tests/ui/updatestall.mjs
 import { chromium } from "playwright";
@@ -114,48 +119,49 @@ const until = async (f, ms = 8000) => {
 };
 
 try {
-  // --- a run that is writing is just "updating…" ---------------------------------------------------
+  // --- a run that is writing is just "Updating…" ---------------------------------------------------
   //
   // **What would make this fail:** a threshold under a minute, or a pane that raised the notice on
   // its own clock rather than the server's `stalled`. The log was written a minute ago.
   age(60);
-  await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(1200);
-  await page.evaluate(() => openSettings("update"));
-  await until(async () => (await textOf("#upd-go")) === "updating…");
-  value("a run that is going shows the disabled \"updating…\" button",
-    [await textOf("#upd-go"), await page.$eval("#upd-go", b => b.disabled).catch(() => null)],
-    ["updating…", true]);
+  await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => typeof go === "function" && typeof showUpdate === "function");
+  await page.evaluate(() => go("settings"));
+  await page.click('.setnav [data-setting="update"]');
+  await until(async () => (await textOf("#updgo")) === "Updating…");
+  value("a run that is going shows the disabled \"Updating…\" button",
+    [await textOf("#updgo"), await page.$eval("#updgo", b => b.disabled).catch(() => null)],
+    ["Updating…", true]);
   await page.waitForTimeout(2000);
-  value("and a log written a minute ago does not read as no progress", await shown("#upd-stall"), false);
+  value("and a log written a minute ago does not read as no progress", await shown("#updstall"), false);
 
   // --- the log goes quiet: the pane says so, shows where it got to, and offers Cancel -----------------
   //
-  // **What would make these fail:** the tail not carrying `stalled` into `updateQuiet` (the notice
+  // **What would make these fail:** the tail not carrying `stalled` into `UPD.quiet` (`updQuiet`) (the notice
   // never appears); the server measuring something other than the log's mtime (it never goes
   // stalled, since nothing is written); the notice drawn somewhere a CSS rule hides it.
   age(10 * 60);
-  const appeared = await until(() => shown("#upd-stall"));
+  const appeared = await until(() => shown("#updstall"));
   value("a log nobody has written to for ten minutes raises the no-progress notice", appeared, true);
-  const said = await textOf("#upd-stall .upd-stall-line");
+  const said = await textOf("#updstallline");
   await check("which says how long, in minutes", () => {
     if (!/^No progress: nothing has been written to the update log for 1[01] minutes\.$/.test(said)) {
       throw new Error(`the notice said ${JSON.stringify(said)}`);
     }
   });
   value("the log is on screen with its last line in it",
-    [await shown("#upd-log"), (await textOf("#upd-log")).endsWith(LAST_LINE)], [true, true]);
+    [await shown("#updlog"), (await textOf("#updlog")).endsWith(LAST_LINE)], [true, true]);
   value("the log is scrolled to its end, where the notice points",
-    await page.$eval("#upd-log", e => e.scrollTop + e.clientHeight >= e.scrollHeight - 2).catch(() => null), true);
+    await page.$eval("#updlog", e => e.scrollTop + e.clientHeight >= e.scrollHeight - 2).catch(() => null), true);
   value("and Cancel is offered, on screen",
-    [await shown("#upd-cancel"), await textOf("#upd-cancel")], [true, "Cancel update"]);
+    [await shown("#updcancel"), await textOf("#updcancel")], [true, "Cancel update"]);
 
   // --- Cancel stops that run and nothing else, and the pane says what to do next ---------------------
   //
   // **What would make these fail:** the press not naming the run (`update::cancel` refuses it and
   // the session lives — the first check); a cancel that did not write the marker (the pane stays on
-  // "updating…" — the pane checks); a kill by pattern rather than by exact session (the decoy dies).
-  await page.click("#upd-cancel");
+  // "Updating…" — the pane checks); a kill by pattern rather than by exact session (the decoy dies).
+  await page.click("#updcancel");
   value("the run's session is gone after Cancel",
     await until(() => !tmux("has-session", "-t", "=skein-update") && !alive(runPid)), true);
   value("the session whose name only begins the same is still running",
@@ -169,15 +175,15 @@ try {
   value("the run is recorded as cancelled, not as a failure",
     fs.existsSync(marker) && fs.readFileSync(marker, "utf8"),
     "cancelled");
-  const ended = await until(async () => await shown("#upd-ended"));
-  value("the pane says it was cancelled and what to do next", [ended, await textOf("#upd-ended")],
+  const ended = await until(async () => await shown("#updended"));
+  value("the pane says it was cancelled and what to do next", [ended, await textOf("#updended")],
     [true, "You cancelled the update. The log below shows where it stopped; press Update skein to try again."]);
-  value("the no-progress notice is gone", await shown("#upd-stall"), false);
+  value("the no-progress notice is gone", await shown("#updstall"), false);
   value("and Update skein can be pressed again",
-    [await textOf("#upd-go"), await page.$eval("#upd-go", b => b.disabled).catch(() => null)],
+    [await textOf("#updgo"), await page.$eval("#updgo", b => b.disabled).catch(() => null)],
     ["Update skein", false]);
   await check("the log keeps what the run said and ends with the cancel", async () => {
-    const text = await textOf("#upd-log");
+    const text = await textOf("#updlog");
     if (!text.includes(LAST_LINE) || !text.includes("skein: you cancelled this update from the Update pane.")) {
       throw new Error(`the log shows ${JSON.stringify(text.slice(-300))}`);
     }

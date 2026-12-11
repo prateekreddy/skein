@@ -67,6 +67,42 @@ pub(super) async fn api_fleet_owner() -> Json<serde_json::Value> {
     })
 }
 
+/// What this machine is called (SKEIN-1714): the name the person gave it at first run or on Fleet,
+/// and the sandbox's hostname, which another machine is shown until there is one.
+pub(super) async fn api_machine() -> Json<skein::fence::Machine> {
+    Json(fence::machine_here())
+}
+
+#[derive(Deserialize)]
+pub(super) struct NameMachine {
+    name: String,
+}
+
+/// Name this machine, and claim the volume again under that name when this fleet owns it, so a
+/// take-over page on another machine names this one as the person does.
+pub(super) async fn api_name_machine(Json(asked): Json<NameMachine>) -> Response {
+    let home = skein::config::skein_home();
+    let out = tokio::task::spawn_blocking(move || fence::name_machine(&home, &asked.name)).await;
+    match out {
+        Ok(Ok(owner)) => Json(serde_json::json!({
+            "ok": true,
+            "machine": fence::machine_here(),
+            "owner": owner,
+        }))
+        .into_response(),
+        Ok(Err(why)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": why })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 /// The owner the page was shown. A take-over from anyone else is refused.
 #[derive(Deserialize)]
 pub(super) struct TakeOver {

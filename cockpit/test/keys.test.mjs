@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { ACTIONS, boundKeys, keySheet, platformKeys, shortcutFor, tabShortcutFor } from "../src/keys.mjs";
+import { readFileSync } from "node:fs";
+import { ACTIONS, NEXT_INBOX_KEYS, boundKeys, keySheet, nextKeySheet, nextShortcutFor, platformKeys, shortcutFor, tabShortcutFor } from "../src/keys.mjs";
+import { inboxKeyFor } from "../src/inbox.mjs";
 
 const key = (k, extra = {}) => ({ key: k, ...extra });
 
@@ -286,4 +288,96 @@ test("⌘F and Ctrl+F search the open box's transcript, and only with a box open
     assert.equal(shortcutFor(key("f", { ...mod, shiftKey: true }), { boxOpen: true }), null);
   }
   assert.equal(shortcutFor(key("f"), { boxOpen: true }), null, "a bare f is a letter");
+});
+
+// ---- /next's key sheet (SKEIN-1727) ----
+
+// What /next's dispatcher acts on, read out of the page part itself: the keys of `NX_KEY_ACTS` in
+// src/web/next/boot.js. Read rather than copied, so the sheet below is held to the page.
+const nextActs = () => {
+  const boot = readFileSync(new URL("../../src/web/next/boot.js", import.meta.url), "utf8");
+  const m = /^const NX_KEY_ACTS = \{\n([\s\S]*?)\n\};$/m.exec(boot);
+  assert.ok(m, "boot.js has no NX_KEY_ACTS table");
+  const acts = [...m[1].matchAll(/(?:^|[\s,])"?([a-z][a-z0-9-]*)"?: \(\) =>/g)].map(x => x[1]);
+  assert.ok(acts.length >= 10, `read only ${acts.length} actions out of NX_KEY_ACTS`);
+  return acts;
+};
+const sheetKeys = sheet => sheet.flatMap(s => s.items.flatMap(([keys]) => keys));
+
+// Fails on: a row listed whatever `acts` says (the board's j/k, `d`, the review queue, or ⌥⇧[ which
+// /next does not bind), or a row for an action /next does act on left out.
+test("/next's sheet lists a key exactly when the page acts on it", () => {
+  const acts = nextActs();
+  for (const a of ["palette", "new-box", "filter", "keys", "close-dialog", "tab-1", "tab-next", "tab-previous"]) {
+    assert.ok(acts.includes(a), `boot.js does not act on ${a}`);
+  }
+  const listed = sheetKeys(nextKeySheet(true, acts));
+  for (const k of ["⌘K", "⌘N", "n", "/", "?", "esc", "⌥1", "⌥[", "⌥]"]) assert.ok(listed.includes(k), `${k} is not listed`);
+  // Bound by the tables for the current cockpit, and not acted on by /next.
+  for (const k of ["⌥⇧[", "⌥⇧]", "d", "l", "L", "o", "]", "}", "g"]) assert.ok(!listed.includes(k), `${k} is listed and /next ignores it`);
+  if (!acts.includes("tx-search")) assert.ok(!listed.includes("⌘F"), "⌘F is listed and /next does not act on it");
+  // And an action the page drops goes from the sheet with it.
+  const without = sheetKeys(nextKeySheet(true, acts.filter(a => a !== "new-box" && a !== "tab-1")));
+  assert.ok(!without.includes("⌘N"), "⌘N stays listed when the page no longer acts on it");
+  assert.ok(!without.includes("n"), "n stays listed when the page no longer acts on it");
+  assert.ok(!without.includes("⌥1"), "⌥1…⌥9 stays listed when the page no longer acts on it");
+  // Every key the sheet says opens or does something global is one `shortcutFor` returns that action for.
+  for (const [k, ev] of [["⌘N", { key: "n", metaKey: true }], ["n", { key: "n" }], ["⌘K", { key: "k", metaKey: true }], ["/", { key: "/" }], ["?", { key: "?" }]]) {
+    assert.ok(acts.includes(nextShortcutFor(ev, {})), `${k} does not reach an action /next acts on`);
+  }
+});
+
+// SKEIN-1759. ⌘N reaches a page only in an installed-app window or full screen, so /next gives new
+// box a plain `n` too. Fails on: `n` not bound, `n` taken from a terminal, a field or an open
+// palette (the typing guard), `n` with a modifier taken (⌥N is a character on a Mac, ⌃N is the
+// terminal's), or the current cockpit's `shortcutFor` answering `n` (its sheet would then list a
+// key its page ignores).
+test("/next's n is new box, and only when nobody is typing", () => {
+  assert.equal(nextShortcutFor(key("n"), {}), "new-box");
+  assert.equal(nextShortcutFor(key("n"), { boxOpen: true }), "new-box");
+  assert.equal(nextShortcutFor(key("n"), { inTerm: true }), null);
+  assert.equal(nextShortcutFor(key("n"), { inField: true }), null);
+  assert.equal(nextShortcutFor(key("n"), { dialogOpen: true }), null);
+  for (const mod of ["altKey", "ctrlKey", "metaKey"]) {
+    const want = mod === "altKey" ? null : "new-box";   // ⌘N / Ctrl+N are the chord, decided before the guard
+    assert.equal(nextShortcutFor(key("n", { [mod]: true }), {}), want, `n with ${mod}`);
+  }
+  assert.equal(nextShortcutFor(key("N", { shiftKey: true }), {}), null);
+  assert.equal(shortcutFor(key("n"), {}), null);
+  // Everything else is still shortcutFor's answer.
+  assert.equal(nextShortcutFor(key("k", { metaKey: true }), { inTerm: true }), "palette");
+  assert.equal(nextShortcutFor(key("/"), {}), "filter");
+  assert.equal(nextShortcutFor(key("/"), { inTerm: true }), null);
+  assert.ok(ACTIONS.includes("new-box"));
+  // The sheet says where the chord works, since in an ordinary tab it does not.
+  const chord = nextKeySheet(true, ["new-box"])[0].items.find(([k]) => k.includes("⌘N"));
+  assert.match(chord[1], /installed app or full screen/);
+});
+
+// The Inbox's rows are written in keys.mjs because it cannot import inbox.mjs. Fails on: a row
+// naming a key `inboxKeyFor` ignores, or `inboxKeyFor` binding a key (here `r`, or the digits) the
+// sheet leaves out.
+test("/next's Inbox rows are the keys inboxKeyFor answers", () => {
+  const printed = { "↓": "ArrowDown", "↑": "ArrowUp", "↵": "Enter", esc: "Escape" };
+  const listed = NEXT_INBOX_KEYS.flatMap(([keys]) => keys).filter(k => k !== "…");
+  for (const k of listed) {
+    const ctx = k === "esc" ? { inField: true } : {};
+    assert.ok(inboxKeyFor({ key: printed[k] || k }, ctx), `${k} is listed for the Inbox and inboxKeyFor ignores it`);
+  }
+  const probe = ["j", "k", "r", "Enter", "ArrowDown", "ArrowUp", "Escape", ..."123456789", ..."abcdefghilmnopqstuvwxyz", "?", "/"];
+  const back = Object.fromEntries(Object.entries(printed).map(([a, b]) => [b, a]));
+  for (const key of probe) {
+    if (!inboxKeyFor({ key }, { inField: key === "Escape" })) continue;
+    const shown = back[key] || key;
+    const digit = /^[1-9]$/.test(key);
+    assert.ok(digit ? listed.includes("1") && listed.includes("9") : listed.includes(shown), `inboxKeyFor binds ${shown} and the sheet does not list it`);
+  }
+  assert.ok(nextKeySheet(true, []).some(s => s.sec === "Inbox"), "the Inbox section is missing");
+});
+
+// Fails on: the paste row printed as ⌘V off a Mac, or any row dropped from the terminal section.
+test("/next's terminal rows name each keyboard's own chord", () => {
+  const rows = mac => nextKeySheet(mac, []).find(s => s.sec === "In a box's terminal").items.map(([k]) => k.map(x => platformKeys(x, mac)).join(" "));
+  assert.deepEqual(rows(true), ["⇧↵", "⌃C", "⌘V file"]);
+  assert.deepEqual(rows(false), ["Shift+↵", "Ctrl+C", "Ctrl+Shift+V file"]);
 });

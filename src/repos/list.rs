@@ -165,6 +165,43 @@ pub fn update_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> Result<T, String>) -> R
     })
 }
 
+/// Why this machine cannot be set to hold no repos: the repos it holds, by id, and the sentence
+/// that says so and offers moving or removing them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StillHolding {
+    pub repos: Vec<String>,
+    pub said: String,
+}
+
+/// Run `f`, which turns **Holds repos and boxes** off, only while this machine holds no repo, and
+/// with the repo list's lock held until it returns.
+///
+/// The lock is what makes the refusal true rather than likely. Every add records its repo under
+/// this lock and asks `config::holds_refusal` inside it, so an add either lands before this reads
+/// the list (and is named here) or reads the switch after `f` wrote it (and is refused). Lock
+/// order is repo list, then settings; nothing takes them the other way round.
+///
+/// An archived repo is still held: its files and boxes are on this machine.
+pub fn unless_holding<T>(
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<Result<T, String>, StillHolding> {
+    let mut held: Option<StillHolding> = None;
+    let out = crate::util::with_lock(&repos_lock(), || {
+        let repos = read_repos_or_why().map_err(unreadable_refusal)?;
+        if !repos.is_empty() {
+            let ids: Vec<String> = repos.iter().map(|r| r.id.clone()).collect();
+            let said = crate::config::still_holding_said(&ids);
+            held = Some(StillHolding { repos: ids, said });
+            return Err(String::new());
+        }
+        f()
+    });
+    match held {
+        Some(still) => Err(still),
+        None => Ok(out),
+    }
+}
+
 /// Record that a repository was renamed on GitHub, rewriting the name wherever skein spells it.
 ///
 /// A repository NAME is not an identifier, and skein stored one as if it were. Everything downstream
@@ -235,12 +272,16 @@ fn repoint_mirror(id: &str) -> Result<(), String> {
 /// Validation happens before anything is written: a half-applied update across two fields is worse
 /// than a refusal. A mistyped Plane project is refused rather than stored, because it would
 /// otherwise surface as a token that authenticates and then 403s on the agent's first write.
+///
+/// **A change of `sync_connection` retires the tokens its boxes hold from the old one**
+/// (SKEIN-1753), before the change is written: a box that follows its repo and was wired at the old
+/// connection held a token that could still claim work there, and nothing revoked it. What became
+/// of them is the second half of the answer ([`crate::tracking::retire_tokens_for_repo_change`]).
 pub fn set_repo_settings(
     id: &str,
     plane_project: Option<&str>,
     sync_connection: Option<&str>,
-    review_queue: Option<bool>,
-) -> Result<Repo, String> {
+) -> Result<(Repo, crate::tracking::TokensRetired), String> {
     if let Some(project) = plane_project.map(str::trim) {
         if !project.is_empty() && plane_project_id(project).is_none() {
             return Err(
@@ -255,7 +296,18 @@ pub fn set_repo_settings(
             return Err(format!("no work-tracking connection called {conn:?}"));
         }
     }
-    update_repos(|repos| {
+    let mut retired = crate::tracking::TokensRetired::default();
+    if let Some(conn) = sync_connection.map(str::trim) {
+        let before = load_repos()
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("no repo with id {id:?}"))?
+            .sync_connection;
+        if before.trim() != conn {
+            retired = crate::tracking::retire_tokens_for_repo_change(id, conn)?;
+        }
+    }
+    let repo = update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
@@ -265,12 +317,14 @@ pub fn set_repo_settings(
         }
         if let Some(v) = sync_connection {
             repo.sync_connection = v.trim().to_string();
-        }
-        if let Some(v) = review_queue {
-            repo.review_queue = v;
+            // A connection chosen answers the offer a repo moved here kept (`Repo::tracker_gateway`).
+            if !repo.sync_connection.is_empty() {
+                repo.tracker_gateway.clear();
+            }
         }
         Ok(repo.clone())
-    })
+    })?;
+    Ok((repo, retired))
 }
 
 /// Set the branch a new box of this repo starts from ([`Repo::base_branch`]). Empty clears it,
@@ -1029,7 +1083,6 @@ mod tests {
                                 store: String::new(),
                                 plane_project: String::new(),
                                 sync_connection: String::new(),
-                                review_queue: true,
                                 ..Default::default()
                             });
                             Ok(())
@@ -1063,11 +1116,10 @@ mod tests {
             store: dir.join("store").to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
-        assert!(set_repo_settings("web", Some("the backlog one"), None, None).is_err());
+        assert!(set_repo_settings("web", Some("the backlog one"), None).is_err());
         assert_eq!(
             load_repos()[0].plane_project,
             "",
@@ -1076,10 +1128,41 @@ mod tests {
         // The URL is kept verbatim — the uuid is derived, so a board link stays possible.
         let url =
             "https://plane.example.net/acme/projects/1e2a3b4c-5d6e-4f70-8912-abcdefabcdef/issues";
-        set_repo_settings("web", Some(url), None, None).unwrap();
+        set_repo_settings("web", Some(url), None).unwrap();
         assert_eq!(load_repos()[0].plane_project, url);
-        set_repo_settings("web", Some(""), None, None).unwrap();
+        set_repo_settings("web", Some(""), None).unwrap();
         assert_eq!(load_repos()[0].plane_project, "", "empty clears it");
+    }
+
+    /// **Choosing a connection for a repo moved here answers the offer its page made**
+    /// (SKEIN-1751, `Repo::tracker_gateway`): the gateway kept from the machine it left goes once
+    /// a connection is chosen, and stays while the repo is set to none or only its project changes.
+    /// What fails it: [`set_repo_settings`] leaving the gateway behind, so the page goes on
+    /// offering a connection the repo already has, or clearing it on any save.
+    #[test]
+    fn a_connection_chosen_answers_a_moved_repos_offer() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        env.set("SKEIN_LS_CMD", "false");
+        crate::tracking::upsert_connection(Some("ours"), "ours", "https://plane.example", None)
+            .unwrap();
+        save_repos(&[Repo {
+            id: "web".into(),
+            store: dir.join("store").to_string_lossy().into_owned(),
+            tracker_gateway: "https://elsewhere.example".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        set_repo_settings("web", None, Some(""), None).unwrap();
+        assert_eq!(load_repos()[0].tracker_gateway, "https://elsewhere.example");
+        let (repo, _) = set_repo_settings("web", None, Some("ours"), None).unwrap();
+        assert_eq!(
+            (repo.sync_connection.as_str(), repo.tracker_gateway.as_str()),
+            ("ours", "")
+        );
+        assert_eq!(load_repos()[0].tracker_gateway, "");
     }
 
     /// **An unreadable `repos.json` is not an empty one, and a write must not turn it into one.**

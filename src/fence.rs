@@ -20,6 +20,10 @@ use std::path::{Path, PathBuf};
 const OWNER_FILE: &str = "fleet-owner";
 const CLAIMS_DIR: &str = "fleet-owner.d";
 const FLEET_ID_FILE: &str = "fleet-id";
+/// Beside `fleet-id`: the name the person gave this machine at first run (SKEIN-1714).
+const MACHINE_FILE: &str = "machine-name";
+/// The longest machine name kept: a hostname's label limit, which is longer than any Mac's name.
+const MACHINE_NAME_MAX: usize = 63;
 /// Written by `bootstrap.sh` in receive mode. While it is here this fleet never adopts a volume.
 const RECEIVE_MARKER: &str = "receive-mode";
 /// How `skein fleet-owner check` reports a fence, so `bootstrap.sh` can tell it from anything else.
@@ -247,8 +251,19 @@ fn ensure_fleet_id(dot: &Path) -> Result<String, String> {
     }
 }
 
-/// A label for the owner record. Identity is the fleet id; this is what a person reads.
-fn this_machine() -> String {
+/// A label for the owner record. Identity is the fleet id; this is what a person reads, and the
+/// name the take-over page and the two switches' refusals call this machine by.
+///
+/// The name the person gave this machine when there is one. The sandbox's hostname otherwise,
+/// which is the sandbox's own name and not the Mac's: the Mac's is not visible from in here.
+pub fn machine_name() -> String {
+    fleet_dir()
+        .and_then(|dot| named_machine(&dot))
+        .unwrap_or_else(sandbox_hostname)
+}
+
+/// The sandbox's hostname, kept to what an owner record can hold.
+fn sandbox_hostname() -> String {
     let name: String = fs::read_to_string("/proc/sys/kernel/hostname")
         .unwrap_or_default()
         .trim()
@@ -260,6 +275,85 @@ fn this_machine() -> String {
     } else {
         name
     }
+}
+
+fn named_machine(dot: &Path) -> Option<String> {
+    let text = fs::read_to_string(dot.join(MACHINE_FILE)).ok()?;
+    let name = text.trim();
+    machine_name_problem(name)
+        .is_none()
+        .then(|| name.to_string())
+}
+
+/// What is wrong with `name` as this machine's name, said for the person who typed it, or `None`.
+/// The owner claim carries it between `:` separators, so it is held to the claim's own alphabet.
+pub fn machine_name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("Give this machine a name, such as mac-studio.".to_string());
+    }
+    if name.len() > MACHINE_NAME_MAX {
+        return Some(format!(
+            "A machine name is at most {MACHINE_NAME_MAX} characters."
+        ));
+    }
+    (!token_ok(name)).then(|| {
+        "Use letters, digits, '.', '-' and '_' in a machine name, with no spaces: mac-studio, not \
+         Mac Studio."
+            .to_string()
+    })
+}
+
+/// What this machine is called: the name the person gave it, if they have, and the sandbox's
+/// hostname, which is what another machine is shown until they do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Machine {
+    pub name: Option<String>,
+    pub hostname: String,
+}
+
+/// This machine's name, read without writing anything.
+pub fn machine_here() -> Machine {
+    Machine {
+        name: fleet_dir().and_then(|dot| named_machine(&dot)),
+        hostname: sandbox_hostname(),
+    }
+}
+
+/// **Name this machine** (SKEIN-1714): keep the name VM-local, beside `fleet-id`, so every claim
+/// this fleet makes from now on carries it, and when this fleet owns the volume now, claim it again
+/// under the new name, so a take-over page on another machine names this one as the person does.
+///
+/// The second claim is the next epoch, from the owner this fleet is, by the same exclusive link as
+/// any claim: a take-over racing it has one winner, and when the take-over wins the name is kept
+/// here and the volume is left to its new owner. Returns the volume's owner afterwards.
+pub fn name_machine(home: &Path, name: &str) -> Result<Option<Owner>, String> {
+    let name = name.trim();
+    if let Some(why) = machine_name_problem(name) {
+        return Err(why);
+    }
+    let dot = fleet_dir().ok_or("no fleet root is set")?;
+    fs::create_dir_all(&dot).map_err(|e| format!("mkdir {}: {e}", dot.display()))?;
+    write_atomic(
+        &dot.join(MACHINE_FILE),
+        &dot,
+        format!("{name}\n").as_bytes(),
+    )?;
+    let Standing::Owner(owner) = standing(home) else {
+        return Ok(read_owner(home).ok().flatten());
+    };
+    if owner.machine == name {
+        return Ok(Some(owner));
+    }
+    let next = Owner {
+        fleet_id: owner.fleet_id.clone(),
+        epoch: owner.epoch + 1,
+        machine: name.to_string(),
+    };
+    if claim_epoch(home, &next)? {
+        let _ = write_record(home, &next);
+        return Ok(Some(next));
+    }
+    Ok(read_owner(home).ok().flatten())
 }
 
 fn fenced(home: &Path, dot: &Path, owner: &Owner) -> String {
@@ -342,7 +436,7 @@ fn adopt_volume(home: &Path, dot: &Path) -> Result<(), String> {
             return Ok(());
         }
     };
-    match flip(home, None, &id, &this_machine()) {
+    match flip(home, None, &id, &machine_name()) {
         Ok(_) => Ok(()),
         Err(FlipError::Lost(Some(owner))) => Err(fenced(home, dot, &owner)),
         Err(FlipError::Lost(None)) => Ok(()),
@@ -390,7 +484,7 @@ pub fn claim(home: &Path, from: &str) -> Result<String, String> {
     }
     fs::create_dir_all(&dot).map_err(|e| format!("mkdir {}: {e}", dot.display()))?;
     let mine = ensure_fleet_id(&dot)?;
-    let now = flip(home, Some(&owner), &mine, &this_machine()).map_err(|e| match e {
+    let now = flip(home, Some(&owner), &mine, &machine_name()).map_err(|e| match e {
         FlipError::Lost(Some(held)) => format!(
             "fleet {} claimed the volume first, so this fleet did not",
             held.fleet_id
@@ -437,6 +531,17 @@ pub fn standing(home: &Path) -> Standing {
         Ok(Some(owner)) => Standing::Fenced(owner),
         Ok(None) => Standing::Free,
     }
+}
+
+/// This fleet's id, minting it if it has none: what a paired machine knows this one by
+/// (SKEIN-1740). The same id a take-over or an adopted volume would mint, so pairing first and
+/// adopting later agree on one.
+pub fn fleet_id_minted() -> Result<String, String> {
+    let dot = fleet_dir().ok_or_else(|| {
+        "this test has not pinned $SKEIN_FLEET_ROOT, so it has no fleet to name".to_string()
+    })?;
+    fs::create_dir_all(&dot).map_err(|e| format!("making {}: {e}", dot.display()))?;
+    ensure_fleet_id(&dot)
 }
 
 /// This fleet's id, if it has one. Never mints.
@@ -587,7 +692,7 @@ pub fn take_over(home: &Path, fleet_id: &str, epoch: u64) -> Result<Took, TakeOv
     }
     fs::create_dir_all(&dot).map_err(|e| TakeOverError::Failed(format!("{e}")))?;
     let mine = ensure_fleet_id(&dot).map_err(TakeOverError::Failed)?;
-    let now = flip(home, Some(&owner), &mine, &this_machine()).map_err(|e| match e {
+    let now = flip(home, Some(&owner), &mine, &machine_name()).map_err(|e| match e {
         FlipError::Lost(held) => TakeOverError::Stale(held),
         FlipError::Failed(why) => TakeOverError::Failed(why),
     })?;

@@ -128,16 +128,12 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 31] = [
+const BROWSER_SUITES: [&str; 33] = [
     "actfail",
-    // Adding a repo that lives only on this machine from the old page's add dialog: the same route
-    // and body as the new cockpit's, a name asked for and no token offered, and a master copy that
-    // refuses a forced push (SKEIN-1674).
-    "addlocal",
-    // Adding a private repository from the add dialog, with a pasted token and with the token
-    // another repo has: the clone uses the token chosen, a refused one is never saved, a share
-    // states its cost first and is checked for push access, and no response, page or log carries a
-    // token (SKEIN-1231).
+    // Adding a private repository from /next's add dialog with the token an identity holds, reused
+    // by id after GitHub's push check and cloned through it from a private host; the identities
+    // page asking GitHub before it stores a token; and no response, page or log carrying a token
+    // (SKEIN-1231, SKEIN-1338).
     "addtoken",
     // A box's question in the Inbox at /next: its text and its offered answers shown as plain
     // text, and each answer, typed line and dismissal reaching the box's inbox and Answered today
@@ -155,16 +151,18 @@ const BROWSER_SUITES: [&str; 31] = [
     // because the claims are a page's — a button inside a button, a press reaching the row under
     // it, a reload — and because time is Playwright's clock.
     "dismiss",
-    // What the page says when a request fails or takes a while: the server's reason for a refusal,
-    // an error that stays until it is closed, a report kept line by line, a button that cannot send
-    // twice, and a launch or a box's settings that do not take a refusal for success (SKEIN-1299,
-    // 1265, 1245, 1296, 1266). Here because each claim is what a person sees after a real click.
+    // What /next says when a request fails or takes a while: the server's reason on a Fleet
+    // setting's row and on an Inbox item, Files and a box's settings saying they are asking, an
+    // answer and Stop that cannot send twice, a refused New box that opens nothing, a box setting
+    // saved alone with its refusal or warning on its row, and a refused update in a notice that
+    // stays (SKEIN-1299, 1265, 1296, 1266). Here because each claim is what a person sees after a
+    // real click.
     "feedback",
-    // A write request answered twice from the panel: the server's refusal in the toast, and the row
-    // redrawn in its real state (SKEIN-1034).
+    // A write request answered twice from /next's Inbox: the server's own refusal said on the item,
+    // and the item redrawn at once with nothing left to press (SKEIN-1034, SKEIN-1769).
     "gitqrefused",
-    // The heavy-jobs list and the owner's Stop: a waiting job taken out of the queue and a running
-    // one killed, each wrapper saying the owner stopped it, and `/#jobs-<box>` narrowing the list
+    // The heavy jobs on /next's Fleet page and the owner's Cancel and Stop: a waiting job taken out
+    // of the real queue and a running one killed, each wrapper saying the owner stopped it
     // (SKEIN-1422). Here because the claim is a click and what the agent's wrapper then says.
     "jobs",
     // The board and a box's toolbar at a phone's, a laptop's and a desktop's width, measured as
@@ -184,7 +182,9 @@ const BROWSER_SUITES: [&str; 31] = [
     // Settings → Cost at /next: one chosen day, week, month or all time asked of `/api/usage` and
     // every figure drawn from that answer, the owner's own week, the chart and the days as the
     // picker, a late answer for an old choice not drawn, Refresh, and a failed answer said
-    // (SKEIN-1623).
+    // (SKEIN-1623); and, in a second browser against the real server's reading of the fixture's
+    // transcripts, Refresh reading again on every press, skein's own call by its call site, the
+    // age of a stored reading, and no figure before a first read (SKEIN-837, SKEIN-847).
     "next-cost",
     // A box at /next: the Agent and the Shell as two real terminals over the terminal route, Files
     // of the whole box from its own root, the Transcript's tail, the box's standing rules with
@@ -200,7 +200,10 @@ const BROWSER_SUITES: [&str; 31] = [
     // saved alone with when each applies and a restart for the boxes still on old caches, Remove
     // armed only by the typed name and refused by the real route without it, and the add dialog
     // listing an identity's repos, adding one, and carrying on after a failed clone without making
-    // the repository twice (SKEIN-1604, SKEIN-1603).
+    // the repository twice (SKEIN-1604, SKEIN-1603); and a repo that lives only on this machine
+    // added through the real route: its master copy's guards, the same name refused in the route's
+    // words, a one-time copy the server records, and two adds in a row each sent once (SKEIN-1674,
+    // SKEIN-1696).
     "next-repo",
     // Settings → GitHub identities at /next: one identity open at a time with a filter, a token's
     // repos searched and paged, a tick sent without a token and the last one refused, Replace
@@ -209,38 +212,70 @@ const BROWSER_SUITES: [&str; 31] = [
     // probe, each repo's identity, a box's access ended (SKEIN-1602), and a standing grant for a
     // pair of repos withdrawn alone (SKEIN-1702).
     "next-identities",
+    // The GitHub App set up from the identities page at /next against a fake GitHub that checks
+    // every JWT: a key that is not the App's refused with nothing kept, the right one read from its
+    // file and set up under the open identity with the key nowhere on the page, and the App's line
+    // giving its install link and noticing the install without a reload (SKEIN-1683).
+    "next-appsetup",
+    // The mailbox at /next, read only: opened from the palette, every message newest first across
+    // the store and a box's own inbox, skein's deliveries told apart from a box's unchecked claim,
+    // a recipient that is gone, nothing that sends, a new message seen without asking, a failed
+    // read said, and no reading after it closes (SKEIN-1726).
+    "next-mailbox",
+    // First run at /next: five steps ticked from the server's own readings, an identity made with
+    // who it commits as, the App put under it, and the GitHub step moving on by itself once a fake
+    // GitHub lists an installation, asked only while that step is on screen (SKEIN-1606).
+    "next-firstrun",
     // A repo's memory files at /next: only that repo's files, one opened with its history, a box's
     // change seen, an edit and a delete landing in the store's file as the owner's commits, a
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late
     // answer for another repo not drawn, and a name that leaves the directory refused (SKEIN-1648).
     "next-memories",
+    // Settings → Fleet at /next: the sandbox's measured size and the host line from the plan, each
+    // setting saved alone into the real config.json and the rest left as it was, a 0 day count kept,
+    // a refused browser limit said, Apply waiting for a save on its way, the plugin switch's own
+    // sentence, and a reload that comes back to the page (SKEIN-1729); a pairing code opened, a
+    // refused pairing, a machine listed, and Forget asked in the page, kept, then done, with the
+    // record and secret gone from disk (SKEIN-1740, SKEIN-1767).
+    "next-fleetset",
+    // Work tracking at /next: a connection added with its token through the real route and the
+    // token not left on the page, a card saved whole, a repo's connection and Plane project saved
+    // alone, Remove refused in the card while a repo chooses it, Forget asked first, and Wire up in
+    // a box's settings minting through its own route and offering the agent's restart (SKEIN-1723).
+    "next-tracking",
+    // A first run on a machine with nothing on it, at /next: the walk opens, a pasted URL is added
+    // from the add dialog with its first box started by the same press, for real, and no fleet is
+    // created or sized; the box's Agent terminal attaches and its home is the fixture's (SKEIN-627,
+    // SKEIN-1310). The walk's own steps are next-firstrun's.
     "onboarding",
     "panecover",
-    // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts
-    // nothing on the terminal's socket, the terminal's own clipboard keys are unchanged, and a click
-    // outside closes every popup but the login terminal — not a drag out of a field (SKEIN-1246).
-    // Here because the claims are a browser's: native paste from the real clipboard, focus, and
-    // which element a press and a release land on.
+    // Popups at /next with a box terminal behind them: a paste or a copy in a dialog's field or the
+    // rail filter stays in that field, the terminal's own paste and OSC 52 copy still work, each
+    // dialog closes on its backdrop and Escape while the sign-in does not, and the Inbox keeps a
+    // typed answer across a refresh (SKEIN-1246, SKEIN-1261). What /next does not do yet is said
+    // in the run, not checked (SKEIN-1773).
     "popups",
-    // What a pane does after skein REFUSES it a terminal: whether the refusal is uncovered, whether
-    // the pane says what it is waiting for, and whether it comes back with nobody clicking anything
-    // (SKEIN-702). Here rather than in the node tier because the whole claim is about pixels — it
+    // What a pane on /next does after skein REFUSES it a terminal: whether the refusal is
+    // uncovered, and whether it comes back with nobody clicking anything (SKEIN-702, SKEIN-1730). Here rather than in the node tier because the whole claim is about pixels — it
     // asks `elementFromPoint` over every written row, since a sentence in the DOM under an opaque
     // card is the exact defect — and because the recovery it measures arrives on the page's own
     // `EventSource`.
     "recovery",
-    // A fleet that does not own its volume: the banner on both pages, the confirmation, a stale
-    // owner refused, and a take-over that brings the cockpit back (SKEIN-1539).
+    // A fleet that does not own its volume: the banner on /next and `/`, and on /next the
+    // confirmation, a stale owner refused, and a take-over that brings the cockpit back
+    // (SKEIN-1539).
     "fence",
     // "Restart on new build" against a real doorway: an old build running, a new one installed, one
     // click, and the same page served by the new build; and a server with no doorway, which is
     // told so rather than sent anything (SKEIN-1029).
     "restart",
-    "review",
+    // The cockpit at /next walked against the real server with nothing faked between them: a box
+    // found in the rail, its Files over the real whole-box listing and its Transcript from a real
+    // record, Settings → Fleet's per-box ceiling, the API gate, and the rail's gauges.
     "smoke",
-    // Shift+Enter in a box's terminal: a newline for an agent tab, Enter still submitting, and a
-    // shell tab unchanged — read off the socket for a real keypress, because xterm asks a key
-    // handler about keypress as well as keydown (SKEIN-1243).
+    // Shift+Enter in a box's terminal at /next: a newline for the Agent tab, Enter still
+    // submitting, and the Shell tab unchanged (SKEIN-1765) — read off the socket for a real
+    // keypress, because xterm asks a key handler about keypress as well as keydown (SKEIN-1243).
     "termkeys",
     // Searching a box's transcript from its Transcript view: the pinned row, whose words, every
     // session, a result older than the loaded window and one in another session opened at the
@@ -251,7 +286,6 @@ const BROWSER_SUITES: [&str; 31] = [
     // The Update pane once its log has gone quiet: the no-progress notice, and a Cancel that stops
     // a real tmux session on the fixture's own socket and leaves its namesake alone (SKEIN-1037).
     "updatestall",
-    "usage",
 ];
 
 fn repo() -> &'static Path {

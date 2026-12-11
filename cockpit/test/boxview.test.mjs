@@ -5,7 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
-  boxCanStop, destroyArmed, destroyLoss, destroyNotice,
+  boxCanStop, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan,
   SAVE_SAYS, saveOffered, savedFile, savedSays,
 } from "../src/boxview.mjs";
 
@@ -132,6 +132,10 @@ test("the privileged switch is called the skein developer box", () => {
   const off = boxSettingRows({ repo: "alpha", privileged: false }, []).find(r => r.key === "privileged");
   assert.equal(on.label, "skein developer box");
   assert.match(on.hint, /^For developing and debugging skein itself/);
+  // SKEIN-1763: and every grant it makes, as the old page's switch named them.
+  for (const grant of ["credentials and conversations", "acts at fleet scope", "holds the fleet agent token", "the mount cover is off for it"]) {
+    assert.ok(on.hint.includes(grant), `the developer box's hint does not name "${grant}": ${on.hint}`);
+  }
   for (const r of [on, off]) assert.doesNotMatch(`${r.label} ${r.hint}`, /workshop/i);
 });
 
@@ -241,4 +245,63 @@ test("Save to this Mac is offered for commits no remote has, and says where the 
     "Saved w.bundle where this browser keeps its downloads. It holds the branch work. To open it: git clone w.bundle");
   assert.equal(savedSays("w.bundle", ["a", "b", "c"]),
     "Saved w.bundle where this browser keeps its downloads. It holds the branches a, b and c. To open it: git clone w.bundle");
+});
+
+// SKEIN-1720: one Restart, and skein chooses (SKEIN-1326). The row's `cover` is the only thing that
+// picks the whole box; the agent-only restart asks only of a working box (SKEIN-1262).
+test("Restart picks the agent alone unless the box started under an older cover, and asks only when it costs", () => {
+  const idle = boxRestartPlan({ name: "a", state: "idle", agent: "codex", cover: "", stale: [] }, groupOf);
+  assert.equal(idle.whole, false);
+  assert.equal(idle.path, "restart-agent");
+  assert.deepEqual(idle.body, { runtime: "codex" });
+  assert.equal(idle.ask, false);
+  assert.equal(idle.can, true);
+  assert.equal(idle.question, "Restart Codex in a?");
+  const working = boxRestartPlan({ name: "a", state: "working", agent: "claude" }, groupOf);
+  assert.equal(working.ask, true);
+  assert.equal(working.path, "restart-agent");
+  assert.deepEqual(working.body, { runtime: "claude" });
+  assert.match(working.says, /Its conversation and the files it wrote stay/);
+  assert.deepEqual(boxRestartPlan({ name: "a", state: "idle" }, groupOf).body, { runtime: "claude" });
+  const older = boxRestartPlan({ name: "a", state: "idle", agent: "claude", cover: "older", stale: ["scope", "workshop"] }, groupOf);
+  assert.equal(older.whole, true);
+  assert.equal(older.path, "restart");
+  assert.equal(older.body, null);
+  assert.equal(older.ask, true);
+  assert.equal(older.button, "Restart box");
+  assert.equal(older.says, "This box started before its GitHub access was changed and before its skein developer box setting "
+    + "was changed, so restarting Claude alone won't pick them up. Restarting the box stops everything running in it "
+    + "(Claude, its shell and anything left running in the background) and starts it again. Its files and conversation stay.");
+  // A reason with no words, or none at all, reads as the last update rather than as nothing.
+  assert.match(boxRestartPlan({ name: "a", state: "idle", cover: "older", stale: ["new-thing"] }, groupOf).says,
+    /^This box started before the last update, so restarting the agent alone won't pick it up\./);
+  assert.match(boxRestartPlan({ name: "a", state: "idle", cover: "older" }, groupOf).title, /before the last update/);
+});
+
+// SKEIN-1760. What would make it fail: a box at the sign-in screen restarted agent-only (the
+// launcher hands it the fleet's login only as the box starts, so it would open on the same screen),
+// its reason not said, an older cover's own reasons lost beside it, or a key with no words making a
+// whole-box restart out of nothing.
+test("a reason only the box's start picks up makes it the whole-box restart, said with the others", () => {
+  const login = boxRestartPlan({ name: "a", state: "idle", agent: "claude", cover: "" }, groupOf, ["login"]);
+  assert.equal(login.whole, true);
+  assert.equal(login.path, "restart");
+  assert.equal(login.body, null);
+  assert.equal(login.ask, true);
+  assert.match(login.says, /^This box started before the fleet held a working Claude login, so restarting Claude alone won't pick it up\./);
+  const both = boxRestartPlan({ name: "a", state: "idle", agent: "claude", cover: "older" }, groupOf, ["login"]);
+  assert.match(both.says, /^This box started before the last update and before the fleet held a working Claude login, so restarting Claude alone won't pick them up\./);
+  assert.equal(boxRestartPlan({ name: "a", state: "idle", agent: "claude" }, groupOf, ["nothing-known"]).whole, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "idle", agent: "claude" }, groupOf, []).whole, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "stale" }, groupOf, ["login"]).can, false);
+});
+
+test("a stopped box or a failed start has nothing to restart, and no box has no plan", () => {
+  assert.equal(boxRestartPlan({ name: "a", state: "stale" }, groupOf).can, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "unknown" }, groupOf).can, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "failed" }, groupOf).can, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "waiting" }, groupOf).can, true);
+  assert.equal(boxRestartPlan({ name: "a", state: "starting" }, groupOf).can, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "not-reporting" }, groupOf).can, true);
+  assert.equal(boxRestartPlan(null, groupOf), null);
 });

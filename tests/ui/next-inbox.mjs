@@ -175,6 +175,35 @@ await check("each failed check reads as a sentence, with what clears it in the l
   }
   await page.locator("#inboxlist .qrow").first().click();
 });
+// SKEIN-1764. The page's clock is moved fifty minutes on and nothing else happens: no event, no
+// fetch. What would make this fail: nothing re-drawing the ages between events (`tickAges`), an age
+// drawn without the moment its list arrived, or the tick re-drawing the list rather than its words
+// (the row would be a new element, and the focus on it gone).
+await check("an age moves on its own with no event, and nothing else is re-drawn", async () => {
+  const age = page.locator("#inboxlist .qrow .age").first();
+  const asked = detail.locator(".idhead .dim").first();
+  const before = await age.innerText();
+  if (!/^[1-5][0-9]m ago$/.test(before)) throw new Error(`the question's age reads ${JSON.stringify(before)}`);
+  if (!/asked [1-5][0-9]m ago/.test(await asked.innerText())) throw new Error(`the detail says ${await asked.innerText()}`);
+  await page.evaluate(() => {
+    const row = document.querySelector("#inboxlist .qrow");
+    row.focus();
+    window.__agedRow = row;
+    // Each drawn age is moved 50 minutes into the past, rather than the page's clock into the future:
+    // a queue re-read inside this window stamps its arrival with the page's clock, and a shifted
+    // clock made that re-read look like a fresh answer, setting the age back to 10m on a slow run.
+    for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - 50 * 60 * 1000);
+  });
+  try {
+    if (!(await until(async () => (await age.innerText()) === "1h ago", 5000))) throw new Error(`the age still reads ${await age.innerText()}`);
+    if (!/asked 1h ago/.test(await asked.innerText())) throw new Error(`the detail still says ${await asked.innerText()}`);
+    const kept = await page.evaluate(() => document.querySelector("#inboxlist .qrow") === window.__agedRow
+      && document.activeElement === window.__agedRow);
+    if (!kept) throw new Error("the list was re-drawn to move an age, so the focus on its row was lost");
+  } finally {
+    // The shifted stamps go with the next draw; nothing on the page keeps them.
+  }
+});
 // The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot
 // be answered from here, so from now on the page is shown the queue without them: the rest of the
 // suite is about requests, and the calm page needs a queue with nothing in it.
@@ -300,8 +329,8 @@ const READ = {
 };
 const IDENTITY = {
   source: "setup", need: "you", repo: "", name: "gitgate", state: "unsatisfied", url: "/#health",
-  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose on its card under Settings → Repositories, by giving it a token of the identity it belongs to",
-  fix: "on the repository's card under Settings → Repositories, give it a token of the identity it belongs to",
+  headline: "alice and acme-bot can each reach acme/web, so skein did not choose which of them acts for it. Choose one with Change beside it, under Settings → GitHub identities",
+  fix: "under Settings → GitHub identities, choose one with Change beside the repository",
 };
 let fakeQueue = [{ source: "box", need: "you", repo: "alpha", name: BOX, headline: "Bash: git push", state: "needs-input", blocked: "permission", url: "" }, PUSH, READ, IDENTITY];
 const answers = [];
@@ -327,7 +356,7 @@ await check("a permission prompt is one item, and the identity question reads as
   if (await q.locator(".tag.bad").count()) throw new Error("the identity question is drawn as a fault");
   if (await q.locator(".from").innerText() !== "GitHub identity") throw new Error(`it is from ${JSON.stringify(await q.locator(".from").innerText())}`);
   const text = await q.locator(".qtext").innerText();
-  if (!text.startsWith("alice and acme-bot can each reach acme/web") || !text.endsWith("belongs to.")) throw new Error(`it reads ${JSON.stringify(text)}`);
+  if (!text.startsWith("alice and acme-bot can each reach acme/web") || !text.endsWith("under Settings → GitHub identities.")) throw new Error(`it reads ${JSON.stringify(text)}`);
 });
 // What would make this fail: the input not shown, or shown with the box's markup rendered; the
 // rule "Always allow" saves not shown, or Always offered for a prompt with no rule to save.
@@ -501,7 +530,7 @@ const NO_TOKEN = "20261211-090000-2";
 const noTokenSays = "No write token can be made for acme/alpha-docs: Personal has no token ticked for it, and no GitHub App.";
 const noTokenGrants = route => route.fulfill({ status: 200, contentType: "application/json",
   body: JSON.stringify({ requests: [{ id: NO_TOKEN, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending",
-    blocked: `${noTokenSays} Store a token for acme/alpha-docs under Settings → GitHub & keys → Write tokens, then grant this.`,
+    blocked: `${noTokenSays} Tick acme/alpha-docs on a token of the identity that acts for it, or add one, under Settings → GitHub identities, then grant this.`,
     refusal: { by: "credential", says: noTokenSays } }] }) });
 await page.route("**/api/fleet/git-grants", noTokenGrants);
 fakeQueue = [writeRow(NO_TOKEN)];
@@ -512,7 +541,7 @@ await check("a write request with no token to serve it links to GitHub identitie
   const why = detail.locator(".idblocked");
   if (!(await until(async () => (await why.innerText().catch(() => "")).includes(noTokenSays)))) throw new Error(`detail: ${await detail.innerText()}`);
   const said = await why.innerText();
-  if (said.includes("GitHub & keys")) throw new Error(`the old page's path: ${said}`);
+  if (said.includes("Settings →")) throw new Error(`the host's Settings path, not this page's step: ${said}`);
   if (!said.includes("Add a token that covers acme/alpha-docs")) throw new Error(`no next step: ${said}`);
   if (await detail.locator(".opt").count() !== 1) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
   await why.locator("[data-setting-open]").click();
@@ -555,6 +584,200 @@ await check("a write request offers always for this pair of repos, and pressing 
     body: { approve: true, hours: 0, pair: true, box: BOX, repo: "acme/alpha-docs" } };
   if (JSON.stringify(answers[before]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before])}`);
   if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+
+console.log("\nthe fleet's login, and its terminal");
+// The fleet's login is the server's to judge (`fleet::expired_logins`, `fleet::signed_in_runtimes`)
+// and nothing here can make a real one die, so `/api/health`'s two login fields are taken over;
+// the rest of the report is the real one. The login route's socket is faked in the browser: what
+// the login does is `login_session`'s, and what is under test is what the PAGE does around it.
+// `boxes`, when set, is the `agent_login` check's boxes at the sign-in screen (SKEIN-1760).
+const signIn = { live: false, boxes: null };
+await page.route("**/api/health", async route => {
+  const res = await route.fetch();
+  const body = await res.json();
+  route.fulfill({ response: res, json: { ...body, logins: signIn.live ? ["claude"] : [],
+    ...(signIn.boxes ? { agent_login: { ...(body.agent_login || {}), boxes: signIn.boxes } } : {}),
+    expired_logins: signIn.live ? [] : [{ runtime: "claude", expired_at: iso(now - 30 * min), witness: "refusal", said: "OAuth <b>session</b> expired" }] } });
+});
+await page.evaluate(() => {
+  window.__realWS = window.__realWS || window.WebSocket;
+  window.__sockets = [];
+  window.WebSocket = class {
+    constructor(url) { this.url = url; this.readyState = 1; window.__sockets.push(this); }
+    send() {}
+    close() { this.readyState = 3; if (this.onclose) this.onclose(); }
+  };
+});
+// The server's last words, then the close it ends a login with.
+const loginEnds = said => page.evaluate(said => {
+  const ws = window.__sockets.at(-1);
+  ws.onmessage({ data: "skein: type /login once it starts, then /exit\r\n" });
+  if (said) ws.onmessage({ data: `skein: ${said}\r\n` });
+  ws.close();
+}, said);
+const sockets = () => page.evaluate(() => window.__sockets.map(s => s.url));
+const loginOpen = () => page.locator("#loginterm").isVisible();
+fakeQueue = [];
+await page.evaluate(() => loadInboxLists());
+
+// What would make this fail: a dead login left out of the Inbox (the queue has no row for it), the
+// runtime's words drawn as markup, the moment printed as the server wrote it, the rail not counting
+// it, or no answer to press.
+await check("a dead fleet login is an Inbox item that says when and how, and offers its login", async () => {
+  if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const [text] = await rows();
+  if (!/^The fleet's claude login was refused at \d{4}-\d\d-\d\d \d\d:\d\d: OAuth <b>session<\/b> expired\.$/.test(text)) throw new Error(`row: ${text}`);
+  const tag = await page.locator("#inboxlist .qrow .tag").innerText();
+  if (tag.toLowerCase() !== "sign in") throw new Error(`tag: ${tag}`);
+  if ((await page.locator("#inboxcount").innerText()) !== "1") throw new Error(`count: ${await page.locator("#inboxcount").innerText()}`);
+  const opts = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  if (JSON.stringify(opts) !== JSON.stringify(["1 Log in to claude"])) throw new Error(`answers: ${JSON.stringify(opts)}`);
+  if (!/skein login/.test(await detail.innerText())) throw new Error("the detail does not say the shell's way to do it");
+});
+
+// What would make this fail: the answer sending something instead of opening the sign-in, the
+// socket aimed at another route, or the key not pressing it.
+await check("its key opens the sign-in terminal on the login route", async () => {
+  await page.locator("#inboxlist .qrow").first().click();
+  await page.keyboard.press("1");
+  if (!(await until(loginOpen))) throw new Error("no login terminal is on screen");
+  const asked = await sockets();
+  if (asked.length !== 1 || !/\/api\/login\/claude\/terminal$/.test(asked[0])) throw new Error(`it asked for ${JSON.stringify(asked)}`);
+});
+
+// What would make this fail: "signed in" taken from the terminal closing rather than from health
+// read after it, the item taken away while the login is still dead, or the server's last sentence
+// lost; or no next step said.
+await check("a sign-in that did not take keeps the item, and says what the server said and what to do", async () => {
+  await loginEnds("login exited 1 — nothing changed");
+  if (!(await until(async () => !(await loginOpen())))) throw new Error("the login terminal did not close");
+  if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("the item says nothing about the sign-in");
+  const said = await detail.locator(".idsaid").innerText();
+  if (said !== "Login exited 1 — nothing changed. claude is still not signed in; log in again, or run `skein login` in a shell.") throw new Error(`said: ${said}`);
+  if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+
+// What would make this fail: health not read again when the terminal closes (the item would stay
+// for up to 20 seconds, saying nothing), or the outcome not said once its item has gone.
+await check("a sign-in that worked takes the item away at once and says so", async () => {
+  await detail.locator(".opt", { hasText: "Log in to claude" }).click();
+  if (!(await until(loginOpen))) throw new Error("no login terminal is on screen");
+  signIn.live = true;
+  await loginEnds("every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main");
+  if (!(await until(async () => (await page.locator(".icalm").count()) === 1, 3000))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const notes = await page.locator("#notices .ntext").allInnerTexts();
+  if (!notes.includes("Signed in to claude: every new box inherits this claude login, and 1 existing box(es) now hold it: alpha-main.")) {
+    throw new Error(`notices: ${JSON.stringify(notes)}`);
+  }
+});
+
+// What would make this fail: the box-at-the-sign-in-screen check offering a login while the fleet
+// holds a working one (its fix is then a restart), or not offering one while it holds none.
+await check("a box at the sign-in screen offers the login only while the fleet holds none", async () => {
+  fakeQueue = [{ source: "setup", need: "you", repo: "", name: "agent_login", state: "unsatisfied", url: "/#health",
+    headline: "alpha-main has no Claude login, so Claude Code will ask to sign in before starting",
+    fix: "`skein restart alpha-main` — the fleet holds a working login, and a start hands it to the box" }];
+  await page.evaluate(() => loadQueue());
+  if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  if ((await detail.locator(".opt").count()) !== 0) throw new Error("a login is offered while the fleet holds one");
+  signIn.live = false;
+  await page.evaluate(() => loadInboxLists());
+  const opts = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  if (!(await until(async () => (await opts()).includes("1 Log in to claude")))) throw new Error(`answers: ${JSON.stringify(await opts())}`);
+  await page.evaluate(() => { window.WebSocket = window.__realWS; });
+});
+
+console.log("\na box at the sign-in screen, restarted from its item");
+// The restart route is faked in the browser: what a restart does is `sandbox::restart_box`'s, and
+// a real one needs a fleet. The box's state is taken over too, since a box whose state reads as
+// stopped has nothing to restart (`boxRestartPlan`). What is under test is which restart the page
+// sends, that it asks first, and that it says from health read after it what became of the box.
+const SIGNIN_ROW = { source: "setup", need: "you", repo: "", name: "agent_login", state: "unsatisfied", url: "/#health",
+  headline: `${BOX} has no Claude login, so Claude Code will ask to sign in before starting`,
+  fix: `\`skein restart ${BOX}\` — the fleet holds a working login, and a start hands it to the box` };
+const boxState = { state: "stale" };
+await page.route("**/api/boxes", async route => {
+  const res = await route.fetch();
+  const list = await res.json();
+  const had = Array.isArray(list) && list.some(b => b && b.name === BOX);
+  const mine = { name: BOX, repo: "alpha", agent: "claude", cover: "", stale: [], state: boxState.state };
+  route.fulfill({ response: res, json: had ? list.map(b => b.name === BOX ? { ...b, ...mine } : b) : [...(list || []), mine] });
+});
+const restarts = [];
+const restartAnswers = [];
+await page.route(`**/api/boxes/*/restart*`, async route => {
+  const req = route.request();
+  restarts.push({ path: new URL(req.url()).pathname, method: req.method(), body: req.postData() || null });
+  const answer = restartAnswers.shift() || { ok: true, clears: false };
+  if (answer.clears) { signIn.boxes = []; fakeQueue = []; }
+  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: answer.ok, ...(answer.error ? { error: answer.error } : {}) }) });
+});
+const answerLabels = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+signIn.live = true;
+signIn.boxes = [BOX];
+fakeQueue = [SIGNIN_ROW];
+await page.evaluate(() => Promise.all([loadBoxes(), loadQueue(), loadInboxLists()]));
+
+// What would make this fail: the row offering nothing to press once the fleet's login works, the
+// boxes read from the headline's prose rather than the check's `boxes`, or a stopped box sent a
+// restart (there is nothing running to restart, and the route would say so after the fact).
+await check("once the fleet's login works, the row offers a restart of its box, and a stopped one says to open it", async () => {
+  if (!(await until(async () => JSON.stringify(await answerLabels()) === JSON.stringify([`1 Restart ${BOX}`])))) throw new Error(`answers: ${JSON.stringify(await answerLabels())}`);
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("the item says nothing");
+  const said = await detail.locator(".idsaid").innerText();
+  if (!said.startsWith(`${BOX} is not running, so there is nothing to restart. Open it to start it`)) throw new Error(`said: ${said}`);
+  if ((await detail.locator(`.idsaid [data-open="${BOX}"]`).count()) !== 1) throw new Error("no way to open the box from what it says");
+  if (restarts.length) throw new Error(`sent ${JSON.stringify(restarts)}`);
+});
+
+// What would make this fail: the agent-only restart sent (the launcher hands a box the fleet's
+// login only as the box starts, so the agent would open on the same screen), sent without asking,
+// a question that does not say why the whole box, or Escape not taking the question back.
+await check("its Restart is the whole box's, asked first as the box view asks it, and Escape takes it back", async () => {
+  boxState.state = "idle";
+  await page.evaluate(() => loadBoxes());
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 1))) throw new Error("nothing was asked");
+  const asked = await page.locator("#ibrestartask").textContent();
+  if (!asked.includes(`Restart ${BOX}?`) || !asked.includes("This box started before the fleet held a working Claude login, so restarting Claude alone won't pick it up.")) throw new Error(`asked: ${asked}`);
+  if ((await page.locator("#ibrestartyes").innerText()) !== "Restart box") throw new Error(`button: ${await page.locator("#ibrestartyes").innerText()}`);
+  if (!(await page.evaluate(() => document.activeElement && document.activeElement.id === "ibrestartno"))) throw new Error("Cancel does not have the focus");
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => (await page.locator("#ibrestartask").count()) === 0))) throw new Error("Escape left the question up");
+  if (restarts.length) throw new Error(`sent ${JSON.stringify(restarts)}`);
+});
+
+// What would make this fail: success taken from the route's answer rather than health read after
+// it (the item would vanish while the box still opens on the sign-in screen), or nothing said.
+await check("a restart that leaves the box at the sign-in screen keeps the item, and says so and what next", async () => {
+  restartAnswers.push({ ok: true, clears: false });
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  await page.locator("#ibrestartyes").click();
+  if (!(await until(() => restarts.length === 1))) throw new Error(`${restarts.length} restarts sent`);
+  const want = { path: `/api/boxes/${BOX}/restart`, method: "POST", body: null };
+  if (JSON.stringify(restarts[0]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(restarts[0])}`);
+  if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("the item says nothing");
+  const said = await detail.locator(".idsaid").innerText();
+  if (!said.startsWith(`${BOX} restarted. It still opens on Claude Code's sign-in screen`)) throw new Error(`said: ${said}`);
+  if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+});
+
+// What would make this fail: the row left up once health no longer names the box, or the
+// recovery not said once its item has gone.
+await check("a restart that takes the box past the sign-in screen takes the item away and says so", async () => {
+  restartAnswers.push({ ok: true, clears: true });
+  await detail.locator(".opt", { hasText: `Restart ${BOX}` }).click();
+  await page.locator("#ibrestartyes").click();
+  if (!(await until(() => restarts.length === 2))) throw new Error(`${restarts.length} restarts sent`);
+  if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  // The notice is put up when the restart's answer is read, which can come after the list's re-read
+  // has already left the Inbox calm, so it is waited for rather than read once.
+  const said = `${BOX} restarted. It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.`;
+  const notes = () => page.locator("#notices .ntext").allInnerTexts();
+  if (!(await until(async () => (await notes()).includes(said)))) throw new Error(`notices: ${JSON.stringify(await notes())}`);
 });
 
 await check("the page raised no errors", () => {

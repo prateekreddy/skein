@@ -10,7 +10,10 @@
 // routes pin (`api_unpushed`, `gitgate::Listing`, `gitgate::Created`, `api_add_repo`, `act::Look`).
 // The add of a repo that lives only on this machine is NOT faked: its `POST /api/repos` and each
 // `POST /api/repo-folders/<ticket>` reach the server, and the master copy it makes is read with git.
-// What is under test is what the PAGE asks, in what order, and what it shows.
+// What is under test is what the PAGE asks, in what order, and what it shows. The checks at the end
+// that drive such a repo against the real route — its master copy's guards, the same name refused,
+// a one-time copy the server records, and two adds in a row — came from addlocal.mjs, which drove
+// the current cockpit's dialog (SKEIN-1674, SKEIN-1696).
 //
 // # How each check was made to fail
 //
@@ -52,6 +55,18 @@
 // - repo.js sending `identity_reads_only: false` whatever is picked: "its page gives it a GitHub
 //   identity in full, for reading only, or none, and the server records each" (the server's record
 //   never reads as reading only).
+// - repo-add.js's `arJson` throwing `r.statusText` in place of the refusal's body: "the same name
+//   again is refused on the step that failed, …", and every add check from "a failed clone says
+//   why" on, since each starts from the dialog the one before it left.
+// - repo-add.js drawing Add enabled while `AR.busy`, and separately `AR.notes` leaving out `kept`:
+//   "an add over a removed repo's kept master copy is sent once, says so while it runs, …".
+// - repo-add.js's closeAddRepo not handing `AR.notes` to notice(): the same check, "after the box
+//   started the page says …".
+// - repo-arrival.js's `repoGithubIdentityRow` drawing the read-only row whatever the record
+//   (`ask` forced to null): "a repo moved here is asked its identity and offered the connection
+//   for its gateway, and the server records each" ("no identity pick on its page"); its
+//   `[data-tracker-use]` click saving nothing: the same check (the server's record keeps no
+//   connection and its gateway).
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
 // "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
 // under cockpit/test/addrepo.test.mjs only.
@@ -110,6 +125,13 @@ fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
   { id: "gamma", source: "https://github.com/acme/gamma.git", archived: true, moving: MOVING },
   { id: "delta", source: "https://github.com/acme/delta.git", archived: true, arrival: { bundle: MOVE_BUNDLE, checked_at: "2026-12-11T11:00:00Z" } },
   { id: "eps", source: "https://github.com/acme/eps.git", archived: true, moving: { ...MOVING, arrived: true } },
+  // A repo moved here (SKEIN-1751) that two identities here reach, tracked there at a gateway a
+  // connection here is for: what `volume::repo::row_for_here` leaves for its page to ask.
+  {
+    id: "zeta", source: "https://github.com/acme/zeta.git", identity_candidates: ["bot", "work"],
+    identity_note: "bot and work can each reach zeta here, so skein did not choose which of them acts for it. Pick one; until then its boxes cannot push.",
+    tracker_gateway: "https://plane.example",
+  },
 ].map(r => ({
   ...r, work: path.join(root, "work", r.id), store: path.join(root, "store", r.id),
   check: "", plane_project: "", sync_connection: "", review_queue: false,
@@ -123,10 +145,25 @@ for (const [file, bytes] of [
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, "x".repeat(bytes));
 }
+fs.writeFileSync(path.join(home, "connections.json"), JSON.stringify([{ id: "ours", label: "Ours", gateway_url: "https://plane.example" }]));
 const bin = path.join(root, "bin");
 fs.mkdirSync(bin);
 const sbx = path.join(bin, "sbx");
 writeExecutable(sbx, "#!/bin/bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
+// The remote a one-time copy is made of (SKEIN-1674), reached through the URL the dialog is given:
+// the server's git config sends `https://git.example.test/` to a directory here, so nothing reaches
+// a network (moved here from addlocal.mjs, which drove the old page's dialog).
+const upstream = path.join(root, "upstream");
+{
+  const genv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" };
+  execFileSync("git", ["init", "-q", "--initial-branch", "main", upstream], { env: genv });
+  fs.writeFileSync(path.join(upstream, "README"), "hello\n");
+  execFileSync("git", ["-C", upstream, "add", "README"], { env: genv });
+  execFileSync("git", ["-C", upstream, "commit", "-q", "-m", "first"], { env: genv });
+}
+const gitconfig = path.join(root, "gitconfig");
+fs.writeFileSync(gitconfig, `[url "${root}/"]\n\tinsteadOf = https://git.example.test/\n`);
 const listeners = [];
 fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({ sandbox: FLEET, ns_pid: 0, home: "", tree: "" }));
 fs.mkdirSync(path.join(fleet, BOX), { recursive: true });
@@ -150,6 +187,8 @@ const { log } = await startServer({
     SKEIN_SHELL_CMD: "exec cat",
     PATH: `${bin}:${process.env.PATH}`,
     SKEIN_SELF: "",
+    GIT_CONFIG_GLOBAL: gitconfig,
+    GIT_CONFIG_NOSYSTEM: "1",
   },
 });
 
@@ -288,7 +327,11 @@ await page.route("**/api/repos/*/box-name", route => {
   route.fulfill(json({ name: "quiet-lynx", box: `${id}-quiet-lynx` }));
 });
 const boxCreates = [];
-await page.route("**/api/boxes/*/create", route => {
+// Set to a promise to hold the next box create's answer back, so what the dialog says while its
+// add is in hand can be read before the dialog closes.
+let holdCreate = null;
+await page.route("**/api/boxes/*/create", async route => {
+  if (holdCreate) await holdCreate;
   boxCreates.push({ box: decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]), body: JSON.parse(route.request().postData() || "null") });
   route.fulfill(json({ id: `act-${boxCreates.length}`, state: "running", output: "", started_at: "" }, 202));
 });
@@ -694,14 +737,28 @@ await check("its page says it lives only on this machine, asks for no identity, 
 await check("its page gives it a GitHub identity in full, for reading only, or none, and the server records each", async () => {
   const rec = () => page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "notes"));
   const said = async () => (await page.locator("#rplidsays").count()) ? text("#rplidsays") : "";
+  // The check above left notes on screen, so this click reads its record again while the choice
+  // below is saved. That read is taken now and answered after the save (a loaded box once did it by
+  // accident, SKEIN-1779): the page must not draw the older record over the save's answer.
+  let reads = 0, stale = false;
+  const holdRead = async route => {
+    if (route.request().method() !== "GET" || reads++) return route.fallback();
+    const answer = await route.fetch();
+    await new Promise(r => setTimeout(r, 1500));
+    await route.fulfill({ response: answer });
+    stale = true;
+  };
+  await page.route("**/api/repos", holdRead);
   await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
   if (!(await until(() => visible("#rplid")))) throw new Error("no identity choice on its page");
-  if (await page.locator("#rplid").inputValue() !== "" || (await page.locator("#rplaccess").count())) throw new Error("it does not start with none");
+  if (!(await until(async () => (await page.locator("#rplid").count()) && (await page.locator("#rplid").inputValue({ timeout: 1000 }).catch(() => null)) === "" && !(await page.locator("#rplaccess").count())))) throw new Error("it does not start with none");
   if (!(await said()).includes("no GitHub token")) throw new Error(`none says ${JSON.stringify(await said())}`);
   await page.locator("#rplid").selectOption("work");
   if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(() => stale))) throw new Error("the held read of the record was never answered");
+  await page.unroute("**/api/repos", holdRead);
   if (!(await until(async () => (await said()).startsWith("Its boxes act as work, as a GitHub repo's boxes would")))) throw new Error(`in full says ${JSON.stringify(await said())}`);
-  if (await page.locator("#rplaccess").inputValue() !== "full") throw new Error("in full is not shown as in full");
+  if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue({ timeout: 1000 }).catch(() => null)) === "full"))) throw new Error("in full is not shown as in full");
   await page.locator("#rplaccess").selectOption("read");
   if (!(await until(async () => { const r = await rec(); return r.identity === "work" && r.identity_reads_only === true; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => (await said()).includes("They cannot push to GitHub")))) throw new Error(`reading only says ${JSON.stringify(await said())}`);
@@ -709,7 +766,7 @@ await check("its page gives it a GitHub identity in full, for reading only, or n
   await page.locator('#railbody .rrepo[data-repo="alpha"] .rn').click();
   if (!(await until(async () => !(await page.locator("#rplid").count())))) throw new Error("a GitHub repo's page offers a machine-only repo's identity choice");
   await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
-  if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue()) === "read" && (await page.locator("#rplid").inputValue()) === "work"))) throw new Error("opened again, it does not show work for reading only");
+  if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue({ timeout: 1000 }).catch(() => null)) === "read" && (await page.locator("#rplid").inputValue({ timeout: 1000 }).catch(() => null)) === "work"))) throw new Error("opened again, it does not show work for reading only");
   await page.locator("#rplid").selectOption("");
   if (!(await until(async () => { const r = await rec(); return !r.identity && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => !(await page.locator("#rplaccess").count()) && (await said()).includes("no GitHub token")))) throw new Error(`none again says ${JSON.stringify(await said())}`);
@@ -847,6 +904,107 @@ await check("Delete the copy here lists each path and its size, goes only by the
   const note = page.locator("#notices .notice .ntext");
   if (!(await until(async () => (await note.count()) > 0 && (await note.last().innerText()).startsWith(`The copy of gamma left here is deleted: ${listedCopy.paths.length} places removed.`)))) throw new Error(`no notice: ${JSON.stringify(await note.allInnerTexts())}`);
   if (dialogs.length) throw new Error(`the page raised ${JSON.stringify(dialogs)}`);
+});
+
+// ---- a repo only on this machine, against the real route (moved from addlocal.mjs) ----
+// What the master copy's own config says for `key`, read as a file and never as git in it.
+const guard = (master, key) => {
+  try {
+    return execFileSync("git", ["config", "--file", path.join(master, "config"), key], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    }).toString().trim();
+  } catch { return ""; }
+};
+const serverRepo = id => page.evaluate(async i => (await (await fetch("/api/repos")).json()).find(x => x.id === i) || null, id);
+const openLocal = async name => {
+  await until(async () => !(await visible("#addrepo .rpcard")), 10000);
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="local"]').click();
+  await page.locator("#arlname").fill(name);
+};
+// **What would make this fail:** `repos::add_machine_only_repo` making the master copy without
+// `receive.denyNonFastForwards` and `receive.denyDeletes`, which is what keeps a box from
+// rewriting the only copy of this repo there is.
+await check("a repo only on this machine has a master copy that refuses a forced push and a deletion", async () => {
+  const master = path.join(home, "repos", "notes", "master");
+  const got = [guard(master, "receive.denyNonFastForwards"), guard(master, "receive.denyDeletes")];
+  if (JSON.stringify(got) !== JSON.stringify(["true", "true"])) throw new Error(`its master copy says ${JSON.stringify(got)}`);
+});
+// **What would make this fail:** repo-add.js's `arJson` dropping the body of a refusal for its
+// status text (the step then reads "Bad Request"), or the step not drawn failed.
+await check("the same name again is refused on the step that failed, in the route's own words, and no box is made", async () => {
+  await openLocal("notes");
+  const creates = boxCreates.length;
+  await page.locator("#argo").click();
+  if (!(await until(async () => (await page.locator('#addrepo .arstep.failed[data-step="clone"]').count()) === 1))) throw new Error(`the clone step did not fail: ${await text("#addrepo .arside").catch(() => "")}`);
+  if (!(await text('#addrepo [data-step="clone"]')).includes("is already a repo that lives only on this machine")) throw new Error(`the step reads ${await text('#addrepo [data-step="clone"]')}`);
+  if (boxCreates.length !== creates) throw new Error("a box was made for a repo that was not added");
+  await page.keyboard.press("Escape");
+});
+// **What would make this fail:** `addRepoLocalBody` not sending `from` for a copy (the server then
+// refuses a copy of nothing), or `repos::local` not recording `copied_from`; and, on its page,
+// repo.js not drawing `copied_from`.
+await check("a one-time copy is made by the real server, which records where it came from, and its page says so", async () => {
+  await openLocal("copy");
+  await page.locator('#arstart [data-arstart="copy"]').click();
+  await page.locator("#arcopy").fill("https://git.example.test/upstream");
+  const creates = boxCreates.length;
+  await page.locator("#argo").click();
+  if (!(await until(() => boxCreates.length === creates + 1, 60000))) throw new Error(`no box was made: ${await text("#addrepo .arside").catch(() => "")}`);
+  const rec = await serverRepo("copy");
+  if (!rec || rec.machine_only !== true || rec.copied_from !== "https://git.example.test/upstream") throw new Error(`the server has ${JSON.stringify(rec)}`);
+  if (git(["--git-dir", path.join(home, "repos", "copy", "master"), "log", "-1", "--format=%s", "main"]) !== "first") throw new Error("its master copy is not the upstream's history");
+  await until(async () => !(await visible("#addrepo .rpcard")), 10000);
+  if (!(await until(async () => (await railHas('.rrepo[data-repo="copy"] .rn')) > 0))) throw new Error("the rail does not list copy");
+  await page.locator('#railbody .rrepo[data-repo="copy"] .rn').click();
+  if (!(await until(async () => (await page.locator("#rpcopiedfrom").count()) > 0))) throw new Error("its page does not say where it came from");
+  if (await text("#rpcopiedfrom") !== "https://git.example.test/upstream") throw new Error(`its page says ${await text("#rpcopiedfrom")}`);
+});
+// Two adds in a row (SKEIN-1696), on /next's button: the second over the master copy the first's
+// removal kept, so the add ends with a note. **What would make this fail:** the button not drawn
+// "Adding…" and disabled while the add is in hand (a second press could then send it again), or
+// the add's `kept` left out of `AR.notes`.
+await check("an add over a removed repo's kept master copy is sent once, says so while it runs and after the dialog closes, and the next add is sent once too", async () => {
+  const removed = await page.evaluate(async () => (await fetch("/api/repos/notes", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "notes" }) })).status);
+  if (removed !== 200) throw new Error(`removing notes answered ${removed}`);
+  if (!fs.existsSync(path.join(home, "repos", "notes", "master", "HEAD"))) throw new Error("its master copy was not kept");
+  for (const [name, kept] of [["notes", true], ["second", false]]) {
+    await openLocal(name);
+    const posts = addPosts.length;
+    let go;
+    holdCreate = new Promise(res => { go = res; });
+    await page.locator("#argo").click();
+    await page.locator("#argo").click({ force: true, timeout: 1000 }).catch(() => {});
+    if (!(await until(() => addPosts.length === posts + 1))) throw new Error(`${name} was not added`);
+    const waiting = { open: await visible("#addrepo .rpcard"), button: await text("#argo"), off: await page.locator("#argo").isDisabled() };
+    if (JSON.stringify(waiting) !== JSON.stringify({ open: true, button: "Adding…", off: true })) throw new Error(`while ${name}'s add was in hand the dialog read ${JSON.stringify(waiting)}`);
+    if (kept && !(await until(async () => (await text("#addrepo .arside")).includes("notes was here before")))) throw new Error(`the kept copy is not said: ${await text("#addrepo .arside")}`);
+    go(); holdCreate = null;
+    if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error(`the dialog did not close after ${name}'s box`);
+    // What the add ended with outlives the dialog that closed over it (SKEIN-1771).
+    if (kept && !(await text("#notices")).includes("notes was here before")) throw new Error(`after the box started the page says ${JSON.stringify(await text("#notices"))}`);
+    if (addPosts.length !== posts + 1) throw new Error(`${name} was sent ${addPosts.length - posts} times`);
+    if (!(await serverRepo(name))) throw new Error(`the server has no ${name}`);
+  }
+});
+
+await check("a repo moved here is asked its identity and offered the connection for its gateway, and the server records each", async () => {
+  const rec = () => page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "zeta"));
+  await page.locator('#railbody .rrepo[data-repo="zeta"] .rn').click();
+  if (!(await until(() => visible("#rpgid")))) throw new Error("no identity pick on its page");
+  if (!(await text("#rpgidsays")).startsWith("bot and work can each reach zeta here")) throw new Error(`it says ${JSON.stringify(await text("#rpgidsays"))}`);
+  const picks = await page.locator("#rpgid option").evaluateAll(els => els.map(e => e.value));
+  if (JSON.stringify(picks) !== JSON.stringify(["", "work", "bot"])) throw new Error(`the pick offers ${picks}`);
+  if (!(await until(() => visible("#rptrackoffer")))) throw new Error("no tracker offer on its page");
+  if (!(await text("#rptrackoffer")).includes("tracked at https://plane.example. Ours here is for the same gateway")) throw new Error(`it offers ${JSON.stringify(await text("#rptrackoffer"))}`);
+
+  await page.locator("#rpgid").selectOption("work");
+  if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_note && !(r.identity_candidates || []).length; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => !(await page.locator("#rpgid").count()) && (await text('#repopage [data-row="identity"]')).includes("work")))) throw new Error("the page still asks once work is chosen");
+
+  await page.locator('#repopage [data-tracker-use="ours"]').click();
+  if (!(await until(async () => { const r = await rec(); return r.sync_connection === "ours" && !r.tracker_gateway; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => !(await page.locator("#rptrackoffer").count())))) throw new Error("the page still offers a connection once one is chosen");
 });
 
 await check("the page raised no errors", () => {

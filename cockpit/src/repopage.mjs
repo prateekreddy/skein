@@ -36,7 +36,34 @@ export const REPO_SETTING_WHEN = {
   kinds: "From each box's next start. A running box keeps the caches it started with until it is restarted.",
   identity: "Its boxes push as it from skein's next token refresh, and commit as it from their next start.",
   local_identity: "Its boxes' GitHub tokens change at skein's next token refresh, and who they commit as at each box's next start.",
+  // Both read when a box is wired up (`tracking::sync_provision_box`, through `connection_for_box`
+  // and the repo's `plane_project`). A change of connection also revokes, at once, the token each
+  // box that follows the repo holds from the old one (`tracking::retire_tokens_for_repo_change`,
+  // SKEIN-1753); a change of project revokes nothing.
+  sync_connection: "From each box's next wiring. A box already wired has its old token revoked at once, and claims no work until it is wired up again. A box with a connection of its own keeps it.",
+  plane_project: "From each box's next wiring: a box's tracker token is bound to the project when it is minted.",
 };
+
+// The repo's work tracking (SKEIN-1723): which connection its boxes claim work through, from
+// `Repo::sync_connection` and `GET /api/sync`'s connections, and the Plane project their tokens
+// bind to. A box can choose its own connection in its settings, which outranks this one.
+export function repoTracker(rec, connections) {
+  const conns = connections || [];
+  const value = (rec && rec.sync_connection) || "";
+  const options = [{ value: "", label: "Not tracked" },
+    ...conns.map(c => ({ value: c.id, label: c.ready ? c.label || c.id : `${c.label || c.id} (not usable yet)` }))];
+  const c = conns.find(x => x.id === value);
+  const says = !conns.length
+    ? "There are no connections yet. Add one under Settings → Work tracking."
+    : !value
+      ? "Its boxes claim work from nowhere, unless one is given a connection of its own in its settings."
+      : !c
+        ? `skein has no connection called ${value} any more, so its boxes claim work from nowhere.`
+        : !c.ready
+          ? `${c.label || c.id} is not usable yet: it needs both a gateway URL and a token, under Settings → Work tracking.`
+          : `Its boxes claim work from ${c.label || c.id}. Each is wired up from Wire up in its own settings.`;
+  return { value, options, says, project: (rec && rec.plane_project) || "" };
+}
 
 // A repo that lives only on this machine and the GitHub identity the owner gave it (SKEIN-1605):
 // none, one in full, or one for reading only (`Repo::identity` and `Repo::identity_reads_only`,

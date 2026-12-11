@@ -196,6 +196,11 @@ pub struct FolderUpload {
 /// which paths are taken). Refused when the folder already holds [`FOLDER_MAX_FILES`].
 pub fn begin_folder_upload(ticket: &str, rel: &str) -> Result<FolderUpload, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    // A folder is uploaded to be added as a repo, which this machine would refuse: refused before
+    // any of it is written.
+    if let Some(why) = crate::config::holds_refusal() {
+        return Err(why);
+    }
     let hold = hold_folder_upload(ticket)?;
     let at = folder_upload_file(ticket, rel)?;
     let parts = folder_parts_dir(ticket);

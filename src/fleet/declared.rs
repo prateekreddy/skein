@@ -604,7 +604,6 @@ mod tests {
             store: home.join("store").to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
 

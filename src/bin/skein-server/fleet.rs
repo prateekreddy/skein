@@ -90,7 +90,11 @@ pub(super) async fn api_substrate_decide(
             }
             Json(req).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Ok(Err(e)) => {
+            // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).
+            skein::queue::forget_decisions();
+            (StatusCode::BAD_REQUEST, e).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -213,6 +217,15 @@ pub(super) async fn api_fleet_job_stop(Path((name, id)): Path<(String, String)>)
 /// tick and became a question. A failure is a 503 with the reason rather than an empty list:
 /// "nothing else is here" and "sbx could not be asked" are different answers, and a machine with
 /// three fleets on it reporting as empty is the one that matters.
+/// This machine's name, fleet, architecture and two switches (`skein::machine::status`).
+pub(super) async fn api_machine_status() -> Json<skein::machine::Status> {
+    Json(
+        tokio::task::spawn_blocking(skein::machine::status)
+            .await
+            .unwrap_or_else(|_| skein::machine::status()),
+    )
+}
+
 pub(super) async fn api_machine_sandboxes() -> Response {
     match tokio::task::spawn_blocking(skein::machine::sandboxes).await {
         Ok(Ok(rows)) => Json(rows).into_response(),

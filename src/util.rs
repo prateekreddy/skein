@@ -2460,3 +2460,12 @@ mod tests {
         );
     }
 }
+
+/// `a`, `a and b`, `a, b and c` — a list a person reads rather than one a machine prints.
+pub fn and_list(parts: &[String]) -> String {
+    match parts.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}

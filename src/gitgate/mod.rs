@@ -108,9 +108,11 @@ use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::time::Duration;
 
+mod appsetup;
 mod credentials;
 mod decide;
 mod grants;
+mod host;
 mod identities;
 mod listing;
 mod mint;
@@ -119,9 +121,11 @@ mod scope;
 #[cfg(test)]
 mod testkit;
 
+pub use appsetup::*;
 pub use credentials::*;
 pub use decide::*;
 pub use grants::*;
+pub use host::*;
 pub use identities::*;
 pub use listing::*;
 pub use mint::*;

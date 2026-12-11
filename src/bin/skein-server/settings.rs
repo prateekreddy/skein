@@ -171,7 +171,11 @@ pub(super) async fn api_decide_disk_ask(
             skein::queue::forget_decisions();
             Json(done).into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Ok(Err(e)) => {
+            // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).
+            skein::queue::forget_decisions();
+            (StatusCode::BAD_REQUEST, e).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -356,25 +360,46 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
     // store's limits are checked here (SKEIN-1357), against the merged result, so a page that sends
     // one of the pair is judged with the other as stored.
     let mut refused: Option<String> = None;
-    let saved = skein::config::update_config(|c| {
-        let mut merged = match serde_json::to_value(&*c) {
-            Ok(serde_json::Value::Object(map)) => map,
-            _ => return Err("unreadable config".to_string()),
-        };
-        for (key, value) in patch {
-            merged.insert(key.clone(), value.clone());
-        }
-        let next: skein::config::Config =
-            serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| e.to_string())?;
-        if let Err(why) =
-            skein::fleet::browsers::limits_from(&next.browser_store_budget, &next.browser_fill_cap)
-        {
-            refused = Some(why.clone());
-            return Err(why);
-        }
-        *c = next;
-        Ok(c.clone())
-    });
+    // Turning **Holds repos and boxes** off is refused while this machine holds a repo, with the
+    // repos named so the page can offer moving or removing each (`repos::unless_holding`, which
+    // holds the repo list's lock until the settings are written).
+    let turning_off = patch.get("holds_repos") == Some(&serde_json::Value::Bool(false));
+    let mut save = || {
+        skein::config::update_config(|c| {
+            let mut merged = match serde_json::to_value(&*c) {
+                Ok(serde_json::Value::Object(map)) => map,
+                _ => return Err("unreadable config".to_string()),
+            };
+            for (key, value) in patch {
+                merged.insert(key.clone(), value.clone());
+            }
+            let next: skein::config::Config =
+                serde_json::from_value(serde_json::Value::Object(merged))
+                    .map_err(|e| e.to_string())?;
+            if let Err(why) = skein::fleet::browsers::limits_from(
+                &next.browser_store_budget,
+                &next.browser_fill_cap,
+            ) {
+                refused = Some(why.clone());
+                return Err(why);
+            }
+            *c = next;
+            Ok(c.clone())
+        })
+    };
+    let saved = match turning_off {
+        false => save(),
+        true => match skein::repos::unless_holding(save) {
+            Ok(saved) => saved,
+            Err(still) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({ "error": still.said, "repos": still.repos })),
+                )
+                    .into_response()
+            }
+        },
+    };
     if let Some(why) = refused {
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
@@ -402,7 +427,7 @@ mod tests {
     fn browser_store_limits_that_do_not_fit_are_refused_and_nothing_is_saved() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1357");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let post = |body: serde_json::Value| {
             tokio::runtime::Builder::new_current_thread()
@@ -451,6 +476,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// **Holds repos and boxes cannot be turned off while this machine holds a repo: a 409 naming
+    /// the repos, and nothing written. With none held it is turned off, and Takes jobs is saved
+    /// alone** (SKEIN-1739).
+    ///
+    /// What would make it fail: `api_set_settings` not asking `repos::unless_holding` when the
+    /// patch turns Holds off (200, and the switch written over `web`), answering the refusal as
+    /// something other than a 409 with the repos, or refusing with none held.
+    #[test]
+    fn holds_off_is_refused_while_a_repo_is_held_and_saved_once_none_is() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1739");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let post = |body: serde_json::Value| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(async {
+                    let response = api_set_settings(Json(body)).await;
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&body).to_string())
+                })
+        };
+        skein::repos::save_repos(&[skein::repos::Repo {
+            id: "web".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let (status, body) = post(serde_json::json!({ "holds_repos": false }));
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["repos"], serde_json::json!(["web"]), "{body}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("holds web, so it cannot be set to hold no repos")),
+            "{body}"
+        );
+        assert!(
+            skein::config::load_config().holds_repos,
+            "turned off over web"
+        );
+
+        let (status, body) = post(serde_json::json!({ "takes_jobs": true }));
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let c = skein::config::load_config();
+        assert!(c.takes_jobs && c.holds_repos, "{c:?}");
+
+        skein::repos::update_repos(|r| {
+            r.clear();
+            Ok(())
+        })
+        .unwrap();
+        let (status, body) = post(serde_json::json!({ "holds_repos": false }));
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            !skein::config::load_config().holds_repos,
+            "not saved with none held"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// **A box wired to the tracker while it runs is answered with `restart_agent: true`**
     /// (SKEIN-1616): its agent read its MCP servers as it started, so without a restart the
     /// tracker it was just given never reaches it, and the page has nothing else to offer it on.
@@ -474,9 +564,9 @@ mod tests {
     fn a_tracking_choice_that_is_no_connection_id_is_refused_and_an_empty_one_still_clears() {
         let _env = super::env_lock();
         let home = super::scratch_dir("538");
-        // The review routes' `EnvPins`, which restores from `Drop`: this binary cannot reach the
+        // The server's own `EnvPins`, which restores from `Drop`: this binary cannot reach the
         // library's, for the reason its doc gives, and a third copy is how copies drift.
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let file = home.join("boxes/probe-a/tracking");
 
@@ -554,6 +644,70 @@ mod tests {
             Some(""),
             "an empty choice did not record \"this box claims no work\""
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **Claude Code's telemetry plugin is a fleet setting the page can turn on and off: `GET
+    /// /api/settings` carries it, off on a fresh install, and a save of it alone is what the box
+    /// launcher then reads, with every other setting left as it was** (SKEIN-1784).
+    ///
+    /// What would make it fail: `Config::anthropic_telemetry` kept out of what the route serves or
+    /// stores (`#[serde(skip)]`, or `skip_serializing`, which drops it from the merged write), or a
+    /// save that resets the fields it was not sent.
+    #[test]
+    fn the_telemetry_plugin_is_turned_on_and_off_through_the_settings_route() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1784");
+        let mut env = super::review::review_routes::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime for this test's body");
+        let post = |body: serde_json::Value| {
+            rt.block_on(async {
+                let response = api_set_settings(Json(body)).await;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8_lossy(&body).to_string())
+            })
+        };
+        let shown = rt.block_on(api_settings()).0;
+        assert_eq!(
+            shown["anthropic_telemetry"],
+            serde_json::json!(false),
+            "a fresh install's settings do not say the plugin is off: {shown}"
+        );
+        skein::config::update_config(|c| {
+            c.box_disk_max = "12g".into();
+            Ok::<_, String>(())
+        })
+        .unwrap();
+        for on in [true, false] {
+            let (status, body) = post(serde_json::json!({ "anthropic_telemetry": on }));
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                answer["anthropic_telemetry"],
+                serde_json::json!(on),
+                "{body}"
+            );
+            assert_eq!(
+                skein::config::telemetry_plugin_allowed(),
+                on,
+                "the launcher's question does not read what was saved"
+            );
+            assert_eq!(
+                rt.block_on(api_settings()).0["anthropic_telemetry"],
+                serde_json::json!(on)
+            );
+            assert_eq!(
+                skein::config::load_config().box_disk_max,
+                "12g",
+                "saving the switch reset a setting it was not sent"
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

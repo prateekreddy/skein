@@ -11,8 +11,6 @@ pub(super) struct RepoSettingsReq {
     plane_project: Option<String>,
     /// which work-tracking connection this repo claims through, by id; empty = not tracked
     sync_connection: Option<String>,
-    /// whether this repo has a review queue the badge may poll
-    review_queue: Option<bool>,
     /// the branch a new box of this repo starts from; empty = the remote's default
     base_branch: Option<String>,
     /// the kinds of project this repo is, which decide its boxes' shared caches (SKEIN-1373):
@@ -87,14 +85,33 @@ pub(super) async fn api_set_repo_settings(
         }
         refresh_every_box_behind();
     }
-    match skein::repos::set_repo_settings(
-        &id,
-        req.plane_project.as_deref(),
-        req.sync_connection.as_deref(),
-        req.review_queue,
-    ) {
-        Ok(repo) => Json(repo).into_response(),
-        Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+    // Off the async workers: a change of connection revokes its boxes' old tokens, a request to
+    // each one's gateway (SKEIN-1753).
+    let saved = tokio::task::spawn_blocking(move || {
+        skein::repos::set_repo_settings(
+            &id,
+            req.plane_project.as_deref(),
+            req.sync_connection.as_deref(),
+        )
+    })
+    .await;
+    match saved {
+        // The record, as before, and what became of its boxes' tokens beside it, for the page to
+        // say under the row that changed.
+        Ok(Ok((repo, retired))) => {
+            let mut value = serde_json::to_value(&repo).unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(fields) = value.as_object_mut() {
+                if retired != skein::tracking::TokensRetired::default() {
+                    fields.insert(
+                        "tracking".into(),
+                        serde_json::to_value(&retired).unwrap_or_default(),
+                    );
+                }
+            }
+            Json(value).into_response()
+        }
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
 }
 
@@ -616,6 +633,10 @@ pub(super) struct CreateGithubRepoReq {
 /// answers `gitgate::Created`, whose `credential` the add then reuses by id. Making it is all this
 /// does; nothing is registered until the add is sent.
 pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -> Response {
+    // Before GitHub is asked: the repository made there would be added next, and the add refuses.
+    if let Some(why) = skein::config::holds_refusal() {
+        return (StatusCode::BAD_REQUEST, why).into_response();
+    }
     let made = tokio::task::spawn_blocking(move || {
         skein::gitgate::create_repo(r.identity.trim(), &r.owner, r.name.trim(), r.private)
     })

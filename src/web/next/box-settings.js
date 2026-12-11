@@ -16,6 +16,12 @@
 // a git bundle of the branches no remote has and the browser saves it (`saveBoxToMac`, which the
 // repo page's Remove uses too). It is its own press and its own state: Delete neither waits on it
 // nor asks for it.
+// Under Work tracking, Wire up (SKEIN-1723): choosing a connection mints nothing
+// (`tracking::set_box_tracking` records the choice, and revokes a token minted elsewhere), so the
+// box is given its own token by `POST /api/boxes/<name>/sync`, a press of its own on a running box.
+// Its agent reads its MCP servers as it starts, so the answer offers
+// `POST /api/boxes/<name>/restart-agent`. What the button says is cockpit/src/tracking.mjs's
+// `trkBoxWire`.
 //
 // Not here yet: renaming a box (no route renames one), and starting the agent with the sandbox (no
 // setting holds it).
@@ -31,6 +37,10 @@ let boxLossTicket = 0;
 // A save in flight for the box on screen, kept apart from `boxEnd.busy` so Stop and Delete stay
 // pressable while the file is made.
 let boxSaving = "";
+// What the settings route last said of the box on the panel, and Wire up's own state: a press in
+// flight, what it said, and whether to offer the agent's restart.
+let boxSetCur = null;
+let boxWiring = { name: "", busy: "", said: "", tone: "", restart: false };
 
 function toggleBoxSettings() {
   boxSetOpen = !boxSetOpen;
@@ -59,6 +69,8 @@ async function loadBoxSettings(name) {
     return;
   }
   if (ticket !== boxSetTicket) return;
+  boxSetCur = cur;
+  if (boxWiring.name !== name) boxWiring = { name, busy: "", said: "", tone: "", restart: false };
   renderBoxSettings(name, boxSettingRows(cur, (sync && sync.connections) || []));
 }
 function settingControl(r) {
@@ -80,10 +92,67 @@ function renderBoxSettings(name, rows) {
     + `<div class="bsrows">${rows.map(r => `<div class="bsrow" data-row="${r.key}"><div class="bsk"><span class="bsl">${esc(r.label)}</span>`
       + `<span class="bswhen">${esc(r.when)}</span></div><div class="bsv">${settingControl(r)}</div>`
       + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
-      + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div></div>`).join("")}</div>`
+      + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div>${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
     + `<div class="bsfoot dim">Each change is saved as you make it.</div>`
     + `<div class="bsend" id="bsend"></div>`;
   renderBoxEnd();
+  renderBoxWire();
+}
+
+// ---------- Wire up ----------
+function renderBoxWire() {
+  const el = document.getElementById("bswire");
+  if (!el) return;
+  const name = boxSetFor;
+  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(name), groupOf));
+  const busy = boxWiring.busy;
+  el.innerHTML = `<div class="bsv"><button type="button" class="btn" id="bswirego"${w.disabled || busy ? " disabled" : ""}>`
+    + `${esc(busy === "wiring" ? "Wiring…" : w.label)}</button></div>`
+    + `<div class="bshint dim" id="bswiresays">${esc(w.says)}</div>`
+    + `<div class="bssaid${boxWiring.tone ? ` ${boxWiring.tone}` : ""}" id="bswiresaid" aria-live="polite">${esc(boxWiring.said)}</div>`
+    + (boxWiring.restart ? `<div class="bsv"><button type="button" class="btn" id="bsrestartagent"${busy ? " disabled" : ""}>`
+      + `${esc(busy === "restarting" ? "Restarting…" : "Restart its agent now")}</button><span class="dim">It stops what it is doing.</span></div>` : "");
+}
+async function wireBox(name) {
+  if (boxWiring.busy) return;
+  boxWiring = { name, busy: "wiring", said: "", tone: "", restart: false };
+  renderBoxWire();
+  let d = {};
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/sync`, { method: "POST" });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+    d = await r.json().catch(() => ({}));
+  } catch (e) {
+    if (boxWiring.name !== name) return;
+    boxWiring = { name, busy: "", said: `Not wired: ${e.message}`, tone: "bad", restart: false };
+    renderBoxWire();
+    return;
+  }
+  if (boxWiring.name !== name) return;
+  boxWiring = { name, busy: "", said: d.note || `${name} is wired up.`, tone: "ok", restart: !!d.restart_agent };
+  // Read again, so the button says what pressing it would now do.
+  if (boxSetFor === name) await loadBoxSettings(name);
+}
+async function restartWiredAgent(name) {
+  if (boxWiring.busy) return;
+  boxWiring.busy = "restarting";
+  renderBoxWire();
+  let d = {};
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/restart-agent`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtime: (boxSetCur && boxSetCur.agent) || "" }),
+    });
+    d = await r.json().catch(() => ({}));
+    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+  } catch (e) {
+    if (boxWiring.name !== name) return;
+    boxWiring = { ...boxWiring, busy: "", said: `Its agent was not restarted: ${e.message}`, tone: "bad" };
+    renderBoxWire();
+    return;
+  }
+  if (boxWiring.name !== name) return;
+  boxWiring = { name, busy: "", said: "Its agent restarted, with the tracker's tools.", tone: "ok", restart: false };
+  renderBoxWire();
 }
 
 // ---------- Stop and Delete ----------
@@ -233,6 +302,8 @@ async function saveBoxSetting(name, key, value) {
     return;
   }
   if (boxSetFor !== name) return;
+  // What Wire up last said was about the connection before this change.
+  if (key === "tracking") boxWiring = { name, busy: "", said: "", tone: "", restart: false };
   await loadBoxSettings(name);
   const again = boxSetEl.querySelector(`[data-said="${key}"]`);
   if (again) { again.textContent = warning ? `Saved, but ${warning}` : "Saved."; again.className = `bssaid${warning ? " bad" : " ok"}`; }
@@ -241,6 +312,8 @@ boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bsclose")) { toggleBoxSettings(); return; }
   const name = boxEnd.name;
   if (e.target.closest("#bsstop")) { stopBox(name); return; }
+  if (e.target.closest("#bswirego")) { wireBox(boxSetFor); return; }
+  if (e.target.closest("#bsrestartagent")) { restartWiredAgent(boxSetFor); return; }
   if (e.target.closest("#bsdel")) {
     boxEnd.open = !boxEnd.open; endSays("");
     if (boxEnd.open) askLoss(name); else renderBoxEnd();

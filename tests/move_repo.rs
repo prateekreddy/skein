@@ -400,6 +400,58 @@ fn a_taken_repo_id_or_box_key_is_refused_before_anything_lands() {
     assert_eq!(fx.rows(&fx.to).len(), 0);
 }
 
+/// Every path under `dir`, relative to it, sorted: what a refusal must leave as it found it. Not
+/// `written-at`, which any skein command writes on a home that lacks one, as it opens the volume.
+fn every_path(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        for entry in fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                todo.push(path.clone());
+            }
+            found.push(path.strip_prefix(dir).unwrap().to_path_buf());
+        }
+    }
+    found.retain(|p| p != Path::new("written-at"));
+    found.sort();
+    found
+}
+
+/// **An import onto a machine set to hold no repos is refused with the switch's sentence and
+/// leaves nothing behind** (SKEIN-1758).
+///
+/// What fails it: `receive_repo` not asking `config::holds_refusal` before it stages (the units
+/// land, and only the row is refused), or asking it nowhere (the repo is imported).
+#[test]
+fn an_import_onto_a_machine_set_to_hold_no_repos_is_refused() {
+    let Some(fx) = fixture("holds") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+    write(&fx.to.join("config.json"), r#"{"holds_repos":false}"#);
+    let (home_before, fleet_before) = (every_path(&fx.to), every_path(&fx.fleet));
+
+    let out = fx.receive_from(&fx.bundle());
+    assert!(!out.status.success(), "imported with Holds off: {out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("is set to hold no repos; turn on Holds repos and boxes in its Fleet page"),
+        "{said}"
+    );
+    assert_eq!(
+        every_path(&fx.to),
+        home_before,
+        "the refusal left files in the home"
+    );
+    assert_eq!(
+        every_path(&fx.fleet),
+        fleet_before,
+        "the refusal left files in the fleet"
+    );
+    assert_eq!(fx.rows(&fx.to).len(), 0);
+}
+
 /// **A machine whose boxes run under another fleet root is refused**: a box's checkout must land
 /// at the path it had. What fails it: the comparison removed, or made on the unresolved strings.
 #[test]
