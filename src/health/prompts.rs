@@ -77,7 +77,10 @@ pub fn got_past(engine: &crate::signals::EngineRead, boot: &serde_json::Value) -
             .ok()
             .map(|t| t.timestamp())
     };
-    match (at(seen), boot.get("ts").and_then(|v| v.as_str()).and_then(at)) {
+    match (
+        at(seen),
+        boot.get("ts").and_then(|v| v.as_str()).and_then(at),
+    ) {
         (Some(seen), Some(booted)) => seen >= booted,
         _ => false,
     }
@@ -211,7 +214,11 @@ mod tests {
         let healed = login_health(&asking, true);
         assert!(healed.is_fault());
         assert!(healed.detail.contains("web-main"), "{}", healed.detail);
-        assert!(healed.fix.contains("skein restart web-main"), "{}", healed.fix);
+        assert!(
+            healed.fix.contains("skein restart web-main"),
+            "{}",
+            healed.fix
+        );
         assert!(!healed.fix.contains("skein login"), "{}", healed.fix);
         let none = login_health(&asking, false);
         assert!(none.fix.starts_with("`skein login`"), "{}", none.fix);

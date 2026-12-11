@@ -1015,17 +1015,27 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
 
     let report = skein::health::health_report();
     assert!(
-        !status.join(format!("{NAME}.pane.json")).exists() && !root.join("status").join(format!("{NAME}.pane.json")).exists(),
+        !status.join(format!("{NAME}.pane.json")).exists()
+            && !root
+                .join("status")
+                .join(format!("{NAME}.pane.json"))
+                .exists(),
         "this test is about having no screen, and a screen observation is there"
     );
-    for (what, check) in [("folder trust", &report.agent_trust), ("agent login", &report.agent_login)] {
+    for (what, check) in [
+        ("folder trust", &report.agent_trust),
+        ("agent login", &report.agent_login),
+    ] {
         assert!(
             check.is_fault() && check.detail.contains(NAME) && check.fix.contains(NAME),
             "{what}: a box whose boot record says Claude Code will ask is not a fault naming it: \
              {check:?}"
         );
         assert!(
-            report.checks().iter().any(|(label, c)| *label == what && c.is_fault()),
+            report
+                .checks()
+                .iter()
+                .any(|(label, c)| *label == what && c.is_fault()),
             "`{what}` is not in the list the work queue's setup rows are made from"
         );
     }
