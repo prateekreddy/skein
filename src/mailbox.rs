@@ -1124,11 +1124,23 @@ mod tests {
                 .output()
                 .expect("run mailbox.sh")
         };
+        // boxGone was a box when its mail was sent, and was deleted after: `send` refuses a name
+        // the registry does not list (SKEIN-1682), so this is the only way such mail comes to be.
+        fs::write(
+            store.join("sandboxes.json"),
+            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"},"boxGone":{"at":"x"}}"#,
+        )
+        .unwrap();
         for (to, body) in [("boxGone", "to the departed"), ("boxB", "to a live box")] {
             assert!(run("boxA", &["send", "--to", to, "--body", body])
                 .status
                 .success());
         }
+        fs::write(
+            store.join("sandboxes.json"),
+            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"}}"#,
+        )
+        .unwrap();
         assert!(run("boxB", &["inbox"]).status.success());
         let files: Vec<_> = fs::read_dir(store.join("mailbox"))
             .unwrap()
@@ -1210,6 +1222,79 @@ mod tests {
             msgs.iter().all(|m| !m.recipient_gone),
             "an empty (or unreadable) registry flags nothing"
         );
+    }
+
+    /// **Mail to a name that is not a box of this repo is refused at once, and nothing is written**
+    /// (SKEIN-1682). Mail stops at the repo (SKEIN-1618), and a box of another repo is a name this
+    /// repo's registry does not list: such mail used to be written here, read as sent, and reach
+    /// nobody, with `list` flagging it only afterwards. The refusal says what to use instead.
+    ///
+    /// Read off the same registry `recipient_gone` reads, so the control is the other side of it:
+    /// with no registry to read, the name is not judged and the mail is written, since an
+    /// unreadable registry is not the same answer as "no such box".
+    ///
+    /// What would make it fail: the registry check taken out of `send` (the file is written and
+    /// the exit is 0); the check made to refuse when the registry cannot be read (the control is
+    /// refused).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mail_to_a_name_outside_the_repo_is_refused_at_send() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let store = home.join("store").join(".claude");
+        ensure_store(&store).unwrap();
+        let mailbox_sh = store.join("skein").join("bin").join("mailbox.sh");
+        let run = |args: &[&str]| -> std::process::Output {
+            box_shell(&home)
+                .arg(&mailbox_sh)
+                .args(args)
+                .env("SKEIN_BOX", "boxA")
+                .env("SANDBOX_VM_ID", "the-shared-sandbox")
+                .output()
+                .expect("run mailbox.sh")
+        };
+        let on_disk = || -> usize {
+            fs::read_dir(store.join("mailbox"))
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+
+        // The control first: no registry, so the name is not judged.
+        assert!(
+            run(&["send", "--to", "other-repo-box", "--body", "unjudged"])
+                .status
+                .success()
+        );
+        assert_eq!(on_disk(), 1);
+
+        fs::write(
+            store.join("sandboxes.json"),
+            r#"{"boxA":{"at":"x"},"boxB":{"at":"x"}}"#,
+        )
+        .unwrap();
+        let refused = run(&["send", "--to", "other-repo-box", "--body", "across"]);
+        assert_eq!(
+            refused.status.code(),
+            Some(2),
+            "mail outside the repo was sent"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr).trim(),
+            "send: 'other-repo-box' is not a box of this repo, and nothing was sent. Mail stops at \
+             the repo: reach a box of another repo with SendMessage while it is running \
+             (ListAgents names them); one that is not running cannot be reached until it starts."
+        );
+        assert_eq!(on_disk(), 1, "a refused send left a message behind");
+        assert!(run(&["send", "--to", "boxB", "--body", "inside"])
+            .status
+            .success());
+        assert_eq!(on_disk(), 2, "mail to a box of this repo was not written");
     }
 
     /// **A box's mail goes to one box of its repo, by name, and to no wider address**
