@@ -511,6 +511,21 @@ b idle 5000000 4 1048576 1048576
             "the cache is not shown at all, so a box whose two figures differ by an order of \
              magnitude explains itself to nobody"
         );
+        // `/next`'s Fleet page (SKEIN-1731): the row is drawn by `fleetRows`
+        // (cockpit/src/fleet.mjs), whose figure is what the box holds and whose hint is the cache.
+        let bundle = crate::cockpit::BUNDLE;
+        assert!(
+            crate::cockpit::NEXT.contains("fleetRows("),
+            "/next's Fleet page does not draw its rows from the bundle"
+        );
+        assert!(
+            bundle.contains("const memMib = l && flNum(l.mem_anon) ? l.mem_anon / 1048576 : null;"),
+            "/next's figure is not what the box holds"
+        );
+        assert!(
+            bundle.contains("l.mem_cache > 0 ?"),
+            "/next does not say how much of the charge is cache"
+        );
     }
 
     /// The headline is the memory a box cannot give back, and the rest is shown as what it is.

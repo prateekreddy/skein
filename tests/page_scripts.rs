@@ -25,6 +25,15 @@
 //! A name declared twice *within* one script is checked too, and it is the quieter of the two: the
 //! engine raises nothing, so there is no blank page to notice — just a caller wired to the wrong
 //! function. See `no_page_declares_a_name_twice_within_its_own_script`.
+//!
+//! **`/next` is not in these two checks' lists, on purpose** (SKEIN-1731). `cockpit/build.mjs`
+//! refuses both shapes for every page it builds, `src/web/next.html` and `src/web/index.html`
+//! alike, before it writes or compares anything (`clashes` in `cockpit/names.mjs`, SKEIN-1757), and
+//! `cockpit::tests::the_cockpit_bundle_is_not_stale` runs that build. It reads with a tokenizer
+//! rather than column 0, and it reads each part under its own file name, so it is the stronger of
+//! the two; a column-0 copy of it over the built page would be a second, weaker statement of one
+//! rule. What only these two still cover is `src/web/v2.html`, which no part builds, and they go
+//! with it and with the old page at the swap.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -299,32 +308,64 @@ fn the_scan_sees_the_declaration_shapes_the_collision_came_in() {
 /// **What makes this fail**: writing `href="${esc(whatever)}"` anywhere in the page again. The one
 /// permitted occurrence is inside `link()` itself, where the value has already been through
 /// `safeHref` and `esc` is quoting an attribute rather than judging a scheme.
+///
+/// **Both pages** (SKEIN-1731). On `/next` a hand-built href is permitted where the line that
+/// builds it, or the line above it, has judged the address first: `safeHref`, or `idnSsoUrl`
+/// (cockpit/src/identities.mjs), which passes only a page on `https://github.com/`. That is the
+/// shape `src/web/next/identities.js`'s `idsLink` is in: the arrow's condition on one line, the
+/// anchor on the next.
 #[test]
 fn no_anchor_in_the_page_takes_its_href_straight_from_esc() {
-    let page = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/web/index.html"),
-    )
-    .expect("read the cockpit page");
+    for path in ["src/web/index.html", "src/web/next.html"] {
+        let page =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .expect("read the cockpit page");
+        let offenders = unjudged_hrefs(&page);
+        assert!(
+            offenders.is_empty(),
+            "these anchors in {path} take an href straight from `esc`, which passes \
+             `javascript:` through untouched — use `link(url, inner)`, which asks `safeHref` \
+             first and degrades to plain text when the scheme is not one this page will follow:\n{}",
+            offenders
+                .iter()
+                .map(|(n, l)| format!("  {n}: {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}
 
-    let offenders: Vec<(usize, String)> = page
-        .lines()
+/// Every line of `page` that builds `href="${esc(` without a judge of the address on it or on the
+/// line above, as `(1-based line, the line)`.
+fn unjudged_hrefs(page: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = page.lines().collect();
+    let judged = |l: &str| l.contains("safeHref(") || l.contains("idnSsoUrl(");
+    lines
+        .iter()
         .enumerate()
         .filter(|(_, l)| l.contains("href=\"${esc("))
         // `link()`'s own line, which is the sanctioned one: `safeHref` has already judged the
         // string and `esc` is doing the job it is right for — quoting an attribute value.
         .filter(|(_, l)| !l.contains("safe === null ? inner"))
+        .filter(|(i, l)| !judged(l) && !(*i > 0 && judged(lines[i - 1])))
         .map(|(i, l)| (i + 1, l.trim().to_string()))
-        .collect();
+        .collect()
+}
 
+/// The judge must be on the line or the one above: an address judged three lines up, or not at
+/// all, is still an offender.
+#[test]
+fn an_href_is_excused_only_by_a_judge_next_to_it() {
+    let judged = "const a = l => (idnSsoUrl(l.href)\n  ? `<a href=\"${esc(l.href)}\">` : \"\");\n";
     assert!(
-        offenders.is_empty(),
-        "these anchors take an href straight from `esc`, which passes `javascript:` through \
-         untouched — use `link(url, inner)`, which asks `safeHref` first and degrades to plain \
-         text when the scheme is not one this page will follow:\n{}",
-        offenders
-            .iter()
-            .map(|(n, l)| format!("  {n}: {l}"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        unjudged_hrefs(judged).is_empty(),
+        "the idsLink shape is excused"
     );
+    let far = "idnSsoUrl(u);\nconst x = 1;\nconst y = `<a href=\"${esc(u)}\">`;\n";
+    assert_eq!(
+        unjudged_hrefs(far).len(),
+        1,
+        "a judge two lines up excuses nothing"
+    );
+    assert_eq!(unjudged_hrefs("`<a href=\"${esc(u)}\">`").len(), 1);
 }

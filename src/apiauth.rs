@@ -376,6 +376,8 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
+        // The old page's 401 wall. `/next` has no 401 text yet (SKEIN-1762): this moves to
+        // `crate::cockpit::NEXT` when it does, and is not deleted with the old page.
         let page = include_str!("web/index.html");
         assert!(
             page.contains(OPEN_FROM_THE_HOST),
