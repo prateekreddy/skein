@@ -384,8 +384,10 @@ const dropOn = (sel, name) => page.evaluate(([sel, name]) => {
   const dt = new DataTransfer();
   dt.items.add(new File(["dropped"], name, { type: "text/plain" }));
   const el = document.querySelector(sel);
+  // Whether the DROP's default was left to the browser: each of the three must be taken, and the
+  // first two being taken says nothing of the third.
   let kept = true;
-  for (const type of ["dragenter", "dragover", "drop"]) kept = el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true })) && kept;
+  for (const type of ["dragenter", "dragover", "drop"]) kept = el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
   return kept;
 }, [sel, name]);
 await check("a file dropped on the box is attached, and the browser is never left to open it", async () => {
