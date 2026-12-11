@@ -49,6 +49,14 @@ fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
 fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+// Owned by this fleet under the sandbox's hostname, as an install leaves it: bootstrap.sh adopts the
+// volume before the cockpit is ever opened, so the name is asked after the first claim. Written in
+// the claim's own form (src/fence.rs): the fleet's id, and the volume's claim of epoch 1.
+fs.mkdirSync(path.join(fleet, ".skein"), { recursive: true });
+fs.writeFileSync(path.join(fleet, ".skein", "fleet-id"), "fleet-firstrun\n");
+fs.mkdirSync(path.join(home, "fleet-owner.d"));
+fs.symlinkSync("v1:fleet-firstrun:sbx-host", path.join(home, "fleet-owner.d", "1"));
+fs.writeFileSync(path.join(home, "fleet-owner"), JSON.stringify({ fleet_id: "fleet-firstrun", epoch: 1, machine: "sbx-host" }));
 
 // ---------- GitHub ----------
 // Installed nowhere until `gh.installed` is set, the way an App is before the owner installs it, and
@@ -131,7 +139,7 @@ const ownerMachine = () => { try { return JSON.parse(fs.readFileSync(path.join(h
 
 await check("the machine is named, and the name is kept beside the fleet's id", async () => {
   const adopted = ownerMachine();
-  if (!adopted) throw new Error("the server did not adopt the volume, so there is no owner record to name");
+  if (adopted !== "sbx-host") throw new Error(`the fixture's owner record says ${adopted}`);
   await page.locator("#frmachine").fill("Mac Studio");
   await page.locator('#setup [data-fr="machine"]').click();
   const refused = await page.locator('#setup [data-said="machine"]').innerText();
