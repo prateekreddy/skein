@@ -998,17 +998,17 @@ mod tests {
                     [remote \"local\"]\n\turl = /old/skein/repos/web/mirror/\n\
                     [remote \"fork\"]\n\turl = /old/skein/repos/web-api/mirror\n\
                     \tpushurl = /old/skein/repos/web/elsewhere\n[skein]\n\tbase = /old/skein/repos/web/mirror\n";
-        let (out, count) = rewrite_urls(text, &olds, "/new/home/repos/web");
+        let (out, count) = rewrite_urls(text, &olds, "/new/skein/repos/web");
         assert_eq!(count, 2, "{out}");
         assert_eq!(
             out,
             text.replace(
                 "url = /old/skein/repos/web/master",
-                "url = /new/home/repos/web/master"
+                "url = /new/skein/repos/web/master"
             )
             .replace(
                 "url = /old/skein/repos/web/mirror/",
-                "url = /new/home/repos/web/mirror"
+                "url = /new/skein/repos/web/mirror"
             )
         );
     }
