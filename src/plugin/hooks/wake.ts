@@ -2,8 +2,12 @@
 // another box sent it (SKEIN-1468).
 //
 // The owner answers a `skein_ask_person` question in the cockpit, and skein puts one line in the
-// box's owner inbox (`mailbox::send_question_answer`): `question <id>, "<answer>"`, or `question
-// <id> was dismissed without an answer`. Another box's mail goes into the shared mailbox. The
+// box's owner inbox (`mailbox::send_question_answer`) that quotes the question: `question <id>
+// "<question>", answered "<answer>"`, the same with `answered late, after you had moved on:` when
+// the box had started another turn since it asked, or `question <id> "<question>" was dismissed
+// without an answer`. An inbox written before skein quoted the question holds `question <id>,
+// "<answer>"` and `question <id> was dismissed without an answer`, which are read too. Another box's
+// mail goes into the shared mailbox. The
 // turn-boundary hooks deliver both (`mailbox.sh inbox` on UserPromptSubmit, `mailbox.sh stop-check`
 // on Stop), so a busy agent reads them at its next prompt or before it stops. An idle one reads them
 // only once the owner types something, and whoever wrote is waiting on the agent. So, while the
@@ -68,9 +72,16 @@ export const UNTOLD_KEY = 'wake.untold'
 /** The woken-for names kept: far more than one box is ever asked. */
 const KEEP = 200
 
-/** An answer to a question, as `mailbox::send_question_answer` writes the body, matched whole. */
-const ANSWERED = /^question (q-[0-9A-Za-z]+), "(.*)"$/s
-const DISMISSED = /^question (q-[0-9A-Za-z]+) was dismissed without an answer$/
+/**
+ * An answer to a question, as `mailbox::send_question_answer` writes the body, matched whole. The
+ * question is a JSON string (`mailbox::quoted_question`), so a `"` in it cannot be taken for its end.
+ */
+const QUOTED = '"(?:[^"\\\\]|\\\\.)*"'
+const ANSWERED = new RegExp(`^question (q-[0-9A-Za-z]+) (${QUOTED}), answered( late, after you had moved on:)? "(.*)"$`, 's')
+const DISMISSED = new RegExp(`^question (q-[0-9A-Za-z]+) (${QUOTED}) was dismissed without an answer$`)
+/** The same, as skein wrote them before it quoted the question. */
+const ANSWERED_BEFORE = /^question (q-[0-9A-Za-z]+), "(.*)"$/s
+const DISMISSED_BEFORE = /^question (q-[0-9A-Za-z]+) was dismissed without an answer$/
 
 /** The kind of the note a restarted box is left, as `fleet::versions::RESTARTED_KIND` has it. */
 export const RESTARTED_KIND = 'restarted'
@@ -243,10 +254,25 @@ async function answer($: Engine, path: string, box: string): Promise<string | nu
   // this box's own.
   if (msg.kind === RESTARTED_KIND) return msg.body === '' ? null : `skein: ${msg.body}`
   if (msg.kind !== 'answer') return null
-  const said = ANSWERED.exec(msg.body)
-  if (said !== null) return `skein: the owner answered your question ${said[1]}: "${said[2]}".`
-  const dismissed = DISMISSED.exec(msg.body)
-  if (dismissed !== null) return `skein: the owner dismissed your question ${dismissed[1]} without an answer.`
+  return toldAnswer(msg.body)
+}
+
+/** What the agent is told of the owner's answer to one of its questions, or null for a body of no
+ * answer's shape. The question is the box's own words, quoted as skein quoted it. */
+export function toldAnswer(body: string): string | null {
+  const said = ANSWERED.exec(body)
+  if (said !== null) {
+    const asked = `your question ${said[1]}, ${said[2]}`
+    return said[3] === undefined
+      ? `skein: the owner answered ${asked}: "${said[4]}".`
+      : `skein: the owner answered ${asked}, after you had moved on from it: "${said[4]}". Check it still applies before acting on it.`
+  }
+  const dismissed = DISMISSED.exec(body)
+  if (dismissed !== null) return `skein: the owner dismissed your question ${dismissed[1]}, ${dismissed[2]}, without an answer.`
+  const before = ANSWERED_BEFORE.exec(body)
+  if (before !== null) return `skein: the owner answered your question ${before[1]}: "${before[2]}".`
+  const gone = DISMISSED_BEFORE.exec(body)
+  if (gone !== null) return `skein: the owner dismissed your question ${gone[1]} without an answer.`
 
   return null
 }

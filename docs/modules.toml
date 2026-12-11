@@ -110,7 +110,7 @@ depends_on = ["state", "operation", "act", "signal", "box", "fleet", "warden-cli
 modules = [
   "ai", "asks", "box_rules", "config", "diff", "digest", "fleet", "gitgate", "jobs", "kit",
   "mailbox", "place", "probes", "registry", "repos", "runtime", "sbx", "signals", "substrate",
-  "tracking",
+  "tracking", "transcript",
 ]
 why = """
 Twenty modules in one strongly connected component — two thirds of the crate. It is not a
@@ -131,6 +131,11 @@ tidy, not a structural change.
 destroying a box removes its ask drop-box with its package and write drop-boxes (`fleet::disk`'s
 `box_side_state`). It is in for the reason `substrate` and `gitgate` are: a queue a box writes is
 removed with the box, and the one spelling of its path is the queue module's.
+
+`transcript` joined with SKEIN-1634, by `asks -> transcript`: an answer says it is late when the
+box has started another turn since it asked, and the box's record is what says so
+(`transcript::moved_on_since`). Its own edges into the knot (`fleet`, `place`, `repos`) were
+there before; the record's reader stays the one module that opens a box's record.
 
 `jobs` joined with SKEIN-1388, by the same edge and for the same reason as `asks`: `fleet -> jobs`
 removes a box's job drop-box with the box. Its own edges into the knot are `fleet` for the fleet
@@ -751,8 +756,9 @@ depends_on = ["board", "config", "util"]
 # `fleet` for where the queue is, `place` to read it in the sandbox, `config` for where the answers
 # are kept on the host, and `mailbox` for one call, `send_question_answer`, the answer in the asking
 # box's read-only inbox. `boxfile` to read the queue, for the reason `gitgate` gives for the same
-# edge (SKEIN-1406).
-depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
+# edge (SKEIN-1406). `transcript` for whether the box has moved on since it asked, which marks its
+# answer late (SKEIN-1634).
+depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "transcript", "util"]
 
 [current.substrate]
 # `mailbox` for one call: `send_answer`, the owner's answer to a package request put in the asking

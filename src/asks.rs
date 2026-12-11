@@ -56,6 +56,10 @@ pub struct Ask {
     pub answer: String,
     #[serde(default)]
     pub decided: String,
+    /// The answer reached a box that had started another turn since it asked
+    /// (`transcript::moved_on_since`), and its line said so. The host's, for `state`'s reason.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 impl Ask {
@@ -197,12 +201,14 @@ fn decided_over(asked: Vec<Ask>) -> Vec<Ask> {
                 a.state = host.state;
                 a.answer = host.answer;
                 a.decided = host.decided;
+                a.late = host.late;
                 a
             }
             None => {
                 a.state = "waiting".into();
                 a.answer = String::new();
                 a.decided = String::new();
+                a.late = false;
                 a
             }
         })
@@ -248,6 +254,12 @@ fn decision(box_name: &str, id: &str) -> Option<Ask> {
 ///
 /// The record is written first and the inbox line second, so a lost line leaves the box reading
 /// its question as waiting — the direction that is not a lie.
+///
+/// The line quotes the question the page drew, and says when the box has moved on since it asked
+/// (SKEIN-1634): when it asked is read from the box's own file, and whether it has started another
+/// turn since from its record ([`crate::transcript::moved_on_since`]). Only the words change:
+/// a late answer is delivered and recorded as any other, and one whose lateness cannot be read is
+/// told as on time. A dismissal asks nothing of the box, so it is never late.
 pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     if let Some(why) = rendered.problem() {
         return Err(format!("refusing to act on this question: {why}"));
@@ -291,19 +303,41 @@ pub fn answer(rendered: &Ask, reply: &Reply) -> Result<Ask, String> {
     .into();
     done.answer = label.clone().unwrap_or_default();
     done.decided = chrono::Utc::now().to_rfc3339();
+    done.asked = asked_in_file(&rendered.box_name, &rendered.id).unwrap_or_default();
+    done.late = label.is_some()
+        && chrono::DateTime::parse_from_rfc3339(&done.asked).is_ok_and(|at| {
+            crate::transcript::moved_on_since(&rendered.box_name, at.with_timezone(&chrono::Utc))
+                == Some(true)
+        });
     let dir = path.parent().ok_or("no answers directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let body = serde_json::to_vec_pretty(&done).map_err(|e| e.to_string())?;
     crate::util::write_atomic(&path, dir, &body)?;
-    if let Err(e) =
-        crate::mailbox::send_question_answer(&rendered.box_name, &rendered.id, label.as_deref())
-    {
+    if let Err(e) = crate::mailbox::send_question_answer(
+        &rendered.box_name,
+        &rendered.id,
+        &rendered.question,
+        label.as_deref(),
+        done.late,
+    ) {
         eprintln!(
             "skein: the answer to question {} did not reach {}'s inbox: {e}",
             rendered.id, rendered.box_name
         );
     }
     Ok(done)
+}
+
+/// When the box says it asked question `id`: its own file's `asked`, read by `boxfile::read_in`'s
+/// rules. The box's word, and only ever the box's own lateness turns on it.
+fn asked_in_file(box_name: &str, id: &str) -> Option<String> {
+    let text = crate::boxfile::read_in(
+        std::path::Path::new(&box_requests_dir(box_name)),
+        &format!("{id}.json"),
+        crate::boxfile::DROP_BOX_CAP,
+    )
+    .ok()?;
+    serde_json::from_str::<Ask>(&text).ok().map(|a| a.asked)
 }
 
 /// Every question in the fleet, for the cockpit. An unreachable sandbox reads as none, as the
@@ -338,6 +372,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
 
         let mut forged = ask("web-main", "q-00000001", "2026-09-24T10:00:00Z");
         forged.state = "answered".into();
@@ -386,17 +421,18 @@ mod tests {
         );
     }
 
-    /// **An answer is recorded once, delivered to the asking box in the approved words, and a
+    /// **An answer is recorded once, delivered to the asking box quoting its question, and a
     /// dismissal is an answer too.**
     ///
-    /// What would make it fail: `answer` not calling `send_question_answer`, or with another body;
-    /// a second answer allowed.
+    /// What would make it fail: `answer` not calling `send_question_answer`, or with another body
+    /// (the question not quoted); a second answer allowed.
     #[test]
     fn an_answer_reaches_the_box_once_in_the_approved_words() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
 
         let a = ask("web-main", "q-7f3a0000", "2026-09-24T10:00:00Z");
@@ -420,8 +456,8 @@ mod tests {
         assert_eq!(
             bodies,
             [
-                "question q-7f3a0000, \"Keep it\"",
-                "question q-81c20000 was dismissed without an answer"
+                "question q-7f3a0000 \"keep the table?\", answered \"Keep it\"",
+                "question q-81c20000 \"keep the table?\" was dismissed without an answer"
             ]
         );
     }
@@ -438,6 +474,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
 
         let a = ask("web-main", "q-5e110000", "2026-09-24T10:00:00Z");
@@ -470,6 +507,104 @@ mod tests {
                 m["body"].as_str().unwrap().to_string()
             })
             .collect();
-        assert_eq!(bodies, ["question q-5e110000, \"Archive it instead\""]);
+        assert_eq!(
+            bodies,
+            ["question q-5e110000 \"keep the table?\", answered \"Archive it instead\""]
+        );
+    }
+
+    /// **An answer to a box that has started another turn since it asked says so, and is still
+    /// delivered and recorded as an answer**; one to a box still in the turn that asked does not,
+    /// and a dismissal never does (SKEIN-1634).
+    ///
+    /// What would make it fail: `answer` not reading when the box asked from its file (no time,
+    /// so never late), not asking `transcript::moved_on_since`, or marking a dismissal; `late` not
+    /// recorded on the host's answer or not kept by `decided_over`; a late answer withheld.
+    #[test]
+    fn an_answer_to_a_box_that_has_moved_on_is_marked_late_and_still_delivered() {
+        let _g = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        crate::place::record_place(
+            "web-main",
+            &crate::place::PlaceRecord {
+                sandbox: "skein-fleet".into(),
+                tree: "/boxes/web-main/tree".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let inbox = home.join("boxes/web-main/inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        let slug = home.join("boxes/web-main/claude-projects/-boxes-web-main-tree");
+        std::fs::create_dir_all(&slug).unwrap();
+        let line = |ts: &str, prompt: &str| {
+            serde_json::json!({"type": "user", "timestamp": ts, "promptId": prompt,
+                "message": {"content": "go on"}})
+            .to_string()
+        };
+        // Asked in turn p-1 at 10:00; turn p-2 began at 10:05.
+        std::fs::write(
+            slug.join("s.jsonl"),
+            [
+                line("2026-09-24T09:59:00Z", "p-1"),
+                line("2026-09-24T10:05:00Z", "p-2"),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        let drop = std::path::PathBuf::from(box_requests_dir("web-main"));
+        std::fs::create_dir_all(&drop).unwrap();
+        let filed = |id: &str, asked: &str| {
+            let a = ask("web-main", id, asked);
+            std::fs::write(
+                drop.join(format!("{id}.json")),
+                serde_json::to_string(&a).unwrap(),
+            )
+            .unwrap();
+            Ask {
+                asked: String::new(),
+                ..a
+            }
+        };
+        let before = filed("q-00000001", "2026-09-24T10:00:00Z");
+        let after = filed("q-00000002", "2026-09-24T10:06:00Z");
+        let dismissed = filed("q-00000003", "2026-09-24T10:00:00Z");
+
+        let late = answer(&before, &Reply::Answer("Keep it".into())).expect("answered");
+        let on_time = answer(&after, &Reply::Answer("Drop it".into())).expect("answered");
+        let gone = answer(&dismissed, &Reply::Dismiss).expect("dismissed");
+        assert_eq!((late.late, on_time.late, gone.late), (true, false, false));
+        assert_eq!(
+            late.asked, "2026-09-24T10:00:00Z",
+            "the asked time is the box's file's"
+        );
+
+        let mut bodies: Vec<String> = std::fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                let m: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+                m["body"].as_str().unwrap().to_string()
+            })
+            .collect();
+        bodies.sort();
+        assert_eq!(
+            bodies,
+            [
+                "question q-00000001 \"keep the table?\", answered late, after you had moved on: \"Keep it\"",
+                "question q-00000002 \"keep the table?\", answered \"Drop it\"",
+                "question q-00000003 \"keep the table?\" was dismissed without an answer",
+            ]
+        );
+        let shown = decided_over(vec![
+            ask("web-main", "q-00000001", "2026-09-24T10:00:00Z"),
+            ask("web-main", "q-00000002", "2026-09-24T10:06:00Z"),
+        ]);
+        assert_eq!((shown[0].late, shown[1].late), (true, false), "{shown:?}");
     }
 }

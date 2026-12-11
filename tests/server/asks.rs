@@ -90,8 +90,117 @@ fn a_box_written_state_is_never_shown_as_an_answer() {
         })
         .unwrap_or_default();
     assert_eq!(inbox.len(), 1, "{inbox:?}");
-    assert!(
-        inbox[0].contains(r#""body":"question q-7f3a0001 was dismissed without an answer""#),
+    let line: serde_json::Value = serde_json::from_str(&inbox[0]).unwrap();
+    assert_eq!(
+        line["body"],
+        r#"question q-7f3a0001 "drop the fixtures table?" was dismissed without an answer"#,
         "{inbox:?}"
+    );
+}
+
+/// **An answer reaches the box quoting its question, and marked late when the box has started
+/// another turn since it asked** — through the real route, the box's own file and its record on
+/// the host (SKEIN-1634). The late answer is delivered and recorded like any other, and
+/// `GET /api/fleet/asks` says it was late.
+///
+/// **What would make it fail**: `asks::answer` not quoting the question it was shown, not reading
+/// the ask's time from the box's file, not asking `transcript::moved_on_since`, or withholding a
+/// late answer; `late` dropped from the host's record or from what the GET shows.
+#[test]
+fn an_answer_quotes_the_question_and_says_when_it_is_late() {
+    let home = token_home("asks-late");
+    std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    std::fs::write(home.join("repos.json"), "[]").unwrap();
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::write(
+        home.join("places/web-main.json"),
+        r#"{"sandbox":"example","ns_pid":0,"home":"","tree":""}"#,
+    )
+    .unwrap();
+    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    std::fs::create_dir_all(&queue).unwrap();
+    for (id, asked) in [("q-7f3a0002", "10:12"), ("q-7f3a0003", "10:20")] {
+        std::fs::write(
+            queue.join(format!("{id}.json")),
+            format!(
+                r#"{{"id":"{id}","box":"web-main","question":"drop the \"fixtures\" table?",
+                    "options":["Drop it","Keep it"],"asked":"2026-09-24T{asked}:00Z"}}"#
+            ),
+        )
+        .unwrap();
+    }
+    // The box's record: the turn that asked at 10:12, and the person's next prompt at 10:15.
+    let slug = home.join("boxes/web-main/claude-projects/-boxes-web-main-tree");
+    std::fs::create_dir_all(&slug).unwrap();
+    let line = |ts: &str, prompt: &str| {
+        serde_json::json!({"type": "user", "timestamp": ts, "promptId": prompt,
+            "message": {"content": "go"}})
+        .to_string()
+    };
+    std::fs::write(
+        slug.join("s.jsonl"),
+        [
+            line("2026-09-24T10:10:00Z", "p-asked"),
+            line("2026-09-24T10:15:00Z", "p-next"),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", "")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    for id in ["q-7f3a0002", "q-7f3a0003"] {
+        let (code, raw) = http_post(
+            &addr,
+            &format!("/api/fleet/asks/{id}"),
+            "Content-Type: application/json\r\n",
+            br#"{"box":"web-main","question":"drop the \"fixtures\" table?","options":["Drop it","Keep it"],"answer":"Keep it"}"#,
+        );
+        assert_eq!(code, 200, "{raw}");
+    }
+    let mut bodies: Vec<String> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let m: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+            m["body"].as_str().unwrap().to_string()
+        })
+        .collect();
+    bodies.sort();
+    assert_eq!(
+        bodies,
+        [
+            r#"question q-7f3a0002 "drop the \"fixtures\" table?", answered late, after you had moved on: "Keep it""#,
+            r#"question q-7f3a0003 "drop the \"fixtures\" table?", answered "Keep it""#,
+        ]
+    );
+    let (_, raw) = http_get(&addr, "/api/fleet/asks");
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let shown: serde_json::Value = serde_json::from_str(body).unwrap();
+    let late = |id: &str| {
+        shown
+            .as_array()
+            .and_then(|a| a.iter().find(|q| q["id"] == id))
+            .map(|q| (q["state"].clone(), q["late"].clone()))
+    };
+    assert_eq!(
+        late("q-7f3a0002"),
+        Some((serde_json::json!("answered"), serde_json::json!(true))),
+        "{shown}"
+    );
+    assert_eq!(
+        late("q-7f3a0003"),
+        Some((serde_json::json!("answered"), serde_json::Value::Null)),
+        "{shown}"
     );
 }

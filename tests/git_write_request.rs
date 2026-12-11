@@ -1915,3 +1915,97 @@ fn a_token_or_request_that_arrives_during_the_second_look_is_found() {
     assert_eq!(run(&format!("settled_file '{f}' && echo there")), "there");
     assert_eq!(run(&format!("settled_jq .state '{f}'")), "granted");
 }
+
+/// **A box's request, filed through the real launcher, is granted by a pair the owner allowed for
+/// another box of its repository** — and only that one (SKEIN-1634). The owner grants `web-main`'s
+/// ask for `acme/thing` "always for this pair of repos"; then `web-two`, of the same repository,
+/// asks through `box-session.sh --request-write` as its git shim does, and the host's pass answers
+/// it: granted, told so in its own inbox, and a grant on record for it. `api-main`'s ask for the
+/// same repository waits for its owner.
+///
+/// What would make it fail: the pass not reading the queue the launcher writes (`web-two` waits);
+/// the pair keyed by the target alone (`api-main` is granted) or not recorded at all; the grant
+/// made without `gitgate::decide` (nothing in the inbox).
+#[test]
+fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let _lock = common::env_lock();
+    let b = Box_::new("pair");
+    let home = b.fleet.join("home");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", &home);
+    env.set("SKEIN_FLEET_ROOT", &b.fleet);
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("repos.json"),
+        r#"[{"id":"web","source":"https://github.com/acme/web.git","store":"/nonexistent","agent":"claude","identity":"me"},
+            {"id":"api","source":"https://github.com/acme/api.git","store":"/nonexistent","agent":"claude","identity":"me"}]"#,
+    )
+    .unwrap();
+    fs::write(
+        home.join("identities.json"),
+        r#"{"identities":[{"id":"me","name":"Personal","credentials":[]}]}"#,
+    )
+    .unwrap();
+    skein::gitgate::store_repo_token("acme/thing", "skein-test-pat").expect("a stored token");
+
+    let (code, out) = b.ask("web-main", &["acme/thing", "the", "shared", "type"]);
+    assert_eq!(code, 0, "{out}");
+    let first = &b.filed_under("web-main")[0];
+    let rendered = skein::gitgate::Request {
+        id: first["id"].as_str().unwrap().into(),
+        box_name: "web-main".into(),
+        repo: "acme/thing".into(),
+        state: "pending".into(),
+        ..Default::default()
+    };
+    skein::gitgate::decide_for_pair("no-such-sandbox", &rendered).expect("granted for the pair");
+
+    for who in ["web-two", "api-main"] {
+        let (code, out) = b.ask(who, &["acme/thing", "the", "same", "type"]);
+        assert_eq!(code, 0, "{out}");
+    }
+    let granted = skein::gitgate::answer_by_pairs("no-such-sandbox");
+    assert_eq!(
+        granted.iter().map(|(b, _)| b.as_str()).collect::<Vec<_>>(),
+        ["web-two"],
+        "{granted:?}"
+    );
+    let two = b.filed_under("web-two")[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let told: Vec<String> = fs::read_dir(home.join("boxes/web-two/inbox"))
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let m: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
+            m["body"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(told, [format!("write request {two}, granted")]);
+    let held: Vec<(String, String)> = skein::gitgate::grants()
+        .into_iter()
+        .map(|g| (g.box_name, g.expires))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("web-main".to_string(), String::new()),
+            ("web-two".to_string(), String::new()),
+        ]
+    );
+    let api = b.filed_under("api-main")[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        !skein::gitgate::decision_path("api-main", &api)
+            .unwrap()
+            .exists(),
+        "api-main's ask was answered"
+    );
+}

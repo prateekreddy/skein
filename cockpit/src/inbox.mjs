@@ -162,11 +162,13 @@ export function inboxRecord(item, lists) {
   return list.find(x => x && x.id === item.id && x.box === item.box) || null;
 }
 
-// What follows each grant of write access: hours to the route, where 0 means no expiry.
+// What follows each grant of write access: hours to the route, where 0 means no expiry, and
+// `pair` for every box of this box's repo that asks for the same one (`gitgate::decide_for_pair`).
 const INBOX_WRITE_GRANTS = [
   { hours: 1, label: "For 1 hour", note: "Then the box has to ask again" },
   { hours: 24, label: "For a day", note: "24 hours, the usual grant" },
   { hours: 0, label: "With no expiry", note: "Until you revoke it, for this box and this repo" },
+  { hours: 0, pair: true, label: "Always for this pair of repos", note: "Any box of this repo that asks to push there is let in" },
 ];
 
 // The answers an item offers, numbered as the keys that press them: each is
@@ -243,10 +245,10 @@ export function inboxAnswers(item, record) {
   }
   if (item.source === "git-write") {
     const shown = { box: record.box, repo: record.repo || "" };
-    const send = (approve, hours) => ({ url: `/api/fleet/git-grants/${enc(record.id)}`, method: "POST",
-      body: { approve, hours, ...shown } });
+    const send = (approve, hours, pair = false) => ({ url: `/api/fleet/git-grants/${enc(record.id)}`, method: "POST",
+      body: { approve, hours, ...(pair ? { pair } : {}), ...shown } });
     return { ...none, choices: [
-      ...INBOX_WRITE_GRANTS.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours) })),
+      ...INBOX_WRITE_GRANTS.map(g => ({ label: g.label, note: g.note, send: send(true, g.hours, g.pair) })),
       { label: "Deny", note: "The box cannot push there", send: send(false, 24) },
     ] };
   }
@@ -277,7 +279,8 @@ export function inboxDecided(lists) {
     out.push({ what, text, box: box || "", at });
   };
   for (const a of (lists && lists.asks) || []) {
-    if (a.state === "answered") add(`Answered "${a.answer || ""}"`, a.question || "", a.box, a.decided);
+    // `late`: the box had gone on to another turn when the answer reached it, and was told so.
+    if (a.state === "answered") add(`Answered "${a.answer || ""}"${a.late ? ", after the box had moved on" : ""}`, a.question || "", a.box, a.decided);
     else if (a.state === "dismissed") add("Dismissed", a.question || "", a.box, a.decided);
   }
   for (const p of (lists && lists.packages) || []) {

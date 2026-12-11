@@ -270,24 +270,66 @@ pub fn send_answer(box_name: &str, queue: &str, id: &str, outcome: &str) -> Resu
 }
 
 /// The owner's answer to one of a box's questions (`crate::asks`), into that box's inbox and no
-/// other, in the approved words (feature-wording.md, SKEIN-1060): `question <id>, "<label>"` for an
-/// answer, `question <id> was dismissed without an answer` for a dismissal. The question is not
-/// echoed: the id and the label are enough, and both stay inside the box's own session.
+/// other, as one line that quotes the question it answers (SKEIN-1634):
+///
+/// * `question <id> "<question>", answered "<answer>"`;
+/// * `question <id> "<question>", answered late, after you had moved on: "<answer>"` when the box
+///   had started another turn since it asked (`transcript::moved_on_since`), so it can check the
+///   answer still applies before acting on it;
+/// * `question <id> "<question>" was dismissed without an answer`.
+///
+/// The question is quoted because an answer can arrive long after it was asked, to an agent that
+/// has asked several, and `q-7f3a…` alone says nothing to it. Quoted as [`quoted_question`] makes
+/// it: one line, at most [`QUOTE_MAX`] characters, and a JSON string, so a `"` in the box's own
+/// words cannot end the quote early and the answer after it is found by its shape. The words are
+/// the box's own and go back only to the box that wrote them. The readers are
+/// `src/plugin/hooks/wake.ts` and the `skein_requests` tool in `src/plugin/bin/skein-mcp`, which
+/// read this line's shapes and the older `question <id>, "<answer>"` ones inboxes still hold.
 ///
 /// Refuses what [`send_answer`] refuses, for its reasons: a name that reaches more than one inbox,
 /// and a label of more than one line.
-pub fn send_question_answer(box_name: &str, id: &str, label: Option<&str>) -> Result<(), String> {
+pub fn send_question_answer(
+    box_name: &str,
+    id: &str,
+    question: &str,
+    label: Option<&str>,
+    late: bool,
+) -> Result<(), String> {
     if !crate::util::valid_name(box_name) || box_name == "broadcast" {
         return Err(format!("unusable box name {box_name:?}"));
     }
+    let quoted = quoted_question(question);
     let body = match label {
         Some(l) if l.is_empty() || l.contains('\n') || l.contains('\r') => {
             return Err(format!("unusable answer {l:?}"))
         }
-        Some(l) => format!("question {id}, \"{l}\""),
-        None => format!("question {id} was dismissed without an answer"),
+        Some(l) if late => {
+            format!("question {id} {quoted}, answered late, after you had moved on: \"{l}\"")
+        }
+        Some(l) => format!("question {id} {quoted}, answered \"{l}\""),
+        None => format!("question {id} {quoted} was dismissed without an answer"),
     };
     send_message(box_name, "answer", &body)
+}
+
+/// The most of a question an answer quotes, in characters, before it is cut with `…`.
+pub const QUOTE_MAX: usize = 160;
+
+/// A box's question as its answer quotes it: control characters and runs of white space made one
+/// space, cut at [`QUOTE_MAX`] characters, and written as a JSON string.
+pub fn quoted_question(question: &str) -> String {
+    let one: String = question
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cut = match one.chars().count() > QUOTE_MAX {
+        true => format!("{}…", one.chars().take(QUOTE_MAX).collect::<String>()),
+        false => one,
+    };
+    serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".into())
 }
 
 /// Post a message (from `skein`) in the shape mailbox.sh writes so each box's `inbox` picks it up.
@@ -1417,6 +1459,26 @@ mod tests {
             fs::read(&registry).unwrap(),
             b"",
             "reading the box registry wrote to it"
+        );
+    }
+
+    /// **The question an answer quotes is one line, cut, and a JSON string**, so the box's own `"`
+    /// or line break cannot end the quote or the line (SKEIN-1634).
+    ///
+    /// What would make it fail: `quoted_question` quoting the text raw (the `"` and the line
+    /// break are kept as they are), not making white space one space, or not cutting at
+    /// [`QUOTE_MAX`].
+    #[test]
+    fn an_answer_quotes_its_question_as_one_cut_json_string() {
+        assert_eq!(
+            quoted_question("keep the \"old\"\n  table?\\"),
+            r#""keep the \"old\" table?\\""#
+        );
+        let long = quoted_question(&"é".repeat(QUOTE_MAX + 5));
+        assert_eq!(long, format!("\"{}…\"", "é".repeat(QUOTE_MAX)));
+        assert_eq!(
+            quoted_question(&"é".repeat(QUOTE_MAX)),
+            format!("\"{}\"", "é".repeat(QUOTE_MAX))
         );
     }
 }

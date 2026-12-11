@@ -1090,6 +1090,95 @@ fn a_question_is_answered_only_from_the_inbox() {
     );
 }
 
+/// **The line skein delivers for an answer is the one `skein_requests` reads**: skein's own
+/// `asks::answer`, quoting a question with a `"` and `", answered "` in it, into the box's inbox,
+/// and the tool reading back the owner's answer whole, and `late` for the box that had started
+/// another turn since it asked (SKEIN-1634).
+///
+/// What would make it fail: the tool's question shapes drifting from `send_question_answer`'s (the
+/// rows read `waiting`); the quote matched as anything but a JSON string, so the answer read is
+/// the question's tail; `late` not read from the line, or set on the on-time answer.
+#[test]
+fn the_answer_skein_delivers_is_the_one_skein_requests_reads() {
+    let _lock = common::env_lock();
+    let b = Box_::new("skein-tools-it-quoted");
+    let mut env = common::env_pins();
+    env.set("SKEIN_HOME", b.at("home"));
+    env.set("SKEIN_FLEET_ROOT", b.at("fleet"));
+    b.put(
+        "home/places/example.json",
+        r#"{"sandbox":"example","ns_pid":0,"home":"","tree":""}"#,
+    );
+    // The turn that asked q-1 at 10:00, and the next prompt at 10:05, before q-2 was asked.
+    b.put(
+        "home/boxes/example/claude-projects/-boxes-example-tree/s.jsonl",
+        &[
+            json!({"type":"user","timestamp":"2026-09-24T09:59:00Z","promptId":"p-1","message":{"content":"go"}}),
+            json!({"type":"user","timestamp":"2026-09-24T10:05:00Z","promptId":"p-2","message":{"content":"next"}}),
+        ]
+        .map(|l| l.to_string())
+        .join("\n"),
+    );
+    let question = r#"keep "it", answered "no"?"#;
+    let mut asks = Vec::new();
+    for (id, at) in [("q-1", "10:00"), ("q-2", "10:06")] {
+        let ask = json!({"id": id, "box": "example", "question": question,
+                         "options": ["Keep it"], "asked": format!("2026-09-24T{at}:00Z")});
+        b.put(
+            &format!("fleet/.skein/asks/requests/example/{id}.json"),
+            &ask.to_string(),
+        );
+        asks.push(skein::asks::Ask {
+            id: id.into(),
+            box_name: "example".into(),
+            question: question.into(),
+            options: vec!["Keep it".into()],
+            ..Default::default()
+        });
+    }
+    for ask in &asks {
+        skein::asks::answer(ask, &skein::asks::Reply::Answer("Keep it".into())).expect("answered");
+    }
+
+    let got = b.call_in(
+        &b.at("home/boxes/example"),
+        "example",
+        "skein_requests",
+        json!({}),
+    );
+    let rows: Vec<(String, String, Value, Value)> = got["requests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{got}"))
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_string(),
+                r["state"].as_str().unwrap().to_string(),
+                r["answered"].clone(),
+                r["late"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "q-1".into(),
+                "answered".into(),
+                json!("Keep it"),
+                json!(true)
+            ),
+            (
+                "q-2".into(),
+                "answered".into(),
+                json!("Keep it"),
+                Value::Null
+            ),
+        ],
+        "{got}"
+    );
+}
+
 /// **`skein_request_package` files through the launcher's own entry point, into this box's own
 /// drop-box, with the agent's `why` on the request, and answers with the id and the launcher's
 /// sentence**; and it is capped at five waiting, with the ending the owner chose for this queue:

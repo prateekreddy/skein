@@ -217,6 +217,26 @@ test('a dismissal wakes the session too, in its own words', async ($, on) => {
   expect(b.submitted).toEqual(['skein: the owner dismissed your question q-12ab34cd without an answer.'])
 })
 
+// What would make it fail: `answer` not reading the shapes that quote the question (nothing is
+// woken), the late shape told as on time, or the quoted question's own `", answered "` taken for
+// the end of it, so the answer read is the question's tail (SKEIN-1634).
+test('an answer that quotes its question is told with it, and a late one says so', async ($, on) => {
+  const b = engine(on)
+  await $.session.start(START)
+  b.files.set(`${INBOX}/100-skein.json`, owner('question q-1 "keep \\"it\\", answered \\"no\\"?", answered "Keep it"'))
+  b.files.set(`${INBOX}/101-skein.json`, owner('question q-2 "which port?", answered late, after you had moved on: "7979"'))
+  b.files.set(`${INBOX}/102-skein.json`, owner('question q-3 "still wanted?" was dismissed without an answer'))
+
+  await b.clock.advance(TICK)
+  expect(b.submitted).toEqual([
+    [
+      'skein: the owner answered your question q-1, "keep \\"it\\", answered \\"no\\"?": "Keep it".',
+      'skein: the owner answered your question q-2, "which port?", after you had moved on from it: "7979". Check it still applies before acting on it.',
+      'skein: the owner dismissed your question q-3, "still wanted?", without an answer.',
+    ].join('\n'),
+  ])
+})
+
 // What would make it fail: a busy session woken mid-turn, or one never woken once idle.
 // Watched: with `isBusy` never set in `onTurnStart`, the first comparison read the prompt
 // submitted during the turn; with `onTurnComplete` leaving `isBusy` true, the last read [].

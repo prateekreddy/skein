@@ -293,6 +293,32 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             }
         }
     });
+    // **A write request a standing pair grant covers, answered without the owner** (SKEIN-1634):
+    // the owner said "always for this pair of repos" once, and a box of that repository asking for
+    // the same one is granted it on this loop, told so, and given its token at once rather than at
+    // the next twenty-minute refresh. Thirty seconds, as the browser requests above: a box that
+    // asked is waiting on it, and a pass with no pairs on record reads one small file.
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let pass = tokio::task::spawn_blocking(|| {
+                let granted = skein::gitgate::answer_by_pairs(&skein::place::fleet_sandbox());
+                if !granted.is_empty() {
+                    skein::queue::forget_decisions();
+                }
+                for (box_name, _) in &granted {
+                    for problem in skein::gitgate::refresh_tokens(box_name) {
+                        eprintln!("skein: git token for {box_name}: {problem}");
+                    }
+                }
+                granted
+            })
+            .await;
+            for (_, what) in pass.unwrap_or_default() {
+                eprintln!("skein: {what}");
+            }
+        }
+    });
     // **The warden, said at boot.** Optional (SKEIN-1184, `docs/decisions/warden-or-prompt.md`):
     // without one skein shows the person the command instead, so this is one line saying which
     // route this fleet is on — the health check's own sentence — and never a reason not to start.

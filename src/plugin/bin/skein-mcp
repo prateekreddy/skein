@@ -1346,25 +1346,44 @@ OUTCOMES = {
 }
 
 
+# The question an answer quotes, as `mailbox::quoted_question` writes it: a JSON string, so a `"`
+# inside it is escaped and the first unescaped one ends it.
+QUOTED_QUESTION = r'"(?:[^"\\]|\\.)*"'
+
+
 def answer_for(queue, request_id, answers):
     """The newest answer to this request: (the message, its state, why it did not install, or the
     owner's answer to a question).
 
     The body is the one skein writes, matched whole: `<queue> request <id>, <outcome>`, or for a
-    question `question <id>, "<answer>"` and `question <id> was dismissed without an answer`
-    (`mailbox::send_question_answer`). So a package answer never answers a write request that
+    question `question <id> "<question>", answered "<answer>"`, the same with `answered late,
+    after you had moved on:`, and `question <id> "<question>" was dismissed without an answer`
+    (`mailbox::send_question_answer`), the question a JSON string. An inbox from before skein
+    quoted the question holds `question <id>, "<answer>"` and `question <id> was dismissed without
+    an answer`, which still answer. So a package answer never answers a write request that
     happens to carry the same id, an id is never matched as the prefix of a longer one, and an
-    outcome of the other queue's is no answer at all.
+    outcome of the other queue's is no answer at all. A late answer comes back with `late` set on
+    the message.
     """
     if queue == "question":
-        said = re.compile(r"^question " + re.escape(request_id) + r', "(?P<answer>.*)"$')
-        dismissed = "question " + request_id + " was dismissed without an answer"
+        rid = re.escape(request_id)
+        said = re.compile(
+            r"^question " + rid + " " + QUOTED_QUESTION
+            + r', answered(?P<late> late, after you had moved on:)? "(?P<answer>.*)"$',
+            re.S,
+        )
+        dismissed = re.compile(
+            r"^question " + rid + " " + QUOTED_QUESTION + r" was dismissed without an answer$"
+        )
+        said_before = re.compile(r"^question " + rid + r', "(?P<answer>.*)"$', re.S)
+        dismissed_before = "question " + request_id + " was dismissed without an answer"
         for a in answers:
-            if a["body"] == dismissed:
+            if a["body"] == dismissed_before or dismissed.match(a["body"]):
                 return a, "dismissed", None
-            m = said.match(a["body"])
+            m = said.match(a["body"]) or said_before.match(a["body"])
             if m:
-                return a, "answered", m.group("answer")
+                said_late = dict(a, late=True) if m.groupdict().get("late") else a
+                return said_late, "answered", m.group("answer")
         return None, None, None
     shape = re.compile(
         r"^" + re.escape(queue) + r" request " + re.escape(request_id)
@@ -1471,6 +1490,8 @@ def requests(_args):
                 row.update(write_access_now(r.get("repo")))
             if why is not None and kind == "question":
                 row["answered"] = why
+                if answer.get("late"):
+                    row["late"] = True
             elif why:
                 row["why"] = why
             # A browser skein fetched is linked into every running box as it arrives (SKEIN-1355).
