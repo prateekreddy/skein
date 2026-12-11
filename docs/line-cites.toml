@@ -246,20 +246,20 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "Ok(Err(why)) => ("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:280"]
+["src/bin/skein-server/fleet.rs:290"]
 line = "Err(e) => ("
 window = "Ok(p) => Json(p).into_response(),\u000bErr(e) => (\u000bStatusCode::INTERNAL_SERVER_ERROR,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:381"]
+["src/bin/skein-server/fleet.rs:391"]
 line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:419"]
+["src/bin/skein-server/fleet.rs:429"]
 line = "if let Some(why) = skein::fleet::fleet_lifecycle_refusal(\"rebuild\", true) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:422"]
+["src/bin/skein-server/fleet.rs:432"]
 line = "match skein::fleet::resize_fleet(&r.memory, &r.cpus, &r.disk, r.drop_docker) {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1624,15 +1624,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "//! **The job runs inside the box, as the wrapper's own child.** A crossing (`place::argv`'s"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:145"]
+["src/jobs.rs:154"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1019"]
+["src/jobs.rs:1050"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1932"]
+["src/jobs.rs:1964"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
