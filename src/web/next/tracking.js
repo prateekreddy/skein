@@ -16,7 +16,7 @@
 //
 // Its place in Settings (the nav button and its body) is made here, beside the others, so the
 // shell names this file once and nothing else.
-const TRK = { status: null, error: "", adding: false, ask: null, said: {}, busy: "" };
+const TRK = { status: null, error: "", adding: false, making: false, ask: null, said: {}, busy: "" };
 let trkTicket = 0;
 const trkEl = (() => {
   const nav = document.querySelector(".setnav");
@@ -128,6 +128,9 @@ async function trkSave(card) {
   const val = f => card.querySelector(`[data-field="${f}"]`).value;
   const body = trkSaveBody(id, { label: val("label"), gateway_url: val("gateway_url"), token: val("token") });
   if (!id && !body.gateway_url) return;
+  // A new connection is made once: a second change while it is being saved would make another.
+  if (!id && TRK.making) return;
+  if (!id) TRK.making = true;
   TRK.said[id] = { text: "saving…", tone: "" };
   drawTracking();
   const before = new Set(((TRK.status && TRK.status.connections) || []).map(c => c.id));
@@ -142,9 +145,11 @@ async function trkSave(card) {
     if (saved) TRK.said[saved] = { text: body.token ? "Saved, with its token." : "Saved.", tone: "ok" };
   } catch (e) {
     TRK.said[id] = { text: `Not saved: ${e.message}`, tone: "bad" };
+    if (!id) TRK.making = false;
     drawTracking();
     return;
   }
+  if (!id) TRK.making = false;
   // The card is drawn from the server's answer, not from what was typed: the token field is
   // emptied, so a saved token is not left typed on the page.
   for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) i.value = i.defaultValue;
@@ -171,11 +176,6 @@ if (trkEl) {
   trkEl.addEventListener("change", e => {
     const card = e.target.closest("[data-conn]");
     if (card && e.target.dataset.field) trkSave(card);
-  });
-  trkEl.addEventListener("keydown", e => {
-    if (e.key !== "Enter" || !e.target.dataset.field) return;
-    e.preventDefault();
-    trkSave(e.target.closest("[data-conn]"));
   });
   trkEl.addEventListener("click", e => {
     const t = e.target;
