@@ -66,7 +66,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Demo mode (`src/web/app/boot.js:1434`) | | c | B9 |
 | Phone key bar (`src/web/app/shell.html:60`, `src/web/app/box.js:804`) | | c | B9, I11 |
 | Beep (`src/web/app/box.js:851`) | | c | B "Alerts" |
-| Tab count in the title (`src/web/app/box.js:827`) | | a | `src/web/next/inbox.js:54` |
+| Tab count in the title (`src/web/app/box.js:827`) | | a | `src/web/next/inbox.js:67` |
 | Desktop alerts button (`src/web/app/shell.html:34`) | | d | Q1 |
 | Voice button and push-to-talk (`src/web/app/shell.html:35`, `voice.js`) | | c | B8 |
 | Away digest (`src/web/app/panels.js:111`) | `/api/away`, `/api/away/seen` | c | B3, H7 |
@@ -154,7 +154,7 @@ outputs and `--check` is a gate.
 **What the gates will say.** Three tests make the swap more than a route change:
 
 - `every_method_this_router_registers_has_a_caller_or_a_declared_reason`
-  (`src/bin/skein-server/main.rs:1701`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1581`). Every route
+  (`src/bin/skein-server/main.rs:1706`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1586`). Every route
   only the old page calls loses its caller at the swap. The (c) and (d) rows above name them.
 - The bundle stays scanned, so a `cockpit/src` module only the old page uses keeps its routes
   looking called. By the exports each page names, these are old-page only: `announce`, `away`,
@@ -186,7 +186,7 @@ swap rewrites them as "at `53e4d198`" or drops them [U: how `tools/prose-check.p
 citation to a deleted file].
 
 **Browser and node suites.** `tests/browser_suites.rs:79` and `tests/browser_suites.rs:131` list them, and
-`tests/browser_suites.rs:828` requires every suite in `tests/ui/` to be in one list.
+`tests/browser_suites.rs:830` requires every suite in `tests/ui/` to be in one list.
 
 | Fate | Suites |
 |---|---|
@@ -216,7 +216,7 @@ lane merges them rather than keeping two.
    with the line "cut with the old page, SKEIN-<item>"; nothing server-side is deleted here, so
    the commit stays reviewable.
 5. *Server cuts*, parallel after the swap: each deletes its routes, handlers, modules and tests,
-   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1789`) fails on a `declared`
+   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1794`) fails on a `declared`
    line whose route is gone, so a cut cannot leave one behind.
 
 `src/web/next/` keeps its name; renaming it would touch every citation of it for nothing.
@@ -307,7 +307,7 @@ What I checked after writing, and corrected:
 - I had disk asks among the old-only routes. `/:n/disk-ask` is in the bundle
   (`cockpit/src/inbox.mjs`), which stays scanned. Moved to (a).
 - I had the `/sync` wiring as called by `/next`, from a hit in the bundle. The hit is a comment
-  (`cockpit/src/boxview.mjs:178`); `/next`'s box settings write `/tracking` (`cockpit/src/boxview.mjs:226`). Left as (b)
+  (`cockpit/src/boxview.mjs:178`); `/next`'s box settings write `/tracking` (`cockpit/src/boxview.mjs:231`). Left as (b)
   with [U].
 - `/api/path` appeared in my route diff for `/v2`; it is inside a comment
   (`src/web/v2.html:327`), not a call. Removed.

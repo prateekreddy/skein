@@ -48,7 +48,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "// connections of `/api/sync` (`connections`). Each row: `key` (the route it saves through),"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["cockpit/src/boxview.mjs:226"]
+["cockpit/src/boxview.mjs:231"]
 line = "return { path: \"tracking\", body: { connection: value === \"\" ? null : value === \"none\" ? \"\" : value } };"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -316,31 +316,31 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ".route(\"/next\", get(next_cockpit))"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:756"]
+["src/bin/skein-server/main.rs:761"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:766"]
+["src/bin/skein-server/main.rs:771"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:857"]
+["src/bin/skein-server/main.rs:862"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:863"]
+["src/bin/skein-server/main.rs:868"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1581"]
+["src/bin/skein-server/main.rs:1586"]
 line = "fn scanned() -> [(&'static str, &'static str); 5] {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1701"]
+["src/bin/skein-server/main.rs:1706"]
 line = "fn every_method_this_router_registers_has_a_caller_or_a_declared_reason() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1789"]
+["src/bin/skein-server/main.rs:1794"]
 line = "let outlived: Vec<String> = declared"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -1904,6 +1904,11 @@ line = "return Err(format!("
 window = "if base.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
 cited_by = ["docs/recovery-survey.md"]
 
+["src/tracking.rs:1011"]
+line = "return Err(format!("
+window = "if gateway.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/tracking.rs:1017"]
 line = "return Err(format!("
 window = "if connection_token(&conn.id).is_none() {\u000breturn Err(format!(\u000b\"no Plane token stored for {} — add it in Settings → Work tracking\","
@@ -1914,19 +1919,14 @@ line = "return Err(format!(\"{name} is not running\"));"
 window = "if box_liveness(name) != Some(Liveness::Running) {\u000breturn Err(format!(\"{name} is not running\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1011"]
-line = "return Err(format!("
-window = "if gateway.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
+["src/tracking.rs:1112"]
+line = "Err(format!("
+window = "let last = report.trim().lines().last().unwrap_or(\"\").trim();\u000bErr(format!(\u000b\"token written, but registration did not confirm{} — the box can still be registered by hand against {}\","
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/tracking.rs:1202"]
 line = "return Err(format!(\"{name} is not running\"));"
 window = "if box_liveness(name) != Some(Liveness::Running) {\u000breturn Err(format!(\"{name} is not running\"));\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/tracking.rs:1112"]
-line = "Err(format!("
-window = "let last = report.trim().lines().last().unwrap_or(\"\").trim();\u000bErr(format!(\u000b\"token written, but registration did not confirm{} — the box can still be registered by hand against {}\","
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/tracking.rs:1312"]
@@ -2730,7 +2730,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: \"POST\" });"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/inbox.js:54"]
+["src/web/next/inbox.js:67"]
 line = "document.title = n ? `(${n}) skein` : \"skein\";"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2774,7 +2774,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "const BROWSER_SUITES: [&str; 36] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/browser_suites.rs:828"]
+["tests/browser_suites.rs:830"]
 line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
