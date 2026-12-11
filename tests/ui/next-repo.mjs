@@ -55,6 +55,19 @@
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
 // "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
 // under cockpit/test/addrepo.test.mjs only.
+// A repo in a move (SKEIN-1774):
+// - `repoMove` showing the whole bundle id as the arrival code: "a repo moved here shows the code to
+//   carry to the machine it left, …" (and the chained checks after it).
+// - repo.js showing the code typed back as the answer: "a repo moving away records the arrival only
+//   with the import's code, and answers the code that starts it there".
+// - repo.js sending the target's answer to `record-arrival`: "the answer carried back starts the
+//   repo moved here".
+// - repo.js drawing Remove for a moved repo: "a repo moved away says what the copy here takes on
+//   disk, and offers no Remove or Unarchive"; its disk line in bytes, not the server's words: the same.
+// - the move dialog's typed-name handler arming on any text: "Bring it back here warns … unless the
+//   name is typed …" (armed by "ep").
+// - `api_delete_copy` (src/bin/skein-server/repos.rs) passing no boxes: "Delete the copy here lists
+//   each path …" (the box's checkout stayed).
 //
 //   node tests/ui/next-repo.mjs
 import { chromium } from "playwright";
