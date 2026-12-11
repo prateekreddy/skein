@@ -294,27 +294,6 @@ fn provisioned(note: String) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "ok": true, "note": note, "restart_agent": true }))
 }
 
-/// Re-apply the work-tracking documents to a box that already has them.
-///
-/// `?replace=1` covers boxes installed before skein recorded what it wrote, where stale and edited
-/// cannot be told apart. Even then it refuses documents it can see were edited, so this is never the
-/// blunt instrument its name suggests.
-pub(super) async fn api_sync_refresh(
-    Path(name): Path<String>,
-    Query(q): Query<std::collections::HashMap<String, String>>,
-) -> Response {
-    if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
-    }
-    let force = q.get("replace").is_some_and(|v| v == "1" || v == "true");
-    match tokio::task::spawn_blocking(move || skein::tracking::sync_refresh_box(&name, force)).await
-    {
-        Ok(Ok(note)) => Json(serde_json::json!({ "ok": true, "note": note })).into_response(),
-        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
-    }
-}
-
 /// Read skein's app settings (the cockpit's toggles).
 pub(super) async fn api_settings() -> Json<serde_json::Value> {
     Json(shown(&skein::config::load_config()))

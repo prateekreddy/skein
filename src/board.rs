@@ -919,22 +919,6 @@ mod tests {
             rows.contains(&("demo-task".into(), false)),
             "a box skein placed is the ordinary case and carries no tag: {rows:?}"
         );
-        // Asked for, they are there — as *sandboxes*. `docs/parity.md` §7 removes the foreign-box
-        // display; what survives is "what is on this machine", which `machine::sandboxes` answers
-        // and which says of each one whether it is a skein fleet rather than pretending it is a box.
-        let seen = crate::machine::sandboxes().expect("sbx answers here");
-        // In `sbx ls` order, which is the machine's — this is a listing rather than a ranking, and
-        // sorting it would be inventing an opinion about somebody else's sandboxes.
-        let mut names: Vec<&str> = seen.iter().map(|s| s.name.as_str()).collect();
-        names.sort();
-        assert_eq!(names, vec!["old-box", "skein-fleet"]);
-        let ours = seen.iter().find(|s| s.name == "skein-fleet").unwrap();
-        assert!(ours.ours && ours.skein_fleet);
-        let stranger = seen.iter().find(|s| s.name == "old-box").unwrap();
-        assert!(
-            !stranger.ours && !stranger.skein_fleet,
-            "a sandbox skein never placed a box in was called a skein fleet"
-        );
 
         forget_place("demo-task");
         env::remove_var("SKEIN_FLEET_ROOT");

@@ -211,12 +211,6 @@ pub(super) async fn api_fleet_job_stop(Path((name, id)): Path<(String, String)>)
     }
 }
 
-/// Every sandbox on this machine — asked, not pushed.
-///
-/// It is the one thing that costs a subprocess and nothing waits on it, so it left the two-second
-/// tick and became a question. A failure is a 503 with the reason rather than an empty list:
-/// "nothing else is here" and "sbx could not be asked" are different answers, and a machine with
-/// three fleets on it reporting as empty is the one that matters.
 /// This machine's name, fleet, architecture and two switches (`skein::machine::status`).
 pub(super) async fn api_machine_status() -> Json<skein::machine::Status> {
     Json(
@@ -224,22 +218,6 @@ pub(super) async fn api_machine_status() -> Json<skein::machine::Status> {
             .await
             .unwrap_or_else(|_| skein::machine::status()),
     )
-}
-
-pub(super) async fn api_machine_sandboxes() -> Response {
-    match tokio::task::spawn_blocking(skein::machine::sandboxes).await {
-        Ok(Ok(rows)) => Json(rows).into_response(),
-        Ok(Err(why)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": why })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-    }
 }
 
 /// How hard the front door is being leaned on — `signal::Signal::MachineDoorstep`.

@@ -543,10 +543,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // The fleet's heavy jobs, and the owner's stop of one (SKEIN-1422).
         .route("/api/fleet/jobs", get(api_fleet_jobs))
         .route("/api/fleet/jobs/:name/:id/stop", post(api_fleet_job_stop))
-        // What else is on this machine — a question about the MACHINE, asked by a person. Not
-        // "foreign boxes": `docs/parity.md` §7 removes that, and what survives is somebody running
-        // more than one fleet needing to see them.
-        .route("/api/machine/sandboxes", get(api_machine_sandboxes))
         // This machine's name and its two switches, Holds repos and boxes and Takes jobs from
         // other machines (SKEIN-1739): what a paired machine will be answered with.
         .route("/api/machine/status", get(api_machine_status))
@@ -617,21 +613,16 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/disk-asks", get(api_disk_asks))
         .route("/api/boxes/:name/settings", get(api_box_settings))
         .route("/api/boxes/:name/sync", post(api_sync_provision))
-        .route("/api/boxes/:name/sync/refresh", post(api_sync_refresh))
-        .route("/api/boxes/:name/diff", get(api_diff))
         .route("/api/boxes/:name/unpushed", get(api_unpushed))
         .route("/api/boxes/:name/bundle", post(api_bundle))
-        .route("/api/boxes/:name/session", get(api_session))
-        .route("/api/mailbox", get(api_mailbox).post(api_mailbox_send))
+        .route("/api/mailbox", get(api_mailbox))
         .route("/api/boxes/:name/transcript", get(api_transcript))
         .route(
             "/api/boxes/:name/transcript/search",
             get(api_transcript_search),
         )
-        .route("/api/boxes/:name/resume", post(api_resume))
         .route("/api/boxes/:name/restart-agent", post(api_restart_agent))
         .route("/api/boxes/:name/restart", post(api_restart_box))
-        .route("/api/boxes/:name/narrate", get(api_narrate))
         .route("/api/boxes/:name/stop", post(api_stop))
         .route("/api/boxes/:name/destroy", post(api_destroy))
         .route("/api/boxes/:name/clean", get(api_cleanable).post(api_clean))
@@ -659,9 +650,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/acts/:id/stream", get(act_stream))
         // Everything waiting on you, boxes and pull requests in one ordering.
         .route("/api/queue", get(api_queue))
-        // What happened while you were out, and the acknowledgement that ends it.
-        .route("/api/away", get(api_away))
-        .route("/api/away/seen", post(api_seen))
         .route("/api/events", get(api_events))
         // Settings -> Update (SKEIN-1037); `restart` POSTs SKEIN-1029's press, GETs the holder.
         .route("/api/update", get(api_update))
@@ -1776,46 +1764,6 @@ mod cockpit_routes {
                 "/api/login/:runtime/terminal",
                 "GET",
                 "a WebSocket upgrade — `src/web/next/login.js` opens it, no fetch is involved",
-            ),
-            (
-                "/api/away",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 17)",
-            ),
-            (
-                "/api/away/seen",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 17)",
-            ),
-            (
-                "/api/boxes/:name/session",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 19)",
-            ),
-            (
-                "/api/boxes/:name/narrate",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 19)",
-            ),
-            (
-                "/api/boxes/:name/diff",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 19)",
-            ),
-            (
-                "/api/boxes/:name/sync/refresh",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 20)",
-            ),
-            (
-                "/api/machine/sandboxes",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 21)",
-            ),
-            (
-                "/api/mailbox",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 22)",
             ),
             (
                 "/api/runtimes",

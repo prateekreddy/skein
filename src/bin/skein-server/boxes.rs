@@ -1,6 +1,5 @@
-//! The board's boxes: what needs you and what happened while you were away, creating a box and
-//! watching its act, and the per-box routes — its transcript, diff, files, session and mail, and
-//! the presses that resume, restart, stop or destroy it.
+//! The board's boxes: what needs you, creating a box and watching its act, and the per-box
+//! routes — its transcript, files and mail, and the presses that restart, stop or destroy it.
 
 use super::*;
 
@@ -23,47 +22,6 @@ pub(super) async fn api_queue() -> Json<serde_json::Value> {
         "standing": skein::queue::standing(&rows),
         "waiting": rows,
     }))
-}
-
-/// What happened since the board was last acknowledged, and the standing that goes with it.
-///
-/// Answered by the **server**, which is the whole design: a client-side delta computed on tab focus
-/// cannot survive a reload, cannot tell a box that finished while you were away from one that
-/// finished before the tab was opened, and is wrong for every second tab. Three failures that all
-/// look like the feature working.
-pub(super) async fn api_away() -> Json<serde_json::Value> {
-    let (since, moments, rows) = tokio::task::spawn_blocking(|| {
-        let since = skein::stream::last_seen();
-        let moments = skein::stream::since(&since);
-        (since, moments, skein::queue::who_needs_you())
-    })
-    .await
-    .unwrap_or_default();
-    Json(serde_json::json!({
-        "since": since,
-        "moments": moments,
-        "standing": skein::queue::standing(&rows),
-    }))
-}
-
-/// Acknowledge everything up to now.
-///
-/// The timestamp is the server's. A client that supplied its own would be choosing which moments it
-/// is never shown, and a clock a minute fast would silently swallow a minute of them.
-pub(super) async fn api_seen() -> Response {
-    match tokio::task::spawn_blocking(skein::stream::acknowledge).await {
-        Ok(Ok(at)) => Json(serde_json::json!({ "at": at })).into_response(),
-        Ok(Err(why)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": why })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-    }
 }
 
 /// Start creating a box, and hand back the act to watch.
@@ -423,29 +381,6 @@ pub(super) async fn api_transcript_search(
     }
 }
 
-/// The branch-vs-base patch a box last reported (plain text; empty when none yet).
-pub(super) async fn api_diff(Path(name): Path<String>) -> Response {
-    if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
-    }
-    // Computed inside the box, so it forks a git in a sandbox — off the async runtime, like every
-    // other blocking box call.
-    let view = tokio::task::spawn_blocking(move || skein::diff::box_diff(&name))
-        .await
-        .ok()
-        .flatten();
-    match view {
-        Some(view) => Json(view).into_response(),
-        None => Json(serde_json::json!({
-            "patch": "",
-            "base": "",
-            "source": "none",
-            "note": "no diff yet — start the box, or wait for it to finish a turn",
-        }))
-        .into_response(),
-    }
-}
-
 /// What a destroy would take with it (SKEIN-1313, SKEIN-1596): commits no remote has, uncommitted
 /// paths and stashes, asked of a running box and read from a stopped one's checkout
 /// (`sandbox::destroy_loss`). `{"known": false, "why"}` when it cannot be read, so the page says
@@ -616,70 +551,9 @@ pub(super) async fn api_file(
     response
 }
 
-/// The free session digest for a box — "what happened here" assembled from commits, diff,
-/// the agent's journal, and its last reported message. No model tokens spent. 404 if unknown.
-pub(super) async fn api_session(Path(name): Path<String>) -> Response {
-    if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
-    }
-    match tokio::task::spawn_blocking(move || skein::digest::session_digest(&name)).await {
-        Ok(Some(d)) => Json(d).into_response(),
-        _ => (StatusCode::NOT_FOUND, "no such box").into_response(),
-    }
-}
-
 /// All cross-box messages, newest first.
 pub(super) async fn api_mailbox() -> Json<Vec<skein::mailbox::ShownMessage>> {
     Json(skein::mailbox::load_shown_mailbox())
-}
-
-#[derive(Deserialize)]
-pub(super) struct SendReq {
-    to: String,
-    body: String,
-    #[serde(default)]
-    kind: String,
-}
-
-/// Post a message into the shared mailbox (from skein). `to` is a vmid or "broadcast".
-pub(super) async fn api_mailbox_send(Json(r): Json<SendReq>) -> Response {
-    if r.body.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, "empty body").into_response();
-    }
-    let to = if r.to.trim().is_empty() {
-        "broadcast"
-    } else {
-        r.to.trim()
-    };
-    match skein::mailbox::send_message(to, &r.kind, &r.body) {
-        Ok(()) => (StatusCode::OK, "ok").into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
-}
-
-#[derive(Deserialize, Default)]
-pub(super) struct ResumeReq {
-    #[serde(default)]
-    prompt: String,
-}
-
-/// Resume a paused box (the one-click "continue" — step 6). Fire-and-forget: kicks off the box's
-/// agent headless and returns immediately; the inbox follows the box's own hooks. Returns {ok} or
-/// {ok:false, error}. Only ever called for one named box, on an explicit act of the person's.
-pub(super) async fn api_resume(
-    Path(name): Path<String>,
-    body: Option<Json<ResumeReq>>,
-) -> Json<serde_json::Value> {
-    if !skein::util::valid_name(&name) {
-        return Json(serde_json::json!({ "ok": false, "error": "invalid box name" }));
-    }
-    let prompt = body.map(|Json(b)| b.prompt).unwrap_or_default();
-    let r = tokio::task::spawn_blocking(move || skein::sandbox::resume_box(&name, &prompt)).await;
-    Json(match r {
-        Ok(Ok(())) => serde_json::json!({ "ok": true }),
-        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e }),
-        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-    })
 }
 
 #[derive(Deserialize, Default)]
@@ -779,20 +653,6 @@ fn restart_answer(result: Result<(), String>) -> serde_json::Value {
         Ok(()) => serde_json::json!({ "ok": true }),
         Err(error) => serde_json::json!({ "ok": false, "error": error.trim() }),
     }
-}
-
-/// Lazy AI narration of a box's last turn — the rationed Haiku fallback for the digest when the box
-/// keeps no journal (step 7). Returns {summary} (null when AI is off / unavailable). Called on demand
-/// only (Session-tab open), cached per turn-end; never per fleet tick.
-pub(super) async fn api_narrate(Path(name): Path<String>) -> Json<serde_json::Value> {
-    if !skein::util::valid_name(&name) {
-        return Json(serde_json::json!({ "summary": null }));
-    }
-    let s = tokio::task::spawn_blocking(move || skein::ai::narrate(&name))
-        .await
-        .ok()
-        .flatten();
-    Json(serde_json::json!({ "summary": s }))
 }
 
 /// Stop a box: halt the sandbox (frees compute; resume later via attach). Non-destructive — the box

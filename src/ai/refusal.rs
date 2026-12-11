@@ -271,6 +271,12 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// The call as a caller that falls back on `None` makes it: what `claude_oneshot` was before
+    /// the switch that gated it went with box summaries (SKEIN-1735).
+    fn oneshot(prompt: &str) -> Option<String> {
+        claude_oneshot_telling(prompt, None, Duration::from_secs(30)).ok()
+    }
+
     /// A refusal is a fact about one moment. Two things end it, and neither is a restart.
     ///
     /// Asked of a live fleet: *"when login is complete from other session or something does the
@@ -414,7 +420,6 @@ mod tests {
         let home = home.as_ref() as &std::path::Path;
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home);
-        crate::testutil::switch_on(|c| c.ai_enrichment = true);
         env.set("HOME", home);
         forget_refusal();
 
@@ -438,7 +443,7 @@ mod tests {
 
         stub("echo 'Not logged in · Please run /login'; exit 1");
         for _ in 0..6 {
-            assert!(claude_oneshot("hi").is_none());
+            assert!(oneshot("hi").is_none());
         }
         assert_eq!(
             times(),
@@ -459,7 +464,7 @@ mod tests {
         // button do nothing.
         forget_refusal();
         assert_eq!(times(), 1, "clearing it must not itself run anything");
-        assert!(claude_oneshot("hi").is_none());
+        assert!(oneshot("hi").is_none());
         assert_eq!(times(), 2, "an explicit ask did not reach the model");
 
         // A timeout is NOT remembered — that is a slow diff, and the next one may be fine.
@@ -478,7 +483,7 @@ mod tests {
         // And success clears whatever was standing.
         forget_refusal();
         stub("echo ok");
-        assert_eq!(claude_oneshot("hi").as_deref(), Some("ok"));
+        assert_eq!(oneshot("hi").as_deref(), Some("ok"));
         assert!(
             standing_refusal().is_none(),
             "a working call left a refusal standing"

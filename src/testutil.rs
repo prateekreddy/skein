@@ -496,40 +496,6 @@ pub(crate) fn sb(status: &str, last_seen: &str) -> Sandbox {
     }
 }
 
-/// A fake `claude` that answers the narration prompt skein's AI path sends it, so the enrichment
-/// can be tested without spending a token or needing a login.
-///
-/// **It reads the prompt from stdin, and no longer from the last argument** (SKEIN-684). That is
-/// where `ai::tried` puts it — a pipe has no `MAX_ARG_STRLEN` and does not show up in
-/// `/proc/<pid>/cmdline` — so a stub that still walked argv would be answering `?` to a prompt it
-/// had been handed in full. Deliberately with no argv fallback: the fixture matches the mechanism,
-/// and a prompt put back on argv makes these tests fail too rather than silently still passing.
-#[cfg(unix)]
-pub(crate) fn write_claude_stub(dir: &std::path::Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let p = dir.join("claude-stub.sh");
-    fs::write(
-        &p,
-        "#!/bin/sh\nasked=$(cat)\ncase \"$asked\" in\n  *Summarise*) echo 'It wired up the parser.' ;;\n  *) echo '?' ;;\nesac\n",
-    )
-    .unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-    p
-}
-
-/// The session signal a box writes at turn end, as a store file.
-#[cfg(unix)]
-pub(crate) fn write_session(dir: &std::path::Path, name: &str, last_message: &str) {
-    fs::create_dir_all(dir.join("sessions")).unwrap();
-    let body =
-        serde_json::json!({"ts":"2026-06-29T00:00:00Z","kind":"stop","lastMessage":last_message});
-    fs::write(
-        dir.join("sessions").join(format!("{name}.json")),
-        body.to_string(),
-    )
-    .unwrap();
-}
-
 /// Give `name` a placement record, which is what makes it a box skein can address.
 ///
 /// Needed by every test that builds an argv or execs into a box. It used to be needed by none of

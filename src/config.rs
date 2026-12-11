@@ -142,7 +142,7 @@ pub struct Config {
     /// tools (box-plugin §2.1, SKEIN-1058). **On by default**, and fleet-wide on purpose: there is
     /// no per-box setting (owner's answer 4).
     ///
-    /// Read on the host by [`crate::runtime::for_box`], which is what decides whether a start or
+    /// Read on the host by [`crate::runtime::box_plugin`], which is what decides whether a start or
     /// resume passes `--plugin-dir`; a box cannot write this file, so a box cannot change it. It
     /// takes effect at a box's next session, because a running agent keeps the argv it started
     /// with. `$SKEIN_BOX_PLUGIN=off` holds it off ([`env_holds_off`]).
