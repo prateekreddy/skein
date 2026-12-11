@@ -107,7 +107,7 @@ document.addEventListener("keydown", e => {
   const inTerm = !!t.closest?.(".thost");
   const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
   const dialogOpen = pal.classList.contains("open");
-  const action = shortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
+  const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
   if (!action || !NX_KEY_ACTS[action]) return;
   e.preventDefault();
   NX_KEY_ACTS[action]();

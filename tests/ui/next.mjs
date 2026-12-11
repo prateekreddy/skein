@@ -35,6 +35,10 @@
 // - box.js's terminal no longer handing ⌘N back: "⌘N from inside a box's terminal asks which repo,
 //   the box's own first".
 // - keys.js without its `loadView` wrap: "a reload comes back to the key list".
+// - boot.js's dispatcher back on `shortcutFor` rather than `nextShortcutFor`: "n, with nothing
+//   focused, asks which repo a new box is for" alone.
+// - `nextShortcutFor` without its typing guard: "n typed into a box's terminal reaches the box,
+//   and opens nothing" alone.
 // - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
 //   /next", and everything after it, since the page never loads.
 // - noauth.js's `fetch` wrapper not calling `wallUnauthorised`: "a visitor with no token is told
@@ -291,12 +295,33 @@ await check("↵ asks for a box in that repo, from its page, and a refusal is sa
 });
 await page.unroute("**/api/repos/*/box-name");
 await page.unroute("**/api/boxes/*/create");
+// SKEIN-1759: an ordinary Chrome or Firefox tab keeps ⌘N for a new window, and Playwright's key
+// reaches the page over CDP past that, so the checks above cannot say whether ⌘N works for a
+// person. `n` is the key that does, and it must stay the terminal's while a terminal has the focus.
+await check("n, with nothing focused, asks which repo a new box is for", async () => {
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await page.keyboard.press("n");
+  if (!(await until(() => visible("#pal.open")))) throw new Error("n did not open the palette");
+  const ask = await page.locator("#pal-input").getAttribute("placeholder");
+  if (ask !== "New box in which repo…") throw new Error(`the palette asks ${JSON.stringify(ask)}`);
+  await page.keyboard.press("Escape");
+  if (!(await until(async () => !(await visible("#pal.open"))))) throw new Error("esc did not close the palette");
+});
+await check("n typed into a box's terminal reaches the box, and opens nothing", async () => {
+  await page.locator('#tabs [data-tab="beta-docs"]').click();
+  await page.locator("#place-box .thost.on .xterm").click();
+  await page.keyboard.type("nnn-in-term");
+  await page.keyboard.press("Enter");
+  const twice = async () => ((await screen("beta-docs")).match(/nnn-in-term/g) || []).length >= 2;
+  if (!(await until(twice))) throw new Error(`the terminal shows ${JSON.stringify(await screen("beta-docs"))}`);
+  if (await visible("#pal.open")) throw new Error("n in the terminal opened the palette");
+});
 await check("? lists the keys /next acts on, and none it ignores", async () => {
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
   await page.keyboard.press("?");
   if (!(await until(() => visible("#keysheet")))) throw new Error("? did not open the key list");
   const said = await page.locator("#keysheet").innerText();
-  for (const want of ["Ctrl+N", "Ctrl+K", "new box", "Alt+1", "reply in your own words"]) {
+  for (const want of ["Ctrl+N", "Ctrl+K", "new box", "installed app or full screen", "Alt+1", "reply in your own words"]) {
     if (!said.includes(want)) throw new Error(`the list does not say ${JSON.stringify(want)}`);
   }
   // The current cockpit's board and review keys, which /next does not bind.
