@@ -112,8 +112,9 @@ cd "$tree" || exit 1
 # The screen observer asks tmux whether the agent's session is up, and keeps watching while it is:
 # pointed at a socket of this fixture's own, where there is none, so it cannot find a real
 # `skein-agent` on the machine's default tmux server and go on observing it after the test.
-# And the launch record's lock (box-launch.sh) is taken in this fixture's temp directory, not left
-# in the machine's /tmp (SKEIN-1710).
+# And the launch record's lock (box-launch.sh) and the observer's single-instance lock
+# (box-pane.sh) are taken in this fixture's temp directory, not left in the machine's /tmp
+# (SKEIN-1710, SKEIN-1715).
 export SKEIN_TMUX_SOCK="$m/no-server.sock" TMUX_TMPDIR="$m" TMPDIR="$m"
 # What the launch record held after each one, since two of them write it.
 n=0
@@ -129,10 +130,9 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 # Nothing this start detached outlives the test: wait for the observer and the kit's tracker install
-# to exit, then take the observer's single-instance lock out of whatever /tmp this box has.
+# to exit.
 own="^(bash|timeout -k [0-9]+ [0-9]+ bash) $root/\.skein/[^ ]*/(box-pane|sync-install)\.sh"
 for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$own" >/dev/null || break; sleep 1; done
-rm -f /tmp/skein-pane.web-two.lock
 "#;
     let names: Vec<String> = START_FILES.iter().map(|n| n.to_string()).collect();
 

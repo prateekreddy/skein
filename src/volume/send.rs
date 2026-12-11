@@ -160,7 +160,9 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
                 source: home.join(&name),
                 tar: tar_path("home", &name),
             });
-        } else if !matches!(text.as_ref(), "repos" | "boxes") {
+        } else if !(matches!(text.as_ref(), "repos" | "boxes")
+            || (matches!(text.as_ref(), "rules" | "memory-history") && real_dir(&home.join(&name))))
+        {
             left.not_on_allow_list
                 .push(format!("home/{}", plain(&text)));
         }
@@ -183,6 +185,25 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
     }
     units.push(fleet_state);
 
+    // The owner's rules: repo-wide ones under `rules/` and each box's own record beside its
+    // transcripts (`box_rules`). They hold no secret, and a restored skein without them comes up
+    // with every rule the owner set gone (SKEIN-1716).
+    let mut rules = Unit::new("rules".to_string());
+    if real_dir(&home.join("rules")) {
+        rules.roots.push(Root {
+            source: home.join("rules"),
+            tar: tar_path("home", OsStr::new("rules")),
+        });
+    }
+    // The history of every repo's memory files, a git directory per repo (`memories`).
+    let mut memory_history = Unit::new("memory-history".to_string());
+    if real_dir(&home.join("memory-history")) {
+        memory_history.roots.push(Root {
+            source: home.join("memory-history"),
+            tar: tar_path("home", OsStr::new("memory-history")),
+        });
+    }
+
     let mut transcripts = Unit::new("transcripts".to_string());
     let boxes = home.join("boxes");
     for name in sorted_names(&boxes)? {
@@ -200,6 +221,13 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
                     source: held.join(&part),
                     tar,
                 });
+            } else if part == "rules.jsonl" {
+                let mut tar = tar_path("home/boxes", &name);
+                tar.extend_from_slice(b"/rules.jsonl");
+                rules.roots.push(Root {
+                    source: held.join(&part),
+                    tar,
+                });
             } else {
                 left.not_on_allow_list.push(format!(
                     "home/boxes/{}/{}",
@@ -210,6 +238,8 @@ fn plan_units(options: &SendOptions, left: &mut LeftOut) -> Result<Vec<Unit>, St
         }
     }
     units.push(transcripts);
+    units.push(rules);
+    units.push(memory_history);
 
     let repos = home.join("repos");
     for name in sorted_names(&repos)? {
@@ -863,8 +893,8 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
     Ok(format!(
         "Backed up to {}\n{space}\nWritten: {}, {} unit(s), {entries} entries, each unit checked \
          by SHA-256.\n\nIncluded: every box directory (checkouts, git history, stashes, worktrees, \
-         uncommitted and ignored files, homes), conversations, repository stores and mirrors, and \
-         skein's settings and queues.\n\nNOT included:\n  {}\n{}\nThis file is NOT encrypted. \
+         uncommitted and ignored files, homes), conversations, repository stores and mirrors, \
+         skein's settings and queues, the owner's rules, and the history of every repo's memory.\n\nNOT included:\n  {}\n{}\nThis file is NOT encrypted. \
          Conversations and files such as .env can hold secrets, so keep it somewhere private.\n\
          The fleet was only read. Restore with: skein migrate receive {} --into <empty-dir>",
         target.display(),

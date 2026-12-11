@@ -75,9 +75,11 @@ dir="$store/status"
 mkdir -p "$dir" 2>/dev/null || exit 0
 out="$dir/$vmid.pane.json"
 
-# Single instance per box. The lock lives in the box's own /tmp, never the shared store — locks and
-# runtime state must not go there (the box guide, src/plugin/guide/box-guide.md).
-exec 9>"/tmp/skein-pane.$vmid.lock" 2>/dev/null || exit 0
+# Single instance per box. The lock lives in the box's own temp directory, never the shared store —
+# locks and runtime state must not go there (the box guide, src/plugin/guide/box-guide.md):
+# `$TMPDIR` when it is set, which a box leaves unset, so there it is /tmp; a test points it into its
+# own directory, so it leaves no lock on the machine running it (SKEIN-1715, as box-launch.sh).
+exec 9>"${TMPDIR:-/tmp}/skein-pane.$vmid.lock" 2>/dev/null || exit 0
 flock -n 9 2>/dev/null || exit 0
 
 # JSON string escape without jq: backslash, quote, then drop control characters. Tabs are turned into

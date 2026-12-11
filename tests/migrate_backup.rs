@@ -351,6 +351,61 @@ fn a_round_trip_keeps_every_kind_of_work_identical() {
     }
 }
 
+/// Fails if the owner's rules or the memory history stop travelling: a repo-wide rule, a box's own
+/// record of the owner's rules, and a commit in a repo's memory history (SKEIN-1716).
+#[test]
+fn the_owners_rules_and_the_memory_history_travel() {
+    if !usable() {
+        return;
+    }
+    let fx = fixture("rules");
+    let repo_rule = "{\"op\":\"add\",\"id\":\"r1\",\"text\":\"repo-wide rule\"}\n";
+    let box_rule = "{\"op\":\"add\",\"id\":\"b1\",\"text\":\"box rule\"}\n";
+    write(&fx.home.join("rules/proj.jsonl"), repo_rule);
+    write(&fx.home.join("boxes/box-one/rules.jsonl"), box_rule);
+    let work = fx.home.join("repos/proj/store/data/memory");
+    write(&work.join("note.md"), "remembered\n");
+    let history = fx.home.join("memory-history/proj");
+    fs::create_dir_all(&history).unwrap();
+    let git_dir = format!("--git-dir={}", history.display());
+    let work_tree = format!("--work-tree={}", work.display());
+    git_in(&fx.base, &[&git_dir, "init", "-q"]);
+    git_in(&fx.base, &[&git_dir, &work_tree, "add", "note.md"]);
+    git_in(
+        &fx.base,
+        &[&git_dir, &work_tree, "commit", "-qm", "remembered a note"],
+    );
+    let head = git_in(&fx.base, &[&git_dir, "rev-parse", "HEAD"]);
+
+    let said = fx.send();
+    fx.receive();
+    let into = fx.target();
+    assert_eq!(
+        fs::read_to_string(into.join("home/rules/proj.jsonl")).unwrap(),
+        repo_rule
+    );
+    assert_eq!(
+        fs::read_to_string(into.join("home/boxes/box-one/rules.jsonl")).unwrap(),
+        box_rule
+    );
+    let restored = format!(
+        "--git-dir={}",
+        into.join("home/memory-history/proj").display()
+    );
+    assert_eq!(
+        git_in(&fx.base, &[&restored, "rev-parse", "HEAD"]),
+        head,
+        "the memory history did not arrive"
+    );
+    assert_eq!(
+        git_in(&fx.base, &[&restored, "log", "-1", "--format=%s"]),
+        "remembered a note\n"
+    );
+    for gone in ["home/rules", "home/memory-history", "rules.jsonl"] {
+        assert!(!said.contains(gone), "still reported as left out: {said}");
+    }
+}
+
 /// Fails if a named cache starts travelling, or if the allow-list stops holding back a state file
 /// nobody listed.
 #[test]
