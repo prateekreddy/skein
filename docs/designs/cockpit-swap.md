@@ -123,7 +123,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Add repo: token, tracker, review fields (`src/web/app/shell.html:200`-`src/web/app/shell.html:262`) | | c | A1 "no questions at add time" |
 | New box dialog: agent, tracker, commit name (`src/web/app/settings.js:1063`) | `/api/runtimes` | c | A2 drop; A5 names |
 | GitHub: tokens, App id, probe (`src/web/app/panels.js:913`-`src/web/app/panels.js:1210`) | `git-credentials`, `git-probe` | a | `identities.js` |
-| GitHub: read-only token (`src/web/app/panels.js:1041`) | `git-read-token` | b [U] | `cockpit/src/identities.mjs:173` still says it is replaced on the old page |
+| GitHub: read-only token (`src/web/app/panels.js:1041`) | `git-read-token` | b [U] | `cockpit/src/identities.mjs:173` says it cannot be replaced from /next yet (SKEIN-1728) |
 | Fleet: sandbox size, resize lines (`src/web/app/settings.js:1769`, `src/web/app/settings.js:1015`) | `/api/fleet/plan` | b | H2 keeps resize; it is host lines |
 | Fleet: ceilings and apply (`src/web/app/settings.js:930`) | `/api/fleet/limits` | d | Q3 |
 | Fleet: save every box (`src/web/app/settings.js:957`) | `/api/fleet/save` | d | Q5 |
@@ -169,17 +169,17 @@ outputs and `--check` is a gate.
 `src/cockpit.rs` (tests at `src/cockpit.rs:281`-`src/cockpit.rs:552`, `src/cockpit.rs:729`, `src/cockpit.rs:1126`-`src/cockpit.rs:1327` read `INDEX`; `src/cockpit.rs:129`, `src/cockpit.rs:782`,
 `src/cockpit.rs:889`, `src/cockpit.rs:908` read `V2`); `include_str!` of `index.html` in `src/answer.rs:223`,
 `src/apiauth.rs:379`, `src/board.rs:862` and `src/board.rs:963`, `src/stream.rs:567`,
-`src/health/check.rs:226`, `src/health/report.rs:1487`, `src/fleet/resources.rs:500`;
+`src/health/check.rs:226`, `src/health/report.rs:1486`, `src/fleet/resources.rs:500`;
 `tests/page_scripts.rs:136`, `tests/page_scripts.rs:190`, `tests/page_scripts.rs:305`; `tests/parity_numbers.rs`; `tests/ui/lift.mjs:59`
 (every node suite lifts from `index.html`). Run
 `grep -rln 'web/index.html\|cockpit::INDEX\|web/v2.html' src tests tools cockpit` for the list.
 
 **Pointers.** Server text names old Settings panes: `grep -rn "Settings → " src --include=*.rs
 --include=*.sh` (Git, Repositories, Boxes, Fleet, Diagnostics, Work, Usage, Developer), and
-`cockpit/test/pointers.test.mjs` checks them against the old nav. `/next` itself points back at
-"the current cockpit" (`src/web/next/shell.html:69`, `src/web/next/repo.js:148`,
-`src/web/next/repo-add.js:109`, `cockpit/src/identities.mjs:173`). SKEIN-1712 and SKEIN-1717 are
-open on this.
+`cockpit/test/pointers.test.mjs` checks them against the old nav. `/next` itself pointed back at
+"the current cockpit" from its shell, its repo and add-repo pages and the identities page; SKEIN-1733,
+SKEIN-1712 and SKEIN-1717 made every pointer name a /next place, and the pointer test now reads
+/next's pages.
 
 **Documents.** `docs/recovery-survey.md` and `docs/line-cites.toml` cite `src/web/app/` lines
 (`grep -c 'web/app/'` on each). Those citations become unfollowable when the folder goes, so the

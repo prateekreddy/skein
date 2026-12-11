@@ -135,7 +135,7 @@ where things land:
   paths. The local volume move rewrites it this way (`src/volume.rs:705`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
-  chosen as adding a repo chooses one (`src/gitgate/identities.rs:703`), asked only when two
+  chosen as adding a repo chooses one (`src/gitgate/identities.rs:708`), asked only when two
   reach it, and the connection is matched by gateway.
 
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key

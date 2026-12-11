@@ -181,25 +181,25 @@ since 2026-10-15, SKEIN-1241).
 
 **Enforced at.**
 
-- `src/gitgate/mint.rs:489` — `mint_token_from`, which chooses a box's write token by the
+- `src/gitgate/mint.rs:531` — `mint_token_from`, which chooses a box's write token by the
   repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:249`
   — `credential_for`, which answers only with a token of the repository's own identity;
   `src/gitgate/mint.rs:123` — `token_blocker`, which refuses a grant the same choice could not
-  serve; and `src/gitgate/mint.rs:223` — `grant_identity`, which keeps a grant, and the token the
+  serve; and `src/gitgate/mint.rs:234` — `grant_identity`, which keeps a grant, and the token the
   refresher places for it, within the box's own identity.
-- `src/gitgate/identities.rs:703` — `choose_identity`, which gives a repository added with no token
+- `src/gitgate/identities.rs:708` — `choose_identity`, which gives a repository added with no token
   the one identity that reaches it, and leaves it to the owner when several do.
 - `src/gitgate/identities.rs:575` — `box_reads`, which gives a box only the read credentials its
   own repository's identity holds, and none when it has no identity; `refresh_tokens` places and
-  prunes by it. `src/gitgate/mint.rs:223` — `grant_identity`, which refuses every token to a box
-  whose own repository has no identity. `src/gitgate/identities.rs:778` — `identity_questions`,
+  prunes by it. `src/gitgate/mint.rs:234` — `grant_identity`, which refuses every token to a box
+  whose own repository has no identity. `src/gitgate/identities.rs:783` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
 - `src/box-session.sh:3387` — the launcher's GitHub block, a group every box runs.
-- `src/gitgate/credentials.rs:1893` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1894` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/prq/credentials.rs:57` — `token_for`, which every repository-scoped call asks. Its refusal
   names the repository and what to add, and says when the read token was passed over.
-- `src/prq/credentials.rs:94` — `host_token`, for "who am I" only. Its refusal says a GitHub App
+- `src/prq/credentials.rs:93` — `host_token`, for "who am I" only. Its refusal says a GitHub App
   cannot stand in, because an installation token is not a person.
 - `src/prq/write.rs:3-4` — every act on a pull request runs on your own credential for that
   repository.
