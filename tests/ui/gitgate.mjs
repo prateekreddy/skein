@@ -66,7 +66,7 @@ const scope = new Function(`
   ${pure("ago")}
   ${pure("identities")}
   const toast = m => notes.push("toast:" + m);
-  const notice = (m, kind, link) => notes.push("notice:" + m + (link ? " link:" + link.href : ""));
+  const notice = (m, link) => notes.push("notice:" + m + (link ? " link:" + link.href : ""));
   const CSS = { escape: s => s };
   let repos = [];
   const pushNote = (body, tag) => notes.push({ body, tag });

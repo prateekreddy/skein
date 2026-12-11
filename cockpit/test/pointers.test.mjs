@@ -41,6 +41,11 @@ function panes() {
       .filter(Boolean);
     found.set(label, places);
   }
+  // The next cockpit's Settings pages (src/web/next/shell.html), each a `setbody` named by its
+  // aria-label. Their headings are drawn by script, so only the page itself is checked.
+  const next = read("src/web/next/shell.html").replace(/<!--[\s\S]*?-->/g, "");
+  for (const m of next.matchAll(/<div class="setbody" id="[a-z]+" aria-label="([^"]+)"/g))
+    if (!found.has(m[1])) found.set(m[1], null);
   return found;
 }
 
@@ -83,8 +88,8 @@ const PENDING = [];
 test("every Settings pointer names a pane, and a named place in it exists", () => {
   const known = panes();
   // The markup was read, not assumed: every pane the nav offers today, each with something in it.
-  assert.deepEqual([...known.keys()].sort(), ["Boxes", "Diagnostics", "Fleet", "GitHub & keys",
-    "Repositories", "Shortcuts", "Update", "Usage", "Work tracking"]);
+  assert.deepEqual([...known.keys()].sort(), ["Boxes", "Cost", "Diagnostics", "Fleet", "GitHub & keys",
+    "GitHub identities", "Repositories", "Shortcuts", "Update", "Usage", "Work tracking"]);
   assert.ok(known.get("GitHub & keys").includes("GitHub App ID"), "the pane's titles were not read");
 
   const wrong = [];
@@ -102,7 +107,7 @@ test("every Settings pointer names a pane, and a named place in it exists", () =
       const deeper = said.slice(pane.length).match(/^ (?:→|->) (.*)$/);
       if (deeper && /^[A-Z]/.test(deeper[1])) {
         const places = known.get(pane);
-        if (!places.some(p => deeper[1].toLowerCase().startsWith(p.toLowerCase())))
+        if (places && !places.some(p => deeper[1].toLowerCase().startsWith(p.toLowerCase())))
           wrong.push(`${rel}: "Settings → ${pane} → ${deeper[1].slice(0, 50)}" — ${pane} has no such heading (it has: ${places.join(" · ")})`);
       }
     }

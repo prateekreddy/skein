@@ -953,8 +953,12 @@ mod tests {
     fn an_answered_question_leaves_the_inbox() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
+        let fleet = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        // An answer is also mailed to the box that asked (`mailbox::send_question_answer`), which
+        // resolves the fleet root.
+        env.set("SKEIN_FLEET_ROOT", &fleet);
 
         let asked = crate::asks::shown(crate::asks::parse_asks(&listed(
             "q-00000002",

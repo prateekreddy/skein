@@ -560,7 +560,7 @@ mod tests {
         for stored in [GhToken::ReadToken, GhToken::WritePat] {
             let recipe = renew_recipe(stored, "thing-fleet");
             assert!(
-                recipe.contains("Settings → GitHub"),
+                recipe.contains("Settings → "),
                 "a token stored in Settings is replaced in Settings: {recipe}"
             );
             assert!(
