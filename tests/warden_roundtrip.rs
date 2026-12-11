@@ -165,6 +165,8 @@ impl Read for Draining {
 
 #[test]
 fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
+    // No longer alone in its file: the tunnel test below sets the same variables.
+    let _env = common::env_lock();
     if !have("cargo") {
         return skip("no cargo on PATH, so the warden cannot be built");
     }
@@ -277,12 +279,12 @@ fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
     // The secret is read from the warden's home, so skein has to be looking at the same one — which
     // is the join this test now covers. `warden_client` takes the path from the environment rather
     // than from `config`, deliberately: a client that had to ask `config` anything is a client the
-    // thing it is talking about could shape. This test is alone in its file, so setting it here
+    // thing it is talking about could shape. It holds `env_lock` for the whole run, so setting it here
     // races nothing.
     // Bound after `root`, so both names stop pointing into the scratch tree before it is removed.
     let mut pins = env_pins();
     pins.set("SKEIN_WARDEN_HOME", root.join("state"));
-    // `$SKEIN_HOME` for the same reason and under the same "alone in its file": `create_argv` below
+    // `$SKEIN_HOME` for the same reason and under the same lock: `create_argv` below
     // resolves it, and `config::skein_home` refuses an unpinned test rather than answering with the
     // real `~/.skein` (SKEIN-626). Inside this scratch, so what the argv is built from is this
     // test's, not the machine's.
@@ -385,5 +387,256 @@ fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
     assert!(
         ran.contains("disk 200g"),
         "the environment did not reach the command:\n{ran}"
+    );
+}
+
+/// Is `pid` running with `line` at the end of its command line, by what `ps` shows? A zombie is
+/// shown as `[sh] <defunct>` and so reads as ended, which is what it is.
+fn running_with(pid: u32, line: &str) -> bool {
+    Command::new("ps")
+        .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().ends_with(line))
+        .unwrap_or(false)
+}
+
+fn ended_within(pid: u32, line: &str, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while running_with(pid, line) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// **Forgetting a machine reached through SSH ends its `ssh` on the host, and an `ssh` a killed
+/// warden left running is ended by the next warden** (SKEIN-1794). The real warden binary under a
+/// pty, a person typing each approval, and `ssh` stood in for by a script that records its pid
+/// and runs until it is ended; skein reaches the warden through `machine::tunnel`, the path
+/// `pair::forget` takes. The warden is started by a shell, as a person starts it, so killing it
+/// is not the end of the terminal session and sends its `ssh` no hang-up.
+///
+/// What would make it fail: `/v1/untunnel` not ending the `ssh` (the first pid still runs), the
+/// approval not shown or not the line ended, a warden that does not write down its `ssh` or does
+/// not reap at start (the orphan of the killed warden still runs after the second is listening),
+/// or skein sending a line the warden refuses (no approval is put to the terminal).
+#[test]
+fn a_forgotten_tunnel_ends_its_ssh_and_a_killed_wardens_ssh_is_ended_by_the_next() {
+    let _env = common::env_lock();
+    if !have("cargo") {
+        return skip("no cargo on PATH, so the warden cannot be built");
+    }
+    let root = Scratch::boxes("skein-warden-tun");
+    let target = root.join("target");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let pids = root.join("ssh-pids");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = bin.join("ssh");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\necho $$ >> '{}'\nwhile :; do sleep 1; done\n",
+                pids.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let built = Command::new("cargo")
+        .args([
+            "build",
+            "--quiet",
+            "--manifest-path",
+            "warden/Cargo.toml",
+            "--target-dir",
+            target.to_str().unwrap(),
+        ])
+        .status()
+        .expect("run cargo");
+    assert!(built.success(), "the warden must build");
+    let warden_bin = target.join("debug/skein-warden");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let pty = NativePtySystem::default()
+        .openpty(PtySize {
+            rows: 40,
+            cols: 200,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("open a pty");
+    let mut cmd = CommandBuilder::new("sh");
+    cmd.arg("-c");
+    cmd.arg(format!("'{}'; true", warden_bin.display()));
+    cmd.env("SKEIN_WARDEN_PORT", ASK_THE_OS);
+    cmd.env("SKEIN_WARDEN_HOME", root.join("state").to_str().unwrap());
+    cmd.env("SKEIN_WARDEN_LS_CMD", "printf '[]'");
+    cmd.env("PATH", &path);
+    let mut shell = pty.slave.spawn_command(cmd).expect("start the warden");
+    let mut screen = pty.master.try_clone_reader().expect("read the pty");
+    let mut keyboard = pty.master.take_writer().expect("write to the pty");
+    let mut seen = String::new();
+    assert!(
+        wait_for(&mut screen, &mut seen, "approvals are asked at"),
+        "the warden never got as far as its approvals:\n{seen}"
+    );
+    let port = port_it_bound(&seen).expect("the warden said which port it bound");
+
+    let mut pins = env_pins();
+    pins.set("SKEIN_WARDEN_HOME", root.join("state"));
+    pins.set("SKEIN_HOME", root.join("skein-home"));
+    pins.set("SKEIN_FLEET_ROOT", root.join("boxes"));
+    pins.set("SKEIN_WARDEN", format!("127.0.0.1:{port}"));
+    let home = root.join("skein-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let route = skein::machine::tunnel::Route {
+        destination: "agent@mini-01.example.net".into(),
+        ssh_port: 22,
+        machine_port: 7879,
+        local_port: 41000 + (std::process::id() % 900) as u16,
+    };
+    let line = format!("ssh -o BatchMode=yes {}", route.argv().join(" "));
+    let sandbox = match route.act("mini-01") {
+        skein::warden_client::Act::Tunnel { sandbox, .. } => sandbox,
+        other => panic!("the tunnel's act is {other:?}"),
+    };
+    let approve = |screen: &mut Box<dyn Read + Send>,
+                   seen: &mut String,
+                   keyboard: &mut Box<dyn Write + Send>,
+                   verb: &str| {
+        let op = skein::warden_client::operation_id(verb, &sandbox, &route.argv());
+        let from = seen.len();
+        assert!(
+            wait_for(screen, seen, "Type the operation id") && seen[from..].contains(&op),
+            "no approval for {verb} was put to the terminal:\n{}",
+            &seen[from..]
+        );
+        writeln!(keyboard, "{op}").unwrap();
+        keyboard.flush().unwrap();
+        seen[from..].to_string()
+    };
+    let last_pid = || -> u32 {
+        std::fs::read_to_string(&pids)
+            .unwrap_or_default()
+            .lines()
+            .last()
+            .and_then(|l| l.trim().parse().ok())
+            .expect("the stand-in ssh never ran")
+    };
+    let keep = |screen: &mut Box<dyn Read + Send>,
+                seen: &mut String,
+                keyboard: &mut Box<dyn Write + Send>| {
+        let asking = {
+            let (route, port) = (route.clone(), port);
+            std::thread::spawn(move || {
+                skein::warden_client::perform_through(
+                    &skein::warden_client::Warden::at("127.0.0.1", port),
+                    &route.act("mini-01"),
+                )
+            })
+        };
+        approve(screen, seen, keyboard, "tunnel");
+        match asking.join().unwrap() {
+            skein::warden_client::Performed::Warden(_) => {}
+            other => panic!("the warden did not keep the tunnel: {other:?}"),
+        }
+    };
+
+    // ---- kept, then ended by the forget's close ----
+    keep(&mut screen, &mut seen, &mut keyboard);
+    let first = last_pid();
+    assert!(
+        running_with(first, &line),
+        "the kept ssh is not running the line skein sent"
+    );
+    let closing = {
+        let (route, home) = (route.clone(), home.clone());
+        std::thread::spawn(move || {
+            skein::machine::tunnel::close_through(
+                &skein::warden_client::Warden::at("127.0.0.1", port),
+                &home,
+                &route,
+                "mini-01",
+                None,
+            )
+        })
+    };
+    let shown = approve(&mut screen, &mut seen, &mut keyboard, "untunnel");
+    assert!(
+        shown.contains("ends `ssh -o BatchMode=yes -N -L"),
+        "the approval to end it did not show the line it ends:\n{shown}"
+    );
+    let closed = closing.join().unwrap();
+    assert!(
+        matches!(closed, skein::machine::tunnel::Closed::Ended(_)),
+        "the forget's close did not end the tunnel: {closed:?}"
+    );
+    assert!(
+        ended_within(first, &line, Duration::from_secs(5)),
+        "the ssh of a forgotten machine's tunnel is still running"
+    );
+
+    // ---- kept again, and the warden killed outright ----
+    keep(&mut screen, &mut seen, &mut keyboard);
+    let second = last_pid();
+    assert_ne!(second, first);
+    let warden_pid = Command::new("pgrep")
+        .args(["-P", &shell.process_id().unwrap().to_string()])
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .and_then(|l| l.trim().parse::<u32>().ok())
+        })
+        .expect("the warden's pid, under its shell");
+    assert!(Command::new("kill")
+        .args(["-9", &warden_pid.to_string()])
+        .status()
+        .unwrap()
+        .success());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        running_with(second, &line),
+        "the killed warden's ssh ended with it, so this test is not about an orphan"
+    );
+
+    let mut next = Command::new(&warden_bin)
+        .env("SKEIN_WARDEN_PORT", ASK_THE_OS)
+        .env("SKEIN_WARDEN_HOME", root.join("state"))
+        .env("SKEIN_WARDEN_LS_CMD", "printf '[]'")
+        .env("PATH", &path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the next warden");
+    let mut said: Box<dyn Read + Send> = Box::new(next.stderr.take().unwrap());
+    let mut heard = String::new();
+    let listening = wait_for(&mut said, &mut heard, "listening on");
+    let reaped = ended_within(second, &line, Duration::from_secs(10));
+    let _ = next.kill();
+    let _ = next.wait();
+    let _ = shell.kill();
+    if !reaped {
+        let _ = Command::new("kill").arg(second.to_string()).status();
+    }
+    assert!(listening, "the next warden never listened:\n{heard}");
+    assert!(
+        reaped,
+        "the next warden left the killed one's ssh running:\n{heard}"
+    );
+    assert!(
+        heard.contains("which a warden before this one left running"),
+        "the next warden did not say what it ended:\n{heard}"
     );
 }
