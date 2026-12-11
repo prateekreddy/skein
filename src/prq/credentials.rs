@@ -71,7 +71,8 @@ pub fn token_for(slug: &str, need: Need) -> Result<crate::secret::Secret, String
     Err(match need {
         Need::Read => format!(
             "No GitHub token reaches {slug}. Tick it on a token under Settings → GitHub \
-             identities, export GH_TOKEN, or run `gh auth login` on the host. A GitHub App cannot \
+             identities, add a read-only token under Settings → GitHub identities → Read-only \
+             token, export GH_TOKEN, or run `gh auth login` on the host. A GitHub App cannot \
              stand in: its token is not a person."
         ),
         Need::Write => format!(
@@ -93,9 +94,10 @@ pub fn host_token_source() -> GhToken {
 pub fn host_token() -> Result<crate::secret::Secret, String> {
     host_credential().1.ok_or_else(|| {
         "no GitHub token: the review queue reads pull requests as you, and nothing here names a \
-         user. Any of these does it — `gh auth login` on the host, exporting GH_TOKEN, or a token \
-         under Settings → GitHub identities ticked for a repository. A GitHub App cannot: an \
-         installation token is not a person."
+         user. Any of these does it — `gh auth login` on the host, exporting GH_TOKEN, a token \
+         under Settings → GitHub identities ticked for a repository, or a read-only token under \
+         Settings → GitHub identities → Read-only token. A GitHub App cannot: an installation \
+         token is not a person."
             .to_string()
     })
 }
@@ -385,8 +387,9 @@ pub fn viewer() -> Result<(String, Option<Vec<String>>), String> {
         // `gh auth login`", as if that were the only one.
         format!(
             "GitHub could not identify you from {}: {e}. The review queue needs a token that names \
-             a user — export GH_TOKEN, run `gh auth login` on the host, or tick a repository on a \
-             token under Settings → GitHub identities.",
+             a user — export GH_TOKEN, run `gh auth login` on the host, tick a repository on a \
+             token under Settings → GitHub identities, or add a read-only token under Settings → \
+             GitHub identities → Read-only token.",
             source.label()
         )
     })?;
@@ -1569,8 +1572,8 @@ mod tests {
 
     /// **A token added in Settings works without restarting the server** — the first-run path.
     ///
-    /// Install, open the cockpit, and the queue says *"no GitHub token … add a read token in
-    /// Settings → GitHub & keys"*. Do that. The memo in [`host_credential`] used to hold the
+    /// Install, open the cockpit, and the queue says *"no GitHub token … a read-only token under
+    /// Settings → GitHub identities → Read-only token"*. Do that. The memo in [`host_credential`] used to hold the
     /// failure as firmly as it holds a success, and nothing in production has ever called
     /// [`forget_host_token`] — every call site of it is in a test — so the queue went on printing
     /// that same sentence until somebody restarted skein. An onboarding dead end that reads as
@@ -1726,12 +1729,20 @@ mod tests {
         forget_host_token();
         let why = viewer().expect_err("no token, no queue");
         assert!(
-            why.contains("GH_TOKEN") && why.contains("Settings → GitHub identities"),
+            why.contains("GH_TOKEN")
+                && why.contains("Settings → GitHub identities → Read-only token"),
             "{why}"
         );
         assert!(
             why.contains("App"),
             "the one path that cannot do this: {why}"
+        );
+        // A read of one repository with nothing is offered the read-only token too, where /next
+        // keeps it (SKEIN-1761).
+        let read = token_for("acme/one", Need::Read).expect_err("no token, no read");
+        assert!(
+            read.contains("Settings → GitHub identities → Read-only token"),
+            "{read}"
         );
 
         forget_host_token();

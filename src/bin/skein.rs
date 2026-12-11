@@ -920,7 +920,8 @@ fn cmd_doctor() -> Result<(), String> {
             GhToken::None => println!(
                 "{WARN} github token  none — the review queue reads PRs as you, and nothing here \
                  names a user.\n              {DIM}Tick a repository on a token under Settings → \
-                 GitHub identities, export GH_TOKEN, or run `gh auth login` on this host. A GitHub \
+                 GitHub identities, add a read-only token under Settings → GitHub identities → \
+                 Read-only token, export GH_TOKEN, or run `gh auth login` on this host. A GitHub \
                  App cannot do this one: an installation token is not a person{RESET}"
             ),
         }
