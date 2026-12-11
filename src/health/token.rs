@@ -38,12 +38,12 @@ pub(crate) fn renew_recipe(source: crate::prq::GhToken, fleet: &str) -> String {
         ),
         // Each is replaced where it is stored, and a recipe naming the other place would send
         // somebody to a field that does not hold it. A write token is replaced on its own line of
-        // the GitHub identities page (SKEIN-1669). The read token is listed there and not replaced
-        // there yet (`idnCredential`'s "It is replaced on the current cockpit"), so its recipe
-        // still names the field that holds it, and says which cockpit that is.
+        // the GitHub identities page (SKEIN-1669). The read token is replaced on the same page but
+        // not on a line of its own: in its "Read-only token" section beside the identities, whose
+        // button says Replace token once one is stored (`idnReadToken`, SKEIN-1728).
         ReadToken => "regenerate it on github.com with the same repositories and permissions, \
-                      then paste it over the old one in the current cockpit, under Settings → \
-                      GitHub & keys → Your GitHub identity"
+                      then open Settings → GitHub identities → Read-only token, press Replace \
+                      token and paste the new one"
             .to_string(),
         WritePat => "regenerate it on github.com for the same repositories and permissions, then \
                      open Settings → GitHub identities, press Replace token on that token's own \
@@ -568,20 +568,24 @@ mod tests {
                 "a token stored in Settings must not be told to run an sbx command: {recipe}"
             );
         }
-        // And each stored token is sent to the field that holds it (SKEIN-1179, SKEIN-1669): the
-        // read token lives in "Your GitHub identity" on the current cockpit, a write token on its
-        // own line of the GitHub identities page, which replaces it keeping its ticks. Collapsing
-        // the two arms back into one sentence, or sending a write token back to the current
-        // cockpit's panes, makes one of these fail.
+        // And each stored token is sent to the field that holds it (SKEIN-1179, SKEIN-1669,
+        // SKEIN-1728): the read token to the "Read-only token" section of the GitHub identities
+        // page, a write token to its own line of that page, which replaces it keeping its ticks.
+        // Collapsing the two arms back into one sentence, or sending either back to the old
+        // page's panes, makes one of these fail.
         let read = renew_recipe(GhToken::ReadToken, "thing-fleet");
         assert!(
-            read.contains("Your GitHub identity") && !read.contains("Replace token"),
+            read.contains("Settings → GitHub identities → Read-only token")
+                && read.contains("Replace token")
+                && !read.contains("GitHub & keys")
+                && !read.contains("Your GitHub identity"),
             "the read token's recipe names somewhere else: {read}"
         );
         let repo = renew_recipe(GhToken::WritePat, "thing-fleet");
         assert!(
             repo.contains("Settings → GitHub identities")
                 && repo.contains("Replace token")
+                && !repo.contains("Read-only token")
                 && !repo.contains("GitHub & keys")
                 && !repo.contains("Settings → Repositories"),
             "a write token's recipe names somewhere else: {repo}"
