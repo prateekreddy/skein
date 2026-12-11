@@ -849,7 +849,6 @@ pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
     // After the substrate (which may have just installed the runtimes) and before any box starts,
     // so a rebuilt sandbox has its login back before the first box seeds from it.
     sync_fleet_login(sandbox);
-    ensure_known_hosts(sandbox);
     // Here as well as in `heal_fleet`, because a sandbox this call has just *created* would
     // otherwise run its whole first life with containers outside the ceiling: the server that made
     // it is already running, so the next restart is the earliest healing would reach it. Reported

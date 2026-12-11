@@ -1250,9 +1250,6 @@ fn start_box_inner(
     // transcript. Measured on lattice-feat-design-codex-claude: the work restored, the conversation
     // did not. It is idempotent — a box that already has a conversation at its own slug keeps it —
     // so the honest place for it is wherever a box comes up, not on one path through that.
-    // After provisioning, because it writes into the box's private HOME, and on every start because
-    // a repo registered since the box was built adds a host it has never trusted.
-    ensure_box_known_hosts(name);
 
     // Same reasoning, same moment: a private HOME starts with no committer, and the box finds out
     // when it tries to commit rather than when it was built.

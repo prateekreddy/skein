@@ -55,11 +55,11 @@ actually has (`git ls-remote --symref`) before using it.
 **Git auth inside boxes.** HTTPS remotes push with no setup. A scoped box reaches GitHub **direct**
 (the GitHub hosts are in `NO_PROXY`), so git presents the per-repo token skein placed and GitHub
 enforces it; a `fleet`-mode box instead keeps the sbx proxy, which injects the account credential —
-see [One repo to write, the rest to read](#one-repo-to-write-the-rest-to-read), and SKEIN-548. For SSH
-remotes (`git@…`/`ssh://…`), sbx forwards your **host SSH agent** into the box (the private key stays
-on the host). Run `ssh-add` on the host to load a key: skein in the fleet cannot read a key file
-on the host, so it takes no key path (SKEIN-947). `skein add` warns up-front if a repo's `origin`
-is SSH so you can switch it to HTTPS or load the key.
+see [One repo to write, the rest to read](#one-repo-to-write-the-rest-to-read), and SKEIN-548. skein
+speaks only HTTPS to git hosts (`docs/decisions/https-only.md`): `skein add` refuses an SSH address
+(`git@…`/`ssh://…`) and names the https one to give instead, and a repo registered by a GitHub SSH
+address before that is moved to HTTPS when skein starts, with nothing for you to do. One on another
+host cannot be moved; the Inbox names it, and adding it again by its https address fixes it.
 Note that scoping does **not** cover SSH: `github.com:22` is reachable direct and the host agent is
 also reachable at `SSH_AUTH_SOCK_GATEWAY=gateway.docker.internal:3129`, so any key in the host agent is usable by every box for
 every repo it reaches (SKEIN-929) — the launcher's socket cover blanks only the box's local agent.

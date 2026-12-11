@@ -22,6 +22,7 @@ use crate::tracking::{load_connections, plane_project_id};
 use crate::util::valid_name;
 use crate::util::*;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};

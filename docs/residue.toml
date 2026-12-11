@@ -69,7 +69,7 @@
 # A home directory, which names a person and often a machine.
 [homes]
 "/Users/me" = "a synthetic checkout path in the tests that prove a local path is not a slug"
-"/Users/y" = "a home that is a string-prefix of /Users/you and must not read as under it — the collision src/fleet/create.rs:1405 exists to refuse"
+"/Users/y" = "a home that is a string-prefix of /Users/you and must not read as under it — the collision src/fleet/create.rs:1404 exists to refuse"
 "/Users/you" = "the same placeholder on macOS, in bootstrap.sh's install instructions"
 "/home/..." = "an elision inside a doc comment, not a path"
 "/home/.cache" = "a box's own `<box>/home/.cache` under the fleet root in the clean tests and the disk notice's test (SKEIN-1356), not a person's home"
@@ -88,7 +88,7 @@
 [addresses]
 "git@github.com" = "the SSH login on every GitHub remote URL — a username, not a mailbox"
 "git@gitlab.com" = "the same login on the GitLab remotes the URL parser recognises"
-"git@gitlab.example.com" = "the same, on a synthetic remote in a `src/fleet/hosts.rs` test"
+"git@gitlab.example.com" = "the same, on a synthetic remote in the SSH refusal, move and fetch tests (src/repos/source.rs, src/repos/fleetgit.rs, src/repos/add.rs, src/health/repair.rs)"
 "git@thing.git" = "not an address: a malformed SCP-style remote in a src/repos/source.rs refusal test"
 "toolchain@v0.0.1-go1.22.0.linux-amd64" = "not an address: the module path go gives a toolchain it fetched, in `src/fleet/repotools.rs` and its tests"
 

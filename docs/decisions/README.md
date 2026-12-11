@@ -38,6 +38,7 @@ not deleted: a reversed decision says what replaced it and why.
 | [warden-or-prompt.md](warden-or-prompt.md) | a privileged host act is done by a warden that can, or the person is prompted |
 | [review-engine-removed.md](review-engine-removed.md) | what left with the merge train and AI review engine, and where to find it |
 | [one-identity.md](one-identity.md) | what skein does on GitHub it does as you, never as a second actor |
+| [https-only.md](https-only.md) | skein speaks only HTTPS to git hosts: SSH refused at add, existing SSH repos moved at start |
 | [install-is-one-sandbox-command.md](install-is-one-sandbox-command.md) | the install is one file handed to `sbx`, with nothing built or run on the host |
 | [pr-summary-calibration.md](pr-summary-calibration.md) | the depth of a pull request summary, and saying what was not read |
 | [propagation-is-not-reporting.md](propagation-is-not-reporting.md) | the shared login moves on presence and is reported on liveness |

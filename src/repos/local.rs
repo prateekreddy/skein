@@ -164,12 +164,16 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
         return Err(repo_id_refusal(&id));
     }
     if let LocalStart::Copy(from) = start {
-        if !registrable_source(from) {
-            return Err(format!(
-                "{from} is not a git URL, and a one-time copy is cloned from one: give the \
-                 repo's https://, ssh:// or git@ address. To start from files on your machine, \
-                 choose the folder instead."
-            ));
+        match registrable_source(from) {
+            Ok(()) => {}
+            Err(Unregistrable::Ssh(why)) => return Err(why),
+            Err(Unregistrable::NotARemote) => {
+                return Err(format!(
+                    "{from} is not a git URL, and a one-time copy is cloned from one: give the \
+                     repo's https:// address. To start from files on your machine, choose the \
+                     folder instead."
+                ))
+            }
         }
     }
     if let Some(why) = held_by_another(&load_repos(), &id) {
@@ -521,7 +525,7 @@ fn start_from_folder(id: &str, at: &Path, folder: &Path) -> Result<(), String> {
 /// each pull request's head (`refs/pull/*`) and is no part of a repo nobody opens one against.
 fn start_as_copy(id: &str, at: &Path, from: &str) -> Result<(), String> {
     let from = from.trim();
-    // Only for the credential and the ssh wiring, which are chosen by the remote: never stored.
+    // Only for the credential, which is chosen by the remote: never stored.
     let asked = Repo {
         id: id.to_string(),
         source: from.to_string(),
@@ -769,6 +773,13 @@ mod tests {
         let why = add_machine_only_repo("copy", LocalStart::Copy(&upstream.to_string_lossy()))
             .expect_err("a path was copied from");
         assert!(why.contains("is not a git URL"), "{why}");
+        // And an SSH address in the one sentence every add path gives it (SKEIN-1671).
+        let why = add_machine_only_repo("copy", LocalStart::Copy("git@github.com:acme/web.git"))
+            .expect_err("skein speaks only HTTPS to git hosts");
+        assert!(
+            why.contains("Use https://github.com/acme/web.git instead"),
+            "{why}"
+        );
 
         let repo = add_machine_only_repo(
             "copy",

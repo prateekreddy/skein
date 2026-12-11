@@ -851,9 +851,10 @@ mod tests {
         // typed-path check that replaced it answered for whatever filesystem skein-server stands
         // on. `/v2` lost its last probed field with SKEIN-535. `/` lost its own with SKEIN-947: the
         // SSH key path named a file on the host that skein in the fleet cannot see, so every answer
-        // was about the wrong machine. The owner removed the field, and the route with it. Settings
-        // now says where the key goes instead, and that sentence is asserted here, because
-        // deleting the field without it would withdraw the capability silently.
+        // was about the wrong machine. The owner removed the field, and the route with it. The
+        // sentence that replaced it, about running `ssh-add` on the host, went when skein stopped
+        // speaking SSH to git hosts at all (SKEIN-1671): no key or agent is used by skein or a box,
+        // so a Settings line about one would send the owner to set up something nothing reads.
         //
         // The `pick-path` half is asserted of BOTH boards, because that one is about Browse rather
         // than about any particular field, and it must not come back on either.
@@ -870,11 +871,9 @@ mod tests {
              host, so whatever it is typed into does nothing (SKEIN-947)"
         );
         assert!(
-            INDEX.contains("id=\"set-sshagent\"")
-                && INDEX.contains("skein uses your host's SSH agent — run <code>ssh-add</code> on \
-                                   the host. Boxes push over HTTPS and cannot reach it."),
-            "Settings no longer says where an SSH key goes, which the removed field used to be the \
-             only place to learn (SKEIN-947)"
+            !INDEX.contains("id=\"set-sshagent\"") && !INDEX.contains("ssh-add"),
+            "Settings tells the owner about an SSH key or agent again, and skein speaks only HTTPS \
+             to git hosts: nothing reads one (SKEIN-1671)"
         );
         for (board, page) in [("/", INDEX), ("/v2", V2)] {
             assert!(

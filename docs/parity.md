@@ -290,8 +290,8 @@ bug), and **holding right-Alt for 260 ms is push-to-talk**. Read KEYMAP *and* th
 - **The `sudo` shim** and **`git-credential-skein`** — named, because only the git shim was.
 - **`realign_transcript`** — the conversation-slug repair for a moved checkout.
 - Mailbox message kinds (note / handoff / review-request) and `⌘↵` to send.
-- **SSH key handling** — loads a host key into the host ssh-agent, which is forwarded into boxes.
-  **The forward survives the move; only the key file does not.** See §7.
+- **SSH key handling** — gone, not moved: skein speaks only HTTPS to git hosts (SKEIN-1671,
+  `docs/decisions/https-only.md`), so it loads, pins and forwards nothing for SSH. See §7.
 - CLI: `ls`/`status` (**the default command**), `add`, `repos`, `remove`/`rm`, `doctor`, `shared`
   (including `shared import <box> [--include] [--apply]`), `start`, `login`, `resize`, `attach`,
   `version`, `help`; flags `--branch --agent --attach --handoff --id --include --apply
@@ -404,17 +404,18 @@ choice lives now, and an old `repos.json` naming a runtime still loads.
 **Adopt-in-place is removed, and nothing replaced it: a repo is a remote.** This entry used to
 describe a replacement — "a local filesystem path is a valid git remote, so a repo with no server
 still works: skein clones it into the mirror and fetches from your path" — and that replacement was
-never built. It is true of git and false of skein. `registrable_source` (`src/repos/source.rs:28`) requires
-a scheme, accepting only `https://`, `http://`, `ssh://` and `git@host:`, and `add_repo` refuses
-everything else before it clones anything (`src/repos/add.rs:106`), in the words *"is a path, and skein
-registers repos by remote"*.
+never built. It is true of git and false of skein. `registrable_source` (`src/repos/source.rs`) requires
+a scheme, accepting only `https://` and `http://` since skein stopped speaking SSH (SKEIN-1671), and
+`add_repo` refuses everything else before it clones anything, a path in the words *"is a path, and
+skein registers repos by remote"*.
 
 So the cost is larger than the old entry admitted, and it is stated here rather than in the future
 tense: **a repo with no server anywhere cannot be registered at all.** Not "its uncommitted work
 stops being visible" — it cannot be added. The reason is the one the refusal itself gives: skein runs
 inside the fleet sandbox, where no host checkout is reachable, so a path-registered repo would have
 nothing to fetch from, and would differ from a URL repo in nothing a box could observe. Anyone whose
-repo has no server needs a server — a bare repo reachable over `ssh://` is enough.
+repo has no server needs a server reachable over HTTPS, or adds it as a repo that lives only on
+this machine (`skein add --local`), whose master copy skein keeps.
 
 One consequence the old entry listed as "must be built, not assumed" was in fact built: `diff`, and
 the module notes and CODEOWNERS reading while they existed, read the repo's mirror through
@@ -528,17 +529,14 @@ a file on the host, and the check (`GET /api/path`) answered for the sandbox's f
 every answer was about the wrong machine. A warden-served picker was considered and rejected:
 another warden endpoint for an affordance used twice in a fleet's life.
 
-**The host ssh-agent path — the key file, not the agent.** An earlier revision of this section said
-in-fleet skein has *no host ssh-agent*, and prescribed moving SSH remotes to the warden or to HTTPS
-on that basis. That is work the move does not require. `sbx create` forwards the host's agent into
-the sandbox, so `$SSH_AUTH_SOCK` inside the fleet **is** the host's agent and `ssh-add -l` lists the
-host's keys — the forward is in the same place whether skein stands beside the sandbox or inside it
-(`docs/delivery.md`, SKEIN-108). What does not travel is the key **file**: `~/.ssh/id_ed25519` is a
-host path and the sandbox has its own `~`. So skein no longer takes a key path at all (SKEIN-947).
-The Settings field, the `ssh_key` setting and `$SKEIN_SSH_KEY` are gone, because nothing in the
-fleet could load what they named. Settings says instead: *skein uses your host's SSH agent — run
-`ssh-add` on the host. Scoped boxes push over HTTPS instead.* **The parity requirement is that sentence
-and the forwarded agent, not a replacement transport.**
+**The host ssh-agent path — gone with SSH.** `sbx create` forwards the host's agent into the
+sandbox (`docs/delivery.md`, SKEIN-108), and skein once read it for its own mirror git, while the key
+file stayed on the host: the Settings field, the `ssh_key` setting and `$SKEIN_SSH_KEY` went with
+SKEIN-947, leaving a Settings sentence telling the owner to run `ssh-add` on the host. Since
+SKEIN-1643 a box's own agent socket is covered and a box pushes over HTTPS, and since SKEIN-1671
+nothing in skein reads the agent: it speaks only HTTPS to git hosts (`docs/decisions/https-only.md`),
+the sentence is gone, and a repo registered by an SSH address is moved to HTTPS at start. **There is
+no parity requirement here any more**: nothing an owner could do with the agent reaches skein.
 
 **Transport reporting.** The first draft listed this as parity *and* deleted the transport. The
 transport goes; the readout goes with it. This is recorded here because §12.2 of the first draft
@@ -785,7 +783,8 @@ the source field is a remote and was deliberately never wired (SKEIN-806) — so
 until SKEIN-947 found that skein cannot read that path from the fleet, and removed the field and
 the route. And the two element ids the field owned, `ar-store` and `ar-store-note`, are why the id
 count at the top of this document moved from 158 to 156. SKEIN-947 then took `set-sshkey` and
-`set-sshkey-note` and added `set-sshagent`, which is 157 to 156.
+`set-sshkey-note` and added `set-sshagent`, which is 157 to 156, and SKEIN-1671 took `set-sshagent`
+when skein stopped speaking SSH.
 
 **The "no review — read again" control is gone, and a stack can no longer name a step that was
 read without one** (SKEIN-660, and it was SKEIN-371's). The row control, its "skein read this commit

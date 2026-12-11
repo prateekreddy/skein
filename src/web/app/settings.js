@@ -1669,7 +1669,7 @@ function submitAddRepo() {
       return arApplySettings(repo).then(problems => {
         loadRepos();
         if (share || token) loadGitCreds().catch(() => {});
-        // e.g. SSH origin — the modal stays up so the note is readable
+        // e.g. no origin — the modal stays up so the note is readable
         arFinished([res.warning, res.token_note, ...problems].filter(Boolean), repo.id);
       });
     })
@@ -1894,7 +1894,8 @@ nbRepo.addEventListener("change", fillRepoSelect);
 // **Nothing on this page asks the server about a typed path, and nothing can** (SKEIN-947). The
 // probe's last field was the SSH key path, which named a file on the host that skein in the fleet
 // cannot see, so every answer it gave was about the wrong machine. The field and `/api/path` went
-// together, and Settings now says to run `ssh-add` on the host. The add-repo source field never
+// together, and since skein speaks only HTTPS to git hosts (SKEIN-1671) no key is asked for at
+// all. The add-repo source field never
 // probed (SKEIN-806): a repo is a remote, and "found: folder" affirmed what add_repo refuses.
 document.getElementById("set-conn-add").addEventListener("click", addConnection);
 arModal().addEventListener("keydown", e => {

@@ -103,7 +103,10 @@ pub fn add_repo_with_token(
     // registering THAT would be skein silently substituting something for what a person typed — and
     // a `source` that disagreed with what its mirror fetches is exactly the state that took a repo's
     // fetch down while its clones went on working, invisibly, until somebody looked.
-    if !registrable_source(source) {
+    if let Err(not) = registrable_source(source) {
+        if let Unregistrable::Ssh(why) = not {
+            return Err(why);
+        }
         return Err(format!(
             "{source} is a path, and skein registers repos by remote. skein runs inside the fleet \
              sandbox and cannot reach a checkout on your machine, so a path-registered repo has \
@@ -209,8 +212,26 @@ pub fn add_repo_with_token(
             reach_at_add(&repo, offered)?;
         }
     }
-    ensure_mirror_at_add(&repo, offered, true)?;
+    let mirror = ensure_mirror_at_add(&repo, offered, true)?;
     drop(given);
+    // A mirror kept from before (a repo removed and added again keeps its files) still fetches from
+    // whatever it was pointed at, and for a repo registered by an SSH address that is an address
+    // nothing fetches any more. `id_collision` has already said it is this same repository, so it
+    // is pointed at what was typed (SKEIN-1671). A mirror this add just cloned already is.
+    if origin_as_configured(&mirror).as_deref() != Some(source.trim()) {
+        let mut set = Command::new("git");
+        set.arg("-C")
+            .arg(&mirror)
+            .args(["remote", "set-url", "origin", source.trim()]);
+        let out = bounded_output(&mut set, "git remote set-url", Duration::from_secs(10))?;
+        if !out.status.success() {
+            return Err(format!(
+                "{source} could not be set as where {id}'s mirror fetches from ({}), so the repo \
+                 was not added again. Nothing else was changed.",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
     let saved = match token {
         AddToken::None => Ok(None),
         AddToken::Paste(t) => crate::gitgate::store_repo_token_reaching(&slug, t).map(Some),
@@ -297,7 +318,16 @@ fn id_collision(repos: &[Repo], id: &str, source: &str) -> Option<String> {
              Nothing was changed.\n  Choose another id for this one: `skein add {source} --id <id>`"
         ));
     }
-    let theirs = repo_origin_url(held).filter(|url| registrable_source(url))?;
+    // An SSH address held from before skein spoke only HTTPS is compared as its https form, so the
+    // add that replaces it — what the `repairs` check asks of the owner — is the same repository.
+    let theirs = repo_origin_url(held)
+        .map(|url| match is_ssh_url(&url) {
+            true => github_https_of_ssh(&url)
+                .or_else(|| ssh_to_https(&url))
+                .unwrap_or(url),
+            false => url,
+        })
+        .filter(|url| registrable_source(url).is_ok())?;
     if same_remote(&theirs, source) {
         return None;
     }
@@ -438,9 +468,15 @@ mod tests {
                 "https://github.com/acme/tools.git",
                 "git@github.com:Acme/Tools.git",
             ),
+            // Held from before skein spoke only HTTPS, and added again by https, which is what the
+            // `repairs` check tells the owner to do (SKEIN-1671).
             (
                 "git@gitlab.example:acme/tools.git",
-                "ssh://git@gitlab.example/acme/tools",
+                "https://gitlab.example/acme/tools",
+            ),
+            (
+                "git@github.com:acme/tools.git",
+                "https://github.com/acme/tools.git",
             ),
         ] {
             assert_eq!(
@@ -466,6 +502,11 @@ mod tests {
             (
                 "https://gitlab.example/a/tools",
                 "https://gitlab.example/A/tools",
+            ),
+            // An SSH address held is still a repository: another one may not take its id.
+            (
+                "git@gitlab.example:a/tools.git",
+                "https://gitlab.example/b/tools",
             ),
         ] {
             assert!(
@@ -522,6 +563,17 @@ mod tests {
             "the repo was refused and registered anyway"
         );
 
+        // An SSH address is refused in `registrable_source`'s own sentence, not worded as a path
+        // (SKEIN-1671), and before anything is cloned or written.
+        let why = add_repo("git@github.com:acme/thing.git", Some("thing"))
+            .expect_err("skein speaks only HTTPS to git hosts");
+        assert!(
+            why.contains("Use https://github.com/acme/thing.git instead")
+                && !why.contains("registers repos by remote"),
+            "{why}"
+        );
+        assert!(load_repos().is_empty() && !mirror_path("thing").exists());
+
         // Non-vacuity, WITHOUT touching the network: a URL gets past the path check and fails
         // later, at the clone. What matters is which check rejected it — a bare `is_err()` here
         // would pass just as well if `add_repo` refused everything.
@@ -531,6 +583,43 @@ mod tests {
             !later.contains("registers repos by remote"),
             "a URL was rejected by the path check, so the refusal above proves nothing: {later}"
         );
+    }
+
+    /// **A repo left on an SSH address off GitHub is moved by adding it again by https, and its kept
+    /// mirror then fetches from what was typed** (SKEIN-1671).
+    ///
+    /// The migration cannot carry such a repo over, and the `repairs` check tells the owner to add
+    /// it again. No network: the mirror is already on disk, so the add clones nothing.
+    ///
+    /// What would make this fail: `id_collision` refusing the held SSH address as some other
+    /// repository, or the kept mirror left pointing at the SSH address, which nothing fetches.
+    #[test]
+    fn a_repo_left_on_ssh_is_moved_by_adding_it_again_by_https() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let ssh = "ssh://git@gitlab.example.com/acme/tools";
+        let mirror = mirror_path("tools");
+        fs::create_dir_all(&mirror).unwrap();
+        crate::repos::testkit::git(&mirror, &["init", "--bare", "-q"]);
+        crate::repos::testkit::git(&mirror, &["remote", "add", "origin", ssh]);
+        save_repos(&[Repo {
+            id: "tools".into(),
+            source: ssh.into(),
+            ..Repo::default()
+        }])
+        .unwrap();
+
+        let https = "https://gitlab.example.com/acme/tools.git";
+        let repo = add_repo(https, Some("tools")).expect("the same repository, by https");
+        assert_eq!(repo.source, https);
+        assert_eq!(
+            origin_as_configured(&mirror).as_deref(),
+            Some(https),
+            "the kept mirror still fetches from its SSH address"
+        );
+        assert_eq!(load_repos().len(), 1);
     }
 
     /// **skein's own default store is under the volume and is NOT refused** — the one store a

@@ -3558,9 +3558,10 @@ GHSHIM
 
   # Wire the helper into the box's own gitconfig. `useHttpPath` is what makes a per-repository answer
   # possible at all: without it git sends only the host, and every GitHub URL looks identical to the
-  # helper. `insteadOf` rewrites the SSH remotes this fleet already has — every box's origin is
-  # `git@github.com:…` — onto HTTPS, so nothing has to be re-pointed by hand and a clone made before
-  # today keeps working.
+  # helper. `insteadOf` rewrites a GitHub SSH address onto HTTPS — a checkout cloned before skein
+  # spoke only HTTPS has `git@github.com:…` as its origin, and skein does not re-point box origins
+  # (docs/decisions/https-only.md) — so nothing has to be re-pointed by hand and an old clone keeps
+  # working. Fleet-side git sets the same pair (`repos::fleetgit`).
   helper="${SKEIN_FLEET_ROOT:-/boxes}/.skein/git-credential-skein"
   if [ -x "$helper" ] && command -v git >/dev/null 2>&1; then
     # Edited as a copy beside it and renamed over it (SKEIN-1255), because `git config --file`

@@ -95,8 +95,9 @@ say() { printf 'skein: %s\n' "$1" >&2; }
 #     setting above, taking `GIT_ASKPASS`, then `core.askPass`, then `SSH_ASKPASS`; an empty
 #     `GIT_ASKPASS` is taken and skips all three, which unsetting it would not.
 #   * `GCM_INTERACTIVE=never` — Git Credential Manager, if an image has it, has its own prompts.
-#   * ssh, which none of the above reaches, is told `BatchMode=yes` further down, where there is a
-#     git to ask what ssh command it would otherwise have used.
+#   * ssh, which none of the above reaches, is never run: skein speaks only HTTPS to git hosts
+#     (docs/decisions/https-only.md), so `GIT_ALLOW_PROTOCOL` below leaves git no ssh transport,
+#     and with it no key passphrase or host-key question to ask.
 #
 # A remote that wants a login then fails in seconds, and remote_git below, which sends no
 # credential at all, says so.
@@ -104,6 +105,7 @@ export GIT_TERMINAL_PROMPT=0
 export GIT_ASKPASS=
 export GCM_INTERACTIVE=never
 unset SSH_ASKPASS
+export GIT_ALLOW_PROTOCOL=https:http:file
 
 # ---- nor wait for ever on a network that stopped answering ---------------------------------------
 #
@@ -119,11 +121,6 @@ unset SSH_ASKPASS
 #     **One case this cannot reach, measured:** an https remote that accepts TCP and never answers
 #     the TLS handshake. That is curl's connect phase, which the low-speed limit does not cover and
 #     for which git has no setting; libcurl's own 300-second connect timeout ends it instead.
-#   * git over ssh: `ConnectTimeout` also bounds the banner exchange (measured: "Connection timed
-#     out during banner exchange" against a listener that never speaks), and `ServerAlive` ends a
-#     session that goes silent mid-transfer after two unanswered probes, so about `2 x $stall`. A
-#     server busy computing a pack still answers the probe, so a slow fetch is not taken for a dead
-#     one.
 #   * the rustup download: `--connect-timeout` and the same low-speed rule, and no `--max-time` —
 #     a total cap would end a slow but working download, which is exactly what this must not do.
 #   * the rustup-init binary the installer script downloads, with a curl of ITS own that sets no
@@ -143,8 +140,8 @@ unset SSH_ASKPASS
 #
 # 60 seconds: long enough that a congested link or a remote slow to start a pack is not cut off,
 # short enough that a dead one fails in a minute rather than an evening. `SKEIN_NET_STALL_SECS`
-# changes it — a whole number of seconds, or it is ignored, because it is spliced into
-# `GIT_SSH_COMMAND`, which git hands to a shell.
+# changes it — a whole number of seconds, or it is ignored, because every setting it is handed to
+# reads a number.
 stall="${SKEIN_NET_STALL_SECS:-60}"
 case "$stall" in
   '' | *[!0-9]* | 0*) stall=60 ;;
@@ -716,15 +713,6 @@ fi
 
 # ---- the source ---------------------------------------------------------------------------------
 
-# ssh, which `GIT_TERMINAL_PROMPT` does not reach: it asks for a key's passphrase or about an
-# unknown host key on /dev/tty itself. `BatchMode=yes` makes it refuse instead, added to whatever
-# command git would have run anyway — `$GIT_SSH_COMMAND`, else `core.sshCommand` — so a key chosen
-# there is kept. `repos::ssh_that_cannot_ask` is the same rule for the fleet's own mirrors.
-ssh_cmd="${GIT_SSH_COMMAND:-$(git config --get core.sshCommand 2>/dev/null || true)}"
-# The two bounds from the top of this file ride on the same command, for the same reason.
-export GIT_SSH_COMMAND="${ssh_cmd:-ssh} -o BatchMode=yes -o ConnectTimeout=$stall \
--o ServerAliveInterval=$stall -o ServerAliveCountMax=1"
-
 # `owner/name`, and the host, out of a remote URL — `https://host/owner/name.git` and
 # `git@host:owner/name.git` alike. Only ever used to word a message.
 slug_of() {
@@ -778,15 +766,13 @@ remote_git() {
         say "GitHub refused to let this sandbox fetch $remote without a login — the repository is private, or the address is wrong"
       fi
       ;;
-    *"Permission denied (publickey"* | *"Host key verification failed"*)
+    *"transport 'ssh' not allowed"*)
       say ""
-      say "$host refused this sandbox's ssh key for $slug (or does not know the host yet), so the"
-      say "$what stopped here instead of waiting at an ssh prompt nobody can see."
-      say "Give the sandbox a key $host accepts for $slug, or point SKEIN_SOURCE_URL at an https"
-      say "remote, then $again."
+      say "$remote is an SSH address, and skein speaks only HTTPS to git hosts, so the $what"
+      say "does not fetch it. Point SKEIN_SOURCE_URL at its https:// address, then $again."
       ;;
     # The bounds at the top of this file, in each program's words: curl's low-speed limit (git over
-    # http), curl's connect timeout, ssh's `ConnectTimeout` and its `ServerAlive` probe.
+    # http) and curl's connect timeout.
     *"Operation too slow"* | *"timed out"* | *"not responding"*)
       say ""
       say "$who stopped answering while the $what was fetching $slug, so the $what gave up rather"

@@ -70,13 +70,14 @@ risking an unbounded startup" >&2
   timeout -k 5 "$left" claude "$@"
 }
 
-# Fail rather than ask. The marketplace is cloned over HTTPS (below), but a box whose git config
-# rewrites GitHub URLs to ssh, or a `marketplace update` of one added over ssh before, still reaches
-# for a key, and with none loaded git's default is to PROMPT — on a stdin that is a pipe, which is a
-# wait with nothing at the other end of it. These turn that wait into an error, which is a thing this
-# script can report and recover from.
+# Fail rather than ask. The marketplace is cloned over HTTPS (below), and git's default for a
+# missing login is to PROMPT — on a stdin that is a pipe, which is a wait with nothing at the other
+# end of it. This turns that wait into an error, which is a thing this script can report and
+# recover from. And never over ssh: skein speaks only HTTPS to git hosts
+# (docs/decisions/https-only.md), so a `marketplace update` of one added over ssh before fails at
+# once instead of reaching for a key the box does not have.
 export GIT_TERMINAL_PROMPT=0
-export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes"
+export GIT_ALLOW_PROTOCOL=https:http:file
 
 
 project="${WORKSPACE_DIR:-}"
