@@ -404,8 +404,9 @@ const openPaste = async () => {
 // is sent while there is nothing to add: Add is off, and Enter in the first box's fields sends
 // neither the add nor a create.
 //
-// Fails on: the Add button drawn live without a target (`#argo`'s `disabled` dropped), or a key
-// handler on the dialog's fields that starts the add.
+// Fails on: the Add button drawn live without a target (`#argo`'s `disabled` dropped — the URL
+// field's check below goes red with it, since it holds Add off for a path too), or a key handler on
+// the dialog's fields that starts the add.
 await check("with no repository, nothing starts a box", async () => {
   await openPaste();
   const before = sent.length;
