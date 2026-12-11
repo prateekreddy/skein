@@ -53,7 +53,7 @@ const IDS_INSTALL_EVERY = 4000;
 // Which of Settings' pages is on screen. `go("settings")` comes here.
 function showSetting(which) {
   if (which) NX.setting = which;
-  const on = NX.setting === "identities" || NX.setting === "update" ? NX.setting : "cost";
+  const on = ["identities", "update", "tracking"].includes(NX.setting) ? NX.setting : "cost";
   for (const b of document.querySelectorAll(".setnav [data-setting]")) {
     b.classList.toggle("on", b.dataset.setting === on);
     if (b.dataset.setting === on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
@@ -62,6 +62,7 @@ function showSetting(which) {
   if (NX.place !== "settings") return;
   if (on === "cost") renderCost();
   else if (on === "update") showUpdate();
+  else if (on === "tracking") showTracking();
   else { drawIds(); loadIds(); }
   saveView();
 }

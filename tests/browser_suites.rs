@@ -128,7 +128,7 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 35] = [
+const BROWSER_SUITES: [&str; 36] = [
     "actfail",
     // Adding a repo that lives only on this machine from the old page's add dialog: the same route
     // and body as the new cockpit's, a name asked for and no token offered, and a master copy that
@@ -233,6 +233,11 @@ const BROWSER_SUITES: [&str; 35] = [
     // a refused browser limit said, Apply waiting for a save on its way, the plugin switch's own
     // sentence, and a reload that comes back to the page (SKEIN-1729).
     "next-fleetset",
+    // Work tracking at /next: a connection added with its token through the real route and the
+    // token not left on the page, a card saved whole, a repo's connection and Plane project saved
+    // alone, Remove refused in the card while a repo chooses it, Forget asked first, and Wire up in
+    // a box's settings minting through its own route and offering the agent's restart (SKEIN-1723).
+    "next-tracking",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts

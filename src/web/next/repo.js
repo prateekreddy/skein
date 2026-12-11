@@ -5,7 +5,8 @@
 // before it is pressed. The routes are the existing ones: `GET /api/repos` for the record,
 // `GET /api/repos/<id>/kinds`, `POST /api/repos/<id>/settings` for the base branch, the kinds and a
 // machine-only repo's identity (`identity` and `identity_reads_only`, from the identities in
-// `GET /api/fleet/git-grants`),
+// `GET /api/fleet/git-grants`) and its work tracking (`sync_connection` and `plane_project`, from
+// the connections in `GET /api/sync`),
 // `GET /api/boxes/<name>/unpushed` per box, `POST /api/boxes/<name>/restart`, and
 // `DELETE /api/repos/<id>` with `{"name": <typed>}`, which deletes the repo's boxes first and is
 // refused unless the repo's id was typed, and `POST /api/repos/<id>/archive` with
@@ -34,16 +35,18 @@ function openRepo(id) {
 async function loadRepoPage(id) {
   const ticket = ++repoTicket;
   renderRepo();
-  let repos = null, kinds = null;
+  let repos = null, kinds = null, sync = null;
   try {
-    [repos, kinds] = await Promise.all([
+    [repos, kinds, sync] = await Promise.all([
       readJson("/api/repos"),
       readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => null),
+      readJson("/api/sync").catch(() => null),
     ]);
   } catch { /* drawn below as not found */ }
   if (ticket !== repoTicket || RP.id !== id) return;
   RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
+  RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
   renderRepo();
   // The identities a repo that lives only on this machine can be given, for its identity row.
   if (RP.rec && RP.rec.machine_only) {
@@ -98,6 +101,17 @@ function repoLocalIdentityRow() {
   return repoSettingRow("local_identity", "GitHub identity", `<span class="rplid">${pick}${how}</span>`,
     `<span class="rphint" id="rplidsays">${esc(li.says)}</span>`);
 }
+// Which connection its boxes claim work through, and the Plane project their tokens bind to
+// (`repoTracker`). Saved through its settings route, each alone.
+function repoTrackerRows() {
+  if (!RP.sync) return repoSettingRow("sync_connection", "Work tracking", `<span class="dim" id="rpsyncnone">could not read the connections</span>`);
+  const t = repoTracker(RP.rec, RP.sync);
+  return repoSettingRow("sync_connection", "Work tracking",
+    `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
+    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>`)
+    + repoSettingRow("plane_project", "Plane project",
+      `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`);
+}
 function repoRestartLine() {
   const names = RP.restart.kinds || [];
   if (!names.length) return "";
@@ -150,6 +164,7 @@ function renderRepo() {
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
+    html += repoTrackerRows();
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
     const asaid = RP.said.archive;
@@ -354,6 +369,8 @@ if (repoEl) {
   });
   repoEl.addEventListener("change", e => {
     if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() });
+    else if (e.target.id === "rpsync") saveRepoSetting("sync_connection", { sync_connection: e.target.value });
+    else if (e.target.id === "rpplane") saveRepoSetting("plane_project", { plane_project: e.target.value.trim() });
     else if (e.target.id === "rplid" || e.target.id === "rplaccess") {
       const identity = document.getElementById("rplid").value;
       const access = document.getElementById("rplaccess");

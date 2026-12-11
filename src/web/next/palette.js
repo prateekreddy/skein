@@ -36,6 +36,7 @@ function palCommands() {
     { sec: "Places", label: "Cost", meta: "Settings", run: () => { NX.setting = "cost"; go("settings"); } },
     { sec: "Places", label: "GitHub identities", meta: "Settings", run: () => { NX.setting = "identities"; go("settings"); } },
     { sec: "Places", label: "Update skein", meta: "Settings", run: () => { NX.setting = "update"; go("settings"); } },
+    { sec: "Places", label: "Work tracking", meta: "Settings", run: () => { NX.setting = "tracking"; go("settings"); } },
   ];
   const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
     sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),

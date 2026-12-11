@@ -914,7 +914,7 @@ const NX = {
   limits: null,       // /api/fleet/claude-limits
   place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
   box: null,          // the box on screen when place is "box"
-  setting: "cost",    // which of Settings' pages: cost | identities | update (identities.js)
+  setting: "cost",    // which of Settings' pages: cost | identities | update | tracking (identities.js)
   repo: "",           // the repo on screen when place is "repo" (repo.js)
   repoSlugs: [],      // every registered repo's GitHub slug, for the add dialog's "Already added"
   tabs: [],           // box names open in a tab, in strip order
@@ -942,7 +942,7 @@ function loadView() {
     if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
     if (["inbox", "fleet", "settings", "box", "repo", "memories", "setup"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
-    if (v.setting === "identities" || v.setting === "update") NX.setting = v.setting;
+    if (["identities", "update", "tracking"].includes(v.setting)) NX.setting = v.setting;
     if (typeof v.box === "string") NX.box = v.box;
     if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
   } catch { /* a convenience */ }
@@ -3016,6 +3016,12 @@ async function showRules(name) {
 // a git bundle of the branches no remote has and the browser saves it (`saveBoxToMac`, which the
 // repo page's Remove uses too). It is its own press and its own state: Delete neither waits on it
 // nor asks for it.
+// Under Work tracking, Wire up (SKEIN-1723): choosing a connection mints nothing
+// (`tracking::set_box_tracking` records the choice, and revokes a token minted elsewhere), so the
+// box is given its own token by `POST /api/boxes/<name>/sync`, a press of its own on a running box.
+// Its agent reads its MCP servers as it starts, so the answer offers
+// `POST /api/boxes/<name>/restart-agent`. What the button says is cockpit/src/tracking.mjs's
+// `trkBoxWire`.
 //
 // Not here yet: renaming a box (no route renames one), and starting the agent with the sandbox (no
 // setting holds it).
@@ -3031,6 +3037,10 @@ let boxLossTicket = 0;
 // A save in flight for the box on screen, kept apart from `boxEnd.busy` so Stop and Delete stay
 // pressable while the file is made.
 let boxSaving = "";
+// What the settings route last said of the box on the panel, and Wire up's own state: a press in
+// flight, what it said, and whether to offer the agent's restart.
+let boxSetCur = null;
+let boxWiring = { name: "", busy: "", said: "", tone: "", restart: false };
 
 function toggleBoxSettings() {
   boxSetOpen = !boxSetOpen;
@@ -3059,6 +3069,8 @@ async function loadBoxSettings(name) {
     return;
   }
   if (ticket !== boxSetTicket) return;
+  boxSetCur = cur;
+  if (boxWiring.name !== name) boxWiring = { name, busy: "", said: "", tone: "", restart: false };
   renderBoxSettings(name, boxSettingRows(cur, (sync && sync.connections) || []));
 }
 function settingControl(r) {
@@ -3080,10 +3092,67 @@ function renderBoxSettings(name, rows) {
     + `<div class="bsrows">${rows.map(r => `<div class="bsrow" data-row="${r.key}"><div class="bsk"><span class="bsl">${esc(r.label)}</span>`
       + `<span class="bswhen">${esc(r.when)}</span></div><div class="bsv">${settingControl(r)}</div>`
       + (r.hint ? `<div class="bshint dim">${esc(r.hint)}</div>` : "")
-      + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div></div>`).join("")}</div>`
+      + `<div class="bssaid" data-said="${r.key}" aria-live="polite"></div>${r.key === "tracking" ? `<div id="bswire"></div>` : ""}</div>`).join("")}</div>`
     + `<div class="bsfoot dim">Each change is saved as you make it.</div>`
     + `<div class="bsend" id="bsend"></div>`;
   renderBoxEnd();
+  renderBoxWire();
+}
+
+// ---------- Wire up ----------
+function renderBoxWire() {
+  const el = document.getElementById("bswire");
+  if (!el) return;
+  const name = boxSetFor;
+  const w = trkBoxWire(boxSetCur, boxCanStop(boxNamed(name), groupOf));
+  const busy = boxWiring.busy;
+  el.innerHTML = `<div class="bsv"><button type="button" class="btn" id="bswirego"${w.disabled || busy ? " disabled" : ""}>`
+    + `${esc(busy === "wiring" ? "Wiring…" : w.label)}</button></div>`
+    + `<div class="bshint dim" id="bswiresays">${esc(w.says)}</div>`
+    + `<div class="bssaid${boxWiring.tone ? ` ${boxWiring.tone}` : ""}" id="bswiresaid" aria-live="polite">${esc(boxWiring.said)}</div>`
+    + (boxWiring.restart ? `<div class="bsv"><button type="button" class="btn" id="bsrestartagent"${busy ? " disabled" : ""}>`
+      + `${esc(busy === "restarting" ? "Restarting…" : "Restart its agent now")}</button><span class="dim">It stops what it is doing.</span></div>` : "");
+}
+async function wireBox(name) {
+  if (boxWiring.busy) return;
+  boxWiring = { name, busy: "wiring", said: "", tone: "", restart: false };
+  renderBoxWire();
+  let d = {};
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/sync`, { method: "POST" });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+    d = await r.json().catch(() => ({}));
+  } catch (e) {
+    if (boxWiring.name !== name) return;
+    boxWiring = { name, busy: "", said: `Not wired: ${e.message}`, tone: "bad", restart: false };
+    renderBoxWire();
+    return;
+  }
+  if (boxWiring.name !== name) return;
+  boxWiring = { name, busy: "", said: d.note || `${name} is wired up.`, tone: "ok", restart: !!d.restart_agent };
+  // Read again, so the button says what pressing it would now do.
+  if (boxSetFor === name) await loadBoxSettings(name);
+}
+async function restartWiredAgent(name) {
+  if (boxWiring.busy) return;
+  boxWiring.busy = "restarting";
+  renderBoxWire();
+  let d = {};
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/restart-agent`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtime: (boxSetCur && boxSetCur.agent) || "" }),
+    });
+    d = await r.json().catch(() => ({}));
+    if (!d.ok) throw new Error(d.error || r.statusText || "no reason given");
+  } catch (e) {
+    if (boxWiring.name !== name) return;
+    boxWiring = { ...boxWiring, busy: "", said: `Its agent was not restarted: ${e.message}`, tone: "bad" };
+    renderBoxWire();
+    return;
+  }
+  if (boxWiring.name !== name) return;
+  boxWiring = { name, busy: "", said: "Its agent restarted, with the tracker's tools.", tone: "ok", restart: false };
+  renderBoxWire();
 }
 
 // ---------- Stop and Delete ----------
@@ -3233,6 +3302,8 @@ async function saveBoxSetting(name, key, value) {
     return;
   }
   if (boxSetFor !== name) return;
+  // What Wire up last said was about the connection before this change.
+  if (key === "tracking") boxWiring = { name, busy: "", said: "", tone: "", restart: false };
   await loadBoxSettings(name);
   const again = boxSetEl.querySelector(`[data-said="${key}"]`);
   if (again) { again.textContent = warning ? `Saved, but ${warning}` : "Saved."; again.className = `bssaid${warning ? " bad" : " ok"}`; }
@@ -3241,6 +3312,8 @@ boxSetEl.addEventListener("click", e => {
   if (e.target.closest("#bsclose")) { toggleBoxSettings(); return; }
   const name = boxEnd.name;
   if (e.target.closest("#bsstop")) { stopBox(name); return; }
+  if (e.target.closest("#bswirego")) { wireBox(boxSetFor); return; }
+  if (e.target.closest("#bsrestartagent")) { restartWiredAgent(boxSetFor); return; }
   if (e.target.closest("#bsdel")) {
     boxEnd.open = !boxEnd.open; endSays("");
     if (boxEnd.open) askLoss(name); else renderBoxEnd();
@@ -3545,7 +3618,8 @@ document.addEventListener("paste", e => {
 // before it is pressed. The routes are the existing ones: `GET /api/repos` for the record,
 // `GET /api/repos/<id>/kinds`, `POST /api/repos/<id>/settings` for the base branch, the kinds and a
 // machine-only repo's identity (`identity` and `identity_reads_only`, from the identities in
-// `GET /api/fleet/git-grants`),
+// `GET /api/fleet/git-grants`) and its work tracking (`sync_connection` and `plane_project`, from
+// the connections in `GET /api/sync`),
 // `GET /api/boxes/<name>/unpushed` per box, `POST /api/boxes/<name>/restart`, and
 // `DELETE /api/repos/<id>` with `{"name": <typed>}`, which deletes the repo's boxes first and is
 // refused unless the repo's id was typed, and `POST /api/repos/<id>/archive` with
@@ -3574,16 +3648,18 @@ function openRepo(id) {
 async function loadRepoPage(id) {
   const ticket = ++repoTicket;
   renderRepo();
-  let repos = null, kinds = null;
+  let repos = null, kinds = null, sync = null;
   try {
-    [repos, kinds] = await Promise.all([
+    [repos, kinds, sync] = await Promise.all([
       readJson("/api/repos"),
       readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => null),
+      readJson("/api/sync").catch(() => null),
     ]);
   } catch { /* drawn below as not found */ }
   if (ticket !== repoTicket || RP.id !== id) return;
   RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
+  RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
   renderRepo();
   // The identities a repo that lives only on this machine can be given, for its identity row.
   if (RP.rec && RP.rec.machine_only) {
@@ -3638,6 +3714,17 @@ function repoLocalIdentityRow() {
   return repoSettingRow("local_identity", "GitHub identity", `<span class="rplid">${pick}${how}</span>`,
     `<span class="rphint" id="rplidsays">${esc(li.says)}</span>`);
 }
+// Which connection its boxes claim work through, and the Plane project their tokens bind to
+// (`repoTracker`). Saved through its settings route, each alone.
+function repoTrackerRows() {
+  if (!RP.sync) return repoSettingRow("sync_connection", "Work tracking", `<span class="dim" id="rpsyncnone">could not read the connections</span>`);
+  const t = repoTracker(RP.rec, RP.sync);
+  return repoSettingRow("sync_connection", "Work tracking",
+    `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
+    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>`)
+    + repoSettingRow("plane_project", "Plane project",
+      `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`);
+}
 function repoRestartLine() {
   const names = RP.restart.kinds || [];
   if (!names.length) return "";
@@ -3690,6 +3777,7 @@ function renderRepo() {
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
+    html += repoTrackerRows();
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
     const asaid = RP.said.archive;
@@ -3894,6 +3982,8 @@ if (repoEl) {
   });
   repoEl.addEventListener("change", e => {
     if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() });
+    else if (e.target.id === "rpsync") saveRepoSetting("sync_connection", { sync_connection: e.target.value });
+    else if (e.target.id === "rpplane") saveRepoSetting("plane_project", { plane_project: e.target.value.trim() });
     else if (e.target.id === "rplid" || e.target.id === "rplaccess") {
       const identity = document.getElementById("rplid").value;
       const access = document.getElementById("rplaccess");
@@ -4323,7 +4413,7 @@ const IDS_INSTALL_EVERY = 4000;
 // Which of Settings' pages is on screen. `go("settings")` comes here.
 function showSetting(which) {
   if (which) NX.setting = which;
-  const on = NX.setting === "identities" || NX.setting === "update" ? NX.setting : "cost";
+  const on = ["identities", "update", "tracking"].includes(NX.setting) ? NX.setting : "cost";
   for (const b of document.querySelectorAll(".setnav [data-setting]")) {
     b.classList.toggle("on", b.dataset.setting === on);
     if (b.dataset.setting === on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
@@ -4332,6 +4422,7 @@ function showSetting(which) {
   if (NX.place !== "settings") return;
   if (on === "cost") renderCost();
   else if (on === "update") showUpdate();
+  else if (on === "tracking") showTracking();
   else { drawIds(); loadIds(); }
   saveView();
 }
@@ -5233,6 +5324,204 @@ updEl.addEventListener("click", e => {
   if (act === "keep") { UPD.ask = null; drawUpdate(); return; }
   if ((act === "rollout-go" || act === "remove-go") && UPD.ask) updVersionPress(UPD.ask.act, UPD.ask);
 });
+// ---------- Settings → Work tracking (SKEIN-1723) ----------
+//
+// One card per connection, each its gateway URL and the Plane token skein mints each box its own
+// token with, saved whole as a field changes; Forget takes the stored token back and Remove the
+// connection, each asked in its card first; and Add a connection, a blank card that saves once it
+// has a URL. What each says is cockpit/src/tracking.mjs; this asks and draws. A repo chooses its
+// connection on its page (repo.js) and a box is wired up from its settings (box-settings.js).
+//
+// The routes are the existing ones: `GET /api/sync`, `POST /api/sync/connections` (the whole card;
+// a token only when one was typed), `DELETE /api/sync/connections/<id>/token` and
+// `DELETE /api/sync/connections/<id>`, each answering the new `GET /api/sync` with a `warning` when
+// there is something left to do.
+//
+// A token is typed into a password field and read from it when the request is made. It is never
+// put in `TRK`, in the page's HTML, or in anything said back.
+//
+// Its place in Settings (the nav button and its body) is made here, beside the others, so the
+// shell names this file once and nothing else.
+const TRK = { status: null, error: "", adding: false, making: false, ask: null, said: {}, busy: "" };
+let trkTicket = 0;
+const trkEl = (() => {
+  const nav = document.querySelector(".setnav");
+  const page = document.querySelector(".setpage");
+  if (!nav || !page) return null;
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "navi"; b.dataset.setting = "tracking";
+  b.innerHTML = `<span class="t">Work tracking</span>`;
+  nav.insertBefore(b, nav.querySelector(".note"));
+  const el = document.createElement("div");
+  el.className = "setbody"; el.id = "tracking"; el.hidden = true;
+  el.setAttribute("aria-label", "Work tracking");
+  page.appendChild(el);
+  const style = document.createElement("style");
+  style.textContent = `
+  #tracking input[type=text], #tracking input[type=password] { height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px;
+    border:1px solid var(--border-2); background:var(--inset); color:var(--text); font-size:12px; font-family:var(--mono); min-width:0; width:min(420px, 100%); }
+  #tracking .trkcards { display:flex; flex-direction:column; margin-top:8px; border-top:1px solid var(--line); }
+  #tracking .idcred { border-top:0; border-bottom:1px solid var(--line); }
+  #tracking .trkfoot { padding:10px 16px; }`;
+  document.head.appendChild(style);
+  return el;
+})();
+
+function showTracking() { drawTracking(); loadTracking(); }
+async function loadTracking() {
+  const ticket = ++trkTicket;
+  try {
+    const s = await readJson("/api/sync");
+    if (ticket !== trkTicket) return;
+    if (!s) throw new Error("the server did not answer");
+    TRK.status = s; TRK.error = "";
+  } catch (e) {
+    if (ticket !== trkTicket) return;
+    TRK.error = `skein could not read the work-tracking connections: ${e.message}`;
+  }
+  drawTracking();
+}
+
+function trkCardHtml(c) {
+  const k = trkCard(c);
+  const id = c.id;
+  const busy = TRK.busy === id;
+  const ask = TRK.ask && TRK.ask.id === id ? TRK.ask.kind : "";
+  const said = TRK.said[id];
+  return `<div class="idcred" data-conn="${esc(id)}">`
+    + `<div class="idcl"><input type="text" data-field="label" value="${esc(c.label)}" placeholder="name this backlog" spellcheck="false" aria-label="Its name">`
+    + `<span class="idstate ${k.tone}" data-state>${esc(k.state)}</span><span class="dim mono">${esc(id)}</span></div>`
+    + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" value="${esc(c.gateway_url)}" placeholder="https://plane.example.com" spellcheck="false"></label>`
+    + `<label>Plane personal token<input type="password" data-field="token" placeholder="${esc(k.tokenHint)}" autocomplete="off" spellcheck="false"></label></div>`
+    + `<span class="idsays">Used once per box, here on this machine, to mint that box its own token. No box is given this one.</span>`
+    + `<div class="idacts"><span class="idsays" data-used>${esc(k.used)}</span><span class="pgrow"></span>`
+    + (c.token_set ? `<button type="button" class="btn" data-trk="forget"${busy ? " disabled" : ""}>Forget token</button>` : "")
+    + `<button type="button" class="btn danger" data-trk="remove"${busy ? " disabled" : ""}>Remove</button></div>`
+    + (ask === "forget" ? `<div class="idform" data-ask="forget"><span>${esc(k.forgetSays)}</span><div class="idacts">`
+      + `<button type="button" class="btn" data-trk="cancel">Keep it</button><button type="button" class="btn danger" data-trk="forget-go"${busy ? " disabled" : ""}>Forget the token</button></div></div>` : "")
+    + (ask === "remove" ? `<div class="idform" data-ask="remove"><span>${esc(k.removeSays)}</span><div class="idacts">`
+      + `<button type="button" class="btn" data-trk="cancel">${k.canRemove ? "Keep it" : "Close"}</button>`
+      + (k.canRemove ? `<button type="button" class="btn danger" data-trk="remove-go"${busy ? " disabled" : ""}>Remove ${esc(c.label || id)}</button>` : "") + `</div></div>` : "")
+    + `<div class="idsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said aria-live="polite">${esc((said && said.text) || "")}</div></div>`;
+}
+function trkNewHtml() {
+  const said = TRK.said[""];
+  return `<div class="idcred" data-conn="">`
+    + `<div class="idcl"><input type="text" data-field="label" placeholder="name this backlog" spellcheck="false" aria-label="Its name"><span class="idstate dim">new</span></div>`
+    + `<div class="idfields"><label>Gateway URL<input type="text" data-field="gateway_url" placeholder="https://plane.example.com" spellcheck="false"></label>`
+    + `<label>Plane personal token<input type="password" data-field="token" placeholder="plane_api_…" autocomplete="off" spellcheck="false"></label></div>`
+    + `<span class="idsays">Saved once it has a gateway URL. The token is made in Plane, under your avatar → Settings → Personal access tokens.</span>`
+    + `<div class="idacts"><span class="pgrow"></span><button type="button" class="btn" data-trk="cancel-new">Cancel</button></div>`
+    + `<div class="idsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said aria-live="polite">${esc((said && said.text) || "")}</div></div>`;
+}
+
+function drawTracking() {
+  if (!trkEl || NX.setting !== "tracking") return;
+  // What was typed and not yet saved survives a redraw, card by card; a token only in the DOM.
+  const typed = [...trkEl.querySelectorAll("[data-conn] input[data-field]")]
+    .filter(i => i.value !== i.defaultValue)
+    .map(i => ({ conn: i.closest("[data-conn]").dataset.conn, field: i.dataset.field, value: i.value }));
+  const focus = document.activeElement && trkEl.contains(document.activeElement) && document.activeElement.dataset.field
+    ? { conn: document.activeElement.closest("[data-conn]").dataset.conn, field: document.activeElement.dataset.field } : null;
+  const conns = (TRK.status && TRK.status.connections) || [];
+  const note = TRK.status ? trkNote(TRK.status) : null;
+  let html = `<div class="phead"><h1>Work tracking</h1><span class="dim" id="trksub">${TRK.status ? `${conns.length} connection${conns.length === 1 ? "" : "s"}. ` : ""}Which backlog a box claims work from.</span></div>`;
+  if (TRK.error) html += `<div class="idbanner bad" id="trkerr">${esc(TRK.error)}</div>`;
+  else if (!TRK.status) html += `<div class="note">asking for the connections…</div>`;
+  else html += `<div class="idbanner${note.tone === "wait" ? " wait" : ""}" id="trknote">${esc(note.says)}</div>`;
+  if (TRK.said.top) html += `<div class="idsaid ${TRK.said.top.tone || ""}" id="trksaid">${esc(TRK.said.top.text)}</div>`;
+  if (TRK.status) {
+    html += `<div class="trkcards">${conns.map(trkCardHtml).join("")}${TRK.adding ? trkNewHtml() : ""}</div>`;
+    html += `<div class="trkfoot">${TRK.adding ? "" : `<button type="button" class="btn" id="trkadd">Add a connection</button>`}</div>`;
+  }
+  trkEl.innerHTML = html;
+  for (const t of typed) {
+    const i = trkEl.querySelector(`[data-conn="${CSS.escape(t.conn)}"] input[data-field="${t.field}"]`);
+    if (i) i.value = t.value;
+  }
+  if (focus) trkEl.querySelector(`[data-conn="${CSS.escape(focus.conn)}"] input[data-field="${focus.field}"]`)?.focus();
+}
+
+// The answer of every write is the new `GET /api/sync`, with a `warning` when something is left
+// to do (a token that could not be revoked yet).
+async function trkSend(url, init) {
+  const r = await fetch(url, init);
+  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+  return r.json();
+}
+async function trkSave(card) {
+  const id = card.dataset.conn;
+  const val = f => card.querySelector(`[data-field="${f}"]`).value;
+  const body = trkSaveBody(id, { label: val("label"), gateway_url: val("gateway_url"), token: val("token") });
+  if (!id && !body.gateway_url) return;
+  // A new connection is made once: a second change while it is being saved would make another.
+  if (!id && TRK.making) return;
+  if (!id) TRK.making = true;
+  TRK.said[id] = { text: "saving…", tone: "" };
+  drawTracking();
+  const before = new Set(((TRK.status && TRK.status.connections) || []).map(c => c.id));
+  try {
+    const s = await trkSend("/api/sync/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    TRK.status = s;
+    let saved = id;
+    if (!id) {
+      saved = ((s.connections || []).find(c => !before.has(c.id)) || {}).id || "";
+      TRK.adding = false; delete TRK.said[""];
+    }
+    if (saved) TRK.said[saved] = { text: body.token ? "Saved, with its token." : "Saved.", tone: "ok" };
+  } catch (e) {
+    TRK.said[id] = { text: `Not saved: ${e.message}`, tone: "bad" };
+    if (!id) TRK.making = false;
+    drawTracking();
+    return;
+  }
+  if (!id) TRK.making = false;
+  // The card is drawn from the server's answer, not from what was typed: the token field is
+  // emptied, so a saved token is not left typed on the page.
+  for (const i of trkEl.querySelectorAll(`[data-conn="${CSS.escape(id)}"] input[data-field]`)) i.value = i.defaultValue;
+  drawTracking();
+}
+async function trkDrop(id, kind) {
+  TRK.busy = id;
+  drawTracking();
+  const url = kind === "forget" ? `/api/sync/connections/${encodeURIComponent(id)}/token` : `/api/sync/connections/${encodeURIComponent(id)}`;
+  try {
+    const s = await trkSend(url, { method: "DELETE" });
+    TRK.status = s; TRK.ask = null;
+    const said = kind === "forget" ? "Its token is forgotten." : `${id} is removed.`;
+    if (kind === "forget") TRK.said[id] = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
+    else TRK.said.top = { text: s.warning ? `${said} ${s.warning}` : said, tone: s.warning ? "bad" : "ok" };
+  } catch (e) {
+    TRK.said[id] = { text: `${kind === "forget" ? "Not forgotten" : "Not removed"}: ${e.message}`, tone: "bad" };
+  }
+  TRK.busy = "";
+  drawTracking();
+}
+
+if (trkEl) {
+  trkEl.addEventListener("change", e => {
+    const card = e.target.closest("[data-conn]");
+    if (card && e.target.dataset.field) trkSave(card);
+  });
+  trkEl.addEventListener("click", e => {
+    const t = e.target;
+    if (t.closest("#trkadd")) {
+      TRK.adding = true; delete TRK.said.top;
+      drawTracking();
+      trkEl.querySelector('[data-conn=""] [data-field="gateway_url"]')?.focus();
+      return;
+    }
+    const b = t.closest("[data-trk]");
+    if (!b) return;
+    const id = b.closest("[data-conn]")?.dataset.conn || "";
+    const act = b.dataset.trk;
+    if (act === "cancel-new") { TRK.adding = false; delete TRK.said[""]; drawTracking(); }
+    else if (act === "cancel") { TRK.ask = null; drawTracking(); }
+    else if (act === "forget" || act === "remove") { TRK.ask = { id, kind: act }; delete TRK.said[id]; drawTracking(); }
+    else if (act === "forget-go") trkDrop(id, "forget");
+    else if (act === "remove-go") trkDrop(id, "remove");
+  });
+}
 // ---------- a repo's memory files (SKEIN-1648; screen 7's memories) ----------
 //
 // The files in the repo store's `memory/` directory, which every box of the repo reads and writes:
@@ -5952,6 +6241,7 @@ function palCommands() {
     { sec: "Places", label: "Cost", meta: "Settings", run: () => { NX.setting = "cost"; go("settings"); } },
     { sec: "Places", label: "GitHub identities", meta: "Settings", run: () => { NX.setting = "identities"; go("settings"); } },
     { sec: "Places", label: "Update skein", meta: "Settings", run: () => { NX.setting = "update"; go("settings"); } },
+    { sec: "Places", label: "Work tracking", meta: "Settings", run: () => { NX.setting = "tracking"; go("settings"); } },
   ];
   const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
     sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),

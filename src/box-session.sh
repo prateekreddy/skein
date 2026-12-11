@@ -3442,8 +3442,9 @@ unset browsers
   # owner, else the read-only token — so `gh` reads what this box's identity can read and writes
   # where git can write, and the two never disagree about which file means what. The repository is
   # the one `gh` itself would act on: `GH_REPO`, then `-R`/`--repo`, then a `gh api` path under
-  # `repos/<owner>/<name>`, then this directory's `origin`; else this box's own. With no answer
-  # it unsets `GH_TOKEN`, so `gh` has no credential: the sandbox-wide token dropped above is gone
+  # `repos/<owner>/<name>`, then this directory's `origin`; else this box's own. A call naming none
+  # in a box whose own repository is not on GitHub is handed the read token its identity placed
+  # (SKEIN-1737). With no answer it unsets `GH_TOKEN`, so `gh` has no credential: the sandbox-wide token dropped above is gone
   # from this namespace and nothing here brings it back.
   #
   # **A `GH_TOKEN` somebody set on purpose still wins.** A review crossing exports the owner's own
@@ -3502,6 +3503,9 @@ if [ -z "$skein_gh_repo" ] && [ "${1-}" = api ]; then
     esac
   done
 fi
+# Nothing named one: the call is about this directory's repository, or about none (`gh api user`).
+skein_gh_unnamed=''
+[ -z "$skein_gh_repo" ] && skein_gh_unnamed=1
 # Then the checkout, as gh itself picks among its remotes: the one `gh repo set-default` marked
 # (`remote.<name>.gh-resolved` is `base`), then `upstream`, then `origin`.
 if [ -z "$skein_gh_repo" ]; then
@@ -3527,7 +3531,25 @@ case "$skein_gh_repo" in
     [ -x "$skein_gh_helper" ] && GH_TOKEN=$(printf 'protocol=https\nhost=github.com\npath=%s.git\n\n' \
       "$skein_gh_repo" | "$skein_gh_helper" get 2>/dev/null | sed -n 's/^password=//p') ;;
 esac
-unset skein_gh_repo skein_gh_prev skein_gh_arg
+# A call that named no repository, in a box whose own repository is not on GitHub (a machine-only
+# one) and a directory with no GitHub remote, is about no repository, so there is nothing to look
+# up by. Its token is what this box's identity reads with (SKEIN-1737): the read-only token, else
+# the App's read token when it is installed for one owner only. A box given no identity holds
+# neither, so it still has none.
+if [ -z "$GH_TOKEN" ] && [ -n "$skein_gh_unnamed" ] && [ -z "$skein_gh_repo" ] \
+  && [ -z "$skein_gh_own" ] && [ -n "${SKEIN_GIT_TOKENS-}" ]; then
+  GH_TOKEN=$(cat "$SKEIN_GIT_TOKENS/read/_any" 2>/dev/null)
+  if [ -z "$GH_TOKEN" ]; then
+    skein_gh_one=''
+    for skein_gh_arg in "$SKEIN_GIT_TOKENS"/read/*; do
+      [ -f "$skein_gh_arg" ] || continue
+      [ -n "$skein_gh_one" ] && { skein_gh_one=''; break; }
+      skein_gh_one="$skein_gh_arg"
+    done
+    [ -n "$skein_gh_one" ] && GH_TOKEN=$(cat "$skein_gh_one" 2>/dev/null)
+  fi
+fi
+unset skein_gh_repo skein_gh_prev skein_gh_arg skein_gh_unnamed skein_gh_one
 if [ -n "$GH_TOKEN" ]; then
   export GH_TOKEN
 else
