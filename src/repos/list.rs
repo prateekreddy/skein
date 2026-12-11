@@ -1162,9 +1162,9 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
-        set_repo_settings("web", None, Some(""), None).unwrap();
+        set_repo_settings("web", None, Some("")).unwrap();
         assert_eq!(load_repos()[0].tracker_gateway, "https://elsewhere.example");
-        let (repo, _) = set_repo_settings("web", None, Some("ours"), None).unwrap();
+        let (repo, _) = set_repo_settings("web", None, Some("ours")).unwrap();
         assert_eq!(
             (repo.sync_connection.as_str(), repo.tracker_gateway.as_str()),
             ("ours", "")
