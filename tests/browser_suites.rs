@@ -219,6 +219,11 @@ const BROWSER_SUITES: [&str; 32] = [
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late
     // answer for another repo not drawn, and a name that leaves the directory refused (SKEIN-1648).
     "next-memories",
+    // Settings → Fleet at /next: the sandbox's measured size and the host line from the plan, each
+    // setting saved alone into the real config.json and the rest left as it was, a 0 day count kept,
+    // a refused browser limit said, Apply waiting for a save on its way, the plugin switch's own
+    // sentence, and a reload that comes back to the page (SKEIN-1729).
+    "next-fleetset",
     "onboarding",
     "panecover",
     // Popups over a box terminal: a paste or copy in a popup's field stays in the field and puts

@@ -1,0 +1,168 @@
+// Settings → Fleet at /next (SKEIN-1729): what this sandbox has, what the next one is made with and
+// the host line that makes it, and the settings every box shares, which the owner kept (the swap's
+// Q3, 2026-12-11): per-box memory ceilings and applying them to running boxes, the default disk
+// share, the two day counts, the browser store budget, and skein in every agent's session.
+//
+// Leaf functions only, like every module here. The page part (`src/web/next/fleetset.js`) asks the
+// routes and draws; what each row says, what saving one sends and what is said after is here.
+//
+// Every field is a key of `config::Config`, read from `GET /api/settings` and saved through
+// `POST /api/settings`, which merges what it is sent onto what is stored. So a row's save sends its
+// own key and nothing else (CONTRIBUTING rule 4): a field this page does not draw is never sent
+// back, and two tabs saving two fields do not undo each other.
+
+// The rows, in drawn order, by group. `kind` is "text" | "days" | "switch"; `blank` is what an
+// empty field saves as, where the server's own default is not what blank means.
+export const FLEETSET_ROWS = [
+  {
+    key: "fleet_memory", group: "next", kind: "text", label: "Memory",
+    placeholder: "26g",
+    when: "When the sandbox is next made.",
+    hint: "Box ceilings are shares of what the sandbox has, so this reaches them only once a sandbox is made at it.",
+  },
+  {
+    key: "fleet_cpus", group: "next", kind: "text", label: "CPUs",
+    placeholder: "all but one",
+    when: "When the sandbox is next made.",
+    hint: "Blank leaves the host one core, so the machine keeps answering while the fleet compiles.",
+  },
+  {
+    key: "fleet_disk", group: "next", kind: "text", label: "Disk",
+    placeholder: "20g",
+    when: "When the sandbox is next made.",
+    hint: "One filesystem every box shares.",
+  },
+  {
+    key: "fleet_one_disk", group: "next", kind: "switch", label: "Docker shares the fleet disk",
+    when: "When the sandbox is next made.",
+    hint: "On, Docker keeps its data beside the boxes and Disk sizes both. Off, Docker has a disk of its own, and a runaway docker build cannot fill the boxes'.",
+  },
+  {
+    key: "box_memory_max", group: "boxes", kind: "text", label: "Per-box memory cap",
+    placeholder: "70% of the boxes' share",
+    when: "For a box's next start; Apply to running boxes changes the running ones now.",
+    hint: "The most one box may use (memory.max). Past it, that box's process is killed, not another box's.",
+  },
+  {
+    key: "box_memory_high", group: "boxes", kind: "text", label: "Per-box throttle",
+    placeholder: "55% of the boxes' share",
+    when: "For a box's next start; Apply to running boxes changes the running ones now.",
+    hint: "Where the kernel slows a box down instead (memory.high). Keep it below the cap.",
+  },
+  {
+    key: "box_disk_max", group: "boxes", kind: "text", label: "Per-box disk share",
+    placeholder: "10g",
+    when: "Applies at once.",
+    hint: "How much of the shared disk a box may hold before it is asked to clear some. Measured, not enforced. A box can be given its own in its settings.",
+  },
+  {
+    key: "stale_build_days", group: "boxes", kind: "days", label: "Offer old build output after",
+    placeholder: "5",
+    when: "From skein's next look at the disk.",
+    hint: "Days a compiler artefact may go untouched before a full disk offers it. 0 turns this off.",
+  },
+  {
+    key: "unused_tool_days", group: "boxes", kind: "days", label: "List unused tool versions after",
+    placeholder: "30",
+    when: "From skein's next look at the disk.",
+    hint: "Days a tool version in a repo's tools area may go unrun before it is listed for removal. 0 turns this off.",
+  },
+  {
+    key: "browser_store_budget", group: "browsers", kind: "text", label: "Browser store budget",
+    placeholder: "6g", blank: "6g",
+    when: "For the next browser request.",
+    hint: "The most the fleet's shared Playwright browsers may take. Lowering it removes nothing.",
+  },
+  {
+    key: "browser_fill_cap", group: "browsers", kind: "text", label: "Largest browser fetch",
+    placeholder: "2g", blank: "2g",
+    when: "For the next browser request.",
+    hint: "The most one browser request may add: at least 512m, and no more than the budget.",
+  },
+  {
+    key: "box_plugin", group: "agents", kind: "switch", label: "skein in every agent's session",
+    when: "From each box's next session. A running agent keeps what it started with.",
+    // The words the owner approved for this switch on SKEIN-1057, as the current page has them.
+    hint: "Lets skein hold one command when a box is short of disk, memory or processes, and gives agents skein's own tools: their box's resources and largest processes, asking you a question, and requesting a package or a repo write. Off, agents get neither.",
+  },
+];
+
+export const FLEETSET_GROUPS = [
+  { key: "next", title: "The next sandbox", sub: "What the sandbox is made with. The one running now keeps its size until it is made again." },
+  { key: "boxes", title: "Every box", sub: "Shared by every box, unless a box has its own." },
+  { key: "browsers", title: "Shared browsers", sub: "" },
+  { key: "agents", title: "Agents", sub: "" },
+];
+
+// A switch whose server default is on: a payload without the key reads as on.
+const FLEETSET_DEFAULT_ON = ["box_plugin"];
+
+// The rows with the stored values of `settings` (`GET /api/settings`). A day count of 0 is shown
+// as 0, since it is the setting that turns the offer off, not a blank.
+export function fleetSetRows(settings) {
+  const s = settings || {};
+  return FLEETSET_ROWS.map(r => {
+    let value;
+    if (r.kind === "switch") value = FLEETSET_DEFAULT_ON.includes(r.key) ? s[r.key] !== false : !!s[r.key];
+    else if (r.kind === "days") value = s[r.key] == null ? "" : String(s[r.key]);
+    else value = s[r.key] == null ? "" : String(s[r.key]);
+    return { ...r, value };
+  });
+}
+
+// What saving row `key` with `raw` (the field's text, or a switch's boolean) sends to
+// `POST /api/settings`, as `{ body }`, or `{ error }` in words when it cannot be sent. One key.
+export function fleetSetWrite(key, raw) {
+  const r = FLEETSET_ROWS.find(x => x.key === key);
+  if (!r) return { error: "This is not a fleet setting." };
+  if (r.kind === "switch") return { body: { [key]: !!raw } };
+  const text = String(raw == null ? "" : raw).trim();
+  if (r.kind === "days") {
+    if (text === "") return { body: { [key]: 0 } };
+    if (!/^\d+$/.test(text)) return { error: "A whole number of days, or 0 to turn it off." };
+    return { body: { [key]: parseInt(text, 10) } };
+  }
+  return { body: { [key]: text === "" && r.blank ? r.blank : text } };
+}
+
+// What is said under a row once it saved: `before` and `after` are the stored values either side.
+// The box plugin's own sentence is said only when it changed, as on the current page (SKEIN-1057).
+export const FLEETSET_PLUGIN_SAVED = "Saved. Boxes pick this up at their next session; the ones running now keep what they started with.";
+export function fleetSetSaid(key, before, after) {
+  if (key === "box_plugin" && (before !== false) !== (after !== false)) return FLEETSET_PLUGIN_SAVED;
+  if (before === after) return "Saved. Nothing changed.";
+  return "Saved.";
+}
+
+// What the shared browser store holds now, from `GET /api/fleet/browsers` (`StoreView`: `bytes`,
+// `budget`, `fill_cap`, `entries`, `limits_problem`), or "" before it answers. `fmt` formats bytes.
+export function fleetBrowserUse(v, fmt) {
+  if (!v || typeof v.bytes !== "number") return "";
+  const n = Array.isArray(v.entries) ? v.entries.length : 0;
+  let said = `The store holds ${fmt(v.bytes)} of ${fmt(v.budget)} now, in ${n} browser${n === 1 ? "" : "s"}.`;
+  if (v.bytes + (v.fill_cap || 0) > v.budget) said += " New browser requests wait until there is room for one more fetch.";
+  if (v.limits_problem) said += ` ${v.limits_problem}`;
+  return said;
+}
+
+// What "Apply to running boxes" says, from `POST /api/fleet/limits` (`{ failed: [box] }`).
+export function fleetLimitsApplied(res) {
+  const failed = (res && Array.isArray(res.failed) ? res.failed : []).filter(x => typeof x === "string");
+  if (!failed.length) return { said: "Applied to every running box.", tone: "ok" };
+  return {
+    said: `Applied. ${failed.join(", ")} ${failed.length === 1 ? "has" : "have"} no memory group and ${failed.length === 1 ? "was" : "were"} left as ${failed.length === 1 ? "it is" : "they are"}.`,
+    tone: "warn",
+  };
+}
+
+// The host line, from `GET /api/fleet/plan`: `lifecycle_refusal` is the rebuild route's refusal,
+// which carries the `sbx` lines to run on the host, shown as it is so what somebody is told to type
+// and what skein would have run cannot drift; `why` is why sbx could not be asked about the
+// sandbox. Each is "" when the plan has none.
+export function fleetHostLine(plan) {
+  const p = plan || {};
+  return {
+    line: typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "",
+    why: typeof p.why === "string" ? p.why : "",
+  };
+}
