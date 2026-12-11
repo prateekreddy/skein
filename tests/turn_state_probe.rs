@@ -146,7 +146,7 @@ fn a_state_that_carries_a_reason_keeps_it_across_a_compaction() {
         return skip("no jq, so the probe cannot read a detail back");
     }
     let p = Probe::new("detail");
-    p.fire_with("error", r#"{"error_type":"rate_limit"}"#);
+    p.fire_with("error", r#"{"error":"rate_limit"}"#);
     assert_eq!(p.state(), ("error".into(), "API error: rate limit".into()));
     p.fire("compacting");
     p.fire("compacted");

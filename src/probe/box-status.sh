@@ -221,9 +221,8 @@ case "$mode" in
   error)
     adjust reset
     # The kind is `error` on the payload (measured on Claude Code 2.1.332, SKEIN-1704: "rate_limit",
-    # "billing_error"); `error_type` is what this read before, kept for an engine that sent it.
+    # "billing_error").
     et="$(field error)"
-    [ -n "$et" ] || et="$(field error_type)"
     if [ -n "$et" ]; then write_status error "API error: ${et//_/ }"; else write_status error "API error"; fi
     ;;
   compacting)
