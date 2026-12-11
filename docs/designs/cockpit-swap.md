@@ -48,7 +48,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Old control (where) | Routes | | `/next` or reason |
 |---|---|---|---|
 | Board, ranking, repo groups, collapse (`src/web/app/board.js:569`, `src/web/app/board.js:194`) | `/api/boxes`, `/api/events` | a | `rail.js` |
-| Per-group "new box" (`src/web/app/board.js:208`) | `/api/boxes/:n/create` | a | repo page New box (`src/web/next/repo.js:391`) |
+| Per-group "new box" (`src/web/app/board.js:208`) | `/api/boxes/:n/create` | a | repo page New box (`src/web/next/repo.js:390`) |
 | Filter box (`src/web/app/shell.html:21`, `src/web/app/board.js:774`) | | a | rail filter, `/` key |
 | `foreign:`/`managed:` filter, foreign sandboxes (`src/web/app/board.js:141`) | `/api/machine/sandboxes` | c | B, G0-1 |
 | Row badges: VM, scope, disk chip, age (`src/web/app/board.js:404`) | | a | rail dot and Fleet page (`fleet.js`) |
@@ -88,7 +88,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Transcript (`src/web/app/box.js:304`) | `/:n/transcript` | a | `box-transcript.js` |
 | Transcript search (`src/web/app/box.js:368`) | `/:n/transcript/search` | a | `box-transcript.js`, `cockpit/src/txfind.mjs` (SKEIN-1722) |
 | Attachments: paste, drop, button (`src/web/app/boot.js:81`, `src/web/app/board.js:1392`) | `/:n/upload` | b | B "attachments stay" |
-| Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:349`) |
+| Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:348`) |
 | Stop (`src/web/app/box.js:18`) | `/:n/stop` | a | `src/web/next/box-settings.js:214` |
 | Destroy (`src/web/app/box.js:45`) | `/:n/unpushed`, `/:n/destroy` | a | typed name (`src/web/next/box-settings.js:187`) |
 | Box settings: commit as, disk, tracking, developer box (`src/web/app/settings.js:1284`) | `/:n/settings` and writes | a | `box-settings.js` |
@@ -186,7 +186,7 @@ swap rewrites them as "at `53e4d198`" or drops them [U: how `tools/prose-check.p
 citation to a deleted file].
 
 **Browser and node suites.** `tests/browser_suites.rs:79` and `tests/browser_suites.rs:131` list them, and
-`tests/browser_suites.rs:830` requires every suite in `tests/ui/` to be in one list.
+`tests/browser_suites.rs:840` requires every suite in `tests/ui/` to be in one list.
 
 | Fate | Suites |
 |---|---|
@@ -303,7 +303,7 @@ Items 17 to 23 do not share files except `main.rs`'s two lists.
 What I checked after writing, and corrected:
 
 - The first draft put the old page's restart in `/next`'s box view. `src/web/next/box*.js`
-  posts no `/restart`; only `src/web/next/repo.js:349` does. Moved to (b), item 1.
+  posts no `/restart`; only `src/web/next/repo.js:348` does. Moved to (b), item 1.
 - I had disk asks among the old-only routes. `/:n/disk-ask` is in the bundle
   (`cockpit/src/inbox.mjs`), which stays scanned. Moved to (a).
 - I had the `/sync` wiring as called by `/next`, from a hit in the bundle. The hit is a comment
