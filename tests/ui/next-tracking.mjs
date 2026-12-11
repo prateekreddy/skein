@@ -19,7 +19,8 @@
 // - `trkSaveBody` leaving out a typed token: "a connection added with its token is saved by the
 //   real route, and the token is not left on the page" (the server has no token).
 // - tracking.js's save drawing the card from what was typed (the reset of each saved field
-//   removed): the same check (the token is still in its field).
+//   removed): "a token pasted into a saved card replaces the stored one, and is not left in its
+//   field".
 // - `trkSaveBody` sending a blank token: "the URL changed alone keeps the stored token".
 // - repo.js's Work tracking change sending the whole record: "a repo's page chooses its
 //   connection, saved alone, and says what its boxes would claim from".
@@ -36,8 +37,10 @@
 //   route, says what it said, and offers the agent's restart".
 // - the restart posting no runtime: "the agent's restart is asked of its own route, with its
 //   runtime".
-// - tracking.js's Remove reading the old answer: "with no repo choosing it, Remove asks and the
-//   real route removes it".
+//
+// Not broken by hand: "with no repo choosing it, Remove asks and the real route removes it". The
+// suite's first run found a real fault instead: one add made two connections, saved on Enter's
+// keydown and again on the change Chrome fires for it ("a connection added …" failed on the count).
 //
 //   node tests/ui/next-tracking.mjs
 import { chromium } from "playwright";
@@ -178,6 +181,16 @@ await check("the URL changed alone keeps the stored token", async () => {
   const post = sent.slice(before).find(r => r.path === "/api/sync/connections");
   if (!post || "token" in JSON.parse(post.body)) throw new Error(`sent ${post && post.body}`);
   if (!(await server()).connections[0].token_set) throw new Error("the token is gone");
+});
+
+await check("a token pasted into a saved card replaces the stored one, and is not left in its field", async () => {
+  const stored = () => { try { return fs.readFileSync(path.join(home, "tokens", CONN), "utf8").trim(); } catch { return ""; } };
+  await page.locator(`${card(CONN)} [data-field="token"]`).fill(`${PLANE_TOKEN}-2`);
+  await page.locator(`${card(CONN)} [data-field="token"]`).blur();
+  if (!(await until(() => stored() === `${PLANE_TOKEN}-2`))) throw new Error("the new token was not stored");
+  if (!(await until(async () => (await text(`${card(CONN)} [data-said]`)).includes("Saved, with its token.")))) throw new Error(`the card says ${await text(card(CONN))}`);
+  if (await page.locator(`${card(CONN)} [data-field="token"]`).inputValue()) throw new Error("the token is still in its field");
+  if ((await page.content()).includes(PLANE_TOKEN)) throw new Error("the token is on the page");
 });
 
 console.log("\na repo's tracker");
