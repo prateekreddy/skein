@@ -119,11 +119,14 @@ try {
   });
   check("a refused answer shows the server's reason, not a generic failure", shown, said);
 
-  // The current cockpit's suite also held that the row is redrawn at once in its real state, with
-  // nothing left to press. /next does not, yet: the refusal does not clear the server's cached
-  // decision lists, so the Inbox's re-read after the answer still gets the request as pending, and
-  // it offers its grants until the next event or re-read (SKEIN-1769). The check comes back with
-  // that fix.
+  // **What would make this fail:** no `loadQueue()` and `loadInboxLists()` after the answer, or a
+  // refusal that leaves the server's cached decision lists in place (SKEIN-1769): the re-read would
+  // get the request as pending, and the item would go on offering grants that can only ever be
+  // refused again until the next event or the Inbox's 20-second re-read. 3 s is well inside both,
+  // and the cache's own 5-second window.
+  await until(async () => (await grant().count()) === 0, 3000);
+  check("and the request is redrawn in its real state, with nothing left to press",
+    { grants: await grant().count(), rows: await row().count() }, { grants: 0, rows: 0 });
 
   sayBlips();
   check("the Inbox raised no page errors", errors, []);

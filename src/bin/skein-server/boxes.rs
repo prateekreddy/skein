@@ -910,7 +910,11 @@ pub(super) async fn api_change_box_rules(
             skein::queue::forget_decisions();
             Json(rules).into_response()
         }
-        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
+        Ok(Err(e)) => {
+            // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).
+            skein::queue::forget_decisions();
+            (StatusCode::CONFLICT, e).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

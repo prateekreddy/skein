@@ -158,8 +158,8 @@ const BROWSER_SUITES: [&str; 33] = [
     // stays (SKEIN-1299, 1265, 1296, 1266). Here because each claim is what a person sees after a
     // real click.
     "feedback",
-    // A write request answered twice from /next's Inbox: the server's own refusal said on the item
-    // (SKEIN-1034; its immediate redraw waits on SKEIN-1769).
+    // A write request answered twice from /next's Inbox: the server's own refusal said on the item,
+    // and the item redrawn at once with nothing left to press (SKEIN-1034, SKEIN-1769).
     "gitqrefused",
     // The heavy jobs on /next's Fleet page and the owner's Cancel and Stop: a waiting job taken out
     // of the real queue and a running one killed, each wrapper saying the owner stopped it
