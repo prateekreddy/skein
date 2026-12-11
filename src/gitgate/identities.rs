@@ -784,10 +784,7 @@ pub(super) fn choose_identity_with(
 /// no GitHub side to reach, so it is left for its page's own choice (`set_local_identity`). Asks
 /// GitHub, so the import calls it once, before the row is written.
 pub fn identity_on_arrival(repo: &mut crate::repos::Repo) {
-    repo.identity = None;
-    repo.identity_candidates = Vec::new();
-    repo.identity_reads_only = false;
-    repo.identity_note = String::new();
+    forget_identity(repo);
     let Some(slug) = slug_from_url(&repo.source) else {
         return;
     };
@@ -803,6 +800,14 @@ pub fn identity_on_arrival(repo: &mut crate::repos::Repo) {
     }
 }
 
+/// What a repo's identity was on the machine it left, none of which holds here.
+fn forget_identity(repo: &mut crate::repos::Repo) {
+    repo.identity = None;
+    repo.identity_candidates = Vec::new();
+    repo.identity_reads_only = false;
+    repo.identity_note = String::new();
+}
+
 /// [`identity_on_arrival`] over `ids`, with each identity's reach answered by `reaches`.
 pub(super) fn arrive_with(
     repo: &mut crate::repos::Repo,
@@ -810,6 +815,7 @@ pub(super) fn arrive_with(
     ids: &Identities,
     reaches: &mut dyn FnMut(&Identity, &str) -> Result<bool, String>,
 ) {
+    forget_identity(repo);
     // Which identities GitHub could not be asked about: "none reaches it" is said only when every
     // one was asked.
     let mut unasked: Vec<String> = Vec::new();
