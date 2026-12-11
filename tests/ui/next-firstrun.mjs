@@ -1,0 +1,243 @@
+// First run at /next (SKEIN-1606, screen 9), in the browser, against a real server and a fake
+// GitHub.
+//
+// The server is real and so is every route the walk writes through: the identity is made with
+// `POST /api/fleet/identities`, the App is put under it with `POST /api/fleet/identities/<id>/app`,
+// and "is the App installed" is the server's own `GET /api/github/repos?identity=`, which signs a
+// JWT with a real key made here and asks GitHub `GET /app/installations`. GitHub is a stub on
+// loopback named by `$SKEIN_GITHUB_API`; nothing here reaches github.com. Two readings are taken
+// over in the browser, each because the real one would need what a test must not do: who is
+// signed in (`/api/health`'s `logins`, which a real agent login writes) and making a box
+// (`POST /api/boxes/<box>/create`, which starts a sandbox).
+//
+// What each check fails on, when broken:
+// - `frAfterBoxes` not opening the walk: "a fleet with no box opens on the walk, at sign-in".
+// - the sign-in button not opening the login route: "signing in opens the login terminal".
+// - `firstRunIdentityBody` or the identity POST: "the identity is made with who it commits as".
+// - `frSchedule` not asking again: "the GitHub step moves on by itself when the App is installed".
+// - `frSchedule` asking from any other place: "nothing asks GitHub while the walk is not on screen".
+// - the walk not derived from the server: "a reload carries on from where it was".
+//
+//   node tests/ui/next-firstrun.mjs
+import { chromium } from "playwright";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
+import { erring, ledger } from "./harness/browser.mjs";
+import { startServer } from "./harness/server.mjs";
+import { stopThenRemove } from "./harness/teardown.mjs";
+
+const API_TOKEN = "f".repeat(64);
+const root = freshFixture(fixtureRoot(), "skein-next-firstrun-ui");
+const home = path.join(root, "home");
+const fleet = path.join(root, "fleet");
+fs.mkdirSync(home, { recursive: true });
+fs.mkdirSync(fleet, { recursive: true });
+// An App this machine is set up with: an id and a real key, so the server can sign what it sends
+// the stub. No identity yet: the walk makes the first.
+fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ github_app_id: "123" }));
+execFileSync("openssl", ["genrsa", "-out", path.join(home, "github-app.pem"), "2048"], { stdio: "ignore" });
+fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: [] }));
+fs.writeFileSync(path.join(home, "repos.json"), "[]");
+fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+
+// ---------- GitHub ----------
+// Installed nowhere until `gh.installed` is set, the way an App is before the owner installs it.
+const gh = { installed: false, asked: [] };
+const github = http.createServer((req, res) => {
+  const p = req.url.split("?")[0];
+  gh.asked.push(`${req.method} ${p}`);
+  const send = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+  if (req.method === "GET" && p === "/app/installations")
+    return send(200, gh.installed ? [{ id: 7, account: { login: "octo" } }] : []);
+  if (req.method === "POST" && p === "/app/installations/7/access_tokens")
+    return send(201, { token: "ghs_fixture_not_a_real_credential", expires_at: "2099-01-01T00:00:00Z" });
+  if (req.method === "GET" && p === "/installation/repositories")
+    return send(200, { total_count: 1, repositories: [{ full_name: "octo/hello", visibility: "public", private: false,
+      pushed_at: "2026-12-01T00:00:00Z", clone_url: "https://github.com/octo/hello.git", archived: false }] });
+  send(404, { message: "Not Found" });
+});
+await new Promise(r => github.listen(0, "127.0.0.1", r));
+const installAsks = () => gh.asked.filter(a => a === "GET /app/installations").length;
+
+const { check, report } = ledger();
+const door = await openDoor();
+const { log } = await startServer({
+  door,
+  token: API_TOKEN,
+  env: {
+    SKEIN_HOME: home,
+    SKEIN_FLEET_ROOT: fleet,
+    SKEIN_REGISTRY: path.join(root, "sandboxes.json"),
+    SKEIN_LS_CMD: "echo []",
+    SKEIN_SELF: "",
+    SKEIN_GITHUB_API: `http://127.0.0.1:${github.address().port}`,
+  },
+});
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+page.setDefaultTimeout(6000);
+page.seen = erring(page, { say: (kind, what) => `${kind}: ${what}` });
+// The real health report, with who is signed in taken over: a real login is an agent's own.
+const view = { signedIn: false, boxes: [], made: [] };
+await page.route("**/api/health", async route => {
+  const r = await route.fetch();
+  const body = await r.json();
+  route.fulfill({ response: r, json: { ...body, logins: view.signedIn ? ["claude"] : [] } });
+});
+await page.route("**/api/boxes", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(view.boxes) }));
+await page.route("**/api/boxes/*/create", async route => {
+  view.made.push({ url: route.request().url(), body: route.request().postDataJSON() });
+  view.boxes = [{ name: "hello-main", repo: "hello", state: "working", branch: "main" }];
+  route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ id: "act-1" }) });
+});
+
+const base = `http://127.0.0.1:${door.port}`;
+const until = async (f, ms = 8000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await page.waitForTimeout(100); }
+  return !!(await f());
+};
+const stepState = async key => (await page.locator(`#setup [data-step="${key}"]`).getAttribute("class").catch(() => "")) || "";
+const stepIs = async (key, state) => (await stepState(key)).split(/\s+/).includes(state);
+const note = key => page.locator(`#setup [data-step="${key}"] .frnote`).innerText();
+const visible = async sel => (await page.locator(sel).count()) > 0 && page.locator(sel).first().isVisible();
+
+await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+
+await check("a fleet with no box opens on the walk, at sign-in", async () => {
+  if (!(await until(() => visible("#place-setup.on")))) throw new Error("the page did not open on the walk");
+  if (!(await until(() => stepIs("signin", "now")))) throw new Error(`sign-in is ${await stepState("signin")}`);
+  for (const k of ["identity", "access", "repo", "box"]) if (!(await stepIs(k, "todo"))) throw new Error(`${k} is ${await stepState(k)}`);
+  const head = await page.locator("#frhead").innerText();
+  if (!head.startsWith("0 of 5 done")) throw new Error(`the head reads ${head}`);
+  if (!(await visible("#nav-setup"))) throw new Error("the rail has no way back to the walk");
+  // Information, never a question: the warden is optional (docs/decisions/warden-or-prompt.md).
+  const side = (await page.locator("#setup .frside").innerText()).toLowerCase();
+  if (/start the warden|warden or|choose/.test(side)) throw new Error(`the checks ask about the warden: ${side}`);
+});
+
+await check("signing in opens the login terminal on the login route", async () => {
+  await page.evaluate(() => {
+    window.__realWS = window.__realWS || window.WebSocket;
+    window.__asked = [];
+    window.WebSocket = class { constructor(url) { window.__asked.push(url); this.readyState = 0; } send() {} close() { this.readyState = 3; } };
+  });
+  await page.locator('#setup [data-fr="signin"]').click();
+  const asked = await page.evaluate(() => window.__asked.slice());
+  if (asked.length !== 1 || !/\/api\/login\/claude\/terminal$/.test(asked[0])) throw new Error(`it asked for ${JSON.stringify(asked)}`);
+  if (!(await visible("#frlogin"))) throw new Error("no login terminal is on screen");
+  // Signed in while it was open: closing it reads health again and the walk moves on.
+  view.signedIn = true;
+  await page.locator("#frlogin-close").click();
+  await page.evaluate(() => { window.WebSocket = window.__realWS; });
+  if (await visible("#frlogin")) throw new Error("the login terminal did not close");
+  if (!(await until(() => stepIs("signin", "done")))) throw new Error(`sign-in is ${await stepState("signin")} after signing in`);
+  if (!(await stepIs("identity", "now"))) throw new Error(`the identity step is ${await stepState("identity")}`);
+});
+
+await check("the identity is made with who it commits as", async () => {
+  await page.locator("#frcommit").fill("Ada");
+  await page.locator('#setup [data-fr="identity"]').click();
+  const refused = await page.locator('#setup [data-said="identity"]').innerText();
+  if (!/Your Name <you@example.com>/.test(refused)) throw new Error(`a committer with no address was not refused: ${refused}`);
+  if ((await page.locator("#frcommit").inputValue()) !== "Ada") throw new Error("the refusal wiped what was typed");
+  await page.locator("#frcommit").fill("Ada Lovelace <ada@example.com>");
+  await page.locator('#setup [data-fr="identity"]').click();
+  if (!(await until(() => stepIs("identity", "done")))) throw new Error(`the identity step is ${await stepState("identity")}`);
+  const ids = JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities;
+  if (ids.length !== 1 || ids[0].name !== "personal" || ids[0].commit_name !== "Ada Lovelace" || ids[0].commit_email !== "ada@example.com")
+    throw new Error(`the server holds ${JSON.stringify(ids)}`);
+  if (!(await stepIs("access", "now"))) throw new Error(`the GitHub step is ${await stepState("access")}`);
+});
+
+await check("the App this machine has is offered, and put under the identity", async () => {
+  const offer = page.locator('#setup [data-fr="useapp"]');
+  if (!(await offer.innerText()).includes("Use it for personal")) throw new Error(`the offer reads ${await offer.innerText()}`);
+  await offer.click();
+  if (!(await until(() => visible('#setup [data-fr="install"]')))) throw new Error("no install link after the App was put under the identity");
+  const ids = JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities;
+  if (!ids[0].credentials.some(c => c.id === "app")) throw new Error(`the identity holds ${JSON.stringify(ids[0].credentials)}`);
+  const link = page.locator('#setup [data-fr="install"]');
+  if ((await link.getAttribute("href")) !== "https://github.com/settings/apps" || (await link.getAttribute("target")) !== "_blank")
+    throw new Error(`the install link is ${await link.getAttribute("href")} in ${await link.getAttribute("target")}`);
+  if (!(await stepIs("access", "now"))) throw new Error("the GitHub step ticked before the App was installed anywhere");
+});
+
+await check("the open GitHub step keeps asking whether the App is installed", async () => {
+  const before = installAsks();
+  if (!(await until(() => installAsks() >= before + 2, 12000))) throw new Error(`GitHub was asked ${installAsks() - before} more times in 12 s`);
+  if (!(await stepIs("access", "now"))) throw new Error("the step ticked with nothing installed");
+});
+
+await check("nothing asks GitHub while the walk is not on screen", async () => {
+  await page.locator("#nav-fleet").click();
+  await page.waitForTimeout(500);
+  const before = installAsks();
+  await page.waitForTimeout(9000);
+  if (installAsks() !== before) throw new Error(`GitHub was asked ${installAsks() - before} times from the Fleet page`);
+  await page.locator("#nav-setup").click();
+  if (!(await until(() => stepIs("access", "now")))) throw new Error("back on the walk, the GitHub step is not open");
+});
+
+await check("a reload carries on from where it was", async () => {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  if (!(await until(() => stepIs("access", "now")))) throw new Error(`after a reload the GitHub step is ${await stepState("access")}`);
+  for (const k of ["signin", "identity"]) if (!(await stepIs(k, "done"))) throw new Error(`${k} is ${await stepState(k)} after a reload`);
+  if (!(await page.locator("#frhead").innerText()).startsWith("2 of 5 done")) throw new Error(`the head reads ${await page.locator("#frhead").innerText()}`);
+});
+
+await check("the GitHub step moves on by itself when the App is installed", async () => {
+  gh.installed = true;
+  if (!(await until(() => stepIs("access", "done"), 15000))) throw new Error(`the GitHub step is ${await stepState("access")} 15 s after the App was installed`);
+  if (!(await note("access")).includes("installed on octo")) throw new Error(`it says ${await note("access")}`);
+  if (!(await stepIs("repo", "now"))) throw new Error(`the repo step is ${await stepState("repo")}`);
+  // And it stops asking once it has its answer.
+  await page.waitForTimeout(500);
+  const before = installAsks();
+  await page.waitForTimeout(9000);
+  if (installAsks() !== before) throw new Error(`GitHub was asked ${installAsks() - before} more times after the step was done`);
+});
+
+await check("the repo step opens the add dialog", async () => {
+  await page.locator('#setup [data-fr="repo"]').click();
+  if (!(await until(() => visible(".arcard")))) throw new Error("no add dialog");
+  await page.evaluate(() => closeAddRepo());
+  // A repo added: the walk reads it from the server, like every other step.
+  fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{ id: "hello", source: "https://github.com/octo/hello.git",
+    identity: "personal", work: path.join(root, "work", "hello"), store: path.join(root, "store", "hello"),
+    check: "", plane_project: "", sync_connection: "", review_queue: false }]));
+  await page.evaluate(() => loadFirstRun());
+  if (!(await until(() => stepIs("repo", "done")))) throw new Error(`the repo step is ${await stepState("repo")}`);
+  if (!(await stepIs("box", "now"))) throw new Error(`the box step is ${await stepState("box")}`);
+});
+
+await check("the box step starts a box on the repo, and the walk ends", async () => {
+  const start = page.locator('#setup [data-fr="box"]');
+  if (!(await start.innerText()).includes("Start a box on hello")) throw new Error(`it reads ${await start.innerText()}`);
+  await start.click();
+  if (!(await until(() => view.made.length === 1))) throw new Error("no box was asked for");
+  if (view.made[0].body.repo !== "hello") throw new Error(`it asked for ${JSON.stringify(view.made[0])}`);
+  if (!(await until(() => stepIs("box", "done")))) throw new Error(`the box step is ${await stepState("box")}`);
+  if (!(await page.locator("#frhead").innerText()).startsWith("All five done")) throw new Error(`the head reads ${await page.locator("#frhead").innerText()}`);
+  if (!(await visible('#setup [data-fr="open"]'))) throw new Error("no way to open the box");
+});
+
+await check("the page raised no errors", () => {
+  page.seen.sayBlips();
+  if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));
+});
+
+const failed = report({ log });
+if (failed.length) {
+  const shot = path.join(root, "next-firstrun-failure.png");
+  await page.screenshot({ path: shot }).catch(() => {});
+  console.log(`fixture kept for inspection: ${root} (screenshot ${shot})`);
+}
+await browser.close();
+github.close();
+const leftRunning = stopThenRemove([root], { keep: failed.length > 0 || !!process.env.SKEIN_KEEP });
+process.exit(failed.length || leftRunning.length ? 1 : 0);

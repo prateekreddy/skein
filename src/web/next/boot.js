@@ -15,6 +15,7 @@ async function loadBoxes() {
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
     renderAll();
+    frAfterBoxes();
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
 async function loadQueue() {
@@ -52,6 +53,7 @@ function renderAll() {
   renderFleet();
   if (NX.place === "box") renderBoxHead();
   if (NX.place === "repo") renderRepo();
+  if (NX.place === "setup") drawFirstRun();
 }
 let nxAskTimer = 0;
 function askSoon() {

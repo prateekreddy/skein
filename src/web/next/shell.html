@@ -13,6 +13,7 @@
 <!-- include notice.css -->
 <!-- include identities.css -->
 <!-- include memories.css -->
+<!-- include firstrun.css -->
 </style>
 </head>
 <body>
@@ -26,6 +27,7 @@
     </div>
     <nav class="rnav">
       <button type="button" class="navi" id="nav-inbox" data-place="inbox"><span class="t">Inbox</span><span class="count" id="inboxcount" hidden></span></button>
+      <button type="button" class="navi" id="nav-setup" data-place="setup" hidden><span class="t">Set up</span><span class="dim" style="font-size:11px"></span></button>
       <button type="button" class="navi" id="nav-fleet" data-place="fleet"><span class="t">Fleet</span><span class="dim" id="fleetnote" style="font-size:11px"></span></button>
     </nav>
     <div class="rboxes"><span class="lab">Boxes</span><button type="button" class="kb" id="addrepobtn" title="Add a repo">+ Repo</button></div>
@@ -50,6 +52,7 @@
           <div class="idetail" id="inboxdetail" aria-label="The selected item"></div>
         </div>
       </section>
+      <section class="place" id="place-setup" aria-label="Set up skein"><div class="rpwrap" id="setup"></div></section>
       <section class="place" id="place-fleet" aria-label="Fleet">
         <div class="phead"><h1>Fleet</h1><span class="dim" id="fleetsub"></span><span class="pgrow"></span>
           <span class="seg" id="fleetby" role="group" aria-label="Order the boxes"><button type="button" data-by="state" aria-pressed="true">By state</button><button type="button" data-by="repo" aria-pressed="false">By repo</button></span></div>
@@ -92,6 +95,13 @@
   </div>
 </div>
 
+<div id="frlogin" class="rpover" hidden>
+  <div class="rpcard frlogcard" role="dialog" aria-label="Sign in">
+    <div class="rpchead"><b>Sign in</b><span class="dim">The agent's own sign-in, in the sandbox. Closing it ends the sign-in.</span><span class="pgrow"></span><button type="button" class="btn quiet" id="frlogin-close">Close</button></div>
+    <div id="frlogin-host" class="frloghost"></div>
+  </div>
+</div>
+
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/addon-fit.js"></script>
 <script src="/vendor/marked.js"></script>
@@ -113,6 +123,7 @@
 <!-- include repo-add.js -->
 <!-- include identities.js -->
 <!-- include memories.js -->
+<!-- include firstrun.js -->
 <!-- include palette.js -->
 <!-- include boot.js -->
 </script>

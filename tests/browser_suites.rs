@@ -202,6 +202,10 @@ const BROWSER_SUITES: [&str; 30] = [
     // Remove listing the boxes that lose push before the real route removes it, a token added, the
     // probe, each repo's identity, and a box's access ended (SKEIN-1602).
     "next-identities",
+    // First run at /next: five steps ticked from the server's own readings, an identity made with
+    // who it commits as, the App put under it, and the GitHub step moving on by itself once a fake
+    // GitHub lists an installation, asked only while that step is on screen (SKEIN-1606).
+    "next-firstrun",
     // A repo's memory files at /next: only that repo's files, one opened with its history, a box's
     // change seen, an edit and a delete landing in the store's file as the owner's commits, a
     // changed file not overwritten, a deleted one put back, the delete confirmed in the page, a late

@@ -15,7 +15,7 @@ const NX = {
   jobs: null,         // /api/fleet/jobs
   res: null,          // /api/fleet/resources
   limits: null,       // /api/fleet/claude-limits
-  place: "inbox",     // inbox | fleet | settings | box
+  place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
   box: null,          // the box on screen when place is "box"
   setting: "cost",    // which of Settings' pages: cost | identities (identities.js)
   repo: "",           // the repo on screen when place is "repo" (repo.js)
@@ -43,7 +43,7 @@ function loadView() {
     const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
     if (!v) return;
     if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
-    if (["inbox", "fleet", "settings", "box", "repo", "memories"].includes(v.place)) NX.place = v.place;
+    if (["inbox", "fleet", "settings", "box", "repo", "memories", "setup"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
     if (v.setting === "identities") NX.setting = v.setting;
     if (typeof v.box === "string") NX.box = v.box;
@@ -60,6 +60,7 @@ function go(place, box) {
   for (const el of document.querySelectorAll(".navi[data-place]")) el.classList.toggle("on", el.dataset.place === place);
   if (place === "box") showTerm(box);
   if (place === "settings") showSetting();
+  if (place === "setup") openFirstRun();
   renderTabs();
   renderRail();
   saveView();
