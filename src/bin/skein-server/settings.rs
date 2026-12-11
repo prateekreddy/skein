@@ -658,7 +658,7 @@ mod tests {
     fn the_telemetry_plugin_is_turned_on_and_off_through_the_settings_route() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1784");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
