@@ -660,6 +660,18 @@ request_write() {
   shift 2
   local reason="$*"
 
+  # **A box of a repo that lives only on this machine asking for its own repo** (SKEIN-1674). That
+  # repo has no GitHub name, so whatever such a box names for it is not `owner/name`: its id, its
+  # `origin`, the master copy's path. It already pushes there, and no grant could add anything, so
+  # it is told that rather than "not a repository name". A name that IS `owner/name` is a repository
+  # on GitHub, and is filed as any box's is. `SKEIN_BOX_MASTER` is in the box's environment because
+  # `fleet::session_script` hands it to the launcher for that box alone; a box that sets it on
+  # itself only turns away its own ask.
+  if [ -n "${SKEIN_BOX_MASTER-}" ] && ! valid_slug "$repo"; then
+    printf "skein: this box's repo lives only on this machine, so there is no write access to ask for: the box already pushes to it (\`git push origin\` sends to its master copy at %s). To write to a repository on GitHub, name it as owner/name.\n" \
+      "$SKEIN_BOX_MASTER" >&2
+    return 3
+  fi
   if ! valid_slug "$repo"; then
     echo "skein: '$repo' is not a repository name (expected owner/name)" >&2
     return 3
