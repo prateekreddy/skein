@@ -62,9 +62,27 @@
 //   "an add over a removed repo's kept master copy is sent once, says so while it runs, …".
 // - repo-add.js's closeAddRepo not handing `AR.notes` to notice(): the same check, "after the box
 //   started the page says …".
+// - repo-arrival.js's `repoGithubIdentityRow` drawing the read-only row whatever the record
+//   (`ask` forced to null): "a repo moved here is asked its identity and offered the connection
+//   for its gateway, and the server records each" ("no identity pick on its page"); its
+//   `[data-tracker-use]` click saving nothing: the same check (the server's record keeps no
+//   connection and its gateway).
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
 // "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
 // under cockpit/test/addrepo.test.mjs only.
+// A repo in a move (SKEIN-1774):
+// - `repoMove` showing the whole bundle id as the arrival code: "a repo moved here shows the code to
+//   carry to the machine it left, …" (and the chained checks after it).
+// - repo.js showing the code typed back as the answer: "a repo moving away records the arrival only
+//   with the import's code, and answers the code that starts it there".
+// - repo.js sending the target's answer to `record-arrival` (as its route picked by a variable, before
+//   each route was written whole at its call): "the answer carried back starts the repo moved here".
+// - repo.js drawing Remove for a moved repo: "a repo moved away says what the copy here takes on
+//   disk, and offers no Remove or Unarchive"; its disk line in bytes, not the server's words: the same.
+// - the move dialog's typed-name handler arming on any text: "Bring it back here warns … unless the
+//   name is typed …" (armed by "ep").
+// - `api_delete_copy` (src/bin/skein-server/repos.rs) passing no boxes: "Delete the copy here lists
+//   each path …" (the box's checkout stayed).
 //
 //   node tests/ui/next-repo.mjs
 import { chromium } from "playwright";
@@ -92,13 +110,42 @@ fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // The identities the server knows, so a machine-only repo can be given one (SKEIN-1605). The page
 // is shown the same two by the faked `git-grants` below.
 fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: [{ id: "work", name: "work" }, { id: "bot", name: "bot" }] }));
+// Three repos in a move (SKEIN-1774), as the move's own code writes them (`Repo::moving`,
+// `Repo::arrival`): gamma is leaving for mac-studio and not yet confirmed there, delta was moved
+// here in the same bundle and waits for gamma's machine to record it, so the two codes the page
+// shows can be carried from one page to the other as a person carries them between two machines;
+// eps has gone and been confirmed. gamma's copy left here has 2 KB in its repo directory (not
+// under `mirror`, which the server remakes when it does not look like one), its rules and a box;
+// the server adds a memory history of its own.
+const MOVE_BUNDLE = "0123456789abcdef".repeat(4);
+const MOVING = { to: { machine: "mac-studio" }, at: "2026-12-11T10:00:00Z", bundle: MOVE_BUNDLE };
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
   { id: "alpha", source: "https://github.com/acme/alpha.git" },
   { id: "beta", source: "https://github.com/acme/beta.git" },
+  // A repo moved here (SKEIN-1751) that two identities here reach, tracked there at a gateway a
+  // connection here is for: what `volume::repo::row_for_here` leaves for its page to ask.
+  {
+    id: "zeta", source: "https://github.com/acme/zeta.git", identity_candidates: ["bot", "work"],
+    identity_note: "bot and work can each reach zeta here, so skein did not choose which of them acts for it. Pick one; until then its boxes cannot push.",
+    tracker_gateway: "https://plane.example",
+  },
+  { id: "gamma", source: "https://github.com/acme/gamma.git", archived: true, moving: MOVING },
+  { id: "delta", source: "https://github.com/acme/delta.git", archived: true, arrival: { bundle: MOVE_BUNDLE, checked_at: "2026-12-11T11:00:00Z" } },
+  { id: "eps", source: "https://github.com/acme/eps.git", archived: true, moving: { ...MOVING, arrived: true } },
 ].map(r => ({
   ...r, work: path.join(root, "work", r.id), store: path.join(root, "store", r.id),
   check: "", plane_project: "", sync_connection: "", review_queue: false,
 }))));
+fs.writeFileSync(path.join(home, "connections.json"), JSON.stringify([{ id: "ours", label: "Ours", gateway_url: "https://plane.example" }]));
+for (const [file, bytes] of [
+  [path.join(home, "repos", "gamma", "shared", "notes.md"), 2048],
+  [path.join(home, "rules", "gamma.jsonl"), 10],
+  [path.join(fleet, "gamma-old", "tree", "f"), 10],
+  [path.join(home, "repos", "beta", "mirror", "HEAD"), 10],
+]) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "x".repeat(bytes));
+}
 const bin = path.join(root, "bin");
 fs.mkdirSync(bin);
 const sbx = path.join(bin, "sbx");
@@ -332,17 +379,19 @@ await check("each setting says when it takes effect", async () => {
 });
 await check("changing the base branch saves it alone", async () => {
   await page.locator("#rpbase").fill("develop");
+  // Enter alone is the change: the browser fires it, and nothing else is sent (SKEIN-1788).
   await page.locator("#rpbase").press("Enter");
-  await page.locator("#rpbase").evaluate(el => el.dispatchEvent(new Event("change", { bubbles: true })));
   if (!(await until(() => settingPosts.length >= 1))) throw new Error("nothing was saved");
   if (JSON.stringify(settingPosts[0]) !== JSON.stringify({ base_branch: "develop" })) throw new Error(`it sent ${JSON.stringify(settingPosts[0])}`);
   if (!(await until(async () => (await text('#repopage [data-said="base_branch"]')) === "Saved."))) throw new Error("it does not say it saved");
+  if (settingPosts.length !== 1) throw new Error(`one Enter saved ${settingPosts.length} times: ${JSON.stringify(settingPosts)}`);
   if (await page.locator("#rprestart").count()) throw new Error("a base branch change offered restarts, which it never reaches");
 });
 await check("changing the kinds saves them alone and offers a restart for each running box still on the old caches", async () => {
   await page.locator('#repopage [data-kind="node"]').click();
-  if (!(await until(() => settingPosts.length >= 2))) throw new Error("nothing was saved");
-  if (JSON.stringify(settingPosts.at(-1)) !== JSON.stringify({ kinds: ["rust", "node"] })) throw new Error(`it sent ${JSON.stringify(settingPosts.at(-1))}`);
+  const kindsPost = () => settingPosts.find(b => b && "kinds" in b);
+  if (!(await until(() => kindsPost()))) throw new Error(`nothing was saved with kinds: ${JSON.stringify(settingPosts)}`);
+  if (JSON.stringify(kindsPost()) !== JSON.stringify({ kinds: ["rust", "node"] })) throw new Error(`it sent ${JSON.stringify(kindsPost())}`);
   if (!(await until(() => visible("#rprestart")))) throw new Error("no restart line");
   if (!(await page.locator('#repopage [data-kind="node"]').isChecked())) throw new Error("the saved kind is not drawn ticked");
   const offered = await page.locator("#rprestart [data-restart]").evaluateAll(els => els.map(e => e.dataset.restart));
@@ -690,12 +739,26 @@ await check("its page says it lives only on this machine, asks for no identity, 
 await check("its page gives it a GitHub identity in full, for reading only, or none, and the server records each", async () => {
   const rec = () => page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "notes"));
   const said = async () => (await page.locator("#rplidsays").count()) ? text("#rplidsays") : "";
+  // The check above left notes on screen, so this click reads its record again while the choice
+  // below is saved. That read is taken now and answered after the save (a loaded box once did it by
+  // accident, SKEIN-1779): the page must not draw the older record over the save's answer.
+  let reads = 0, stale = false;
+  const holdRead = async route => {
+    if (route.request().method() !== "GET" || reads++) return route.fallback();
+    const answer = await route.fetch();
+    await new Promise(r => setTimeout(r, 1500));
+    await route.fulfill({ response: answer });
+    stale = true;
+  };
+  await page.route("**/api/repos", holdRead);
   await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
   if (!(await until(() => visible("#rplid")))) throw new Error("no identity choice on its page");
   if (!(await until(async () => (await page.locator("#rplid").count()) && (await page.locator("#rplid").inputValue({ timeout: 1000 }).catch(() => null)) === "" && !(await page.locator("#rplaccess").count())))) throw new Error("it does not start with none");
   if (!(await said()).includes("no GitHub token")) throw new Error(`none says ${JSON.stringify(await said())}`);
   await page.locator("#rplid").selectOption("work");
   if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(() => stale))) throw new Error("the held read of the record was never answered");
+  await page.unroute("**/api/repos", holdRead);
   if (!(await until(async () => (await said()).startsWith("Its boxes act as work, as a GitHub repo's boxes would")))) throw new Error(`in full says ${JSON.stringify(await said())}`);
   if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue({ timeout: 1000 }).catch(() => null)) === "full"))) throw new Error("in full is not shown as in full");
   await page.locator("#rplaccess").selectOption("read");
@@ -791,6 +854,159 @@ await check("an add over a removed repo's kept master copy is sent once, says so
     if (addPosts.length !== posts + 1) throw new Error(`${name} was sent ${addPosts.length - posts} times`);
     if (!(await serverRepo(name))) throw new Error(`the server has no ${name}`);
   }
+});
+
+await check("a repo moved here is asked its identity and offered the connection for its gateway, and the server records each", async () => {
+  const rec = () => page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "zeta"));
+  await page.locator('#railbody .rrepo[data-repo="zeta"] .rn').click();
+  if (!(await until(() => visible("#rpgid")))) throw new Error("no identity pick on its page");
+  if (!(await text("#rpgidsays")).startsWith("bot and work can each reach zeta here")) throw new Error(`it says ${JSON.stringify(await text("#rpgidsays"))}`);
+  const picks = await page.locator("#rpgid option").evaluateAll(els => els.map(e => e.value));
+  if (JSON.stringify(picks) !== JSON.stringify(["", "work", "bot"])) throw new Error(`the pick offers ${picks}`);
+  if (!(await until(() => visible("#rptrackoffer")))) throw new Error("no tracker offer on its page");
+  if (!(await text("#rptrackoffer")).includes("tracked at https://plane.example. Ours here is for the same gateway")) throw new Error(`it offers ${JSON.stringify(await text("#rptrackoffer"))}`);
+
+  await page.locator("#rpgid").selectOption("work");
+  if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_note && !(r.identity_candidates || []).length; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => !(await page.locator("#rpgid").count()) && (await text('#repopage [data-row="identity"]')).includes("work")))) throw new Error("the page still asks once work is chosen");
+
+  await page.locator('#repopage [data-tracker-use="ours"]').click();
+  if (!(await until(async () => { const r = await rec(); return r.sync_connection === "ours" && !r.tracker_gateway; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => !(await page.locator("#rptrackoffer").count())))) throw new Error("the page still offers a connection once one is chosen");
+});
+
+console.log("\na repo in a move");
+// What reached the move's write routes, by route: a dialog closed must send nothing.
+const movePosts = [];
+await page.route(/\/api\/repos\/[^/]+\/(bring-back|delete-copy|record-arrival|finish-arrival)$/, route => {
+  const url = new URL(route.request().url()).pathname.split("/");
+  movePosts.push({ repo: url[3], route: url[4], method: route.request().method(), body: route.request().postData() });
+  route.continue();
+});
+// Their kinds, faked as alpha's are: the real route opens the repo's mirror, which for these
+// GitHub URLs is a clone over the network, and the page waits on it before it redraws the record.
+await page.route(/\/api\/repos\/(gamma|delta|eps)\/kinds$/, route => route.fulfill(json({ chosen: null, detected: [], unread: null, known: ["rust", "node", "python", "go"] })));
+// Each `GET /api/repos` the page made, by when it was asked and when it answered, so a redraw that
+// is late says whether the record it waits on came back.
+const repoReads = [];
+page.on("request", r => { if (r.method() === "GET" && new URL(r.url()).pathname === "/api/repos") repoReads.push({ at: Date.now(), req: r, done: 0 }); });
+page.on("requestfinished", r => { const x = repoReads.find(e => e.req === r); if (x) x.done = Date.now(); });
+const readsSince = t => JSON.stringify(repoReads.filter(e => e.at >= t).map(e => ({ after_ms: e.at - t, took_ms: e.done ? e.done - e.at : null })));
+const record = id => page.evaluate(async id => (await (await fetch("/api/repos")).json()).find(x => x.id === id), id);
+const openArchived = async id => {
+  if (!(await railHas(`[data-arepo="${id}"]`))) await page.locator("#railbody [data-archived]").click();
+  await page.locator(`#railbody [data-arepo="${id}"]`).click();
+  if (!(await until(async () => (await visible("#place-repo.on #repopage h1")) && (await text("#repopage h1")) === id && (await record(id)) && (await visible("#rpmvtitle"))))) {
+    throw new Error(`${id}'s page did not open with its move: ${JSON.stringify(await text("#repopage"))}`);
+  }
+};
+const moveSaid = () => text('#repopage [data-said="move"]');
+let carried = "";
+await check("a repo moved here shows the code to carry to the machine it left, and is not started by hand or by the wrong answer", async () => {
+  await openArchived("delta");
+  if (await text("#rpmvtitle") !== "Moved here, waiting to start") throw new Error(`it reads ${JSON.stringify(await text("#rpmvtitle"))}`);
+  carried = await text("#rpmvarrival");
+  if (carried !== MOVE_BUNDLE.slice(0, 16)) throw new Error(`the code shown is ${JSON.stringify(carried)}`);
+  if (await text("#rpmvarrivalcmd") !== `skein repo-arrived delta ${carried}`) throw new Error(`the command shown is ${JSON.stringify(await text("#rpmvarrivalcmd"))}`);
+  if (await page.locator("#rparchive").count()) throw new Error("Unarchive is offered on a repo whose arrival is not recorded");
+  if (await page.locator("#rpnew").count()) throw new Error("New box is offered on a repo waiting to start");
+  await page.locator("#rpmvcode").fill(carried);
+  await page.locator("#rpmvgo").click();
+  if (!(await until(async () => (await moveSaid()).startsWith("Not started:")))) throw new Error(`the wrong answer says ${JSON.stringify(await moveSaid())}`);
+  if (!(await moveSaid()).includes("is not the answer")) throw new Error(`the refusal is ${JSON.stringify(await moveSaid())}`);
+  const rec = await record("delta");
+  if (!rec.archived || !rec.arrival) throw new Error(`the server has ${JSON.stringify(rec)}`);
+  const by = await page.evaluate(async () => (await fetch("/api/repos/delta/archive", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archived: false }) })).status);
+  if (by !== 400 || !(await record("delta")).archived) throw new Error(`a plain unarchive answered ${by}`);
+});
+let answer = "";
+await check("a repo moving away records the arrival only with the import's code, and answers the code that starts it there", async () => {
+  await openArchived("gamma");
+  if (await text("#rpmvtitle") !== "Moving to mac-studio") throw new Error(`it reads ${JSON.stringify(await text("#rpmvtitle"))}`);
+  if (!(await text("#rparchivesays")).includes("calls the move off")) throw new Error(`Unarchive says ${JSON.stringify(await text("#rparchivesays"))}`);
+  if (await page.locator("#rpmvback").count() || await page.locator("#rpmvdel").count()) throw new Error("a move not confirmed offers Bring it back or Delete the copy");
+  await page.locator("#rpmvcode").fill("fedcba9876543210");
+  await page.locator("#rpmvgo").click();
+  if (!(await until(async () => (await moveSaid()).startsWith("Not recorded:")))) throw new Error(`a wrong code says ${JSON.stringify(await moveSaid())}`);
+  if ((await record("gamma")).moving.arrived) throw new Error("a wrong code recorded the arrival");
+  await page.locator("#rpmvcode").fill(carried);
+  await page.locator("#rpmvgo").click();
+  if (!(await until(async () => (await page.locator("#rpmvanswered").count()) > 0))) throw new Error(`no answer shown: ${JSON.stringify(await moveSaid())}`);
+  answer = await text("#rpmvanswered");
+  if (!/^[0-9a-f]{16}$/.test(answer) || answer === carried) throw new Error(`the answer is ${JSON.stringify(answer)}`);
+  if (await text("#rpmvanswercmd") !== `skein unarchive gamma --arrived ${answer}`) throw new Error(`the command is ${JSON.stringify(await text("#rpmvanswercmd"))}`);
+  if (!(await record("gamma")).moving.arrived) throw new Error("the server did not record the arrival");
+  if (!(await until(async () => (await text("#rpmvtitle")) === "Moved to mac-studio on 11 Dec", 20000))) throw new Error(`it now reads ${JSON.stringify(await text("#rpmvtitle"))}`);
+});
+await check("the answer carried back starts the repo moved here", async () => {
+  await openArchived("delta");
+  await page.locator("#rpmvcode").fill(answer);
+  const pressed = Date.now();
+  await page.locator("#rpmvgo").click();
+  if (!(await until(async () => { const r = await record("delta"); return !r.archived && !r.arrival; }))) throw new Error(`the server has ${JSON.stringify(await record("delta"))}`);
+  if (!(await until(async () => (await moveSaid().catch(() => "")) === "delta runs here now." && !(await page.locator("#rpmvtitle").count()) && (await visible("#rpnew")), 20000))) {
+    throw new Error(`the page did not become a running repo's (its reads of the record since the press: ${readsSince(pressed)}): ${JSON.stringify(await text("#repopage"))}`);
+  }
+});
+let listedCopy = null;
+await check("a repo moved away says what the copy here takes on disk, and offers no Remove or Unarchive", async () => {
+  await openArchived("gamma");
+  listedCopy = await page.evaluate(async () => (await fetch("/api/repos/gamma/copy-left-behind")).json());
+  const dir = listedCopy.paths.find(p => p.path === path.join(home, "repos", "gamma"));
+  if (!dir || dir.size !== "2 KB" || !listedCopy.paths.some(p => p.path === path.join(fleet, "gamma-old"))) throw new Error(`the server lists ${JSON.stringify(listedCopy)}`);
+  const want = `The copy here takes ${listedCopy.size} of disk, in ${listedCopy.paths.length} places.`;
+  if (!(await until(async () => (await text("#rpmvdisk")) === want))) throw new Error(`it says ${JSON.stringify(await text("#rpmvdisk"))}, not ${JSON.stringify(want)}`);
+  if (await page.locator("#rparchive").count() || await page.locator("#rprm").count()) throw new Error("Unarchive or Remove is offered on the copy a move left");
+});
+await check("Bring it back here warns both machines may work on it, keeps it as it is unless the name is typed, and shows the command", async () => {
+  await openArchived("eps");
+  await page.locator("#rpmvback").click();
+  if (!(await until(() => visible("#rpmvbox .rpcard")))) throw new Error("no dialog");
+  const says = await text("#rpmvboxsays");
+  if (!says.startsWith("skein cannot see mac-studio. If eps runs there, both machines will work on it.")) throw new Error(`it says ${JSON.stringify(says)}`);
+  if (await text("#rpmvcmd") !== "skein bring-back eps --confirm eps") throw new Error(`the command is ${JSON.stringify(await text("#rpmvcmd"))}`);
+  for (const typed of ["", "ep"]) {
+    await page.locator("#rpmvtyped").fill(typed);
+    if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error(`armed by ${JSON.stringify(typed)}`);
+  }
+  await page.locator('#rpmvbox [data-mv="close"]').last().click();
+  if (!(await until(async () => !(await page.locator("#rpmvbox").count())))) throw new Error("Keep it as it is did not close it");
+  if (movePosts.some(p => p.repo === "eps")) throw new Error(`closing sent ${JSON.stringify(movePosts)}`);
+  const refused = await page.evaluate(async () => { const r = await fetch("/api/repos/eps/bring-back", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); return { status: r.status, text: await r.text() }; });
+  if (refused.status !== 400 || !refused.text.includes("both machines will work on it") || !(await record("eps")).moving) throw new Error(`with no name it answered ${JSON.stringify(refused)}`);
+  await page.locator("#rpmvback").click();
+  await page.locator("#rpmvtyped").fill("eps");
+  const pressed = Date.now();
+  await page.locator("#rpmvboxgo").click();
+  if (!(await until(async () => { const r = await record("eps"); return !r.archived && !r.moving; }))) throw new Error(`the server has ${JSON.stringify(await record("eps"))}`);
+  const sent = movePosts.filter(p => p.repo === "eps" && p.route === "bring-back").at(-1);
+  if (!sent || sent.method !== "POST" || sent.body !== JSON.stringify({ name: "eps" })) throw new Error(`it sent ${JSON.stringify(sent)}`);
+  if (!(await until(async () => (await moveSaid().catch(() => "")) === "eps is back here. Its boxes start again when started." && !(await page.locator("#rpmvbox").count()) && (await visible("#rpnew")), 20000))) throw new Error(`the page reads (its reads of the record since the press: ${readsSince(pressed)}) ${JSON.stringify(await text("#repopage"))}`);
+});
+await check("Delete the copy here lists each path and its size, goes only by the name, and leaves the repo on the other machine and every other repo alone", async () => {
+  await openArchived("gamma");
+  await page.locator("#rpmvdel").click();
+  if (!(await until(() => visible("#rpmvpaths")))) throw new Error(`no list: ${JSON.stringify(await text("#rpmvbox"))}`);
+  const rows = await page.locator("#rpmvpaths [data-path]").evaluateAll(els => els.map(e => e.innerText.replace(/\s+/g, " ")));
+  if (JSON.stringify(rows) !== JSON.stringify(listedCopy.paths.map(p => `${p.path} ${p.size}`))) throw new Error(`it lists ${JSON.stringify(rows)}, not the server's ${JSON.stringify(listedCopy.paths)}`);
+  if (!rows.includes(`${path.join(home, "repos", "gamma")} 2 KB`)) throw new Error(`it lists ${JSON.stringify(rows)}`);
+  if (await text("#rpmvtotal") !== `${listedCopy.size} in all. gamma on mac-studio is not touched.`) throw new Error(`the total reads ${JSON.stringify(await text("#rpmvtotal"))}`);
+  if (await text("#rpmvcmd") !== "skein delete-copy gamma --confirm gamma") throw new Error(`the command is ${JSON.stringify(await text("#rpmvcmd"))}`);
+  if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error("armed with nothing typed");
+  await page.locator("#rpmvtyped").fill("gamm");
+  if (!(await page.locator("#rpmvboxgo").isDisabled())) throw new Error("armed by a wrong name");
+  if (!fs.existsSync(path.join(home, "repos", "gamma"))) throw new Error("something went before the name was typed");
+  await page.locator("#rpmvtyped").fill("gamma");
+  await page.locator("#rpmvboxgo").click();
+  if (!(await until(() => visible("#place-fleet.on"), 15000))) throw new Error(`the page stayed: ${JSON.stringify(await text("#rpmvbox").catch(() => ""))}`);
+  for (const gone of listedCopy.paths.map(p => p.path)) {
+    if (fs.existsSync(gone)) throw new Error(`${gone} stayed`);
+  }
+  if (!fs.existsSync(path.join(home, "repos", "beta", "mirror", "HEAD"))) throw new Error("another repo's files went too");
+  if (await record("gamma")) throw new Error("gamma is still registered");
+  const note = page.locator("#notices .notice .ntext");
+  if (!(await until(async () => (await note.count()) > 0 && (await note.last().innerText()).startsWith(`The copy of gamma left here is deleted: ${listedCopy.paths.length} places removed.`)))) throw new Error(`no notice: ${JSON.stringify(await note.allInnerTexts())}`);
+  if (dialogs.length) throw new Error(`the page raised ${JSON.stringify(dialogs)}`);
 });
 
 await check("the page raised no errors", () => {

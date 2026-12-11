@@ -478,6 +478,57 @@ function noteFor(b, group) {
   return VERB[b.blocked_kind] || (b.pause === "proceed" ? "wants to continue" : "needs you");
 }
 
+// ── arrival.mjs ──
+// A repo's GitHub identity and its tracker, asked on its page when skein could not settle them
+// itself (SKEIN-1751, `docs/designs/move-a-repo.md` "On the target"). A repo moved here from another
+// machine is given the one identity here that reaches it and the connection here for the gateway it
+// was tracked at (`gitgate::identity_on_arrival`, `volume::repo::row_for_here`); otherwise its record
+// keeps the question, and these say what the page asks.
+
+// The identity a repo on GitHub with none is asked to pick, from its record as `GET /api/repos`
+// gives it and `ids`, `GET /api/fleet/git-grants`'s `identities`. `null` for a repo that has one, or
+// that lives only on this machine (whose page has its own row, `repoLocalIdentity`). Otherwise
+// `{ says, choices }`: the record's own sentence (`Repo::identity_note`), and the identities to pick
+// from, those that each reach it first when skein found more than one (`identity_candidates`).
+function repoIdentityAsk(rec, ids) {
+  if (!rec || rec.machine_only || rec.identity) return null;
+  const all = (ids || []).map(i => ({ id: i.id, label: (i.name || "").trim() || i.id }));
+  const reach = rec.identity_candidates || [];
+  const choices = reach.length > 1
+    ? [...all.filter(c => reach.includes(c.id)), ...all.filter(c => !reach.includes(c.id))]
+    : all;
+  const says = (rec.identity_note || "").trim()
+    || `No identity acts for ${rec.id}, so its boxes cannot push. Pick one.`;
+  return {
+    says,
+    choices,
+    none: !all.length ? "You have no GitHub identity yet. Add one under Settings → GitHub identities." : "",
+  };
+}
+
+// The tracker a repo moved here was tracked with on the machine it left, when no connection here
+// was for that gateway at the import (`Repo::tracker_gateway`), and `connections`, `GET /api/sync`'s.
+// `null` once it has a connection or kept no gateway. Otherwise `{ says, use }`: `use` is a
+// connection added here since, for the same gateway, to choose with one press; with none, `says`
+// sends the owner to add one.
+function repoTrackerOffer(rec, connections) {
+  if (!rec || rec.sync_connection || !rec.tracker_gateway) return null;
+  const gateway = rec.tracker_gateway;
+  const bare = u => String(u || "").replace(/\/+$/, "");
+  const c = (connections || []).find(x => bare(x.gateway_url) === bare(gateway));
+  if (c) {
+    const name = c.label || c.id;
+    return {
+      says: `On the machine it came from, its work was tracked at ${gateway}. ${name} here is for the same gateway.`,
+      use: { id: c.id, button: `Use ${name}` },
+    };
+  }
+  return {
+    says: `On the machine it came from, its work was tracked at ${gateway}, and no connection here is for that gateway, so its boxes claim no work. Connect one under Settings → Work tracking.`,
+    use: null,
+  };
+}
+
 // ── attach.mjs ──
 // Attaching files to a box's agent at /next (SKEIN-1721): the words and the handover, as leaf
 // functions. The uploading and the terminal are src/web/next/box-attach.js.
@@ -1765,7 +1816,8 @@ function fleetSandbox(view) {
 // Settings → Fleet at /next (SKEIN-1729): what this sandbox has, what the next one is made with and
 // the host line that makes it, and the settings every box shares, which the owner kept (the swap's
 // Q3, 2026-12-11): per-box memory ceilings and applying them to running boxes, the default disk
-// share, the two day counts, the browser store budget, and skein in every agent's session.
+// share, the two day counts, the browser store budget, skein in every agent's session, and Claude
+// Code's telemetry plugin, which is a fleet setting with nowhere else to be turned on (SKEIN-1784).
 //
 // Leaf functions only, like every module here. The page part (`src/web/next/fleetset.js`) asks the
 // routes and draws; what each row says, what saving one sends and what is said after is here.
@@ -1774,6 +1826,23 @@ function fleetSandbox(view) {
 // `POST /api/settings`, which merges what it is sent onto what is stored. So a row's save sends its
 // own key and nothing else (CONTRIBUTING rule 4): a field this page does not draw is never sent
 // back, and two tabs saving two fields do not undo each other.
+
+// Claude Code's built-in telemetry plugin in every box (`Config::anthropic_telemetry`, SKEIN-1784).
+// The launcher reads it at each box start as `SKEIN_BOX_TELEMETRY` and writes it into the box's own
+// `~/.claude/settings.json`; a running box keeps what it was born with, and the board's cover check
+// names this setting as its Restart's reason (`BOX_RESTART_REASONS.telemetry`, boxview.mjs). Off,
+// `"telemetry@builtin": false` is added only where the box's file names no value for it, and on,
+// only skein's `false` is taken out, so a value somebody wrote there stays (`box-session.sh`).
+const FLEETSET_TELEMETRY_ROW = {
+  key: "anthropic_telemetry", group: "agents", kind: "switch", label: "Claude Code's telemetry plugin",
+  when: "From each box's next start. A running box keeps what it started with, and its Restart says why.",
+  hint: "On, Claude Code may load its built-in telemetry plugin, which sends Anthropic the analytics other built-in plugins log. Off, skein turns that plugin off in every box. Either way Claude Code's own usage statistics still go to Anthropic, a box whose own Claude settings turn the plugin on keeps it on, and skein's own per-turn telemetry stays in the repo's store.",
+};
+const FLEETSET_TELEMETRY_SAVED = "Saved. Each box picks this up at its next start; the ones running now keep what they started with until they are restarted.";
+// The telemetry switch's after-save sentence when it changed, else "".
+function fleetTelemetrySaid(before, after) {
+  return !!before !== !!after ? FLEETSET_TELEMETRY_SAVED : "";
+}
 
 // The rows, in drawn order, by group. `kind` is "text" | "days" | "switch"; `blank` is what an
 // empty field saves as, where the server's own default is not what blank means.
@@ -1861,6 +1930,7 @@ const FLEETSET_ROWS = [
     // The words the owner approved for this switch on SKEIN-1057, as the current page has them.
     hint: "Lets skein hold one command when a box is short of disk, memory or processes, and gives agents skein's own tools: their box's resources and largest processes, asking you a question, and requesting a package or a repo write. Off, agents get neither.",
   },
+  FLEETSET_TELEMETRY_ROW,
 ];
 
 const FLEETSET_GROUPS = [
@@ -1907,6 +1977,7 @@ function fleetSetWrite(key, raw) {
 const FLEETSET_PLUGIN_SAVED = "Saved. Boxes pick this up at their next session; the ones running now keep what they started with.";
 function fleetSetSaid(key, before, after) {
   if (key === "box_plugin" && (before !== false) !== (after !== false)) return FLEETSET_PLUGIN_SAVED;
+  if (key === "anthropic_telemetry" && fleetTelemetrySaid(before, after)) return fleetTelemetrySaid(before, after);
   if (before === after) return "Saved. Nothing changed.";
   return "Saved.";
 }
@@ -2007,21 +2078,95 @@ function fleetPairRefused(status, text) {
   return `Not paired: ${raw || `the server answered ${status}`}`;
 }
 
-// What Forget on a paired machine's line says before it acts, and after (SKEIN-1767). The cost
+// What Forget on a paired machine's line says before it acts (SKEIN-1767, SKEIN-1777). The cost
 // first: this machine's record and pair secret for it go, and working together again is a new
-// pairing at both machines. Then the other side's half, plainly: nothing is sent to it, so it
-// still lists this machine until this one is forgotten there too (`machine::pair::forget` says why
-// nothing is sent).
+// pairing at both machines. Then the other side's half: it is told when it can be reached, and
+// forgets this one too; when it cannot, the pairing goes here all the same.
 function fleetForgetLines(peer) {
   const p = peer || {};
   const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
   return {
     ask: `Forget ${name}?`,
     cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new code, at both machines.`,
-    other: `${name} is not told: it still lists this machine until you forget this one in its own Fleet page.`,
+    other: `${name} is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.`,
     go: `Forget ${name}`,
-    done: `Forgot ${name}. It still lists this machine until you forget this one there.`,
   };
+}
+
+// What is said once `DELETE /api/machine/peers/:fleet_id` forgot a machine, from its answer's
+// `told` (`machine::pair::Told`: `{ told, why }`): whether the other machine was told, and when it
+// was not, what happens to its record of this one.
+function fleetForgetDone(peer, answer) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
+  const t = (answer && answer.told) || {};
+  const why = typeof t.why === "string" && t.why ? t.why.trim().replace(/\.$/, "") : "";
+  switch (t.told) {
+    case "yes": return `Forgot ${name}, and told it: it no longer lists this machine.`;
+    case "already": return `Forgot ${name}. It had already forgotten this machine.`;
+    case "no_address": return `Forgot ${name}. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.`;
+    default: return `Forgot ${name}, but it could not be told${why ? ` (${why})` : ""}. It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.`;
+  }
+}
+
+// The peers answer, `GET /api/machine/peers`: `{ peers, forgotten_by, fresh_for, protocol }`.
+// Anything else reads as no peers and no notes.
+function fleetPeersOf(answer) {
+  const a = answer && typeof answer === "object" && !Array.isArray(answer) ? answer : {};
+  return {
+    peers: Array.isArray(a.peers) ? a.peers : [],
+    forgottenBy: Array.isArray(a.forgotten_by) ? a.forgotten_by : [],
+    freshFor: Number.isFinite(a.fresh_for) ? a.fresh_for : 30,
+    protocol: Number.isFinite(a.protocol) ? a.protocol : null,
+  };
+}
+
+// How long ago, in the words the row uses: "12 s", "3 min", "2 h".
+function fleetAgo(secs) {
+  if (secs < 60) return `${secs} s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)} min`;
+  return `${Math.floor(secs / 3600)} h`;
+}
+
+// A paired machine's status with its age (SKEIN-1741), from its row's `heard` (`machine::look::Heard`
+// with `ago` worked out by the server): `{ line, why, fresh }`. Seen within `freshFor` seconds, its
+// status: architecture, cores and those free, and its switches. Heard from before but not since,
+// "not heard from since" the time it last was, never "dead": skein cannot tell a sleeping machine
+// from a lost one. A machine on another protocol is said to run a different skein, and its status
+// is not drawn. `why` is why the last look did not reach it, when one did not.
+function fleetPeerHeard(peer, fmtTime, freshFor = 30, protocol = null) {
+  const p = peer || {};
+  const h = p.heard || {};
+  const s = h.status || null;
+  const name = typeof p.name === "string" && p.name ? p.name : "It";
+  const why = typeof h.missed === "string" ? h.missed : "";
+  const known = typeof p.address === "string" && p.address;
+  if (!Number.isFinite(h.at) || !s) {
+    return {
+      line: known ? "Not heard from yet." : "Not heard from yet: this machine does not know where it is reached, so it is heard from when it asks this one.",
+      why, fresh: false,
+    };
+  }
+  const ago = Number.isFinite(h.ago) ? h.ago : Infinity;
+  if (ago > freshFor || why) {
+    return { line: `Not heard from since ${fmtTime ? fmtTime(h.at) : "its last answer"}.`, why, fresh: false };
+  }
+  if (protocol != null && s.protocol !== protocol) {
+    return { line: `Seen ${fleetAgo(ago)} ago. ${name} runs a different skein from this one, so nothing more is shown of it until both run the same.`, why: "", fresh: true };
+  }
+  const free = Number.isFinite(s.cores_free) ? `, ${s.cores_free} free` : ", free cores not known";
+  const parts = [`Seen ${fleetAgo(ago)} ago`, s.arch || "architecture not said", `${s.cores} cores${free}`,
+    s.takes_jobs ? "takes jobs" : "takes no jobs"];
+  if (s.holds_repos === false) parts.push("holds no repos");
+  return { line: parts.join(" · ") + ".", why: "", fresh: true };
+}
+
+// A machine that forgot this one (SKEIN-1777, `machine::pair::ForgottenBy`), in place of its row.
+function fleetForgottenByLine(note, fmtDay, fmtTime) {
+  const n = note || {};
+  const name = typeof n.name === "string" && n.name ? n.name : "A machine";
+  const when = Number.isFinite(n.at) && fmtDay && fmtTime ? ` on ${fmtDay(n.at)} at ${fmtTime(n.at)}` : "";
+  return `${name} forgot this machine${when}, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.`;
 }
 
 // What a refused forget says, from the status and body `DELETE /api/machine/peers/:fleet_id`
@@ -2132,11 +2277,16 @@ function sandboxSize(r, fmt) {
 // here: nothing is given up while the fleet lists no box at all — which is also what "not loaded
 // yet" looks like — and a box missing from a list that does name boxes is gone.
 //
+// **Only a box the page has known goes.** `known` is every box this page has seen listed, plus the
+// tabs it restored from the saved view: a box that was there and is now missing is gone. A tab
+// opened for a box no list has named yet — one being created, or one the pane is waiting for
+// (box.js's "wait-box") — is waiting, not gone, and is kept until it arrives.
+//
 // `boxes` is `/api/boxes` as the page holds it; anything but an array is no answer.
-function goneTabs(tabs, boxes) {
+function goneTabs(tabs, boxes, known) {
   if (!Array.isArray(tabs) || !Array.isArray(boxes) || !boxes.length) return [];
   const listed = new Set(boxes.map(b => b && b.name));
-  return tabs.filter(name => !listed.has(name));
+  return tabs.filter(name => !listed.has(name) && !!known && known.has(name));
 }
 
 // ── groups.mjs ──
@@ -4939,6 +5089,16 @@ function repoRemoveArmed(id, typed) {
 // so it deletes nothing and says so; `running` is how many boxes it would stop.
 function repoArchive(rec, rows) {
   const running = (rows || []).filter(r => r.running).length;
+  // Archived for a move that has not arrived: unarchiving is how the move is called off
+  // (`set_archived`), and the copy on the other machine then never starts.
+  if (rec && rec.archived && rec.moving && !rec.moving.arrived) {
+    const to = rec.moved_to || "the other machine";
+    return {
+      archived: true,
+      button: "Unarchive",
+      says: `Archived for its move to ${to}. Unarchive calls the move off: its boxes may start here again, and the copy on ${to} is never started.`,
+    };
+  }
   if (rec && rec.archived) {
     return {
       archived: true,
@@ -4951,6 +5111,87 @@ function repoArchive(rec, rows) {
     archived: false,
     button: "Archive",
     says: `${stops} everything: boxes, branches, conversations, mirror and store. No box starts until it is unarchived.`,
+  };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// The day a move began, as "on 11 Dec", from its RFC 3339 `at`; "" when it cannot be read.
+function repoMoveDay(at) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(at || ""));
+  if (!m || +m[2] < 1 || +m[2] > 12) return "";
+  return ` on ${+m[3]} ${MONTHS[+m[2] - 1]}`;
+}
+
+// A repo in a move (`docs/designs/move-a-repo.md` §6, "Never running on both"), from its record as
+// `GET /api/repos` gives it: `moving` on the machine it left, `arrival` on the machine it reached,
+// with `moved_to` and `arrival_code` the server's words for them (`move_to_text`, `arrival_code`).
+// `null` for a repo in no move. Otherwise `{ kind, ... }`:
+//
+//   * `arrival`: moved here and waiting for the machine it left to record that; `code` is what to
+//     give that machine, `command` the line that gives it there, and `starts` the boxes the answer
+//     starts.
+//   * `moving`: leaving for `to`, not yet confirmed there; the code the import there ends with
+//     records it.
+//   * `moved`: confirmed on `to`. The copy here comes back (`back`) or goes (`del`) only by the
+//     repo's name typed again; each says its cost and carries the command that does the same.
+//
+// Taking over is never automatic, so Bring it back here is always the confirm-in-words case:
+// the machine it went to cannot be asked yet (SKEIN-1749).
+function repoMove(rec) {
+  if (!rec || !rec.id) return null;
+  const id = rec.id;
+  if (rec.arrival) {
+    const code = rec.arrival_code || "";
+    const starts = rec.arrival.start || [];
+    return {
+      kind: "arrival",
+      title: "Moved here, waiting to start",
+      code,
+      command: `skein repo-arrived ${id} ${code}`,
+      starts,
+      says: `${id} was moved here and checked. Nothing of it starts until the machine it came from records the move, so that machine can no longer call it off and run it there.`,
+      startsSays: starts.length
+        ? `The answer starts ${starts.join(", ")}, which ${starts.length === 1 ? "was" : "were"} running there when the move began. The rest stay stopped.`
+        : "No box of it was running when the move began, so the answer starts none.",
+      button: "Start it here",
+    };
+  }
+  const m = rec.moving;
+  if (!m) return null;
+  const to = rec.moved_to || "the other machine";
+  const day = repoMoveDay(m.at);
+  if (!m.arrived) {
+    return {
+      kind: "moving",
+      title: `Moving to ${to}`,
+      to,
+      says: `${id} is moving to ${to}${day}. Its boxes here are stopped and none can start. When the import on ${to} ends, it shows a code: type it here, and this machine records the move and answers with the code that starts it there.`,
+      button: "Record the arrival",
+    };
+  }
+  // Where it went, as "skein cannot see …" says it: a file reaches a machine nobody named.
+  const where = m.to && m.to.machine ? m.to.machine : "the machine the file went to";
+  return {
+    kind: "moved",
+    title: `Moved to ${to}${day}`,
+    to,
+    says: `${id} runs on ${to} now. The copy here is switched off, and nothing of it starts.`,
+    again: `Lost the code that starts it on ${to}? Type the import's code again and the same answer is shown.`,
+    back: {
+      button: "Bring it back here",
+      says: `skein cannot see ${where}. If ${id} runs there, both machines will work on it. What was done there since the move${day} is not here.`,
+      safe: "Its boxes here come back stopped. Moving it back from there brings its work with it.",
+      command: `skein bring-back ${id} --confirm ${id}`,
+      go: `Bring ${id} back here`,
+    },
+    del: {
+      button: "Delete the copy here",
+      says: `Deleting the copy of ${id} left here removes, for good:`,
+      kept: `${id} on ${to} is not touched.`,
+      command: `skein delete-copy ${id} --confirm ${id}`,
+      go: `Delete the copy of ${id}`,
+    },
   };
 }
 

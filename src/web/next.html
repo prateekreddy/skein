@@ -544,6 +544,7 @@
   .rpsl { flex:1 1 0; font-size:13px; }
   .rpwhen { font-size:11px; color:var(--text-2); }
   .rphint { font-size:11px; }
+  .rphint.bad { color:var(--attn); }
   .rpset input[type=text], .rpset select, .arfields input[type=text], .arline input, .arline select, .rptype input {
     height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px; border:1px solid var(--border-2);
     background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
@@ -571,6 +572,12 @@
   .rplw { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:1px; }
   .rptype { display:flex; flex-direction:column; gap:4px; font-size:12px; }
   .rptype input { width:220px; }
+  .rpcmd { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; }
+  .rpcmd .mono { user-select:all; overflow-wrap:anywhere; color:var(--text); }
+  .rpmvanswer { display:block; font-size:12px; color:var(--text); }
+  .rpmvanswer .mono { user-select:all; font-weight:600; }
+  .rpmvbtns { display:flex; gap:8px; flex-wrap:wrap; padding:4px 0; }
+  .rpmvpath { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; color:var(--text); }
   .arbody { display:flex; flex-wrap:wrap; }
   .armain { flex:999 1 480px; min-width:0; box-sizing:border-box; padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
   .arside { flex:1 1 240px; max-width:320px; box-sizing:border-box; padding:14px 16px; border-left:1px solid var(--line);
@@ -1532,11 +1539,25 @@ function renderInboxDetail(item) {
   ibDetail.dataset.item = item.key;
 }
 // Only when it changed, so a redraw that says the same thing leaves the hover and focus alone.
+// An age is not a change: every read of the queue stamps its own arrival into each age (agedSpan),
+// so a redraw compared whole replaced every row on every read, losing focus and a menu, and setting
+// each age back to what that read said. Where only the ages differ, the drawn spans take the new
+// stamps in place and the tick says them.
 const ibDrawn = new WeakMap();
+const IB_AGED = /<span class="[^"]*" data-age-secs="([^"]*)" data-age-at="([^"]*)">[^<]*<\/span>/g;
 function ibPut(el, html) {
-  if (ibDrawn.get(el) === html) return;
+  const key = html.replace(IB_AGED, "<age>");
+  if (ibDrawn.get(el) === key) {
+    const stamps = [...html.matchAll(IB_AGED)];
+    const drawn = el.querySelectorAll("[data-age-at]");
+    if (drawn.length === stamps.length) {
+      drawn.forEach((d, i) => { d.dataset.ageSecs = stamps[i][1]; d.dataset.ageAt = stamps[i][2]; });
+      tickAges();
+      return;
+    }
+  }
   el.innerHTML = html;
-  ibDrawn.set(el, html);
+  ibDrawn.set(el, key);
 }
 const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
 
@@ -2191,8 +2212,8 @@ coEl.addEventListener("click", e => {
 // made with and the host line that makes it (`GET /api/fleet/plan`); and the settings every box
 // shares that the owner kept (the swap's Q3): per-box memory ceilings with "Apply to running
 // boxes" (`POST /api/fleet/limits`), the default disk share, the two day counts, the browser
-// store budget with what the store holds now (`GET /api/fleet/browsers`), and skein in every
-// agent's session. Every field is `GET /api/settings`, and each is saved alone as it is changed,
+// store budget with what the store holds now (`GET /api/fleet/browsers`), skein in every agent's
+// session, and Claude Code's telemetry plugin (SKEIN-1784). Every field is `GET /api/settings`, and each is saved alone as it is changed,
 // its key and nothing else (`POST /api/settings` merges). What each row says, what a save sends
 // and what is said after is cockpit/src/fleetset.mjs; this asks and draws.
 //
@@ -2204,8 +2225,12 @@ coEl.addEventListener("click", e => {
 // Under them, the machines this one is paired with and Add a machine (SKEIN-1740): a code opened
 // here for another machine to type, or the other machine's address and code typed here. The code
 // is shown once, on this page, and the pair secret never reaches the page. Each paired machine
-// has Forget (SKEIN-1767), which asks in the page itself, saying what it costs and that the other
-// machine is not told, before `DELETE /api/machine/peers/:fleet_id` removes it here.
+// has Forget (SKEIN-1767), which asks in the page itself, saying what it costs, before
+// `DELETE /api/machine/peers/:fleet_id` removes it here and tells the other machine when it can
+// (SKEIN-1777); the answer says whether it was told. Each paired machine's line carries its status
+// with its age (SKEIN-1741), asked again every ten seconds while the page is on screen, which is
+// the cadence the server looks at its peers on; and a machine that forgot this one is said in
+// place of its row, with Dismiss.
 //
 // Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
 // (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
@@ -2215,7 +2240,9 @@ coEl.addEventListener("click", e => {
 const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
-  peers: [],         // GET /api/machine/peers
+  peers: [],         // GET /api/machine/peers, its `peers`
+  forgottenBy: [],   // and its `forgotten_by`
+  freshFor: 30, protocol: null,
   pair: { open: "", offered: null, said: "", tone: "", busy: false }, // Add a machine
   forget: { id: "", busy: false, said: "", tone: "" }, // Forget on a paired machine's line
   asked: false, error: "",
@@ -2241,10 +2268,27 @@ async function loadFleetSet() {
   FS.error = settings ? "" : "skein could not read the fleet's settings.";
   if (settings) FS.settings = settings;
   FS.plan = plan; FS.res = res; FS.browsers = browsers; FS.machine = machine;
-  FS.peers = Array.isArray(peers) ? peers : [];
+  fsTakePeers(peers);
   drawFleetSet();
   fsLoadTunnels();
 }
+
+function fsTakePeers(answer) {
+  const v = fleetPeersOf(answer);
+  FS.peers = v.peers; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
+}
+
+// The peers' statuses, asked again while Fleet is on screen, and only their block redrawn, so a
+// field being typed in elsewhere on the page keeps its focus and its text.
+setInterval(async () => {
+  if (!fsEl || fsEl.hidden || !FS.settings || FS.forget.busy) return;
+  if (!FS.peers.length && !FS.forgottenBy.length) return;
+  const v = await readJson("/api/machine/peers").catch(() => null);
+  if (!v || fsEl.hidden) return;
+  fsTakePeers(v);
+  const el = document.getElementById("fspeers");
+  if (el) el.innerHTML = fsPeersInner();
+}, 10000);
 
 function fsControl(r) {
   if (r.kind === "switch") {
@@ -2284,8 +2328,11 @@ const fsTime = s => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "2-
 function fsPeerHtml(p) {
   const id = String(p.fleet_id || "");
   const F = FS.forget;
+  const heard = fleetPeerHeard(p, fsTime, FS.freshFor, FS.protocol);
   let html = `<div data-peer="${esc(id)}"><span class="mono">${esc(fleetPeerLine(p, fsDay))}</span> `
-    + (F.id === id ? "" : `<button type="button" class="btn" data-fsforget="${esc(id)}">Forget</button>`);
+    + (F.id === id ? "" : `<button type="button" class="btn" data-fsforget="${esc(id)}">Forget</button>`)
+    + `<div class="bshint${heard.fresh ? "" : " dim"}" data-peerheard="${esc(id)}">${esc(heard.line)}</div>`
+    + (heard.why ? `<div class="bshint dim" data-peerwhy="${esc(id)}">${esc(heard.why)}</div>` : "");
   if (F.id === id) {
     const l = fleetForgetLines(p);
     html += `<div class="bshint" data-fsforgetask="${esc(id)}"><strong>${esc(l.ask)}</strong> ${esc(l.cost)}</div>`
@@ -2306,14 +2353,29 @@ async function fsForget(id) {
     const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
     const text = await r.text().catch(() => "");
     if (!r.ok) { F.said = fleetForgetRefused(r.status, text || r.statusText); F.tone = "bad"; }
-    else { F.said = fleetForgetLines(peer).done; F.tone = "ok"; F.id = ""; }
+    else {
+      let answer = {};
+      try { answer = JSON.parse(text); } catch { /* said as a forget without its told */ }
+      if (answer.dismissed) F.said = "";
+      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; }
+      F.id = "";
+    }
   } catch (e) {
     F.said = `Not forgotten: ${e.message}`; F.tone = "bad";
   }
   const v = await readJson("/api/machine/peers").catch(() => null);
-  if (Array.isArray(v)) FS.peers = v;
+  if (v) fsTakePeers(v);
   F.busy = false;
   drawFleetSet();
+}
+
+// The paired machines' lines, and under them each machine that forgot this one, with Dismiss.
+function fsPeersInner() {
+  const notes = FS.forgottenBy.map(n => `<div data-forgottenby="${esc(String(n.fleet_id || ""))}">`
+    + `<span>${esc(fleetForgottenByLine(n, fsDay, fsTime))}</span> `
+    + `<button type="button" class="btn" data-fsdismiss="${esc(String(n.fleet_id || ""))}">Dismiss</button></div>`).join("");
+  if (!FS.peers.length) return notes || `<span class="dim">None yet.</span>`;
+  return FS.peers.map(fsPeerHtml).join("") + notes;
 }
 
 // The paired machines, and Add a machine with its two ways in.
@@ -2321,9 +2383,7 @@ function fsMachinesHtml() {
   const P = FS.pair;
   let html = `<div class="bsrow" data-row="peers"><div class="bsk"><span class="bsl">Paired machines</span>`
     + `<span class="bswhen">Each is its own skein. Pairing is done once, at both machines.</span></div>`
-    + `<div class="bshint" id="fspeers">${FS.peers.length
-      ? FS.peers.map(fsPeerHtml).join("")
-      : `<span class="dim">None yet.</span>`}</div>` + fsTunnelsHtml()
+    + `<div class="bshint" id="fspeers">${fsPeersInner()}</div>` + fsTunnelsHtml()
     + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div></div>`;
   html += `<div class="bsrow" data-row="pair"><div class="bsk"><span class="bsl">Add a machine</span>`
     + `<span class="bswhen">Open a code here and type it there, or the other way round.</span></div>`
@@ -2370,7 +2430,7 @@ async function fsPair(kind) {
       const peer = (JSON.parse(text) || {}).peer || {};
       P.said = `Paired with ${peer.name || "the other machine"}.`; P.tone = "ok";
       const v = await readJson("/api/machine/peers").catch(() => null);
-      if (Array.isArray(v)) FS.peers = v;
+      if (v) fsTakePeers(v);
     }
   } catch (e) {
     P.said = `Not paired: ${e.message}`; P.tone = "bad";
@@ -2654,6 +2714,8 @@ if (fsEl) {
     if (keep) { Object.assign(FS.forget, { id: "", said: "", tone: "" }); drawFleetSet(); return; }
     const go = e.target.closest("button[data-fsforgetgo]");
     if (go) { fsForget(go.dataset.fsforgetgo); return; }
+    const dismiss = e.target.closest("button[data-fsdismiss]");
+    if (dismiss) { fsForget(dismiss.dataset.fsdismiss); return; }
     if (e.target.closest("#fsjoingo")) { fsPair("join"); return; }
     const held = e.target.closest("button[data-fsrepo]");
     if (held) { openRepo(held.dataset.fsrepo); return; }
@@ -4084,6 +4146,16 @@ document.addEventListener("paste", e => {
 // `{"archived": true|false}` (SKEIN-1657), the safe step Remove offers beside itself: it stops the
 // repo's boxes and keeps everything, and no box of it starts until it is unarchived.
 //
+// A repo in a move (SKEIN-1774, `docs/designs/move-a-repo.md` §6 and "Never running on both"),
+// read off the record by `repoMove`: on the machine it left, the code the import there ended with
+// is typed in and recorded (`POST /api/repos/<id>/record-arrival` with `{"code"}`), which answers
+// the code that starts it there; once recorded it reads "moved to", lists what the copy left here
+// holds and its disk (`GET /api/repos/<id>/copy-left-behind`), and offers Bring it back here and
+// Delete the copy here (`POST /api/repos/<id>/bring-back` and `…/delete-copy` with `{"name"}`), each
+// in a dialog that says its cost, takes the name typed again and shows the command that does the
+// same. On the machine it reached, the code to carry back and a field for the answer
+// (`POST /api/repos/<id>/finish-arrival` with `{"code"}`). Each route is the command's own function.
+//
 // Beside each box's Push branch, "Save to this Mac" (SKEIN-1658): the box's branches no remote
 // has, bundled by `POST /api/boxes/<name>/bundle` and saved by the browser (`saveBoxToMac`, in
 // box-settings.js). Each box's save is its own press with its own line, and Remove neither waits
@@ -4093,9 +4165,17 @@ const repoEl = document.getElementById("repopage");
 // (by name; absent while asking), what was last said under each setting, and Remove's own state.
 let RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
 let archiveBusy = false;
+// The move's own state, for the repo on screen: the code typed, the press in flight, what was last
+// said, the copy left here as the server listed it, and which dialog is open ("back" or "del").
+const repoMvFresh = id => ({ id, code: "", busy: false, said: null, copy: null, open: "", typed: "", dsaid: "" });
+let repoMv = repoMvFresh("");
 // Each box's save from the Remove dialog, by name: `{ busy, text, tone }`. Cleared when it closes.
 let repoSaves = {};
 let repoTicket = 0;
+// Moved at the start and at the end of each save to the record, so a read of it can tell that a
+// save overlapped it: that save's answer is newer than the read's, and the read must not be drawn
+// over it (SKEIN-1779, opening the page already on screen while its identity was being saved).
+let repoWrites = 0;
 
 function openRepo(id) {
   if (!id) return;
@@ -4105,6 +4185,7 @@ function openRepo(id) {
 }
 async function loadRepoPage(id) {
   const ticket = ++repoTicket;
+  const wrote = repoWrites;
   renderRepo();
   let repos = null, kinds = null, sync = null;
   try {
@@ -4115,12 +4196,15 @@ async function loadRepoPage(id) {
     ]);
   } catch { /* drawn below as not found */ }
   if (ticket !== repoTicket || RP.id !== id) return;
-  RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
+  if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
+  if (repoMv.id !== id) repoMv = repoMvFresh(id);
   renderRepo();
+  const mv = repoMove(RP.rec);
+  if (mv && mv.kind === "moved") askCopyLeftBehind(id);
   // The identities a repo that lives only on this machine can be given, for its identity row.
-  if (RP.rec && RP.rec.machine_only) {
+  if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
     if (ticket !== repoTicket || RP.id !== id) return;
     RP.ids = (grants && grants.identities) || [];
@@ -4179,7 +4263,7 @@ function repoTrackerRows() {
   const t = repoTracker(RP.rec, RP.sync);
   return repoSettingRow("sync_connection", "Work tracking",
     `<select id="rpsync" aria-label="The connection its boxes claim work through">${t.options.map(o => `<option value="${esc(o.value)}"${o.value === t.value ? " selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`,
-    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>`)
+    `<span class="rphint" id="rpsyncsays">${esc(t.says)}</span>${repoTrackerOfferLine()}`)
     + repoSettingRow("plane_project", "Plane project",
       `<input type="text" id="rpplane" value="${esc(t.project)}" placeholder="the project's URL or uuid" spellcheck="false" aria-label="The Plane project its boxes' tokens bind to">`);
 }
@@ -4201,13 +4285,14 @@ function renderRepo() {
   }
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
   const slug = rec && rec.slug;
+  const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
   const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
-    + (rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
+    + (mv ? `<span class="dim" id="rparchived">${esc(mv.title)}</span>` : rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
     + (RP.said.new ? `<span class="rpsaid bad" id="rpnewsaid">${esc(RP.said.new.text)}</span>` : "") + `</div>`;
   html += `<div class="rppage"><div class="rpmain">`;
   html += `<div class="rprow rphead">${["Box", "State", "Branch", "Disk"].map((t, i) => `<span class="lab"${i === 3 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
@@ -4229,26 +4314,32 @@ function renderRepo() {
         + `<span class="rpwhen">Once, when it was added. Nothing is fetched from there again.</span></div>`;
       html += repoLocalIdentityRow();
     } else {
-      html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
-        `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+      html += repoGithubIdentityRow(rec);
     }
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
     html += repoTrackerRows();
+    if (mv) html += repoMoveRows(mv);
+    // A move just finished here (started, or brought back) says so where its rows were.
+    else if (repoMv.said) html += `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>`;
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
     const asaid = RP.said.archive;
-    html += `<div class="rpset" data-row="archive"><div class="rpsk"><span class="rpsl">${a.archived ? "Archived" : "Archive"}</span>`
+    // A repo moved away or waiting here is not unarchived by hand (`set_archived` refuses both):
+    // its move's own rows above are how it comes back or starts.
+    if (!mv || mv.kind === "moving") html += `<div class="rpset" data-row="archive"><div class="rpsk"><span class="rpsl">${a.archived ? "Archived" : "Archive"}</span>`
       + `<button type="button" class="btn" id="rparchive"${archiveBusy ? " disabled" : ""}>${esc(archiveBusy ? (a.archived ? "Unarchiving…" : "Archiving…") : a.button)}</button></div>`
       + `<span class="rpwhen" id="rparchivesays">${esc(a.says)}</span>`
       + `<div class="rpsaid${asaid && asaid.tone ? ` ${asaid.tone}` : ""}" data-said="archive" aria-live="polite">${esc((asaid && asaid.text) || "")}</div></div>`;
-    html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
+    // The copy a move left here goes by Delete the copy here, which removes its files too.
+    if (!mv || mv.kind !== "moved") html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
       + `<span class="rpwhen">First lists the boxes it deletes and the unpushed work they would lose.</span></div>`;
   }
   html += `</aside></div>`;
   repoEl.innerHTML = html;
   renderRepoRemove();
+  renderRepoMoveBox();
 }
 
 // ---------- Remove (screen 11) ----------
@@ -4361,13 +4452,191 @@ document.addEventListener("keydown", e => {
   if (RP.rm.open && e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
 });
 
+// ---------- a repo in a move (SKEIN-1774) ----------
+// A command the person can run instead, shown whole and copyable: the page never withholds it.
+function repoCommand(id, command) {
+  return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span>`
+    + `<button type="button" class="btn quiet" data-copy="${esc(command)}">Copy</button></span>`;
+}
+function repoMoveRows(mv) {
+  const m = repoMv;
+  const said = m.said;
+  const saidHtml = `<div class="rpsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said="move" aria-live="polite">${esc((said && said.text) || "")}`
+    + (said && said.code ? `<span class="rpmvanswer">Give this code to ${esc(said.where)}: <span class="mono" id="rpmvanswered">${esc(said.code)}</span></span>${repoCommand("rpmvanswercmd", said.command)}` : "")
+    + `</div>`;
+  const field = (label, placeholder, button) => `<label class="rptype">${esc(label)}<input type="text" id="rpmvcode" value="${esc(m.code)}" placeholder="${esc(placeholder)}" spellcheck="false" autocomplete="off"></label>`
+    + `<button type="button" class="btn" id="rpmvgo"${m.busy ? " disabled" : ""}>${esc(m.busy ? "Asking…" : button)}</button>`;
+  let html = `<div class="rpshead rpsub">Move</div><div class="rpset" data-row="move"><div class="rpsk"><span class="rpsl" id="rpmvtitle">${esc(mv.title)}</span></div>`
+    + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>`;
+  if (mv.kind === "arrival") {
+    html += `<span class="rpmvanswer">Give this code to the machine it came from: <span class="mono" id="rpmvarrival">${esc(mv.code)}</span></span>`
+      + repoCommand("rpmvarrivalcmd", mv.command)
+      + `<span class="rpwhen" id="rpmvstarts">${esc(mv.startsSays)}</span>`
+      + field("The code it answers with", "16 letters and digits", mv.button);
+  } else if (mv.kind === "moving") {
+    html += field(`The code the import on ${mv.to} ended with`, "16 letters and digits", mv.button);
+  } else {
+    const c = m.copy;
+    const disk = !c ? "Measuring the copy here…" : c.error ? `Could not list the copy here: ${c.error}` : `The copy here takes ${c.size} of disk, in ${c.paths.length} place${c.paths.length === 1 ? "" : "s"}.`;
+    html += `<span class="rpwhen" id="rpmvdisk">${esc(disk)}</span>`
+      + `<div class="rpmvbtns"><button type="button" class="btn" id="rpmvback">${esc(mv.back.button)}…</button>`
+      + `<button type="button" class="btn danger" id="rpmvdel">${esc(mv.del.button)}…</button></div>`
+      + `<span class="rpwhen">${esc(mv.again)}</span>`
+      + field(`The code the import on ${mv.to} ended with`, "16 letters and digits", "Show the code again");
+  }
+  return html + saidHtml + `</div>`;
+}
+async function askCopyLeftBehind(id) {
+  let copy;
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/copy-left-behind`);
+    copy = r.ok ? await r.json() : { error: ((await r.text()) || r.statusText).trim().split("\n")[0] };
+  } catch (e) { copy = { error: e.message }; }
+  if (repoMv.id !== id) return;
+  repoMv.copy = copy;
+  renderRepo();
+}
+// The code typed into the move's field, sent to the route its state names: the machine it left
+// records the arrival and answers a code; the machine it reached starts it with that answer.
+async function repoMoveCode() {
+  const id = RP.id;
+  const mv = repoMove(RP.rec);
+  const code = repoMv.code.trim();
+  if (!mv || repoMv.busy) return;
+  if (!code) { repoMv.said = { text: "Type the code first.", tone: "bad" }; renderRepo(); return; }
+  repoMv.busy = true; repoMv.said = null;
+  renderRepo();
+  let d;
+  try {
+    // Each route written whole where it is called, so the route gate reads which one is asked.
+    const r = mv.kind === "arrival"
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/finish-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/record-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    d = await r.json();
+  } catch (e) {
+    repoMv.busy = false;
+    repoMv.said = { text: `${mv.kind === "arrival" ? "Not started" : "Not recorded"}: ${e.message}`, tone: "bad" };
+    renderRepo();
+    return;
+  }
+  if (repoMv.id !== id) return;
+  repoMv.busy = false; repoMv.code = "";
+  if (mv.kind === "arrival") {
+    const started = (d.started || []).length ? ` Started ${d.started.join(", ")}.` : "";
+    const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
+    repoMv.said = { text: `${id} runs here now.${started}${warn}`, tone: warn ? "bad" : "ok" };
+  } else {
+    repoMv.said = {
+      text: `Recorded: ${id} is moved, and the copy here is not started from now on.`, tone: "ok",
+      where: mv.to, code: d.answer, command: `skein unarchive ${id} --arrived ${d.answer}`,
+    };
+  }
+  await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
+}
+// Bring it back here and Delete the copy here (screen 13's after state): each says what it costs
+// before anything is pressed, offers keeping it as it is, and goes only with the name typed again,
+// as the server checks it. The command that does the same is shown, whole.
+function renderRepoMoveBox() {
+  let el = document.getElementById("rpmvbox");
+  const mv = repoMove(RP.rec);
+  if (!repoMv.open || !mv || mv.kind !== "moved") { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "rpmvbox";
+    el.className = "rpover";
+    document.body.appendChild(el);
+  }
+  const id = RP.id;
+  const del = repoMv.open === "del";
+  const a = del ? mv.del : mv.back;
+  const armed = repoRemoveArmed(id, repoMv.typed) && !repoMv.busy;
+  const c = repoMv.copy;
+  let body = `<div id="rpmvboxsays">${esc(a.says)}</div>`;
+  if (del) {
+    body += !c ? `<div class="dim">Listing the copy here…</div>`
+      : c.error ? `<div class="rpsaid bad">Could not list the copy here: ${esc(c.error)}</div>`
+      : `<div class="rplose" id="rpmvpaths">${c.paths.map(p => `<div class="rplrow" data-path="${esc(p.path)}"><span class="mono rpmvpath">${esc(p.path)}</span><span class="mono dim">${esc(p.size)}</span></div>`).join("")}</div>`
+        + `<div id="rpmvtotal">${esc(c.size)} in all. ${esc(a.kept)}</div>`;
+  } else {
+    body += `<div class="dim" id="rpmvsafe">${esc(a.safe)}</div>`;
+  }
+  body += `<div class="dim">Or run it yourself: ${repoCommand("rpmvcmd", a.command)}</div>`
+    + `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
+    + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
+  el.innerHTML = `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
+    + `<div class="rpchead"><h2>${esc(a.button)}: ${esc(id)}</h2><span class="grow"></span><button type="button" class="btn quiet" data-mv="close" aria-label="Close">×</button></div>`
+    + `<div class="rpcbody">${body}</div>`
+    + `<div class="rpcfoot"><span class="grow"></span><button type="button" class="btn" data-mv="close">Keep it as it is</button>`
+    + `<button type="button" class="btn${del ? " danger" : ""}" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? (del ? "Deleting…" : "Bringing it back…") : a.go)}</button></div></div>`;
+}
+function closeRepoMoveBox() { repoMv.open = ""; repoMv.typed = ""; repoMv.dsaid = ""; renderRepoMoveBox(); }
+async function repoMoveBoxGo() {
+  const id = RP.id;
+  const del = repoMv.open === "del";
+  if (!repoRemoveArmed(id, repoMv.typed) || repoMv.busy) return;
+  repoMv.busy = true; repoMv.dsaid = "";
+  renderRepoMoveBox();
+  let d;
+  try {
+    const name = repoMv.typed.trim();
+    const r = del
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    d = await r.json().catch(() => ({}));
+  } catch (e) {
+    repoMv.busy = false; repoMv.dsaid = `${del ? "Not deleted" : "Not brought back"}: ${e.message}`;
+    renderRepoMoveBox();
+    return;
+  }
+  repoMv.busy = false;
+  closeRepoMoveBox();
+  if (del) {
+    RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+    repoMv = repoMvFresh("");
+    go("fleet");
+    await Promise.all([loadBoxes(), loadRepos()]);
+    const warn = (d.warnings || []).length ? ` But: ${d.warnings.join(" ")}` : "";
+    notice(`The copy of ${id} left here is deleted: ${(d.removed || []).length} place${(d.removed || []).length === 1 ? "" : "s"} removed. ${id} on the machine it went to is not touched.${warn}`, warn ? "warn" : "");
+    return;
+  }
+  repoMv.said = { text: `${id} is back here. Its boxes start again when started.`, tone: "ok" };
+  await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
+}
+document.addEventListener("click", e => {
+  const copy = e.target.closest("[data-copy]");
+  if (copy && (copy.closest("#repopage") || copy.closest("#rpmvbox"))) {
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.copy).catch(() => {});
+    copy.textContent = "Copied";
+    return;
+  }
+  const over = e.target.closest("#rpmvbox");
+  if (!over) return;
+  if (e.target === over || e.target.closest('[data-mv="close"]')) { closeRepoMoveBox(); return; }
+  if (e.target.closest("#rpmvboxgo")) repoMoveBoxGo();
+});
+document.addEventListener("input", e => {
+  if (e.target.id === "rpmvcode") { repoMv.code = e.target.value; return; }
+  if (e.target.id !== "rpmvtyped") return;
+  repoMv.typed = e.target.value;
+  const go = document.getElementById("rpmvboxgo");
+  if (go) go.disabled = !repoRemoveArmed(RP.id, repoMv.typed) || repoMv.busy;
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.id === "rpmvcode") { repoMoveCode(); return; }
+  if (!repoMv.open) return;
+  if (e.key === "Escape") { e.preventDefault(); closeRepoMoveBox(); }
+  else if (e.key === "Enter" && e.target.id === "rpmvtyped") repoMoveBoxGo();
+});
+
 // ---------- Archive (SKEIN-1657) ----------
 // The flag is written and the running boxes stopped by the server; this redraws from its answer
 // and says which boxes stopped, or which would not.
 async function archiveRepoNow(on) {
   const id = RP.id;
   if (!id || archiveBusy) return;
-  archiveBusy = true; RP.said.archive = null;
+  archiveBusy = true; RP.said.archive = null; repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/archive`, {
@@ -4376,14 +4645,15 @@ async function archiveRepoNow(on) {
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
     const d = await r.json().catch(() => ({}));
     if (RP.id !== id) return;
-    if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived };
+    // A move called off by unarchiving is gone from the record, which leaves the field out.
+    if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived, moving: d.repo.moving };
     const stopped = (d.stopped || []).length ? ` Stopped ${d.stopped.join(", ")}.` : "";
     const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
     RP.said.archive = { text: `${on ? "Archived." : "Unarchived."}${stopped}${warn}`, tone: warn ? "bad" : "ok" };
   } catch (e) {
     RP.said.archive = { text: `Not ${on ? "archived" : "unarchived"}: ${e.message}`, tone: "bad" };
   }
-  archiveBusy = false;
+  archiveBusy = false; repoWrites++;
   renderRepo();
   await Promise.all([loadBoxes(), loadRepos()]);
 }
@@ -4392,6 +4662,7 @@ async function archiveRepoNow(on) {
 async function saveRepoSetting(key, body) {
   const id = RP.id;
   RP.said[key] = { text: "saving…", tone: "" };
+  repoWrites++;
   renderRepo();
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/settings`, {
@@ -4414,6 +4685,7 @@ async function saveRepoSetting(key, body) {
   } catch (e) {
     RP.said[key] = { text: `Not saved: ${e.message}`, tone: "bad" };
   }
+  repoWrites++;
   renderRepo();
 }
 async function restartFromRepo(name, btn) {
@@ -4435,6 +4707,14 @@ if (repoEl) {
     if (e.target.closest("#rpmem")) { openMemories(RP.id); return; }
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
+    if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
+    const mvOpen = e.target.closest("#rpmvback, #rpmvdel");
+    if (mvOpen) {
+      repoMv.open = mvOpen.id === "rpmvdel" ? "del" : "back"; repoMv.typed = ""; repoMv.dsaid = "";
+      renderRepoMoveBox();
+      document.getElementById("rpmvtyped")?.focus();
+      return;
+    }
     if (e.target.closest("#rprm")) {
       RP.rm = { open: true, typed: "", busy: false, said: "" };
       renderRepoRemove();
@@ -4474,6 +4754,52 @@ async function newBoxFromRepo(id) {
     RP.said.new = { text: `No box was made: ${e.message}`, tone: "bad" };
     renderRepo();
   }
+}
+// ---------- a repo's identity and tracker, asked on its page (SKEIN-1751) ----------
+//
+// `docs/designs/move-a-repo.md` "On the target": a repo moved here is given the one identity here
+// that reaches it and the connection here for the gateway it was tracked at. When skein could not
+// settle either, the repo's page asks: its GitHub identity row offers a pick, saying why there is
+// none (`repoIdentityAsk`), and its work tracking row says where it was tracked and offers the
+// connection here for that gateway, or Settings → Work tracking to add one (`repoTrackerOffer`).
+// Both are saved through the repo's settings route (`POST /api/repos/<id>/settings` with
+// `{"identity"}` or `{"sync_connection"}`), as the rows around them are; the identities come from
+// `GET /api/fleet/git-grants`, read by `loadRepoPage` into `RP.ids`.
+
+// The GitHub identity row of a repo on GitHub: the identity it acts as, or the pick when it has none.
+function repoGithubIdentityRow(rec) {
+  const ask = repoIdentityAsk(rec, RP.ids || []);
+  if (!ask) {
+    return repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
+      `<span class="rphint dim">Chosen under Settings → GitHub identities, with Change beside this repo.</span>`);
+  }
+  const says = `<span class="rphint bad" id="rpgidsays">${esc(ask.says)}</span>`;
+  if (!RP.ids) return repoSettingRow("identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`, says);
+  if (!ask.choices.length) return repoSettingRow("identity", "GitHub identity", `<span class="dim" id="rpgidnone">${esc(ask.none)}</span>`, says);
+  const pick = `<select id="rpgid" aria-label="GitHub identity its boxes act as"><option value="" selected>None yet</option>`
+    + ask.choices.map(c => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("") + `</select>`;
+  return repoSettingRow("identity", "GitHub identity", pick, says);
+}
+
+// Under the work tracking row: where a repo moved here was tracked, and the press that connects it.
+function repoTrackerOfferLine() {
+  const o = repoTrackerOffer(RP.rec, RP.sync);
+  if (!o) return "";
+  return `<span class="rphint" id="rptrackoffer">${esc(o.says)}</span>`
+    + (o.use
+      ? `<button type="button" class="btn" data-tracker-use="${esc(o.use.id)}">${esc(o.use.button)}</button>`
+      : `<button type="button" class="btn" id="rptrackopen">Open Work tracking</button>`);
+}
+
+if (repoEl) {
+  repoEl.addEventListener("change", e => {
+    if (e.target.id === "rpgid" && e.target.value) saveRepoSetting("identity", { identity: e.target.value });
+  });
+  repoEl.addEventListener("click", e => {
+    const use = e.target.closest("[data-tracker-use]");
+    if (use) { saveRepoSetting("sync_connection", { sync_connection: use.dataset.trackerUse }); return; }
+    if (e.target.closest("#rptrackopen")) { NX.setting = "tracking"; go("settings"); }
+  });
 }
 // ---------- adding a repo: a dialog over the app (SKEIN-1603, screen 5) ----------
 //
@@ -6957,14 +7283,19 @@ async function readJson(url) {
   if (r.status !== 200) return null;
   return r.json();
 }
+// Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
+let NX_KNOWN_BOXES = null;
 async function loadBoxes() {
   try {
     const boxes = await readJson("/api/boxes");
     if (!Array.isArray(boxes)) return;
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
-    // A tab for a box this list leaves out goes, and the view is saved without it (closeBox).
-    for (const name of goneTabs(NX.tabs, boxes)) closeBox(name);
+    // A tab for a box this page knew and this list leaves out goes, and the view is saved without
+    // it (closeBox). The tabs restored from the saved view are known from the first list on.
+    if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
+    for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+    for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)

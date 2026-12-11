@@ -176,6 +176,25 @@ no jobs, once that item lands. The answer is what Fleet's row and the wait line 
 answer is "not heard from since 14:02", never "dead": skein cannot tell a sleeping Mac from a lost
 one, and nothing is done about it (no building for lost machines, DECISIONS.md).
 
+**As built (SKEIN-1741, SKEIN-1777, SKEIN-1780).** The status is `POST /machine/hello`, pinned, and
+it goes both ways: the caller sends its own status and is answered with the other's, so the machine
+that offered the code, which often has no address for the one that joined (`Peer::address`), still
+hears from it whenever it asks (`src/machine/look.rs`). It carries the fleet id, `PROTOCOL`, the
+architecture, the cores, the cores free from the heavy-work queue's last recent tick, and the two
+switches; a status is fresh for 30 s (`FRESH_FOR`), and is kept in the server's memory rather than
+on the volume, so a restart reads "not heard from yet" until its first look. Three things differ
+from the text above. **The pin replaces the pair secret on each request**: every pinned request is
+mutual TLS against the certificate the other side paired with, which proves the key that the
+secret would only have repeated, and a machine holding every record and the secret but not the key
+is refused (`tests/server/pair.rs`). **"Stepped back" is not in the status**: a stepped-back
+server serves only the take-over page and starts no machine port, so its peers read "not heard
+from since". **Forget tells the other machine** (`FORGET_PATH`) when this one has its address, and
+forgets here first whatever the notice meets; when it has no address, the other machine finds out
+at its next look, when its certificate is refused by the machine it pinned, and forgets this one
+then. Either way the side that was forgotten says so on its Fleet page until dismissed. The machine
+port admits connections through a doorstep of its own (`MACHINE_ROOM`, `src/knock.rs`), and a
+connection leaves it by finishing its handshake with a certificate a peer paired with.
+
 ### A job, end to end
 
 1. **Ask.** `skein-job run --on mini-01 -- <argv>` files its request in the box's drop-box as

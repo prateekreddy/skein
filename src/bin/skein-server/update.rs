@@ -22,8 +22,8 @@ pub(super) async fn api_update() -> Json<serde_json::Value> {
         // the read token may answer it. Where the token came from travels with the answer, because
         // the sentence for a refused one names where to replace it, and that differs by source.
         let (source, token) = match skein::update::slug_of(&skein::fleet::skein_source_url()) {
-            Ok(slug) => skein::prq::credential_for_repo(&slug, skein::prq::Need::Read),
-            Err(_) => (skein::prq::GhToken::None, None),
+            Ok(slug) => skein::gitgate::credential_for_repo(&slug, skein::gitgate::Need::Read),
+            Err(_) => (skein::gitgate::GhToken::None, None),
         };
         (
             skein::update::available(token),

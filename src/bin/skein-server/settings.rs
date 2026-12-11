@@ -427,7 +427,7 @@ mod tests {
     fn browser_store_limits_that_do_not_fit_are_refused_and_nothing_is_saved() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1357");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let post = |body: serde_json::Value| {
             tokio::runtime::Builder::new_current_thread()
@@ -487,7 +487,7 @@ mod tests {
     fn holds_off_is_refused_while_a_repo_is_held_and_saved_once_none_is() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1739");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let post = |body: serde_json::Value| {
             tokio::runtime::Builder::new_current_thread()
@@ -564,9 +564,9 @@ mod tests {
     fn a_tracking_choice_that_is_no_connection_id_is_refused_and_an_empty_one_still_clears() {
         let _env = super::env_lock();
         let home = super::scratch_dir("538");
-        // The review routes' `EnvPins`, which restores from `Drop`: this binary cannot reach the
+        // The server's own `EnvPins`, which restores from `Drop`: this binary cannot reach the
         // library's, for the reason its doc gives, and a third copy is how copies drift.
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home);
         let file = home.join("boxes/probe-a/tracking");
 
@@ -644,6 +644,70 @@ mod tests {
             Some(""),
             "an empty choice did not record \"this box claims no work\""
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **Claude Code's telemetry plugin is a fleet setting the page can turn on and off: `GET
+    /// /api/settings` carries it, off on a fresh install, and a save of it alone is what the box
+    /// launcher then reads, with every other setting left as it was** (SKEIN-1784).
+    ///
+    /// What would make it fail: `Config::anthropic_telemetry` kept out of what the route serves or
+    /// stores (`#[serde(skip)]`, or `skip_serializing`, which drops it from the merged write), or a
+    /// save that resets the fields it was not sent.
+    #[test]
+    fn the_telemetry_plugin_is_turned_on_and_off_through_the_settings_route() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1784");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime for this test's body");
+        let post = |body: serde_json::Value| {
+            rt.block_on(async {
+                let response = api_set_settings(Json(body)).await;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8_lossy(&body).to_string())
+            })
+        };
+        let shown = rt.block_on(api_settings()).0;
+        assert_eq!(
+            shown["anthropic_telemetry"],
+            serde_json::json!(false),
+            "a fresh install's settings do not say the plugin is off: {shown}"
+        );
+        skein::config::update_config(|c| {
+            c.box_disk_max = "12g".into();
+            Ok::<_, String>(())
+        })
+        .unwrap();
+        for on in [true, false] {
+            let (status, body) = post(serde_json::json!({ "anthropic_telemetry": on }));
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                answer["anthropic_telemetry"],
+                serde_json::json!(on),
+                "{body}"
+            );
+            assert_eq!(
+                skein::config::telemetry_plugin_allowed(),
+                on,
+                "the launcher's question does not read what was saved"
+            );
+            assert_eq!(
+                rt.block_on(api_settings()).0["anthropic_telemetry"],
+                serde_json::json!(on)
+            );
+            assert_eq!(
+                skein::config::load_config().box_disk_max,
+                "12g",
+                "saving the switch reset a setting it was not sent"
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

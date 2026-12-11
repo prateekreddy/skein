@@ -24,8 +24,8 @@ now reads as decided, as recommended.
    shows no headline. Recommended: drop, with the headline.
 5. **"Save every box's work to the host"** (`src/web/app/shell.html:380`, SKEIN-680). It reads as a backup,
    and "Save to this Mac" (SKEIN-1658) now does it per box. Recommended: drop.
-6. **Cleaning from the cockpit**: a box's caches (`src/web/app/settings.js:1386`), a repo's old
-   download cache (`src/web/app/settings.js:559`), unused shared browsers (`src/web/app/panels.js:61`).
+6. **Cleaning from the cockpit**: a box's caches (`src/web/app/settings.js:1387`), a repo's old
+   download cache (`src/web/app/settings.js:560`), unused shared browsers (`src/web/app/panels.js:61`).
    Area E has the agent clean. Recommended: drop the buttons; a box over its share is told and
    decides.
 7. **Settings → Diagnostics** (`src/web/app/panels.js:1325`), including its row of containers no box owns.
@@ -48,7 +48,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Old control (where) | Routes | | `/next` or reason |
 |---|---|---|---|
 | Board, ranking, repo groups, collapse (`src/web/app/board.js:569`, `src/web/app/board.js:194`) | `/api/boxes`, `/api/events` | a | `rail.js` |
-| Per-group "new box" (`src/web/app/board.js:208`) | `/api/boxes/:n/create` | a | repo page New box (`src/web/next/repo.js:390`) |
+| Per-group "new box" (`src/web/app/board.js:208`) | `/api/boxes/:n/create` | a | repo page New box (`src/web/next/repo.js:608`) |
 | Filter box (`src/web/app/shell.html:21`, `src/web/app/board.js:774`) | | a | rail filter, `/` key |
 | `foreign:`/`managed:` filter, foreign sandboxes (`src/web/app/board.js:141`) | `/api/machine/sandboxes` | c | B, G0-1 |
 | Row badges: VM, scope, disk chip, age (`src/web/app/board.js:404`) | | a | rail dot and Fleet page (`fleet.js`) |
@@ -57,8 +57,8 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Per-box Continue, the proceed chip (`src/web/app/board.js:267`) | `/:n/resume` | c | A6 (SKEIN-1582 cut the batch) |
 | Decisions strip (`src/web/app/board.js:711`) | `/api/queue` | a | Inbox (`inbox.js`) |
 | Gauges, click for load (`src/web/app/shell.html:41`, `src/web/app/boot.js:1352`) | `/api/fleet/resources` | a | rail gauges (`src/web/next/rail.js:108`) |
-| Hover card of a box's resources (`src/web/app/settings.js:1179`) | `/api/fleet/load` | a | Fleet page; B folds it there |
-| Live pip, reconnect (`src/web/app/shell.html:38`, `src/web/app/boot.js:572`) | `/api/events` | a | `src/web/next/boot.js:68` |
+| Hover card of a box's resources (`src/web/app/settings.js:1180`) | `/api/fleet/load` | a | Fleet page; B folds it there |
+| Live pip, reconnect (`src/web/app/shell.html:38`, `src/web/app/boot.js:572`) | `/api/events` | a | `src/web/next/boot.js:73` |
 | Command palette (`src/web/app/panels.js:336`) | | a | `palette.js`; its voice, mailbox, review and diff entries go with those |
 | Keys j/k, ↵, `]`, `d`, `l`, ⌘F (`src/web/app/boot.js:1`) | | b | ⌘N new box and a shortcuts list (B9); `d` goes with Diff |
 | Key hints footer (`src/web/app/shell.html:44`) | | a | Inbox key line (`shell.html` of `/next`) |
@@ -73,7 +73,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Warning rows and their dismiss menu (`src/web/app/boot.js:391`, `src/web/app/boot.js:629`) | `/api/health` | c | B7; checks are Inbox rows (SKEIN-1591) |
 | Login-expired row, its login terminal (`src/web/app/boot.js:754`, `src/web/app/boot.js:1249`) | `/api/login/:rt/terminal` | b | A8; the Inbox's login check needs the button |
 | Toasts, refusal text (`src/web/app/box.js:111`, `src/web/app/boot.js:1295`) | | a | `notice.js` |
-| First-run checklist, launch gate (`src/web/app/settings.js:1081`, `src/web/app/settings.js:1139`) | | b | SKEIN-1597 and the first-run lanes in flight |
+| First-run checklist, launch gate (`src/web/app/settings.js:1082`, `src/web/app/settings.js:1140`) | | b | SKEIN-1597 and the first-run lanes in flight |
 
 ### A box
 
@@ -88,12 +88,12 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Transcript (`src/web/app/box.js:304`) | `/:n/transcript` | a | `box-transcript.js` |
 | Transcript search (`src/web/app/box.js:368`) | `/:n/transcript/search` | a | `box-transcript.js`, `cockpit/src/txfind.mjs` (SKEIN-1722) |
 | Attachments: paste, drop, button (`src/web/app/boot.js:81`, `src/web/app/board.js:1392`) | `/:n/upload` | b | B "attachments stay" |
-| Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:348`) |
+| Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:558`) |
 | Stop (`src/web/app/box.js:18`) | `/:n/stop` | a | `src/web/next/box-settings.js:214` |
 | Destroy (`src/web/app/box.js:45`) | `/:n/unpushed`, `/:n/destroy` | a | typed name (`src/web/next/box-settings.js:187`) |
-| Box settings: commit as, disk, tracking, developer box (`src/web/app/settings.js:1284`) | `/:n/settings` and writes | a | `box-settings.js` |
-| "Wire up" the tracker (`src/web/app/settings.js:1332`) | `/:n/sync` | b | I1 [U]: whether `/next`'s tracking write also mints |
-| Clean a box (`src/web/app/settings.js:1386`) | `/:n/clean` | d | Q6 |
+| Box settings: commit as, disk, tracking, developer box (`src/web/app/settings.js:1285`) | `/:n/settings` and writes | a | `box-settings.js` |
+| "Wire up" the tracker (`src/web/app/settings.js:1333`) | `/:n/sync` | b | I1 [U]: whether `/next`'s tracking write also mints |
+| Clean a box (`src/web/app/settings.js:1387`) | `/:n/clean` | d | Q6 |
 | "Update rules" (`src/web/app/board.js:1397`) | `/:n/sync/refresh` | c | B |
 | Disk ask on the row (`src/web/app/board.js:749`) | `/:n/disk-ask` | a | Inbox |
 
@@ -114,26 +114,26 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 
 | Old pane or field (where) | Routes | | `/next` or reason |
 |---|---|---|---|
-| Repos: list, base branch, kinds, remove (`src/web/app/settings.js:702`, `src/web/app/settings.js:573`, `src/web/app/settings.js:838`) | `/api/repos*` | a | `repo.js` |
-| Repos: tracker connection, Plane project (`src/web/app/settings.js:702`) | `/api/repos/:id/settings` | b | I1; the repo page has no tracker row |
+| Repos: list, base branch, kinds, remove (`src/web/app/settings.js:703`, `src/web/app/settings.js:574`, `src/web/app/settings.js:839`) | `/api/repos*` | a | `repo.js` |
+| Repos: tracker connection, Plane project (`src/web/app/settings.js:703`) | `/api/repos/:id/settings` | b | I1; the repo page has no tracker row |
 | Repos: review-queue switch | | c | A1 |
-| Repos: token row, share warning (`src/web/app/settings.js:478`, `src/web/app/settings.js:808`) | `repo-token`, `repo-share` | a | identities (D) |
-| Repos: old download cache (`src/web/app/settings.js:619`) | `/api/repos/:id/cache` | d | Q6 |
-| Add repo dialog (`src/web/app/settings.js:1495`) | `/api/repos` | a | `repo-add.js` |
+| Repos: token row, share warning (`src/web/app/settings.js:479`, `src/web/app/settings.js:809`) | `repo-token`, `repo-share` | a | identities (D) |
+| Repos: old download cache (`src/web/app/settings.js:620`) | `/api/repos/:id/cache` | d | Q6 |
+| Add repo dialog (`src/web/app/settings.js:1496`) | `/api/repos` | a | `repo-add.js` |
 | Add repo: token, tracker, review fields (`src/web/app/shell.html:200`-`src/web/app/shell.html:262`) | | c | A1 "no questions at add time" |
-| New box dialog: agent, tracker, commit name (`src/web/app/settings.js:1063`) | `/api/runtimes` | c | A2 drop; A5 names |
+| New box dialog: agent, tracker, commit name (`src/web/app/settings.js:1064`) | `/api/runtimes` | c | A2 drop; A5 names |
 | GitHub: tokens, App id, probe (`src/web/app/panels.js:913`-`src/web/app/panels.js:1210`) | `git-credentials`, `git-probe` | a | `identities.js` |
 | GitHub: read-only token (`src/web/app/panels.js:1041`) | `git-read-token` | a | `identities.js`, its "Read-only token" section (`idnReadToken`, SKEIN-1728) |
-| Fleet: sandbox size, resize lines (`src/web/app/settings.js:1769`, `src/web/app/settings.js:1015`) | `/api/fleet/plan` | b | H2 keeps resize; it is host lines |
-| Fleet: ceilings and apply (`src/web/app/settings.js:930`) | `/api/fleet/limits` | d | Q3 |
-| Fleet: save every box (`src/web/app/settings.js:957`) | `/api/fleet/save` | d | Q5 |
+| Fleet: sandbox size, resize lines (`src/web/app/settings.js:1770`, `src/web/app/settings.js:1016`) | `/api/fleet/plan` | b | H2 keeps resize; it is host lines |
+| Fleet: ceilings and apply (`src/web/app/settings.js:931`) | `/api/fleet/limits` | d | Q3 |
+| Fleet: save every box (`src/web/app/settings.js:958`) | `/api/fleet/save` | d | Q5 |
 | Usage (`src/web/app/settings.js:1`) | `/api/usage` | a | `cost.js` |
 | Boxes: default agent | `/api/settings` | c | A7 |
 | Boxes: git name and email default | `/api/settings` | c | D, each identity carries its own |
 | Boxes: module notes and their model | `/api/settings` | c | I7, D5 |
 | Boxes: disk, days, browser budget, plugin switch | `/api/settings` | d | Q3 |
 | Boxes: AI enrichment | `/api/settings` | d | Q4 |
-| Tracking: connections, add, token, remove (`src/web/app/settings.js:223`-`src/web/app/settings.js:336`) | `/api/sync/connections*` | b | I1 |
+| Tracking: connections, add, token, remove (`src/web/app/settings.js:224`-`src/web/app/settings.js:337`) | `/api/sync/connections*` | b | I1 |
 | Update: check, start, log, restart, cancel (`src/web/app/boot.js:819`-`src/web/app/boot.js:1208`) | `/api/update*` | a | `update.js`, `cockpit/src/update.mjs` (SKEIN-1724) |
 | Versions: rollout, clean (`src/web/app/boot.js:1083`) | `/api/fleet/versions*` | a | `update.js` (SKEIN-1724); A9 "one control" |
 | Diagnostics (`src/web/app/panels.js:1325`) | `/api/health` | d | Q7 |
@@ -146,7 +146,7 @@ Not on the old page but on `/next` already: the Inbox's permission prompts, rule
 ## 2. Swap mechanics
 
 **What serves what today.** `src/cockpit.rs:37`, `src/cockpit.rs:44`, `src/cockpit.rs:51` embed `index.html`, `v2.html` and
-`next.html`. `src/bin/skein-server/main.rs:482`-`src/bin/skein-server/main.rs:486` route `/`, `/v2`, `/next`, repeated at
+`next.html`. `src/bin/skein-server/main.rs:481`-`src/bin/skein-server/main.rs:485` route `/`, `/v2`, `/next`, repeated at
 `src/bin/skein-server/fenced.rs:13`-`src/bin/skein-server/fenced.rs:15`; `src/bin/skein-server/door.rs:19` opens all three to
 an unauthenticated visitor and `src/bin/skein-server/door.rs:115`-`src/bin/skein-server/door.rs:132` serve them. `cockpit/build.mjs:143` builds three
 outputs and `--check` is a gate.
@@ -154,16 +154,16 @@ outputs and `--check` is a gate.
 **What the gates will say.** Three tests make the swap more than a route change:
 
 - `every_method_this_router_registers_has_a_caller_or_a_declared_reason`
-  (`src/bin/skein-server/main.rs:1711`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1591`). Every route
+  (`src/bin/skein-server/main.rs:1777`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1657`). Every route
   only the old page calls loses its caller at the swap. The (c) and (d) rows above name them.
 - The bundle stays scanned, so a `cockpit/src` module only the old page uses keeps its routes
   looking called. By the exports each page names, these are old-page only: `announce`, `away`,
   `decisions`, `dismiss`, `filter`, `fleetsize`, `held`, `jobs`, `saved`, `sizes`, `waiting`;
   `density` and `tone` are `/v2` only. Each goes with its tests in `cockpit/test/` [U, per
   export].
-- `tests/queue_field_readers.rs:66` requires every queue field to be read by `index.html` or the
-  bundle. Repointed at `next.html`, fields only the old page read (PR rows, the screen badge's)
-  fail until they are removed from the payload [U, run it].
+- `tests/queue_field_readers.rs` required every PR-queue field to be read by `index.html` or the
+  bundle. It was deleted with the queue's server half (step 18, SKEIN-1735), whose payload it
+  censused.
 
 **Other readers of the old page**, each repointed or deleted with its feature: SKEIN-1731
 repointed the Rust tests that read the page as text (`src/cockpit.rs`, `src/answer.rs`,
@@ -185,8 +185,8 @@ SKEIN-1712 and SKEIN-1717 made every pointer name a /next place, and the pointer
 swap rewrites them as "at `53e4d198`" or drops them [U: how `tools/prose-check.py` treats a
 citation to a deleted file].
 
-**Browser and node suites.** `tests/browser_suites.rs:79` and `tests/browser_suites.rs:131` list them, and
-`tests/browser_suites.rs:840` requires every suite in `tests/ui/` to be in one list.
+**Browser and node suites.** `NODE_SUITES` and `BROWSER_SUITES` in `tests/browser_suites.rs` list them, and
+`tests/browser_suites.rs:839` requires every suite in `tests/ui/` to be in one list.
 
 | Fate | Suites |
 |---|---|
@@ -216,7 +216,7 @@ lane merges them rather than keeping two.
    with the line "cut with the old page, SKEIN-<item>"; nothing server-side is deleted here, so
    the commit stays reviewable.
 5. *Server cuts*, parallel after the swap: each deletes its routes, handlers, modules and tests,
-   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1799`) fails on a `declared`
+   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1859`) fails on a `declared`
    line whose route is gone, so a cut cannot leave one behind.
 
 `src/web/next/` keeps its name; renaming it would touch every citation of it for nothing.
@@ -284,8 +284,9 @@ lanes (`rebuild/firstrun`, `rebuild/firstrun2`), which `onboarding.mjs` needs.
 
 17. **The away digest's server half goes**: `/api/away*`, `tests/away_digest.rs` [U: its module].
 18. **The PR review queue's server half goes**: `/api/review*`, `/api/repos/:id/review*`,
-    set-aside, `src/prq/`, `tests/review_queue.rs`, the queue's `PullRequest` rows
-    (`src/queue.rs:66`).
+    set-aside, `src/prq/`, `tests/review_queue.rs`, the queue's pull-request rows. Done ahead of
+    the swap in SKEIN-1735: the old page's review pane asks routes that are gone until step 4
+    deletes it, and the route gate's `CUT_AHEAD_OF_THE_OLD_PAGE` names them.
 19. **Session and Diff go**: `/:n/session`, `/:n/narrate`, `/:n/diff`; `diff::box_unpushed`
     stays (guide §1.7).
 20. **Per-box resume and "Update rules" go**: `/:n/resume`, `/:n/sync/refresh`.
@@ -303,7 +304,7 @@ Items 17 to 23 do not share files except `main.rs`'s two lists.
 What I checked after writing, and corrected:
 
 - The first draft put the old page's restart in `/next`'s box view. `src/web/next/box*.js`
-  posts no `/restart`; only `src/web/next/repo.js:348` does. Moved to (b), item 1.
+  posts no `/restart`; only `src/web/next/repo.js:558` does. Moved to (b), item 1.
 - I had disk asks among the old-only routes. `/:n/disk-ask` is in the bundle
   (`cockpit/src/inbox.mjs`), which stays scanned. Moved to (a).
 - I had the `/sync` wiring as called by `/next`, from a hit in the bundle. The hit is a comment

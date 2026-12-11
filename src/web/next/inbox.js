@@ -207,11 +207,25 @@ function renderInboxDetail(item) {
   ibDetail.dataset.item = item.key;
 }
 // Only when it changed, so a redraw that says the same thing leaves the hover and focus alone.
+// An age is not a change: every read of the queue stamps its own arrival into each age (agedSpan),
+// so a redraw compared whole replaced every row on every read, losing focus and a menu, and setting
+// each age back to what that read said. Where only the ages differ, the drawn spans take the new
+// stamps in place and the tick says them.
 const ibDrawn = new WeakMap();
+const IB_AGED = /<span class="[^"]*" data-age-secs="([^"]*)" data-age-at="([^"]*)">[^<]*<\/span>/g;
 function ibPut(el, html) {
-  if (ibDrawn.get(el) === html) return;
+  const key = html.replace(IB_AGED, "<age>");
+  if (ibDrawn.get(el) === key) {
+    const stamps = [...html.matchAll(IB_AGED)];
+    const drawn = el.querySelectorAll("[data-age-at]");
+    if (drawn.length === stamps.length) {
+      drawn.forEach((d, i) => { d.dataset.ageSecs = stamps[i][1]; d.dataset.ageAt = stamps[i][2]; });
+      tickAges();
+      return;
+    }
+  }
   el.innerHTML = html;
-  ibDrawn.set(el, html);
+  ibDrawn.set(el, key);
 }
 const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
 

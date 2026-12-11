@@ -2,35 +2,23 @@
 //!
 //! # Why one list
 //!
-//! A pull request awaiting your review and a box awaiting your answer are the same thing to the
-//! person looking at them — work that stopped and is waiting on them. They are two lists today only
-//! because they were built separately, and merging them in a template would leave **two orderings
-//! that disagree**: whichever list you looked at first would decide what seemed most urgent.
-//!
-//! So the merge is here, server-side, and there is one comparator.
+//! A box awaiting your answer, a failing check and a box's request are the same thing to the person
+//! looking at them — work that stopped and is waiting on them. Merging separate lists in a template
+//! would leave **orderings that disagree**: whichever list you looked at first would decide what
+//! seemed most urgent. So the merge is here, server-side, and there is one comparator.
 //!
 //! # The rule: rank by what a row is waiting for, never by which subsystem produced it
 //!
-//! Easy to say and easy to get wrong, and there is a concrete trap in this exact merge. A box's
-//! turn-state `waiting` means **waiting on you** — the agent asked something and stopped. A pull
-//! request's [`crate::prq::Lane::Waiting`] means **waiting on everyone else** — you have already
-//! reviewed it and it moves without you. The same word, opposite meanings, and a merge that mapped
-//! them onto each other because they matched would put the thing you have finished with above the
-//! thing that is asking you a question.
-//!
-//! [`Need`] is the ladder both are mapped onto, with the argument for each mapping written at the
-//! arm rather than implied by a number.
+//! [`Need`] is the ladder every source is mapped onto, with the argument for each mapping written
+//! at the arm rather than implied by a number.
 //!
 //! # Not on the board's tick
 //!
 //! `signal.rs` declares what a board tick spends and `tests/board_cost.rs` measures it. This is a
-//! surface function, asked when a surface renders, and the pull-request half comes from
-//! [`crate::prq::queue`]'s own 60-second cache — so a queue asked every two seconds still reaches
-//! GitHub once a minute per repo, and asking it never adds a fork to the tick. That is why it lives
-//! beside `load_views` rather than inside it.
+//! surface function, asked when a surface renders, so asking it never adds a fork to the tick.
+//! That is why it lives beside `load_views` rather than inside it.
 
 use crate::board::BoxView;
-use crate::prq::{Lane, Pr};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -39,8 +27,7 @@ use std::time::{Duration, Instant};
 /// What a row is waiting for, which is the only thing its position depends on.
 ///
 /// Ordered: lower needs you sooner. The numbers are the box tiers `board::load_views` already sorts
-/// by, so a board and a queue cannot disagree about a box — and the pull-request mappings are
-/// arguments rather than coincidences.
+/// by, so a board and a queue cannot disagree about a box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Need {
@@ -63,7 +50,6 @@ pub enum Need {
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     Box,
-    PullRequest,
     /// A failing health check.
     ///
     /// In the **same** queue rather than a panel of its own, because a fleet whose substrate will
@@ -101,11 +87,11 @@ pub struct Row {
     ///
     /// Grouping by it is not decoration: at two repos it is, at eight it *is* the board.
     pub repo: String,
-    /// A box's name, or `#<number>` for a pull request.
+    /// The box's name, or the failing check's.
     pub name: String,
     /// One line saying what it is.
     pub headline: String,
-    /// The state word a surface renders — a box's, or a lane.
+    /// The state word a surface renders — a box's, or the request's.
     pub state: String,
     /// How long it has been in this state, in seconds, when that is knowable.
     ///
@@ -245,25 +231,6 @@ fn need_of_box(view: &BoxView) -> Need {
     }
 }
 
-/// A pull request's rank, argued rather than matched.
-fn need_of_pr(pr: &Pr) -> Need {
-    match pr.lane {
-        // Your review is wanted and you have not given one on this head. Work that stopped, waiting
-        // on you — the same thing a box asking a question is, which is the whole premise of one list.
-        Lane::NeedsYou => Need::You,
-        // **Not `YourAttention`, despite the name.** You have decided; it moves without you now.
-        // A box's `waiting` means waiting *on you* and a PR's means waiting on everyone else, and
-        // mapping them together because they share a word would put what you have finished with
-        // above what is asking you a question.
-        Lane::Waiting => Need::Machine,
-        // Not ready for review — a draft, failing checks, a conflict. Its author is still moving;
-        // machine-quiet, like Waiting, because nothing here waits on you.
-        Lane::NotReady => Need::Machine,
-        // You set it aside for a reason skein cannot know. Still there, deliberately quiet.
-        Lane::Archived => Need::Gone,
-    }
-}
-
 /// Everything waiting on you, most urgent first.
 ///
 /// The comparator is `(need, how long it has waited, name)` and nothing else. Source is not in it,
@@ -327,43 +294,6 @@ pub fn who_needs_you() -> Vec<Row> {
     rows.extend(disk_decisions(disks, &repo_of));
     rows.extend(permission_decisions(prompts, &repo_of));
     rows.extend(rule_decisions(rule_asks, &repo_of));
-
-    for repo in crate::repos::load_repos() {
-        if !repo.review_queue {
-            continue;
-        }
-        // `false`: the cached queue, on its own 60-second cadence. Forcing here would put a GitHub
-        // round trip on whatever cadence a surface happens to render at.
-        let Ok(queue) = crate::prq::queue(&repo, false) else {
-            continue;
-        };
-        rows.extend(queue.prs.into_iter().map(|pr| {
-            Row {
-                source: Source::PullRequest,
-                need: need_of_pr(&pr),
-                repo: repo.id.clone(),
-                name: format!("#{}", pr.number),
-                headline: pr.title.clone(),
-                state: match pr.lane {
-                    Lane::NeedsYou => "needs-review",
-                    Lane::Waiting => "reviewed",
-                    Lane::NotReady => "not-ready",
-                    Lane::Archived => "set-aside",
-                }
-                .to_string(),
-                waiting_secs: seconds_since(&pr.updated_at),
-                url: pr.url.clone(),
-                fix: String::new(),
-                blocked: String::new(),
-                disk: None,
-                permission: None,
-                rule: None,
-                why: String::new(),
-                id: String::new(),
-                asked: String::new(),
-            }
-        }));
-    }
 
     rows.sort_by(|a, b| {
         a.need
@@ -738,37 +668,6 @@ mod tests {
         }
     }
 
-    fn pull(number: u64, lane: Lane, secs: Option<i64>) -> Row {
-        Row {
-            source: Source::PullRequest,
-            need: need_of_pr(&Pr {
-                title: String::new(),
-                author: String::new(),
-                head_ref: String::new(),
-                base_ref: String::new(),
-                checks: String::new(),
-                my_review: String::new(),
-                reasons: Vec::new(),
-                lane,
-                ..crate::prq::blank_pr(number, "")
-            }),
-            repo: "r".into(),
-            name: format!("#{number}"),
-            headline: String::new(),
-            state: String::new(),
-            waiting_secs: secs,
-            url: String::new(),
-            fix: String::new(),
-            blocked: String::new(),
-            disk: None,
-            permission: None,
-            rule: None,
-            why: String::new(),
-            id: String::new(),
-            asked: String::new(),
-        }
-    }
-
     fn ordered(mut rows: Vec<Row>) -> Vec<String> {
         rows.sort_by(|a, b| {
             a.need
@@ -779,60 +678,15 @@ mod tests {
         rows.into_iter().map(|r| r.name).collect()
     }
 
-    /// **The trap this module exists for.** A box's `waiting` waits on you; a pull request's
-    /// `Waiting` waits on everyone else. Mapping them together because they share a word would put
-    /// the thing you have finished with above the thing that is asking you a question.
-    #[test]
-    fn a_pull_request_you_have_reviewed_does_not_outrank_a_box_asking_you_something() {
-        assert_eq!(
-            need_of_pr(&pull(1, Lane::Waiting, None).clone_pr()),
-            Need::Machine
-        );
-        let rows = ordered(vec![
-            pull(7, Lane::Waiting, Some(9_999)),
-            boxed("asking", 0, Some(1)),
-            boxed("also-waiting", 1, Some(1)),
-        ]);
-        assert_eq!(
-            rows,
-            vec!["asking", "also-waiting", "#7"],
-            "a reviewed pull request outranked a box that stopped to ask a question"
-        );
-    }
-
-    /// A review you owe and a box that stopped to ask are the same need, and sort together.
-    ///
-    /// This is the premise of one list: if they did not, the merge would be decoration over two
-    /// queues that still disagree.
-    #[test]
-    fn a_review_you_owe_ranks_with_a_box_that_needs_an_answer() {
-        assert_eq!(
-            need_of_pr(&pull(1, Lane::NeedsYou, None).clone_pr()),
-            Need::You
-        );
-        // Equal need, so the tie-break decides — and it is how long each has waited, not which half
-        // of skein produced it.
-        let rows = ordered(vec![
-            boxed("newer-box", 0, Some(60)),
-            pull(3, Lane::NeedsYou, Some(86_400)),
-            boxed("older-box", 0, Some(3_600)),
-        ]);
-        assert_eq!(
-            rows,
-            vec!["#3", "older-box", "newer-box"],
-            "the longest-waiting thing was not first"
-        );
-    }
-
     /// An unknown age does not shout. It is the absence of evidence, not evidence of urgency.
     #[test]
     fn a_row_with_no_known_age_sorts_last_within_its_rank() {
         let rows = ordered(vec![
             boxed("unknown", 0, None),
             boxed("recent", 0, Some(5)),
-            pull(9, Lane::NeedsYou, Some(500)),
+            boxed("older", 0, Some(500)),
         ]);
-        assert_eq!(rows, vec!["#9", "recent", "unknown"]);
+        assert_eq!(rows, vec!["older", "recent", "unknown"]);
     }
 
     /// **"Nothing needs you" is a state, not an empty list.**
@@ -1379,26 +1233,5 @@ mod tests {
         done.proposal.state = "accepted".into();
         done.decided = "2026-12-10T12:05:00Z".into();
         assert!(rule_decisions(vec![done], &repo_of).is_empty());
-    }
-
-    impl Row {
-        /// The `Pr` a test row stands for, so the mapping can be asserted directly.
-        fn clone_pr(&self) -> Pr {
-            Pr {
-                title: String::new(),
-                author: String::new(),
-                head_ref: String::new(),
-                base_ref: String::new(),
-                checks: String::new(),
-                my_review: String::new(),
-                reasons: Vec::new(),
-                lane: match self.need {
-                    Need::You => Lane::NeedsYou,
-                    Need::Gone => Lane::Archived,
-                    _ => Lane::Waiting,
-                },
-                ..crate::prq::blank_pr(0, "")
-            }
-        }
     }
 }

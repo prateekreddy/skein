@@ -1,7 +1,8 @@
 // Settings → Fleet at /next (SKEIN-1729): what this sandbox has, what the next one is made with and
 // the host line that makes it, and the settings every box shares, which the owner kept (the swap's
 // Q3, 2026-12-11): per-box memory ceilings and applying them to running boxes, the default disk
-// share, the two day counts, the browser store budget, and skein in every agent's session.
+// share, the two day counts, the browser store budget, skein in every agent's session, and Claude
+// Code's telemetry plugin, which is a fleet setting with nowhere else to be turned on (SKEIN-1784).
 //
 // Leaf functions only, like every module here. The page part (`src/web/next/fleetset.js`) asks the
 // routes and draws; what each row says, what saving one sends and what is said after is here.
@@ -10,6 +11,23 @@
 // `POST /api/settings`, which merges what it is sent onto what is stored. So a row's save sends its
 // own key and nothing else (CONTRIBUTING rule 4): a field this page does not draw is never sent
 // back, and two tabs saving two fields do not undo each other.
+
+// Claude Code's built-in telemetry plugin in every box (`Config::anthropic_telemetry`, SKEIN-1784).
+// The launcher reads it at each box start as `SKEIN_BOX_TELEMETRY` and writes it into the box's own
+// `~/.claude/settings.json`; a running box keeps what it was born with, and the board's cover check
+// names this setting as its Restart's reason (`BOX_RESTART_REASONS.telemetry`, boxview.mjs). Off,
+// `"telemetry@builtin": false` is added only where the box's file names no value for it, and on,
+// only skein's `false` is taken out, so a value somebody wrote there stays (`box-session.sh`).
+export const FLEETSET_TELEMETRY_ROW = {
+  key: "anthropic_telemetry", group: "agents", kind: "switch", label: "Claude Code's telemetry plugin",
+  when: "From each box's next start. A running box keeps what it started with, and its Restart says why.",
+  hint: "On, Claude Code may load its built-in telemetry plugin, which sends Anthropic the analytics other built-in plugins log. Off, skein turns that plugin off in every box. Either way Claude Code's own usage statistics still go to Anthropic, a box whose own Claude settings turn the plugin on keeps it on, and skein's own per-turn telemetry stays in the repo's store.",
+};
+export const FLEETSET_TELEMETRY_SAVED = "Saved. Each box picks this up at its next start; the ones running now keep what they started with until they are restarted.";
+// The telemetry switch's after-save sentence when it changed, else "".
+export function fleetTelemetrySaid(before, after) {
+  return !!before !== !!after ? FLEETSET_TELEMETRY_SAVED : "";
+}
 
 // The rows, in drawn order, by group. `kind` is "text" | "days" | "switch"; `blank` is what an
 // empty field saves as, where the server's own default is not what blank means.
@@ -97,6 +115,7 @@ export const FLEETSET_ROWS = [
     // The words the owner approved for this switch on SKEIN-1057, as the current page has them.
     hint: "Lets skein hold one command when a box is short of disk, memory or processes, and gives agents skein's own tools: their box's resources and largest processes, asking you a question, and requesting a package or a repo write. Off, agents get neither.",
   },
+  FLEETSET_TELEMETRY_ROW,
 ];
 
 export const FLEETSET_GROUPS = [
@@ -143,6 +162,7 @@ export function fleetSetWrite(key, raw) {
 export const FLEETSET_PLUGIN_SAVED = "Saved. Boxes pick this up at their next session; the ones running now keep what they started with.";
 export function fleetSetSaid(key, before, after) {
   if (key === "box_plugin" && (before !== false) !== (after !== false)) return FLEETSET_PLUGIN_SAVED;
+  if (key === "anthropic_telemetry" && fleetTelemetrySaid(before, after)) return fleetTelemetrySaid(before, after);
   if (before === after) return "Saved. Nothing changed.";
   return "Saved.";
 }
@@ -243,21 +263,95 @@ export function fleetPairRefused(status, text) {
   return `Not paired: ${raw || `the server answered ${status}`}`;
 }
 
-// What Forget on a paired machine's line says before it acts, and after (SKEIN-1767). The cost
+// What Forget on a paired machine's line says before it acts (SKEIN-1767, SKEIN-1777). The cost
 // first: this machine's record and pair secret for it go, and working together again is a new
-// pairing at both machines. Then the other side's half, plainly: nothing is sent to it, so it
-// still lists this machine until this one is forgotten there too (`machine::pair::forget` says why
-// nothing is sent).
+// pairing at both machines. Then the other side's half: it is told when it can be reached, and
+// forgets this one too; when it cannot, the pairing goes here all the same.
 export function fleetForgetLines(peer) {
   const p = peer || {};
   const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
   return {
     ask: `Forget ${name}?`,
     cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new code, at both machines.`,
-    other: `${name} is not told: it still lists this machine until you forget this one in its own Fleet page.`,
+    other: `${name} is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.`,
     go: `Forget ${name}`,
-    done: `Forgot ${name}. It still lists this machine until you forget this one there.`,
   };
+}
+
+// What is said once `DELETE /api/machine/peers/:fleet_id` forgot a machine, from its answer's
+// `told` (`machine::pair::Told`: `{ told, why }`): whether the other machine was told, and when it
+// was not, what happens to its record of this one.
+export function fleetForgetDone(peer, answer) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
+  const t = (answer && answer.told) || {};
+  const why = typeof t.why === "string" && t.why ? t.why.trim().replace(/\.$/, "") : "";
+  switch (t.told) {
+    case "yes": return `Forgot ${name}, and told it: it no longer lists this machine.`;
+    case "already": return `Forgot ${name}. It had already forgotten this machine.`;
+    case "no_address": return `Forgot ${name}. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.`;
+    default: return `Forgot ${name}, but it could not be told${why ? ` (${why})` : ""}. It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.`;
+  }
+}
+
+// The peers answer, `GET /api/machine/peers`: `{ peers, forgotten_by, fresh_for, protocol }`.
+// Anything else reads as no peers and no notes.
+export function fleetPeersOf(answer) {
+  const a = answer && typeof answer === "object" && !Array.isArray(answer) ? answer : {};
+  return {
+    peers: Array.isArray(a.peers) ? a.peers : [],
+    forgottenBy: Array.isArray(a.forgotten_by) ? a.forgotten_by : [],
+    freshFor: Number.isFinite(a.fresh_for) ? a.fresh_for : 30,
+    protocol: Number.isFinite(a.protocol) ? a.protocol : null,
+  };
+}
+
+// How long ago, in the words the row uses: "12 s", "3 min", "2 h".
+function fleetAgo(secs) {
+  if (secs < 60) return `${secs} s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)} min`;
+  return `${Math.floor(secs / 3600)} h`;
+}
+
+// A paired machine's status with its age (SKEIN-1741), from its row's `heard` (`machine::look::Heard`
+// with `ago` worked out by the server): `{ line, why, fresh }`. Seen within `freshFor` seconds, its
+// status: architecture, cores and those free, and its switches. Heard from before but not since,
+// "not heard from since" the time it last was, never "dead": skein cannot tell a sleeping machine
+// from a lost one. A machine on another protocol is said to run a different skein, and its status
+// is not drawn. `why` is why the last look did not reach it, when one did not.
+export function fleetPeerHeard(peer, fmtTime, freshFor = 30, protocol = null) {
+  const p = peer || {};
+  const h = p.heard || {};
+  const s = h.status || null;
+  const name = typeof p.name === "string" && p.name ? p.name : "It";
+  const why = typeof h.missed === "string" ? h.missed : "";
+  const known = typeof p.address === "string" && p.address;
+  if (!Number.isFinite(h.at) || !s) {
+    return {
+      line: known ? "Not heard from yet." : "Not heard from yet: this machine does not know where it is reached, so it is heard from when it asks this one.",
+      why, fresh: false,
+    };
+  }
+  const ago = Number.isFinite(h.ago) ? h.ago : Infinity;
+  if (ago > freshFor || why) {
+    return { line: `Not heard from since ${fmtTime ? fmtTime(h.at) : "its last answer"}.`, why, fresh: false };
+  }
+  if (protocol != null && s.protocol !== protocol) {
+    return { line: `Seen ${fleetAgo(ago)} ago. ${name} runs a different skein from this one, so nothing more is shown of it until both run the same.`, why: "", fresh: true };
+  }
+  const free = Number.isFinite(s.cores_free) ? `, ${s.cores_free} free` : ", free cores not known";
+  const parts = [`Seen ${fleetAgo(ago)} ago`, s.arch || "architecture not said", `${s.cores} cores${free}`,
+    s.takes_jobs ? "takes jobs" : "takes no jobs"];
+  if (s.holds_repos === false) parts.push("holds no repos");
+  return { line: parts.join(" · ") + ".", why: "", fresh: true };
+}
+
+// A machine that forgot this one (SKEIN-1777, `machine::pair::ForgottenBy`), in place of its row.
+export function fleetForgottenByLine(note, fmtDay, fmtTime) {
+  const n = note || {};
+  const name = typeof n.name === "string" && n.name ? n.name : "A machine";
+  const when = Number.isFinite(n.at) && fmtDay && fmtTime ? ` on ${fmtDay(n.at)} at ${fmtTime(n.at)}` : "";
+  return `${name} forgot this machine${when}, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.`;
 }
 
 // What a refused forget says, from the status and body `DELETE /api/machine/peers/:fleet_id`

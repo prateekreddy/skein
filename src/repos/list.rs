@@ -7,7 +7,13 @@ use super::*;
 /// 1s micro-cache over `repos.json`: a single `load_views` pass consults the repo list dozens of
 /// times per box (store_for_box, turn_state, current_task, …) and each SSE tick repeats that
 /// per open browser tab — hundreds of disk reads every 2s on a busy fleet, all returning the same
-/// bytes. Cleared by `save_repos` so a mutation is visible immediately.
+/// bytes. A write puts its own list in it ([`write_repos`]), so a mutation is visible immediately.
+///
+/// **A miss reads the file with this lock held, and a write writes with it held** (SKEIN-1774).
+/// When the write emptied the cache before writing and a miss stored what it read after reading,
+/// a reader between the two, a cockpit's tick, read the old file and cached it for a second, and
+/// a page that read the list once after its own write drew the state from before it. The repo
+/// page's moved repo stayed "moved to" after Bring it back here, in 3 of 7 browser runs.
 pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<Repo>)>> =
     std::sync::Mutex::new(None);
 
@@ -16,8 +22,8 @@ pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<
 pub fn load_repos() -> Vec<Repo> {
     // cfg!(test): unit tests point $SKEIN_HOME at per-test temp dirs and run in parallel — a
     // process-wide cache would leak one test's repo list into the next. Prod (server/CLI) keeps it.
+    let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if !cfg!(test) {
-        let cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, repos)) = cache.as_ref() {
             if at.elapsed() < Duration::from_secs(1) {
                 return repos.clone();
@@ -25,8 +31,7 @@ pub fn load_repos() -> Vec<Repo> {
         }
     }
     let repos = read_repos_uncached();
-    *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((std::time::Instant::now(), repos.clone()));
+    *cache = Some((std::time::Instant::now(), repos.clone()));
     repos
 }
 
@@ -117,16 +122,17 @@ fn repos_lock() -> std::path::PathBuf {
 }
 
 /// Write the repo list with the lock **already held**. Never call this without it.
+///
+/// The micro-cache is held for the write and left holding what was written, so no reader can cache
+/// the file from before it (see [`REPOS_CACHE`]). A write that fails leaves it empty.
 fn write_repos(repos: &[Repo]) -> Result<(), String> {
-    *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None; // mutation → drop the micro-cache
+    let mut cache = REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *cache = None;
     let home = skein_home();
     fs::create_dir_all(&home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
     let bytes = serde_json::to_vec_pretty(repos).map_err(|e| e.to_string())?;
     write_atomic(&repos_json(), &home, &bytes)?;
-    // And again once it is down: a reader between the drop above and the rename (the board's tick
-    // reads this every second) cached the list as it was, and every reader for the next second was
-    // handed the old list — a repo page's change read back as not made.
-    *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *cache = Some((std::time::Instant::now(), repos.to_vec()));
     Ok(())
 }
 
@@ -275,7 +281,6 @@ pub fn set_repo_settings(
     id: &str,
     plane_project: Option<&str>,
     sync_connection: Option<&str>,
-    review_queue: Option<bool>,
 ) -> Result<(Repo, crate::tracking::TokensRetired), String> {
     if let Some(project) = plane_project.map(str::trim) {
         if !project.is_empty() && plane_project_id(project).is_none() {
@@ -312,9 +317,10 @@ pub fn set_repo_settings(
         }
         if let Some(v) = sync_connection {
             repo.sync_connection = v.trim().to_string();
-        }
-        if let Some(v) = review_queue {
-            repo.review_queue = v;
+            // A connection chosen answers the offer a repo moved here kept (`Repo::tracker_gateway`).
+            if !repo.sync_connection.is_empty() {
+                repo.tracker_gateway.clear();
+            }
         }
         Ok(repo.clone())
     })?;
@@ -1077,7 +1083,6 @@ mod tests {
                                 store: String::new(),
                                 plane_project: String::new(),
                                 sync_connection: String::new(),
-                                review_queue: true,
                                 ..Default::default()
                             });
                             Ok(())
@@ -1111,11 +1116,10 @@ mod tests {
             store: dir.join("store").to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
-        assert!(set_repo_settings("web", Some("the backlog one"), None, None).is_err());
+        assert!(set_repo_settings("web", Some("the backlog one"), None).is_err());
         assert_eq!(
             load_repos()[0].plane_project,
             "",
@@ -1124,10 +1128,41 @@ mod tests {
         // The URL is kept verbatim — the uuid is derived, so a board link stays possible.
         let url =
             "https://plane.example.net/acme/projects/1e2a3b4c-5d6e-4f70-8912-abcdefabcdef/issues";
-        set_repo_settings("web", Some(url), None, None).unwrap();
+        set_repo_settings("web", Some(url), None).unwrap();
         assert_eq!(load_repos()[0].plane_project, url);
-        set_repo_settings("web", Some(""), None, None).unwrap();
+        set_repo_settings("web", Some(""), None).unwrap();
         assert_eq!(load_repos()[0].plane_project, "", "empty clears it");
+    }
+
+    /// **Choosing a connection for a repo moved here answers the offer its page made**
+    /// (SKEIN-1751, `Repo::tracker_gateway`): the gateway kept from the machine it left goes once
+    /// a connection is chosen, and stays while the repo is set to none or only its project changes.
+    /// What fails it: [`set_repo_settings`] leaving the gateway behind, so the page goes on
+    /// offering a connection the repo already has, or clearing it on any save.
+    #[test]
+    fn a_connection_chosen_answers_a_moved_repos_offer() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &dir);
+        env.set("SKEIN_LS_CMD", "false");
+        crate::tracking::upsert_connection(Some("ours"), "ours", "https://plane.example", None)
+            .unwrap();
+        save_repos(&[Repo {
+            id: "web".into(),
+            store: dir.join("store").to_string_lossy().into_owned(),
+            tracker_gateway: "https://elsewhere.example".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        set_repo_settings("web", None, Some("")).unwrap();
+        assert_eq!(load_repos()[0].tracker_gateway, "https://elsewhere.example");
+        let (repo, _) = set_repo_settings("web", None, Some("ours")).unwrap();
+        assert_eq!(
+            (repo.sync_connection.as_str(), repo.tracker_gateway.as_str()),
+            ("ours", "")
+        );
+        assert_eq!(load_repos()[0].tracker_gateway, "");
     }
 
     /// **An unreadable `repos.json` is not an empty one, and a write must not turn it into one.**

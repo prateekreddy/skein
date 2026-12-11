@@ -8,7 +8,7 @@
 //! password every three minutes, on a fleet whose owner had already given skein a perfectly good
 //! token for something else.
 //!
-//! So the queue speaks to the API directly, with the credential the user chose. Nothing to install,
+//! So skein speaks to the API directly, with the credential the user chose. Nothing to install,
 //! nothing to authenticate, and one credential doing every job it is capable of.
 //!
 //! **Why curl rather than an HTTP crate.** The reason is the token: curl reads its options from
@@ -227,8 +227,8 @@ fn set_stale_hold(until: u64, because: Because) {
 
 /// Test-only guard: clears the hold on entry AND on drop. A test that engages the hold and then
 /// panics must not leave the rest of the binary refusing to call its fake GitHubs. Every test that
-/// can touch the hold takes one, right after the env lock — `pub(crate)` because the batched
-/// review search's tests in [`crate::prq`] engage the hold too.
+/// can touch the hold takes one, right after the env lock — `pub(crate)` so a test elsewhere in
+/// the crate that engages the hold can take one too.
 #[cfg(test)]
 pub(crate) struct HoldClear;
 #[cfg(test)]
@@ -421,10 +421,10 @@ fn git_config(token: &crate::secret::Secret) -> String {
 /// cannot tell them apart.
 ///
 /// The credential arrives as a [`crate::secret::Secret`] and was one for the whole path that
-/// reached here — `prq::host_token` mints it, and `get_json`, `send_json` and `graphql` carry it.
+/// reached here — `gitgate::credential_for_repo` resolves it, and `get_json` and `send_json` carry it.
 /// It used to be converted to one on the first line of this body instead (SKEIN-519, secrets
 /// Rule 2), which shut the door at the last room rather than the front: everything upstream of
-/// `call` still held the credential as a printable `String`, so a `{token}` anywhere in `prq`
+/// `call` still held the credential as a printable `String`, so a `{token}` anywhere in a caller
 /// or `update` was a leak that compiled.
 fn call(
     method: &str,
@@ -561,9 +561,9 @@ fn call_as(
         // nothing here for curl to be helpful about.
         "--path-as-is".into(),
         // **Reach GitHub DIRECT, so the token skein resolved is the one GitHub sees (SKEIN-548).**
-        // The host acts as the person here — `prq::host_token` resolves an exported `GH_TOKEN`, the
-        // read PAT in Settings, or a stored write PAT, and returns an error rather than falling
-        // through to anything account-wide when none is set. But curl honours `$HTTPS_PROXY`, and
+        // The host acts as the person here — `gitgate::credential_for_repo` resolves a stored
+        // token, an exported `GH_TOKEN`, the read PAT in Settings or the host's `gh` login, and
+        // answers none rather than falling through to anything account-wide. But curl honours `$HTTPS_PROXY`, and
         // the sandbox proxy TERMINATES TLS for the GitHub hosts and replaces the `Authorization`
         // header with the fleet account's (measured: a garbage `Bearer` is 200 through the proxy,
         // 401 direct). Left on the proxy, "reads as you" is a lie — every host call authenticates as
@@ -574,7 +574,7 @@ fn call_as(
         // A direct connection the host's egress policy blocks fails as a transport error, which
         // `crate::health` reports as an unreachable line rather than this silently retrying the
         // proxy. There is no account-path exception: an installation token is not resolved here
-        // ([`crate::prq::host_credential`] excludes the App), so nothing legitimately wants the
+        // ([`crate::gitgate::credential_for_repo`] excludes the App), so nothing legitimately wants the
         // proxy's injected account credential.
         "--noproxy".into(),
         "api.github.com,github.com,raw.githubusercontent.com,gist.github.com,localhost,127.0.0.1,::1"
@@ -972,74 +972,6 @@ pub(crate) fn get_json_within(
     })?)
 }
 
-/// What this repository is called **now**, following a rename.
-///
-/// A repository name is not a stable identifier, and skein stored one as if it were. GitHub's two
-/// APIs then disagree about what to do with a stale one, and skein depends on both: REST answers
-/// `301 Moved Permanently` with the canonical URL in the body, so every REST caller that follows it
-/// keeps working — while **search silently matches nothing**. Measured on a live fleet:
-///
-/// ```text
-/// repo:acme/gadget-demo is:pr is:open review-requested:me  ->  issueCount 0, no errors
-/// repo:acme/thing        is:pr is:open review-requested:me  ->  issueCount 23
-/// ```
-///
-/// Twenty-three pull requests waiting on somebody, an empty queue, HTTP 200 and nothing to say why.
-///
-/// The redirect is read rather than followed with `curl -L`, and deliberately: following it would
-/// paper over the rename, and the caller's job is to record the new name rather than to spend a
-/// redirect on every request for ever. `-L` on the shared `call` would also make every POST follow
-/// one, which is not a thing to switch on for this.
-pub(crate) fn canonical_repo(slug: &str, token: &crate::secret::Secret) -> Result<String, String> {
-    let (status, body) = call(
-        "GET",
-        &format!("{}{}", api_base(), repo_path(slug)),
-        token,
-        None,
-        "application/vnd.github+json",
-        Duration::from_secs(30),
-    )?;
-    let value: serde_json::Value =
-        serde_json::from_str(&body).map_err(|_| complaint(status, &body))?;
-    if let Some(name) = value.get("full_name").and_then(|v| v.as_str()) {
-        return Ok(name.to_string());
-    }
-    // A rename. The body carries `/repositories/<id>`, which is the identifier that does not move —
-    // asking it is how the new name is learned rather than guessed.
-    if let Some(url) = value.get("url").and_then(|v| v.as_str()) {
-        let path = url.rsplit_once("/repositories/").map(|(_, id)| id);
-        if let Some(id) = path.filter(|id| id.chars().all(|c| c.is_ascii_digit())) {
-            // Digits only by the filter above, so the encoder cannot change this one — it is
-            // here so that no `format!` in this crate puts an unencoded value into a GitHub path,
-            // which is the invariant a grep can check and "this one is safe" is not.
-            let moved = get_json(&format!("/repositories/{}", path_segment(id)), token)?;
-            if let Some(name) = moved.get("full_name").and_then(|v| v.as_str()) {
-                return Ok(name.to_string());
-            }
-        }
-    }
-    Err(value
-        .get("message")
-        .and_then(|m| m.as_str())
-        .map(|m| format!("GitHub said {status}: {m}"))
-        .unwrap_or_else(|| complaint(status, &body)))
-}
-
-/// `GET`, as text — for the media types that are not JSON at all, i.e. a diff.
-pub(crate) fn get_text(
-    path: &str,
-    token: &crate::secret::Secret,
-    accept: &str,
-) -> Result<String, String> {
-    let url = format!("{}{path}", api_base());
-    let (status, body) =
-        ask_twice(|| call("GET", &url, token, None, accept, Duration::from_secs(60)))?;
-    match status {
-        200..=299 => Ok(body),
-        _ => Err(complaint(status, &body)),
-    }
-}
-
 /// `POST`/`PUT` with a JSON body.
 pub(crate) fn send_json(
     method: &str,
@@ -1058,217 +990,6 @@ pub(crate) fn send_json(
     )?)
 }
 
-/// One GraphQL query.
-///
-/// GraphQL rather than REST for the review queue, and it is not a preference: a pull request's
-/// reviews, the commit each was left against, and its check rollup are three more REST calls *per
-/// pull request*. One query returns all of it for a hundred PRs. It is also what `gh` did — its
-/// `--json` field names are GraphQL's, which is why the shape this returns needs almost no
-/// translation to be what the queue already parses.
-///
-/// A GraphQL error is a 200 with an `errors` array, so success has to be read from the body rather
-/// than from the status. Reported whole: partial data with the reason discarded is how a queue
-/// silently under-reports, which is the one thing it must not do.
-///
-/// **Nothing that goes out through here is ever sent a second time** (SKEIN-341). This is the half
-/// that carries skein's mutations: `set_thread_resolved` sends `resolve`/`unresolveReviewThread`. A third non-test caller,
-/// `pr_body`, is a QUERY and goes through here anyway — forgoing the retry can cost it one
-/// avoidable failure and can never repeat an act, which is the only direction this wire may err
-/// in. All three, and nothing else: `grep -rn "github::graphql(" src/`. Every shape that would be
-/// worth asking again is *ambiguous* about whether the request was carried out — a dead
-/// connection, an empty 200, a 502 of the edge's own HTML — so each is reported as what it is
-/// instead. A rebase that landed and is sent again meets its own `expectedHeadOid`, which no
-/// longer matches, and the refusal is then written down as the rebase having failed on a branch
-/// that was rebased. The retries live in [`graphql_partial`], which reads.
-pub(crate) fn graphql(
-    query: &str,
-    variables: serde_json::Value,
-    token: &crate::secret::Secret,
-) -> Result<serde_json::Value, String> {
-    let (status, text) = graphql_answer(query, variables, token)?;
-    let value = graphql_value(status, &text)?;
-    if let Some(errors) = value.get("errors").and_then(|e| e.as_array()) {
-        if !errors.is_empty() {
-            let said = error_messages(errors);
-            return Err(match said.is_empty() {
-                true => complaint(status, &text),
-                false => said,
-            });
-        }
-    }
-    value
-        .get("data")
-        .cloned()
-        .ok_or_else(|| complaint(status, &text))
-}
-
-/// One GraphQL query, keeping what DID answer. Returns `(data, errors)`: `data` as GitHub sent it
-/// — a failed alias inside it is `null` — and the top-level `errors` array (empty on a clean
-/// answer), each entry carrying GitHub's `path` back to the alias it is about.
-///
-/// The sibling [`graphql`] fails the whole request on any error, which is right for its callers: a
-/// single-field query with errors has no partial worth keeping. This one exists for the batched
-/// review search, where five aliases travel in one request and four good answers must not be
-/// discarded because the fifth failed — the caller maps each errored alias to its own blind spot
-/// instead. Still `Err` when there is nothing to salvage: transport failures, an unreadable body,
-/// a missing or null `data` — and a rate limit engages the hold exactly as everywhere else.
-///
-/// **A query, so an answer that is not one is asked again once** (SKEIN-271, SKEIN-258) — and
-/// *both* retries live here rather than in the shared [`graphql_answer`] (SKEIN-341). A connection
-/// that died ([`ask_twice`]) and an edge that shrugged ([`edge_shrug`]) are the two ways a request
-/// comes back without GitHub having answered it, and both are ambiguous about whether it was
-/// carried out. That is survivable here and nowhere else: the one non-test caller is the batched
-/// membership search — `one_request`, found with `grep -rn "graphql_partial" src/` — five `search`
-/// aliases that read and write nothing. The sibling [`graphql`] carries the mutations, and asking
-/// one of those again is exactly what must not happen — which the shrug retry did for as long as it
-/// sat in the wire the two share.
-pub(crate) fn graphql_partial(
-    query: &str,
-    variables: serde_json::Value,
-    token: &crate::secret::Secret,
-) -> Result<(serde_json::Value, Vec<serde_json::Value>), String> {
-    // **An empty 200 is not an answer, and it is asked again once** (SKEIN-258).
-    //
-    // GitHub answers a request it gave up on server-side with a 200 and no bytes at all — no
-    // `errors` array, nothing to parse — and the heaviest thing skein sends is exactly the shape
-    // that provokes it: since the searches were batched, one request carries five `search`
-    // connections of up to a hundred nodes each. Reported live from a cold first load, where every
-    // repo sends one at once, and gone by the next refresh. A 5xx of the edge's own HTML is the
-    // same non-answer wearing a different status (SKEIN-266), and [`edge_shrug`] weighs both.
-    //
-    // One retry, not a loop: a second failure of the same shape is a real condition and the caller
-    // must see it. Nothing extra is spent — an answer nobody could read cost the same quota point
-    // whether or not it is asked for again.
-    let (status, text) = ask_twice(|| {
-        let (status, text) = graphql_answer(query, variables.clone(), token)?;
-        match edge_shrug(status, &text) {
-            true => graphql_answer(query, variables.clone(), token),
-            false => Ok((status, text)),
-        }
-    })?;
-    let value = graphql_value(status, &text)?;
-    let errors = value
-        .get("errors")
-        .and_then(|e| e.as_array())
-        .cloned()
-        .unwrap_or_default();
-    match value.get("data") {
-        // `data: null` with errors is GraphQL's whole-request failure, not a partial one.
-        Some(data) if !data.is_null() => Ok((data.clone(), errors)),
-        _ => Err(match error_messages(&errors).as_str() {
-            "" => complaint(status, &text),
-            said => said.to_string(),
-        }),
-    }
-}
-
-/// The GraphQL wire both entry points share: POST, and the rate-limit check — an HTTP 200 whose
-/// errors carry `"type": "RATE_LIMITED"` engages the hold here, so no caller can forget it. The
-/// message text is accepted as a second signal in case the type ever changes spelling.
-///
-/// **It asks once, and it is the entry point that decides whether to ask again** (SKEIN-341). The
-/// retry for an edge shrug used to be right here, where [`graphql`]'s mutations pass through it: a
-/// 502 of the edge's own HTML after `updatePullRequestBranch` had already rebased the branch sent
-/// the rebase a second time. The same rule [`ask_twice`] is written to — a retry belongs at an
-/// entry point that knows whether its request is idempotent, never on the shared wire underneath —
-/// so this one carries no retry at all and [`graphql_partial`] carries both.
-///
-/// The answer comes back UNPARSED for that reason too. Whether the body would parse is half of what
-/// [`edge_shrug`] weighs, so turning an unreadable body into an error down here left the entry
-/// points with nothing to weigh, which is how the retry ended up in the wire in the first place;
-/// [`graphql_value`] is the parse, once the caller has decided. The rate-limit check reads the body
-/// when it parses and lets it go when it does not — a body that is not JSON cannot be carrying an
-/// `errors` array, so nothing is lost by not insisting.
-fn graphql_answer(
-    query: &str,
-    variables: serde_json::Value,
-    token: &crate::secret::Secret,
-) -> Result<(u16, String), String> {
-    let body = serde_json::json!({ "query": query, "variables": variables });
-    let url = format!("{}/graphql", api_base());
-    let (status, text) = call(
-        "POST",
-        &url,
-        token,
-        Some(&body.to_string()),
-        "application/vnd.github+json",
-        Duration::from_secs(30),
-    )?;
-    if let Some(errors) = serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|value| value.get("errors").and_then(|e| e.as_array()).cloned())
-    {
-        let said = error_messages(&errors);
-        let limited = errors.iter().any(|e| {
-            e.get("type")
-                .and_then(|t| t.as_str())
-                .is_some_and(|t| t.eq_ignore_ascii_case("RATE_LIMITED"))
-        }) || said.to_ascii_lowercase().contains("rate limit");
-        if limited {
-            engage_hold(token);
-            return Err(rate_limit_sentence(match said.is_empty() {
-                true => "the GraphQL rate limit is exceeded",
-                false => &said,
-            }));
-        }
-    }
-    Ok((status, text))
-}
-
-/// The body of a GraphQL answer, parsed — or the best sentence available about why it could not be.
-///
-/// One wording for an unreadable answer, shared by both entry points, while each keeps its own
-/// decision about whether such an answer may be asked for again. That split is the whole of
-/// SKEIN-341: the sentence is common, the retry is not.
-fn graphql_value(status: u16, text: &str) -> Result<serde_json::Value, String> {
-    serde_json::from_str(text).map_err(|_| complaint(status, text))
-}
-
-/// Did GitHub's EDGE shrug, rather than its API answering? (SKEIN-258, SKEIN-266)
-///
-/// The API answers JSON — including for its own failures, which arrive as a 200 carrying an
-/// `errors` array. Two shapes are not that, and both were reported live within an hour of each
-/// other on the same fleet:
-///
-/// * a **200 with no bytes at all** — the backend gave up and the edge sent the envelope anyway;
-/// * a **5xx whose body is not JSON** — `502 Bad Gateway`, nginx's own HTML, which the GitHub API
-///   never produces.
-///
-/// Neither is an answer to parse, and both mean "GitHub never said" — which is a reason to ask
-/// again on a read and the reason a write must not (SKEIN-341), so this only says which shape came
-/// back and [`graphql_partial`] is the one that acts on it. A 5xx that DOES carry JSON is left
-/// alone: that is the API speaking, and papering over what it said is how a real refusal turns into
-/// a silent empty queue.
-fn edge_shrug(status: u16, text: &str) -> bool {
-    let body = text.trim();
-    if status == 200 {
-        return body.is_empty();
-    }
-    (500..=504).contains(&status) && serde_json::from_str::<serde_json::Value>(body).is_err()
-}
-
-/// Was this failure GitHub refusing to TAKE the request, rather than answering it? (SKEIN-266)
-///
-/// The caller that batches — `prq::search_prs_all`, five membership searches in one request —
-/// needs this to tell "GitHub is unavailable" from "GitHub would not take it all at once", because
-/// the answers are opposite: the first must be reported once and believed, the second must be
-/// asked again in halves. Splitting an outage would turn one honest sentence back into five.
-///
-/// Recognised from the sentences [`complaint`] itself writes, and it lives beside them for that
-/// reason: one module owns both the wording and what the wording means, so the two cannot drift
-/// into a caller sniffing strings it does not own. The test below is what fails if they do.
-pub fn edge_refused(why: &str) -> bool {
-    // Rate limiting is neither: skein stops calling entirely, and splitting would only spend more
-    // of a budget that has already run out.
-    if why.contains("rate limiting skein") {
-        return false;
-    }
-    why.contains("with an empty body")
-        || ["502", "503", "504"]
-            .iter()
-            .any(|code| why.contains(&format!("GitHub answered {code}")))
-}
-
 /// The sentence for a call that never became an answer, written from curl's EXIT STATUS. (SKEIN-271)
 ///
 /// Reported live while posting a drafted review:
@@ -1278,11 +999,9 @@ pub fn edge_refused(why: &str) -> bool {
 /// ```
 ///
 /// The peer cancelled the HTTP/2 stream after the headers, so there is **no status and no body** —
-/// nothing for [`edge_shrug`] to weigh or [`edge_refused`] to read, both of which take an answer
-/// apart. Every ladder above therefore let it fall through as a hard error, one attempt, no retry.
-/// So the transport failure gets its own kind, named here and read by [`connection_died`], for the
-/// same reason `complaint` and `edge_refused` live together: one module owns both the wording and
-/// what the wording means.
+/// nothing for a reader that takes an answer apart. Every ladder therefore let it fall through as
+/// a hard error, one attempt, no retry. So the transport failure gets its own kind, named here and
+/// read by [`connection_died`]: one module owns both the wording and what the wording means.
 ///
 /// The wording is the other half of the fix. "GitHub did not answer" is what this used to become,
 /// and it reads as *GitHub* being at fault; "the connection died" and "GitHub refused" ask
@@ -1329,19 +1048,17 @@ fn transport_failure(code: Option<i32>, stderr: &str) -> String {
 ///
 /// **Idempotence is the caller's to know.** A dead stream is *ambiguous* for anything that writes:
 /// the peer cancelled after the headers, so the request may well have been carried out before the
-/// answer was lost. Reads may ask again on this; writes must find out what happened first — see
-/// [`crate::prq::submit_review_with_comments`].
+/// answer was lost. Reads may ask again on this ([`ask_twice`]); writes must find out what happened
+/// first.
 pub fn connection_died(why: &str) -> bool {
     why.contains("the connection to GitHub died")
 }
 
 /// Ask an **idempotent** call again, once, when the connection died rather than GitHub answering.
 ///
-/// The same shape as the empty-200 retry in [`graphql_partial`] and for the same reason: a second
-/// failure of the same kind is a real condition the caller must see, and one retry costs one
-/// request. It lives at the read entry points rather than inside [`call`] on purpose — `call` is
-/// the wire under `POST /reviews` and `PUT /merge` too, and a retry there would re-send those
-/// blind.
+/// A second failure of the same kind is a real condition the caller must see, and one retry costs
+/// one request. It lives at the read entry points rather than inside [`call`] on purpose — `call`
+/// is the wire under every write too ([`send_json`]), and a retry there would re-send those blind.
 fn ask_twice<T>(mut ask: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     match ask() {
         Err(why) if connection_died(&why) => {
@@ -1350,15 +1067,6 @@ fn ask_twice<T>(mut ask: impl FnMut() -> Result<T, String>) -> Result<T, String>
         }
         other => other,
     }
-}
-
-/// GraphQL error entries' messages, joined — empty when none of them carry one.
-fn error_messages(errors: &[serde_json::Value]) -> String {
-    errors
-        .iter()
-        .filter_map(|e| e.get("message").and_then(|m| m.as_str()))
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
 /// GitHub said the quota is spent: find out when it comes back, and stop calling until then.
@@ -1476,8 +1184,8 @@ fn refuse_while_held(token: &crate::secret::Secret) -> Option<String> {
 /// 2026-08-27, twice, with every quota reported full — and only one of them was ever entitled to
 /// say when.
 ///
-/// Both keep "not calling GitHub" in the words: it is what [`crate::prq`]'s tests read a refusal by,
-/// and it is the fact common to the two.
+/// Both keep "not calling GitHub" in the words: it is what a caller's tests read a refusal by, and
+/// it is the fact common to the two.
 fn refusal(hold: &Hold, now: u64) -> String {
     let left = hold.until.saturating_sub(now);
     match hold.because {
@@ -1579,9 +1287,7 @@ fn rate_limit_sentence(said: &str) -> String {
 /// answer, so a clean branch delete read as a failure about a branch that was gone.
 ///
 /// **204 by name, rather than "any 2xx whose body is empty".** An empty **200** is the opposite
-/// thing: the edge shrugging with nothing behind it (SKEIN-258) — the shape [`edge_shrug`] names,
-/// [`graphql_partial`] asks again, and [`edge_refused`] reads out of the very sentence below.
-/// Calling that success would turn a request GitHub never answered into a `null` a caller
+/// thing: the edge shrugging with nothing behind it (SKEIN-258). Calling that success would turn a request GitHub never answered into a `null` a caller
 /// believes. 204 is the one status whose empty body is what HTTP says it must be, so it is the one
 /// status that can be read as one.
 fn json((status, body): (u16, String)) -> Result<serde_json::Value, String> {
@@ -1861,9 +1567,9 @@ mod tests {
         escapee.gone(pid);
     }
 
-    /// A GitHub that serves exactly one canned answer per connection, for the failure modes the
-    /// fixture in `tests/review_queue.rs` cannot produce: an answer measured in megabytes, and an
-    /// answer that arrives but never finishes.
+    /// A GitHub that serves exactly one canned answer per connection, for the failure modes a
+    /// well-behaved stub cannot produce: an answer measured in megabytes, and an answer that
+    /// arrives but never finishes.
     fn one_shot_github(status: u16, body: Vec<u8>, dribble: bool) -> String {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1974,119 +1680,6 @@ mod tests {
         assert!(!connection_died(
             "curl is not installed, and skein reads GitHub with it"
         ));
-
-        // The two kinds must not overlap. `edge_refused` means "GitHub would not take it all at
-        // once", and the batched search answers it by splitting the request in half — which is the
-        // wrong answer here: measured, the five-search batch body is 1,416 bytes, so nothing about
-        // it is too big to take, and halving would spend four requests to meet the same network.
-        assert!(!edge_refused(&died));
-    }
-
-    /// What `complaint` writes and what `edge_refused` reads are one decision, kept in one module.
-    #[test]
-    fn a_refusal_to_take_the_request_is_told_apart_from_a_refusal_to_answer_it() {
-        // The two shapes the edge produces, in the words this module gives them.
-        assert!(edge_refused(&complaint(200, "")));
-        assert!(edge_refused(&complaint(
-            502,
-            "<html><head><title>502 Bad Gateway</title></head></html>"
-        )));
-        assert!(edge_refused(&complaint(503, "<html>unavailable</html>")));
-
-        // …and everything that is GitHub actually answering. Splitting any of these would spend
-        // more requests to be told the same thing several times.
-        assert!(!edge_refused(&complaint(
-            500,
-            r#"{"message":"Server Error"}"#
-        )));
-        assert!(!edge_refused(&complaint(404, r#"{"message":"Not Found"}"#)));
-        assert!(!edge_refused(&rate_limit_sentence(
-            "API rate limit exceeded"
-        )));
-        assert!(!edge_refused("the `author:me` query failed"));
-    }
-
-    /// A GitHub whose FIRST answer is the edge shrugging and whose second is real — the shape a
-    /// cold first load meets, and the reason the retry exists.
-    ///
-    /// The first status and body are the caller's, because [`edge_shrug`] knows two shapes and a
-    /// test about the retry has to be able to drive both: a 200 with no bytes at all, and a 5xx
-    /// carrying the edge's own HTML. Counts what it was asked, so a test can prove a second request
-    /// was — or was not — made.
-    ///
-    /// The `Content-Type` is the same on both answers and carries no meaning: [`call`] takes the
-    /// status from curl's `-w %{http_code}` and the body as bytes, and reads no header at all.
-    fn shrug_then_real_github(
-        status: u16,
-        first: &'static str,
-        second: &'static str,
-    ) -> (String, std::sync::Arc<AtomicU64>) {
-        use std::io::{Read as _, Write as _};
-        use std::sync::atomic::Ordering;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let asked = std::sync::Arc::new(AtomicU64::new(0));
-        let counting = asked.clone();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut buf = [0u8; 8192];
-                let _ = stream.read(&mut buf);
-                let (status, body) = match counting.fetch_add(1, Ordering::SeqCst) {
-                    0 => (status, first),
-                    _ => (200, second),
-                };
-                let head = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(body.as_bytes());
-            }
-        });
-        (format!("http://127.0.0.1:{port}"), asked)
-    }
-
-    /// An empty 200 is asked again once, and a second one is reported (SKEIN-258).
-    ///
-    /// GitHub answers a request it gave up on with a 200 and no bytes — and since the searches were
-    /// batched, the heaviest request skein sends is the one that provokes it, so a cold first load
-    /// printed five identical alarms for one non-answer and was fine on the next refresh.
-    ///
-    /// Through [`graphql_partial`], because that is where the retry lives (SKEIN-341): the batched
-    /// search is the caller this was reported from, and it is the read half. This test used to ask
-    /// through [`graphql`], which was the visible half of the retry sitting in the wire the two
-    /// share — a query proving a retry that a mutation was getting as well.
-    #[test]
-    fn an_empty_answer_is_asked_again_once_and_a_second_one_is_told() {
-        let _g = crate::testutil::env_lock();
-        let _hold = HoldClear;
-        let (api, asked) = shrug_then_real_github(200, "", r#"{"data":{"q0":{"nodes":[]}}}"#);
-        std::env::set_var("SKEIN_GITHUB_API", &api);
-        let answered = graphql_partial("query { x }", serde_json::json!({}), &fixture_token());
-        std::env::remove_var("SKEIN_GITHUB_API");
-        let (data, _) =
-            answered.expect("an empty first answer was reported instead of being asked again");
-        assert!(
-            data.get("q0").is_some(),
-            "the retry did not carry the real answer back: {data}"
-        );
-        assert_eq!(
-            asked.load(std::sync::atomic::Ordering::SeqCst),
-            2,
-            "the retry is one more request, not a loop"
-        );
-
-        // Twice empty is a condition rather than a flap, and the caller must see it: a silent
-        // second retry would turn "GitHub is not answering" into a queue that is quietly short.
-        let always_empty = one_shot_github(200, Vec::new(), false);
-        std::env::set_var("SKEIN_GITHUB_API", &always_empty);
-        let refused = graphql_partial("query { x }", serde_json::json!({}), &fixture_token());
-        std::env::remove_var("SKEIN_GITHUB_API");
-        let why = refused.expect_err("an answer that is never there was reported as success");
-        assert!(
-            why.contains("empty body"),
-            "the reason stopped naming what happened: {why}"
-        );
     }
 
     /// The regression that reported every big diff as "GitHub did not answer within 30s". curl's
@@ -2512,7 +2105,7 @@ mod tests {
             "a burst limit has no reset to name: {slow}"
         );
         assert_ne!(spent, slow, "the two refusals must not read the same");
-        // The fact common to both, and the one `crate::prq`'s tests read a refusal by.
+        // The fact common to both, and the one a caller's tests read a refusal by.
         for said in [&spent, &slow] {
             assert!(
                 said.contains("not calling GitHub"),
@@ -2633,100 +2226,22 @@ mod tests {
         );
     }
 
-    /// A GitHub whose GraphQL quota is spent the way it actually spends: `/graphql` answers HTTP
-    /// 200 with a `RATE_LIMITED` errors array, and `/rate_limit` reports graphql out until
-    /// `reset`. Counts per path, so a test can prove a call never arrived.
-    fn graphql_spent_github(
-        reset: u64,
-    ) -> (String, std::sync::Arc<AtomicU64>, std::sync::Arc<AtomicU64>) {
-        use std::io::{Read as _, Write as _};
-        use std::sync::atomic::Ordering;
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let gql = std::sync::Arc::new(AtomicU64::new(0));
-        let quota = std::sync::Arc::new(AtomicU64::new(0));
-        let (gql_count, quota_count) = (gql.clone(), quota.clone());
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let body = if request.starts_with("GET /rate_limit") {
-                    quota_count.fetch_add(1, Ordering::SeqCst);
-                    format!(
-                        r#"{{"resources":{{"core":{{"remaining":4000,"reset":{reset}}},"search":{{"remaining":30,"reset":{reset}}},"graphql":{{"remaining":0,"reset":{reset}}}}}}}"#
-                    )
-                } else {
-                    gql_count.fetch_add(1, Ordering::SeqCst);
-                    r#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for user ID 123"}]}"#
-                        .to_string()
-                };
-                let head = format!(
-                    "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(body.as_bytes());
-            }
-        });
-        (format!("http://127.0.0.1:{port}"), gql, quota)
-    }
-
-    /// The shape the live failure took: GraphQL's primary rate limit is an HTTP 200 whose errors
-    /// say `"type": "RATE_LIMITED"` — no 403 anywhere — and GraphQL search is where nearly all of
-    /// skein's quota goes. It must engage the hold exactly as a 403 body does: the first call
-    /// names the wait, the second dies at home.
-    #[test]
-    fn a_graphql_rate_limit_inside_a_200_engages_the_hold() {
-        let _g = crate::testutil::env_lock();
-        let _hold = HoldClear::new();
-        let reset = epoch_now() + 600;
-        let (api, gql, quota) = graphql_spent_github(reset);
-        std::env::set_var("SKEIN_GITHUB_API", &api);
-        let first = graphql("query { x }", serde_json::json!({}), &fixture_token());
-        let second = graphql("query { x }", serde_json::json!({}), &fixture_token());
-        std::env::remove_var("SKEIN_GITHUB_API");
-        let first = first.expect_err("a spent GraphQL quota is an error");
-        assert!(
-            first.contains("rate limiting skein") && first.contains("stops calling"),
-            "the 200 is reported as the rate limit it is: {first}"
-        );
-        assert_eq!(
-            held().map(|h| (h.until, h.because)),
-            Some((reset, Because::QuotaSpent)),
-            "a 200-shaped rate limit engages the hold at graphql's reset"
-        );
-        let second = second.expect_err("a held call is an error");
-        assert!(
-            second.contains("resuming in about 10m"),
-            "the refusal names the wait: {second}"
-        );
-        assert_eq!(
-            gql.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the second call must never reach the server"
-        );
-        assert_eq!(
-            quota.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "engaging asks /rate_limit exactly once"
-        );
-    }
-
-    /// The read half of SKEIN-271: a query whose connection dies is asked again, and the second
+    /// The read half of SKEIN-271: a read whose connection dies is asked again, and the second
     /// answer is the one the caller gets. Idempotent, so a retry costs one request and nothing
-    /// else — the same bargain the empty-200 retry above already makes.
+    /// else. What makes this fail: dropping [`ask_twice`] from [`get_json`] (the dead connection is
+    /// reported), or making it a loop (`asked` is more than two).
     #[test]
-    fn a_query_whose_connection_dies_is_asked_again_and_the_second_answer_is_kept() {
+    fn a_read_whose_connection_dies_is_asked_again_and_the_second_answer_is_kept() {
         let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
-        let (api, asked) = dying_github(1, r#"{"data":{"q0":{"nodes":[]}}}"#);
+        let (api, asked) = dying_github(1, r#"{"login":"me"}"#);
         std::env::set_var("SKEIN_GITHUB_API", &api);
-        let answered = graphql_partial("query { x }", serde_json::json!({}), &fixture_token());
+        let answered = get_json("/user", &fixture_token());
         std::env::remove_var("SKEIN_GITHUB_API");
-        let (data, _) = answered.expect("a dead connection must be asked again, not reported");
-        assert!(
-            data.get("q0").is_some(),
+        let data = answered.expect("a dead connection must be asked again, not reported");
+        assert_eq!(
+            data.get("login").and_then(|v| v.as_str()),
+            Some("me"),
             "the retry did not carry the real answer back: {data}"
         );
         assert_eq!(
@@ -2744,7 +2259,7 @@ mod tests {
         let _hold = HoldClear::new();
         let (api, asked) = dying_github(usize::MAX, "");
         std::env::set_var("SKEIN_GITHUB_API", &api);
-        let answered = graphql_partial("query { x }", serde_json::json!({}), &fixture_token());
+        let answered = get_json("/user", &fixture_token());
         std::env::remove_var("SKEIN_GITHUB_API");
         let why = answered.expect_err("a connection that never survives is an error");
         assert!(
@@ -2758,24 +2273,19 @@ mod tests {
         );
     }
 
-    /// **The read's retry must not reach a write** — the dead-connection half. [`graphql`] carries
-    /// `updatePullRequestBranch`, which rebases somebody's branch, and a dead stream is ambiguous:
-    /// the mutation may have run before the answer was lost. This is why [`ask_twice`] is applied
-    /// in [`graphql_partial`] and not in the [`graphql_answer`] both share. The edge-shrug half of
-    /// the same invariant is the test below it, and for a long time only this half was true.
+    /// **The read's retry must not reach a write.** A dead stream is ambiguous: the write may have
+    /// been carried out before the answer was lost, so [`send_json`] does not ask again — which is
+    /// why [`ask_twice`] is applied at the read entry points and not in the [`call`] both share.
+    /// What makes this fail: moving the retry into `call` (`asked` is two).
     #[test]
-    fn a_mutation_whose_connection_dies_is_never_sent_again() {
+    fn a_write_whose_connection_dies_is_never_sent_again() {
         let _g = crate::testutil::env_lock();
         let _hold = HoldClear::new();
-        let (api, asked) = dying_github(1, r#"{"data":{"ok":true}}"#);
+        let (api, asked) = dying_github(1, r#"{"ok":true}"#);
         std::env::set_var("SKEIN_GITHUB_API", &api);
-        let answered = graphql(
-            "mutation { rebase }",
-            serde_json::json!({}),
-            &fixture_token(),
-        );
+        let answered = send_json("PUT", "/x", &fixture_token(), &serde_json::json!({}));
         std::env::remove_var("SKEIN_GITHUB_API");
-        let why = answered.expect_err("a dead connection on a mutation is an error, not a retry");
+        let why = answered.expect_err("a dead connection on a write is an error, not a retry");
         assert!(
             connection_died(&why),
             "the caller cannot tell it was the connection: {why}"
@@ -2783,85 +2293,8 @@ mod tests {
         assert_eq!(
             asked.load(std::sync::atomic::Ordering::SeqCst),
             1,
-            "a mutation reached GitHub twice — a rebase can happen twice"
+            "a write reached GitHub twice"
         );
-    }
-
-    /// **The read's retry must not reach a write** — the edge-shrug half (SKEIN-341).
-    ///
-    /// [`edge_shrug`] knows two shapes, an empty 200 and a 5xx that is not JSON, and both are as
-    /// ambiguous as a dead connection: the edge is speaking, so nothing in the answer says whether
-    /// the backend carried the request out. That retry sat in [`graphql_answer`], which [`graphql`]
-    /// shares, so a mutation met it — an edge 502 arriving after `updatePullRequestBranch` had
-    /// already rebased the branch sent the rebase a second time, GitHub refused that one because
-    /// `expectedHeadOid` no longer matched what it had just written, and the caller reported a failed
-    /// rebase on a branch that had in fact been rebased.
-    ///
-    /// The fixture answers the shrug first and something perfectly good second, so a retry cannot
-    /// hide: were the mutation asked again it would come back `Ok`. Each shape is then driven down
-    /// the read path as well, because the invariant is about which entry point asks — not about
-    /// which shape came back — and a "fix" that simply deleted the retry would satisfy half of this
-    /// test and fail the other half.
-    #[test]
-    fn a_mutation_is_never_sent_again_when_the_edge_shrugs() {
-        let _g = crate::testutil::env_lock();
-        let _hold = HoldClear::new();
-        let shapes = [
-            (200u16, "", "an empty 200"),
-            (
-                502u16,
-                "<html><head><title>502 Bad Gateway</title></head></html>",
-                "a 502 of the edge's own HTML",
-            ),
-        ];
-        for (status, first, what) in shapes {
-            assert!(
-                edge_shrug(status, first),
-                "{what} is not the shape this test is about"
-            );
-
-            let (api, asked) = shrug_then_real_github(status, first, r#"{"data":{"ok":true}}"#);
-            std::env::set_var("SKEIN_GITHUB_API", &api);
-            let answered = graphql(
-                "mutation { rebase }",
-                serde_json::json!({}),
-                &fixture_token(),
-            );
-            std::env::remove_var("SKEIN_GITHUB_API");
-            assert_eq!(
-                asked.load(std::sync::atomic::Ordering::SeqCst),
-                1,
-                "a mutation reached GitHub twice after {what} — a rebase can happen twice"
-            );
-            let why = match answered {
-                Err(why) => why,
-                Ok(data) => {
-                    panic!("{what} on a mutation was asked again and called success: {data}")
-                }
-            };
-            assert!(
-                why.contains("GitHub answered"),
-                "the caller is not told what came back after {what}: {why}"
-            );
-
-            // The same non-answer on the READ path is asked again, and the second answer is kept.
-            let (api, asked) =
-                shrug_then_real_github(status, first, r#"{"data":{"q0":{"nodes":[]}}}"#);
-            std::env::set_var("SKEIN_GITHUB_API", &api);
-            let read = graphql_partial("query { x }", serde_json::json!({}), &fixture_token());
-            std::env::remove_var("SKEIN_GITHUB_API");
-            let (data, _) =
-                read.unwrap_or_else(|why| panic!("a read must be asked again after {what}: {why}"));
-            assert!(
-                data.get("q0").is_some(),
-                "the retry did not carry the real answer back after {what}: {data}"
-            );
-            assert_eq!(
-                asked.load(std::sync::atomic::Ordering::SeqCst),
-                2,
-                "the read stopped asking again after {what}"
-            );
-        }
     }
 
     /// **A 204 is GitHub saying it did the thing** (SKEIN-346).
@@ -2873,8 +2306,8 @@ mod tests {
     /// any 204 ever sent.
     ///
     /// The second half is the boundary the fix must not blur: an empty **200** is the edge
-    /// shrugging with nothing behind it, and it stays an error, because [`edge_refused`] reads that
-    /// exact sentence and a request GitHub never answered must not become an answer.
+    /// shrugging with nothing behind it, and it stays an error: a request GitHub never answered
+    /// must not become an answer.
     #[test]
     fn a_204_with_no_body_is_the_call_having_worked_and_an_empty_200_is_not() {
         let _g = crate::testutil::env_lock();
@@ -2902,7 +2335,7 @@ mod tests {
         std::env::remove_var("SKEIN_GITHUB_API");
         let why = nothing.expect_err("an empty 200 is a non-answer, not an answer of nothing");
         assert!(
-            why.contains("empty body") && edge_refused(&why),
+            why.contains("empty body"),
             "the empty-200 sentence stopped being the one the edge check reads: {why}"
         );
     }
@@ -3098,6 +2531,64 @@ mod tests {
         assert!(
             !have_curl(),
             "no curl on PATH, and it was reported as installed"
+        );
+    }
+
+    /// Nothing in skein runs `gh` any more.
+    ///
+    /// The review queue was built out of the CLI, which made a third-party binary a hard requirement of a
+    /// default-on feature — announced nowhere, met as a bug — and dragged in its credential store:
+    /// `gh` keeps its token in the system keyring on Linux, so every call was a keyring read and a
+    /// locked keyring answered each with a password dialog, every three minutes, for ever.
+    ///
+    /// Asserted against the source because the way it comes back is a single convenient call in a
+    /// module that has no other reason to think about it — the same shape as the bypass that made
+    /// most of the earlier keyring fix a no-op.
+    #[test]
+    fn nothing_here_shells_out_to_gh() {
+        let mut offenders = Vec::new();
+        // **Every `.rs` under `src/`, not just the top level.** This walked one directory until
+        // the module it was written for became a directory itself — at which point that module
+        // would have left its own scan, silently, and the gate would have gone on passing.
+        let mut todo = vec![std::path::PathBuf::from("src")];
+        let mut sources = Vec::new();
+        while let Some(dir) = todo.pop() {
+            for file in std::fs::read_dir(&dir).expect("a directory under src") {
+                let path = file.expect("entry").path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    sources.push(path);
+                }
+            }
+        }
+        sources.sort();
+        for path in sources {
+            // The one legitimate `gh`: `gh_cli_token`, which asks `gh auth token` for the login
+            // `gh` itself holds, as the last of the credential sources and only when every other
+            // one came up empty. That is about `gh`'s own login by definition, and it is not this —
+            // the review queue's dependency was the hidden one.
+            if path.ends_with("repos/add.rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap_or_default();
+            // Production code only: this test names `gh` in its own strings.
+            let source = source.split("\nmod tests {").next().unwrap_or_default();
+
+            for (n, line) in source.lines().enumerate() {
+                let runs_gh = line.contains("Command::new(\"gh\")")
+                    || line.contains("run_capture(\"gh\"")
+                    || line.contains("run_capture_for(\"gh\"")
+                    || line.contains("gh_bin()");
+                if runs_gh {
+                    offenders.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "skein reads GitHub over its own API client; these run the CLI instead:\n{}",
+            offenders.join("\n")
         );
     }
 }
