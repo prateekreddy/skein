@@ -302,12 +302,13 @@
   .thost { position:absolute; inset:0; padding:8px 0 0 10px; display:none; }
   .thost.on { display:block; }
   .thost .xterm { height:100%; }
-  .disco { position:absolute; inset:0; display:none; align-items:center; justify-content:center; cursor:pointer;
+  .disco { position:absolute; inset:0; display:none; align-items:center; justify-content:center;
            background:rgba(6,8,10,.72); }
   .thost.dead:not(.ended) .disco { display:flex; }
   .disco-card { padding:12px 16px; border:1px solid var(--border-3); border-radius:var(--radius-sm); background:var(--overlay); text-align:center; }
   .disco-card .t { font-weight:600; }
   .disco-card .b { color:var(--dim); font-size:12px; }
+  .disco-card .disco-go { margin-top:8px; }
   .bpane { flex:1 1 auto; min-height:0; display:none; }
   .bpane.on { display:flex; }
   /* Files: the listing beside the open file */
@@ -1731,13 +1732,17 @@ coEl.addEventListener("click", e => {
 // redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
 // box's shell), the same binary PTY frames one way and keystrokes the other, the same
 // `{"resize":{"cols","rows"}}` frame the server's terminal route parses, the same OSC 52 copy, and
-// the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243). What is not carried yet is the
-// old page's recovery machinery around it (automatic retries, the waiting-for-a-slot strip); a
-// dropped terminal says so and a click reconnects it.
+// the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243).
+//
+// A closed terminal recovers by itself (SKEIN-1730): what each close means and what the pane says
+// meanwhile is cockpit/src/reconnect.mjs; the timers and the sockets are here. A dropped connection
+// is tried again at 3s, 10s, 30s, 60s and 120s under a card that says so, then offers Try again; a
+// refusal for the terminal cap or a missing box is tried again when the fleet says the slot or the
+// box is there; skein's own failure is tried on the same backoff, said in the header; a finished
+// command is left alone, its last words uncovered.
 //
 // The header carries Restart (SKEIN-1720: skein picks the agent alone or the whole box, and asks in
 // the page when a restart costs something) and Attach (box-attach.js, SKEIN-1721).
-const NX_CLOSE_NOTHING_TO_RECONNECT = 4001;   // the server's close code for a session that ended
 const terms = new Map();                       // box name -> its agent's terminal session
 const shells = new Map();                      // box name -> its shell's terminal session
 const termsEl = document.getElementById("terms");
@@ -1760,7 +1765,7 @@ function renderBoxHead() {
   const b = boxNamed(name);
   if (!b) {
     head.innerHTML = `<span class="dot stop"></span><span class="bname">${esc(name || "")}</span>`
-      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>`;
+      + `<span class="bstate">${NX.boxesAt ? "not in the fleet" : ""}</span>` + termLine();
     renderBoxTabs();
     return;
   }
@@ -1783,7 +1788,8 @@ function renderBoxHead() {
     // Where a start is, or where a failed one stopped and what that leaves to do.
     + (st.step ? `<div class="bdetail" id="boxstep">${esc(st.step)}</div>` : "")
     + (st.todo ? `<div class="bdetail" id="boxtodo">${esc(st.todo)}</div>` : "")
-    + restartLine(mine);
+    + restartLine(mine)
+    + termLine();
   if (focused) document.getElementById(focused)?.focus();
   renderBoxTabs();
 }
@@ -1804,6 +1810,7 @@ document.getElementById("boxhead").addEventListener("click", e => {
   else if (e.target.closest("#boxattachbtn")) pickAttachment(NX.box, e.shiftKey);
   else if (e.target.closest("#boxrestartbtn")) pressBoxRestart(NX.box);
   else if (e.target.closest("#boxrestartno")) cancelBoxRestart();
+  else if (e.target.closest("#boxtermretry")) { const s = termOnScreen(); if (s) reconnectTerm(s.name, s.kind); }
   else if (e.target.closest("#boxrestartyes") && boxRestart.asking) restartBoxNow(boxRestart.name, boxRestart.plan);
 });
 document.getElementById("boxhead").addEventListener("keydown", e => {
@@ -1882,8 +1889,9 @@ function createTerm(name, kind) {
   termsEl.append(host);
   const disco = document.createElement("div");
   disco.className = "disco";
-  disco.innerHTML = `<div class="disco-card"><div class="t">session not connected</div><div class="b">click to reconnect</div></div>`;
-  disco.addEventListener("click", () => reconnectTerm(name, kind));
+  // Drawn by `drawTermState` once the socket closes. Only its Try again button acts: a card that
+  // says it reconnects by itself is not also asking to be pressed.
+  disco.addEventListener("click", e => { if (e.target.closest(".disco-go")) reconnectTerm(name, kind); });
   host.append(disco);
   // cursorBlink off, as on the current cockpit: a blinking cursor reads as typing lag.
   const term = new Terminal({ fontFamily: "ui-monospace,'JetBrains Mono','SF Mono',Menlo,monospace", fontSize: 13,
@@ -1913,21 +1921,40 @@ function createTerm(name, kind) {
     ? new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`)
     : new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`);
   ws.binaryType = "arraybuffer";
-  const s = { name, kind, term, fit, ws, host, dead: false, ended: false };
+  const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false,
+    after: "", next: null, retryAt: 0 };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
     if (NX.place === "box" && NX.box === name && paneOf(name) === kind) fitTerm(s);
     // An attachment that waited for this terminal (box-attach.js) is handed over now.
     flushAttach(attachSid(name, kind));
   };
-  ws.onmessage = e => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
-  // A session that ended (4001) is not covered: its last words are the explanation. Anything else
-  // is a terminal that dropped, and the cover offers to reconnect it.
+  ws.onmessage = e => {
+    // PTY bytes arrive binary and a refusal's sentence as text, so the first binary frame is the
+    // terminal live again: the end of any run of tries.
+    if (typeof e.data !== "string") termTries.delete(termKey(name, kind));
+    term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
+  };
+  // A close skein wrote (4001) is not covered: what the terminal last said is the explanation. Any
+  // other close is the connection gone, and the card says it is being reconnected.
   ws.onclose = e => {
+    // A terminal the page let go of on purpose (a tab closed, a whole-box restart) is not recovered.
+    if ((kind === "shell" ? shells : terms).get(name) !== s) return;
     s.dead = true;
-    s.ended = e.code === NX_CLOSE_NOTHING_TO_RECONNECT;
+    s.after = termAfterClose(e.code, e.reason);
+    s.ended = s.after !== "drop";
     host.classList.add("dead");
     host.classList.toggle("ended", s.ended);
+    const key = termKey(name, kind);
+    const tries = termTries.get(key) || 0;
+    s.next = termNext(s.after, tries);
+    if (s.next.retryIn) {
+      termTries.set(key, tries + 1);
+      s.retryAt = Date.now() + s.next.retryIn;
+      clearTimeout(termTimers.get(key));
+      termTimers.set(key, setTimeout(() => { termTimers.delete(key); tryTermAgain(s); }, s.next.retryIn));
+    }
+    drawTermState(s);
   };
   term.attachCustomKeyEventHandler(e => {
     // The tab keys belong to the page even inside a terminal; the page's capture listener acts on
@@ -1955,13 +1982,90 @@ function fitTerm(s) {
 function dropTerm(map, name) {
   const s = map.get(name);
   if (!s) return;
+  const key = termKey(name, s.kind);
+  clearTimeout(termTimers.get(key)); termTimers.delete(key);
+  map.delete(name);
   try { s.ws.close(); } catch { /* already closed */ }
-  s.term.dispose(); s.host.remove(); map.delete(name);
+  s.term.dispose(); s.host.remove();
 }
+// A person reconnecting (Try again, an attachment for a dead terminal): a fresh run of tries, since
+// pressing it is somebody saying the cause is fixed.
 function reconnectTerm(name, kind) {
+  termTries.delete(termKey(name, kind));
   dropTerm(kind === "shell" ? shells : terms, name);
   showBox(name);
 }
+
+// ---------- recovery (SKEIN-1730) ----------
+//
+// Per terminal (`<kind>:<box>`), so the count outlives the session object each try replaces.
+const termKey = (name, kind) => `${kind}:${name}`;
+const termTries = new Map();     // automatic tries since the terminal was last live
+const termTimers = new Map();    // the pending timed try
+const termTriedAt = new Map();   // when the last automatic try went, for the floor
+// An automatic try: a fresh socket in place of the closed one, keeping what the old one showed so
+// the refusal that explains the gap stays above. It does not bring the box to the front; it is
+// shown only if it already was.
+function tryTermAgain(s) {
+  const map = s.kind === "shell" ? shells : terms;
+  if (map.get(s.name) !== s || !s.dead || restartHolds(s.name)) return;
+  termTriedAt.set(termKey(s.name, s.kind), Date.now());
+  const carried = termText(s);
+  dropTerm(map, s.name);
+  const t = createTerm(s.name, s.kind);
+  if (carried) t.term.write(carried + "\r\n\x1b[2m── reconnected ──\x1b[0m\r\n");
+  if (NX.place === "box" && NX.box === s.name) showBox(s.name);
+}
+function termText(s) {
+  try {
+    const buf = s.term.buffer.active, lines = [];
+    for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    return lines.slice(-2000).join("\r\n");
+  } catch { return ""; }
+}
+// The fleet said what a refused terminal waits for: a slot came free (`pty-freed` on the events
+// stream), or the box list was read again (`wait-box`, tried only for a box now on it).
+function termsWaiting(what) {
+  const now = Date.now();
+  for (const s of [...terms.values(), ...shells.values()]) {
+    if (!s.dead || s.next?.waitFor !== what) continue;
+    if (what === "wait-box" && !boxNamed(s.name)) continue;
+    if (!termMayTry(termTriedAt.get(termKey(s.name, s.kind)), now)) continue;
+    tryTermAgain(s);
+  }
+}
+// What a closed terminal says: on its card for a drop, in the box's header for the rest.
+function termSaid(s) {
+  if (!s || !s.dead || !s.next) return null;
+  return termSays(s.after, s.next, termTries.get(termKey(s.name, s.kind)) || 0, s.retryAt, Date.now());
+}
+function drawTermState(s) {
+  const said = termSaid(s);
+  s.disco.innerHTML = said && s.after === "drop"
+    ? `<div class="disco-card"><div class="t">${esc(said.title)}</div><div class="b">${esc(said.body)}</div>`
+      + (said.offer ? `<button type="button" class="btn disco-go">Try again</button>` : "") + `</div>`
+    : "";
+  if (s === termOnScreen()) renderBoxHead();
+}
+function termLine() {
+  const s = termOnScreen();
+  const said = s && s.after !== "drop" ? termSaid(s) : null;
+  if (!said) return "";
+  return `<div class="bdetail${said.offer ? " bad" : ""}" id="boxtermsaid" aria-live="polite"><b>${esc(said.title)}</b> `
+    + `<span id="boxtermwhen">${esc(said.body)}</span>`
+    + (said.offer ? ` <button type="button" class="btn" id="boxtermretry">Try again</button>` : "") + `</div>`;
+}
+// The countdowns, a second at a time, in place: the card's line and the header's.
+setInterval(() => {
+  for (const s of [...terms.values(), ...shells.values()]) {
+    if (!s.dead || !s.next?.retryIn) continue;
+    const said = termSaid(s);
+    if (!said) continue;
+    const el = s.after === "drop" ? s.disco.querySelector(".b") : s === termOnScreen() ? document.getElementById("boxtermwhen") : null;
+    if (el) el.textContent = said.body;
+  }
+}, 1000);
 // The terminal on screen, if the open tab is one.
 function termOnScreen() {
   if (NX.place !== "box" || !NX.box) return null;
@@ -2000,6 +2104,7 @@ function closeBox(name) {
   NX.tabs.splice(i, 1);
   dropTerm(terms, name);
   dropTerm(shells, name);
+  for (const kind of ["agent", "shell"]) termTries.delete(termKey(name, kind));
   if (NX.place === "box" && NX.box === name) {
     const next = NX.tabs[Math.min(i, NX.tabs.length - 1)];
     if (next) go("box", next); else go("inbox");
@@ -4321,6 +4426,7 @@ async function loadBoxes() {
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
     renderAll();
+    termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
 async function loadQueue() {
@@ -4368,6 +4474,8 @@ function follow() {
   const live = document.getElementById("live");
   const events = new EventSource("/api/events");
   for (const name of ["snapshot", "changed", "behind"]) events.addEventListener(name, askSoon);
+  // A terminal slot came free: a terminal refused for the cap reopens (box.js).
+  events.addEventListener("pty-freed", () => termsWaiting("wait-pty"));
   events.onopen = () => { live.classList.add("on"); document.getElementById("livetext").textContent = "live"; };
   events.onerror = () => {
     live.classList.remove("on");

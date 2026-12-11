@@ -270,12 +270,13 @@
   .thost { position:absolute; inset:0; padding:8px 0 0 10px; display:none; }
   .thost.on { display:block; }
   .thost .xterm { height:100%; }
-  .disco { position:absolute; inset:0; display:none; align-items:center; justify-content:center; cursor:pointer;
+  .disco { position:absolute; inset:0; display:none; align-items:center; justify-content:center;
            background:rgba(6,8,10,.72); }
   .thost.dead:not(.ended) .disco { display:flex; }
   .disco-card { padding:12px 16px; border:1px solid var(--border-3); border-radius:var(--radius-sm); background:var(--overlay); text-align:center; }
   .disco-card .t { font-weight:600; }
   .disco-card .b { color:var(--dim); font-size:12px; }
+  .disco-card .disco-go { margin-top:8px; }
   .bpane { flex:1 1 auto; min-height:0; display:none; }
   .bpane.on { display:flex; }
   /* Files: the listing beside the open file */

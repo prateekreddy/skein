@@ -15,6 +15,7 @@ async function loadBoxes() {
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
     renderAll();
+    termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
 async function loadQueue() {
@@ -62,6 +63,8 @@ function follow() {
   const live = document.getElementById("live");
   const events = new EventSource("/api/events");
   for (const name of ["snapshot", "changed", "behind"]) events.addEventListener(name, askSoon);
+  // A terminal slot came free: a terminal refused for the cap reopens (box.js).
+  events.addEventListener("pty-freed", () => termsWaiting("wait-pty"));
   events.onopen = () => { live.classList.add("on"); document.getElementById("livetext").textContent = "live"; };
   events.onerror = () => {
     live.classList.remove("on");
