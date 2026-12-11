@@ -49,6 +49,9 @@
 //   answering true for nothing to lose: the same check, on the box with nothing to save.
 // - repo.js drawing the identity row for every repo: "its page says it lives only on this machine,
 //   asks for no identity, and Remove says its master copy stays".
+// - repo.js sending `identity_reads_only: false` whatever is picked: "its page gives it a GitHub
+//   identity in full, for reading only, or none, and the server records each" (the server's record
+//   never reads as reading only).
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
 // "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
 // under cockpit/test/addrepo.test.mjs only.
@@ -76,6 +79,9 @@ fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
 fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
+// The identities the server knows, so a machine-only repo can be given one (SKEIN-1605). The page
+// is shown the same two by the faked `git-grants` below.
+fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: [{ id: "work", name: "work" }, { id: "bot", name: "bot" }] }));
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
   { id: "alpha", source: "https://github.com/acme/alpha.git" },
   { id: "beta", source: "https://github.com/acme/beta.git" },
@@ -649,6 +655,30 @@ await check("its page says it lives only on this machine, asks for no identity, 
   if (!(await until(async () => (await page.locator("#rpcopiedfrom").count()) > 0))) throw new Error("a one-time copy's page does not say where it came from");
   if (await text("#rpcopiedfrom") !== notesCopiedFrom) throw new Error(`it says it was copied from ${await text("#rpcopiedfrom")}`);
   notesCopiedFrom = "";
+});
+
+await check("its page gives it a GitHub identity in full, for reading only, or none, and the server records each", async () => {
+  const rec = () => page.evaluate(async () => (await (await fetch("/api/repos")).json()).find(x => x.id === "notes"));
+  const said = async () => (await page.locator("#rplidsays").count()) ? text("#rplidsays") : "";
+  await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
+  if (!(await until(() => visible("#rplid")))) throw new Error("no identity choice on its page");
+  if (await page.locator("#rplid").inputValue() !== "" || (await page.locator("#rplaccess").count())) throw new Error("it does not start with none");
+  if (!(await said()).includes("no GitHub token")) throw new Error(`none says ${JSON.stringify(await said())}`);
+  await page.locator("#rplid").selectOption("work");
+  if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => (await said()).startsWith("Its boxes act as work, as a GitHub repo's boxes would")))) throw new Error(`in full says ${JSON.stringify(await said())}`);
+  if (await page.locator("#rplaccess").inputValue() !== "full") throw new Error("in full is not shown as in full");
+  await page.locator("#rplaccess").selectOption("read");
+  if (!(await until(async () => { const r = await rec(); return r.identity === "work" && r.identity_reads_only === true; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => (await said()).includes("They cannot push to GitHub")))) throw new Error(`reading only says ${JSON.stringify(await said())}`);
+  // Drawn again from the server's record, not from what was picked.
+  await page.locator('#railbody .rrepo[data-repo="alpha"] .rn').click();
+  if (!(await until(async () => !(await page.locator("#rplid").count())))) throw new Error("a GitHub repo's page offers a machine-only repo's identity choice");
+  await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
+  if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue()) === "read" && (await page.locator("#rplid").inputValue()) === "work"))) throw new Error("opened again, it does not show work for reading only");
+  await page.locator("#rplid").selectOption("");
+  if (!(await until(async () => { const r = await rec(); return !r.identity && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
+  if (!(await until(async () => !(await page.locator("#rplaccess").count()) && (await said()).includes("no GitHub token")))) throw new Error(`none again says ${JSON.stringify(await said())}`);
 });
 
 await check("the page raised no errors", () => {

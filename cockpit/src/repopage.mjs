@@ -35,7 +35,31 @@ export const REPO_SETTING_WHEN = {
   base_branch: "From the next box. A box already made keeps the branch it was made on.",
   kinds: "From each box's next start. A running box keeps the caches it started with until it is restarted.",
   identity: "Its boxes push as it from skein's next token refresh, and commit as it from their next start.",
+  local_identity: "Its boxes' GitHub tokens change at skein's next token refresh, and who they commit as at each box's next start.",
 };
+
+// A repo that lives only on this machine and the GitHub identity the owner gave it (SKEIN-1605):
+// none, one in full, or one for reading only (`Repo::identity` and `Repo::identity_reads_only`,
+// chosen on its page and given to its boxes by `gitgate::refresh_tokens` and `grant_identity`).
+// `ids` is `GET /api/fleet/git-grants`'s `identities`. What the page draws: the identity chosen
+// ("" for none), whether it is for reading only, the choices, and what the choice gives its boxes.
+export function repoLocalIdentity(rec, ids) {
+  const choices = (ids || []).map(i => ({ id: i.id, label: (i.name || "").trim() || i.id }));
+  const id = (rec && rec.identity) || "";
+  const known = choices.find(c => c.id === id);
+  // One recorded and since removed is still listed, so the select does not read as none.
+  if (id && !known) choices.push({ id, label: `${id} (no longer one of yours)` });
+  const name = known ? known.label : id;
+  const reads = !!id && !!(rec && rec.identity_reads_only);
+  const says = !id
+    ? "Its boxes get no GitHub token and act as no GitHub identity."
+    : !known
+      ? `skein no longer has ${id}, so its boxes get no GitHub token until another is chosen.`
+      : reads
+        ? `Its boxes read GitHub as ${name} and commit as ${name}. They cannot push to GitHub or open pull requests there: the Inbox turns down their asks to, and says why.`
+        : `Its boxes act as ${name}, as a GitHub repo's boxes would: they read what ${name} can, commit as ${name}, and can push to and open pull requests on a repo of ${name}'s once the Inbox grants it.`;
+  return { id, reads, choices, says };
+}
 
 // The running boxes a just-saved setting has not reached yet, for the restart line under it. Only a
 // setting read at a box's start leaves anything waiting: the base branch never reaches a box that

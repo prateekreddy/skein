@@ -3,7 +3,9 @@
 // Its boxes with branch, what each has not pushed and its disk; its settings, each saying when it
 // takes effect (cockpit/src/repopage.mjs's `REPO_SETTING_WHEN`); and Remove, which says what goes
 // before it is pressed. The routes are the existing ones: `GET /api/repos` for the record,
-// `GET /api/repos/<id>/kinds`, `POST /api/repos/<id>/settings` for the base branch and the kinds,
+// `GET /api/repos/<id>/kinds`, `POST /api/repos/<id>/settings` for the base branch, the kinds and a
+// machine-only repo's identity (`identity` and `identity_reads_only`, from the identities in
+// `GET /api/fleet/git-grants`),
 // `GET /api/boxes/<name>/unpushed` per box, `POST /api/boxes/<name>/restart`, and
 // `DELETE /api/repos/<id>` with `{"name": <typed>}`, which deletes the repo's boxes first and is
 // refused unless the repo's id was typed, and `POST /api/repos/<id>/archive` with
@@ -17,7 +19,7 @@
 const repoEl = document.getElementById("repopage");
 // What the page knows about the repo on screen: its record, its kinds, each box's unpushed answer
 // (by name; absent while asking), what was last said under each setting, and Remove's own state.
-let RP = { id: "", rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+let RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
 let archiveBusy = false;
 // Each box's save from the Remove dialog, by name: `{ busy, text, tone }`. Cleared when it closes.
 let repoSaves = {};
@@ -25,7 +27,7 @@ let repoTicket = 0;
 
 function openRepo(id) {
   if (!id) return;
-  if (RP.id !== id) RP = { id, rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+  if (RP.id !== id) RP = { id, rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
   go("repo", id);
   loadRepoPage(id);
 }
@@ -43,6 +45,13 @@ async function loadRepoPage(id) {
   RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
   renderRepo();
+  // The identities a repo that lives only on this machine can be given, for its identity row.
+  if (RP.rec && RP.rec.machine_only) {
+    const grants = await readJson("/api/fleet/git-grants").catch(() => null);
+    if (ticket !== repoTicket || RP.id !== id) return;
+    RP.ids = (grants && grants.identities) || [];
+    renderRepo();
+  }
   askRepoLosses(id);
 }
 // Each box asked once per opening, one at a time: a running box answers from inside it, and the
@@ -76,6 +85,18 @@ function repoKindsControl() {
   if (!k || !Array.isArray(k.known)) return `<span class="dim">not read</span>`;
   const on = new Set(k.chosen || k.detected || []);
   return `<span class="rpkinds">${k.known.map(x => `<label><input type="checkbox" data-kind="${esc(x)}"${on.has(x) ? " checked" : ""}> ${esc(x)}</label>`).join("")}</span>`;
+}
+// A repo that lives only on this machine: the identity it acts as on GitHub, if any, and whether
+// for reading only (`repoLocalIdentity`). Saved through its settings route.
+function repoLocalIdentityRow() {
+  if (!RP.ids) return repoSettingRow("local_identity", "GitHub identity", `<span class="dim">asking which identities there are…</span>`);
+  const li = repoLocalIdentity(RP.rec, RP.ids);
+  const pick = `<select id="rplid" aria-label="GitHub identity its boxes act as"><option value=""${li.id ? "" : " selected"}>None</option>`
+    + li.choices.map(c => `<option value="${esc(c.id)}"${c.id === li.id ? " selected" : ""}>${esc(c.label)}</option>`).join("") + `</select>`;
+  const how = li.id ? `<select id="rplaccess" aria-label="How much of it"><option value="full"${li.reads ? "" : " selected"}>in full</option>`
+    + `<option value="read"${li.reads ? " selected" : ""}>for reading only</option></select>` : "";
+  return repoSettingRow("local_identity", "GitHub identity", `<span class="rplid">${pick}${how}</span>`,
+    `<span class="rphint" id="rplidsays">${esc(li.says)}</span>`);
 }
 function repoRestartLine() {
   const names = RP.restart.kinds || [];
@@ -117,10 +138,11 @@ function renderRepo() {
   else {
     if (local) {
       html += `<div class="rpset" data-row="machine_only"><div class="rpsk"><span class="rpsl">Lives</span><span class="mono">only on this machine</span></div>`
-        + `<span class="rpwhen" id="rplocalsays">Its boxes clone from a master copy skein keeps and push to it. They get no GitHub token, and nothing leaves this machine.</span></div>`;
+        + `<span class="rpwhen" id="rplocalsays">Its boxes clone from a master copy skein keeps and push to it, and nothing of it leaves this machine.</span></div>`;
       // A one-time copy says where it came from (`Repo::copied_from`): nothing in the master copy does.
       if (rec.copied_from) html += `<div class="rpset" data-row="copied_from"><div class="rpsk"><span class="rpsl">Copied from</span><span class="mono" id="rpcopiedfrom">${esc(rec.copied_from)}</span></div>`
         + `<span class="rpwhen">Once, when it was added. Nothing is fetched from there again.</span></div>`;
+      html += repoLocalIdentityRow();
     } else {
       html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
         `<span class="rphint dim">Chosen by the token you give it, on its card in <a href="/">the current cockpit</a>.</span>`);
@@ -212,7 +234,7 @@ async function removeRepoNow() {
   }
   for (const name of d.deleted || []) if (NX.tabs.includes(name)) closeBox(name);
   closeRepoRemove();
-  RP = { id: "", rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+  RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
   go("fleet");
   await Promise.all([loadBoxes(), loadRepos()]);
   // Said in the page, above the fleet it has gone back to, and it stays until it is closed: the
@@ -294,6 +316,9 @@ async function saveRepoSetting(key, body) {
     const rec = await r.json().catch(() => null);
     if (RP.id !== id) return;
     if (rec && rec.id === id) RP.rec = { ...RP.rec, ...rec };
+    // The record leaves out an identity it does not have and reading only when it is off, so the
+    // merge above would keep the old ones.
+    if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
     if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);
     RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
     RP.said[key] = { text: "Saved.", tone: "ok" };
@@ -329,6 +354,11 @@ if (repoEl) {
   });
   repoEl.addEventListener("change", e => {
     if (e.target.id === "rpbase") saveRepoSetting("base_branch", { base_branch: e.target.value.trim() });
+    else if (e.target.id === "rplid" || e.target.id === "rplaccess") {
+      const identity = document.getElementById("rplid").value;
+      const access = document.getElementById("rplaccess");
+      saveRepoSetting("local_identity", { identity, identity_reads_only: !!identity && !!access && access.value === "read" });
+    }
     else if (e.target.dataset.kind) {
       const kinds = [...repoEl.querySelectorAll("[data-kind]")].filter(x => x.checked).map(x => x.dataset.kind);
       saveRepoSetting("kinds", { kinds });

@@ -216,12 +216,14 @@ fn reached_only_by(slug: &str, whose: &RepoIdentity) -> String {
 /// - the target belongs to no identity: the box's identity serves it, so only its App or its token
 ///   ticked for the target can, and never a token another identity has ticked for it;
 /// - the box's own repository belongs to an identity skein no longer has: refused.
+///
+/// A box of a repo that lives only on this machine acts as the identity the owner gave that repo,
+/// by the same rules, when it was given one in full; one given for reading only, or none, is
+/// refused every grant, with that reason (SKEIN-1605).
 pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {
     let own = box_repo_slug(box_name);
     if own.is_empty() {
-        return Err(format!(
-            "{box_name} belongs to no GitHub repository, so it has no GitHub identity to act as"
-        ));
+        return local_grant_identity(box_name, slug);
     }
     let target = repo_identity(slug);
     match (repo_identity(&own), target) {
@@ -237,6 +239,23 @@ pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String
              has, so its boxes can be given write access to no other repository until {own} is \
              given an identity again"
         )),
+        (mine @ RepoIdentity::Assigned(_), target) => {
+            within_identity(box_name, &own, mine, target, slug)
+        }
+    }
+}
+
+/// A grant of `slug` to a box acting as `mine` for its own repository (`own`, its name in a
+/// sentence): served by `mine`, or by the target's own identity when that is the same one, and
+/// refused when the target belongs to another (decision D).
+fn within_identity(
+    box_name: &str,
+    own: &str,
+    mine: RepoIdentity,
+    target: RepoIdentity,
+    slug: &str,
+) -> Result<RepoIdentity, String> {
+    match (mine, target) {
         (RepoIdentity::Assigned(mine), RepoIdentity::Assigned(theirs)) if mine.id != theirs.id => {
             Err(format!(
                 "{box_name} acts as {} for its own repository {own}, and {slug} belongs to {}; \
@@ -245,8 +264,37 @@ pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String
                 RepoIdentity::Assigned(theirs).named(),
             ))
         }
-        (mine @ RepoIdentity::Assigned(_), RepoIdentity::Unassigned) => Ok(mine),
-        (RepoIdentity::Assigned(_), target) => Ok(target),
+        (mine, RepoIdentity::Unassigned) => Ok(mine),
+        (_, target) => Ok(target),
+    }
+}
+
+/// [`grant_identity`] for a box whose own repository has no GitHub repository: one that lives only
+/// on this machine, which acts as the identity the owner gave it on its page, if one in full
+/// (SKEIN-1605), and any other box with no repository, which acts as none.
+fn local_grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {
+    let Some(repo) = crate::repos::repo_for_box(box_name).filter(|r| r.machine_only) else {
+        return Err(format!(
+            "{box_name} belongs to no GitHub repository, so it has no GitHub identity to act as"
+        ));
+    };
+    let id = &repo.id;
+    match box_own_identity(box_name) {
+        RepoIdentity::Unassigned => Err(format!(
+            "{box_name}'s repo {id} lives only on this machine and has no GitHub identity, so its \
+             boxes have no GitHub access until one is given to it on its page"
+        )),
+        RepoIdentity::Unknown(which) => Err(format!(
+            "{box_name}'s repo {id} was given identity {which:?}, which skein no longer has, so \
+             its boxes have no GitHub access until it is given an identity again on its page"
+        )),
+        mine if box_reads_only(box_name) => Err(format!(
+            "{box_name}'s repo {id} lives only on this machine and was given {} for reading only, \
+             so its boxes may read GitHub but not write to it; give {id} that identity in full on \
+             its page to let them",
+            mine.named()
+        )),
+        mine => within_identity(box_name, id, mine, repo_identity(slug), slug),
     }
 }
 
@@ -796,10 +844,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // (SKEIN-1643), keeps nothing: it holds the account-wide credential until it restarts, and a
     // token left in its state directory would outlive the grant behind it. Every other box is
     // scoped, and a box whose repository has no identity is given nothing below.
-    // Nor does a box of a repo that lives only on this machine (SKEIN-1660): no token for a
-    // repository of its own, since it has none on GitHub, none for a repository it was granted,
-    // and no read token. Whatever its directory holds from before goes the same way.
-    if !box_takes_tokens(box_name) || box_lives_only_here(box_name) {
+    // Nor does a box of a repo that lives only on this machine and was given no identity
+    // (SKEIN-1660, SKEIN-1605): no token for a repository of its own, since it has none on GitHub,
+    // none for a repository it was granted, and no read token. Whatever its directory holds from
+    // before goes the same way. One given an identity is served below as that identity: never a
+    // token of its own repository (it has no slug), its grants only when the identity is in full,
+    // and the identity's read tokens either way.
+    if !box_takes_tokens(box_name) || box_lives_only_here_with_no_identity(box_name) {
         // Everything goes, which is the largest withdrawal there is — so it is reported, and only
         // when there was something to take: such a box is refreshed on every pass and has no
         // tokens on all but the first.
@@ -824,7 +875,13 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     if !own.is_empty() {
         want.push(own);
     }
-    for g in live_grants_for(box_name, now) {
+    // A box given its identity for reading only is given write access to nothing, so a grant it
+    // holds from when that identity was in full is not served, and its token goes in the prune.
+    let reads_only = box_reads_only(box_name);
+    for g in live_grants_for(box_name, now)
+        .into_iter()
+        .filter(|_| !reads_only)
+    {
         if !want.iter().any(|w| same_repo(w, &g.repo)) {
             want.push(g.repo);
         }

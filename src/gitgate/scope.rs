@@ -9,10 +9,13 @@ use super::*;
 // it on 2026-12-10 (SKEIN-1643): a box of a repository with no GitHub identity gets no GitHub access
 // at all until the owner chooses one, and the Inbox asks ([`identity_questions`]).
 
-/// Is this a box of a repo that lives only on this machine (`Repo::machine_only`)? Such a box is
-/// given no GitHub token, of any kind, by any path.
-pub(super) fn box_lives_only_here(box_name: &str) -> bool {
+/// Is this a box of a repo that lives only on this machine (`Repo::machine_only`) that has no
+/// GitHub identity to act as: none given on its page, or one skein no longer has? Such a box is
+/// given no GitHub token, of any kind, by any path. One given an identity acts as it
+/// ([`box_own_identity`], SKEIN-1605).
+pub(super) fn box_lives_only_here_with_no_identity(box_name: &str) -> bool {
     crate::repos::repo_for_box(box_name).is_some_and(|r| r.machine_only)
+        && !matches!(box_own_identity(box_name), RepoIdentity::Assigned(_))
 }
 
 /// The GitHub repository a managed repo maps to, as `owner/name` — the one answer to that question.

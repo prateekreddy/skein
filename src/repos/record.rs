@@ -96,6 +96,17 @@ pub struct Repo {
     /// an identity.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub identity_note: String,
+    /// **A machine-only repo's identity is for reading only** (SKEIN-1605, plan 2.8). Such a repo
+    /// has no GitHub side of its own, so its [`Repo::identity`] is the owner's choice on its page
+    /// rather than whichever identity reaches it, and it is one of three: none (`identity` is
+    /// `None`), in full (`identity` set, this false: its boxes read, use `gh`, commit as it and may
+    /// be granted write access to that identity's repos, as a GitHub repo's boxes may), or for
+    /// reading only (both set: the identity's read tokens and its committer, and no write access
+    /// to anything, so the Inbox refuses its boxes' asks with that reason,
+    /// `gitgate::grant_identity`). Never set on a repo with a remote, whose identity is the one
+    /// that reaches it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity_reads_only: bool,
     /// **Put away by the owner, and kept** (SKEIN-1657, plan 2.7): the safe step beside Remove.
     /// Everything stays — the registration, the mirror, the store, every box's checkout, branch
     /// and conversation — and nothing of the repo runs: archiving stops its boxes
@@ -126,8 +137,9 @@ pub struct Repo {
     /// home, and what it started from (nothing, an uploaded folder, a copy of a remote) was read
     /// once, when the repo was added.
     ///
-    /// Its boxes are given no GitHub token and its owner is asked no identity question
-    /// (`gitgate::refresh_tokens`): [`repo_origin_url`] answers the
+    /// Its owner is asked no identity question, and its boxes are given no GitHub token until the
+    /// owner gives it an identity on its page ([`Repo::identity_reads_only`] says what each choice
+    /// gives them, `gitgate::refresh_tokens` places it): [`repo_origin_url`] answers the
     /// master copy's path for it, from this record and not from any repository's config. Absent
     /// is a repo with a remote, which is every repo registered before the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

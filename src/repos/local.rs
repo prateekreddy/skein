@@ -947,7 +947,7 @@ mod tests {
     ///
     /// The other box here is the control: a box of a repo on GitHub, in the same fleet with the
     /// same credentials stored, gets its write token and the read token. Planted and watched to
-    /// fail it: `refresh_tokens` without its `box_lives_only_here` arm.
+    /// fail it: `refresh_tokens` without its `box_lives_only_here_with_no_identity` arm.
     #[test]
     fn a_machine_only_repos_box_gets_no_github_token() {
         let _g = env_lock();
