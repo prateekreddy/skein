@@ -2004,8 +2004,9 @@ mod tests {
         assert!(!s.unpriced);
     }
 
-    /// Fails if the walker stops at the depth `transcript::walk_jsonl` stops at, which would drop
-    /// every subagent transcript — a third of the fleet's spend.
+    /// Fails if the walker stops at the session records `transcript::session_records` reads (the
+    /// box's own conversation only), which would drop every subagent transcript — a third of the
+    /// fleet's spend.
     #[test]
     fn the_walk_reaches_subagent_transcripts() {
         let dir = crate::testutil::tempdir();
