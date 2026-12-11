@@ -872,7 +872,7 @@ the reason: the input-validation one-liners guarding `pub(crate)` writers, whose
 `src/sandbox.rs:275`, `src/sandbox.rs:290`, `src/sandbox.rs:308`, `src/sandbox.rs:378`,
 `src/sandbox.rs:494`, `src/sandbox.rs:560`, `src/sandbox.rs:838`, `src/sandbox.rs:1242`;
 `src/gitgate/credentials.rs:323`,
-`src/gitgate/credentials.rs:1524`, `src/gitgate/credentials.rs:1565`; `src/files.rs:105`,
+`src/gitgate/credentials.rs:1540`, `src/gitgate/credentials.rs:1581`; `src/files.rs:105`,
 `src/files.rs:112`, `src/files.rs:119`, `src/files.rs:383`, `src/files.rs:452`. For the name guards
 in `src/fleet/` — `src/fleet/declared.rs:27`, `src/fleet/declared.rs:62`,
 `src/fleet/declared.rs:145`, `src/fleet/declared.rs:154`, `src/fleet/disk.rs:462`,
