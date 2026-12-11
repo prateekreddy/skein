@@ -1649,7 +1649,8 @@ pub fn probe_credentials() -> Vec<ProbeResult> {
                         ok: false,
                         detail: format!(
                             "{source} cannot write {slug} — expired, revoked, or scoped to another \
-                             repository. Store a new one under Settings → GitHub & keys{fallback}"
+                             repository. Press Replace token on it under Settings → GitHub \
+                             identities{fallback}"
                         ),
                     },
                     Err(e) => ProbeResult {
@@ -2125,7 +2126,7 @@ mod tests {
         let why = mint_token("b/other").unwrap_err();
         assert!(why.contains("b/other"), "{why}");
         assert!(
-            why.contains("GitHub & keys"),
+            why.contains("Settings → GitHub identities"),
             "the error must say where to add a token: {why}"
         );
     }

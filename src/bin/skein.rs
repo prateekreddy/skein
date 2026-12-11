@@ -259,9 +259,8 @@ fn cmd_add(source: &str, opts: &[String]) -> Result<(), String> {
     // their choice was kept when it was not.
     if flag(opts, "--agent").is_some() {
         return Err(
-            "a repo has no runtime of its own any more: a box runs the fleet's Default agent \
-                    (Settings → Boxes), or the one you pick for it — `skein start <box> --agent \
-                    <runtime>`"
+            "a repo has no runtime of its own any more: a box runs the fleet's default agent, \
+                    or the one you pick for it — `skein start <box> --agent <runtime>`"
                 .into(),
         );
     }
@@ -782,8 +781,8 @@ fn cmd_doctor() -> Result<(), String> {
         let wanted = skein::ai::model_wanted();
         if wanted.is_empty() {
             println!(
-                "{DIM}·{RESET} model         {DIM}nothing asks for it — Settings → Boxes turns on \
-                 box summaries, and the review pane its own{RESET}"
+                "{DIM}·{RESET} model         {DIM}nothing asks for it — box summaries and review \
+                 summaries are both off{RESET}"
             );
         } else {
             match skein::ai::model_reachable() {
@@ -861,9 +860,8 @@ fn cmd_doctor() -> Result<(), String> {
             ),
             GhToken::None => println!(
                 "{WARN} github token  none — the review queue reads PRs as you, and nothing here \
-                 names a user.\n              {DIM}Store a token on a repository's card under \
-                 Settings → Repositories, add a read token under Settings → GitHub & keys → Your \
-                 GitHub identity, export GH_TOKEN, or run `gh auth login` on this host. A GitHub \
+                 names a user.\n              {DIM}Tick a repository on a token under Settings → \
+                 GitHub identities, export GH_TOKEN, or run `gh auth login` on this host. A GitHub \
                  App cannot do this one: an installation token is not a person{RESET}"
             ),
         }
@@ -1131,7 +1129,7 @@ fn cmd_doctor() -> Result<(), String> {
             println!(
                 "{WARN} boxes push    nothing chosen — no GitHub credential is placed in a box"
             );
-            println!("              {DIM}Settings → GitHub & keys: a GitHub App, or a write token on each repo's card under Settings → Repositories.{RESET}");
+            println!("              {DIM}Add a GitHub App, or a write token ticked for each repo, to an identity under Settings → GitHub identities.{RESET}");
         }
         other => println!("{OK} boxes push    with {}", other.label()),
     }

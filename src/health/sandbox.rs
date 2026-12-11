@@ -193,26 +193,26 @@ pub(super) fn git_scope_health() -> HealthCheck {
     }
 }
 
-/// Where an identity is chosen. The row's fix says it, once, and a question that says it too has
-/// that sentence left out (SKEIN-1642).
-const CHOSEN_AT: &str = "Settings → Repositories";
+/// Where an identity is chosen, as a note kept at add says it. The row's fix says it, once, and a
+/// question that says it too has that sentence left out (SKEIN-1642).
+const CHOSEN_AT: &str = crate::gitgate::CHOOSE_STEP;
 
 /// The Inbox row for repositories waiting for an identity: each question its own sentence, and the
 /// place to answer them said once, in the fix.
 ///
 /// A question is either `gitgate::identity_questions`' own, which names no place, or the note kept
-/// at add, which ends "Choose on its card under Settings → Repositories, …". Joined bare, two of
-/// them ran into one another with no full stop between, and the fix said the note's last sentence
-/// again after each.
+/// at add, which ends "Choose one with Change beside it, under Settings → GitHub identities".
+/// Joined bare, two of them ran into one another with no full stop between, and the fix said the
+/// note's last sentence again after each.
 fn identity_row(asked: &[String]) -> HealthCheck {
     let questions: Vec<String> = asked.iter().map(|q| question_sentence(q)).collect();
     let whose = match asked.len() {
-        1 => "the repository's card",
-        _ => "each repository's card",
+        1 => "the repository",
+        _ => "each repository",
     };
     HealthCheck::unsatisfied(
         questions.join(" "),
-        format!("on {whose} under {CHOSEN_AT}, give it a token of the identity it belongs to"),
+        format!("under Settings → GitHub identities, choose one with Change beside {whose}"),
     )
 }
 
@@ -250,8 +250,8 @@ fn scope_line() -> HealthCheck {
     let unserved = "boxes hold no GitHub credential of their own";
     match crate::gitgate::scope_status() {
         NotConfigured => HealthCheck::satisfied(format!(
-            "not set up — {unserved}. Settings → GitHub & keys → add a GitHub App, or a write \
-             token on each repo's card under Settings → Repositories, to scope them"
+            "not set up — {unserved}. Add a GitHub App, or a write token ticked for each repo, \
+             to an identity under Settings → GitHub identities, to scope them"
         )),
         Unusable { why, refused } => HealthCheck::unsatisfied(
             format!(
@@ -261,7 +261,8 @@ fn scope_line() -> HealthCheck {
                     false => format!(" Stored tokens refused — {}.", refused.join("; ")),
                 }
             ),
-            "Settings → GitHub & keys → add a GitHub App, or a write token on the card of each repo in use under Settings → Repositories",
+            "add a GitHub App, or a write token ticked for each repo in use, to an identity under \
+             Settings → GitHub identities",
         ),
         Active { app, tokens } => HealthCheck::satisfied(format!(
             "scoped — a box's own token writes only its own repo{}.{}{}{}",
@@ -295,8 +296,7 @@ fn scope_line() -> HealthCheck {
                 found if found.is_empty() => String::new(),
                 found => format!(
                     " But GitHub lets some tokens push further: {}. Narrow each on GitHub, or \
-                     share it with those repos on purpose from their cards in Settings → \
-                     Repositories.",
+                     tick those repos on it on purpose under Settings → GitHub identities.",
                     found.join("; ")
                 ),
             }
@@ -591,20 +591,20 @@ mod tests {
     }
 
     /// **The scope line names a repo's write token by its one name and its one home** (SKEIN-1319).
-    /// SKEIN-1269 made it "write token", entered on the repo's card under Settings → Repositories;
-    /// this line, shown in the health banner and Settings → Diagnostics, still said "per-repo
-    /// token" with no place to put one.
+    /// SKEIN-1269 made it "write token"; this line, shown in the health banner, still said
+    /// "per-repo token" with no place to put one. The place is now the new cockpit's GitHub
+    /// identities page, where a token is ticked for its repos (SKEIN-1733).
     ///
-    /// What would make it fail: either arm's old wording put back ("per-repo token", and no
-    /// Settings → Repositories), in the detail of a fresh fleet or the fix of one where an App was
+    /// What would make it fail: either arm's old wording put back ("per-repo token", or the old
+    /// page's repository card), in the detail of a fresh fleet or the fix of one where an App was
     /// tried and cannot work.
     /// **Two repositories waiting for an identity read as two sentences, and the place to choose
     /// is said once** (SKEIN-1642). One question is `identity_questions`' own, the other the note
     /// `choose_identity_with` keeps at add, in its words.
     ///
     /// What would make it fail: the questions joined bare again (no full stop between them, nor at
-    /// the end), or the note's own "Choose on its card under Settings → Repositories" kept beside
-    /// the fix that says it.
+    /// the end), or the note's own "Choose one with Change beside it, under Settings → GitHub
+    /// identities" kept beside the fix that says it.
     #[test]
     fn two_identity_questions_are_two_sentences_and_the_place_is_said_once() {
         let _lock = crate::testutil::env_lock();
@@ -612,8 +612,8 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
         let note = "Personal and Work can each reach o/other, so skein did not choose which of \
-                    them acts for it. Choose on its card under Settings → Repositories, by giving \
-                    it a token of the identity it belongs to";
+                    them acts for it. Choose one with Change beside it, under Settings → GitHub \
+                    identities";
         crate::repos::save_repos(&[
             crate::repos::Repo {
                 id: "acme".into(),
@@ -641,19 +641,20 @@ mod tests {
         );
         let said = format!("{} {}", row.detail, row.fix);
         assert_eq!(
-            said.matches("Settings → Repositories").count(),
+            said.matches("Change beside").count(),
             1,
             "the place to choose is said more than once: {said}"
         );
         assert!(row
             .fix
-            .starts_with("on each repository's card under Settings → Repositories"));
+            .starts_with("under Settings → GitHub identities, choose one with Change beside each"));
 
-        // One question alone still names its card, and a question that is only the instruction
-        // is kept rather than emptied.
+        // A question that is only the instruction is kept rather than emptied.
         assert_eq!(
-            question_sentence("Choose one on its card under Settings → Repositories"),
-            "Choose one on its card under Settings → Repositories."
+            question_sentence(
+                "Choose one with Change beside it, under Settings → GitHub identities"
+            ),
+            "Choose one with Change beside it, under Settings → GitHub identities."
         );
     }
 
@@ -674,7 +675,9 @@ mod tests {
         for words in [&fresh.detail, &broken.fix] {
             assert!(!words.contains("per-repo token"), "the old name: {words}");
             assert!(
-                words.contains("write token") && words.contains("Settings → Repositories"),
+                words.contains("write token ticked for each repo")
+                    && words.contains("Settings → GitHub identities")
+                    && !words.contains("card"),
                 "no write token, or nowhere to put one: {words}"
             );
         }

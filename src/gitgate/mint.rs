@@ -123,6 +123,9 @@ pub fn can_issue_write_tokens() -> bool {
 pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {
     blocked(box_name, slug).map(|b| match b {
         Blocked::Identity(why) | Blocked::Credential(why) => why,
+        Blocked::Unassigned(why) => {
+            format!("{why}. {}", choose_identity_step(&box_repo_slug(box_name)))
+        }
     })
 }
 
@@ -132,12 +135,20 @@ enum Blocked {
     Identity(String),
     /// The identity that would act has no credential for it. Storing one does.
     Credential(String),
+    /// The box's own repository has no identity yet. Choosing one for it does (SKEIN-1717).
+    Unassigned(String),
 }
 
 fn blocked(box_name: &str, slug: &str) -> Option<Blocked> {
     let whose = match grant_identity(box_name, slug) {
         Ok(whose) => whose,
-        Err(why) => return Some(Blocked::Identity(why)),
+        Err(why) => {
+            let own = box_repo_slug(box_name);
+            if !own.is_empty() && repo_identity(&own) == RepoIdentity::Unassigned {
+                return Some(Blocked::Unassigned(unassigned_reason(box_name, &own)));
+            }
+            return Some(Blocked::Identity(why));
+        }
     };
     if tokens_ticked_for(slug, &whose)
         .iter()
@@ -228,8 +239,9 @@ pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String
     let target = repo_identity(slug);
     match (repo_identity(&own), target) {
         (RepoIdentity::Unassigned, _) => Err(format!(
-            "{box_name}'s own repository {own} has no GitHub identity, so its boxes have no \
-             GitHub access until one is chosen for it on its card under Settings → Repositories"
+            "{}. {}",
+            unassigned_reason(box_name, &own),
+            choose_identity_step(&own)
         )),
         // Its own repository: its identity, or one skein no longer has, which the mint refuses
         // with the sentence for that.
@@ -298,32 +310,54 @@ fn local_grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, Stri
     }
 }
 
-/// The one place in the cockpit a token for any repository can be stored, a managed repo or not:
-/// the form under Settings → GitHub & keys → Write tokens, which is
-/// `/api/fleet/repo-token` and stores a token covering `slug` alone.
+/// Where a token for a repository is given to the identity that acts for it: a token of that
+/// identity, ticked for `slug`, on the cockpit's GitHub identities page.
 fn store_token_step(slug: &str) -> String {
-    format!("Store a token for {slug} under Settings → GitHub & keys → Write tokens")
+    format!(
+        "Tick {slug} on a token of the identity that acts for it, or add one, under Settings → \
+         GitHub identities"
+    )
+}
+
+/// Why a box whose own repository `own` has no identity is refused GitHub, with no step after it.
+fn unassigned_reason(box_name: &str, own: &str) -> String {
+    format!(
+        "{box_name}'s own repository {own} has no GitHub identity, so its boxes have no GitHub \
+         access until one is chosen for it"
+    )
+}
+
+/// Where a repository's identity is chosen: Change beside it in the GitHub identities page's list
+/// of which identity each repo uses.
+fn choose_identity_step(own: &str) -> String {
+    format!("Choose one with Change beside {own}, under Settings → GitHub identities")
 }
 
 /// What a pending request says beside its Grant control when [`token_blocker`] has an answer, and
 /// what [`decide`] refuses with: [`grant_refusal_parts`]'s reason, then the step that fixes it
-/// where storing a token is one.
+/// where storing a token or choosing an identity is one.
 pub(super) fn grant_refusal(box_name: &str, slug: &str) -> Option<String> {
     grant_refusal_parts(box_name, slug).map(|r| match r.by.as_str() {
         "credential" => format!("{} {}, then grant this.", r.says, store_token_step(slug)),
+        "unassigned" => format!(
+            "{} {}, then grant this.",
+            r.says,
+            choose_identity_step(&box_repo_slug(box_name))
+        ),
         _ => r.says,
     })
 }
 
 /// Why a pending request cannot be granted, said in parts: whether it is the box's identity that
-/// cannot act for `slug` (no stored token fixes that) or the identity that would act has no
-/// credential for it (storing one does), and the reason as one sentence with no step after it.
+/// cannot act for `slug` (no stored token fixes that), the box's own repository that has no
+/// identity yet (choosing one does), or the identity that would act has no credential for it
+/// (storing one does), and the reason as one sentence with no step after it.
 ///
-/// For a page that names its own next step rather than the current cockpit's Settings path, which
-/// [`grant_refusal`] ends with (SKEIN-1706: `/next`'s Inbox links to its identities page).
+/// For a page that names its own next step, which [`grant_refusal`] ends with (SKEIN-1706:
+/// `/next`'s Inbox links to its identities page).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GrantRefusal {
-    /// `identity` or `credential`.
+    /// `identity`, `unassigned` or `credential`.
     pub by: String,
     pub says: String,
 }
@@ -338,6 +372,10 @@ pub fn grant_refusal_parts(box_name: &str, slug: &str) -> Option<GrantRefusal> {
         Blocked::Credential(why) => GrantRefusal {
             by: "credential".into(),
             says: format!("No write token can be made for {slug}: {why}."),
+        },
+        Blocked::Unassigned(why) => GrantRefusal {
+            by: "unassigned".into(),
+            says: format!("{box_name} cannot be given write access to {slug}: {why}."),
         },
     })
 }
@@ -428,7 +466,10 @@ pub fn app_credentials() -> Result<(String, String), String> {
         p => crate::util::expand_tilde(p),
     };
     if id.is_empty() {
-        return Err("no GitHub App configured: Settings → GitHub & keys → GitHub App ID".into());
+        return Err(
+            "no GitHub App configured: set one up on an identity under Settings → GitHub identities"
+                .into(),
+        );
     }
     // An App id is a number, and [`jwt_claim`] interpolates it straight into a JSON claim. Checked
     // rather than trusted: `config.json` is an ordinary file that can be hand-edited, and an `id`
@@ -437,7 +478,8 @@ pub fn app_credentials() -> Result<(String, String), String> {
     // into a message that names the actual problem, and closes the injection on its own terms.
     if !id.chars().all(|c| c.is_ascii_digit()) {
         return Err(format!(
-            "the GitHub App ID must be the numeric id, not {id:?} — Settings → GitHub & keys → GitHub App ID"
+            "the GitHub App ID must be the numeric id, not {id:?} — set the App up again on its identity \
+             under Settings → GitHub identities"
         ));
     }
     if !std::path::Path::new(&key).exists() {
@@ -500,7 +542,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
     match whose {
         RepoIdentity::Unknown(id) => Err(format!(
             "{slug} belongs to identity {id:?}, which skein no longer has — choose its identity \
-             again under Settings → GitHub & keys"
+             again with Change beside it, under Settings → GitHub identities"
         )),
         RepoIdentity::Assigned(_) if whose.owns_app() => match mint_app_token(slug) {
             Ok(token) => {
@@ -520,7 +562,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
                 }
                 None => Err(format!(
                     "{why}, and {} has no token ticked for {slug} — tick one under Settings → \
-                     GitHub & keys",
+                     GitHub identities",
                     whose.named()
                 )),
             },
@@ -535,7 +577,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
             )),
             None => Err(format!(
                 "{} has no token ticked for {slug}, and no GitHub App — tick one under Settings → \
-                 GitHub & keys",
+                 GitHub identities",
                 whose.named()
             )),
         },
@@ -553,7 +595,7 @@ pub(super) fn mint_token_as(slug: &str, whose: &RepoIdentity) -> Result<(Secret,
                 let (app_id, key_path) = app_credentials().map_err(|e| {
                     format!(
                         "{e}, and no stored token covers {slug} — add one under Settings → \
-                         GitHub & keys"
+                         GitHub identities"
                     )
                 })?;
                 mint_app_token_with(slug, &app_id, &key_path).map(|t| (t, Minted::App))
@@ -1736,7 +1778,7 @@ mod tests {
     /// only Work has a token ticked for it; `u/both` is in no identity and both have, Work's first
     /// in the file. What fails it: the target's identity deciding alone (a grant to `w/two` or
     /// `u/theirs` passes, as Work has a token for each); the refusal not naming both identities;
-    /// the "store a token" step offered for a refusal no token fixes; the refresher minting a
+    /// the "tick it on a token" step offered for a refusal no token fixes; the refresher minting a
     /// granted repository by the target's identity (`u/both` gets Work's token, and a grant to
     /// `w/two` recorded before the rule gets one at all).
     #[test]
@@ -1791,7 +1833,7 @@ mod tests {
                 && said.contains("Work"),
             "{said}"
         );
-        assert!(!said.contains("Store a token"), "{said}");
+        assert!(!said.contains("Tick w/two on a token"), "{said}");
         assert!(grants().is_empty(), "{:?}", grants());
         assert_eq!(token_blocker("p-mine", "u/both"), None);
 

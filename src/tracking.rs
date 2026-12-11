@@ -648,8 +648,8 @@ pub fn check_box_tracking_choice(choice: &str) -> Result<(), String> {
     let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
     Err(match ids.is_empty() {
         true => format!(
-            "{choice:?} is not one of your work-tracking connections — you have none yet. Add one \
-             in Settings → Work tracking, or choose none so this box claims no work"
+            "{choice:?} is not one of your work-tracking connections — you have none yet. Add a \
+             work-tracking connection first, or choose none so this box claims no work"
         ),
         false => format!(
             "{choice:?} is not one of your work-tracking connections ({}) — choose one of those, \
@@ -920,7 +920,7 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
     // Readiness is per BOX, not global: a repo on its own connection is ready even when the one
     // every other repo uses is not, which is exactly the "this product tracks somewhere else" case.
     let conn = connection_for_box(name).ok_or(
-        "this repo isn't wired to a work tracker — pick a connection for it in Settings → Repositories",
+        "this repo isn't wired to a work tracker — choose a work-tracking connection for it first",
     )?;
     let gateway = conn.gateway_url.clone();
     if gateway.is_empty() {
@@ -931,7 +931,7 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
     }
     if connection_token(&conn.id).is_none() {
         return Err(format!(
-            "no Plane token stored for {} — add it in Settings → Work tracking",
+            "no Plane token stored for {} — add one to that work-tracking connection",
             conn.label
         ));
     }
