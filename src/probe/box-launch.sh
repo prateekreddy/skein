@@ -20,8 +20,10 @@
 #
 # Writes <store>/status/<box>.agent.json = {"box":..,"from":"launch","agent":..,"event":..,
 # "code":..,"ts":..}, whole, by rename; a `missing` record also carries "cli" and "waited", and a
-# `started` one the shell's "pid". One file per box, the last word only: a new start replaces
-# the last exit.
+# `started` one the shell's "pid" and one "env": whether the agent's environment sets the two
+# variables that decide Claude Code's folder-trust dialog (SKEIN-1705), by name and 0 or 1, never a
+# value and never any other variable. One file per box, the last word only: a new start replaces
+# the last exit, and an exit carries no "env".
 #
 # **A session closed under the agent is said too** (SKEIN-1693). `tmux kill-session` (a stop, a
 # restart, a person) sends SIGHUP to the pane's shell alone; the shell dies of it without running
@@ -42,6 +44,9 @@ event="${1:-}"
 agent="${2:-}"
 code="${3:-}"
 extra=''
+# 1 for a variable set to 1, true, yes or on (any case), else 0. Only `1` was measured (Claude
+# Code 2.1.332, docs/inventory.md §9.1); the other three spellings are assumed, not measured.
+on() { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in 1 | true | yes | on) echo 1 ;; *) echo 0 ;; esac; }
 pid=''
 case "$event" in
   started)
@@ -49,6 +54,7 @@ case "$event" in
     pid="${3:-}"
     case "$pid" in *[!0-9]*) pid='' ;; esac
     [ -z "$pid" ] || extra=",\"pid\":$pid"
+    extra="$extra,\"env\":{\"CLAUDE_CODE_SANDBOXED\":$(on "${CLAUDE_CODE_SANDBOXED:-}"),\"CLAUDE_CODE_IGNORE_PERSISTED_TRUST\":$(on "${CLAUDE_CODE_IGNORE_PERSISTED_TRUST:-}")}"
     ;;
   exited) case "$code" in '' | *[!0-9]*) exit 0 ;; esac ;;
   closed | watch)

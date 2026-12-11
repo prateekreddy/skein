@@ -1055,6 +1055,48 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
         );
     }
 
+    // The shell that ran the agent says its environment (SKEIN-1705), after the boot record:
+    // `CLAUDE_CODE_SANDBOXED` opens no trust dialog, `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` opens it
+    // whatever ~/.claude.json says. Neither touches the login half.
+    let launched = |sandboxed: i64, ignore: i64| {
+        let at = chrono::Utc::now() - chrono::Duration::seconds(30);
+        fs::write(
+            status.join(format!("{NAME}.agent.json")),
+            serde_json::json!({
+                "box": NAME, "from": "launch", "agent": "claude", "event": "started",
+                "code": null,
+                "env": {
+                    "CLAUDE_CODE_SANDBOXED": sandboxed,
+                    "CLAUDE_CODE_IGNORE_PERSISTED_TRUST": ignore,
+                },
+                "ts": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    launched(1, 0);
+    let report = skein::health::health_report();
+    assert!(
+        !report.agent_trust.is_fault() && report.agent_login.is_fault(),
+        "a sandboxed agent's box is still said to be at the trust question, or its login was \
+         cleared with it: {:?} {:?}",
+        report.agent_trust,
+        report.agent_login
+    );
+    launched(0, 1);
+    let report = skein::health::health_report();
+    assert!(
+        report.agent_trust.is_fault()
+            && report
+                .agent_trust
+                .detail
+                .contains("CLAUDE_CODE_IGNORE_PERSISTED_TRUST"),
+        "an agent that ignores persisted trust is not said to be asked why: {:?}",
+        report.agent_trust
+    );
+    fs::remove_file(status.join(format!("{NAME}.agent.json"))).unwrap();
+
     // Its mod reported after the record: the session loaded, so it is past both prompts.
     write_mod(&status, signal("waiting", 0));
     let report = skein::health::health_report();
@@ -1064,5 +1106,105 @@ fn the_trust_and_login_prompts_are_failed_checks_without_a_screen() {
          {:?} {:?}",
         report.agent_trust,
         report.agent_login
+    );
+}
+
+/// **A box its engine says stopped at its usage limit says when the limit resets, with no screen
+/// at all** (SKEIN-1703). Measured on Claude Code 2.1.332, a subscription's 429 reaches the mod as
+/// a `session.measure` at 100% and then the turn's end with `error`; `attention.ts` writes the
+/// first into the signal as `limit`. The hooks' own edge says only "API error: rate limit", and
+/// there is no `<box>.pane.json` here, so the quota screen cannot be what says it.
+///
+/// What would make it fail: `limit` not read from the signal, or the line not put on the row
+/// (the first assertion); a limit read without its mark or its reset time, so a box that errored
+/// after its window reset, or below 100%, is still said to be at its limit (the rest).
+#[test]
+fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-quota");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
+    let now = chrono::Utc::now();
+    // The hook edge the same turn's StopFailure wrote (box-status.sh, SKEIN-1704).
+    fs::write(
+        status.join(format!("{NAME}.json")),
+        serde_json::json!({
+            "status": "error",
+            "detail": "API error: rate limit",
+            "ts": now.to_rfc3339(),
+            "box": NAME,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let resets = now + chrono::Duration::hours(2);
+    let at_limit = |state: &str, mark: u32, resets_at: String| {
+        let mut sig = signal(state, 0);
+        sig["stop"] = "error".into();
+        sig["limit"] = serde_json::json!({
+            "kind": "five_hour",
+            "mark": mark,
+            "percentUsed": mark,
+            "resetsAt": resets_at,
+        });
+        sig
+    };
+
+    write_mod(&status, at_limit("error", 100, resets.to_rfc3339()));
+    let stopped = row();
+    assert!(
+        !status.join(format!("{NAME}.pane.json")).exists(),
+        "this test is about having no screen, and a screen observation is there"
+    );
+    let line = format!(
+        "Stopped at its 5-hour usage limit, which resets at {}. It needs nothing from you until \
+         then.",
+        resets.format("%H:%M UTC")
+    );
+    assert_eq!(
+        (
+            stopped.state.as_str(),
+            stopped.status_from.as_str(),
+            stopped.headline.as_deref()
+        ),
+        ("error", "engine", Some(line.as_str())),
+        "a box at its usage limit must say when it resets"
+    );
+
+    let wrong: Vec<String> = [
+        ("below 100%", at_limit("error", 90, resets.to_rfc3339())),
+        (
+            "a window that has reset",
+            at_limit(
+                "error",
+                100,
+                (now - chrono::Duration::minutes(5)).to_rfc3339(),
+            ),
+        ),
+        ("no reset time", at_limit("error", 100, String::new())),
+    ]
+    .into_iter()
+    .filter_map(|(what, sig)| {
+        write_mod(&status, sig);
+        let r = row();
+        (r.state != "error" || r.headline.as_deref() != Some("API error: rate limit"))
+            .then(|| format!("{what}: {} / {:?}", r.state, r.headline))
+    })
+    .collect();
+    assert!(
+        wrong.is_empty(),
+        "an error that is not the quota must keep the hooks' reason: {}",
+        wrong.join("; ")
+    );
+
+    // A limit long crossed, and a turn since that ended with the answer: the person's move.
+    write_mod(&status, at_limit("waiting", 100, resets.to_rfc3339()));
+    let after = row();
+    assert_eq!(
+        (
+            after.state.as_str(),
+            after.headline.as_deref() == Some(line.as_str())
+        ),
+        ("waiting", false)
     );
 }

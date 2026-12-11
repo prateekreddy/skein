@@ -25,10 +25,10 @@ use crate::repos::{launch_spec_agent, launch_spec_branch, repo_for_box};
 use crate::runtime::valid_runtime;
 use crate::sbx::{box_liveness, git_branch_for, Liveness};
 use crate::signals::{
-    classify_message, current_status_detail, current_task, engine_health, engine_names_its_turn,
-    engine_stop_line, engine_task, hook_health, is_generic_wait, launch_line, read_pane,
-    screen_health, session_signal, title_activity, title_is_fresh, turn_state, EngineRead, Pause,
-    Screen, StatusFrom, TurnState,
+    classify_message, current_status_detail, current_task, engine_health, engine_limit_line,
+    engine_names_its_turn, engine_stop_line, engine_task, hook_health, is_generic_wait,
+    launch_line, read_pane, screen_health, session_signal, title_activity, title_is_fresh,
+    turn_state, EngineRead, Pause, Screen, StatusFrom, TurnState,
 };
 use crate::tracking::sync_docs_available;
 use crate::util::{first_line, shorten};
@@ -250,12 +250,19 @@ pub fn load_views() -> Vec<BoxView> {
                     headline = Some(t);
                 }
             }
-            // error/ended carry their own reason from the probe (error_type / end reason) — that's the
+            // error/ended carry their own reason from the probe (the StopFailure `error` / end reason) — that's the
             // headline that matters for those rows, so it wins over the stale narrative/task signal.
             let is_outcome = state == "error" || state == "ended";
             if is_outcome {
                 if let Some(d) = current_status_detail(&name) {
                     headline = Some(d);
+                }
+            }
+            // A turn its engine says ended on the usage limit: when it resets, which the hooks'
+            // "API error: rate limit" does not say (SKEIN-1703).
+            if status_from == StatusFrom::Engine {
+                if let Some(line) = engine_limit_line(&engine, chrono::Utc::now()) {
+                    headline = Some(line);
                 }
             }
             // An agent process its own shell says is gone: the exit status is the reason, or the CLI

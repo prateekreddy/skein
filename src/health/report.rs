@@ -668,7 +668,7 @@ pub fn health_report() -> HealthReport {
     });
     let mut probe_errors = Vec::new();
     let mut mailbox_errors = Vec::new();
-    let mut trust_asking: Vec<String> = Vec::new();
+    let mut trust_asking: Vec<(String, TrustPrompt)> = Vec::new();
     let mut login_asking: Vec<(String, LoginPrompt)> = Vec::new();
     for repo in &repos {
         let store = Path::new(&repo.store);
@@ -741,12 +741,13 @@ pub fn health_report() -> HealthReport {
                 // What Claude Code will ask before it starts (SKEIN-1628), unless the box's mod has
                 // reported since the record was written, which it does only past both prompts.
                 if let Some(boot) = boot.as_ref() {
-                    let (trust, login) = prompts_of(boot);
-                    if (trust || login.is_some())
+                    let launch = crate::signals::agent_launch(box_name);
+                    let (trust, login) = prompts_of(boot, launch.as_ref());
+                    if (trust.is_some() || login.is_some())
                         && !got_past(&crate::signals::engine_signal(box_name), boot)
                     {
-                        if trust {
-                            trust_asking.push(box_name.to_string());
+                        if let Some(trust) = trust {
+                            trust_asking.push((box_name.to_string(), trust));
                         }
                         if let Some(login) = login {
                             login_asking.push((box_name.to_string(), login));

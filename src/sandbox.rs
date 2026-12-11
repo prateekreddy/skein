@@ -3418,8 +3418,11 @@ mod tests {
     /// shell: the attach shell expands `$?` and `$skein_rc` itself, so the status written is the
     /// attach shell's and the record says 0, or nothing); `skein_launch exited` dropped from
     /// [`guarded_agent_command`] (the record still says `started` after the agent is gone);
-    /// `skein_launch started` dropped (nothing is on record while the agent runs); or
-    /// `box-launch.sh` writing under another name than `<box>.agent.json`.
+    /// `skein_launch started` dropped (nothing is on record while the agent runs);
+    /// `box-launch.sh` writing under another name than `<box>.agent.json`; or its `started`
+    /// record not saying, by name and 0/1, whether the agent's environment sets
+    /// `CLAUDE_CODE_SANDBOXED` and `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` (SKEIN-1705), or saying
+    /// anything else of that environment.
     #[test]
     fn an_agent_that_exits_is_recorded_by_the_shell_that_ran_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -3479,7 +3482,9 @@ mod tests {
                 .unwrap_or(serde_json::Value::Null)
         };
         let mut wrong: Vec<String> = Vec::new();
-        for code in [3, 0] {
+        // The agent's environment: one of the two trust variables set in each run, and a value
+        // that must never be written anywhere in the record.
+        for (code, sandboxed, ignore) in [(3, Some("1"), None), (0, Some("0"), Some("1"))] {
             let _ = fs::remove_file(&made);
             let _ = fs::remove_file(&record);
             let _ = fs::remove_file(&during);
@@ -3492,13 +3497,22 @@ mod tests {
                     during.display()
                 ),
             );
-            let out = box_shell(&dir)
-                .arg("-c")
+            let mut run = box_shell(&dir);
+            run.arg("-c")
                 .arg(&shell)
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
                 .env("SKEIN_BOX", "thing-x")
-                .output()
-                .unwrap();
+                .env("SKEIN_NOT_FOR_THE_RECORD", "hunter2-value");
+            for (name, value) in [
+                ("CLAUDE_CODE_SANDBOXED", sandboxed),
+                ("CLAUDE_CODE_IGNORE_PERSISTED_TRUST", ignore),
+            ] {
+                match value {
+                    Some(v) => run.env(name, v),
+                    None => run.env_remove(name),
+                };
+            }
+            let out = run.output().unwrap();
             let said = format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&out.stdout),
@@ -3515,6 +3529,17 @@ mod tests {
             {
                 wrong.push(format!(
                     "while the agent that exits {code} ran, the record was: {running}"
+                ));
+            }
+            let flag = |v: Option<&str>| i64::from(v == Some("1"));
+            let said_env = serde_json::json!({
+                "CLAUDE_CODE_SANDBOXED": flag(sandboxed),
+                "CLAUDE_CODE_IGNORE_PERSISTED_TRUST": flag(ignore),
+            });
+            if running["env"] != said_env || running.to_string().contains("hunter2") {
+                wrong.push(format!(
+                    "the started record should say the environment as {said_env}, and only \
+                     that, and said: {running}"
                 ));
             }
             let after = read(&record);
