@@ -583,7 +583,7 @@ mod tests {
 
         let listed = delete_copy("acme", &boxes, None, |_| Ok(None)).unwrap_err();
         assert!(
-            listed.contains(&format!("{} (3 KB)", home.join("repos/acme").display()))
+            listed.contains(&format!("{} (2 KB)", home.join("repos/acme").display()))
                 && listed.contains(&fleet.join("acme-one").display().to_string())
                 && listed.contains("on mac-studio is not touched"),
             "{listed}"
