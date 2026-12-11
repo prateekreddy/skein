@@ -404,7 +404,10 @@ real login or key; the probe and its logs are in the shared notes,
 the screen is asked** (SKEIN-1678). The shell skein gives an agent session
 (`guarded_agent_command`, `src/runtime.rs`) runs `src/probe/box-launch.sh` before the agent's
 command and again when it returns, and that writes `<store>/status/<box>.agent.json`: the box, the
-runtime, `started` or `exited`, and the exit status. The attach shell writes the same record when
+runtime, `started` or `exited`, and the exit status. A session closed under the agent (`tmux
+kill-session`, SKEIN-1693) ends the shell before it can say `exited`, so the `started` names its
+shell and leaves a watcher, outside the session's process group, that says `closed` once that
+shell is gone, if the record is still that shell's `started`. The attach shell writes the same record when
 the agent's CLI is still not on PATH after its wait (`agent_session_shell`, `src/sandbox.rs`,
 SKEIN-1685): `missing`, with the command it looked for and how long, and the row says the agent
 never started and what to do about it. `turn_state` reads it first (`agent_launch`,

@@ -207,7 +207,7 @@ fn read_host_transcript(
     at: Option<u64>,
 ) -> Result<TranscriptView, String> {
     use std::io::{Read, Seek, SeekFrom};
-    let records = walk_jsonl(&box_records(name));
+    let records = session_records(&box_records(name));
     // Newest by mtime, across every project slug: a box has one tree, but a rebuilt box can carry an
     // older slug beside the current one, and "most recently written" is what the agent is using.
     let newest = records
@@ -346,31 +346,36 @@ fn empty_view(note: &str) -> TranscriptView {
     }
 }
 
-/// Every `*.jsonl` under `root`, with its mtime. Shallow recursion by hand rather than a crate:
-/// the layout is `<slug>/<session>.jsonl`, two levels, and skein has no walkdir dependency.
-fn walk_jsonl(root: &std::path::Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir(root) else {
-        return found;
+/// A box's conversation records, `<slug>/<session>.jsonl`, with their mtimes: one per session,
+/// and nothing below a slug (SKEIN-1699).
+///
+/// Claude Code writes each subagent's record a level deeper, at
+/// `<slug>/<session>/subagents/agent-*.jsonl` (the layout `crate::usage` documents, which counts
+/// them, as spend must). This walk used to take every `*.jsonl` at any depth, and a subagent that
+/// is running, or has just finished, writes the newest file in the tree: the Transcript tab, "what
+/// led up to this" and search, each picking the newest record by mtime, opened the subagent's
+/// turn in place of the box's own conversation. Measured on this box: one session record under the
+/// slug and 841 subagent records below it. Search's `all` reads every session the same way, and so
+/// no subagent's record: what a subagent said reaches the conversation as its result.
+///
+/// `DirEntry::metadata` does not follow a link, and `Path::is_dir` did: a slug a box linked to its
+/// own parent was walked again at every level, down to the kernel's limit on links in one path,
+/// and each further such link multiplied that walk (SKEIN-1257). Real directories and regular
+/// files only.
+fn session_records(root: &std::path::Path) -> Vec<(std::path::PathBuf, std::time::SystemTime)> {
+    let entries = |dir: &std::path::Path| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some((e.path(), e.metadata().ok()?)))
     };
-    // `DirEntry::metadata` does not follow a link, and `Path::is_dir` did: a slug a box linked to
-    // its own parent was walked again at every level, down to the kernel's limit on links in one
-    // path, and each further such link multiplies that walk (SKEIN-1257). Real directories and
-    // regular files only.
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.is_dir() {
-            found.extend(walk_jsonl(&path));
-        } else if meta.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
-            if let Ok(mtime) = meta.modified() {
-                found.push((path, mtime));
-            }
-        }
-    }
-    found
+    entries(root)
+        .filter(|(_, meta)| meta.is_dir())
+        .flat_map(|(slug, _)| entries(&slug).collect::<Vec<_>>())
+        .filter(|(path, meta)| meta.is_file() && path.extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|(path, meta)| Some((path, meta.modified().ok()?)))
+        .collect()
 }
 
 /// Read the tail of a box's conversation record. `bytes` is how much of the end to read — the
@@ -495,7 +500,7 @@ pub fn read_transcript_before(
             "what led up to a moment is read from a fleet box's record, and this box keeps its record inside itself",
         ));
     }
-    let Some(path) = walk_jsonl(&box_records(name))
+    let Some(path) = session_records(&box_records(name))
         .into_iter()
         .max_by_key(|(_, mtime)| *mtime)
         .map(|(path, _)| path)
@@ -601,9 +606,8 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
         return None;
     }
     let root = box_records(name);
-    let path = walk_jsonl(&root)
+    let path = session_records(&root)
         .into_iter()
-        .filter(|(path, _)| path.parent().and_then(|slug| slug.parent()) == Some(root.as_path()))
         .max_by_key(|(_, mtime)| *mtime)
         .map(|(path, _)| path)?;
     let (mut file, meta) = crate::boxfile::open(&path).ok()?;
@@ -779,7 +783,7 @@ pub fn search_transcript(
             "search reads a fleet box's record, and this box keeps its record inside itself".into(),
         ));
     }
-    let mut records = walk_jsonl(&box_records(name));
+    let mut records = session_records(&box_records(name));
     records.sort_by_key(|r| std::cmp::Reverse(r.1));
     let current = records
         .first()
@@ -1560,6 +1564,106 @@ mod tests {
 
         write(&[turn("2026-10-02T09:02:00Z", "p-new-session", false)]);
         assert_eq!(moved_on_since("web-main", ask), Some(true), "a new session");
+    }
+
+    /// **A box's transcript is its own conversation, however recently a subagent wrote**
+    /// (SKEIN-1699): the session record `<slug>/<session>.jsonl` beside a newer subagent record
+    /// at `<slug>/<session>/subagents/agent-*.jsonl`, the layout Claude Code writes.
+    ///
+    /// Fails if any of the three readers takes a record from below the slug: the Transcript tab
+    /// opens the subagent's file (its path, its session `agent-a1`, its words), "what led up to
+    /// this" reads the subagent's steps, and search's newest session is the subagent's and `all`
+    /// counts two sessions, finding the subagent's `widget`.
+    #[test]
+    fn a_newer_subagent_record_is_not_read_as_the_boxs_conversation() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let slug = searchable_box(&home);
+        let own = slug.join("s1.jsonl");
+        fs::write(
+            &own,
+            [
+                user("2026-10-02T09:00:00Z", "rename the widget"),
+                claude("2026-10-02T09:00:05Z", "renaming it now"),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        stamp(&own, 60);
+        let sub = slug.join("s1/subagents");
+        fs::create_dir_all(&sub).unwrap();
+        let sidechain = |role: &str, ts: &str, text: &str| {
+            serde_json::json!({"type": role, "timestamp": ts, "isSidechain": true,
+                "message": {"role": role, "content": [{"type": "text", "text": text}]}})
+            .to_string()
+        };
+        fs::write(
+            sub.join("agent-a1.jsonl"),
+            [
+                sidechain("user", "2026-10-02T09:00:06Z", "find every widget"),
+                sidechain("assistant", "2026-10-02T09:00:07Z", "the subagent's turn"),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        let texts = |view: &TranscriptView| -> Vec<String> {
+            view.messages.iter().map(|m| m.text.clone()).collect()
+        };
+        let mut wrong: Vec<String> = Vec::new();
+
+        let view = read_transcript("web-main", TRANSCRIPT_MIN_BYTES).unwrap();
+        if (view.path.as_str(), view.session.as_str(), texts(&view))
+            != (
+                own.to_str().unwrap(),
+                "s1",
+                vec![
+                    "rename the widget".to_string(),
+                    "renaming it now".to_string(),
+                ],
+            )
+        {
+            wrong.push(format!(
+                "the Transcript tab opened {} ({}): {:?}",
+                view.path,
+                view.session,
+                texts(&view)
+            ));
+        }
+
+        let later = chrono::DateTime::parse_from_rfc3339("2026-10-02T09:10:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let before = read_transcript_before("web-main", later, 10).unwrap();
+        if texts(&before) != ["rename the widget", "renaming it now"] {
+            wrong.push(format!(
+                "what led up to this was read from {}: {:?}",
+                before.path,
+                texts(&before)
+            ));
+        }
+
+        let newest = search_transcript("web-main", "widget", Who::Both, false).unwrap();
+        if newest.current != "s1" || said(&newest).iter().any(|(s, _, _)| s != "s1") {
+            wrong.push(format!(
+                "search's newest session was {}: {:?}",
+                newest.current,
+                said(&newest)
+            ));
+        }
+        let every = search_transcript("web-main", "widget", Who::Both, true).unwrap();
+        if every.sessions != 1 || said(&every).iter().any(|(s, _, _)| s != "s1") {
+            wrong.push(format!(
+                "search across every session read {} of them: {:?}",
+                every.sessions,
+                said(&every)
+            ));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     // Opening a result in another session: fails if `session` is ignored (the newest record is
