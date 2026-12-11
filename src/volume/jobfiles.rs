@@ -568,6 +568,15 @@ mod tests {
         std::fs::set_permissions(from.join("run.sh"), std::fs::Permissions::from_mode(0o4755))
             .unwrap();
         std::fs::write(from.join(".credentials.json"), "token").unwrap();
+        // Old times, so a receiver that kept today's time on what it unpacks is told apart.
+        for f in ["Cargo.toml", "src/deep/lib.rs", "run.sh"] {
+            std::fs::File::options()
+                .write(true)
+                .open(from.join(f))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+                .unwrap();
+        }
         symlink("Cargo.toml", from.join("link")).unwrap();
         symlink(&outside, from.join("escape")).unwrap();
         let list = nul(&[

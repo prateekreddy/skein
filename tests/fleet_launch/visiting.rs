@@ -87,6 +87,9 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
         r#"{"oauthAccount":{"emailAddress":"skein-test@example.invalid"}}"#,
     )
     .unwrap();
+    // A peer's registration, which every other box sees through the peer network's bind.
+    fs::create_dir_all(sandbox_home.join(".claude/sessions")).unwrap();
+    fs::write(sandbox_home.join(".claude/sessions/4242.json"), "{}").unwrap();
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));
     let mut config = load_config();
@@ -130,8 +133,6 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
            [ -e \"$HOME/.claude/.credentials.json\" ] && echo 'leaked login'; \
            grep -q oauthAccount \"$HOME/.claude.json\" 2>/dev/null && echo 'leaked account'; \
            [ -n \"$(ls -A \"$HOME/.claude/sessions\" 2>/dev/null)\" ] && echo 'leaked peers'; \
-           ls -A \"$HOME/.claude/sessions\" >/dev/null 2>&1 && \
-             [ \"$(stat -c %d \"$HOME/.claude/sessions\")\" != \"$(stat -c %d \"$HOME\")\" ] && echo 'leaked peers mount'; \
            [ -e \"$HOME/shared\" ] && echo 'leaked shared'; \
            if [ -e /run/docker.sock ]; then \
              python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(\"/run/docker.sock\")' \
