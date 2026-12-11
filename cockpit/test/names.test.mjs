@@ -18,10 +18,10 @@ const names = text => topLevelNames(text).map(s => `${s.kind} ${s.name}`);
 // level, or one that misses a shape a part declares a global in.
 test("the scan sees each top-level binding and nothing inside a body, string, comment or template", () => {
   const text = [
-    // The `;` in each comment is what would put the declaration after it in statement position
-    // for a scan that read the comment as code.
+    // The `;` in each comment (and the `/`, which would otherwise end a regex begun at `/*`) is what
+    // would put the declaration after it in statement position for a scan that read it as code.
     "// x; function inComment() {}",
-    "/* x; const inBlock = 1; */",
+    "/* x / y; const inBlock = 1; */",
     "function outer(a) {",
     "  function inner() {}",
     "  const local = 1;",
