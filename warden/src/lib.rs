@@ -17,6 +17,8 @@ pub mod outcome;
 pub mod secret;
 pub mod serve;
 pub mod sightings;
+#[cfg(feature = "tunnel")]
+pub mod tunnel;
 pub mod wire;
 
 /// Where the warden's state lives: `$SKEIN_WARDEN_HOME` if set and non-empty — the explicit

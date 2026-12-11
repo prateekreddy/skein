@@ -737,3 +737,287 @@ fn paired_machines_pin_each_others_certificate() {
         .expect("m3-max refused mini-01 itself after a restart");
     assert_eq!(hello.fleet_id, mini_id);
 }
+
+// ------------------------------------------------------------------------------------------------
+// A machine reached through SSH (SKEIN-1752).
+//
+// No sshd runs unprivileged in this sandbox (`/usr/sbin/sshd` is not installed) and a test never
+// reaches a real host, so `ssh -N -L` is stood in for by what it is on the near side: a listener on
+// this machine's loopback that carries every connection to the other machine's port. What is
+// tested is everything skein does around it: the line it builds, asking the warden, the prompt
+// when there is none, noticing the tunnel come up, and the pinned TLS running through it.
+// ------------------------------------------------------------------------------------------------
+
+/// The stand-in for `ssh -N -L 127.0.0.1:<local>:<to>`: carries each connection on `local` to
+/// `to`, until the flag it returns is set.
+fn forward(local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    // A forward just stopped lets go of the port within one turn of its loop.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let listener = loop {
+        match std::net::TcpListener::bind(("127.0.0.1", local)) {
+            Ok(l) => break l,
+            Err(e) if Instant::now() > deadline => {
+                panic!("the stand-in tunnel could not hold 127.0.0.1:{local}: {e}")
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    listener.set_nonblocking(true).unwrap();
+    let flag = stop.clone();
+    std::thread::spawn(move || {
+        while !flag.load(Ordering::SeqCst) {
+            let Ok((near, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            near.set_nonblocking(false).unwrap();
+            let Ok(far) = TcpStream::connect(&to) else {
+                continue;
+            };
+            for (mut from, mut into) in [
+                (near.try_clone().unwrap(), far.try_clone().unwrap()),
+                (far, near),
+            ] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut into);
+                    let _ = into.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        }
+    });
+    stop
+}
+
+/// The near end a tunnel line forwards from, read off the line.
+fn local_port_in(line: &str) -> u16 {
+    line.split(['\'', ' '])
+        .find(|a| a.starts_with("127.0.0.1:") && a.matches(':').count() == 3)
+        .and_then(|f| f.split(':').nth(1))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("no forward in {line}"))
+}
+
+/// **With no warden, a machine reached through SSH is paired by the person running the line skein
+/// fills in; the page's question notices the tunnel come up, and the same pinned TLS runs through
+/// it.** What would make it fail: the join dialling the `ssh://` text instead of the tunnel's near
+/// end, a 409 without the line or a line that is not the forward to the other machine's port,
+/// `tunnel/up` answering up before anything listens, the peer recorded without its route, or the
+/// pin not held through the tunnel (`tunnels` reading up against an unpinned certificate).
+#[test]
+fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
+    let (mini_home, max_home) = (token_home("ssh-mini"), token_home("ssh-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    let far = port.rsplit(':').next().unwrap().to_string();
+    let typed = format!("ssh://agent@mini-01.example.net/{far}");
+
+    let (_, offered) = post_json(
+        &mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": "mini-01.example.net" }),
+    );
+    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
+    let ask = serde_json::json!({ "address": typed, "code": code });
+
+    let (status, raw) = post_json(&max, "/api/machine/pair/join", &ask);
+    assert_eq!(status, 409, "{raw}");
+    let said = json_body(&raw);
+    let line = said["tunnel"]["command"].as_str().unwrap().to_string();
+    let local = local_port_in(&line);
+    assert!(
+        line.starts_with("ssh ")
+            && line.contains(&format!("'127.0.0.1:{local}:127.0.0.1:{far}'"))
+            && line.ends_with("'--' 'agent@mini-01.example.net'"),
+        "{line}"
+    );
+    assert!(
+        said["tunnel"]["warden_said"]
+            .as_str()
+            .unwrap_or("")
+            .contains("127.0.0.1:1"),
+        "the prompt does not say the warden was asked first: {raw}"
+    );
+    let up = |addr: &str| {
+        let (_, raw) = post_json(
+            addr,
+            "/api/machine/tunnel/up",
+            &serde_json::json!({ "address": typed }),
+        );
+        json_body(&raw)["up"].as_bool().unwrap()
+    };
+    assert!(!up(&max), "the tunnel read up before anything listened");
+
+    // The person runs the line.
+    let tunnel = forward(local, port.clone());
+    assert!(up(&max), "the tunnel did not read up once it was open");
+    let (status, raw) = post_json(&max, "/api/machine/pair/join", &ask);
+    assert_eq!(status, 200, "{raw}");
+
+    let (_, on_max) = http_get(&max, "/api/machine/peers");
+    let peer = &json_body(&on_max)[0];
+    assert_eq!(peer["address"], typed.as_str(), "{on_max}");
+    assert_eq!(peer["ssh"]["local_port"], local, "{on_max}");
+    assert_eq!(peer["fingerprint"], own_fingerprint(&mini_home).as_str());
+
+    let (_, rows) = http_get(&max, "/api/machine/tunnels");
+    let rows = json_body(&rows);
+    assert_eq!(rows[0]["up"], true, "{rows}");
+    assert_eq!(rows[0]["name"], "mini-01");
+
+    // The tunnel drops: the row says so and offers the same line again.
+    tunnel.store(true, std::sync::atomic::Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let rows = loop {
+        let (_, rows) = http_get(&max, "/api/machine/tunnels");
+        let rows = json_body(&rows);
+        if rows[0]["up"] == false || Instant::now() > deadline {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(rows[0]["up"], false, "{rows}");
+    assert_eq!(rows[0]["tunnel"]["command"], line.as_str());
+
+    // Something else answers at the tunnel's near end: mini-01's records and pair secret, with a
+    // certificate of its own. The pin refuses it through the tunnel as it would at an address.
+    let fake_mini = impostor_of(&mini_home, "ssh-fake-mini");
+    let _fake = machine(&fake_mini, "mini-01", Some("127.0.0.1:0"));
+    let _wrong = forward(local, machine_port(&fake_mini));
+    let (_, rows) = http_get(&max, "/api/machine/tunnels");
+    let rows = json_body(&rows);
+    assert_eq!(
+        rows[0]["up"], false,
+        "a certificate mini-01 never paired with read as its tunnel: {rows}"
+    );
+    assert!(
+        rows[0]["said"]
+            .as_str()
+            .unwrap_or("")
+            .contains("different certificate"),
+        "{rows}"
+    );
+}
+
+/// **A warden that keeps the tunnel is asked first, and the pairing then runs through it with
+/// nobody given a line.** The warden here is a stand-in that answers `/v1/tunnel` by opening the
+/// forward the line names, as the real one's `ssh` would. What would make it fail: the warden not
+/// asked (no request reaches it and the join answers 409), the line it is sent not the forward to
+/// the other machine's port, or the join not waiting for the tunnel the warden opened.
+#[test]
+fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
+    let (mini_home, max_home) = (token_home("sshw-mini"), token_home("sshw-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let port = machine_port(&mini_home);
+    let far = port.rsplit(':').next().unwrap().to_string();
+
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let warden = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let warden_port = warden.local_addr().unwrap().port();
+    {
+        let asked = asked.clone();
+        let to = port.clone();
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            for mut stream in warden.incoming().flatten() {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                // Read until the body the header promises is in.
+                while let Ok(n) = stream.read(&mut buf) {
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let want = text.lines().find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    });
+                    if let (Some(want), Some((_, body))) = (want, text.split_once("\r\n\r\n")) {
+                        if body.len() >= want {
+                            break;
+                        }
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                asked
+                    .lock()
+                    .unwrap()
+                    .push(text.lines().next().unwrap_or("").to_string() + " " + body);
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+                    let line: Vec<String> = v["args"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(local) = line
+                        .iter()
+                        .position(|a| a == "-L")
+                        .and_then(|at| line.get(at + 1))
+                        .and_then(|f| f.split(':').nth(1))
+                        .and_then(|p| p.parse::<u16>().ok())
+                    {
+                        kept.push(forward(local, to.clone()));
+                    }
+                }
+                let reply = r#"{"state":"ran","ok":true,"said":"kept"}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+    }
+
+    let dot = fleet_root_in(&max_home).join(".skein");
+    std::fs::create_dir_all(&dot).unwrap();
+    std::fs::write(dot.join("machine-name"), "m3-max").unwrap();
+    let mut cmd = skein_server();
+    cmd.env("SKEIN_HOME", max_home.path())
+        .env("SKEIN_FLEET_ROOT", fleet_root_in(&max_home))
+        .env("SKEIN_WARDEN", format!("127.0.0.1:{warden_port}"))
+        .env_remove("SKEIN_SHARED")
+        .env_remove("SKEIN_MACHINE_ADDR")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let (child, max) = serving(&mut cmd);
+    let _max = Kid(child);
+
+    let (_, offered) = post_json(
+        &mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": "mini-01.example.net" }),
+    );
+    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
+    let (status, raw) = post_json(
+        &max,
+        "/api/machine/pair/join",
+        &serde_json::json!({ "address": format!("agent@mini-01.example.net/{far}"), "code": code }),
+    );
+    assert_eq!(status, 200, "{raw}");
+    let asked = asked.lock().unwrap().clone();
+    let tunnels: Vec<&String> = asked
+        .iter()
+        .filter(|a| a.starts_with("POST /v1/tunnel "))
+        .collect();
+    assert_eq!(tunnels.len(), 1, "{asked:?}");
+    assert!(
+        tunnels[0].contains(&format!(":127.0.0.1:{far}\""))
+            && tunnels[0].contains("\"agent@mini-01.example.net\""),
+        "{}",
+        tunnels[0]
+    );
+    let (_, rows) = http_get(&max, "/api/machine/tunnels");
+    assert_eq!(json_body(&rows)[0]["up"], true, "{rows}");
+}
