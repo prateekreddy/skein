@@ -394,6 +394,46 @@ pub fn pair_secret(home: &Path, fleet_id: &str) -> Option<Secret> {
     Some(Secret::new(text))
 }
 
+/// Forget the machine paired as `fleet_id` (SKEIN-1767): its record and its pair secret go, under
+/// the pairing lock, and the machine it names is answered as unpaired from then on. `Ok(None)` when
+/// no record here names that fleet (a secret with no record is removed all the same).
+///
+/// **Only this side.** The other machine keeps its own record and its copy of the secret until it
+/// forgets this one too; nothing is sent to it. A notice over the machine port was the other
+/// choice, and it is not taken: the port speaks plain HTTP until SKEIN-1766 pins certificates, and
+/// the pairing's own design says no route that acts on a pairing is built on that alone; and a
+/// machine that offered the code often does not know the other's address (`Peer::address`), so a
+/// notice could not reach it anyway. The page says the other side's half in a sentence instead.
+///
+/// **The secret goes first.** A failure between the two steps then leaves a record with no secret,
+/// which the page still lists and a second forget clears; the other order could leave a secret no
+/// record names, which nothing would show or ever remove.
+///
+/// What a pairing's going does to the work that rides on it is the design's (`docs/designs/
+/// jobs-on-another-machine.md`): the visiting box "is removed with its pairing", and jobs already
+/// running finish while new ones follow the change. No visiting box and no job crosses machines yet
+/// (SKEIN-1741 onwards), so there is nothing here to stop; that work removes its box from here.
+pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Peer>, String> {
+    if !fleet_id_ok(fleet_id) {
+        return Ok(None);
+    }
+    locked(home, |dir| {
+        let secret = pair_dir(dir).join(fleet_id);
+        match std::fs::remove_file(&secret) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("removing {}: {e}", secret.display())),
+        }
+        let mut peers = read_peers(dir);
+        let Some(at) = peers.iter().position(|p| p.fleet_id == fleet_id) else {
+            return Ok(None);
+        };
+        let peer = peers.remove(at);
+        write_json(dir, &peers_path(dir), &peers)?;
+        Ok(Some(peer))
+    })
+}
+
 // ------------------------------------------------------------------------------------------------
 // The two halves.
 // ------------------------------------------------------------------------------------------------
@@ -997,6 +1037,50 @@ mod tests {
         let (asked, _) = asked_for(&mini, &offered.code_for_the_page());
         assert_eq!(answer(&mini, &asked, 1_001).unwrap_err(), Refusal::Itself);
         assert!(peers(&a).is_empty());
+    }
+
+    /// **Forgetting a peer removes its record and its secret, and nothing else.** What would make
+    /// it fail: the secret file left behind (`pair_secret` still answers), the record left in
+    /// `peers.json`, another peer's record or secret taken with it, or a fleet id that is a path
+    /// (`../…`) reaching outside `pair/`.
+    #[test]
+    fn forgetting_a_peer_removes_its_record_and_secret_and_nothing_else() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        for (fleet, name, at) in [
+            ("fleet-bbbb", "m3-max", 1_000),
+            ("fleet-cccc", "air", 2_000),
+        ] {
+            let offered = offer(&mini, "127.0.0.1", at).unwrap();
+            let joiner = here(&a, fleet, name);
+            let (asked, _) = asked_for(&joiner, &offered.code_for_the_page());
+            answer(&mini, &asked, at + 1).unwrap();
+        }
+        // A file beside `private/machine` that a fleet id spelled as a path would name.
+        std::fs::write(a.join("private").join("keep"), "x").unwrap();
+        assert_eq!(forget(&a, "../keep").unwrap(), None);
+        assert!(
+            a.join("private").join("keep").exists(),
+            "a path reached outside pair/"
+        );
+
+        let gone = forget(&a, "fleet-bbbb")
+            .unwrap()
+            .expect("m3-max was paired");
+        assert_eq!(gone.name, "m3-max");
+        assert!(
+            pair_secret(&a, "fleet-bbbb").is_none(),
+            "the secret is still here"
+        );
+        assert!(!dir(&a).join("pair").join("fleet-bbbb").exists());
+        let left: Vec<String> = peers(&a).into_iter().map(|p| p.fleet_id).collect();
+        assert_eq!(left, ["fleet-cccc"], "the wrong records are left");
+        assert!(
+            pair_secret(&a, "fleet-cccc").is_some(),
+            "another peer's secret went too"
+        );
+        assert_eq!(forget(&a, "fleet-bbbb").unwrap(), None, "forgotten twice");
     }
 
     /// **No secret is in a peer record or under a path a box is given.** The records are what a

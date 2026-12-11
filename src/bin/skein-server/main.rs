@@ -580,6 +580,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/machine/pair/offer", post(api_pair_offer))
         .route("/api/machine/pair/join", post(api_pair_join))
         .route("/api/machine/peers", get(api_machine_peers))
+        // Forget one of them, here only (SKEIN-1767).
+        .route(
+            "/api/machine/peers/:fleet_id",
+            axum::routing::delete(api_forget_peer),
+        )
         .route("/api/machine/doorstep", get(api_machine_doorstep))
         .route("/api/machine/pressure", get(api_machine_pressure))
         .route("/api/fleet/substrate", get(api_substrate))
