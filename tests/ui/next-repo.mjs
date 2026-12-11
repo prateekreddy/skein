@@ -46,8 +46,9 @@
 //   once".
 // - repo.js drawing the identity row for every repo: "its page says it lives only on this machine,
 //   asks for no identity, and Remove says its master copy stays".
-// - see the commit that added it for how "its page gives it a GitHub identity in full, for reading
-//   only, or none, and the server records each" was broken.
+// - repo.js sending `identity_reads_only: false` whatever is picked: "its page gives it a GitHub
+//   identity in full, for reading only, or none, and the server records each" (the server's record
+//   never reads as reading only).
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
 // "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
 // under cockpit/test/addrepo.test.mjs only.
