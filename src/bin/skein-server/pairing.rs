@@ -169,6 +169,19 @@ async fn machine_hello() -> Response {
 fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
     Router::new()
         .route(skein::machine::pair::HELLO_PATH, get(machine_hello))
+        // A job from a paired machine (SKEIN-1743): its list, then the job and its files, which
+        // may be any size, unpacked as they arrive.
+        .route(
+            skein::remotejob::OFFER_PATH,
+            post(super::remotejob::machine_jobs_offer).layer(axum::extract::DefaultBodyLimit::max(
+                skein::remotejob::MAX_HEADER_BYTES as usize,
+            )),
+        )
+        .route(
+            skein::remotejob::SEND_PATH,
+            post(super::remotejob::machine_jobs_send)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route_layer(axum::middleware::from_fn(pinned))
         .route(skein::machine::pair::PAIR_PATH, post(machine_pair))
         .layer(axum::Extension(Caller(seen)))

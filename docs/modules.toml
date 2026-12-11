@@ -327,7 +327,9 @@ depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fenc
 # `memories` itself still does not depend on `repos`.
 # `boxfile` for the Claude limits route (SKEIN-1631): it reads each box's own status-line file,
 # which the box can write, through `boxfile::Dir` so no link the box planted is followed.
-depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "prq", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `remotejob` for the machine port's job routes (SKEIN-1743) and the queue's loop's dispatcher,
+# which sends each job a box asked onto another machine.
+depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "prq", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -936,3 +938,12 @@ depends_on = ["ai", "boxfile", "config", "fleet", "repos"]
 # no box may, so a request is opened without following a link or waiting on a FIFO, and only what
 # was opened is read.
 depends_on = ["boxfile", "config", "fleet", "repos", "util"]
+
+[current.remotejob]
+# A heavy job sent to a paired machine (SKEIN-1743). Out of `jobs` on purpose: the queue holds the
+# job as `sending` and applies the outcome (`jobs::remote`), and this sends it, which takes the
+# machine port (`machine`), the files (`volume::jobfiles`), the box's checkout and the visiting box
+# (`fleet`), the repo's switch and the visiting records (`repos`), the wrapper's path (`runtime`),
+# the box's own request file (`boxfile`) and this machine's switches (`config`). In `jobs`, those
+# edges pulled `machine` and `volume` into the big cycle; here nothing in the cycle depends on it.
+depends_on = ["boxfile", "config", "fleet", "jobs", "machine", "repos", "runtime", "volume"]

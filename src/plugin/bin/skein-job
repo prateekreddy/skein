@@ -2,7 +2,7 @@
 # skein-job: run one piece of heavy work (a build, a test run, CI, a WebKit run) when the fleet has
 # cores for it (SKEIN-1388, SKEIN-1420).
 #
-#   skein-job run [--class build|test|ci|webkit|train] [--cores N [--min M]] -- <argv>
+#   skein-job run [--class build|test|ci|webkit|train] [--cores N [--min M]] [--on MACHINE] -- <argv>
 #
 # It blocks until skein grants it cores, then runs <argv> as its own child, at `nice -n 19`, with
 # the child's output passed through to stdout, and exits with the child's status. `--cores` is how
@@ -63,6 +63,14 @@
 # alone, which is what the lanes did before. Its tools are still told a count:
 # the `--cores` it asked for, or FALLBACK_CORES, so a build skein never saw does not take every core.
 #
+# **`--on MACHINE` asks for the job to run on a paired machine** (SKEIN-1743). The wrapper lists
+# this checkout's files with `git ls-files -co --exclude-standard -z` beside its request, and
+# skein sends only the files that machine lacks and starts the job there, in this box's visiting
+# box. When it cannot (the repo's switch is off, the machine is not paired, does not answer, takes
+# no jobs or is another architecture) the job runs here, in this machine's queue, and the wrapper
+# says why first. Once the job runs there, the wrapper says what crossed and where, and exits 75:
+# following its output and status back is not built yet (build item 7).
+#
 # Python 3 standard library only, as `skein-mcp` is: it runs in every box and installs nothing.
 
 import fcntl
@@ -98,6 +106,9 @@ STOPPED_LOOK_SECONDS = 10.0
 # The reason skein gives a job filed while its wrapper waits for the box's own lock:
 # `BEHIND_OWN_BOX` in src/jobs.rs.
 BEHIND_OWN_BOX = "behind this box's own job"
+# What it exits with once its job runs on another machine, whose status does not come back yet:
+# `NOT_FOLLOWED` in src/jobs/remote.rs, the status of a job that ended without its command's status.
+NOT_FOLLOWED = 75
 # How many of the running jobs a wait line names before it says how many more.
 HOLDERS_SAID = 3
 
@@ -108,7 +119,7 @@ def say(line):
 
 def usage():
     print("usage: skein-job run [--class build|test|ci|webkit|train] [--cores N [--min M]] "
-          "-- <command> [args...]", file=sys.stderr)
+          "[--on MACHINE] -- <command> [args...]", file=sys.stderr)
     return 2
 
 
@@ -213,11 +224,15 @@ def drop_box():
     return d, None
 
 
-def write_request(path, body):
+def write_request(path, body, raw=None):
     tmp = "%s.%s.tmp" % (path, secrets.token_hex(4))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    with os.fdopen(fd, "w") as f:
-        json.dump(body, f)
+    if raw is not None:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+    else:
+        with os.fdopen(fd, "w") as f:
+            json.dump(body, f)
     os.replace(tmp, path)
 
 
@@ -273,6 +288,7 @@ def wait_for_grant(path, body):
         return False
     filed = time.monotonic()
     last = None
+    said_on = False
     while True:
         view = read_view()
         job = None
@@ -289,6 +305,22 @@ def wait_for_grant(path, body):
         if job is not None and job.get("state") == "stopped":
             say("%s; the command did not run" % STOPPED_BY_OWNER)
             return "stopped"
+        if job is not None and job.get("on_said") and not said_on:
+            say("not sent to %s: %s" % (job.get("on") or "the other machine", job["on_said"]))
+            said_on = True
+        if job is not None and job.get("state") == "sent":
+            return dict(job, state="sent")
+        if job is not None and job.get("state") == "sending":
+            age = view_age(view)
+            if age is None or age > UNANSWERED_SECONDS:
+                say("skein has not answered for %ds while sending this job, so the fleet queue is "
+                    "not running; running under this box's lock alone" % UNANSWERED_SECONDS)
+                return False
+            if last != "sending":
+                say("sending this job to %s" % (job.get("on") or "another machine"))
+                last = "sending"
+            time.sleep(POLL_SECONDS)
+            continue
         if job is not None and job.get("state") not in ("waiting", "granted"):
             say("skein ended this job before it started (%s)" % job.get("state"))
             return None
@@ -401,6 +433,49 @@ def said_used(asked, used, own_cpu, own_secs):
     return ", ".join(parts)
 
 
+# ---- another machine (SKEIN-1743)
+
+
+def list_files(path):
+    """Write this checkout's files, as git lists them, NUL-separated, to `path` beside the
+    request; None when written, else why the job cannot be sent."""
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
+                             timeout=60)
+        if top.returncode != 0:
+            return "this is not a git checkout, so its files cannot be listed"
+        listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"],
+                                cwd=top.stdout.decode().strip(), capture_output=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "git could not list this checkout's files (%s)" % e
+    if listed.returncode != 0:
+        return "git could not list this checkout's files"
+    try:
+        write_request(path, None, raw=listed.stdout)
+    except OSError as e:
+        return "the list of files could not be filed (%s)" % e.strerror
+    return None
+
+
+def said_sent(job):
+    """Say what crossed and where the job runs, and answer the status to exit with."""
+    sent = job.get("sent") if isinstance(job.get("sent"), dict) else {}
+    machine = sent.get("machine") or job.get("on") or "the other machine"
+    mb = (sent.get("bytes") or 0) / 1e6
+    say("sent %s files (%s MB, %s changed%s) to %s" % (
+        "{:,}".format(sent.get("files") or 0), ("%.0f" % mb) if mb >= 1 else ("%.1f" % mb),
+        sent.get("changed") or 0,
+        ", %d deleted there" % sent["deleted"] if sent.get("deleted") else "", machine))
+    left = sent.get("left_out") or []
+    if left:
+        say("left out: %s%s" % (", ".join(left[:5]), " and %d more" % (len(left) - 5)
+                                 if len(left) > 5 else ""))
+    say("on %s: running in its visiting box %s, window %s; its output and status do not come back "
+        "here yet, so this exits %d without them" % (machine, sent.get("visiting_box") or "?",
+                                                    sent.get("window") or "?", NOT_FOLLOWED))
+    return NOT_FOLLOWED
+
+
 # ---- running it
 
 # The parallelism each tool reads from its environment, set to the grant.
@@ -486,7 +561,7 @@ def run_child(argv, job_id, cores=None):
 
 
 def run(args):
-    opts = {"--class": "build", "--cores": None, "--min": None}
+    opts = {"--class": "build", "--cores": None, "--min": None, "--on": None}
     while args and args[0] != "--":
         name, eq, value = args[0].partition("=")
         if name not in opts:
@@ -533,6 +608,15 @@ def run(args):
     body = dict({"id": job_id, "class": job_class, "argv": argv, "cwd": os.getcwd(),
                  "pid": os.getpid(), "state": "waiting"}, **counts)
     request = os.path.join(drop, job_id + ".json") if drop is not None else None
+    on = (opts["--on"] or "").strip()
+    if on and drop is None:
+        say("not sent to %s: %s; running here" % (on, unqueued))
+    elif on:
+        listed = list_files(os.path.join(drop, job_id + ".files"))
+        if listed is None:
+            body["on"] = on
+        else:
+            say("not sent to %s: %s; running here" % (on, listed))
     filed = []
 
     def behind():
@@ -575,6 +659,10 @@ def run(args):
             if lock is not None:
                 os.close(lock)
             return STOPPED_STATUS
+        if isinstance(granted, dict) and granted.get("state") == "sent":
+            if lock is not None:
+                os.close(lock)
+            return said_sent(granted)
         if granted is False and not os.path.exists(request):
             request = None
     if isinstance(granted, dict):

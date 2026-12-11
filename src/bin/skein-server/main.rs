@@ -47,6 +47,7 @@ mod git;
 mod health;
 mod memories;
 mod pairing;
+mod remotejob;
 mod repos;
 mod review;
 mod set_aside;
@@ -407,7 +408,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // off the resource tick (SKEIN-1477).
     tokio::spawn(skein::fleet::tidy::watch_classes());
     // The fleet's heavy-work queue (SKEIN-1388): every 2 s, apart from the minute above.
-    tokio::spawn(skein::jobs::watch_jobs());
+    tokio::spawn(skein::jobs::watch_jobs(skein::remotejob::dispatcher()));
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
     // machine, on a listener of its own that serves none of the cockpit's routes.
     start_machine_port(skein::config::skein_home());

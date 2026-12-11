@@ -824,7 +824,7 @@ pub fn hello(home: &Path, fleet_id: &str) -> Result<Hello, String> {
     Ok(hello)
 }
 
-fn only_loopback_in_a_test(at: &Address) -> Result<(), String> {
+pub(super) fn only_loopback_in_a_test(at: &Address) -> Result<(), String> {
     if crate::util::in_test() && !loopback(&at.host) {
         return Err(format!(
             "refusing to reach {at} from a test process: a test pairs only over loopback"
@@ -841,13 +841,17 @@ fn loopback(host: &str) -> bool {
 }
 
 /// A finished TLS handshake with another machine's port, and the fingerprint it presented.
-struct Open {
-    tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
-    theirs: String,
+pub(super) struct Open {
+    pub(super) tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+    pub(super) theirs: String,
 }
 
 /// Connect to `at` and finish the handshake, presenting `id` and trusting the server by `pin`.
-fn open(id: &super::tls::Identity, at: &Address, pin: super::tls::Pin) -> Result<Open, String> {
+pub(super) fn open(
+    id: &super::tls::Identity,
+    at: &Address,
+    pin: super::tls::Pin,
+) -> Result<Open, String> {
     use std::net::ToSocketAddrs;
     let nothing = |e: &dyn std::fmt::Display| {
         format!(
