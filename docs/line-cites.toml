@@ -949,10 +949,6 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "fn the_first_run_checklist_reads_the_warden_the_server_reports() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/cockpit.rs:1220"]
-line = "fn the_page_reads_the_update_flag_by_the_name_the_fleet_sends() {"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["src/cockpit.rs:1327"]
 line = "fn index_html_is_well_formed() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
@@ -2808,10 +2804,6 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: \"POST\" });"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/box-transcript.js:6"]
-line = "// doubles the window. Its search (`/transcript/search`) is not carried yet."
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["src/web/next/inbox.js:53"]
 line = "document.title = n ? `(${n}) skein` : \"skein\";"
 cited_by = ["docs/designs/cockpit-swap.md"]
@@ -2906,7 +2898,7 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "export const page = readFileSync(join(root, \"src\", \"web\", \"index.html\"), \"utf8\");"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/ui/updatepane.mjs:192"]
+["tests/ui/updatepane.mjs:180"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
 
