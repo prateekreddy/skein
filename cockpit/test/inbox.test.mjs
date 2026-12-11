@@ -98,14 +98,18 @@ test("a package's three answers, and a denial never records", () => {
   assert.equal(a.reply, false);
 });
 
-// What would make it fail: "no expiry" sent as anything but 0, which the route reads as no expiry.
-test("write access is granted for an hour, a day or with no expiry", () => {
+// What would make it fail: "no expiry" sent as anything but 0, which the route reads as no expiry;
+// the pair choice sent without `pair`, which the route would read as this box alone; `pair` sent
+// on any other choice.
+test("write access is granted for an hour, a day, with no expiry or for the pair of repos", () => {
   const [item] = inboxItems([row("git-write", { id: "w-1", headline: "acme/docs" })]);
   const a = inboxAnswers(item, { id: "w-1", box: "web-main", repo: "acme/docs" });
-  assert.deepEqual(a.choices.map(c => [c.label, c.send.body.approve, c.send.body.hours]), [
-    ["For 1 hour", true, 1], ["For a day", true, 24], ["With no expiry", true, 0], ["Deny", false, 24],
+  assert.deepEqual(a.choices.map(c => [c.label, c.send.body.approve, c.send.body.hours, c.send.body.pair]), [
+    ["For 1 hour", true, 1, undefined], ["For a day", true, 24, undefined], ["With no expiry", true, 0, undefined],
+    ["Always for this pair of repos", true, 0, true], ["Deny", false, 24, undefined],
   ]);
   assert.equal(a.choices[0].send.url, "/api/fleet/git-grants/w-1");
+  assert.deepEqual(a.choices[3].send.body, { approve: true, hours: 0, pair: true, box: "web-main", repo: "acme/docs" });
 });
 
 test("a disk ask is answered from the ask on its row, and a box's dialog only in its terminal", () => {
@@ -207,9 +211,10 @@ test("earlier answers are every decision with a time, newest first", () => {
       { box: "a", question: "Old?", state: "answered", answer: "No", decided: "2026-12-01T09:00:00Z" },
       { box: "a", question: "Newer?", state: "dismissed", decided: "2026-12-02T09:00:00Z" },
       { box: "a", question: "Undated?", state: "answered", answer: "x", decided: "" },
+      { box: "a", question: "Late?", state: "answered", answer: "Yes", late: true, decided: "2026-12-03T09:00:00Z" },
     ],
   });
-  assert.deepEqual(got.map(x => x.what), ["Dismissed", 'Answered "No"']);
+  assert.deepEqual(got.map(x => x.what), ['Answered "Yes", after the box had moved on', "Dismissed", 'Answered "No"']);
 });
 
 // A permission prompt, spelled as `queue::Row` with its `PermissionRef` (SKEIN-1592).

@@ -9,7 +9,9 @@
 // transcript route reads it (`<home>/boxes/<box>/claude-projects/…`). The box asked a question ten
 // minutes ago (`asks::requests_dir`) and a package seven minutes ago (`substrate::requests_dir`),
 // and had a question answered earlier today (the host's record under `<home>/asks/<box>/`). Its
-// record holds three messages before the question and one after it, which must not be shown.
+// record holds three messages before the question and two after it, which must not be shown: the
+// second is the person's next prompt, a turn of its own, so the box has moved on from the question
+// and its answer is late (`transcript::moved_on_since`, SKEIN-1634).
 //
 // # How each check was made to fail
 //
@@ -88,12 +90,13 @@ fs.writeFileSync(path.join(home, "asks", BOX, "q-00000000.json"), JSON.stringify
 // The box's conversation: three steps before the question, one after.
 const records = path.join(home, "boxes", BOX, "claude-projects", "-work");
 fs.mkdirSync(records, { recursive: true });
-const line = (type, at, content) => JSON.stringify({ type, timestamp: iso(at), message: { role: type, content } });
+const line = (type, at, content, promptId) => JSON.stringify({ type, timestamp: iso(at), promptId, message: { role: type, content } });
 fs.writeFileSync(path.join(records, "s-1.jsonl"), [
-  line("user", now - 14 * min, "write the attestation tests"),
+  line("user", now - 14 * min, "write the attestation tests", "p-attest"),
   line("assistant", now - 13 * min, [{ type: "tool_use", name: "Bash", input: { command: "cargo test -p enclave attest" } }]),
   line("assistant", now - 11 * min, [{ type: "text", text: "3 cases fail: <no signer> on this branch" }]),
   line("assistant", now - 5 * min, [{ type: "text", text: "AFTER THE ASK" }]),
+  line("user", now - 4 * min, "now look at the docs", "p-docs"),
 ].join("\n") + "\n");
 
 const { check, report } = ledger();
@@ -234,12 +237,16 @@ await check("at 820px the item opens as a panel over the list, and Escape closes
 
 console.log("\nanswering");
 // What would make this fail: the answer sent with the label's text changed, the question not
-// echoed (the route refuses), or the route's answer not reaching the box's inbox.
-await check("pressing an offered answer records it and the box's inbox gets it", async () => {
+// echoed (the route refuses, or the line quotes something else), the route's answer not reaching
+// the box's inbox, or the box's next prompt after the question not read as its having moved on.
+await check("pressing an offered answer records it and the box's inbox gets it, quoting the question, late", async () => {
   await detail.locator(".opt", { hasText: "Local" }).click();
   if (!(await until(() => hostAnswer()?.state === "answered"))) throw new Error("no answer was recorded");
   if (hostAnswer().answer !== "<i>Local</i> stub") throw new Error(`recorded: ${hostAnswer().answer}`);
-  if (!(await until(() => mail().some(b => b.includes("q-00000001"))))) throw new Error(`mail: ${JSON.stringify(mail())}`);
+  if (hostAnswer().late !== true) throw new Error(`recorded: ${JSON.stringify(hostAnswer())}`);
+  const want = 'question q-00000001 "Should the enclave tests run against <b>staging</b> or the local stub?", '
+    + 'answered late, after you had moved on: "<i>Local</i> stub"';
+  if (!(await until(() => mail().includes(want)))) throw new Error(`mail: ${JSON.stringify(mail())}`);
 });
 // What would make this fail: the answered item left in the list (the queue's cache not dropped),
 // or the selection not moving to the next item.
@@ -247,6 +254,10 @@ await check("the answered question leaves the list and the package is selected",
   if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   if ((await detail.locator(".idask").innerText()) !== "apt: libvips-dev") throw new Error("the package is not selected");
   if (!(await until(async () => (await page.locator("#inboxtoday .irow").count()) === 2))) throw new Error("answered today did not gain it");
+  const late = page.locator("#inboxtoday .irow", { hasText: "enclave tests" });
+  if (!(await until(async () => /after the box had moved on/.test(await late.innerText().catch(() => ""))))) {
+    throw new Error(`answered today: ${await page.locator("#inboxtoday").innerText().catch(() => "")}`);
+  }
 });
 // What would make this fail: the number keys not wired, or `3` not the package's Deny.
 await check("the 3 key denies the package, as its third answer", async () => {
@@ -440,6 +451,42 @@ await check("the accepted rule ask is listed under Answered today, with the rule
   if (!(await until(async () => (await today.count()) === 1))) throw new Error(`answered today: ${await page.locator("#inboxtoday").innerText().catch(() => "")}`);
   const t = await today.innerText();
   if (!t.includes(BOX) || !t.includes("a standing rule changed to: branch from <b>master</b>")) throw new Error(`today: ${t}`);
+});
+
+console.log("\nwrite access for a pair of repos");
+// SKEIN-1634. A write request needs a repository with an identity and a token to be granted, which
+// this fixture has none of, so its row and `/api/fleet/git-grants` are faked as the prompts are;
+// what the route does with `pair` is `tests/git_write_request.rs`'s and `gitgate::decide`'s tests'.
+const WRITE = {
+  source: "git-write", need: "you", repo: "alpha", name: BOX, id: "20261211-100000-1", headline: "acme/alpha-docs",
+  state: "waiting", waiting_secs: 30, url: "", asked: ASKED,
+};
+fakeQueue = [WRITE];
+await page.route("**/api/fleet/git-grants", route => route.fulfill({ status: 200, contentType: "application/json",
+  body: JSON.stringify({ requests: [{ id: WRITE.id, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending" }] }) }));
+await page.route("**/api/fleet/git-grants/*", async route => {
+  const req = route.request();
+  answers.push({ path: new URL(req.url()).pathname, method: req.method(), body: JSON.parse(req.postData() || "null") });
+  fakeQueue = [];
+  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: WRITE.id, state: "granted" }) });
+});
+await page.evaluate(() => loadQueue());
+// What would make this fail: the pair choice not offered, offered under another key, or sent
+// without `pair` (the route would grant this box alone) or with an expiry; the granted request
+// left in the list.
+await check("a write request offers always for this pair of repos, and pressing it sends the pair", async () => {
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["acme/alpha-docs"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  if (!(await until(async () => (await detail.locator(".opt").count()) === 5))) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
+  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  if (labels[3] !== "4 Always for this pair of repos") throw new Error(`labels: ${JSON.stringify(labels)}`);
+  const before = answers.length;
+  await detail.locator(".opt", { hasText: "Always for this pair of repos" }).click();
+  if (!(await until(() => answers.length === before + 1))) throw new Error(`${answers.length - before} answers sent`);
+  const want = { path: `/api/fleet/git-grants/${WRITE.id}`, method: "POST",
+    body: { approve: true, hours: 0, pair: true, box: BOX, repo: "acme/alpha-docs" } };
+  if (JSON.stringify(answers[before]) !== JSON.stringify(want)) throw new Error(`sent ${JSON.stringify(answers[before])}`);
+  if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 
 await check("the page raised no errors", () => {
