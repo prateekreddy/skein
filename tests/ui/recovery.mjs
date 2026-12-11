@@ -42,15 +42,15 @@
 //
 //   - "the pane comes back on its own when a terminal closes" — delete the `skein::stream::pty_freed()`
 //     call in `PtySlot::drop` (src/bin/skein-server/terminal.rs). The slot still frees; nothing says so; the
-//     pane waits for ever and this times out.
-//   - "…and nobody had to click anything to make it" — have `es.addEventListener("pty-freed", …)`
-//     call nothing. Same red, and the two together separate the two halves of the mechanism.
+//     pane waits for ever and this times out. (Done against the old page; not re-run on /next.)
 //   - "the refusal is uncovered, every line of it" — send an ordinary close instead of 4001 from
-//     `refuse`, so the page takes the dropped-connection branch and the card goes back up.
-//   - "the pane comes back…" and "…nobody had to click" again — the `pty-freed` listener in
-//     src/web/next/boot.js removed.
-//   - "a pane that is waiting adds nothing to the terminal's sentence" — `termNext("wait-pty")`
-//     answering `offer: true` (cockpit/src/reconnect.mjs), so a waiting pane grows a button.
+//     `refuse`, so the page takes the dropped-connection branch and the card goes back up. (Done
+//     against the old page; not re-run on /next.)
+//   - "the pane comes back on its own…" and "the recovered pane is a working terminal…" — the
+//     `pty-freed` listener in src/web/next/boot.js removed (SKEIN-1730, on /next).
+//   - "a pane that is waiting adds nothing to the terminal's sentence" and the box refusal's "and
+//     that refusal is uncovered too" — `termNext` answering `offer: true` for both waits
+//     (cockpit/src/reconnect.mjs), so a waiting pane grows a line and a button.
 //   - "the box arriving brings its pane back" — the `termsWaiting("wait-box")` call dropped from
 //     `loadBoxes` (src/web/next/boot.js).
 //

@@ -29,16 +29,16 @@
 //
 // # How each check was made to fail
 //
-// Each broken alone in cockpit/src/reconnect.mjs or src/web/next/box.js, the page rebuilt, the
-// suite run; the check named went red and no other:
+// Each broken alone in cockpit/src/reconnect.mjs or src/web/next/next.css, the page and server
+// rebuilt, the suite run; the checks named went red:
 //
 // - `termAfterClose` returning "drop" for every code: "the pane a finished command leaves is not
-//   covered" (the card is over the error) and "the server said the command is over".
-// - `termNext("child-ended")` given the backoff: "a finished command is not tried again".
+//   covered", "the server said the command is over", "a finished command is not tried again" and
+//   "and the finished command beside it is still uncovered and still alone".
+// - `termNext("child-ended")` given the backoff: "a finished command is not tried again" and the
+//   last check.
 // - `termNext("drop")` given no backoff: "the dropped pane comes back by itself, with no click" and
 //   "the card says it is reconnecting and when".
-// - `termSays("drop")` offering the button while it tries: "the card says it is reconnecting and
-//   when, and asks for nothing".
 // - the card's `z-index` taken out of src/web/next/next.css: "a connection that dropped is covered
 //   by the card", at the middle of the pane. This one was found rather than planted: /next's card
 //   had no z-index, so xterm, appended after it, was drawn over it and the card never showed.
