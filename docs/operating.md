@@ -199,8 +199,9 @@ start the launcher sets `"telemetry@builtin": false` under `enabledPlugins` in t
 Code does not load that plugin and the analytics rows other built-in plugins log through it are
 neither queued nor sent. That is all it turns off. Claude Code's own usage statistics still go to
 Anthropic, and its feature flags still evaluate, so Remote Control, push notifications and your
-plugins synced from claude.ai behave as they would anyway. To allow the plugin, set
-`"anthropic_telemetry": true` in skein's `config.json`, one setting for the whole fleet; each box
+plugins synced from claude.ai behave as they would anyway. To allow the plugin, turn on
+**Claude Code's telemetry plugin** in Settings → Fleet, which saves `"anthropic_telemetry": true`
+into skein's `config.json`, one setting for the whole fleet; each box
 picks it up at its next start, when the launcher takes skein's `false` back out. A value somebody else wrote for that key
 is left alone either way. skein's own per-turn telemetry is separate and stays in the repo's store.
 

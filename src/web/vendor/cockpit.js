@@ -1765,7 +1765,8 @@ function fleetSandbox(view) {
 // Settings → Fleet at /next (SKEIN-1729): what this sandbox has, what the next one is made with and
 // the host line that makes it, and the settings every box shares, which the owner kept (the swap's
 // Q3, 2026-12-11): per-box memory ceilings and applying them to running boxes, the default disk
-// share, the two day counts, the browser store budget, and skein in every agent's session.
+// share, the two day counts, the browser store budget, skein in every agent's session, and Claude
+// Code's telemetry plugin, which is a fleet setting with nowhere else to be turned on (SKEIN-1784).
 //
 // Leaf functions only, like every module here. The page part (`src/web/next/fleetset.js`) asks the
 // routes and draws; what each row says, what saving one sends and what is said after is here.
@@ -1774,6 +1775,23 @@ function fleetSandbox(view) {
 // `POST /api/settings`, which merges what it is sent onto what is stored. So a row's save sends its
 // own key and nothing else (CONTRIBUTING rule 4): a field this page does not draw is never sent
 // back, and two tabs saving two fields do not undo each other.
+
+// Claude Code's built-in telemetry plugin in every box (`Config::anthropic_telemetry`, SKEIN-1784).
+// The launcher reads it at each box start as `SKEIN_BOX_TELEMETRY` and writes it into the box's own
+// `~/.claude/settings.json`; a running box keeps what it was born with, and the board's cover check
+// names this setting as its Restart's reason (`BOX_RESTART_REASONS.telemetry`, boxview.mjs). Off,
+// `"telemetry@builtin": false` is added only where the box's file names no value for it, and on,
+// only skein's `false` is taken out, so a value somebody wrote there stays (`box-session.sh`).
+const FLEETSET_TELEMETRY_ROW = {
+  key: "anthropic_telemetry", group: "agents", kind: "switch", label: "Claude Code's telemetry plugin",
+  when: "From each box's next start. A running box keeps what it started with, and its Restart says why.",
+  hint: "On, Claude Code may load its built-in telemetry plugin, which sends Anthropic the analytics other built-in plugins log. Off, skein turns that plugin off in every box. Either way Claude Code's own usage statistics still go to Anthropic, a box whose own Claude settings turn the plugin on keeps it on, and skein's own per-turn telemetry stays in the repo's store.",
+};
+const FLEETSET_TELEMETRY_SAVED = "Saved. Each box picks this up at its next start; the ones running now keep what they started with until they are restarted.";
+// The telemetry switch's after-save sentence when it changed, else "".
+function fleetTelemetrySaid(before, after) {
+  return !!before !== !!after ? FLEETSET_TELEMETRY_SAVED : "";
+}
 
 // The rows, in drawn order, by group. `kind` is "text" | "days" | "switch"; `blank` is what an
 // empty field saves as, where the server's own default is not what blank means.
@@ -1861,6 +1879,7 @@ const FLEETSET_ROWS = [
     // The words the owner approved for this switch on SKEIN-1057, as the current page has them.
     hint: "Lets skein hold one command when a box is short of disk, memory or processes, and gives agents skein's own tools: their box's resources and largest processes, asking you a question, and requesting a package or a repo write. Off, agents get neither.",
   },
+  FLEETSET_TELEMETRY_ROW,
 ];
 
 const FLEETSET_GROUPS = [
@@ -1907,6 +1926,7 @@ function fleetSetWrite(key, raw) {
 const FLEETSET_PLUGIN_SAVED = "Saved. Boxes pick this up at their next session; the ones running now keep what they started with.";
 function fleetSetSaid(key, before, after) {
   if (key === "box_plugin" && (before !== false) !== (after !== false)) return FLEETSET_PLUGIN_SAVED;
+  if (key === "anthropic_telemetry" && fleetTelemetrySaid(before, after)) return fleetTelemetrySaid(before, after);
   if (before === after) return "Saved. Nothing changed.";
   return "Saved.";
 }

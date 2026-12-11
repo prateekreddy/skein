@@ -643,6 +643,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// **Claude Code's telemetry plugin is a fleet setting the page can turn on and off: `GET
+    /// /api/settings` carries it, off on a fresh install, and a save of it alone is what the box
+    /// launcher then reads, with every other setting left as it was** (SKEIN-1784).
+    ///
+    /// What would make it fail: `Config::anthropic_telemetry` kept out of what the route serves or
+    /// stores (`#[serde(skip)]`, or `skip_serializing`, which drops it from the merged write), or a
+    /// save that resets the fields it was not sent.
+    #[test]
+    fn the_telemetry_plugin_is_turned_on_and_off_through_the_settings_route() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1784");
+        let mut env = super::review::review_routes::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime for this test's body");
+        let post = |body: serde_json::Value| {
+            rt.block_on(async {
+                let response = api_set_settings(Json(body)).await;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8_lossy(&body).to_string())
+            })
+        };
+        let shown = rt.block_on(api_settings()).0;
+        assert_eq!(
+            shown["anthropic_telemetry"],
+            serde_json::json!(false),
+            "a fresh install's settings do not say the plugin is off: {shown}"
+        );
+        skein::config::update_config(|c| {
+            c.box_disk_max = "12g".into();
+            Ok::<_, String>(())
+        })
+        .unwrap();
+        for on in [true, false] {
+            let (status, body) = post(serde_json::json!({ "anthropic_telemetry": on }));
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                answer["anthropic_telemetry"],
+                serde_json::json!(on),
+                "{body}"
+            );
+            assert_eq!(
+                skein::config::telemetry_plugin_allowed(),
+                on,
+                "the launcher's question does not read what was saved"
+            );
+            assert_eq!(
+                rt.block_on(api_settings()).0["anthropic_telemetry"],
+                serde_json::json!(on)
+            );
+            assert_eq!(
+                skein::config::load_config().box_disk_max,
+                "12g",
+                "saving the switch reset a setting it was not sent"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// No security-deciding setting is read out of the directory a box writes (§9.5 R8).
     ///
     /// A source assertion, because that is what this is about: the failure is not a wrong value, it
