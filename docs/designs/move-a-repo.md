@@ -57,6 +57,14 @@ were. If no identity there reaches the repo, its page says so and offers to pick
 boxes run without a GitHub token until then. A tracker connection with the same gateway is used;
 otherwise the page offers to connect one.
 
+As built (SKEIN-1751): the import asks as an add does (`gitgate::identity_on_arrival`): the one
+identity here that reaches the repo is given to it, and with two, or none, its row keeps the
+sentence the page and the Inbox ask with, the failure table's below for none. The repo page's
+GitHub identity row then offers each identity, those that reach it first, and saves the pick as
+Change does. A gateway no connection here is for is kept on the row (`Repo::tracker_gateway`); the
+page's work tracking row says where it was tracked and offers a connection for that gateway added
+since, or Settings → Work tracking, and choosing a connection clears it.
+
 **By file.** The source writes a sealed file and says where. On the target: Settings, **Import a
 repo from a file**, choose it, type the passphrase. The same steps follow.
 
@@ -239,4 +247,4 @@ files every current repo already has.
    copy here**. Built on the command line (SKEIN-1749); the page's buttons and asking the target
    wait for the dialog and the link.
 6. The dialog (screen 13), the preflight, the progress, and the file route with its seal.
-7. Identity and tracker on arrival, asked on the repo's page.
+7. Identity and tracker on arrival, asked on the repo's page. Built (SKEIN-1751).
