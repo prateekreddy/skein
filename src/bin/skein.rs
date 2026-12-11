@@ -64,6 +64,9 @@ fn main() {
 
     let result = match cmd {
         "ls" | "status" => cmd_ls(),
+        // A repo that lives only on this machine (SKEIN-1674): an arm of its own, ahead of the
+        // add of a remote, so `--local` is never read as a source.
+        "add" if rest.first().is_some_and(|a| a == "--local") => cmd_add_local(&rest[1..]),
         "add" => match rest.first() {
             Some(src) => cmd_add(src, &rest[1..]),
             None => Err("usage: skein add <git-url> [--id <id>]".into()),
@@ -203,6 +206,8 @@ fn print_help() {
 usage:\n  \
 skein [ls]            show the fleet (default)\n  \
 skein add <git-url>   register a repo by its git URL (skein clones a mirror)\n  \
+skein add --local <name> [--copy <git-url>]\n  \
+                      add a repo that lives only on this machine, empty or copied once\n  \
 skein repos           list registered repos\n  \
 skein remove <id>     remove a repo and delete its boxes; a repo with boxes needs\n  \
                       --confirm <id> (its mirror and store are left on disk)\n  \
@@ -302,6 +307,65 @@ fn flags(opts: &[String], name: &str) -> Vec<String> {
         .filter_map(|(index, value)| (value == name).then_some(opts.get(index + 1)).flatten())
         .cloned()
         .collect()
+}
+
+/// `skein add --local <name> [--copy <git-url>]` — add a repo that lives only on this machine,
+/// empty or as a one-time copy of a remote, through the one function the cockpit's add dialog
+/// calls (`repos::add_machine_only_repo`, behind `POST /api/repos` with `local`).
+///
+/// Every other flag is refused, as the route refuses every field beside `local`: each is
+/// something this repo will not have, and accepting one to drop it would say it was kept. A
+/// folder is not offered here: skein starts a repo only from a folder it was handed, which is
+/// the cockpit's upload.
+fn cmd_add_local(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: skein add --local <name> [--copy <git-url>]";
+    let Some(name) = args.first().filter(|a| !a.starts_with('-')) else {
+        return Err(format!("{USAGE}   (name the repo)"));
+    };
+    let opts = &args[1..];
+    let copy = flag(opts, "--copy");
+    let mut i = 0;
+    while i < opts.len() {
+        match opts[i].as_str() {
+            "--copy" if copy.is_some() => i += 2,
+            "--copy" => return Err(format!("--copy takes the git URL to copy once.\n  {USAGE}")),
+            other => {
+                return Err(format!(
+                    "a repo that lives only on this machine takes no {other:?}: it has no \
+                     remote, no GitHub identity and a store skein makes for it. Nothing was \
+                     added. To start it from a folder, use the cockpit's add dialog, which \
+                     uploads one.\n  {USAGE}"
+                ))
+            }
+        }
+    }
+    let start = match copy.as_deref() {
+        Some(from) => skein::repos::LocalStart::Copy(from),
+        None => skein::repos::LocalStart::Empty,
+    };
+    let added = skein::repos::add_machine_only_repo(name, start)?;
+    let repo = &added.repo;
+    println!(
+        "{BOLD}added{RESET} {CYAN}{}{RESET}, which lives only on this machine",
+        repo.id
+    );
+    println!(
+        "  {DIM}master{RESET}  {}",
+        skein::repos::master_path(&repo.id).display()
+    );
+    println!(
+        "  {DIM}mirror{RESET}  {}",
+        skein::repos::mirror_path(&repo.id).display()
+    );
+    println!("  {DIM}store {RESET}  {}", repo.store);
+    if let Some(kept) = &added.kept {
+        println!("\n{kept}");
+    }
+    println!(
+        "\n{DIM}launch a box:{RESET} open the cockpit and create {CYAN}{}-<branch>{RESET}",
+        repo.id
+    );
+    Ok(())
 }
 
 fn cmd_shared(args: &[String]) -> Result<(), String> {

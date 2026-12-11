@@ -172,3 +172,91 @@ fn a_machine_only_repos_box_pushes_to_its_master_copy_and_no_other_box_reaches_a
     );
     assert_eq!(odd.trim(), "mirror gone");
 }
+
+/// **A box's forced push and its branch deletion are refused by its repo's master copy, and its
+/// ordinary push lands** (SKEIN-1674).
+///
+/// The master copy is guarded the way a box start guards it (`repos::guard_master_copy`), and the
+/// box is given it the way the launcher gives it. Inside, the box first tries to take the guard
+/// off — `git config` on the master copy, a write, a rename and a removal of its `config`, and a
+/// push carrying `-c` — then pushes on top of `main` and a second branch, pushes a rewritten
+/// `main`, and deletes both. `side` is the deletion that proves `receive.denyDeletes`: git refuses
+/// to delete a bare repository's `HEAD` branch without it (`receive.denyDeleteCurrent`).
+///
+/// # What was planted and watched to fail it
+///
+///   * The launcher's read-only bind of `config` left out: `git config` from inside the box
+///     unsets the guard, and the forced push that follows lands.
+///   * `guard_master_copy` setting nothing: the forced push lands and `side` is deleted.
+#[test]
+fn a_boxs_forced_push_into_its_master_copy_is_refused_and_its_ordinary_push_lands() {
+    if !bwrap_works() {
+        skip("bwrap cannot make a namespace here, so the master copy's guard was not run");
+        return;
+    }
+    let f = Fleet::make("masterguard");
+    let master = f.repos.join("web/master");
+    master_at(&master);
+    skein::repos::guard_master_copy(&master).expect("the guard is written");
+    let tree = f.fleet_root.join("web-main/tree");
+    fs::remove_dir_all(&tree).unwrap();
+    git(
+        &f.fleet_root,
+        &[
+            "clone",
+            "-q",
+            &master.to_string_lossy(),
+            &tree.to_string_lossy(),
+        ],
+    );
+    let before = git(&master, &["rev-parse", "refs/heads/main"]);
+    let m = skein::util::sh_quote(master.to_string_lossy().as_ref());
+    let probe = format!(
+        "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e\n\
+         M={m}; export M\n\
+         said() {{ \"$@\" >/dev/null 2>&1 && echo yes || echo no; }}\n\
+         echo \"unset $(said git config --file \"$M/config\" receive.denyNonFastForwards false)\"\n\
+         echo \"written $(said sh -c 'echo >> \"$M/config\"')\"\n\
+         echo \"renamed $(said sh -c 'cp \"$M/config\" \"$M/c2\" && mv \"$M/c2\" \"$M/config\"')\"\n\
+         echo \"removed $(said rm -f \"$M/config\")\"\n\
+         git commit -q --allow-empty -m mine\n\
+         git push -q origin HEAD:main >/dev/null 2>&1 && echo 'ordinary landed' || echo 'ordinary refused'\n\
+         git push -q origin HEAD:side >/dev/null 2>&1 && echo 'side landed' || echo 'side refused'\n\
+         git reset -q --hard HEAD~1 && git commit -q --allow-empty -m rewritten\n\
+         git push -q --force origin HEAD:main >/dev/null 2>&1 && echo 'forced landed' || echo 'forced refused'\n\
+         git -c receive.denyNonFastForwards=false push -q --force origin HEAD:main >/dev/null 2>&1 \
+           && echo 'forced with -c landed' || echo 'forced with -c refused'\n\
+         git push -q origin :main >/dev/null 2>&1 && echo 'main deleted' || echo 'main deletion refused'\n\
+         git push -q origin :side >/dev/null 2>&1 && echo 'side deleted' || echo 'side deletion refused'\n"
+    );
+    let said = in_web_main(&f, Some(&master), &probe);
+    assert_eq!(
+        said.lines().collect::<Vec<_>>(),
+        [
+            "unset no",
+            "written no",
+            "renamed no",
+            "removed no",
+            "ordinary landed",
+            "side landed",
+            "forced refused",
+            "forced with -c refused",
+            "main deletion refused",
+            "side deletion refused",
+        ],
+        "a machine-only repo's box, pushing into its guarded master copy"
+    );
+    // What is on the fleet's disk afterwards: the box's ordinary push on top of what was there,
+    // and nothing rewritten.
+    let main = git(&master, &["rev-parse", "refs/heads/main"]);
+    assert_eq!(
+        git(&master, &["rev-parse", &format!("{main}~1")]),
+        before,
+        "main in the master copy is not the box's ordinary push on top of what it held"
+    );
+    assert_eq!(
+        git(&master, &["log", "-1", "--format=%s", "refs/heads/main"]),
+        "mine",
+        "the master copy's main was rewritten from inside the box"
+    );
+}

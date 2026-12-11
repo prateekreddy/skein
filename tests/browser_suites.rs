@@ -128,8 +128,12 @@ const NODE_SUITES: [&str; 25] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 30] = [
+const BROWSER_SUITES: [&str; 31] = [
     "actfail",
+    // Adding a repo that lives only on this machine from the old page's add dialog: the same route
+    // and body as the new cockpit's, a name asked for and no token offered, and a master copy that
+    // refuses a forced push (SKEIN-1674).
+    "addlocal",
     // Adding a private repository from the add dialog, with a pasted token and with the token
     // another repo has: the clone uses the token chosen, a refused one is never saved, a share
     // states its cost first and is checked for push access, and no response, page or log carries a

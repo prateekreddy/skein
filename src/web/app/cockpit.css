@@ -1242,6 +1242,8 @@
     box-shadow:0 24px 70px rgba(0,0,0,.6); animation:rise var(--dur-med) var(--ease); display:flex; flex-direction:column; }
   .mbx-card { max-width:620px; max-height:78vh; }
   .nb-card { max-width:480px; padding:16px; gap:10px; }
+  /* A part of the add-repo card shown for one kind of repo only, spaced like the card itself. */
+  .ar-group { display:flex; flex-direction:column; gap:10px; } .ar-group[hidden] { display:none; }
   .mbx-head, .nb-head { display:flex; align-items:center; gap:10px; padding:14px 16px; border-bottom:1px solid var(--border); }
   .nb-head { padding:0 0 4px; border:0; }
   .mbx-head .sub { color:var(--faint); font-size:12px; } .mbx-head .x, .nb-head .x { margin-left:auto; color:var(--dim); cursor:pointer; }
