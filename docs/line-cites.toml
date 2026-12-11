@@ -85,15 +85,15 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/announce.rs:604"]
+["src/announce.rs:595"]
 line = "#[cfg(test)]"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/announce.rs:792"]
+["src/announce.rs:783"]
 line = "let unknown = HealthCheck::unknown(\"the disk could not be measured\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/announce.rs:793"]
+["src/announce.rs:784"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1744,16 +1744,16 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:311"]
+["src/repos/list.rs:333"]
 line = "return Err(format!("
 window = "Err(why) => {\u000breturn Err(format!(\u000b\"{id}'s per-pull-request triggers could not be read ({why}), so this would \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:514"]
+["src/repos/list.rs:536"]
 line = "pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/repos/list.rs:549"]
+["src/repos/list.rs:571"]
 line = "pub fn archive_repo("
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1899,37 +1899,37 @@ line = "return Err(format!("
 window = "if !users.is_empty() {\u000breturn Err(format!(\u000b\"{} still {} it — point {} at another connection first\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:838"]
+["src/tracking.rs:921"]
 line = "return Err(format!("
 window = "if base.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:927"]
-line = "return Err(format!("
-window = "if gateway.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
-cited_by = ["docs/recovery-survey.md"]
-
-["src/tracking.rs:933"]
+["src/tracking.rs:1017"]
 line = "return Err(format!("
 window = "if connection_token(&conn.id).is_none() {\u000breturn Err(format!(\u000b\"no Plane token stored for {} — add it in Settings → Work tracking\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:939"]
+["src/tracking.rs:1023"]
 line = "return Err(format!(\"{name} is not running\"));"
 window = "if box_liveness(name) != Some(Liveness::Running) {\u000breturn Err(format!(\"{name} is not running\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:990"]
+["src/tracking.rs:1011"]
+line = "return Err(format!("
+window = "if gateway.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
+cited_by = ["docs/recovery-survey.md"]
+
+["src/tracking.rs:1202"]
+line = "return Err(format!(\"{name} is not running\"));"
+window = "if box_liveness(name) != Some(Liveness::Running) {\u000breturn Err(format!(\"{name} is not running\"));\u000b}"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/tracking.rs:1112"]
 line = "Err(format!("
 window = "let last = report.trim().lines().last().unwrap_or(\"\").trim();\u000bErr(format!(\u000b\"token written, but registration did not confirm{} — the box can still be registered by hand against {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1074"]
-line = "return Err(format!(\"{name} is not running\"));"
-window = "if box_liveness(name) != Some(Liveness::Running) {\u000breturn Err(format!(\"{name} is not running\"));\u000b}"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/tracking.rs:1184"]
+["src/tracking.rs:1312"]
 line = "return Err(format!(\"the gateway could not be reached ({})\", out.status));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2738,11 +2738,11 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "function renderGauges() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:345"]
+["src/web/next/repo.js:349"]
 line = "async function restartFromRepo(name, btn) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:387"]
+["src/web/next/repo.js:391"]
 line = "async function newBoxFromRepo(id) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 

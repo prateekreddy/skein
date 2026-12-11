@@ -335,10 +335,10 @@ fn asked_of_you(ask: &Ask) -> String {
                  spare and {} are holding more of it than any other box{}.",
                 gib(ask.free),
                 gib(ask.over_by),
-                and_list(&holders),
+                crate::util::and_list(&holders),
                 match beside.is_empty() {
                     true => String::new(),
-                    false => format!(" — {}", and_list(&beside)),
+                    false => format!(" — {}", crate::util::and_list(&beside)),
                 }
             )
         }
@@ -354,15 +354,6 @@ fn asked_of_you(ask: &Ask) -> String {
             gib(ask.over_by),
             gib(short)
         ),
-    }
-}
-
-/// `a`, `a and b`, `a, b and c` — a list a person reads rather than one a machine prints.
-pub(crate) fn and_list(parts: &[String]) -> String {
-    match parts.split_last() {
-        None => String::new(),
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 

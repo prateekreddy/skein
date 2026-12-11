@@ -664,7 +664,7 @@ pub fn retire_tokens_for_repo_change(repo: &str, after: &str) -> Result<TokensRe
         out.said = format!(
             "Revoked the old work-tracking {} of {}. {}",
             if one { "token" } else { "tokens" },
-            crate::announce::and_list(&revoked),
+            crate::util::and_list(&revoked),
             match (label, one) {
                 (Some(label), true) =>
                     format!("Wire it up again in its own settings to claim work from {label}."),
