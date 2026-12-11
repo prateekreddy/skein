@@ -371,7 +371,8 @@ pub fn close_through(
         .find(|p| p.ssh.as_ref().is_some_and(|r| r.same_road(route)))
     {
         return Closed::Shared(format!(
-            "the tunnel to {peer} stays open, because {} is paired here over the same road and              reached through it",
+            "the tunnel to {peer} stays open, because {} is paired here over the same road and \
+             reached through it",
             other.name
         ));
     }

@@ -352,6 +352,7 @@ fn record(port: u16, pid: u32, argv: &[String]) {
 
 /// Remove the record for `port`, if it is still about `pid`: a new `ssh` on the same port may have
 /// been written down since.
+#[cfg(feature = "tunnel")]
 fn forget_record(port: u16, pid: u32) {
     let path = records().join(port.to_string());
     if read_record(&path).is_some_and(|r| r.pid == pid) {
@@ -473,6 +474,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    #[cfg(feature = "tunnel")]
     fn starts(dir: &std::path::Path) -> usize {
         std::fs::read_to_string(dir.join("ssh-ran"))
             .unwrap_or_default()
@@ -555,6 +557,7 @@ pub(crate) mod tests {
     }
 
     /// Is `pid` a process at all? A child the watcher has waited on is gone, not a zombie.
+    #[cfg(feature = "tunnel")]
     fn alive(pid: i32) -> bool {
         // SAFETY: signal 0 checks for the process and delivers nothing.
         unsafe { libc::kill(pid, 0) == 0 }
