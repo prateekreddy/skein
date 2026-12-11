@@ -53,6 +53,7 @@ mod rules;
 mod signals;
 mod sshagent;
 mod startscripts;
+mod walls;
 
 use harness::*;
 use network::*;

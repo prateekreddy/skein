@@ -307,9 +307,9 @@ reaches past these covers. [`docs/threat-model.md`](docs/threat-model.md) states
 Existing boxes migrate by restarting. Nothing moves on disk and no ownership changes — a running box
 keeps the namespace it was given, and gets the new one at its next start.
 
-**The workshop box.** One box can opt out, under *box settings → workshop box*: it sees every box's
-files and keeps the fleet agent's token, which is what makes it usable for debugging and extending
-skein itself. Off by default, per box, and it announces itself on its own terminal at every start —
+**skein's developer box.** One box can opt out, under *box settings → skein developer box*: the box
+you develop and debug skein itself in. It sees every box's files and keeps the fleet agent's token,
+because debugging skein means looking at the other boxes. Off by default, per box, and it announces itself on its own terminal at every start —
 a box that can read every other box's credentials should never be one you have to look up.
 
 ### Opening the cockpit

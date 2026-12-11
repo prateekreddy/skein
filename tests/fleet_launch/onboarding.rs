@@ -212,7 +212,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     );
     let quiet = pane_text(covered);
     assert!(
-        !quiet.contains("UNCOVERED") && !quiet.contains("WORKSHOP"),
+        !quiet.contains("UNCOVERED") && !quiet.contains("DEVELOPER"),
         "a covered box is told it came up uncovered, so the banner is firing on every box and \
          means nothing. Pane: {quiet:?}"
     );

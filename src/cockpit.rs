@@ -730,9 +730,12 @@ mod tests {
         let launcher = include_str!("box-session.sh");
         let banner = launcher
             .lines()
-            .find(|l| l.contains("WORKSHOP box"))
+            .find(|l| l.contains("DEVELOPER box"))
             .expect("a privileged box announces itself at every start");
         for term in [
+            // What it is for (SKEIN-1621): skein's own developer box, not "a box with root".
+            "skein's DEVELOPER box",
+            "debugging skein",
             "every box's files",
             "fleet scope",
             "fleet agent token",
@@ -743,7 +746,11 @@ mod tests {
                 "the start-up banner no longer names `{term}`: {banner}"
             );
         }
-        // And the switch itself, where the decision is actually made.
+        // And the switch itself, where the decision is actually made, named for its purpose.
+        assert!(
+            INDEX.contains("skein developer box</label>"),
+            "the switch is not named as skein's developer box"
+        );
         assert!(
             INDEX.contains("holds the fleet agent token"),
             "the switch offers a grant it does not name"

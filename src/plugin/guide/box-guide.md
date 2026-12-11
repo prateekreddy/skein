@@ -6,16 +6,23 @@ skills, mailbox) and `~/shared`, live; boxes of other repos see none of it.
 
 ## The walls
 
-- Other repos' boxes, checkouts, stores, memory, `~/shared` and tokens are hidden from this box, and
-  `${SKEIN_FLEET_ROOT:-/boxes}/.skein` is skein's own and read-only. "Read-only file system" or
-  "Permission denied" on such a path is a wall, not a fault: do not work around it; ask the owner if
-  the work needs what is behind it.
-- Every box shares one Docker daemon: touch only the containers, images and volumes you made.
+A wall is skein's, not a fault: do not work around it. Each one, and what to ask for:
+
+- Other repos' boxes, checkouts, stores, memory, `~/shared` and tokens are hidden from this box ("No
+  such file or directory"), and `${SKEIN_FLEET_ROOT:-/boxes}/.skein` is skein's own and read-only
+  ("Read-only file system"). Reach another box with `SendMessage`; if the work needs what is behind
+  the wall, ask the owner with `skein_ask_person`. skein adds a line saying which wall after a tool
+  that failed against one.
 - `sudo` does not work in a box. A system package every box needs is asked for with
   `skein_request_package` (manager `apt`, `npm`, or `playwright` for a browser such as
   `chromium@1.56.1`); nothing is installed until the owner approves, and then every box has it.
-- Write only the repo you were given. A fetch or push that succeeds is not evidence you were granted
-  a repository.
+- The fleet's Rust toolchain is read-only, and rustup says so when asked to change it; ask for a
+  different one with `skein_ask_person`.
+- Write only the repo you were given. A push to another one fails and files a write request for the
+  owner by itself; ask before pushing with `skein_request_write`. A fetch or push that succeeds is
+  not evidence you were granted a repository.
+- This box has a disk allowance; when it needs more, ask with `skein_request_disk`.
+- Every box shares one Docker daemon: touch only the containers, images and volumes you made.
 
 ## What survives a restart
 

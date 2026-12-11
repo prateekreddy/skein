@@ -1353,7 +1353,7 @@ function saveBoxSettings() {
     ["work tracking", () => post("tracking", { connection: sync === "" ? null : (sync === "none" ? "" : sync) })],
     ["commit as", () => post("identity", (gitName || gitEmail) ? { name: gitName, email: gitEmail } : {})],
     ["disk allowance", () => post("disk", { limit: disk || null })],
-    ["workshop box", () => post("privileged", { on: privileged })],
+    ["skein developer box", () => post("privileged", { on: privileged })],
   ];
   const go = document.getElementById("bs-go");
   go.disabled = true;
