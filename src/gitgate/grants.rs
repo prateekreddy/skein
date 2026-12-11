@@ -217,6 +217,7 @@ mod tests {
             decided: String::new(),
             blocked: String::new(),
             access: None,
+            refusal: None,
         };
         record(&asked("web-main", "acme/web"), Some(4)).unwrap();
         record(&asked("api-main", "acme/api"), None).unwrap();

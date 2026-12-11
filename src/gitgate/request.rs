@@ -50,6 +50,10 @@ pub struct Request {
     /// box's file**, which may say anything here.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub blocked: String,
+    /// The same refusal as `blocked`, in parts ([`GrantRefusal`]), for a page that names its own
+    /// next step. **Set by [`list`] and never read from a file**, like `access`.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<GrantRefusal>,
     /// What this access is now, for a granted request: derived by [`crate::state::access`] from
     /// what is placed, because `state` stays `granted` for ever. **Set by [`list`] and never read
     /// from a file**, which is why it cannot be deserialized.

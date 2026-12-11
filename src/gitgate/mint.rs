@@ -258,22 +258,39 @@ fn store_token_step(slug: &str) -> String {
 }
 
 /// What a pending request says beside its Grant control when [`token_blocker`] has an answer, and
-/// what [`decide`] refuses with.
-pub(super) fn cannot_grant(slug: &str, why: &str) -> String {
-    format!(
-        "No write token can be made for {slug}: {why}. {}, then grant this.",
-        store_token_step(slug)
-    )
+/// what [`decide`] refuses with: [`grant_refusal_parts`]'s reason, then the step that fixes it
+/// where storing a token is one.
+pub(super) fn grant_refusal(box_name: &str, slug: &str) -> Option<String> {
+    grant_refusal_parts(box_name, slug).map(|r| match r.by.as_str() {
+        "credential" => format!("{} {}, then grant this.", r.says, store_token_step(slug)),
+        _ => r.says,
+    })
 }
 
-/// [`cannot_grant`]'s sentence for box `box_name` asking for `slug`, or `None` when the grant may
-/// be served. A refusal by identity says so without the "store a token" step, which cannot fix it.
-pub(super) fn grant_refusal(box_name: &str, slug: &str) -> Option<String> {
+/// Why a pending request cannot be granted, said in parts: whether it is the box's identity that
+/// cannot act for `slug` (no stored token fixes that) or the identity that would act has no
+/// credential for it (storing one does), and the reason as one sentence with no step after it.
+///
+/// For a page that names its own next step rather than the current cockpit's Settings path, which
+/// [`grant_refusal`] ends with (SKEIN-1706: `/next`'s Inbox links to its identities page).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GrantRefusal {
+    /// `identity` or `credential`.
+    pub by: String,
+    pub says: String,
+}
+
+/// [`GrantRefusal`] for box `box_name` asking for `slug`, or `None` when the grant may be served.
+pub fn grant_refusal_parts(box_name: &str, slug: &str) -> Option<GrantRefusal> {
     blocked(box_name, slug).map(|b| match b {
-        Blocked::Identity(why) => {
-            format!("{box_name} cannot be given write access to {slug}: {why}.")
-        }
-        Blocked::Credential(why) => cannot_grant(slug, &why),
+        Blocked::Identity(why) => GrantRefusal {
+            by: "identity".into(),
+            says: format!("{box_name} cannot be given write access to {slug}: {why}."),
+        },
+        Blocked::Credential(why) => GrantRefusal {
+            by: "credential".into(),
+            says: format!("No write token can be made for {slug}: {why}."),
+        },
     })
 }
 

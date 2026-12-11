@@ -199,11 +199,14 @@ fn with_blocker(
     on_record: Option<&[Grant]>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Request {
-    r.blocked = match r.state.as_str() {
-        "pending" => grant_refusal(&r.box_name, &r.repo),
-        _ => None,
-    }
-    .unwrap_or_default();
+    let pending = r.state == "pending";
+    r.blocked = pending
+        .then(|| grant_refusal(&r.box_name, &r.repo))
+        .flatten()
+        .unwrap_or_default();
+    r.refusal = pending
+        .then(|| grant_refusal_parts(&r.box_name, &r.repo))
+        .flatten();
     r.access = (r.state == "granted").then(|| shown_access(&r.box_name, &r.repo, on_record, now));
     r
 }
@@ -1274,6 +1277,7 @@ mod tests {
             state: state.into(),
             blocked: String::new(),
             access: None,
+            refusal: None,
         }
     }
 
@@ -1551,10 +1555,25 @@ mod tests {
              Write tokens, then grant this."
         );
 
-        tokens_for(&["acme/thing"]);
+        // The same refusal in parts, for /next's Inbox, which names its own next step
+        // (SKEIN-1706). Fails if the parts drop the reason, keep the old page's Settings path, or
+        // call a missing credential an identity's refusal.
         assert_eq!(
-            with_blocker(asked.clone(), Some(&grants()), now).blocked,
-            ""
+            shown.refusal,
+            Some(GrantRefusal {
+                by: "credential".into(),
+                says: "No write token can be made for acme/thing: Personal has no token ticked \
+                       for it, and no GitHub App."
+                    .into(),
+            })
+        );
+
+        tokens_for(&["acme/thing"]);
+        let cleared = with_blocker(asked.clone(), Some(&grants()), now);
+        assert_eq!(cleared.blocked, "");
+        assert_eq!(
+            cleared.refusal, None,
+            "a grant that may be served has no refusal"
         );
 
         // Granted, live, and the refresher could not mint: its reason is what the row says.
@@ -1577,6 +1596,40 @@ mod tests {
         // With no reason and no token, it is waiting: never "granted".
         let shown = with_blocker(granted, Some(&grants()), now);
         assert_eq!(shown.access.unwrap().status, "waiting");
+    }
+
+    /// **A box of a repository that lives only on this machine is refused by identity, not by
+    /// credential** (SKEIN-1706): it has no GitHub identity to act as, so the listing says so and
+    /// says it as `identity`, which tells a page not to offer "add a token" as the fix. A stored
+    /// token for the target changes nothing.
+    ///
+    /// Fails if `grant_identity` stops refusing a box with no GitHub repository, or if the refusal
+    /// is reported as `credential`.
+    #[test]
+    fn a_machine_only_box_is_refused_by_identity_whatever_tokens_exist() {
+        let (_lock, dir, _env) = fleet_with_no_way_to_mint();
+        let mut repos = crate::repos::load_repos();
+        repos.push(crate::repos::Repo {
+            id: "notes".into(),
+            source: dir.join("notes-on-disk").display().to_string(),
+            ..Default::default()
+        });
+        crate::repos::save_repos(&repos).unwrap();
+        tokens_for(&["acme/thing"]);
+        let asked = asked_by("notes-main", "20261113-100505-9", "acme/thing", "pending");
+
+        let shown = with_blocker(asked, Some(&grants()), chrono::Utc::now());
+        let says =
+            "notes-main cannot be given write access to acme/thing: notes-main belongs to no \
+                    GitHub repository, so it has no GitHub identity to act as.";
+        assert_eq!(shown.blocked, says);
+        assert_eq!(
+            shown.refusal,
+            Some(GrantRefusal {
+                by: "identity".into(),
+                says: says.into(),
+            })
+        );
     }
 
     /// **Each fact the status is derived from reaches it**, through the listing's own reads rather
