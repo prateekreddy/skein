@@ -3618,7 +3618,8 @@ function drawIds() {
   // through this function's own variables and nowhere else.
   // Only while the same form stays open: a field of one token's form is never carried into another's.
   const formKey = IDS.form ? `${IDS.open}:${IDS.form.kind}:${IDS.form.cred}:${IDS.form.repo || ""}` : "";
-  const typed = formKey && formKey === idsFormDrawn
+  const same = !!formKey && formKey === idsFormDrawn;
+  const typed = same
     ? [...idsEl.querySelectorAll(".idform input[id]")].filter(i => i.type !== "checkbox" && i.type !== "file").map(i => ({ id: i.id, value: i.value })) : [];
   idsFormDrawn = formKey;
   const focus = document.activeElement && idsEl.contains(document.activeElement) ? document.activeElement.id : "";
@@ -3683,7 +3684,12 @@ function drawIds() {
         + `<span class="dim">${p.granted ? `Since ${esc(localStamp(p.granted))}. ` : ""}A box that asks is let in without asking you.</span></div>`).join("") + `</div>`;
   }
   html += `</aside></div>`;
+  // The key's file field is the same element across a redraw of the same form, not a copy: a
+  // file chosen while a redraw lands (an answer arriving with the picker open) is otherwise chosen
+  // on an element no longer on the page, whose change reaches nothing and the choice is lost.
+  const file = same ? idsEl.querySelector(".idform input[data-appfile]") : null;
   idsEl.innerHTML = html;
+  if (file) idsEl.querySelector(".idform input[data-appfile]")?.replaceWith(file);
 
   for (const t of typed) { const el = document.getElementById(t.id); if (el) el.value = t.value; }
   idsWatchInstall();

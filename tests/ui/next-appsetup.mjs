@@ -22,6 +22,10 @@
 //   refused in GitHub's terms, and nothing is kept".
 // - `drawIds` keeping the key by writing it into the field's `value` attribute, the page's HTML:
 //   "the key chosen as a file is set up under the open identity, and is nowhere on the page".
+// - `drawIds` replacing the key's file field with a copy on a redraw, so a file chosen in the one
+//   the picker opened from reached nothing (the likely cause of this check failing now and then: a
+//   redraw landing mid-choice): "the key chosen as a file is set up under the open
+//   identity, and is nowhere on the page".
 // - `idsWatchInstall` asking once and stopping: "the App's line gives its install link and says
 //   when it is installed, without a reload".
 //
@@ -159,7 +163,11 @@ await check("a key that is not the App's is refused in GitHub's terms, and nothi
 
 await check("the key chosen as a file is set up under the open identity, and is nowhere on the page", async () => {
   await page.locator("#idsappkey").fill("");
-  await page.locator("[data-appfile]").setInputFiles(keyFile);
+  // The page redraws between the picker opening and the file being chosen, as it does when an
+  // answer it asked for lands then: the choice is made on the field that was opened.
+  const picker = await page.locator("[data-appfile]").elementHandle();
+  await page.evaluate(() => drawIds());
+  await picker.setInputFiles(keyFile);
   if (!(await until(async () => (await said()).startsWith("Read skein-test-app.private-key.pem.")))) throw new Error(`it says ${await said()}`);
   if (!(await page.locator("#idsappkey").inputValue()).includes("BEGIN RSA PRIVATE KEY")) throw new Error("the file was not read into the key's field");
   if (await keyOnPage()) throw new Error("the key is in the page's HTML");
