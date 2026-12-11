@@ -408,7 +408,7 @@
   .sw.on { background:var(--accent-bg); border-color:var(--accent); }
   .sw.on span { left:16px; background:var(--accent); }
   .bshint { flex:1 0 100%; font-size:11px; }
-  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); }
+  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); white-space:pre-line; }
   .bssaid:empty { display:none; }
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }
@@ -549,7 +549,7 @@
     background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
   .rpkinds { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; }
   .rplid { display:flex; gap:6px; flex-wrap:wrap; }
-  .rpsaid { font-size:11px; min-height:0; }
+  .rpsaid { font-size:11px; min-height:0; white-space:pre-line; }
   .rpsaid.ok { color:var(--done); }
   .rpsaid.bad { color:var(--attn); }
   .rprestart { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--waiting); padding-top:4px; }
@@ -619,7 +619,7 @@
   .notice { display:flex; align-items:center; gap:12px; padding:6px 8px 6px 16px; font-size:12px; border-left:2px solid var(--border-3); }
   .notice + .notice { border-top:1px solid var(--line); }
   .notice.warn { border-left-color:var(--waiting); }
-  .notice .ntext { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+  .notice .ntext { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; white-space:pre-line; }
 /* Settings → GitHub identities (SKEIN-1602, screen 6). */
   .setbody[hidden] { display:none; }
   #identities #idsfilter { flex:0 1 170px; }
@@ -632,7 +632,8 @@
   .idbanner.bad { border-color:var(--attn); color:var(--text); }
   .idbanner.wait { border-color:var(--waiting); }
   .iderr { color:var(--attn); }
-  .idsaid { font-size:11px; color:var(--text-2); }
+  /* A server's reason is often several lines (a report, a list of what failed): they stay lines (SKEIN-1775). */
+  .idsaid { font-size:11px; color:var(--text-2); white-space:pre-line; }
   .idsaid:empty { display:none; }
   .idsaid.ok { color:var(--done); }
   .idsaid.bad { color:var(--attn); }

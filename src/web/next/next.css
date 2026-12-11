@@ -376,7 +376,7 @@
   .sw.on { background:var(--accent-bg); border-color:var(--accent); }
   .sw.on span { left:16px; background:var(--accent); }
   .bshint { flex:1 0 100%; font-size:11px; }
-  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); }
+  .bssaid { flex:1 0 100%; font-size:11px; color:var(--dim); white-space:pre-line; }
   .bssaid:empty { display:none; }
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }

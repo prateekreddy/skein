@@ -28,7 +28,7 @@
     background:var(--inset); color:var(--text); font-family:var(--mono); font-size:12px; }
   .rpkinds { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; }
   .rplid { display:flex; gap:6px; flex-wrap:wrap; }
-  .rpsaid { font-size:11px; min-height:0; }
+  .rpsaid { font-size:11px; min-height:0; white-space:pre-line; }
   .rpsaid.ok { color:var(--done); }
   .rpsaid.bad { color:var(--attn); }
   .rprestart { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--waiting); padding-top:4px; }
