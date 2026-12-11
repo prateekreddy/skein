@@ -2205,8 +2205,12 @@ coEl.addEventListener("click", e => {
 // Under them, the machines this one is paired with and Add a machine (SKEIN-1740): a code opened
 // here for another machine to type, or the other machine's address and code typed here. The code
 // is shown once, on this page, and the pair secret never reaches the page. Each paired machine
-// has Forget (SKEIN-1767), which asks in the page itself, saying what it costs and that the other
-// machine is not told, before `DELETE /api/machine/peers/:fleet_id` removes it here.
+// has Forget (SKEIN-1767), which asks in the page itself, saying what it costs, before
+// `DELETE /api/machine/peers/:fleet_id` removes it here and tells the other machine when it can
+// (SKEIN-1777); the answer says whether it was told. Each paired machine's line carries its status
+// with its age (SKEIN-1741), asked again every ten seconds while the page is on screen, which is
+// the cadence the server looks at its peers on; and a machine that forgot this one is said in
+// place of its row, with Dismiss.
 //
 // Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
 // (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
@@ -2216,7 +2220,9 @@ coEl.addEventListener("click", e => {
 const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
-  peers: [],         // GET /api/machine/peers
+  peers: [],         // GET /api/machine/peers, its `peers`
+  forgottenBy: [],   // and its `forgotten_by`
+  freshFor: 30, protocol: null,
   pair: { open: "", offered: null, said: "", tone: "", busy: false }, // Add a machine
   forget: { id: "", busy: false, said: "", tone: "" }, // Forget on a paired machine's line
   asked: false, error: "",
@@ -2242,9 +2248,26 @@ async function loadFleetSet() {
   FS.error = settings ? "" : "skein could not read the fleet's settings.";
   if (settings) FS.settings = settings;
   FS.plan = plan; FS.res = res; FS.browsers = browsers; FS.machine = machine;
-  FS.peers = Array.isArray(peers) ? peers : [];
+  fsTakePeers(peers);
   drawFleetSet();
 }
+
+function fsTakePeers(answer) {
+  const v = fleetPeersOf(answer);
+  FS.peers = v.peers; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
+}
+
+// The peers' statuses, asked again while Fleet is on screen, and only their block redrawn, so a
+// field being typed in elsewhere on the page keeps its focus and its text.
+setInterval(async () => {
+  if (!fsEl || fsEl.hidden || !FS.settings || FS.forget.busy) return;
+  if (!FS.peers.length && !FS.forgottenBy.length) return;
+  const v = await readJson("/api/machine/peers").catch(() => null);
+  if (!v || fsEl.hidden) return;
+  fsTakePeers(v);
+  const el = document.getElementById("fspeers");
+  if (el) el.innerHTML = fsPeersInner();
+}, 10000);
 
 function fsControl(r) {
   if (r.kind === "switch") {
@@ -2284,8 +2307,11 @@ const fsTime = s => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "2-
 function fsPeerHtml(p) {
   const id = String(p.fleet_id || "");
   const F = FS.forget;
+  const heard = fleetPeerHeard(p, fsTime, FS.freshFor, FS.protocol);
   let html = `<div data-peer="${esc(id)}"><span class="mono">${esc(fleetPeerLine(p, fsDay))}</span> `
-    + (F.id === id ? "" : `<button type="button" class="btn" data-fsforget="${esc(id)}">Forget</button>`);
+    + (F.id === id ? "" : `<button type="button" class="btn" data-fsforget="${esc(id)}">Forget</button>`)
+    + `<div class="bshint${heard.fresh ? "" : " dim"}" data-peerheard="${esc(id)}">${esc(heard.line)}</div>`
+    + (heard.why ? `<div class="bshint dim" data-peerwhy="${esc(id)}">${esc(heard.why)}</div>` : "");
   if (F.id === id) {
     const l = fleetForgetLines(p);
     html += `<div class="bshint" data-fsforgetask="${esc(id)}"><strong>${esc(l.ask)}</strong> ${esc(l.cost)}</div>`
@@ -2306,14 +2332,29 @@ async function fsForget(id) {
     const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
     const text = await r.text().catch(() => "");
     if (!r.ok) { F.said = fleetForgetRefused(r.status, text || r.statusText); F.tone = "bad"; }
-    else { F.said = fleetForgetLines(peer).done; F.tone = "ok"; F.id = ""; }
+    else {
+      let answer = {};
+      try { answer = JSON.parse(text); } catch { /* said as a forget without its told */ }
+      if (answer.dismissed) F.said = "";
+      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; }
+      F.id = "";
+    }
   } catch (e) {
     F.said = `Not forgotten: ${e.message}`; F.tone = "bad";
   }
   const v = await readJson("/api/machine/peers").catch(() => null);
-  if (Array.isArray(v)) FS.peers = v;
+  if (v) fsTakePeers(v);
   F.busy = false;
   drawFleetSet();
+}
+
+// The paired machines' lines, and under them each machine that forgot this one, with Dismiss.
+function fsPeersInner() {
+  const notes = FS.forgottenBy.map(n => `<div data-forgottenby="${esc(String(n.fleet_id || ""))}">`
+    + `<span>${esc(fleetForgottenByLine(n, fsDay, fsTime))}</span> `
+    + `<button type="button" class="btn" data-fsdismiss="${esc(String(n.fleet_id || ""))}">Dismiss</button></div>`).join("");
+  if (!FS.peers.length) return notes || `<span class="dim">None yet.</span>`;
+  return FS.peers.map(fsPeerHtml).join("") + notes;
 }
 
 // The paired machines, and Add a machine with its two ways in.
@@ -2321,9 +2362,7 @@ function fsMachinesHtml() {
   const P = FS.pair;
   let html = `<div class="bsrow" data-row="peers"><div class="bsk"><span class="bsl">Paired machines</span>`
     + `<span class="bswhen">Each is its own skein. Pairing is done once, at both machines.</span></div>`
-    + `<div class="bshint" id="fspeers">${FS.peers.length
-      ? FS.peers.map(fsPeerHtml).join("")
-      : `<span class="dim">None yet.</span>`}</div>`
+    + `<div class="bshint" id="fspeers">${fsPeersInner()}</div>`
     + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div></div>`;
   html += `<div class="bsrow" data-row="pair"><div class="bsk"><span class="bsl">Add a machine</span>`
     + `<span class="bswhen">Open a code here and type it there, or the other way round.</span></div>`
@@ -2367,7 +2406,7 @@ async function fsPair(kind) {
       const peer = (JSON.parse(text) || {}).peer || {};
       P.said = `Paired with ${peer.name || "the other machine"}.`; P.tone = "ok";
       const v = await readJson("/api/machine/peers").catch(() => null);
-      if (Array.isArray(v)) FS.peers = v;
+      if (v) fsTakePeers(v);
     }
   } catch (e) {
     P.said = `Not paired: ${e.message}`; P.tone = "bad";
@@ -2509,6 +2548,8 @@ if (fsEl) {
     if (keep) { Object.assign(FS.forget, { id: "", said: "", tone: "" }); drawFleetSet(); return; }
     const go = e.target.closest("button[data-fsforgetgo]");
     if (go) { fsForget(go.dataset.fsforgetgo); return; }
+    const dismiss = e.target.closest("button[data-fsdismiss]");
+    if (dismiss) { fsForget(dismiss.dataset.fsdismiss); return; }
     if (e.target.closest("#fsjoingo")) { fsPair("join"); return; }
     const held = e.target.closest("button[data-fsrepo]");
     if (held) { openRepo(held.dataset.fsrepo); return; }
