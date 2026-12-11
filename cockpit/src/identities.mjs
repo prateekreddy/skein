@@ -45,10 +45,16 @@ export function idnSsoUrl(url) {
   return u;
 }
 
+// How often the server asks GitHub again about a token it turned down (`gitgate::ask_again_after`,
+// SKEIN-1688), said on that token's line when GitHub gave no link for it; `idnSsoLink`'s note says
+// the same beside a link.
+export const IDN_ASKS_AGAIN = "skein asks GitHub about it again on its own, every twenty minutes for the first hour and then less often, at most six hours apart.";
+
 // The link for a refusal GitHub gave an address with, or null: only for the refusal the address
 // answers (single sign-on), and only an address `idnSsoUrl` passes. `asked` is when GitHub gave
 // it (RFC 3339), for one read back from the server rather than just received. The page opens it
-// in a new tab when the owner presses it; nothing here or on the server ever fetches it.
+// in a new tab when the owner presses it; nothing here or on the server ever fetches it. The note
+// is for a stored token's own line, which the server's tick asks GitHub about again.
 export function idnSsoLink(text, sso, asked, now) {
   const org = idnOrgToAuthorise(text);
   const href = idnSsoUrl(sso);
@@ -59,7 +65,7 @@ export function idnSsoLink(text, sso, asked, now) {
     href,
     text: `Authorise it for ${org} on GitHub`,
     note: (old ? "GitHub gave this link more than an hour ago, and its links for this stop working after about an hour. " : "")
-      + "Once it is authorised, or if the link has stopped working, Replace token with the same token has skein ask GitHub again.",
+      + "Once it is authorised, this line clears on its own: skein asks GitHub again every twenty minutes for the first hour and then less often, at most six hours apart, with a new link each time GitHub still refuses it. Replace token with the same token asks at once.",
   };
 }
 
@@ -161,6 +167,7 @@ export function idnCredential(c, detail, now) {
     const org = idnOrgToAuthorise(d.turned_down);
     link = idnSsoLink(d.turned_down, d.sso_url, d.sso_asked, now);
     state = org ? `Authorise it for ${org}` : "Refused by GitHub"; tone = "bad"; says = idnRefusal(d.turned_down, link ? link.href : "");
+    if (!link) says += ` ${IDN_ASKS_AGAIN}`;
   } else if (d.unchecked) {
     state = "Not checked yet"; tone = "wait"; says = `GitHub could not be asked about it when it was saved (${d.unchecked}). skein asks again within twenty minutes.`;
   } else if (exp.level === "soon") {
@@ -219,7 +226,9 @@ export function idnTicks(c, detail, listing, repos, boxes, query, page) {
   for (const s of ticked) put(s, true);
   for (const s of d.reaches_more || []) put(s, true);
   for (const r of (listing && listing.repos) || []) {
-    if (r.credential === c.id || (all && r.push)) put(r.slug, !!r.push);
+    // Every credential that reached it (`gitgate::Reachable::credentials`), so a repo the App
+    // reaches too is still this token's to tick.
+    if (r.credential === c.id || (r.credentials || []).includes(c.id) || (all && r.push)) put(r.slug, !!r.push);
   }
   const q = String(query || "").trim().toLowerCase();
   const rows = [...bySlug.values()].filter(r => !q || r.slug.toLowerCase().includes(q)).map(r => {
@@ -234,6 +243,31 @@ export function idnTicks(c, detail, listing, repos, boxes, query, page) {
   const pages = Math.max(1, Math.ceil(rows.length / IDN_PAGE));
   const at = Math.min(Math.max(0, page | 0), pages - 1);
   return { rows: rows.slice(at * IDN_PAGE, (at + 1) * IDN_PAGE), total: rows.length, pages, page: at };
+}
+
+// The page of 100 to ask GitHub for next for token `credId`, or 0 when the listing says GitHub has
+// no more for it (`gitgate::Listing::more`, SKEIN-1669).
+export function idnMore(listing, credId) {
+  const n = listing && listing.more && listing.more[credId];
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+// `listing` with one more page for token `credId` put in (`GET /api/github/repos?identity=&credential=&page=`):
+// each repo it names that was not listed is added, one that was is named as reached by this token
+// too, and what to ask for next is the page's answer. A new object; `listing` is not changed.
+export function idnWithMore(listing, credId, got) {
+  const l = listing || { repos: [], notes: [], cut: false, more: {} };
+  const repos = (l.repos || []).map(r => ({ ...r, credentials: [...(r.credentials || [r.credential])] }));
+  for (const r of (got && got.repos) || []) {
+    const had = repos.find(x => idnSame(x.slug, r.slug));
+    if (!had) { repos.push({ ...r, credentials: [...(r.credentials || [credId])] }); continue; }
+    if (!had.credentials.includes(credId)) had.credentials.push(credId);
+    if (r.push && !had.push) had.push = true;
+  }
+  const more = { ...(l.more || {}) };
+  const next = got && got.more && got.more[credId];
+  if (Number.isInteger(next) && next > 0) more[credId] = next; else delete more[credId];
+  return { ...l, repos, more };
 }
 
 // The body of `POST /api/fleet/git-credentials` that ticks or unticks one repo and changes nothing
@@ -424,8 +458,8 @@ export function idnProbe(list) {
 
 // The expiry sentence, from the health report's own reading (`token_expiry`): a deadline inside
 // the week is a warning, a reading that could not be taken says so, and a pass says the nearest
-// deadline. The report's recipe is not repeated: it names the current cockpit's panes, and here the
-// token is replaced on its own line.
+// deadline. The report's recipe (`renew_recipe`) is not repeated: it says to press Replace token on
+// the token's own line of this page, which here is said more shortly, as "below".
 export function idnExpiry(health) {
   const t = health && health.token_expiry;
   if (!t || !t.detail) return { tone: "dim", text: "" };

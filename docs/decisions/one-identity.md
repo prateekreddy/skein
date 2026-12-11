@@ -182,7 +182,7 @@ since 2026-10-15, SKEIN-1241).
 **Enforced at.**
 
 - `src/gitgate/mint.rs:421` — `mint_token_from`, which chooses a box's write token by the
-  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:234`
+  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:249`
   — `credential_for`, which answers only with a token of the repository's own identity;
   `src/gitgate/mint.rs:123` — `token_blocker`, which refuses a grant the same choice could not
   serve; and `src/gitgate/mint.rs:219` — `grant_identity`, which keeps a grant, and the token the
@@ -195,7 +195,7 @@ since 2026-10-15, SKEIN-1241).
   whose own repository has no identity. `src/gitgate/identities.rs:753` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
 - `src/box-session.sh:3365` — the launcher's GitHub block, a group every box runs.
-- `src/gitgate/credentials.rs:1699` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1883` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/prq/credentials.rs:57` — `token_for`, which every repository-scoped call asks. Its refusal
   names the repository and what to add, and says when the read token was passed over.

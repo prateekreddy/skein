@@ -654,6 +654,7 @@
   .idslug { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
   .idnote { font-size:11px; color:var(--dim); white-space:nowrap; }
   .idpager { display:flex; align-items:center; gap:8px; font-size:12px; }
+  .idmore { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; }
   .idlnote { font-size:11px; }
   .idside { flex:1 1 340px; max-width:400px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line); display:flex; flex-direction:column; }
   .iduse { display:flex; flex-direction:column; gap:1px; padding:8px 16px; border-bottom:1px solid var(--line); font-size:11px; }
@@ -3138,6 +3139,27 @@ async function loadIdsListing(id, again) {
   }
   drawIds();
 }
+// The next page of what one token reaches, when its list said GitHub has more (SKEIN-1669): one
+// request, for that token alone, put into the identity's listing.
+async function idsMore(credId) {
+  const id = IDS.open;
+  const page = idnMore(IDS.listing[id], credId);
+  if (!page || IDS.busy) return;
+  IDS.busy = credId;
+  IDS.said[credId] = { text: "Asking GitHub for more…", tone: "" };
+  drawIds();
+  try {
+    const r = await fetch(`/api/github/repos?identity=${encodeURIComponent(id)}&credential=${encodeURIComponent(credId)}&page=${page}`);
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    const got = await r.json();
+    if (IDS.listing[id]) IDS.listing[id] = idnWithMore(IDS.listing[id], credId, got);
+    delete IDS.said[credId];
+  } catch (e) {
+    IDS.said[credId] = { text: `GitHub could not be asked for more: ${idnRefusal(e.message)}`, tone: "bad" };
+  }
+  IDS.busy = "";
+  drawIds();
+}
 const idsIdentity = id => ((IDS.grants && IDS.grants.identities) || []).find(i => i.id === id) || null;
 const idsDetail = id => ((IDS.grants && IDS.grants.credentials) || []).find(c => c.id === id) || null;
 const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credentials || []).find(c => c.id === id)) || null; };
@@ -3182,8 +3204,8 @@ function idsTicks(c) {
     listing === null ? "Asking GitHub what this identity reaches…" : "",
     IDS.listErr[IDS.open] ? `GitHub could not be asked what it reaches, so only what is ticked is listed: ${idnRefusal(IDS.listErr[IDS.open])}` : "",
     ...((listing && listing.notes) || []),
-    listing && listing.cut ? "GitHub lists more than the 300 most recently pushed, and the rest are not shown here." : "",
   ].filter(Boolean);
+  const more = idnMore(listing, c.id);
   return `<div class="idticks" data-ticks="${esc(c.id)}"><div class="idtline"><input type="search" id="idsq-${esc(c.id)}" data-q="${esc(c.id)}" value="${esc(IDS.q[c.id] || "")}" placeholder="Search this token's repos" autocomplete="off" spellcheck="false" aria-label="Search this token's repos">`
     + `<span class="dim">Replacing keeps these ticks. Removing first lists the boxes that would lose push access.</span></div>`
     + `<div class="idgrid">${t.rows.map(r => `<label class="idtick${r.can ? "" : " off"}"><input type="checkbox" data-tick="${esc(r.slug)}"${r.on ? " checked" : ""}${r.can && IDS.busy !== c.id ? "" : " disabled"}>`
@@ -3192,6 +3214,8 @@ function idsTicks(c) {
     + (t.pages > 1 ? `<div class="idpager"><button type="button" class="btn quiet" data-ids="page" data-cred="${esc(c.id)}" data-to="${t.page - 1}" aria-label="Earlier repos"${t.page ? "" : " disabled"}>‹</button>`
       + `<span class="dim idpg">Page ${t.page + 1} of ${t.pages} · ${t.total} repos</span>`
       + `<button type="button" class="btn quiet" data-ids="page" data-cred="${esc(c.id)}" data-to="${t.page + 1}" aria-label="Later repos"${t.page + 1 < t.pages ? "" : " disabled"}>›</button></div>` : "")
+    + (more ? `<div class="idmore" data-more="${esc(c.id)}"><span class="dim">GitHub has more repos for this token than are listed here.</span> `
+      + `<button type="button" class="btn quiet" data-ids="more" data-cred="${esc(c.id)}"${IDS.busy === c.id ? " disabled" : ""}>Ask GitHub for the next 100</button></div>` : "")
     + notes.map(n => `<div class="dim idlnote">${esc(n)}</div>`).join("") + `</div>`;
 }
 function idsAddForm(row) {
@@ -3530,6 +3554,7 @@ if (idsEl) {
     else if (what === "remove-go") idsRemove(cred);
     else if (what === "add-go") idsAdd();
     else if (what === "page") { IDS.page[act.dataset.cred] = +act.dataset.to || 0; drawIds(); }
+    else if (what === "more") idsMore(act.dataset.cred);
     else if (what === "end") idsEndGrant(act.dataset.box, act.dataset.repo);
   });
   idsEl.addEventListener("input", e => {

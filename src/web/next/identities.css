@@ -62,6 +62,7 @@
   .idslug { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); }
   .idnote { font-size:11px; color:var(--dim); white-space:nowrap; }
   .idpager { display:flex; align-items:center; gap:8px; font-size:12px; }
+  .idmore { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; }
   .idlnote { font-size:11px; }
   .idside { flex:1 1 340px; max-width:400px; min-width:0; box-sizing:border-box; border-left:1px solid var(--line); display:flex; flex-direction:column; }
   .iduse { display:flex; flex-direction:column; gap:1px; padding:8px 16px; border-bottom:1px solid var(--line); font-size:11px; }

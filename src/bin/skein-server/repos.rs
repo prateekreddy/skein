@@ -441,12 +441,32 @@ pub(super) struct ArchiveReq {
 /// The repositories a GitHub identity can reach, for the add dialog's list (SKEIN-1603):
 /// `?identity=<id>`, answered with `gitgate::Listing`. Asks GitHub, so it is asked when the dialog
 /// opens on an identity, never on a tick.
+///
+/// With `&credential=<id>&page=<n>` as well, one more page of 100 of what that stored token alone
+/// reaches (`gitgate::credential_repos`): what the identities page asks when a token's list said
+/// GitHub has more (`Listing::more`, SKEIN-1669).
 pub(super) async fn api_identity_repos(Query(q): Query<HashMap<String, String>>) -> Response {
     let id = q.get("identity").cloned().unwrap_or_default();
     if id.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "name the identity: ?identity=<id>").into_response();
     }
-    match tokio::task::spawn_blocking(move || skein::gitgate::identity_repos(id.trim())).await {
+    let credential = q.get("credential").map(|c| c.trim().to_string());
+    let page = match (
+        &credential,
+        q.get("page").map(|p| p.trim().parse::<usize>()),
+    ) {
+        (None, _) => 0,
+        (Some(_), Some(Ok(n))) => n,
+        (Some(_), _) => {
+            return (StatusCode::BAD_REQUEST, "name the page: &page=<n>").into_response();
+        }
+    };
+    match tokio::task::spawn_blocking(move || match credential {
+        Some(c) => skein::gitgate::credential_repos(id.trim(), &c, page),
+        None => skein::gitgate::identity_repos(id.trim()),
+    })
+    .await
+    {
         Ok(Ok(listing)) => Json(listing).into_response(),
         Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
