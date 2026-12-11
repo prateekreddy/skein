@@ -162,7 +162,9 @@ pub(crate) fn pane_observer_start(tmux_name: &str, sock: &str) -> String {
 /// command and `exited <status>` once it returns, into `<store>/status/<box>.agent.json`
 /// (`signals::agent_launch`). An agent that never came up, or exited and left this shell, has no
 /// session to say so, and the board used to learn it from the screen alone. A box whose plugin has
-/// no `box-launch.sh` says nothing and starts its agent all the same.
+/// no `box-launch.sh` says nothing and starts its agent all the same. The `started` names this
+/// shell (`$$`), so that a session closed under the agent, which kills this shell before it can say
+/// `exited`, is said `closed` by the watcher `box-launch.sh` leaves for it (SKEIN-1693).
 ///
 /// **It also drops the sandbox's placeholder API key when the box has a login** (SKEIN-1334). The
 /// launcher makes that choice once, at box start (`src/box-session.sh`, "A login the user made must
@@ -173,7 +175,7 @@ pub(crate) fn pane_observer_start(tmux_name: &str, sock: &str) -> String {
 /// time an agent session is made: a restart picks up a login placed since the box started.
 pub fn guarded_agent_command(agent: &str, command: &str) -> String {
     format!(
-        "{LOGIN_BEATS_PLACEHOLDER}{LAUNCH_NOTE}skein_launch started {agent}; {command}; skein_rc=$?; skein_launch exited {agent} \"$skein_rc\"; [ \"$skein_rc\" = 0 ] || {{ echo; echo 'skein: {agent} could not start — see the error above; keeping this session as a shell'; exec bash -li; }}"
+        "{LOGIN_BEATS_PLACEHOLDER}{LAUNCH_NOTE}skein_launch started {agent} $$; {command}; skein_rc=$?; skein_launch exited {agent} \"$skein_rc\"; [ \"$skein_rc\" = 0 ] || {{ echo; echo 'skein: {agent} could not start — see the error above; keeping this session as a shell'; exec bash -li; }}"
     )
 }
 
@@ -875,5 +877,206 @@ mod tests {
                 "{rel} registers hooks this test found none of: it reads them wrong"
             );
         }
+    }
+
+    /// **An agent whose session is closed under it is on record as `closed`, and a session that is
+    /// running, or that started since, is never written over** (SKEIN-1693).
+    ///
+    /// The real guard, run by a real tmux on a socket of this test's own, under both shells tmux
+    /// can be given (`sh`, `bash`), with the plugin's own `box-launch.sh` and `box-self.sh` where
+    /// the guard looks for them and the store found the way a box finds it. Each round: a session
+    /// is made and at once remade, the way a restart does it (`kill-session`, `new-session`); after
+    /// longer than the watcher takes to notice a shell gone, the record still says `started`, by
+    /// the second session's shell. Then that session is killed: the record says `closed` and the
+    /// agent's process is gone. Last, an agent that exits by itself: the record says `exited 0`,
+    /// and still does once its session has gone.
+    ///
+    /// **What makes it fail:** `$$` dropped from the guard's `started` (no shell named, so no
+    /// watcher, and the killed session stays `started`); the watcher not started, or started in the
+    /// session's process group without SIGHUP ignored (the hangup that ends the agent ends it too);
+    /// `closed` not checking that the record is still `started` (it writes over the `exited 0`);
+    /// or not checking that it is the same shell's (it writes over the restarted session's start
+    /// when the first session's watcher notices after it, which is run by hand, since how soon a
+    /// watcher notices is `tail`'s to decide).
+    #[test]
+    fn an_agent_whose_session_is_killed_is_recorded_as_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+        if Command::new("tmux").arg("-V").output().is_err() {
+            crate::testutil::skip("no tmux here, so there is no session to kill");
+            return;
+        }
+        let dir = crate::testutil::tempdir();
+        let dir: &Path = dir.as_ref();
+        let fleet = dir.join(".box-script/fleet");
+        let project = dir.join(".box-script/project");
+        let script = |path: &Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let probe = fleet.join(".skein/plugin-turn-state/probe");
+        script(&probe.join("box-launch.sh"), crate::probes::PROBE_LAUNCH_SH);
+        script(&probe.join("box-self.sh"), crate::probes::BOX_SELF_SH);
+        let store = dir.join("store");
+        std::fs::create_dir_all(store.join("skein")).unwrap();
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(store.join("skein"), project.join(".claude/skein")).unwrap();
+        let record = store.join("status/thing-x.agent.json");
+        let sock = dir.join("t.sock");
+
+        // This test's tmux server, and nobody else's: its own socket, no config, and taken down
+        // with everything in it however the test ends.
+        struct Server(String);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = Command::new("tmux")
+                    .args(["-S", &self.0, "kill-server"])
+                    .env_remove("TMUX")
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+        let _server = Server(sock.display().to_string());
+        let tmux = |shell: &str, args: &str| {
+            let out = crate::testutil::box_shell(dir)
+                .arg("-c")
+                .arg(format!(
+                    "tmux -S {} -f /dev/null {args}",
+                    crate::util::sh_quote(&sock.display().to_string())
+                ))
+                .env_remove("TMUX")
+                .env("SHELL", shell)
+                .env("SKEIN_BOX", "thing-x")
+                .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "tmux {args}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let session = |command: &str| {
+            format!(
+                "new-session -d -s skein-agent -c {} {}",
+                crate::util::sh_quote(&project.display().to_string()),
+                crate::util::sh_quote(&guarded_agent_command("claude", command))
+            )
+        };
+        let read = || -> serde_json::Value {
+            std::fs::read_to_string(&record)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(serde_json::Value::Null)
+        };
+        let eventually = |ok: &dyn Fn(&serde_json::Value) -> bool| {
+            let until = Instant::now() + Duration::from_secs(15);
+            while !ok(&read()) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            read()
+        };
+        // Longer than the watcher's own poll of a shell (`tail --pid`'s second) and its write.
+        let settle = || std::thread::sleep(Duration::from_millis(2500));
+        let alive = |pid: &str| {
+            Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let started = |v: &serde_json::Value| v["event"] == "started" && v["pid"].is_u64();
+
+        let mut wrong: Vec<String> = Vec::new();
+        for shell in ["/bin/sh", "/bin/bash"] {
+            let agent_pid = dir.join("agent.pid");
+            let _ = std::fs::remove_file(&agent_pid);
+            let _ = std::fs::remove_file(&record);
+            // The agent: a process of its own that writes its pid and runs until it is stopped.
+            let agent = format!("sh -c 'echo $$ >{}; exec sleep 300'", agent_pid.display());
+
+            tmux(shell, &session(&agent));
+            let first = eventually(&started);
+            tmux(
+                shell,
+                &format!(r"kill-session -t skein-agent \; {}", session(&agent)),
+            );
+            let second = eventually(&|v| started(v) && v["pid"] != first["pid"]);
+            settle();
+            let now = read();
+            if !started(&now) || now["pid"] != second["pid"] || now["pid"] == first["pid"] {
+                wrong.push(format!(
+                    "{shell}: a session remade at once read {now} after it settled, not the \
+                     second start (first {first}, second {second})"
+                ));
+            }
+            // How soon the first session's watcher notices its shell gone is `tail`'s to decide
+            // (a second's poll, or at once), so the order above is not the test's to choose. A
+            // watcher that noticed only now, after the second start, is run by hand.
+            let late = crate::testutil::box_shell(dir)
+                .arg("-c")
+                .arg(format!(
+                    "bash \"$SKEIN_FLEET_ROOT/.skein/plugin-turn-state/probe/box-launch.sh\" \
+                     closed claude {}",
+                    first["pid"]
+                ))
+                .env("SKEIN_BOX", "thing-x")
+                .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+                .status()
+                .unwrap();
+            let now = read();
+            if !late.success() || !started(&now) || now["pid"] != second["pid"] {
+                wrong.push(format!(
+                    "{shell}: the first session's watcher, late, left {now} in place of the second \
+                     start {second}"
+                ));
+            }
+            let pid = std::fs::read_to_string(&agent_pid).unwrap_or_default();
+            let pid = pid.trim().to_string();
+            if pid.is_empty() || !alive(&pid) {
+                wrong.push(format!(
+                    "{shell}: the running session's agent is not running"
+                ));
+            }
+
+            tmux(shell, "kill-session -t skein-agent");
+            let closed = eventually(&|v| v["event"] == "closed");
+            if (
+                closed["event"].as_str(),
+                closed["agent"].as_str(),
+                closed["box"].as_str(),
+                closed["code"].is_null(),
+            ) != (Some("closed"), Some("claude"), Some("thing-x"), true)
+            {
+                wrong.push(format!(
+                    "{shell}: once its session was killed, the record was {closed}"
+                ));
+            }
+            let until = Instant::now() + Duration::from_secs(5);
+            while !pid.is_empty() && alive(&pid) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !pid.is_empty() && alive(&pid) {
+                wrong.push(format!(
+                    "{shell}: the agent ({pid}) still runs after its session was killed"
+                ));
+            }
+
+            // An agent that returns: its own shell says so, and nothing says otherwise after.
+            tmux(shell, &session("true"));
+            let exited = eventually(&|v| v["event"] == "exited");
+            settle();
+            let now = read();
+            if (now["event"].as_str(), now["code"].as_i64()) != (Some("exited"), Some(0)) {
+                wrong.push(format!(
+                    "{shell}: an agent that exited 0 read {exited}, then {now} once its session \
+                     had gone"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

@@ -259,8 +259,8 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
 ///   state, never authoritative (§2.1). It decides only what the board shows.
 /// * **observed_at** — `ts`, when the shell wrote it: after the process returned, for an exit.
 /// * **cost** — one file read per box per board tick, no fork.
-/// * **cadence** — written twice per agent process, read ungated on the tick; once per attach
-///   whose CLI is never found.
+/// * **cadence** — written twice per agent process (a start, then an exit or a closed session),
+///   read ungated on the tick; once per attach whose CLI is never found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLaunch {
     /// The runtime whose command the shell ran: `claude`.
@@ -281,6 +281,11 @@ pub enum LaunchEvent {
     /// It never ran: the attach shell looked for the command `cli` on PATH for `waited` seconds
     /// and did not find it (SKEIN-1685, `sandbox::agent_session_shell`).
     Missing { cli: String, waited: i64 },
+    /// Its session was closed under it (`tmux kill-session`), which ends the shell that ran it
+    /// before that shell can say `exited`; the watcher a `started` leaves says this instead, once
+    /// the shell is gone and nothing has been recorded since (SKEIN-1693, `probe/box-launch.sh`).
+    /// No status: nothing that saw the process end is left to read one.
+    Closed,
 }
 
 impl AgentLaunch {
@@ -307,6 +312,7 @@ pub(crate) fn agent_launch(name: &str) -> Option<AgentLaunch> {
             cli: v.get("cli")?.as_str()?.to_string(),
             waited: v.get("waited")?.as_i64()?,
         },
+        "closed" => LaunchEvent::Closed,
         _ => return None,
     };
     Some(AgentLaunch {
@@ -355,8 +361,8 @@ fn launch_decides(
 
 /// The line a row says for an agent process the launch record says is gone: its exit status, and
 /// that the session it left is a shell when it failed; or, for a CLI never found, that the agent
-/// is not installed in the box and what the owner can do. `None` unless the record decided the
-/// row.
+/// is not installed in the box and what the owner can do; or, for a session closed under it, that
+/// and how to start it again. `None` unless the record decided the row.
 pub fn launch_line(from: StatusFrom, launch: Option<&AgentLaunch>) -> Option<String> {
     let launch = launch.filter(|_| from == StatusFrom::Launcher)?;
     let agent = &launch.agent;
@@ -372,6 +378,10 @@ pub fn launch_line(from: StatusFrom, launch: Option<&AgentLaunch>) -> Option<Str
              s and did not find it. If it was being installed, stop and start the box to try \
              again; if not, install and sign in to {agent} from the box's shell, or create a box \
              for an agent this sandbox has."
+        ),
+        LaunchEvent::Closed => format!(
+            "{agent} is not running: its session was closed while it ran. Open the box's \
+             terminal to start it again."
         ),
     })
 }

@@ -8,16 +8,32 @@
 # so: no hook fires and no mod is loaded. Until this the board learnt it only from the screen, a
 # shell prompt in the pane's tail.
 #
-#   box-launch.sh started <agent>          the agent's command is about to run
+#   box-launch.sh started <agent> [<pid>]  the agent's command is about to run, from the shell
+#                                          <pid>, which is then watched (below)
 #   box-launch.sh exited  <agent> <code>   it returned, with that exit status
+#   box-launch.sh closed  <agent> <pid>    the shell <pid> is gone without saying `exited`: its
+#                                          session was closed under it (SKEIN-1693)
 #   box-launch.sh missing <agent> <cli> <secs>
 #                                          it never ran: the attach shell looked for the command
 #                                          <cli> on PATH for <secs> seconds and did not find it
 #                                          (SKEIN-1685, `agent_session_shell`)
 #
 # Writes <store>/status/<box>.agent.json = {"box":..,"from":"launch","agent":..,"event":..,
-# "code":..,"ts":..}, whole, by rename; a `missing` record also carries "cli" and "waited". One file per box, the last word only: a new start replaces
-# the last exit. Where the store is and which box this is are box-self.sh's answers, as for every
+# "code":..,"ts":..}, whole, by rename; a `missing` record also carries "cli" and "waited", and a
+# `started` one the shell's "pid". One file per box, the last word only: a new start replaces
+# the last exit.
+#
+# **A session closed under the agent is said too** (SKEIN-1693). `tmux kill-session` (a stop, a
+# restart, a person) sends SIGHUP to the pane's shell alone; the shell dies of it without running
+# its `exited`, and the kernel then hangs up the agent. So the shell cannot say it, and a trap
+# cannot either: a trapped shell waits for its foreground agent before running the trap, and the
+# agent, never signalled while the shell lives, runs on with no terminal. Measured on tmux 3.6 with
+# dash and bash. Instead a `started` that names its shell leaves a watcher behind, out of the
+# session's process group (setsid, SIGHUP ignored) so the hangup does not reach it, which waits for
+# that shell to go (`tail --pid`, no fork while it waits) and then says `closed` — only if the
+# record still says `started` by that same shell. A shell that returned wrote `exited` first, and
+# a session started since wrote its own `started`, so neither is written over; every write holds
+# one box-local lock, so the check and the write are one step. Where the store is and which box this is are box-self.sh's answers, as for every
 # script skein ships into a box. Fail-soft and silent: it runs in the agent's own pane, and nothing
 # it cannot do may keep the agent from starting.
 set -uo pipefail
@@ -26,9 +42,20 @@ event="${1:-}"
 agent="${2:-}"
 code="${3:-}"
 extra=''
+pid=''
 case "$event" in
-  started) code=null ;;
+  started)
+    code=null
+    pid="${3:-}"
+    case "$pid" in *[!0-9]*) pid='' ;; esac
+    [ -z "$pid" ] || extra=",\"pid\":$pid"
+    ;;
   exited) case "$code" in '' | *[!0-9]*) exit 0 ;; esac ;;
+  closed | watch)
+    pid="${3:-}"
+    case "$pid" in '' | *[!0-9]*) exit 0 ;; esac
+    code=null
+    ;;
   missing)
     cli="${3:-}"
     waited="${4:-}"
@@ -48,12 +75,36 @@ store="$(skein_box_store "$root")" || exit 0
 name="$(skein_box_name)" || exit 0
 dir="$store/status"
 mkdir -p "$dir" 2>/dev/null || exit 0
+record="$dir/$name.agent.json"
+
+# The watcher a `started` leaves: wait for the shell to go, then say `closed` as below.
+if [ "$event" = watch ]; then
+  trap '' HUP
+  tail --pid="$pid" -f /dev/null 2>/dev/null ||
+    while kill -0 "$pid" 2>/dev/null; do sleep 2; done
+  exec bash "$0" closed "$agent" "$pid"
+fi
+
+# One writer at a time, so `closed` reads and replaces the record in one step. In the box's own
+# /tmp, never the store (the box guide). No flock, no lock: the record is still written whole.
+exec 9>"/tmp/skein-launch.$name.lock" 2>/dev/null && { flock -w 5 9 2>/dev/null || true; }
+if [ "$event" = closed ]; then
+  case "$(cat "$record" 2>/dev/null)" in
+    *"\"agent\":\"$agent\",\"event\":\"started\","*"\"pid\":$pid,"*) ;;
+    *) exit 0 ;;
+  esac
+fi
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || exit 0
 tmp="$(mktemp "$dir/.launch.XXXXXX" 2>/dev/null)" || exit 0
 if printf '{"box":"%s","from":"launch","agent":"%s","event":"%s","code":%s%s,"ts":"%s"}\n' \
   "$name" "$agent" "$event" "$code" "$extra" "$ts" >"$tmp" 2>/dev/null; then
-  mv "$tmp" "$dir/$name.agent.json" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  mv "$tmp" "$record" 2>/dev/null || rm -f "$tmp" 2>/dev/null
 else
   rm -f "$tmp" 2>/dev/null
+fi
+if [ "$event" = started ] && [ -n "$pid" ]; then
+  s=''
+  command -v setsid >/dev/null 2>&1 && s=setsid
+  $s bash "$0" watch "$agent" "$pid" </dev/null >/dev/null 2>&1 9>&- &
 fi
 exit 0
