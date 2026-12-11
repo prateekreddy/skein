@@ -25,10 +25,13 @@
 // sign-in closes on a click on its backdrop. The sign-in is left out on purpose: a stray click
 // would end a login in progress.
 //
-// # What /next does not do yet, and is not checked here
+// # One dialog layer
 //
-// Listed in `NOT_YET` below, each with what was seen when it was tried, so a reader knows the
-// difference between a claim that holds and one this suite stopped making.
+// What a popup does as a dialog is said once, in src/web/next/dialog.js (SKEIN-1773): a click
+// outside closes it only when the press and the release are both on the backdrop, with the primary
+// button; Escape closes the one on top; the page's keys ("/" for the rail filter) stand still while
+// one is open; the focus goes in, stays in on Tab, survives a redraw and comes back on close; and
+// the card is a named modal dialog. Each claim is checked below for every popup it applies to.
 //
 // # What went with the current cockpit
 //
@@ -51,8 +54,8 @@
 // - a capture keydown listener that focuses the terminal on Ctrl+Shift+V (the current cockpit's
 //   handler, put back): "Ctrl+Shift+V in Add a repo's field pastes into the field and sends
 //   nothing to the terminal" and "Ctrl+Shift+V in the rail filter pastes into the filter".
-// - mailbox.js closing on any click (no `e.target === mbEl`): "#mailbox stays open on a click
-//   inside it".
+// - mailbox.js closing on any click (its close-button test made `true`): "#mailbox stays open on a
+//   click inside it".
 // - inbox.js redrawing the item under a reply being written (the `writing` return removed): "a
 //   typed answer survives a refresh of the Inbox that brings a new question".
 //
@@ -95,54 +98,7 @@ function makeFixture() {
   return { root, home, bin, sbx };
 }
 
-// What /next does not do yet, by check: each was tried, and what was seen is the text. They are
-// said in the run, not run, so this file stays green on what /next does while saying what it lacks.
-// SKEIN-1773 is the item that fixes them; each entry it fixes is taken out of this map, which turns
-// it back into a check.
-const NOT_YET = new Map([
-  ["#addrepo stays open when a press inside it is released on the backdrop",
-   "closed on a drag out of the dialog: repo-add.js closes on a click whose target is the backdrop, and a drag's click lands there (SKEIN-1246's bug, back)"],
-  ["#addrepo stays open when a press on the backdrop is released inside it",
-   "closed on a press that ended inside, for the same reason (repo-add.js)"],
-  ["#addrepo: the focus goes into it when it opens",
-   "the focus stayed on BODY: nothing moves it into the dialog"],
-  ["#addrepo open: \"/\" does not reach the rail filter behind it",
-   "\"/\" focused the rail filter behind the dialog: boot.js counts only the palette as a dialog (dialogOpen)"],
-  ["#mailbox stays open when a press inside it is released on the backdrop",
-   "closed on a drag out of the dialog: mailbox.js closes on a click whose target is the backdrop, and a drag's click lands there (SKEIN-1246's bug, back)"],
-  ["#mailbox stays open when a press on the backdrop is released inside it",
-   "closed on a press that ended inside, for the same reason (mailbox.js)"],
-  ["#mailbox: the focus goes into it when it opens",
-   "the focus stayed on BODY: nothing moves it into the dialog"],
-  ["#mailbox open: \"/\" does not reach the rail filter behind it",
-   "\"/\" focused the rail filter behind the dialog: boot.js counts only the palette as a dialog (dialogOpen)"],
-  ["#rprmbox stays open when a press inside it is released on the backdrop",
-   "closed on a drag out of the dialog: repo.js closes on a click whose target is the backdrop, and a drag's click lands there (SKEIN-1246's bug, back)"],
-  ["#rprmbox: the focus goes into it when it opens",
-   "the focus was on BODY 800ms after Remove put it in the name field: repo.js's renderRepo redraws the dialog (renderRepoRemove) and nothing puts the focus back, so typing the name to confirm can lose the field"],
-  ["#rprmbox stays open when a press on the backdrop is released inside it",
-   "closed on a press that ended inside, for the same reason (repo.js)"],
-  ["#rprmbox open: \"/\" does not reach the rail filter behind it",
-   "\"/\" focused the rail filter behind the dialog: boot.js counts only the palette as a dialog (dialogOpen)"],
-  ["#pal stays open when a press on the backdrop is released inside it",
-   "closed on the press: palette.js closes on mousedown on the backdrop"],
-  ["#pal stays open on a right- or middle-button click on the backdrop",
-   "closed on a right-button press: palette.js's mousedown close does not ask which button"],
-  ["#pal is a named modal dialog",
-   "named, but its card has no aria-modal=\"true\""],
-  ["#addrepo is a named modal dialog",
-   "named, but its card has no aria-modal=\"true\""],
-  ["#mailbox is a named modal dialog",
-   "named, but its card has no aria-modal=\"true\""],
-  ["#rprmbox is a named modal dialog",
-   "named, but its card has no aria-modal=\"true\""],
-]);
-
-const { check: run, report } = ledger();
-const check = async (name, fn) => {
-  if (NOT_YET.has(name)) { console.log(`  not checked  ${name}\n        ${NOT_YET.get(name)}`); return; }
-  return run(name, fn);
-};
+const { check, report } = ledger();
 
 const fx = makeFixture();
 const door = await openDoor();
@@ -416,6 +372,32 @@ for (const [id, opener] of POPUPS) {
     }, id);
     if (!inside) throw new Error(`the focus is on ${await activeId()}`);
   });
+  // Fails if Tab walks out of the popup onto the page behind it (dialog.js's Tab handling removed).
+  await check(`#${id}: Tab and Shift+Tab stay inside it`, async () => {
+    await openPopup(id, opener);
+    await page.waitForTimeout(100);
+    for (const key of ["Tab", "Shift+Tab"]) {
+      for (let i = 0; i < 12; i++) {
+        await page.keyboard.press(key);
+        const inside = await page.evaluate(i => document.getElementById(i).contains(document.activeElement), id);
+        if (!inside) throw new Error(`${key} ${i + 1} moved the focus to ${await activeId()}`);
+      }
+    }
+  });
+  // Fails if closing leaves the focus on nothing, so the next key goes nowhere. The palette is the
+  // exception by design: its close hands the focus to the terminal on screen (palette.js).
+  if (id !== "pal") {
+    await check(`#${id}: the focus comes back to where it was when it closes`, async () => {
+      await closeEverything();
+      await page.locator("#palbtn").focus();
+      await openPopup(id, opener);
+      await page.waitForTimeout(100);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(i => { const el = document.getElementById(i); return !el || el.hidden; }, id);
+      const at = await activeId();
+      if (at !== "palbtn") throw new Error(`the focus is on ${at}`);
+    });
+  }
   await check(`#${id} is a named modal dialog`, async () => {
     await openPopup(id, opener);
     const card = await page.evaluate(i => {

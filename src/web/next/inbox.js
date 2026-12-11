@@ -326,7 +326,7 @@ document.addEventListener("keydown", e => {
   if (NX.place !== "inbox") return;
   const t = e.target;
   const inField = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
-  const action = inboxKeyFor(e, { inField, dialogOpen: pal.classList.contains("open"), open: IB.open && ibNarrow() });
+  const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();
   const item = ibSelected(items);

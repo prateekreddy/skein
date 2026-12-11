@@ -294,7 +294,8 @@ async function runAddRepo() {
 }
 
 arEl.addEventListener("click", e => {
-  if (e.target === arEl || e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
+  // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
+  if (e.target.closest('[data-ar="close"]')) { closeAddRepo(); return; }
   const mode = e.target.closest("[data-armode]");
   if (mode && !AR.busy && !AR.added) { AR.mode = mode.dataset.armode; AR.failed = ""; renderAddRepo(); return; }
   if (e.target.closest("#arfolderbtn")) { const pick = document.getElementById("arfolder"); if (pick) pick.click(); return; }
@@ -338,7 +339,4 @@ arEl.addEventListener("change", e => {
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
     renderAddRepo();
   }
-});
-document.addEventListener("keydown", e => {
-  if (AR.open && e.key === "Escape") { e.preventDefault(); closeAddRepo(); }
 });

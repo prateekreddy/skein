@@ -73,9 +73,7 @@ function renderMailbox() {
     + `<span class="dim">read only</span><button type="button" class="btn quiet" data-mb="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody" id="mblist" style="gap:0">${err}${body}</div></div>`;
 }
+// A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
 mbEl.addEventListener("click", e => {
-  if (e.target === mbEl || e.target.closest("[data-mb=close]")) closeMailboxReader();
-});
-document.addEventListener("keydown", e => {
-  if (MB.open && e.key === "Escape") { e.preventDefault(); closeMailboxReader(); }
+  if (e.target.closest("[data-mb=close]")) closeMailboxReader();
 });
