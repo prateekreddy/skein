@@ -1506,7 +1506,15 @@ fn gh_chooses_its_token_by_the_git_helpers_lookup_for_the_repo_it_is_about() {
     // this machine. A call naming no repository is handed what the box's identity reads with: here
     // the App's read token, installed for one owner.
     let notes = checkout("notes", "/home/agent/notes");
-    let mut local_cases: Vec<(&str, &Path, Vec<(&str, &str)>, &[&str], &str)> = vec![
+    // A label, where gh runs, its extra environment, its arguments, and the token it must be handed.
+    type LocalCase<'a> = (
+        &'a str,
+        &'a Path,
+        Vec<(&'a str, &'a str)>,
+        &'a [&'a str],
+        &'a str,
+    );
+    let mut local_cases: Vec<LocalCase> = vec![
         (
             "no repository named",
             &notes,
