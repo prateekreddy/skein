@@ -66,6 +66,9 @@ const { log } = await startServer({
     SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
+    // /next reads the fleet's health and first run's GitHub step, which ask GitHub; nothing listens
+    // here, so they are refused rather than reaching github.com, which a test process may not.
+    SKEIN_GITHUB_API: "http://127.0.0.1:9",
   },
 });
 

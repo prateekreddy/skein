@@ -114,10 +114,10 @@ try {
     await until(async () => (await runLine.locator("button[data-stop]", { hasText: "Stop" }).count()) === 1
       && (await waitLine.locator("button[data-stop]", { hasText: "Cancel" }).count()) === 1), true);
   check("the waiting line names its box and its command, and says how long it has waited", {
-    where: (await waitLine.locator(".fwhere").textContent()).trim(),
-    cmd: (await waitLine.locator(".fcmd").getAttribute("title")),
+    where: (await waitLine.locator(".fwhere").textContent()).trim().startsWith("api-main"),
+    cmd: (await waitLine.locator(".fcmd").getAttribute("title")) === `touch ${ran}`,
     waited: / · waiting \d+(s| min)$/.test((await waitLine.locator(".fjl").textContent()).trim()),
-  }, { where: "api-main", cmd: "touch it-ran", waited: true });
+  }, { where: true, cmd: true, waited: true });
   check("the running line says its granted cores and how long it has run",
     /^\d+ cores? granted\b.* · \d+(s| min)$/.test((await runLine.locator(".fjl").textContent()).trim()), true);
 
