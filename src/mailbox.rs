@@ -283,8 +283,8 @@ pub fn send_answer(box_name: &str, queue: &str, id: &str, outcome: &str) -> Resu
 /// it: one line, at most [`QUOTE_MAX`] characters, and a JSON string, so a `"` in the box's own
 /// words cannot end the quote early and the answer after it is found by its shape. The words are
 /// the box's own and go back only to the box that wrote them. The readers are
-/// `src/plugin/hooks/wake.ts` and `answer_for` in `src/plugin/bin/skein-mcp`, which read this
-/// line's shapes and the older `question <id>, "<answer>"` ones that inboxes still hold.
+/// `src/plugin/hooks/wake.ts` and the `skein_requests` tool in `src/plugin/bin/skein-mcp`, which
+/// read this line's shapes and the older `question <id>, "<answer>"` ones inboxes still hold.
 ///
 /// Refuses what [`send_answer`] refuses, for its reasons: a name that reaches more than one inbox,
 /// and a label of more than one line.
