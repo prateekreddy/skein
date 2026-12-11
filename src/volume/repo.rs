@@ -707,7 +707,9 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
     let rewritten = rewrite_remotes(&note, &import)?;
     let checked = check_copy(&note, &import).map_err(|why| {
         format!(
-            "{id} did not check out here: {why}. Its files are in place but it is not registered, so nothing of it can start. On the machine it left, `skein unarchive {id}` calls the move off."
+            "{id} did not check out here: {why}. Its files are in place but it is not registered, \
+             so nothing of it can start. On the machine it left, `skein unarchive {id}` calls the \
+             move off."
         )
     })?;
 

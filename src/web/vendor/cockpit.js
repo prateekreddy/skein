@@ -5022,6 +5022,16 @@ function repoRemoveArmed(id, typed) {
 // so it deletes nothing and says so; `running` is how many boxes it would stop.
 function repoArchive(rec, rows) {
   const running = (rows || []).filter(r => r.running).length;
+  // Archived for a move that has not arrived: unarchiving is how the move is called off
+  // (`set_archived`), and the copy on the other machine then never starts.
+  if (rec && rec.archived && rec.moving && !rec.moving.arrived) {
+    const to = rec.moved_to || "the other machine";
+    return {
+      archived: true,
+      button: "Unarchive",
+      says: `Archived for its move to ${to}. Unarchive calls the move off: its boxes may start here again, and the copy on ${to} is never started.`,
+    };
+  }
   if (rec && rec.archived) {
     return {
       archived: true,
@@ -5034,6 +5044,87 @@ function repoArchive(rec, rows) {
     archived: false,
     button: "Archive",
     says: `${stops} everything: boxes, branches, conversations, mirror and store. No box starts until it is unarchived.`,
+  };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// The day a move began, as "on 11 Dec", from its RFC 3339 `at`; "" when it cannot be read.
+function repoMoveDay(at) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(at || ""));
+  if (!m || +m[2] < 1 || +m[2] > 12) return "";
+  return ` on ${+m[3]} ${MONTHS[+m[2] - 1]}`;
+}
+
+// A repo in a move (`docs/designs/move-a-repo.md` §6, "Never running on both"), from its record as
+// `GET /api/repos` gives it: `moving` on the machine it left, `arrival` on the machine it reached,
+// with `moved_to` and `arrival_code` the server's words for them (`move_to_text`, `arrival_code`).
+// `null` for a repo in no move. Otherwise `{ kind, ... }`:
+//
+//   * `arrival`: moved here and waiting for the machine it left to record that; `code` is what to
+//     give that machine, `command` the line that gives it there, and `starts` the boxes the answer
+//     starts.
+//   * `moving`: leaving for `to`, not yet confirmed there; the code the import there ends with
+//     records it.
+//   * `moved`: confirmed on `to`. The copy here comes back (`back`) or goes (`del`) only by the
+//     repo's name typed again; each says its cost and carries the command that does the same.
+//
+// Taking over is never automatic, so Bring it back here is always the confirm-in-words case:
+// the machine it went to cannot be asked yet (SKEIN-1749).
+function repoMove(rec) {
+  if (!rec || !rec.id) return null;
+  const id = rec.id;
+  if (rec.arrival) {
+    const code = rec.arrival_code || "";
+    const starts = rec.arrival.start || [];
+    return {
+      kind: "arrival",
+      title: "Moved here, waiting to start",
+      code,
+      command: `skein repo-arrived ${id} ${code}`,
+      starts,
+      says: `${id} was moved here and checked. Nothing of it starts until the machine it came from records the move, so that machine can no longer call it off and run it there.`,
+      startsSays: starts.length
+        ? `The answer starts ${starts.join(", ")}, which ${starts.length === 1 ? "was" : "were"} running there when the move began. The rest stay stopped.`
+        : "No box of it was running when the move began, so the answer starts none.",
+      button: "Start it here",
+    };
+  }
+  const m = rec.moving;
+  if (!m) return null;
+  const to = rec.moved_to || "the other machine";
+  const day = repoMoveDay(m.at);
+  if (!m.arrived) {
+    return {
+      kind: "moving",
+      title: `Moving to ${to}`,
+      to,
+      says: `${id} is moving to ${to}${day}. Its boxes here are stopped and none can start. When the import on ${to} ends, it shows a code: type it here, and this machine records the move and answers with the code that starts it there.`,
+      button: "Record the arrival",
+    };
+  }
+  // Where it went, as "skein cannot see …" says it: a file reaches a machine nobody named.
+  const where = m.to && m.to.machine ? m.to.machine : "the machine the file went to";
+  return {
+    kind: "moved",
+    title: `Moved to ${to}${day}`,
+    to,
+    says: `${id} runs on ${to} now. The copy here is switched off, and nothing of it starts.`,
+    again: `Lost the code that starts it on ${to}? Type the import's code again and the same answer is shown.`,
+    back: {
+      button: "Bring it back here",
+      says: `skein cannot see ${where}. If ${id} runs there, both machines will work on it. What was done there since the move${day} is not here.`,
+      safe: "Its boxes here come back stopped. Moving it back from there brings its work with it.",
+      command: `skein bring-back ${id} --confirm ${id}`,
+      go: `Bring ${id} back here`,
+    },
+    del: {
+      button: "Delete the copy here",
+      says: `Deleting the copy of ${id} left here removes, for good:`,
+      kept: `${id} on ${to} is not touched.`,
+      command: `skein delete-copy ${id} --confirm ${id}`,
+      go: `Delete the copy of ${id}`,
+    },
   };
 }
 

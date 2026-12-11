@@ -13,6 +13,16 @@
 // `{"archived": true|false}` (SKEIN-1657), the safe step Remove offers beside itself: it stops the
 // repo's boxes and keeps everything, and no box of it starts until it is unarchived.
 //
+// A repo in a move (SKEIN-1774, `docs/designs/move-a-repo.md` §6 and "Never running on both"),
+// read off the record by `repoMove`: on the machine it left, the code the import there ended with
+// is typed in and recorded (`POST /api/repos/<id>/record-arrival` with `{"code"}`), which answers
+// the code that starts it there; once recorded it reads "moved to", lists what the copy left here
+// holds and its disk (`GET /api/repos/<id>/copy-left-behind`), and offers Bring it back here and
+// Delete the copy here (`POST /api/repos/<id>/bring-back` and `…/delete-copy` with `{"name"}`), each
+// in a dialog that says its cost, takes the name typed again and shows the command that does the
+// same. On the machine it reached, the code to carry back and a field for the answer
+// (`POST /api/repos/<id>/finish-arrival` with `{"code"}`). Each route is the command's own function.
+//
 // Beside each box's Push branch, "Save to this Mac" (SKEIN-1658): the box's branches no remote
 // has, bundled by `POST /api/boxes/<name>/bundle` and saved by the browser (`saveBoxToMac`, in
 // box-settings.js). Each box's save is its own press with its own line, and Remove neither waits
@@ -22,6 +32,10 @@ const repoEl = document.getElementById("repopage");
 // (by name; absent while asking), what was last said under each setting, and Remove's own state.
 let RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
 let archiveBusy = false;
+// The move's own state, for the repo on screen: the code typed, the press in flight, what was last
+// said, the copy left here as the server listed it, and which dialog is open ("back" or "del").
+const repoMvFresh = id => ({ id, code: "", busy: false, said: null, copy: null, open: "", typed: "", dsaid: "" });
+let repoMv = repoMvFresh("");
 // Each box's save from the Remove dialog, by name: `{ busy, text, tone }`. Cleared when it closes.
 let repoSaves = {};
 let repoTicket = 0;
@@ -52,7 +66,10 @@ async function loadRepoPage(id) {
   if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
+  if (repoMv.id !== id) repoMv = repoMvFresh(id);
   renderRepo();
+  const mv = repoMove(RP.rec);
+  if (mv && mv.kind === "moved") askCopyLeftBehind(id);
   // The identities a repo that lives only on this machine can be given, for its identity row.
   if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
@@ -135,13 +152,14 @@ function renderRepo() {
   }
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
   const slug = rec && rec.slug;
+  const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
   const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
-    + (rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
+    + (mv ? `<span class="dim" id="rparchived">${esc(mv.title)}</span>` : rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
     + (RP.said.new ? `<span class="rpsaid bad" id="rpnewsaid">${esc(RP.said.new.text)}</span>` : "") + `</div>`;
   html += `<div class="rppage"><div class="rpmain">`;
   html += `<div class="rprow rphead">${["Box", "State", "Branch", "Disk"].map((t, i) => `<span class="lab"${i === 3 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
@@ -169,19 +187,26 @@ function renderRepo() {
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
     html += repoTrackerRows();
+    if (mv) html += repoMoveRows(mv);
+    // A move just finished here (started, or brought back) says so where its rows were.
+    else if (repoMv.said) html += `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>`;
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
     const asaid = RP.said.archive;
-    html += `<div class="rpset" data-row="archive"><div class="rpsk"><span class="rpsl">${a.archived ? "Archived" : "Archive"}</span>`
+    // A repo moved away or waiting here is not unarchived by hand (`set_archived` refuses both):
+    // its move's own rows above are how it comes back or starts.
+    if (!mv || mv.kind === "moving") html += `<div class="rpset" data-row="archive"><div class="rpsk"><span class="rpsl">${a.archived ? "Archived" : "Archive"}</span>`
       + `<button type="button" class="btn" id="rparchive"${archiveBusy ? " disabled" : ""}>${esc(archiveBusy ? (a.archived ? "Unarchiving…" : "Archiving…") : a.button)}</button></div>`
       + `<span class="rpwhen" id="rparchivesays">${esc(a.says)}</span>`
       + `<div class="rpsaid${asaid && asaid.tone ? ` ${asaid.tone}` : ""}" data-said="archive" aria-live="polite">${esc((asaid && asaid.text) || "")}</div></div>`;
-    html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
+    // The copy a move left here goes by Delete the copy here, which removes its files too.
+    if (!mv || mv.kind !== "moved") html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
       + `<span class="rpwhen">First lists the boxes it deletes and the unpushed work they would lose.</span></div>`;
   }
   html += `</aside></div>`;
   repoEl.innerHTML = html;
   renderRepoRemove();
+  renderRepoMoveBox();
 }
 
 // ---------- Remove (screen 11) ----------
@@ -294,6 +319,184 @@ document.addEventListener("keydown", e => {
   if (RP.rm.open && e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
 });
 
+// ---------- a repo in a move (SKEIN-1774) ----------
+// A command the person can run instead, shown whole and copyable: the page never withholds it.
+function repoCommand(id, command) {
+  return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span>`
+    + `<button type="button" class="btn quiet" data-copy="${esc(command)}">Copy</button></span>`;
+}
+function repoMoveRows(mv) {
+  const m = repoMv;
+  const said = m.said;
+  const saidHtml = `<div class="rpsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said="move" aria-live="polite">${esc((said && said.text) || "")}`
+    + (said && said.code ? `<span class="rpmvanswer">Give this code to ${esc(said.where)}: <span class="mono" id="rpmvanswered">${esc(said.code)}</span></span>${repoCommand("rpmvanswercmd", said.command)}` : "")
+    + `</div>`;
+  const field = (label, placeholder, button) => `<label class="rptype">${esc(label)}<input type="text" id="rpmvcode" value="${esc(m.code)}" placeholder="${esc(placeholder)}" spellcheck="false" autocomplete="off"></label>`
+    + `<button type="button" class="btn" id="rpmvgo"${m.busy ? " disabled" : ""}>${esc(m.busy ? "Asking…" : button)}</button>`;
+  let html = `<div class="rpshead rpsub">Move</div><div class="rpset" data-row="move"><div class="rpsk"><span class="rpsl" id="rpmvtitle">${esc(mv.title)}</span></div>`
+    + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>`;
+  if (mv.kind === "arrival") {
+    html += `<span class="rpmvanswer">Give this code to the machine it came from: <span class="mono" id="rpmvarrival">${esc(mv.code)}</span></span>`
+      + repoCommand("rpmvarrivalcmd", mv.command)
+      + `<span class="rpwhen" id="rpmvstarts">${esc(mv.startsSays)}</span>`
+      + field("The code it answers with", "16 letters and digits", mv.button);
+  } else if (mv.kind === "moving") {
+    html += field(`The code the import on ${mv.to} ended with`, "16 letters and digits", mv.button);
+  } else {
+    const c = m.copy;
+    const disk = !c ? "Measuring the copy here…" : c.error ? `Could not list the copy here: ${c.error}` : `The copy here takes ${c.size} of disk, in ${c.paths.length} place${c.paths.length === 1 ? "" : "s"}.`;
+    html += `<span class="rpwhen" id="rpmvdisk">${esc(disk)}</span>`
+      + `<div class="rpmvbtns"><button type="button" class="btn" id="rpmvback">${esc(mv.back.button)}…</button>`
+      + `<button type="button" class="btn danger" id="rpmvdel">${esc(mv.del.button)}…</button></div>`
+      + `<span class="rpwhen">${esc(mv.again)}</span>`
+      + field(`The code the import on ${mv.to} ended with`, "16 letters and digits", "Show the code again");
+  }
+  return html + saidHtml + `</div>`;
+}
+async function askCopyLeftBehind(id) {
+  let copy;
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/copy-left-behind`);
+    copy = r.ok ? await r.json() : { error: ((await r.text()) || r.statusText).trim().split("\n")[0] };
+  } catch (e) { copy = { error: e.message }; }
+  if (repoMv.id !== id) return;
+  repoMv.copy = copy;
+  renderRepo();
+}
+// The code typed into the move's field, sent to the route its state names: the machine it left
+// records the arrival and answers a code; the machine it reached starts it with that answer.
+async function repoMoveCode() {
+  const id = RP.id;
+  const mv = repoMove(RP.rec);
+  const code = repoMv.code.trim();
+  if (!mv || repoMv.busy) return;
+  if (!code) { repoMv.said = { text: "Type the code first.", tone: "bad" }; renderRepo(); return; }
+  repoMv.busy = true; repoMv.said = null;
+  renderRepo();
+  let d;
+  try {
+    // Each route written whole where it is called, so the route gate reads which one is asked.
+    const r = mv.kind === "arrival"
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/finish-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/record-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    d = await r.json();
+  } catch (e) {
+    repoMv.busy = false;
+    repoMv.said = { text: `${mv.kind === "arrival" ? "Not started" : "Not recorded"}: ${e.message}`, tone: "bad" };
+    renderRepo();
+    return;
+  }
+  if (repoMv.id !== id) return;
+  repoMv.busy = false; repoMv.code = "";
+  if (mv.kind === "arrival") {
+    const started = (d.started || []).length ? ` Started ${d.started.join(", ")}.` : "";
+    const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
+    repoMv.said = { text: `${id} runs here now.${started}${warn}`, tone: warn ? "bad" : "ok" };
+  } else {
+    repoMv.said = {
+      text: `Recorded: ${id} is moved, and the copy here is not started from now on.`, tone: "ok",
+      where: mv.to, code: d.answer, command: `skein unarchive ${id} --arrived ${d.answer}`,
+    };
+  }
+  await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
+}
+// Bring it back here and Delete the copy here (screen 13's after state): each says what it costs
+// before anything is pressed, offers keeping it as it is, and goes only with the name typed again,
+// as the server checks it. The command that does the same is shown, whole.
+function renderRepoMoveBox() {
+  let el = document.getElementById("rpmvbox");
+  const mv = repoMove(RP.rec);
+  if (!repoMv.open || !mv || mv.kind !== "moved") { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "rpmvbox";
+    el.className = "rpover";
+    document.body.appendChild(el);
+  }
+  const id = RP.id;
+  const del = repoMv.open === "del";
+  const a = del ? mv.del : mv.back;
+  const armed = repoRemoveArmed(id, repoMv.typed) && !repoMv.busy;
+  const c = repoMv.copy;
+  let body = `<div id="rpmvboxsays">${esc(a.says)}</div>`;
+  if (del) {
+    body += !c ? `<div class="dim">Listing the copy here…</div>`
+      : c.error ? `<div class="rpsaid bad">Could not list the copy here: ${esc(c.error)}</div>`
+      : `<div class="rplose" id="rpmvpaths">${c.paths.map(p => `<div class="rplrow" data-path="${esc(p.path)}"><span class="mono rpmvpath">${esc(p.path)}</span><span class="mono dim">${esc(p.size)}</span></div>`).join("")}</div>`
+        + `<div id="rpmvtotal">${esc(c.size)} in all. ${esc(a.kept)}</div>`;
+  } else {
+    body += `<div class="dim" id="rpmvsafe">${esc(a.safe)}</div>`;
+  }
+  body += `<div class="dim">Or run it yourself: ${repoCommand("rpmvcmd", a.command)}</div>`
+    + `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
+    + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
+  el.innerHTML = `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
+    + `<div class="rpchead"><h2>${esc(a.button)}: ${esc(id)}</h2><span class="grow"></span><button type="button" class="btn quiet" data-mv="close" aria-label="Close">×</button></div>`
+    + `<div class="rpcbody">${body}</div>`
+    + `<div class="rpcfoot"><span class="grow"></span><button type="button" class="btn" data-mv="close">Keep it as it is</button>`
+    + `<button type="button" class="btn${del ? " danger" : ""}" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? (del ? "Deleting…" : "Bringing it back…") : a.go)}</button></div></div>`;
+}
+function closeRepoMoveBox() { repoMv.open = ""; repoMv.typed = ""; repoMv.dsaid = ""; renderRepoMoveBox(); }
+async function repoMoveBoxGo() {
+  const id = RP.id;
+  const del = repoMv.open === "del";
+  if (!repoRemoveArmed(id, repoMv.typed) || repoMv.busy) return;
+  repoMv.busy = true; repoMv.dsaid = "";
+  renderRepoMoveBox();
+  let d;
+  try {
+    const name = repoMv.typed.trim();
+    const r = del
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    d = await r.json().catch(() => ({}));
+  } catch (e) {
+    repoMv.busy = false; repoMv.dsaid = `${del ? "Not deleted" : "Not brought back"}: ${e.message}`;
+    renderRepoMoveBox();
+    return;
+  }
+  repoMv.busy = false;
+  closeRepoMoveBox();
+  if (del) {
+    RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+    repoMv = repoMvFresh("");
+    go("fleet");
+    await Promise.all([loadBoxes(), loadRepos()]);
+    const warn = (d.warnings || []).length ? ` But: ${d.warnings.join(" ")}` : "";
+    notice(`The copy of ${id} left here is deleted: ${(d.removed || []).length} place${(d.removed || []).length === 1 ? "" : "s"} removed. ${id} on the machine it went to is not touched.${warn}`, warn ? "warn" : "");
+    return;
+  }
+  repoMv.said = { text: `${id} is back here. Its boxes start again when started.`, tone: "ok" };
+  await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
+}
+document.addEventListener("click", e => {
+  const copy = e.target.closest("[data-copy]");
+  if (copy && (copy.closest("#repopage") || copy.closest("#rpmvbox"))) {
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.copy).catch(() => {});
+    copy.textContent = "Copied";
+    return;
+  }
+  const over = e.target.closest("#rpmvbox");
+  if (!over) return;
+  if (e.target === over || e.target.closest('[data-mv="close"]')) { closeRepoMoveBox(); return; }
+  if (e.target.closest("#rpmvboxgo")) repoMoveBoxGo();
+});
+document.addEventListener("input", e => {
+  if (e.target.id === "rpmvcode") { repoMv.code = e.target.value; return; }
+  if (e.target.id !== "rpmvtyped") return;
+  repoMv.typed = e.target.value;
+  const go = document.getElementById("rpmvboxgo");
+  if (go) go.disabled = !repoRemoveArmed(RP.id, repoMv.typed) || repoMv.busy;
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.id === "rpmvcode") { repoMoveCode(); return; }
+  if (!repoMv.open) return;
+  if (e.key === "Escape") { e.preventDefault(); closeRepoMoveBox(); }
+  else if (e.key === "Enter" && e.target.id === "rpmvtyped") repoMoveBoxGo();
+});
+
 // ---------- Archive (SKEIN-1657) ----------
 // The flag is written and the running boxes stopped by the server; this redraws from its answer
 // and says which boxes stopped, or which would not.
@@ -309,7 +512,8 @@ async function archiveRepoNow(on) {
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
     const d = await r.json().catch(() => ({}));
     if (RP.id !== id) return;
-    if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived };
+    // A move called off by unarchiving is gone from the record, which leaves the field out.
+    if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived, moving: d.repo.moving };
     const stopped = (d.stopped || []).length ? ` Stopped ${d.stopped.join(", ")}.` : "";
     const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
     RP.said.archive = { text: `${on ? "Archived." : "Unarchived."}${stopped}${warn}`, tone: warn ? "bad" : "ok" };
@@ -370,6 +574,14 @@ if (repoEl) {
     if (e.target.closest("#rpmem")) { openMemories(RP.id); return; }
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
+    if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
+    const mvOpen = e.target.closest("#rpmvback, #rpmvdel");
+    if (mvOpen) {
+      repoMv.open = mvOpen.id === "rpmvdel" ? "del" : "back"; repoMv.typed = ""; repoMv.dsaid = "";
+      renderRepoMoveBox();
+      document.getElementById("rpmvtyped")?.focus();
+      return;
+    }
     if (e.target.closest("#rprm")) {
       RP.rm = { open: true, typed: "", busy: false, said: "" };
       renderRepoRemove();
