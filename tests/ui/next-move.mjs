@@ -63,6 +63,8 @@ for (const [file, text] of [
   [path.join(homes.from, "repos", "web", "store", "cache", "pip", "blob"), "c".repeat(5000)],
   [path.join(homes.from, "rules", "web.jsonl"), "{\"rule\":\"web-wide\"}\n"],
   [path.join(homes.from, "repos", "spare", "store", "data", "notes.md"), "spare\n"],
+  // Large enough that packing and sealing it takes long enough to cancel partway.
+  [path.join(homes.from, "repos", "spare", "store", "data", "big.bin"), "b".repeat(64 << 20)],
 ]) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
@@ -211,12 +213,20 @@ await check("closed, the repo's page and the rail say it is moving by file, with
   if (!(await until(async () => (await text('#railbody [data-arepo="web"] .bnote').catch(() => "")) === "moving by file"))) throw new Error(`the rail says ${JSON.stringify(await text("#railbody"))}`);
 });
 await check("Cancel before the file is whole stops the move, keeps no file and brings the repo back", async () => {
+  // Cancelled once it is packing, which is after the command archived the repo for the move, so
+  // what Cancel undoes is there to undo.
   const said = await page.evaluate(async () => {
     const r = await fetch("/api/repos/spare/move-to-file", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: "correct horse battery" }) });
+    let stage = "";
+    for (const end = Date.now() + 20000; Date.now() < end && !["pack", "seal"].includes(stage);) {
+      stage = ((await (await fetch("/api/repos/spare/move-progress")).json()) || {}).stage;
+      if (["done", "failed"].includes(stage)) break;
+      await new Promise(res => setTimeout(res, 20));
+    }
     const c = await fetch("/api/repos/spare/move-cancel", { method: "POST" });
-    return [r.status, c.status];
+    return [r.status, stage, c.status];
   });
-  if (said[0] !== 200 || said[1] !== 200) throw new Error(`the routes answered ${said}`);
+  if (said[0] !== 200 || !["pack", "seal"].includes(said[1]) || said[2] !== 200) throw new Error(`the routes answered ${said}`);
   let pr = null;
   if (!(await until(async () => { pr = await page.evaluate(async () => (await fetch("/api/repos/spare/move-progress")).json()); return pr && pr.stage === "cancelled"; }, 20000))) throw new Error(`the move reads ${JSON.stringify(pr)}`);
   if (!pr.said.startsWith("spare is back here, and no file was kept.")) throw new Error(`it says ${JSON.stringify(pr.said)}`);
