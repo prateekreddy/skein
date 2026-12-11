@@ -49,6 +49,10 @@ pub struct Listing {
     pub notes: Vec<String>,
     /// Whether some credential reached more than [`PAGES`] pages, so the list is not all of it.
     pub cut: bool,
+    /// The accounts the GitHub App is installed on, when the identity holds it, each once: every
+    /// installation GitHub has, including one given no repository yet, which adds nothing to
+    /// `repos`. First run reads "installed" from this rather than from `repos` (SKEIN-1606).
+    pub app_installed_on: Vec<String>,
 }
 
 /// The repositories identity `id` can reach, asked of GitHub now. Network calls: one per page per
@@ -66,9 +70,10 @@ pub fn identity_repos(id: &str) -> Result<Listing, String> {
         .any(|c| c.id == APP_CREDENTIAL_ID)
     {
         match app_repos() {
-            Ok((repos, cut)) => {
+            Ok((repos, cut, owners)) => {
                 found.extend(repos);
                 listing.cut |= cut;
+                listing.app_installed_on = owners;
             }
             Err(why) => listing
                 .notes
@@ -174,12 +179,17 @@ fn token_repos(token: &Secret, credential: &str) -> Result<(Vec<Reachable>, bool
 }
 
 /// What the GitHub App reaches: every installation's repositories, asked with a read-only token
-/// minted for that installation. The App pushes wherever it is installed, so every one may push.
-fn app_repos() -> Result<(Vec<Reachable>, bool), String> {
+/// minted for that installation, and the account of every installation, each once. The App pushes
+/// wherever it is installed, so every one may push.
+fn app_repos() -> Result<(Vec<Reachable>, bool, Vec<String>), String> {
     let within = std::time::Duration::from_secs(15);
     let mut out = Vec::new();
     let mut cut = false;
-    for (installation, _owner) in installations()? {
+    let mut owners: Vec<String> = Vec::new();
+    for (installation, owner) in installations()? {
+        if !owners.iter().any(|o| o.eq_ignore_ascii_case(&owner)) {
+            owners.push(owner);
+        }
         let token = mint_read_token(installation)?;
         for page in 1..=PAGES {
             let path = format!("/installation/repositories?per_page=100&page={page}");
@@ -200,7 +210,7 @@ fn app_repos() -> Result<(Vec<Reachable>, bool), String> {
             cut |= page == PAGES;
         }
     }
-    Ok((out, cut))
+    Ok((out, cut, owners))
 }
 
 /// A repository made on GitHub for the add to clone.
@@ -448,6 +458,61 @@ mod tests {
         assert!(!got.cut);
         assert!(api.asked().iter().all(|a| a.starts_with("GET /user/repos")));
         assert!(identity_repos("nobody").unwrap_err().contains("nobody"));
+    }
+
+    /// **Every account the App is installed on is said, each once, including an installation given
+    /// no repository, which lists nothing** (SKEIN-1606). First run's GitHub step reads "installed"
+    /// from this: read from `repos`, an App installed on an account with no repository picked yet
+    /// was never seen, and the step waited for ever.
+    ///
+    /// What fails it: `app_installed_on` filled from the repositories listed rather than from
+    /// [`installations`] — it is empty, since no installation here has a repository; an owner not
+    /// kept once — `octo` is said twice.
+    #[test]
+    fn every_app_installation_is_said_even_one_with_no_repository() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let key = (home.as_ref() as &std::path::Path).join("app.pem");
+        let made = std::process::Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        std::fs::write(
+            (home.as_ref() as &std::path::Path).join("config.json"),
+            serde_json::json!({ "github_app_id": "123", "github_app_key": key }).to_string(),
+        )
+        .unwrap();
+        identity_holding(&home, &[(APP_CREDENTIAL_ID, "app")]);
+        let token = r#"{"token":"skein-test-read"}"#.to_string();
+        let api =
+            Github::start(vec![
+            (
+                "GET",
+                "/app/installations",
+                200,
+                r#"[{"id":7,"account":{"login":"octo"}},{"id":8,"account":{"login":"empty-org"}},
+                    {"id":9,"account":{"login":"Octo"}}]"#
+                    .to_string(),
+            ),
+            ("POST", "/app/installations/7/access_tokens", 201, token.clone()),
+            ("POST", "/app/installations/8/access_tokens", 201, token.clone()),
+            ("POST", "/app/installations/9/access_tokens", 201, token),
+            (
+                "GET",
+                "/installation/repositories",
+                200,
+                r#"{"total_count":0,"repositories":[]}"#.to_string(),
+            ),
+        ]);
+        env.set("SKEIN_GITHUB_API", &api.url);
+
+        let got = identity_repos("work").expect("the identity is listed");
+        assert!(got.repos.is_empty(), "{got:?}");
+        assert!(got.notes.is_empty(), "{got:?}");
+        assert_eq!(got.app_installed_on, ["octo", "empty-org"], "{got:?}");
     }
 
     /// **A new repository is made with a classic token first, under the organisation when one is
