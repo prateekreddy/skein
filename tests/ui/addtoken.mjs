@@ -1,21 +1,30 @@
-// Adding a private repository from the cockpit, with the token the person chose for it
-// (SKEIN-1231): one they paste, or the one another repo already has.
+// Adding a private repository from /next's add dialog with a token skein already holds, and
+// storing a token on /next's GitHub identities page, against the real server (SKEIN-1231,
+// SKEIN-1599, SKEIN-1239, SKEIN-1338).
 //
-// The owner's report that bought this: adding a private repo from the cockpit failed every time.
-// The dialog stored its token only after the add returned, so the clone went out with no
-// credential, was refused, and the token was thrown away with the failed add. Here the whole path
-// runs for real — the page, the route, `repos::add_repo_with_token`, real git — against a private
-// repository that refuses anyone without the right token, so what is checked is what a person sees.
+// The owner's report that bought this: adding a private repo from the cockpit failed every time,
+// because the clone went out with no credential. At /next a token is entered once, on an identity,
+// and the add dialog lists what that identity's tokens reach and reuses the one that reached the
+// repo picked, by id. Here the whole path runs for real — the page, `GET /api/github/repos`, the
+// add route, `repos::add_repo_with_token`, real git — against a private repository that refuses
+// anyone without the right token, so what is checked is what a person sees. Only the first box's
+// create and its act are answered in the browser: what they do is next-repo.mjs's.
 //
 // **Nothing here reaches GitHub, and no token here is a credential.** The repositories are named
 // `https://github.com/acme/…`, because skein offers a token only to a remote it can key to a GitHub
 // repository, and a git config given to the server (`GIT_CONFIG_GLOBAL`, `insteadOf`) sends those
-// URLs to a dumb-HTTP host on loopback that answers 401 without `LET_IN`. The share's push check
-// goes to a stub GitHub API on loopback (`SKEIN_GITHUB_API`). Both tokens start `skein-test-`.
+// URLs to a dumb-HTTP host on loopback that answers 401 without `LET_IN`. GitHub's API is a stub on
+// loopback (`SKEIN_GITHUB_API`). Every token starts `skein-test-`.
 //
 // And the rule the item is strictest about: **no response, page or log carries a token's bytes.**
 // Every `/api/` response the page receives is kept and searched, and so are the page and the
 // server's own output.
+//
+// What the old page's dialog had and /next has not, by the owner's design (A1, "no questions at add
+// time"): a token pasted into the add dialog, and its refusal's words; choosing, in the dialog, to
+// share another repo's token, with its cost said there; a repo card's own token row, its "use for
+// this repo alone" and its share picker. A token belongs to an identity at /next, so those are the
+// identities page's ticks and its Replace token, which next-identities.mjs drives.
 //
 //   node tests/ui/addtoken.mjs
 import { chromium } from "playwright";
@@ -30,9 +39,9 @@ import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
 
 const API_TOKEN = "t".repeat(64);
-// The one token the private host lets in, and the token `acme/first` already has stored.
+// The one token the private host lets in, and the token `me` holds for `acme/first`.
 const LET_IN = "skein-test-private-token";
-// A token for some other repository: GitHub turns it down here.
+// A token GitHub turns down.
 const WRONG = "skein-test-token-for-another-repo";
 // A token saved while the stub GitHub answers nothing but 503.
 const UNASKED = "skein-test-saved-while-github-was-down";
@@ -59,9 +68,13 @@ function makeFixture() {
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
-  // `acme/first` already has a token — the one a new repo can share.
-  fs.writeFileSync(path.join(home, "github-pats.json"),
-    JSON.stringify([{ id: "acme-first", label: "acme/first", repos: ["acme/first"] }]));
+  // The identity `me`, holding one stored token, ticked for `acme/first`: the token the add
+  // dialog lists acme's other repositories with, and reuses for the one picked.
+  fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({
+    identities: [{ id: "me", name: "Personal", credentials: [
+      { id: "acme-first", label: "acme/first", kind: "fine_grained", repos: ["acme/first"] },
+    ] }],
+  }));
   fs.mkdirSync(path.join(home, "github-pats"), { mode: 0o700 });
   fs.writeFileSync(path.join(home, "github-pats", "acme-first"), LET_IN, { mode: 0o600 });
   // One upstream, served as every `acme/<name>.git`.
@@ -105,13 +118,14 @@ function startPrivateHost(fx) {
   return new Promise(ok => server.listen(0, "127.0.0.1", () => ok({ server, port: server.address().port, served })));
 }
 
-// GitHub's `GET /repos/{slug}`, for the push check a share and a card's save make. `push` is what
-// the test says it is; a token in `refuse` gets GitHub's 401, and `down` answers every request 503.
+// GitHub's API: `GET /user/repos`, which lists what the token reaches (with `listPush`), and
+// `GET /repos/{slug}`, for the push check the add and a token's save make. `push` is what the test
+// says it is; a token in `refuse` gets GitHub's 401, and `down` answers every request 503.
 // With `noChecks`, the check-runs and Actions reads a saved token is asked about answer 403. With
 // `siblings`, acme lists another repository, and git's push endpoint — which `$SKEIN_GITHUB_API`
 // sends here too — lets `REACHES` push to it and turns every other credential away.
 function startGitHubApi() {
-  const state = { push: false, asked: [], refuse: new Set(), down: false, noChecks: false, siblings: false };
+  const state = { push: false, listPush: true, asked: [], refuse: new Set(), down: false, noChecks: false, siblings: false };
   const reaches = "Basic " + Buffer.from(`x-access-token:${REACHES}`).toString("base64");
   const server = http.createServer((req, res) => {
     state.asked.push(req.url);
@@ -121,6 +135,10 @@ function startGitHubApi() {
       return res.end();
     }
     const [code, answer] = state.down ? [503, { message: "Service Unavailable" }]
+      : req.url.startsWith("/user/repos")
+        ? [200, ["acme/first", "acme/second"].map(slug => ({ full_name: slug, private: true, visibility: "private",
+          pushed_at: "", clone_url: `https://github.com/${slug}.git`, permissions: { push: state.listPush } }))]
+      : req.url === "/user" ? [200, { login: "me-on-github" }]
       : state.siblings && req.url.startsWith("/orgs/acme/repos")
         ? [200, [{ full_name: "acme/second" }, { full_name: "acme/elsewhere" }]]
       : [...state.refuse].some(t => auth.includes(t)) ? [401, { message: "Bad credentials" }]
@@ -149,6 +167,8 @@ const { log } = await startServer({
     SKEIN_HOME: fx.home,
     SKEIN_FLEET_ROOT: fx.fleet,
     SKEIN_GITHUB_API: api.url,
+    SKEIN_LS_CMD: "echo []",
+    SKEIN_SELF: "",
     GH_TOKEN: "",
     PATH: `${fx.bin}:${process.env.PATH}`,
     GIT_CONFIG_GLOBAL: gitconfig,
@@ -162,12 +182,15 @@ const base = `http://127.0.0.1:${door.port}`;
 const auth = { Authorization: `Bearer ${API_TOKEN}` };
 const getJson = async p => (await fetch(`${base}${p}`, { headers: auth })).json();
 const repoIds = async () => (await getJson("/api/repos")).map(r => r.id).sort();
-const creds = async () => (await getJson("/api/fleet/git-grants")).credentials
-  .map(c => ({ id: c.id, repos: c.repos, shared: c.shared, has_token: c.has_token }));
+// Every stored token, by identity, as the server serves them.
+const creds = async () => ((await getJson("/api/fleet/git-grants")).identities || [])
+  .flatMap(i => (i.credentials || []).map(c => ({ id: c.id, repos: c.repos })));
+const tokenFile = id => fs.readFileSync(path.join(fx.home, "github-pats", id), "utf8").trim();
 
 const { value: check, report } = ledger();
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+page.setDefaultTimeout(6000);
 const { errors, sayBlips } = erring(page, { say: (kind, text) => `${kind}: ${text}` });
 // Every `/api/` answer the page gets, whole, for the check at the end.
 const answers = [];
@@ -175,206 +198,145 @@ page.on("response", async r => {
   if (!r.url().includes("/api/")) return;
   try { answers.push(`${r.url()}\n${await r.text()}`); } catch { /* a stream the page abandoned */ }
 });
+// The first box's create and its act, answered here: a box cannot start in this fixture.
+const json = (body, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+await page.route("**/api/repos/*/box-name", route => {
+  const id = new URL(route.request().url()).pathname.split("/")[3];
+  route.fulfill(json({ name: "quiet-lynx", box: `${id}-quiet-lynx` }));
+});
+const boxCreates = [];
+await page.route("**/api/boxes/*/create", route => {
+  boxCreates.push(decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]));
+  route.fulfill(json({ id: "act-1", state: "running", output: "", started_at: "" }, 202));
+});
+await page.route("**/api/acts/*", route => route.fulfill(json({ id: "act-1", state: "ended", code: 0, output: "ready", started_at: "" })));
+const adds = [];
+page.on("request", r => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/repos") adds.push(JSON.parse(r.postData() || "null")); });
+
 const until = async (f, ms = 20000) => {
-  for (let t = 0; t < ms; t += 200) { if (await f()) return true; await page.waitForTimeout(200); }
-  return !!(await f());
+  for (let t = 0; t < ms; t += 200) { if (await f().catch(() => false)) return true; await page.waitForTimeout(200); }
+  return !!(await f().catch(() => false));
 };
-const msg = async () => ((await page.textContent("#ar-msg").catch(() => "")) || "").trim();
-const dialogOpen = () => page.evaluate(() => arModal().classList.contains("open"));
+const text = async sel => ((await page.locator(sel).first().innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+const step = key => text(`#addrepo [data-step="${key}"]`);
+const failedAt = key => page.locator(`#addrepo .arstep.failed[data-step="${key}"]`).count();
+const dialogOpen = async () => (await page.locator("#addrepo .rpcard").count()) > 0;
 
 try {
-  await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(800);
+  await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await until(async () => (await page.locator("#addrepobtn").count()) > 0);
 
-  // --- paste a new token -------------------------------------------------------------------------
-  await page.evaluate(() => openAddRepo());
-  await until(async () => (await page.locator("#ar-tokwhich option").count()) === 2);
-  // **What would make this fail:** `arRenderTokens` not drawn, or drawing a token's bytes rather
-  // than the repos that use it.
-  check("the dialog offers the token another repo has, named by that repo",
-    await page.locator("#ar-tokwhich option").allTextContents(),
-    ["Paste a new token", "Use the token acme/first uses"]);
+  // --- the add dialog lists what the identity's token reaches -----------------------------------
+  await page.locator("#addrepobtn").click();
+  // **What would make this fail:** `loadArListing` not asking the server for the identity's
+  // listing, or the server not asking GitHub with the token it holds.
+  check("the dialog lists the private repos the identity's stored token reaches, as GitHub answered",
+    await until(async () => (await page.locator('#addrepo [data-slug="acme/second"]').count()) === 1)
+      && api.state.asked.some(u => u.startsWith("/user/repos")), true);
+  await page.locator('#addrepo [data-slug="acme/second"]').click();
 
-  await page.fill("#ar-src", "https://github.com/acme/private.git");
-  await page.fill("#ar-token", WRONG);
-  await page.click("#ar-go");
-  await until(async () => (await msg()).startsWith("Couldn't add it"));
-  const refused = await msg();
-  // **What would make this fail:** `git_refusal` without its add branch — the words then send the
-  // person to a repo card that does not exist yet.
-  check("a token the private repo turns down is refused, saying whose it was and what to do next",
-    refused.includes("GitHub turned down the token you pasted for acme/private")
-      && refused.includes("so nothing was saved")
-      && refused.includes("Paste a fine-grained token that covers acme/private, with Contents read and write, into the token field and press Add again"),
-    true);
-  check("and nothing of it was kept", { repos: await repoIds(), creds: (await creds()).map(c => c.id) },
-    { repos: [], creds: ["acme-first"] });
-
-  // **What would make this fail:** the token sent after the add rather than with it — the old
-  // `arApplySettings` path. The clone then goes out with nothing and is refused, as it was for the
-  // owner.
-  await page.fill("#ar-token", LET_IN);
-  await page.click("#ar-go");
-  await until(async () => !(await dialogOpen()));
-  check("the same repo is added with a token that reaches it, on the retry, from the dialog",
-    { open: await dialogOpen(), said: await msg(), repos: await repoIds() },
-    { open: false, said: "", repos: ["private"] });
-  check("that token is saved as this repo's own, covering it alone",
-    (await creds()).find(c => c.id === "acme-private"),
-    { id: "acme-private", repos: ["acme/private"], shared: false, has_token: true });
-  check("and the clone really came from the private host", host.served.has("private"), true);
-
-  // --- use the token another repo has -------------------------------------------------------------
-  await page.evaluate(() => openAddRepo());
-  await until(async () => (await page.locator("#ar-tokwhich option").count()) === 3);
-  await page.fill("#ar-src", "https://github.com/acme/second.git");
-  await page.selectOption("#ar-tokwhich", "acme-first");
-  // The owner's condition for allowing a share: the cost, said before Add is pressed.
-  check("choosing it hides the paste field", await page.isVisible("#ar-token"), false);
-  check("and says, before anything is saved, what sharing lets the boxes do",
-    ((await page.textContent("#ar-tokhint")) || "").trim(),
-    "Shared, not copied: boxes of acme/second and of acme/first will all be able to push to all of them with this token. skein first checks that GitHub lets it push to acme/second, and a new token stored on any of their cards later replaces it for all of them.");
-
+  // GitHub lists it as pushable, and answers the add's own check that it is not: the token was
+  // narrowed on GitHub between the two.
   api.state.push = false;
-  await page.click("#ar-go");
-  await until(async () => (await msg()).startsWith("Couldn't add it"));
-  // **What would make this fail:** the share taken without `gitgate::shareable_token`'s check.
-  check("a token GitHub says cannot push to the new repo is not shared",
-    (await msg()).includes("the token acme/first uses cannot push to acme/second: it can read acme/second but not push to it. Nothing was saved. Paste a new token for acme/second instead"),
+  await page.locator("#argo").click();
+  await until(async () => (await failedAt("clone")) === 1);
+  // **What would make this fail:** the add taking the stored token without
+  // `gitgate::shareable_token`'s check, or repo-add.js drawing a refusal as its status text.
+  check("a token GitHub says cannot push to the picked repo is refused on the step, in the server's words",
+    (await step("clone")).includes("the token acme/first uses cannot push to acme/second: it can read acme/second but not push to it. Nothing was saved."),
     true);
-  check("and nothing was cloned, registered or shared",
+  check("and nothing was cloned, registered or ticked",
     { cloned: host.served.has("second"), repos: await repoIds(), first: (await creds()).find(c => c.id === "acme-first").repos },
-    { cloned: false, repos: ["private"], first: ["acme/first"] });
-  check("the check went to GitHub, for the new repo", api.state.asked.includes("/repos/acme/second"), true);
+    { cloned: false, repos: [], first: ["acme/first"] });
+  check("what was sent is the identity and the token reused by id, never a token's bytes",
+    adds.at(-1), { source: "https://github.com/acme/second.git", identity: "me", credential: "acme-first" });
+  check("the check went to GitHub, for the picked repo", api.state.asked.includes("/repos/acme/second"), true);
 
+  // **What would make this fail:** the clone going out without the reused token — it is then
+  // refused by the private host, as it was for the owner.
   api.state.push = true;
-  await page.click("#ar-go");
+  check("the button carries on from the step that failed", await text("#argo"), "Carry on");
+  await page.locator("#argo").click();
   await until(async () => !(await dialogOpen()));
-  check("with push access, the repo is added on the shared token",
-    { open: await dialogOpen(), said: await msg(), repos: await repoIds() },
-    { open: false, said: "", repos: ["private", "second"] });
-  // **What would make this fail:** reuse by copying — a second entry and a second file.
-  check("as coverage on the one entry, marked shared — not a copy",
-    (await creds()).filter(c => c.repos.includes("acme/second")),
-    [{ id: "acme-first", repos: ["acme/first", "acme/second"], shared: true, has_token: true }]);
-  check("still one token file for the two of them",
-    fs.readdirSync(path.join(fx.home, "github-pats")).sort(), ["acme-first", "acme-private"]);
+  check("with push access, carrying on adds it, cloned through the stored token, and makes its first box",
+    { open: await dialogOpen(), repos: await repoIds(), cloned: host.served.has("second"), boxes: boxCreates },
+    { open: false, repos: ["second"], cloned: true, boxes: ["second-quiet-lynx"] });
+  check("the one stored token is ticked for it too, not copied",
+    { first: (await creds()).find(c => c.id === "acme-first").repos, files: fs.readdirSync(path.join(fx.home, "github-pats")).sort() },
+    { first: ["acme/first", "acme/second"], files: ["acme-first"] });
 
-  // --- the card of a repo that shares a token ------------------------------------------------------
-  await page.evaluate(() => openSettings("repos"));
-  const cardBody = () => page.locator(`[data-card="second"]`);
-  await until(async () => (await cardBody().count()) === 1);
-  await cardBody().locator(".rhead").click();
-  const said = ((await cardBody().locator(".rbody").textContent()) || "").replace(/\s+/g, " ");
-  check("its card names the repo it shares the token with, and what that lets the boxes do",
-    said.includes("the token acme/second shares with acme/first. Boxes of all 2 repos can push to all of them with it"), true);
-  check("with replacing it for both, and a one-step way to stop sharing",
-    [await cardBody().locator("button", { hasText: "Replace for all 2" }).count(),
-      await cardBody().locator("button", { hasText: "Use for acme/second alone" }).count()],
-    [1, 1]);
+  // --- a pasted URL that no stored token reaches -------------------------------------------------
+  // **What would make this fail:** an add of a URL no stored token covers being registered with
+  // nothing to clone it, or its failure not said on the step.
+  await page.locator("#addrepobtn").click();
+  await page.locator('#arseg [data-armode="paste"]').click();
+  await page.locator("#arpaste").fill("https://github.com/acme/private.git");
+  await page.locator("#argo").click();
+  await until(async () => (await failedAt("clone")) === 1);
+  // The rest of the server's sentence still says to paste a token "into the token field", which
+  // /next's dialog does not have (SKEIN-1732's report); only the part that is true is held here.
+  check("a pasted private repo no stored token reaches is refused on the step, saying so, and nothing is kept",
+    { failed: await failedAt("clone"), said: (await step("clone")).includes("skein has no token that reaches acme/private"),
+      cloned: host.served.has("private"), repos: await repoIds() },
+    { failed: 1, said: true, cloned: false, repos: ["second"] });
+  await page.keyboard.press("Escape");
 
-  // Stop sharing: a token for this repo alone. The other repo keeps the shared one.
-  await cardBody().locator(`[data-repotoken="acme/second"]`).fill(LET_IN);
-  await cardBody().locator("button", { hasText: "Use for acme/second alone" }).click();
-  await until(async () => (await creds()).some(c => c.id === "acme-second"));
-  check("stopping sharing gives the repo its own token and leaves the other its own",
-    (await creds()).filter(c => c.id !== "acme-private"),
-    [{ id: "acme-first", repos: ["acme/first"], shared: false, has_token: true },
-      { id: "acme-second", repos: ["acme/second"], shared: false, has_token: true }]);
-  await until(async () => ((await cardBody().locator(".rbody").textContent()) || "").includes("token stored"));
-  check("and the card says it has a token of its own now",
-    ((await cardBody().locator(".rbody").textContent()) || "").includes("token stored"), true);
+  // --- the identities page asks GitHub before it stores a token (SKEIN-1239, SKEIN-1338) ---------
+  await page.locator("#nav-settings").click();
+  await page.locator('.setnav [data-setting="identities"]').click();
+  await until(async () => (await page.locator('#identities [data-identity="me"]').count()) === 1);
+  await page.locator('#identities [data-identity="me"]').click();
+  const cred = '#identities [data-cred="acme-first"]';
+  const credText = () => text(cred);
+  const replace = async token => {
+    await page.locator(`${cred} [data-ids="replace"]`).click();
+    await page.locator("#idstoken").fill(token);
+    await page.locator('[data-ids="replace-go"]').click();
+  };
+  const said = () => text('#identities [data-said="acme-first"]');
 
-  // --- a card asks GitHub about a token before saving it (SKEIN-1239) ---------------------------
-  const tokenFile = id => fs.readFileSync(path.join(fx.home, "github-pats", id), "utf8").trim();
-  // A refusal is a notice now, which keeps every line until closed (SKEIN-1265), not the toast.
-  const toastText = async () => ((await page.textContent("#notice .nt-text").catch(() => "")) || "").trim();
   api.state.refuse.add(WRONG);
-  await cardBody().locator(`[data-repotoken="acme/second"]`).fill(WRONG);
-  await cardBody().locator("button", { hasText: "Store" }).click();
-  await until(async () => (await toastText()).includes("This token was not saved"));
-  // **What would make this fail:** the card's route storing without asking GitHub —
-  // `api_git_credential_alone` back on `store_repo_token`.
-  check("a token GitHub turns down is refused on the card, naming the repo and what GitHub said",
-    await toastText(),
-    "This token was not saved: GitHub rejected it for acme/second (401: Bad credentials). acme/second keeps the token it had. Paste a fine-grained token with Contents read and write on acme/second.");
-  check("and the token before it is still the one stored", tokenFile("acme-second"), LET_IN);
-
-  api.state.refuse.clear();
-  api.state.down = true;
-  await cardBody().locator(`[data-repotoken="acme/second"]`).fill(UNASKED);
-  await cardBody().locator("button", { hasText: "Store" }).click();
-  await until(async () => ((await cardBody().locator(".rbody").textContent()) || "").includes("not checked yet"));
-  // **What would make this fail:** a 503 read as GitHub turning the token down (nothing saved, no
-  // mark), or `unchecked` not served by `/api/fleet/git-grants` or not drawn by `repoTokenRow`.
-  check("a token saved while GitHub is out of reach says on its card that it has not been checked",
-    ((await cardBody().locator(".rbody").textContent()) || "").replace(/\s+/g, " ")
-      .split("not checked yet")[1]?.includes("GitHub could not be reached when it was saved (acme/second: GitHub said 503: Service Unavailable). Boxes push with it meanwhile, and skein asks GitHub again within 20 minutes"),
+  await replace(WRONG);
+  await until(async () => (await said()).includes("not saved") || (await said()).includes("Not saved"));
+  // **What would make this fail:** the credentials route storing without asking GitHub
+  // (`api_git_credential_alone` on `store_repo_token`), or `idsReplace` not drawing the refusal.
+  check("a token GitHub turns down is refused on the page, naming each repo and what GitHub said",
+    (await said()).startsWith("This token was not saved: GitHub rejected it for acme/first (401: Bad credentials); GitHub rejected it for acme/second (401: Bad credentials)."),
     true);
-  check("and it was saved", tokenFile("acme-second"), UNASKED);
+  check("and the token before it is still the one stored", tokenFile("acme-first"), LET_IN);
+  api.state.refuse.clear();
+
+  api.state.down = true;
+  await replace(UNASKED);
+  await until(async () => (await credText()).includes("Not checked yet"));
+  // **What would make this fail:** a 503 read as GitHub turning the token down (nothing saved), or
+  // `unchecked` not served by `/api/fleet/git-grants` or not drawn by `idnRows`.
+  check("a token saved while GitHub is out of reach is stored, and its line says it has not been checked",
+    { line: (await credText()).includes("GitHub could not be asked about it when it was saved ("), stored: tokenFile("acme-first") },
+    { line: true, stored: UNASKED });
   api.state.down = false;
 
-  // A token that pushes and cannot read CI results is saved, and its card says what to add
-  // (SKEIN-1338). **What would make this fail:** the save not asking about check runs and Actions,
-  // `cannot_read` not served by `/api/fleet/git-grants`, or not drawn by `repoTokenRow`.
-  api.state.push = true;
   api.state.noChecks = true;
-  await cardBody().locator(`[data-repotoken="acme/second"]`).fill(NO_CHECKS);
-  await cardBody().locator("button", { hasText: "Store" }).click();
-  await until(async () => ((await cardBody().locator(".rbody").textContent()) || "").includes("can't read checks"));
-  check("a token that cannot read check results says on its card which permissions to add",
-    ((await cardBody().locator(".rbody").textContent()) || "").replace(/\s+/g, " ")
-      .split("can't read checks")[1]?.includes("It can push, but GitHub won't let it read CI results: acme/second needs Checks: read and Actions: read. Add those permissions to the token on GitHub; skein looks again within 20 minutes"),
-    true);
-  check("and it was saved", tokenFile("acme-second"), NO_CHECKS);
+  await replace(NO_CHECKS);
+  await until(async () => (await credText()).includes("cannot read CI"));
+  // **What would make this fail:** the save not asking about check runs and Actions,
+  // `cannot_read` not served by `/api/fleet/git-grants`, or not drawn by `idnRows`.
+  check("a token that cannot read check results is stored, and its line says its boxes cannot see CI",
+    { line: (await credText()).includes("It pushes, and its boxes cannot see whether CI passed"), stored: tokenFile("acme-first") },
+    { line: true, stored: NO_CHECKS });
   api.state.noChecks = false;
 
-  // A token GitHub lets push to another of acme's repos is saved, and its card says so and how to
-  // end it. **What would make this fail:** the save not asking what else the token reaches
-  // (`reach_beyond`), `reaches_more` not served by `/api/fleet/git-grants`, or not drawn by
-  // `repoTokenRow`.
   api.state.siblings = true;
-  await cardBody().locator(`[data-repotoken="acme/second"]`).fill(REACHES);
-  await cardBody().locator("button", { hasText: "Store" }).click();
-  await until(async () => ((await cardBody().locator(".rbody").textContent()) || "").includes("reaches more repos"));
-  check("a token that can push to another repo says on its card which, and the two ways out",
-    ((await cardBody().locator(".rbody").textContent()) || "").replace(/\s+/g, " ")
-      .split("reaches more repos")[1]?.includes("The boxes of acme/second can also push to acme/elsewhere with this token. To stop that, narrow the token on GitHub to acme/second only. If you want that repo to have it, share it with it on purpose from its card. skein looks again within 20 minutes"),
-    true);
-  check("and it was saved, not refused", tokenFile("acme-second"), REACHES);
+  await replace(REACHES);
+  await until(async () => (await credText()).includes("GitHub also lets it push to"));
+  // **What would make this fail:** the save not asking what else the token reaches
+  // (`reach_beyond`), or `reaches_more` not served by `/api/fleet/git-grants` or not drawn.
+  check("a token that can push to a repo it is not ticked for is stored, and its line says so",
+    { line: (await credText()).includes("GitHub also lets it push to 1 repo not ticked here"), stored: tokenFile("acme-first") },
+    { line: true, stored: REACHES });
   check("asked through git's push endpoint, not the API's permissions",
     api.state.asked.some(u => u === "/acme/elsewhere.git/info/refs?service=git-receive-pack"), true);
   api.state.siblings = false;
-
-  // --- an existing repo uses the token another repo has, from its card (SKEIN-1241) -------------
-  const priv = () => page.locator(`[data-card="private"]`);
-  await priv().locator(".rhead").click();
-  await priv().locator(`[data-sharepick="acme/private"]`).selectOption("acme-first");
-  // **What would make this fail:** the picker saving on change rather than on its button, or a
-  // warning that leaves out a repo that gains access or the token this repo gives up.
-  check("an existing card names every repo that gains access, and what it gives up, before saving",
-    ((await priv().locator(`[data-sharehint="acme/private"]`).textContent()) || "").trim(),
-    "Shared, not copied: boxes of acme/private and of acme/first will all be able to push to all of them with this token. The token acme/private has now is forgotten. skein first checks that GitHub lets it push to acme/private, and a new token stored on any of their cards later replaces it for all of them.");
-  check("and choosing it saved nothing yet", (await creds()).find(c => c.id === "acme-first").repos, ["acme/first"]);
-
-  api.state.push = false;
-  await priv().locator("button", { hasText: "Use it" }).click();
-  await until(async () => (await toastText()).includes("cannot push to acme/private"));
-  // **What would make this fail:** `join_share` without `shareable_token`'s push check.
-  check("a token GitHub says cannot push there is not shared from the card",
-    { said: (await toastText()).startsWith("the token acme/first uses cannot push to acme/private"),
-      first: (await creds()).find(c => c.id === "acme-first").repos,
-      own: (await creds()).some(c => c.id === "acme-private") },
-    { said: true, first: ["acme/first"], own: true });
-
-  api.state.push = true;
-  await priv().locator("button", { hasText: "Use it" }).click();
-  await until(async () => (await creds()).find(c => c.id === "acme-first").repos.includes("acme/private"));
-  check("with push access, the card joins the share, and its own token goes",
-    (await creds()).filter(c => c.id === "acme-first" || c.id === "acme-private"),
-    [{ id: "acme-first", repos: ["acme/first", "acme/private"], shared: true, has_token: true }]);
-  check("still one file for the share, and none for the token it gave up",
-    fs.readdirSync(path.join(fx.home, "github-pats")).sort(), ["acme-first", "acme-second"]);
 
   // --- no token bytes anywhere a person or a log can read them -------------------------------------
   // **What would make this fail:** a route echoing its request, an error carrying git's command line
@@ -386,7 +348,7 @@ try {
   check("nor the server's log", leaks(log()), []);
 
   sayBlips();
-  check("the dialog and the card raised no page errors", errors, []);
+  check("the dialog and the identities page raised no page errors", errors, []);
 } catch (e) {
   check("the suite could run at all", String((e && e.message) || e), "it ran");
 }
