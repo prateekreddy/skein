@@ -273,10 +273,14 @@ try {
   await page.locator("#arpaste").fill("https://github.com/acme/private.git");
   await page.locator("#argo").click();
   await until(async () => (await failedAt("clone")) === 1);
-  // The rest of the server's sentence still says to paste a token "into the token field", which
-  // /next's dialog does not have (SKEIN-1732's report); only the part that is true is held here.
+  // The way out is named where it is, since /next's dialog takes no token (SKEIN-1768): **what
+  // would make this fail** is the sentence sending the person to a token field, or anywhere but
+  // the identities page.
+  const nextStep = "skein has no token that reaches acme/private, which is how GitHub answers for a private "
+    + "repository. Give one of your identities a fine-grained token that covers acme/private, with Contents "
+    + "read and write, under Settings → GitHub identities, and press Add again.";
   check("a pasted private repo no stored token reaches is refused on the step, saying so, and nothing is kept",
-    { failed: await failedAt("clone"), said: (await step("clone")).includes("skein has no token that reaches acme/private"),
+    { failed: await failedAt("clone"), said: (await step("clone")).includes(nextStep) || await step("clone"),
       cloned: host.served.has("private"), repos: await repoIds() },
     { failed: 1, said: true, cloned: false, repos: ["second"] });
   await page.keyboard.press("Escape");
