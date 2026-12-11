@@ -662,12 +662,12 @@ await check("its page gives it a GitHub identity in full, for reading only, or n
   const said = async () => (await page.locator("#rplidsays").count()) ? text("#rplidsays") : "";
   await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
   if (!(await until(() => visible("#rplid")))) throw new Error("no identity choice on its page");
-  if (await page.locator("#rplid").inputValue() !== "" || (await page.locator("#rplaccess").count())) throw new Error("it does not start with none");
+  if (!(await until(async () => (await page.locator("#rplid").count()) && (await page.locator("#rplid").inputValue({ timeout: 1000 }).catch(() => null)) === "" && !(await page.locator("#rplaccess").count())))) throw new Error("it does not start with none");
   if (!(await said()).includes("no GitHub token")) throw new Error(`none says ${JSON.stringify(await said())}`);
   await page.locator("#rplid").selectOption("work");
   if (!(await until(async () => { const r = await rec(); return r.identity === "work" && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => (await said()).startsWith("Its boxes act as work, as a GitHub repo's boxes would")))) throw new Error(`in full says ${JSON.stringify(await said())}`);
-  if (await page.locator("#rplaccess").inputValue() !== "full") throw new Error("in full is not shown as in full");
+  if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue({ timeout: 1000 }).catch(() => null)) === "full"))) throw new Error("in full is not shown as in full");
   await page.locator("#rplaccess").selectOption("read");
   if (!(await until(async () => { const r = await rec(); return r.identity === "work" && r.identity_reads_only === true; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => (await said()).includes("They cannot push to GitHub")))) throw new Error(`reading only says ${JSON.stringify(await said())}`);
@@ -675,7 +675,7 @@ await check("its page gives it a GitHub identity in full, for reading only, or n
   await page.locator('#railbody .rrepo[data-repo="alpha"] .rn').click();
   if (!(await until(async () => !(await page.locator("#rplid").count())))) throw new Error("a GitHub repo's page offers a machine-only repo's identity choice");
   await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
-  if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue()) === "read" && (await page.locator("#rplid").inputValue()) === "work"))) throw new Error("opened again, it does not show work for reading only");
+  if (!(await until(async () => (await visible("#rplaccess")) && (await page.locator("#rplaccess").inputValue({ timeout: 1000 }).catch(() => null)) === "read" && (await page.locator("#rplid").inputValue({ timeout: 1000 }).catch(() => null)) === "work"))) throw new Error("opened again, it does not show work for reading only");
   await page.locator("#rplid").selectOption("");
   if (!(await until(async () => { const r = await rec(); return !r.identity && !r.identity_reads_only; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => !(await page.locator("#rplaccess").count()) && (await said()).includes("no GitHub token")))) throw new Error(`none again says ${JSON.stringify(await said())}`);
