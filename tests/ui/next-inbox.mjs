@@ -771,8 +771,11 @@ await check("a restart that takes the box past the sign-in screen takes the item
   await page.locator("#ibrestartyes").click();
   if (!(await until(() => restarts.length === 2))) throw new Error(`${restarts.length} restarts sent`);
   if (!(await until(async () => (await page.locator(".icalm").count()) === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
-  const notes = await page.locator("#notices .ntext").allInnerTexts();
-  if (!notes.includes(`${BOX} restarted. It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.`)) throw new Error(`notices: ${JSON.stringify(notes)}`);
+  // The notice is put up when the restart's answer is read, which can come after the list's re-read
+  // has already left the Inbox calm, so it is waited for rather than read once.
+  const said = `${BOX} restarted. It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.`;
+  const notes = () => page.locator("#notices .ntext").allInnerTexts();
+  if (!(await until(async () => (await notes()).includes(said)))) throw new Error(`notices: ${JSON.stringify(await notes())}`);
 });
 
 await check("the page raised no errors", () => {
