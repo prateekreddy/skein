@@ -4,7 +4,9 @@ SKEIN-1626 (plan 7.5, screen 13). A design for the owner to agree. Nothing here 
 against master `ffaf5008`, 2026-12-11. A claim marked **[U]** is unverified and is checked by the
 build item that rests on it.
 
-## Open questions for the owner
+## The owner's answers
+
+On 2026-12-11 the owner took all five recommendations. The questions below now read as decided.
 
 1. **The repo is already on the other machine** (two skeins can each have added the same GitHub
    repo). Recommended: refuse, and say to remove or archive it there first. Importing it under a

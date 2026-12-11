@@ -4,7 +4,11 @@ SKEIN-1625 (plan 7.3 and 7.4). A design for the owner to agree. Nothing here is 
 against master `ffaf5008`, 2026-12-11. A claim marked **[U]** is unverified and has to be tested on
 the owner's machines before the item that rests on it is built.
 
-## Open questions for the owner
+## The owner's answers
+
+On 2026-12-11 the owner took all five recommendations, with one refinement to the first: the
+other machine is reachable at an IP address, so pairing asks for an address (an IP or a name) and
+never relies on name lookup. The questions below now read as decided.
 
 1. **The network between the machines.** Can skein assume the Macs reach each other by name, on
    one network or on Tailscale? skein encrypts on its own either way (below), so this is only
@@ -38,10 +42,10 @@ page allows it."
 **Add a machine.** A pairing, done once per pair of machines, with you at both:
 
 1. On mini-01: Fleet, **Add a machine**, then **Let another machine pair with this one**. The
-   page shows a pairing code, good for 10 minutes, and asks for this Mac's network name, the one
-   other Macs reach it by (System Settings, Sharing). The sandbox cannot see the Mac's name
+   page shows a pairing code, good for 10 minutes, and asks for the address other Macs reach this
+   one at: an IP address, or a name if your network resolves one. The sandbox cannot see the Mac's name
    (`src/fence.rs:251` reads the sandbox's own hostname).
-2. On m3-max: Fleet, **Add a machine**, then **Pair with another machine**. Type mini-01's name and
+2. On m3-max: Fleet, **Add a machine**, then **Pair with another machine**. Type mini-01's address and
    the code. Both cockpits then show the other's row.
 
 The code is typed in the cockpit only, never in chat or a box: the rule for tokens (DECISIONS.md,
