@@ -1298,11 +1298,21 @@ function closeLoginTerminal() { try { loginTermState?.ws.close(); } catch {} }
 // for `r.statusText` or a fixed "could not record that decision", while the other half read it. One
 // helper now, so every refusal reads the same way: the body as the server wrote it (a JSON
 // `{"error": …}` unwrapped), else the status line, else the code.
+//
+// A token GitHub turned down for an organisation's single sign-on comes with GitHub's address for
+// authorising it in `x-skein-sso-url` (SKEIN-1669, SKEIN-1700): the error then says what to do,
+// as the identities page at /next says it (`idnRefusal`), and carries the link as `e.link`
+// (`idnSsoLink`) for `notice` to draw. Read here and drawn as a link; never fetched.
 async function refused(r) {
   let body = "";
   try { body = (await r.text()).trim(); } catch { /* no body */ }
   try { const j = JSON.parse(body); if (j && typeof j.error === "string") body = j.error.trim(); } catch { /* not JSON */ }
-  return new Error(body || r.statusText || `HTTP ${r.status}`);
+  let sso = "";
+  try { sso = idnSsoUrl(r.headers && r.headers.get("x-skein-sso-url")); } catch { /* no headers */ }
+  const link = body ? idnSsoLink(body, sso, "", Date.now()) : null;
+  const e = new Error(link ? idnRefusal(body, sso) : (body || r.statusText || `HTTP ${r.status}`));
+  e.link = link;
+  return e;
 }
 // What to say for a failure that may never have reached the server at all: fetch's own "Failed to
 // fetch" names the browser's problem, not the person's.
@@ -1317,7 +1327,10 @@ function failText(e) {
 // run-on line. A notice keeps every line and stays until its ✕ is pressed. `kind` is "error" (said
 // as an alert) or "report" (a result worth reading, said politely). The toast stays for what is
 // fine to miss: "saved", "stopping…".
-function notice(text, kind = "error") {
+//
+// `link` is a refusal's `e.link` (`refused`): GitHub's address for authorising a token, drawn
+// under the words as a link that opens in a new tab, and only when `idnSsoUrl` passes it again.
+function notice(text, kind = "error", link = null) {
   let n = document.getElementById("notice");
   if (!n) {
     n = document.createElement("div"); n.id = "notice"; document.body.append(n);
@@ -1326,7 +1339,15 @@ function notice(text, kind = "error") {
   }
   n.className = kind === "report" ? "report" : "error";
   n.setAttribute("role", kind === "report" ? "status" : "alert");
-  n.querySelector(".nt-text").textContent = String(text == null ? "" : text).trim();
+  const at = n.querySelector(".nt-text");
+  at.textContent = String(text == null ? "" : text).trim();
+  if (link && idnSsoUrl(link.href)) {
+    const a = document.createElement("a");
+    a.className = "nt-link"; a.dataset.sso = "";
+    a.href = link.href; a.target = "_blank"; a.rel = "noopener noreferrer";
+    a.textContent = link.text;
+    at.append(document.createElement("br"), a);
+  }
   n.classList.add("show");
 }
 

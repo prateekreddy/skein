@@ -879,3 +879,157 @@ fn a_refused_token_authorised_on_github_is_served_cleared_after_the_tick() {
         "a token was served"
     );
 }
+
+/// A GitHub for the two tests below: `/repos/acme/api` refuses every token for single sign-on and
+/// names an address on github.com, `/repos/acme/web` refuses it the same way and names one that is
+/// not, `/user` accepts it, and anything else is not found. Never the real one.
+fn sso_refusing_github(on_github: &'static str, elsewhere: &'static str) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        const SAML: &str = r#"{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}"#;
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let url = head.split_whitespace().nth(1).unwrap_or("");
+            let sso = |at: &str| format!("X-GitHub-SSO: required; url={at}\r\n");
+            let (status, extra, body) = match url.split('?').next().unwrap_or("") {
+                "/user" => (200, String::new(), r#"{"login":"someone"}"#),
+                "/repos/acme/api" => (403, sso(on_github), SAML),
+                "/repos/acme/web" => (403, sso(elsewhere), SAML),
+                _ => (404, String::new(), r#"{"message":"Not Found"}"#),
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra}\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+const SSO_ON_GITHUB: &str =
+    "https://github.com/orgs/acme/sso?authorization_request=skein-test-request";
+const SSO_ELSEWHERE: &str = "https://github.com.example.net/orgs/acme/sso?authorization_request=x";
+
+/// A server with one stored token, `work`, for `a/one`, asking [`sso_refusing_github`].
+fn serving_with_a_token_github_refuses_for_sso(tag: &str) -> (Kid, String, Scratch) {
+    use std::os::unix::fs::PermissionsExt;
+    let home = token_home(tag);
+    std::fs::write(
+        home.join("identities.json"),
+        br#"{"identities":[{"id":"me","name":"Personal","credentials":[
+            {"id":"work","label":"work","repos":["a/one"],"kind":"fine_grained"}]}]}"#,
+    )
+    .unwrap();
+    let pats = home.join("github-pats");
+    std::fs::create_dir_all(&pats).unwrap();
+    let token = pats.join("work");
+    std::fs::write(&token, "skein-test-work-token").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env(
+                "SKEIN_GITHUB_API",
+                sso_refusing_github(SSO_ON_GITHUB, SSO_ELSEWHERE),
+            )
+            .env_remove("SKEIN_SHARED")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    (Kid(child), addr, home)
+}
+
+/// POST `body` to `path` and expect a refusal: its text, and the `x-skein-sso-url` it carried, or
+/// "" when it carried none.
+fn refused_with_sso(addr: &str, path: &str, body: &[u8]) -> (String, String) {
+    let (st, raw) = http_post(addr, path, "Content-Type: application/json\r\n", body);
+    assert_eq!(st, 400, "{raw}");
+    assert!(
+        !raw.contains("skein-test-alone") && !raw.contains("skein-test-work-token"),
+        "a token was served: {raw}"
+    );
+    let (head, said) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let sso = head
+        .lines()
+        .find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.eq_ignore_ascii_case("x-skein-sso-url")
+                .then(|| value.trim().to_string())
+        })
+        .unwrap_or_default();
+    (said.to_string(), sso)
+}
+
+/// **Storing a token for one repository alone (`POST /api/fleet/repo-token`), refused by GitHub
+/// for single sign-on, answers with GitHub's address beside the reason, as
+/// `POST /api/fleet/git-credentials` does** (SKEIN-1700), and only when the address is on
+/// github.com.
+///
+/// What makes this fail: the route answering the refusal as text alone (no header on the first);
+/// an address anywhere else served (a header on the second).
+#[test]
+fn a_token_stored_alone_and_refused_for_sso_names_githubs_address() {
+    let (_kid, addr, _home) = serving_with_a_token_github_refuses_for_sso("sso-alone");
+    let (said, sso) = refused_with_sso(
+        &addr,
+        "/api/fleet/repo-token",
+        br#"{"repo":"acme/api","token":"skein-test-alone"}"#,
+    );
+    assert!(
+        said.starts_with("This token was not saved: ") && said.contains("SAML enforcement"),
+        "{said}"
+    );
+    assert_eq!(sso, SSO_ON_GITHUB, "the address GitHub gave: {said}");
+
+    let (said, sso) = refused_with_sso(
+        &addr,
+        "/api/fleet/repo-token",
+        br#"{"repo":"acme/web","token":"skein-test-alone"}"#,
+    );
+    assert!(said.contains("SAML enforcement"), "{said}");
+    assert_eq!(sso, "", "an address off github.com was served");
+}
+
+/// **Joining another repo's token (`POST /api/fleet/repo-share`), refused by GitHub for single
+/// sign-on, answers with GitHub's address beside the reason, as `POST /api/fleet/git-credentials`
+/// does** (SKEIN-1700), and only when the address is on github.com. The reason is GitHub's own
+/// words, naming the token by the repos that use it.
+///
+/// What makes this fail: the route answering the refusal as text alone, or `shareable_token`
+/// asking GitHub in a way that drops the address (no header on the first); an address anywhere
+/// else served (a header on the second).
+#[test]
+fn joining_a_token_refused_for_sso_names_githubs_address() {
+    let (_kid, addr, _home) = serving_with_a_token_github_refuses_for_sso("sso-share");
+    let (said, sso) = refused_with_sso(
+        &addr,
+        "/api/fleet/repo-share",
+        br#"{"repo":"acme/api","share":"work"}"#,
+    );
+    assert!(
+        said.starts_with(
+            "the token a/one uses cannot push to acme/api: GitHub rejected it for acme/api"
+        ) && said.contains("SAML enforcement"),
+        "{said}"
+    );
+    assert_eq!(sso, SSO_ON_GITHUB, "the address GitHub gave: {said}");
+
+    let (said, sso) = refused_with_sso(
+        &addr,
+        "/api/fleet/repo-share",
+        br#"{"repo":"acme/web","share":"work"}"#,
+    );
+    assert!(said.contains("SAML enforcement"), "{said}");
+    assert_eq!(sso, "", "an address off github.com was served");
+}
