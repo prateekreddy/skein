@@ -84,6 +84,10 @@ const allowance = () => page.evaluate(async box => {
 
 try {
   await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  // This fixture has no boxes, so first run opens its walk over the Inbox once the boxes are read
+  // (`frAfterBoxes`); wait for that, then open the Inbox as a person would.
+  await page.waitForFunction(() => FR.opened, null, { timeout: 15000 });
+  await page.locator("#nav-inbox").click();
   const row = page.locator("#inboxlist .qrow", { has: page.locator(".tag", { hasText: "Disk" }) });
   const detail = page.locator("#inboxdetail");
   // **What would make this fail:** the ask not read from the box's drop-box, a box's own `state`
