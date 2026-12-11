@@ -2845,10 +2845,10 @@ line = "const NODE_SUITES: [&str; 25] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/browser_suites.rs:131"]
-line = "const BROWSER_SUITES: [&str; 35] = ["
+line = "const BROWSER_SUITES: [&str; 33] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/browser_suites.rs:823"]
+["tests/browser_suites.rs:833"]
 line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -2890,8 +2890,8 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "!body.contains(\"resize_fleet(\"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["tests/ui/fence.mjs:84"]
-line = "for (const where of [\"/\", \"/v2\"]) {"
+["tests/ui/fence.mjs:87"]
+line = "for (const where of [\"/next\", \"/\"]) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/ui/lift.mjs:59"]
