@@ -2100,6 +2100,10 @@ coEl.addEventListener("click", e => {
 // repos is refused with a 409 naming them, and each is offered as a button to its page, where it
 // is removed (and, once a repo can move, moved).
 //
+// Under them, the machines this one is paired with and Add a machine (SKEIN-1740): a code opened
+// here for another machine to type, or the other machine's address and code typed here. The code
+// is shown once, on this page, and the pair secret never reaches the page.
+//
 // Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
 // (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
 //
@@ -2108,6 +2112,8 @@ coEl.addEventListener("click", e => {
 const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
+  peers: [],         // GET /api/machine/peers
+  pair: { open: "", offered: null, said: "", tone: "", busy: false }, // Add a machine
   asked: false, error: "",
   said: {},          // by row key, and "apply": { text, tone }
   pending: Promise.resolve(),
@@ -2118,18 +2124,20 @@ const fsEl = document.getElementById("fleetset");
 
 async function loadFleetSet() {
   const ticket = ++fsTicket;
-  const [settings, plan, res, browsers, machine] = await Promise.all([
+  const [settings, plan, res, browsers, machine, peers] = await Promise.all([
     readJson("/api/settings").catch(() => null),
     readJson("/api/fleet/plan").catch(() => null),
     readJson("/api/fleet/resources").catch(() => null),
     readJson("/api/fleet/browsers").catch(() => null),
     readJson("/api/machine/status").catch(() => null),
+    readJson("/api/machine/peers").catch(() => null),
   ]);
   if (ticket !== fsTicket) return;
   FS.asked = true;
   FS.error = settings ? "" : "skein could not read the fleet's settings.";
   if (settings) FS.settings = settings;
   FS.plan = plan; FS.res = res; FS.browsers = browsers; FS.machine = machine;
+  FS.peers = Array.isArray(peers) ? peers : [];
   drawFleetSet();
 }
 
@@ -2163,6 +2171,73 @@ function fsShowHeld(repos) {
   if (el) el.innerHTML = fsHeldHtml();
 }
 
+const fsDay = s => new Date(s * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+const fsTime = s => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+// The paired machines, and Add a machine with its two ways in.
+function fsMachinesHtml() {
+  const P = FS.pair;
+  let html = `<div class="bsrow" data-row="peers"><div class="bsk"><span class="bsl">Paired machines</span>`
+    + `<span class="bswhen">Each is its own skein. Pairing is done once, at both machines.</span></div>`
+    + `<div class="bshint" id="fspeers">${FS.peers.length
+      ? FS.peers.map(p => `<div class="mono" data-peer="${esc(p.fleet_id || "")}">${esc(fleetPeerLine(p, fsDay))}</div>`).join("")
+      : `<span class="dim">None yet.</span>`}</div></div>`;
+  html += `<div class="bsrow" data-row="pair"><div class="bsk"><span class="bsl">Add a machine</span>`
+    + `<span class="bswhen">Open a code here and type it there, or the other way round.</span></div>`
+    + `<div class="bsv"><button type="button" class="btn" data-fspair="offer"${P.open === "offer" ? ` aria-pressed="true"` : ""}>Let another machine pair with this one</button> `
+    + `<button type="button" class="btn" data-fspair="join"${P.open === "join" ? ` aria-pressed="true"` : ""}>Pair with another machine</button></div>`;
+  if (P.open === "offer") {
+    html += `<div class="bsv" id="fsofferform"><input id="fsofferaddr" placeholder="192.168.1.20" aria-label="This machine's address, as other machines reach it" style="width:200px"> `
+      + `<button type="button" class="btn" id="fsoffergo"${P.busy ? " disabled" : ""}>Show a code</button></div>`
+      + `<div class="bshint dim">The address other Macs reach this one at: an IP address, or a name your network resolves.</div>`;
+    if (P.offered) {
+      const o = fleetPairOffered(P.offered, fsTime);
+      html += `<div class="bshint"><span class="mono" id="fscode">${esc(o.code)}</span></div><div class="bshint dim" id="fscodeline">${esc(o.line)}</div>`
+        + (o.warn ? `<div class="bssaid bad" id="fscodewarn">${esc(o.warn)}</div>` : "");
+    }
+  }
+  if (P.open === "join") {
+    html += `<div class="bsv" id="fsjoinform"><input id="fsjoinaddr" placeholder="192.168.1.20" aria-label="The other machine's address" style="width:200px"> `
+      + `<input id="fsjoincode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="The code its Fleet page shows" autocomplete="off" style="width:240px"> `
+      + `<button type="button" class="btn" id="fsjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`;
+  }
+  html += `<div class="bssaid${P.tone ? ` ${P.tone}` : ""}" id="fspairsaid">${esc(P.said)}</div></div>`;
+  return html;
+}
+
+async function fsPair(kind) {
+  const P = FS.pair;
+  if (P.busy) return;
+  const body = kind === "offer"
+    ? { address: (document.getElementById("fsofferaddr") || {}).value || "" }
+    : { address: (document.getElementById("fsjoinaddr") || {}).value || "", code: (document.getElementById("fsjoincode") || {}).value || "" };
+  P.busy = true; P.said = kind === "join" ? "Pairing…" : ""; P.tone = "";
+  drawFleetSet();
+  try {
+    const r = await fetch(`/api/machine/pair/${kind}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const text = await r.text().catch(() => "");
+    if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
+    else if (kind === "offer") { P.offered = JSON.parse(text); P.said = ""; }
+    else {
+      const peer = (JSON.parse(text) || {}).peer || {};
+      P.said = `Paired with ${peer.name || "the other machine"}.`; P.tone = "ok";
+      const v = await readJson("/api/machine/peers").catch(() => null);
+      if (Array.isArray(v)) FS.peers = v;
+    }
+  } catch (e) {
+    P.said = `Not paired: ${e.message}`; P.tone = "bad";
+  }
+  P.busy = false;
+  drawFleetSet();
+  // The address typed stays in its field after the redraw, so a mistyped code is fixed alone.
+  for (const [id, v] of Object.entries(kind === "offer" ? { fsofferaddr: body.address } : { fsjoinaddr: body.address, fsjoincode: body.code })) {
+    const el = document.getElementById(id);
+    if (el) el.value = v;
+  }
+}
+
 function drawFleetSet() {
   if (!fsEl || fsEl.hidden) return;
   let html = `<div class="phead"><h1>Fleet</h1><span class="dim">the sandbox, and what every box shares</span></div>`;
@@ -2179,6 +2254,7 @@ function drawFleetSet() {
     const sub = g.key === "machine" ? fleetMachineSub(FS.machine) : g.sub;
     html += `<div class="bshead" data-group="${g.key}"><h2>${esc(g.title)}</h2>${sub ? `<span class="dim">${esc(sub)}</span>` : ""}</div><div class="bsrows">`;
     for (const r of rows.filter(x => x.group === g.key)) html += fsRow(r);
+    if (g.key === "machine") html += fsMachinesHtml();
     if (g.key === "next") {
       html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">Making it again is a job for the host</span>`
         + `<span class="bswhen">Its size is fixed when it is made, and skein runs inside it, so this page cannot remake it.</span></div>`
@@ -2276,6 +2352,15 @@ if (fsEl) {
   fsEl.addEventListener("click", e => {
     const sw = e.target.closest("button[data-fs]");
     if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
+    const way = e.target.closest("button[data-fspair]");
+    if (way) {
+      FS.pair.open = FS.pair.open === way.dataset.fspair ? "" : way.dataset.fspair;
+      FS.pair.said = ""; FS.pair.tone = ""; FS.pair.offered = null;
+      drawFleetSet();
+      return;
+    }
+    if (e.target.closest("#fsoffergo")) { fsPair("offer"); return; }
+    if (e.target.closest("#fsjoingo")) { fsPair("join"); return; }
     const held = e.target.closest("button[data-fsrepo]");
     if (held) { openRepo(held.dataset.fsrepo); return; }
     if (e.target.closest("#fsapply")) fsApply();

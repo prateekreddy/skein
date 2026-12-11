@@ -153,6 +153,11 @@ EXPOSED = {
     "stdin like `config` above, so it never reaches argv",
     "src/ai/call.rs::tried": "the value of `Command::env` for GH_TOKEN and GITHUB_TOKEN two lines "
     "down, on the child that needs it — the Rule 4 channel, bound to a name first to trim it once",
+    "src/machine/pair.rs::code_for_the_page": "a pairing code, shown once on the cockpit page that "
+    "made it so the person can type it into the other machine's: the design's only channel for it "
+    "(SKEIN-1740). The pair secret derived from it never leaves its type",
+    "src/machine/pair.rs::mac": "the key of an HMAC computed in this process; the bytes go into "
+    "the hash and nowhere else, and only the digest is returned",
 }
 
 # `path::fn` -> why a credential-shaped header here carries no credential.

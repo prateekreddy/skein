@@ -593,7 +593,11 @@ depends_on = ["config", "probes"]
 #
 # `config` and `fence` for the machine's status (SKEIN-1739): its two switches, its name and its
 # fleet's id, which is what this machine says about itself, not about a box.
-depends_on = ["config", "fence", "place", "sbx"]
+#
+# `secret` and `util` for pairing with another machine (SKEIN-1740, `machine::pair`): each pair
+# secret and the open code are `Secret`s written by the one credential writer, and the HMAC that
+# proves a code is built on `util`'s SHA-256 rather than on a crate.
+depends_on = ["config", "fence", "place", "sbx", "secret", "util"]
 
 [current.mailbox]
 # `fleet` for one path: `box_state`, which is where a box's own inbox lives. §9.5 R10's whole
