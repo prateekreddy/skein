@@ -1121,7 +1121,11 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
         ("below 100%", at_limit("error", 90, resets.to_rfc3339())),
         (
             "a window that has reset",
-            at_limit("error", 100, (now - chrono::Duration::minutes(5)).to_rfc3339()),
+            at_limit(
+                "error",
+                100,
+                (now - chrono::Duration::minutes(5)).to_rfc3339(),
+            ),
         ),
         ("no reset time", at_limit("error", 100, String::new())),
     ]
@@ -1143,7 +1147,10 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
     write_mod(&status, at_limit("waiting", 100, resets.to_rfc3339()));
     let after = row();
     assert_eq!(
-        (after.state.as_str(), after.headline.as_deref() == Some(line.as_str())),
+        (
+            after.state.as_str(),
+            after.headline.as_deref() == Some(line.as_str())
+        ),
         ("waiting", false)
     );
 }

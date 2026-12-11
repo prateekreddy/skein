@@ -168,8 +168,14 @@ fn a_turn_that_died_on_an_api_error_says_which_one_from_the_payload_the_engine_s
         r#"{"session_id":"552c4a92-09f5-4c87-b1e9-afbddf742da1","transcript_path":"/home/agent/.claude/projects/work/552c4a92.jsonl","cwd":"/home/agent/work","prompt_id":"e4f7e875-bfce-48e8-afe7-269aef9594d7","effort":{"level":"medium"},"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"You've hit your 5-hour limit · resets 2:05am (UTC)"}"#,
     );
     assert_eq!(p.state(), ("error".into(), "API error: rate limit".into()));
-    p.fire_with("error", r#"{"hook_event_name":"StopFailure","error":"billing_error"}"#);
-    assert_eq!(p.state(), ("error".into(), "API error: billing error".into()));
+    p.fire_with(
+        "error",
+        r#"{"hook_event_name":"StopFailure","error":"billing_error"}"#,
+    );
+    assert_eq!(
+        p.state(),
+        ("error".into(), "API error: billing error".into())
+    );
 }
 
 #[test]
