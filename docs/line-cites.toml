@@ -2738,11 +2738,11 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "function renderGauges() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:348"]
+["src/web/next/repo.js:347"]
 line = "async function restartFromRepo(name, btn) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/web/next/repo.js:390"]
+["src/web/next/repo.js:389"]
 line = "async function newBoxFromRepo(id) {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
