@@ -39,7 +39,7 @@ the rethink and is not meant to be restored as it was.
 - The merge button. `merge_by_hand` moved to `src/prq/handmerge.rs` with both its guards: the head
   the reader saw, and the refusal to land a stacked child on its parent's branch.
 - GitHub access and tokens, in `src/gitgate` and `src/prq`.
-- Standing module notes (`src/moduledocs.rs`). A person presses for one, so it is not unattended.
+- Standing module notes (`moduledocs`, removed by SKEIN-1607). A person presses for one, so it is not unattended.
   `review_summaries` and `review_model` still govern it, and keep their names so existing configs
   still apply. (Removed later with the change view, by the owner's product review: SKEIN-1607.)
 
