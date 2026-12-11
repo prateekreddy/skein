@@ -182,12 +182,12 @@ line = "//"
 window = "// says \"nothing needs you\" over a list of things that do.\u000b//\u000b// `waiting` rather than `rows`, because `Standing::NeedsYou` serialises its own `rows` count and"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:62"]
+["src/bin/skein-server/boxes.rs:61"]
 line = "Err(e) => ("
 window = ".into_response(),\u000bErr(e) => (\u000bStatusCode::INTERNAL_SERVER_ERROR,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:82"]
+["src/bin/skein-server/boxes.rs:81"]
 line = "return (StatusCode::BAD_REQUEST, \"invalid box name\").into_response();"
 window = "if !skein::util::valid_name(&name) {\u000breturn (StatusCode::BAD_REQUEST, \"invalid box name\").into_response();\u000b}"
 cited_by = ["docs/recovery-survey.md"]
@@ -343,6 +343,10 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 ["src/bin/skein-server/main.rs:1844"]
 line = "let outlived: Vec<String> = declared"
 cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/bin/skein-server/memories.rs:51"]
+line = "(StatusCode::NOT_FOUND, \"no such repo\").into_response()"
+cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/settings.rs:337"]
 line = "///"
@@ -541,11 +545,6 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1210"]
 line = "println!(\"{BAD} settings unreadable — {why}\");"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein.rs:1228"]
-line = "println!("
-window = "// would trade the wall for a mystery. It is the SENTENCE that is said once.\u000bprintln!(\u000b\"{BAD} review {}: {why}\","
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1236"]
@@ -1684,10 +1683,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "if !out.status.success() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/queue.rs:66"]
-line = "PullRequest,"
-cited_by = ["docs/designs/cockpit-swap.md"]
-
 ["src/repos.rs:1035"]
 historical = "SKEIN-951 replaced this site: `clone_mirror`'s refusal is `git_refusal` at `src/repos.rs:1347` now. The verdict this row records for it — `n`, raw git stderr — IS the defect that item fixed, so the message here today names the repository, the `github-pats.json` and `github-read-token` skein read looking for a credential, and where to store one, with git's own words quoted after them. The row is the 2026-09-09 measurement of what was there, like `src/bin/skein-server.rs:4253`, and re-pointing it at the new sentence would make the survey claim it found a defect that is not there. Its third site, `src/repos.rs:1367` (`fetch_pull_head`), outlived it by a day and went the same way under SKEIN-954 — declared on its own entry, because the three were settled one at a time."
 cited_by = ["docs/recovery-survey.md"]
@@ -1716,9 +1711,9 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:333"]
+["src/repos/list.rs:329"]
 line = "return Err(format!("
-window = "Err(why) => {\u000breturn Err(format!(\u000b\"{id}'s per-pull-request triggers could not be read ({why}), so this would \\"
+window = "if !branch.is_empty() && !could_be_a_branch(branch) {\u000breturn Err(format!(\u000b\"{branch:?} cannot be a branch name — leave it blank to start from the remote's default\""
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/repos/list.rs:532"]
@@ -2456,10 +2451,6 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "if (q.fresh === false && revStaleTries < REV_STALE_TRIES) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/web/app/review.js:287"]
-line = "const n = { draft: 0, conflicted: 0 };"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/web/app/review.js:395"]
 line = "<span>${esc(f.repo_id)} — skein could not read this queue: ${esc(f.error)}</span>"
 cited_by = ["docs/recovery-survey.md"]
@@ -2737,14 +2728,6 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/web/v2.html:408"]
 line = "said(\"makesaid\", body.error || `it was not accepted (${answer.status})`, \"warm\");"
 cited_by = ["docs/recovery-survey.md"]
-
-["tests/browser_suites.rs:79"]
-line = "const NODE_SUITES: [&str; 25] = ["
-cited_by = ["docs/designs/cockpit-swap.md"]
-
-["tests/browser_suites.rs:131"]
-line = "const BROWSER_SUITES: [&str; 36] = ["
-cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/browser_suites.rs:829"]
 line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
