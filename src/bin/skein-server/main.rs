@@ -555,6 +555,8 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/boxes/:name/identity", post(api_set_box_identity))
         .route("/api/boxes/:name/disk", post(api_set_box_disk))
         .route("/api/boxes/:name/disk-ask", post(api_decide_disk_ask))
+        // Every box's disk ask, decided ones included, for the Inbox's "Answered today" (SKEIN-1634).
+        .route("/api/fleet/disk-asks", get(api_disk_asks))
         .route("/api/boxes/:name/settings", get(api_box_settings))
         .route("/api/boxes/:name/sync", post(api_sync_provision))
         .route("/api/boxes/:name/sync/refresh", post(api_sync_refresh))

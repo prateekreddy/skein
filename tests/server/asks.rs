@@ -204,3 +204,74 @@ fn an_answer_quotes_the_question_and_says_when_it_is_late() {
         "{shown}"
     );
 }
+
+/// **Every box's disk ask is listed with the host's answer over it, decided ones included**
+/// (SKEIN-1634), through `GET /api/fleet/disk-asks`, which the Inbox reads for "Answered today".
+/// The box's file says `approved`, which is nobody's answer, so the list says `waiting`; once the
+/// owner denies it through `POST /api/boxes/:name/disk-ask`, the list says `denied`, with when.
+///
+/// **What would make it fail**: the route not wired; `diskask::fleet_asks` believing the box's
+/// own `state`; the listing leaving decided asks out (the queue's `open_above` filter applied).
+#[test]
+fn every_disk_ask_is_listed_with_the_owners_answer() {
+    let home = token_home("disk-asks");
+    std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    std::fs::write(home.join("repos.json"), "[]").unwrap();
+    let drop_box = fleet_root_in(&home).join(".skein/substrate/requests/web-main");
+    std::fs::create_dir_all(&drop_box).unwrap();
+    std::fs::write(
+        drop_box.join("disk-allowance"),
+        r#"{"id":"d-0000aaaa","size":"20g","why":"the index is 14G","asked":"2026-12-10T10:00:00Z",
+            "state":"approved","decided":"2026-12-10T10:01:00Z"}"#,
+    )
+    .unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", "")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let listed = || -> serde_json::Value {
+        let (code, raw) = http_get(&addr, "/api/fleet/disk-asks");
+        assert_eq!(code, 200, "{raw}");
+        let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        let all: serde_json::Value =
+            serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {raw}"));
+        all.as_array()
+            .and_then(|a| a.iter().find(|d| d["box"] == "web-main").cloned())
+            .unwrap_or_else(|| panic!("the box's ask is not listed: {all}"))
+    };
+
+    let ask = listed();
+    assert_eq!(
+        (
+            ask["state"].as_str(),
+            ask["decided"].as_str(),
+            ask["mb"].as_u64()
+        ),
+        (Some("waiting"), Some(""), Some(20480)),
+        "the box's own `state` was listed as the owner's: {ask}"
+    );
+
+    let (code, raw) = http_post(
+        &addr,
+        "/api/boxes/web-main/disk-ask",
+        "Content-Type: application/json\r\n",
+        br#"{"id":"d-0000aaaa","mb":20480,"approve":false}"#,
+    );
+    assert_eq!(code, 200, "{raw}");
+    let ask = listed();
+    assert_eq!(
+        ask["state"], "denied",
+        "the decided ask is not listed as decided: {ask}"
+    );
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(ask["decided"].as_str().unwrap_or_default()).is_ok(),
+        "the decision carries no time the Inbox can place it by: {ask}"
+    );
+}
