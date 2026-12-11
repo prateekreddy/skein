@@ -12,6 +12,11 @@
 // only once the box's name is typed: `POST /api/boxes/<name>/destroy` with `{"name": <typed>}`,
 // which the server refuses otherwise. The words are cockpit/src/boxview.mjs's `destroyLoss`.
 //
+// Beside the push offer, "Save to this Mac" (SKEIN-1658): `POST /api/boxes/<name>/bundle` answers
+// a git bundle of the branches no remote has and the browser saves it (`saveBoxToMac`, which the
+// repo page's Remove uses too). It is its own press and its own state: Delete neither waits on it
+// nor asks for it.
+//
 // Not here yet: renaming a box (no route renames one), and starting the agent with the sandbox (no
 // setting holds it).
 const boxSetEl = document.getElementById("boxset");
@@ -23,6 +28,9 @@ let boxSetFor = "";
 // thing said.
 let boxEnd = { name: "", open: false, loss: undefined, typed: "", busy: "", said: "", tone: "" };
 let boxLossTicket = 0;
+// A save in flight for the box on screen, kept apart from `boxEnd.busy` so Stop and Delete stay
+// pressable while the file is made.
+let boxSaving = "";
 
 function toggleBoxSettings() {
   boxSetOpen = !boxSetOpen;
@@ -103,7 +111,10 @@ function renderBoxEnd() {
         + `<div class="bsoffer">`
         + (l.push && running ? `<button type="button" class="btn" id="bspush">Ask its agent to push first</button>` : "")
         + (l.push && !running ? `<span class="dim" id="bspushnote">To push it first, start it again and push from inside it.</span>` : "")
-        + `<button type="button" class="btn quiet" id="bsrecheck">Check again</button></div></div>`
+        + (saveOffered(boxEnd.loss) ? `<button type="button" class="btn" id="bssave" title="${esc(SAVE_SAYS)}"${boxSaving === name ? " disabled" : ""}>${boxSaving === name ? "Saving…" : "Save to this Mac"}</button>` : "")
+        + `<button type="button" class="btn quiet" id="bsrecheck">Check again</button></div>`
+        + (saveOffered(boxEnd.loss) ? `<div class="dim" id="bssavesays">${esc(SAVE_SAYS)}</div>` : "")
+        + `</div>`
         + `<label class="bstype">Type <span class="mono">${esc(name)}</span> to delete it`
         + `<input type="text" id="bstyped" value="${esc(boxEnd.typed)}" spellcheck="false" autocomplete="off" aria-label="The box's name"></label>`
         + `<button type="button" class="btn danger" id="bsdelgo"${destroyArmed(name, boxEnd.typed) && !busy ? "" : " disabled"}>`
@@ -179,6 +190,31 @@ function askAgentToPush(name) {
   endSays("Typed into its Agent tab, not sent: read it there and press Enter. Once it has pushed, Check again.", "ok");
   renderBoxEnd();
 }
+// ---------- Save to this Mac (SKEIN-1658) ----------
+// The bundle fetched and handed to the browser as a download; answers what to say about it, or
+// throws the server's reason. Shared with the repo page's Remove.
+async function saveBoxToMac(name) {
+  const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/bundle`, { method: "POST" });
+  if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
+  const { file, branches } = savedFile(name, r.headers.get("X-Skein-File"), r.headers.get("X-Skein-Branches"));
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url; a.download = file; a.hidden = true;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return savedSays(file, branches);
+}
+async function saveFromDelete(name) {
+  if (boxSaving) return;
+  boxSaving = name; endSays("");
+  renderBoxEnd();
+  try { endSays(await saveBoxToMac(name), "ok"); }
+  catch (e) { endSays(`Not saved: ${e.message}`, "bad"); }
+  boxSaving = "";
+  if (boxEnd.name === name) renderBoxEnd();
+}
 // Save one setting: its write alone, then the panel read again so it shows what is now in force.
 async function saveBoxSetting(name, key, value) {
   const w = boxSettingWrite(key, value);
@@ -212,6 +248,7 @@ boxSetEl.addEventListener("click", e => {
   }
   if (e.target.closest("#bsrecheck")) { askLoss(name); return; }
   if (e.target.closest("#bspush")) { askAgentToPush(name); return; }
+  if (e.target.closest("#bssave")) { saveFromDelete(name); return; }
   if (e.target.closest("#bsdelgo")) { deleteBox(name); return; }
   const sw = e.target.closest("button.sw[data-set]");
   if (sw && !sw.disabled) saveBoxSetting(boxSetFor, sw.dataset.set, !sw.classList.contains("on"));

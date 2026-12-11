@@ -845,6 +845,34 @@ function destroyArmed(name, typed) {
 // step: they read it and press Enter themselves.
 const DESTROY_PUSH_ASK = "Before this box is deleted: commit what is worth keeping, push every branch that has commits no remote has, and tell me what you pushed and what you left.";
 
+// "Save to this Mac" (SKEIN-1658), the safe step offered beside a box's Delete and beside each box
+// in a repo's Remove: `POST /api/boxes/<name>/bundle` answers a git bundle of the branches with
+// commits no remote has, which the browser saves. A one-off file at the moment of removal, not a
+// backup, and removal never waits on it. Offered when the unpushed answer `u` counts a commit no
+// remote has, or could not be read (the server then says why it cannot save either); not while
+// it is still being asked, and not for uncommitted changes alone, which a bundle cannot carry.
+function saveOffered(u) {
+  if (u === undefined) return false;
+  return !u || u.known !== true || u.commits > 0;
+}
+const SAVE_SAYS = "Save to this Mac downloads its branches that have commits no remote has as one file, with their history, to open with git clone <file>. Uncommitted changes and stashes are not in it.";
+// The file's name and the branches it holds, from the answer's `X-Skein-File` and
+// `X-Skein-Branches` (percent-encoded, comma-separated), with a name of the page's own when the
+// header is missing.
+function savedFile(name, fileHeader, branchesHeader) {
+  const file = String(fileHeader || "").trim() || `${name}.bundle`;
+  const branches = String(branchesHeader || "").split(",").map(b => b.trim()).filter(Boolean).map(b => {
+    try { return decodeURIComponent(b); } catch { return b; }
+  });
+  return { file, branches };
+}
+// What the page says once the browser has the file: where it went, what is in it, how to open it.
+function savedSays(file, branches) {
+  const list = (branches || []).length
+    ? ` It holds ${(branches.length === 1 ? "the branch " : "the branches ")}${boxAnd(branches)}.` : "";
+  return `Saved ${file} where this browser keeps its downloads.${list} To open it: git clone ${file}`;
+}
+
 // What the page says after a delete the server accepted, or "" when there is nothing to say. A
 // `warning` on the answer is something left for the person to do (a work-tracking token not
 // revoked, a failed start's clone left in the fleet), and the box's view is gone by then, so the
