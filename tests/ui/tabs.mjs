@@ -56,8 +56,11 @@ const { check, done } = harness();
   T.NX.box = "api";
   T.saveView();
   check("a save keeps the tabs, in strip order", T.saved().tabs, ["web-main", "api"]);
+  // This reload has a fleet with both boxes in it, so only the regression below asks what an empty
+  // one does.
   const R = scope(false);
   R.seed(T.saved());
+  R.NX.boxes = [{ name: "web-main" }, { name: "api" }];
   R.loadView();
   check("a reload reopens what was open, in the saved order", R.NX.tabs, ["web-main", "api"]);
   check("and the box you were on", [R.NX.place, R.NX.box], ["box", "api"]);
