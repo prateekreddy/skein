@@ -1057,11 +1057,11 @@ mod tests {
             let (asked, _) = asked_for(&joiner, &offered.code_for_the_page());
             answer(&mini, &asked, at + 1).unwrap();
         }
-        // A file beside `private/machine` that a fleet id spelled as a path would name.
-        std::fs::write(a.join("private").join("keep"), "x").unwrap();
+        // A file beside `pair/` that a fleet id spelled as a path would name.
+        std::fs::write(dir(&a).join("keep"), "x").unwrap();
         assert_eq!(forget(&a, "../keep").unwrap(), None);
         assert!(
-            a.join("private").join("keep").exists(),
+            dir(&a).join("keep").exists(),
             "a path reached outside pair/"
         );
 
