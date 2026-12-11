@@ -183,7 +183,13 @@ As built (SKEIN-1749): until the link exists, the target is never asked, so **Br
 (`skein bring-back <id>`) is always the confirm-in-words case and takes the repo's name given
 again. **Delete the copy here** (`skein delete-copy <id>`) lists each path with its size and takes
 the name given again; its boxes go first as a box's Delete does, the row last. The repo page's two
-buttons are not built yet.
+buttons are built (SKEIN-1774): each opens a dialog on the page that says its cost (the warning
+above, or each path with its size), keeps the copy as it is unless the name is typed, and shows the
+command that does the same. `POST /api/repos/<id>/bring-back` and `…/delete-copy` call the same
+functions as the commands. The page's Move rows carry the two codes too: on the machine a repo left,
+a field for the import's code that answers the code to carry back (`…/record-arrival`); on the
+machine it reached, the code to give and a field for the answer (`…/finish-arrival`). The rail
+still says "archived" for a moved repo (SKEIN-1778).
 
 ### Moving the current boxes and repos to this version
 
@@ -236,7 +242,7 @@ files every current repo already has.
 4. Check on the target: hashes, `git fsck`, branch heads; then the confirm back to the source.
    Built (SKEIN-1748), with the confirmation carried as two codes.
 5. The source's after state: "moved to", **Bring it back here** with its two checks, **Delete the
-   copy here**. Built on the command line (SKEIN-1749); the page's buttons and asking the target
-   wait for the dialog and the link.
+   copy here**. Built on the command line (SKEIN-1749) and on the repo page (SKEIN-1774); asking
+   the target waits for the link.
 6. The dialog (screen 13), the preflight, the progress, and the file route with its seal.
 7. Identity and tracker on arrival, asked on the repo's page.
