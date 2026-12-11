@@ -39,6 +39,9 @@
 //   "the card says it is reconnecting and when".
 // - `termSays("drop")` offering the button while it tries: "the card says it is reconnecting and
 //   when, and asks for nothing".
+// - the card's `z-index` taken out of src/web/next/next.css: "a connection that dropped is covered
+//   by the card", at the middle of the pane. This one was found rather than planted: /next's card
+//   had no z-index, so xterm, appended after it, was drawn over it and the card never showed.
 //
 //   node tests/ui/panecover.mjs
 import { chromium } from "playwright";
@@ -157,7 +160,7 @@ const probe = box => page.evaluate(b => {
     onTopOfTheMiddle: at(r.left + r.width / 2, r.top + r.height / 2),
     display: disco ? getComputedStyle(disco).display : "no card in the pane at all",
     area: box2 ? Math.round(box2.width * box2.height) : 0,
-    card: disco ? disco.textContent.replace(/\s+/g, " ").trim() : "",
+    card: disco ? [...disco.querySelectorAll(".t, .b")].map(e => e.textContent.trim()).join(" ") : "",
     button: !!disco?.querySelector(".disco-go"),
     headLine: document.getElementById("boxtermsaid")?.textContent || "",
     said: lines.join("\n").replace(/\n+/g, "\n").trim(),

@@ -271,7 +271,7 @@
   .thost.on { display:block; }
   .thost .xterm { height:100%; }
   .disco { position:absolute; inset:0; display:none; align-items:center; justify-content:center;
-           background:rgba(6,8,10,.72); }
+           background:rgba(6,8,10,.72); z-index:6; }
   .thost.dead:not(.ended) .disco { display:flex; }
   .disco-card { padding:12px 16px; border:1px solid var(--border-3); border-radius:var(--radius-sm); background:var(--overlay); text-align:center; }
   .disco-card .t { font-weight:600; }
