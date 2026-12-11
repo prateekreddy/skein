@@ -37,6 +37,10 @@
 // - keys.js without its `loadView` wrap: "a reload comes back to the key list".
 // - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
 //   /next", and everything after it, since the page never loads.
+// - noauth.js's `fetch` wrapper not calling `wallUnauthorised`: "a visitor with no token is told
+//   how to open the cockpit, not shown an empty fleet", and the check after it.
+// - `askAgain` not reloading on an answer that is not a 401: "the wall notices the token arrive
+//   and opens the cockpit by itself" alone.
 //
 //   node tests/ui/next.mjs
 import { chromium } from "playwright";
@@ -315,6 +319,39 @@ if (process.env.SKEIN_NEXT_SHOT) {
   await page.screenshot({ path: process.env.SKEIN_NEXT_SHOT });
   console.log(`screenshot: ${process.env.SKEIN_NEXT_SHOT}`);
 }
+console.log("\na visitor without the token");
+// SKEIN-1762. A browser with no cookie gets a 401 from every /api route, and `readJson` turns each
+// into a null, so before the wall this was an empty rail and an empty Inbox with nothing saying a
+// token exists. Its own context, so it carries no cookie from the checks above.
+const visitorCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const visitor = await visitorCtx.newPage();
+visitor.setDefaultTimeout(6000);
+await check("a visitor with no token is told how to open the cockpit, not shown an empty fleet", async () => {
+  await visitor.goto(`${base}/next`, { waitUntil: "domcontentloaded" });
+  await visitor.waitForSelector("#noauth", { state: "visible", timeout: 8000 });
+  const said = await visitor.locator("#noauth").innerText();
+  // `apiauth::OPEN_FROM_THE_HOST`, as the API's own refusal gives it.
+  const line = 'open "http://127.0.0.1:7878/?t=$(cat ~/.skein/api-token)"';
+  for (const want of ["token", line, "skein doctor"]) {
+    if (!said.includes(want)) throw new Error(`the wall never says ${JSON.stringify(want)}: ${said}`);
+  }
+  // It covers the page: the empty rail behind it is not to be read as "no boxes".
+  const top = await visitor.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("#noauth") != null);
+  if (!top) throw new Error("the wall is not what is on top of the page");
+});
+await check("the wall notices the token arrive and opens the cockpit by itself", async () => {
+  // The way it arrives in life: the `?t=` link opened in another tab of the same browser, which
+  // sets the cookie. The walled tab is not touched, and it must be walled to start with, or the
+  // wall going away proves nothing.
+  if (!(await visitor.locator("#noauth").isVisible())) throw new Error("there is no wall to lift");
+  const other = await visitorCtx.newPage();
+  await other.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await other.close();
+  const gone = await until(async () => !(await visitor.locator("#noauth").count())
+    && (await visitor.locator("#railbody").innerText().catch(() => "")).includes("alpha"), 10000);
+  if (!gone) throw new Error(`the wall is still up: ${await visitor.locator("#noauth").innerText().catch(() => "(gone, but the rail is empty)")}`);
+});
+await visitorCtx.close();
 await check("the page raised no errors", () => {
   page.seen.sayBlips();
   if (page.seen.errors.length) throw new Error(page.seen.errors.slice(0, 5).join(" | "));

@@ -376,13 +376,19 @@ mod tests {
         let dir = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &dir);
-        // The old page's 401 wall. `/next` has no 401 text yet (SKEIN-1762): this moves to
-        // `crate::cockpit::NEXT` when it does, and is not deleted with the old page.
+        // Both cockpits until the swap (SKEIN-1762): `/` is the page a bookmark lands on today,
+        // `/next` the one that replaces it, and each answers a 401 with its own wall. The old
+        // page's half goes when `src/web/index.html` does.
         let page = include_str!("web/index.html");
         assert!(
             page.contains(OPEN_FROM_THE_HOST),
             "the cockpit's own 401 page no longer gives `{OPEN_FROM_THE_HOST}`, and it is the \
              source every other place copies"
+        );
+        let next = crate::cockpit::NEXT;
+        assert!(
+            next.contains(OPEN_FROM_THE_HOST),
+            "/next's 401 wall (src/web/next/noauth.js) no longer gives `{OPEN_FROM_THE_HOST}`"
         );
         let (_, said) = refusal();
         assert!(
@@ -401,7 +407,7 @@ mod tests {
             install.contains("open \"http://127.0.0.1:$port/?t=\\$(cat ~/.skein/api-token)\""),
             "the install ends with the line"
         );
-        for said in [page, said.as_str(), off_switch_refusal(), install] {
+        for said in [page, next, said.as_str(), off_switch_refusal(), install] {
             for gone in [
                 "URL skein printed",
                 "URL skein prints",
