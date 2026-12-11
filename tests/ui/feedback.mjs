@@ -24,9 +24,13 @@
 // refusal (Diff was dropped, B4), the New box dialog's agent, tracker and committer choices (A2,
 // A5), a box's caches and Clean (owner's answer 6), Continue (A6) and the review queue's move-aside
 // (dropped before the review); the board row's "stopping…"/"destroying…" pill (the rail has no state
-// word, and Stop and Delete say so on their own buttons); and a notice keeping its line breaks —
-// /next's notice and rows keep every word of a reason but run its lines together (no `pre-line`),
-// listed as a gap for the swap rather than built here.
+// word, and Stop and Delete say so on their own buttons).
+//
+// **A reason's line breaks** (SKEIN-1245, 1775). The server's reasons are often several lines, and a
+// notice or a row that runs them into one hides where one ends. `brokenLines` below measures it on
+// screen: each line after a break in the text must start a line box of its own, at the left edge.
+// It fails with `white-space:pre-line` taken off `.notice .ntext` (notice.css), `.bssaid` (next.css)
+// or `.idsaid` (identities.css).
 //
 // Every request whose answer matters is a stubbed route, so the test decides what the server says
 // and when; every write under `/api/fleet/` and `/api/boxes/` is answered by a stand-in rather than
@@ -121,6 +125,29 @@ await page.waitForFunction(() => typeof go === "function" && typeof NX !== "unde
 
 const until = (fn, arg, ms = 3000) => page.waitForFunction(fn, arg, { timeout: ms });
 const text = sel => page.evaluate(s => document.querySelector(s)?.textContent ?? null, sel);
+/** Whether every line break in the text of `sel` is a line break on screen: the character after
+ * each one starts a new line box at the element's left edge. Null when it holds, else what was seen. */
+const brokenLines = sel => page.evaluate(s => {
+  const el = document.querySelector(s);
+  if (!el) return `${s} is not on the page`;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const left = el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft || "0");
+  let breaks = 0, prevTop = -Infinity;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const t = node.textContent;
+    for (let i = t.indexOf("\n"); i >= 0; i = t.indexOf("\n", i + 1)) {
+      if (i + 1 >= t.length) continue;
+      breaks++;
+      const r = document.createRange();
+      r.setStart(node, i + 1); r.setEnd(node, i + 2);
+      const box = r.getClientRects()[0];
+      if (!box) return `the line after break ${breaks} is not drawn`;
+      if (Math.abs(box.left - left) > 2 || box.top <= prevTop) return `the line after break ${breaks} runs on (it starts ${Math.round(box.left - left)}px in): ${JSON.stringify(el.innerText)}`;
+      prevTop = box.top;
+    }
+  }
+  return breaks ? null : `no line break in ${JSON.stringify(el.textContent)}`;
+}, sel);
 /** The notices on screen, as text. */
 const notices = () => page.evaluate(() => [...document.querySelectorAll("#notices .notice .ntext")].map(n => n.textContent));
 /** Hold every POST to `pattern` for `ms`, counting them, answering with `answer`. */
@@ -151,7 +178,7 @@ console.log("\na refusal says why");
 
 // Fails if `fsSave` says its own sentence in place of the body (or `r.statusText`, "Internal
 // Server Error"), or if `fleetSaveRefused` cuts the reason to its first line.
-await check("a refused Fleet setting says the server's whole reason on its row", async () => {
+await check("a refused Fleet setting says the server's whole reason on its row, a line to each of its lines", async () => {
   const posts = [];
   await page.route("**/api/settings", r => r.request().method() === "POST"
     ? (posts.push(r.request().postData()), r.fulfill({ status: 500, body: "the config could not be written\nRead-only file system\nfree some space and save again" }))
@@ -168,18 +195,22 @@ await check("a refused Fleet setting says the server's whole reason on its row",
       .catch(async () => { throw new Error(`the row said ${JSON.stringify(await text('[data-fssaid="fleet_memory"]'))} after ${JSON.stringify(posts)}; Fleet: ${JSON.stringify((await text("#fleetset"))?.slice(0, 200))}`); });
     const said = await text('[data-fssaid="fleet_memory"]');
     if (!said.includes("Read-only file system") || /Internal Server Error/.test(said)) throw new Error(JSON.stringify(said));
+    const lines = await brokenLines('[data-fssaid="fleet_memory"]');
+    if (lines) throw new Error(lines);
   } finally { await page.unroute("**/api/settings"); }
 });
 
 // Fails if `ibSend` drops the refusal's body for its own words ("Not recorded (HTTP 500)"), or
 // leaves `IB.said` undrawn: the item looks as if nothing was pressed.
-await check("a refused answer to a question says the server's reason on the item", async () => {
-  await page.route(/\/api\/fleet\/asks\/[^/]+$/, r => r.fulfill({ status: 500, body: "the box's drop-box is full" }));
+await check("a refused answer to a question says the server's reason on the item, its lines kept", async () => {
+  await page.route(/\/api\/fleet\/asks\/[^/]+$/, r => r.fulfill({ status: 500, body: "the box's drop-box is full\nempty it and answer again" }));
   try {
     await inboxItem("Which port?");
     await page.locator("#inboxreply").fill("8080");
     await page.locator("#inboxdetail [data-reply]").click();
     await until(() => (document.querySelector("#inboxdetail .idsaid")?.textContent || "").includes("the box's drop-box is full"));
+    const lines = await brokenLines("#inboxdetail .idsaid");
+    if (lines) throw new Error(lines);
   } finally { await page.unroute(/\/api\/fleet\/asks\/[^/]+$/); }
 });
 
@@ -338,7 +369,7 @@ console.log("\nan error stays until it is closed");
 // Fails if `pressUpdateSkein` draws a refused start into the pane's own line that the next reading
 // replaces, or drops the server's reason; and if the notice goes by itself, or its Close does not
 // close it.
-await check("a refused Update skein says why in a notice that stays until it is closed", async () => {
+await check("a refused Update skein says why in a notice that stays until it is closed, its lines kept", async () => {
   await page.route("**/api/update/start", r => r.fulfill({ json: { ok: false, error: "an update is already running\nwait for it to finish" } }));
   try {
     await page.evaluate(() => { NX.setting = "update"; go("settings"); });
@@ -346,6 +377,8 @@ await check("a refused Update skein says why in a notice that stays until it is 
     await page.waitForTimeout(4000);
     const shown = await notices();
     if (!shown.some(t => t.startsWith("Could not start the update:") && t.includes("wait for it to finish"))) throw new Error(`notices ${JSON.stringify(shown)}`);
+    const lines = await brokenLines("#notices .notice .ntext");
+    if (lines) throw new Error(lines);
     await page.locator("#notices .notice", { hasText: "Could not start the update" }).locator("button").click();
     if ((await notices()).length) throw new Error(`Close left ${JSON.stringify(await notices())}`);
   } finally { await page.unroute("**/api/update/start"); }
@@ -354,7 +387,7 @@ await check("a refused Update skein says why in a notice that stays until it is 
 // Stop, pressed twice while the first is in flight, and refused (SKEIN-1265). Fails if
 // `renderBoxEnd` draws Stop live while `boxEnd.busy` (two POSTs), or if `stopBox` cuts the refusal
 // to its first line.
-await check("Stop pressed twice sends one request, says Stopping… meanwhile, and its refusal is said whole", async () => {
+await check("Stop pressed twice sends one request, says Stopping… meanwhile, and its refusal is said whole, its lines kept", async () => {
   const stops = await holdPosts(`**/api/boxes/${BOX}/stop`,
     { json: { ok: false, error: "sbx stop failed\nthe sandbox is busy resizing; try again in a minute" } }, 800);
   try {
@@ -367,6 +400,8 @@ await check("Stop pressed twice sends one request, says Stopping… meanwhile, a
     if (stops.length !== 1) throw new Error(`${stops.length} stop requests`);
     if (during.label !== "Stopping…" || !during.disabled) throw new Error(`while stopping: ${JSON.stringify(during)}`);
     if (!said.includes("try again in a minute")) throw new Error(`said ${JSON.stringify(said)}`);
+    const lines = await brokenLines("#bsendsaid");
+    if (lines) throw new Error(lines);
   } finally { await page.unroute(`**/api/boxes/${BOX}/stop`); }
 });
 

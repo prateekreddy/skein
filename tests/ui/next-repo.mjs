@@ -60,6 +60,8 @@
 //   why" on, since each starts from the dialog the one before it left.
 // - repo-add.js drawing Add enabled while `AR.busy`, and separately `AR.notes` leaving out `kept`:
 //   "an add over a removed repo's kept master copy is sent once, says so while it runs, …".
+// - repo-add.js's closeAddRepo not handing `AR.notes` to notice(): the same check, "after the box
+//   started the page says …".
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
 // "adding it empty sends `local`") were NOT broken in the browser: `addRepoLocalBody` was broken
 // under cockpit/test/addrepo.test.mjs only.
@@ -767,7 +769,7 @@ await check("a one-time copy is made by the real server, which records where it 
 // removal kept, so the add ends with a note. **What would make this fail:** the button not drawn
 // "Adding…" and disabled while the add is in hand (a second press could then send it again), or
 // the add's `kept` left out of `AR.notes`.
-await check("an add over a removed repo's kept master copy is sent once, says so while it runs, and the next add is sent once too", async () => {
+await check("an add over a removed repo's kept master copy is sent once, says so while it runs and after the dialog closes, and the next add is sent once too", async () => {
   const removed = await page.evaluate(async () => (await fetch("/api/repos/notes", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "notes" }) })).status);
   if (removed !== 200) throw new Error(`removing notes answered ${removed}`);
   if (!fs.existsSync(path.join(home, "repos", "notes", "master", "HEAD"))) throw new Error("its master copy was not kept");
@@ -784,6 +786,8 @@ await check("an add over a removed repo's kept master copy is sent once, says so
     if (kept && !(await until(async () => (await text("#addrepo .arside")).includes("notes was here before")))) throw new Error(`the kept copy is not said: ${await text("#addrepo .arside")}`);
     go(); holdCreate = null;
     if (!(await until(async () => !(await visible("#addrepo .rpcard")), 10000))) throw new Error(`the dialog did not close after ${name}'s box`);
+    // What the add ended with outlives the dialog that closed over it (SKEIN-1771).
+    if (kept && !(await text("#notices")).includes("notes was here before")) throw new Error(`after the box started the page says ${JSON.stringify(await text("#notices"))}`);
     if (addPosts.length !== posts + 1) throw new Error(`${name} was sent ${addPosts.length - posts} times`);
     if (!(await serverRepo(name))) throw new Error(`the server has no ${name}`);
   }

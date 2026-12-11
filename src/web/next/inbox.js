@@ -405,7 +405,7 @@ document.addEventListener("keydown", e => {
   const inField = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
   // Escape takes back a Restart being asked before it closes anything.
   if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
-  const action = inboxKeyFor(e, { inField, dialogOpen: pal.classList.contains("open"), open: IB.open && ibNarrow() });
+  const action = inboxKeyFor(e, { inField, dialogOpen: dlgOpen(), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();
   const item = ibSelected(items);

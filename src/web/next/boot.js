@@ -108,10 +108,14 @@ document.addEventListener("keydown", e => {
   const t = e.target;
   const inTerm = !!t.closest?.(".thost");
   const inField = !inTerm && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
-  const dialogOpen = pal.classList.contains("open");
+  // Any popup, not only the palette (dialog.js): "/" behind Add a repo reached the rail filter.
+  const dialogOpen = dlgOpen();
   const action = nextShortcutFor(e, { inTerm, inField, dialogOpen, boxOpen: NX.place === "box" });
   if (!action || !NX_KEY_ACTS[action]) return;
   e.preventDefault();
+  // ⌘K and ⌘N open nothing over another popup; the palette's own toggle still closes it. A popup's
+  // Escape ("close-dialog") is the dialog layer's, taken before this listener sees it.
+  if ((action === "palette" || action === "new-box") && dialogOpen && !pal.classList.contains("open")) return;
   NX_KEY_ACTS[action]();
 });
 

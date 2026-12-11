@@ -221,7 +221,7 @@ txPane.addEventListener("focusin", e => {
 });
 // Taken in the capture phase, before a focused terminal sees the key and sends ^F to its PTY.
 document.addEventListener("keydown", e => {
-  const where = { boxOpen: NX.place === "box" && !!NX.box, dialogOpen: pal.classList.contains("open") };
+  const where = { boxOpen: NX.place === "box" && !!NX.box, dialogOpen: dlgOpen() };
   if (shortcutFor(e, where) !== "tx-search") return;
   e.preventDefault(); e.stopPropagation();
   openTxSearch(NX.box);

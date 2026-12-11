@@ -270,7 +270,8 @@ function repoAskPush(name) {
 document.addEventListener("click", e => {
   const over = e.target.closest("#rprmbox");
   if (!over) return;
-  if (e.target === over || e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
+  // A click on the backdrop, and Escape, are the dialog layer's (dialog.js).
+  if (e.target.closest('[data-rm="close"]')) { closeRepoRemove(); return; }
   if (e.target.closest('[data-rm="recheck"]')) { askRepoLosses(RP.id).then(renderRepoRemove); return; }
   if (e.target.closest('[data-rm="archive"]')) { closeRepoRemove(); archiveRepoNow(true); return; }
   const push = e.target.closest("[data-push]");
@@ -286,9 +287,7 @@ document.addEventListener("input", e => {
   if (go) go.disabled = !repoRemoveArmed(RP.id, RP.rm.typed) || RP.rm.busy;
 });
 document.addEventListener("keydown", e => {
-  if (!RP.rm.open) return;
-  if (e.key === "Escape") { e.preventDefault(); closeRepoRemove(); }
-  else if (e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
+  if (RP.rm.open && e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
 });
 
 // ---------- Archive (SKEIN-1657) ----------
