@@ -1,10 +1,15 @@
-// A box's ask for a bigger disk allowance, decided on its card in the Decisions strip, against the
-// real server reading a real drop-box (SKEIN-1425).
+// A box's ask for a bigger disk allowance, decided in the Inbox at /next, against the real server
+// reading a real drop-box (SKEIN-1425, moved to /next by SKEIN-1634).
 //
 // The box wrote one file, `disk-allowance`, into its own package drop-box: a size and a reason. The
-// card reads "<box> asks for 20 GB disk (now 10 GB, …): <reason>", the reason as plain text, with
-// Approve and Deny on the card itself. Approve raises the box's allowance at once — the same setting
-// the box-settings field writes — and the box's inbox gets the approved line.
+// Inbox lists it as "asks for 20 GB disk (now 10 GB, …)" from the box, the reason as plain text
+// beside it, with Approve and Deny as its answers. Approve raises the box's allowance at once — the
+// same setting the box-settings field writes — the box's inbox gets the approved line, and the
+// decision is listed under "Answered today" (`GET /api/fleet/disk-asks`).
+//
+// Every check here had its counterpart on /next, so none is left on the current cockpit's Decisions
+// strip: the card, its reason, its two buttons and the strip going once it is answered are the
+// Inbox's row, its detail, its two answers and the calm page.
 //
 //   node tests/ui/diskask.mjs
 import { chromium } from "playwright";
@@ -78,34 +83,45 @@ const allowance = () => page.evaluate(async box => {
 }, BOX);
 
 try {
-  await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
-  const strip = page.locator("#decisions");
-  const card = strip.locator(".dcard[data-source=disk]");
+  await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  const row = page.locator("#inboxlist .qrow", { has: page.locator(".tag", { hasText: "Disk" }) });
+  const detail = page.locator("#inboxdetail");
   // **What would make this fail:** the ask not read from the box's drop-box, a box's own `state`
-  // believed, or the row not drawn as a card of its own.
-  check("the Decisions strip shows the box's disk ask, its own `approved` notwithstanding",
-    await until(async () => (await card.count()) === 1), true);
+  // believed, or the row not one of the Inbox's items.
+  check("the Inbox lists the box's disk ask, its own `approved` notwithstanding",
+    await until(async () => (await row.count()) === 1), true);
   check("before anything is pressed the box has the fleet's 10 GB", await allowance(), 10240);
 
-  // **What would make this fail:** the headline not `diskask::headline`'s, or the reason drawn
-  // without `decisionEsc` — `<b>` then becomes bold.
-  const body = (await card.locator(".aq-body").textContent()).trim();
-  check("the card reads as the owner approved it, the box's reason as plain text", {
-    shape: /^web-main asks for 20 GB disk \(now 10 GB(, using [0-9.]+ GB)?\): the search index is <b>14G<\/b> and grows$/.test(body),
-    bold: await card.locator(".aq-body b").count(),
-  }, { shape: true, bold: 1 });
-  check("its buttons are Approve and Deny, on the card", await card.locator("button").allTextContents(),
-    ["Approve", "Deny"]);
+  // **What would make this fail:** the headline not `diskask::headline`'s, the box not named, or
+  // the reason drawn without `esc` — `<b>` then becomes bold.
+  await row.click();
+  await until(async () => (await detail.locator(".opt").count()) === 2);
+  check("the item reads as the owner approves it, the box's reason as plain text", {
+    from: (await row.locator(".from").innerText()).trim(),
+    shape: /^asks for 20 GB disk \(now 10 GB(, using [0-9.]+ GB)?\)$/.test((await row.locator(".qtext").innerText()).trim()),
+    why: (await detail.locator(".idwhy", { hasText: "Its reason" }).locator("span").nth(1).innerText()).trim(),
+    bold: await detail.locator(".idwhy b").count(),
+  }, { from: BOX, shape: true, why: "the search index is <b>14G</b> and grows", bold: 0 });
+  check("its answers are Approve and Deny",
+    (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim()), ["1 Approve", "2 Deny"]);
 
   // **What would make this fail:** the press not reaching `/api/boxes/:name/disk-ask`, the server
-  // not going through `set_box_disk_limit`, or the strip not redrawn once it has
+  // not going through `set_box_disk_limit`, or the Inbox not redrawn once it has
   // (`queue::forget_decisions` not called, so the cached row would linger for its window).
-  await card.locator("button", { hasText: "Approve" }).click();
-  check("once approved the Decisions strip is gone",
-    await until(() => page.evaluate(() => document.getElementById("decisions").hidden), 5000), true);
+  await detail.locator(".opt", { hasText: "Approve" }).click();
+  check("once approved the Inbox has nothing waiting",
+    await until(async () => (await page.locator(".icalm").count()) === 1, 5000), true);
   check("the box's allowance is 20 GB at once", await allowance(), 20480);
   await until(async () => inbox().length === 1);
   check("the box's inbox got the approved line once", inbox(), [`answer: disk request ${ID}, approved`]);
+
+  // SKEIN-1634. **What would make this fail:** the page not reading `/api/fleet/disk-asks`, the
+  // route listing only waiting asks, or `inboxDecided` leaving disk asks out.
+  const today = page.locator("#inboxtoday .irow", { hasText: "disk allowance" });
+  check("the approved ask is listed under Answered today, with its size",
+    await until(async () => (await today.count()) === 1) && {
+      box: await today.locator(".ib-box").textContent(), what: await today.locator(".ib-what").textContent(),
+    }, { box: BOX, what: "Approved a disk allowance of 20 GB" });
 
   sayBlips();
   check("the page raised no errors", errors, []);

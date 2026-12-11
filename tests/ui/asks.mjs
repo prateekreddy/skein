@@ -1,17 +1,23 @@
-// A box's question, drawn in the questions panel a person actually opens, from the real server
-// reading a real queue (SKEIN-1061).
+// A box's question, answered in the Inbox at /next, from the real server reading a real queue
+// (SKEIN-1061, moved to /next by SKEIN-1634).
 //
-// Every word on the card is the box's own: it wrote the file, in a drop-box bound read-write into
-// it. So the card shows the question as plain text — a `<b>` in it is two characters and a letter,
+// Every word on the item is the box's own: it wrote the file, in a drop-box bound read-write into
+// it. So the Inbox shows the question as plain text — a `<b>` in it is two characters and a letter,
 // not bold — and the offered answers become buttons whose labels are escaped. What is pressed goes
-// back to the host and into the box's inbox in the approved words, and the card is redrawn as
-// answered or dismissed.
+// back to the host and into the box's inbox in the approved words, the question leaves the list,
+// and it is listed under "Answered today".
 //
 // Four waiting questions: one offering answers (and trying markup in both its text and a label),
 // one offering none (so the owner types a line), one to dismiss, and one offering answers that the
 // owner answers in their own words instead (SKEIN-1466). And two the owner answered earlier, one a
-// day ago and one three days ago: answered ones sit under a closed "Answered" row, and after two
-// days they are not shown at all (SKEIN-1466).
+// day ago and one three days ago.
+//
+// **What is still checked on the current cockpit, because /next has no counterpart**, all of it
+// before anything is answered: the `/#askq` link opening the questions panel (/next has no panel;
+// the Inbox is a page of its own), the answered questions under one closed "Answered" row that a
+// redraw keeps open once opened, a question answered three days ago left off it while one a day
+// old is on it (/next lists only today's decisions, so neither is shown there), and the card's line
+// saying whose words these are. Everything from the Decisions strip on is /next's.
 //
 //   node tests/ui/asks.mjs
 import { chromium } from "playwright";
@@ -95,7 +101,20 @@ const inbox = () => {
     .map(m => `${m.kind}: ${m.body}`);
 };
 
+const list = page.locator("#inboxlist");
+const rowOf = text => page.locator("#inboxlist .qrow", { hasText: text }).first();
+const detail = page.locator("#inboxdetail");
+const labelsOf = async () => (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+// Select the question's row and wait for its answers to be built from its record.
+const open = async text => {
+  await rowOf(text).click();
+  await until(async () => (await detail.locator(".idask").innerText().catch(() => "")).includes(text)
+    && (await detail.locator("#inboxreply").count()) === 1);
+};
+const gone = text => until(async () => (await rowOf(text).count()) === 0);
+
 try {
+  // ── the current cockpit: what /next has no counterpart for ─────────────────────────────────
   // By the link `/v2` opens for a question row: the hash names the panel (SKEIN-1375).
   await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}#askq`, { waitUntil: "domcontentloaded" });
   // **What would make this fail:** the hash router not run at boot, or `#askq` naming no panel.
@@ -103,20 +122,6 @@ try {
     { open: await until(() => page.evaluate(() => document.getElementById("askq").classList.contains("open"))),
       hash: await page.evaluate(() => location.hash) },
     { open: true, hash: "" });
-
-  // The decision inbox above the board: one card per waiting question, the one whose own file
-  // claims it is answered included, each in the box's words as plain text.
-  const strip = page.locator("#decisions");
-  check("the Decisions strip shows every waiting question, the box's self-answered one too",
-    await until(async () => (await strip.locator(".dcard").count()) === 4), true);
-  check("a decision card shows `<b>` as the characters", {
-    text: await strip.locator(".dcard", { hasText: "fixtures table" }).locator(".aq-body").textContent(),
-    bold: await strip.locator(".aq-body b").count(),
-    buttons: await strip.locator(".dcard button").allTextContents(),
-  }, {
-    text: "Should I <b>drop</b> the old fixtures table?", bold: 0,
-    buttons: ["Answer in Questions", "Answer in Questions", "Answer in Questions", "Answer in Questions"],
-  });
 
   // Answered questions are kept out of the way (SKEIN-1466).
   const done = page.locator("#askq details.aq-done");
@@ -145,66 +150,81 @@ try {
   await page.evaluate(() => loadAskq());
   check("the row stays open across a redraw of the panel, once this viewer opened it",
     await page.evaluate(() => document.querySelector("#askq details.aq-done")?.open ?? null), true);
-  const marked = card("fixtures table");
-  check("the question is drawn, waiting, with its offered answers, a reply field and Dismiss to press",
-    await until(async () => (await marked.locator("button").count()) === 4) && (await marked.locator("input.aq-reply").count()), 1);
-
-  // **What would make this fail:** the question body drawn without `esc` — `<b>` becomes an
-  // element, and the text reads "drop" rather than "<b>drop</b>".
-  check("`<b>` in a question is shown as the characters, not as bold", {
-    text: await marked.locator(".aq-body").textContent(),
-    bold: await marked.locator(".aq-body b").count(),
-  }, { text: "Should I <b>drop</b> the old fixtures table?", bold: 0 });
-  // The same for a label: an offered answer is a button face and nothing more.
-  check("and an offered answer's label is escaped too", {
-    labels: await marked.locator("button").allTextContents(),
-    italic: await marked.locator("button i").count(),
-  }, { labels: ["<i>Drop</i> it", "Keep it", "Send answer", "Dismiss"], italic: 0 });
-  check("the card says whose words these are", (await marked.locator(".sq-meta").first().textContent()).trim(),
+  await until(async () => (await card("fixtures table").locator(".sq-meta").count()) > 0);
+  check("the card says whose words these are", (await card("fixtures table").locator(".sq-meta").first().textContent()).trim(),
     "question · asked by web-main — its own words, unverified · 2026-09-24 10:12");
 
-  // Answering with a label: the host records it and the box's inbox gets the approved line.
-  await marked.locator("button", { hasText: "Drop" }).click();
-  await until(async () => (await card("fixtures table").locator("button").count()) === 0);
-  check("pressing an offered answer answers it, and the card says so",
-    (await card("fixtures table").locator(".sq-row").textContent()).trim().replace(/\d\d:\d\d$/, "HH:MM"),
-    'answered: "<i>Drop</i> it" · HH:MM');
+  // ── the Inbox at /next ─────────────────────────────────────────────────────────────────────
+  await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  // One item per waiting question, the one whose own file claims it is answered included, each in
+  // the box's words as plain text. **What would make this fail:** `asks::decided_over` believing
+  // the box's `state`, or a row's text drawn without `esc`.
+  check("the Inbox lists every waiting question, the box's self-answered one too",
+    await until(async () => (await list.locator(".qrow").count()) === 4), true);
+  check("a listed question shows `<b>` as the characters", {
+    text: await rowOf("fixtures table").locator(".qtext").innerText(),
+    bold: await list.locator(".qtext b").count(),
+  }, { text: "Should I <b>drop</b> the old fixtures table?", bold: 0 });
 
-  // No options: a one-line field and Send answer.
-  const open = card("dev server");
+  await open("fixtures table");
+  check("the question is drawn with its offered answers, a reply field and Dismiss to press", {
+    labels: await labelsOf(),
+    reply: await detail.locator("#inboxreply").count(),
+    dismiss: await detail.locator("[data-dismiss]").count(),
+  }, { labels: ["1 <i>Drop</i> it", "2 Keep it"], reply: 1, dismiss: 1 });
+  // **What would make this fail:** the question drawn without `esc` — `<b>` becomes an element,
+  // and the text reads "drop" rather than "<b>drop</b>"; a label likewise.
+  check("`<b>` in a question is shown as the characters, not as bold, and a label is escaped too", {
+    text: await detail.locator(".idask").innerText(),
+    bold: await detail.locator(".idask b").count(),
+    italic: await detail.locator(".opt i").count(),
+  }, { text: "Should I <b>drop</b> the old fixtures table?", bold: 0, italic: 0 });
+
+  // Answering with a label: the host records it, the box's inbox gets the approved line, and the
+  // question leaves the list. **What would make this fail:** the label's text changed on the way,
+  // or the queue's cache serving the answered question (`queue::forget_decisions` not called).
+  await detail.locator(".opt", { hasText: "Drop" }).click();
+  const first = path.join(fx.home, "asks", BOX, "q-00000001.json");
+  check("pressing an offered answer answers it, and the question leaves the list", {
+    gone: await gone("fixtures table"),
+    answer: fs.existsSync(first) && JSON.parse(fs.readFileSync(first, "utf8")).answer,
+  }, { gone: true, answer: "<i>Drop</i> it" });
+
+  // No options: the reply field and Send, and nothing else to press.
+  await open("dev server");
   check("a question with no options offers a reply field and Send answer",
-    { field: await open.locator("input.aq-reply").count(), buttons: await open.locator("button").allTextContents() },
-    { field: 1, buttons: ["Send answer", "Dismiss"] });
-  await open.locator("input.aq-reply").fill("7979");
-  await open.locator("button", { hasText: "Send answer" }).click();
-  await until(async () => (await card("dev server").locator("button").count()) === 0);
+    { field: await detail.locator("#inboxreply").count(), labels: await labelsOf(), send: await detail.locator("[data-reply]").innerText() },
+    { field: 1, labels: [], send: "Send" });
+  await detail.locator("#inboxreply").fill("7979");
+  await detail.locator("[data-reply]").click();
+  await gone("dev server");
 
   // Options offered, and the owner answers in their own words instead (SKEIN-1466).
-  // **What would make this fail:** `askqCard` drawing the reply field only when there are no
-  // options (it did until SKEIN-1466), or `asks::answer` refusing a label the question did not offer.
-  const merge = card("config files");
-  if (await merge.locator("input.aq-reply").count()) {
-    await merge.locator("input.aq-reply").fill("Merge them, but keep a backup");
-    await merge.locator("button", { hasText: "Send answer" }).click();
-    await until(async () => (await card("config files").locator("button").count()) === 0);
-  }
+  // **What would make this fail:** `inboxAnswers` offering the reply field only when there are no
+  // options, or `asks::answer` refusing a label the question did not offer.
+  await open("config files");
+  await detail.locator("#inboxreply").fill("Merge them, but keep a backup");
+  await detail.locator("[data-reply]").click();
+  await gone("config files");
   const recorded = path.join(fx.home, "asks", BOX, "q-00000004.json");
   check("an answer typed on a question that offered options is recorded as typed", {
     state: fs.existsSync(recorded) && JSON.parse(fs.readFileSync(recorded, "utf8")).state,
     answer: fs.existsSync(recorded) && JSON.parse(fs.readFileSync(recorded, "utf8")).answer,
-    card: (await textOf(card("config files").locator(".sq-row")))?.replace(/ · .*$/, ""),
-  }, { state: "answered", answer: "Merge them, but keep a backup", card: 'answered: "Merge them, but keep a backup"' });
+  }, { state: "answered", answer: "Merge them, but keep a backup" });
 
   // Dismiss frees the slot, and says so to the box.
-  await card("still wanted").locator("button", { hasText: "Dismiss" }).click();
-  await until(async () => (await card("still wanted").locator("button").count()) === 0);
-  check("a dismissed question says so", (await card("still wanted").locator(".sq-row").textContent()).trim()
-    .replace(/\d\d:\d\d$/, "HH:MM"), "dismissed without an answer · HH:MM");
+  await open("still wanted");
+  await detail.locator("[data-dismiss]").click();
+  const third = path.join(fx.home, "asks", BOX, "q-00000003.json");
+  check("a dismissed question is recorded as dismissed and leaves the list", {
+    gone: await gone("still wanted"),
+    state: fs.existsSync(third) && JSON.parse(fs.readFileSync(third, "utf8")).state,
+  }, { gone: true, state: "dismissed" });
 
-  // **What would make this fail:** the strip not refreshed after an answer, or the queue's cache
-  // serving the answered questions for its window (`queue::forget_decisions` not called).
-  check("once all four are answered the Decisions strip is gone",
-    await until(() => page.evaluate(() => document.getElementById("decisions").hidden), 3000), true);
+  // **What would make this fail:** the list not refreshed after an answer, or the queue's cache
+  // serving the answered questions for its window.
+  check("once all four are answered the Inbox has nothing waiting",
+    await until(async () => (await page.locator(".icalm").count()) === 1, 3000), true);
 
   await until(async () => inbox().length === 4);
   check("each answer reached the box's inbox once, quoting its question", inbox().sort(), [
@@ -213,15 +233,20 @@ try {
     'answer: question q-00000003 "Is this still wanted?" was dismissed without an answer',
     'answer: question q-00000004 "Merge the two config files?", answered "Merge them, but keep a backup"',
   ]);
-  // **What would make this fail:** the decided questions sorted oldest first, or by when they were
-  // asked rather than when they were decided (the day-old one was asked first of all).
-  check("under the row, the newest decision comes first", {
-    row: await done.locator("summary").textContent(),
-    order: (await done.locator(".aq-body").allTextContents()).map(t => t.slice(0, 14)),
-  }, { row: "Answered · 5", order: ["Is this still ", "Merge the two ", "Which port sho", "Should I <b>dr", "Turn the debug"] });
+  // **What would make this fail:** the decisions sorted oldest first, or by when they were asked
+  // rather than when they were decided; or yesterday's answer listed as today's.
+  const today = page.locator("#inboxtoday .irow .ib-what");
+  await until(async () => (await today.count()) === 4);
+  check("Answered today lists today's four, the newest first, and not the one from yesterday",
+    (await today.allTextContents()).map(t => t.trim()), [
+      "Dismissed Is this still wanted?",
+      'Answered "Merge them, but keep a backup" Merge the two config files?',
+      'Answered "7979" Which port should the dev server use?',
+      'Answered "<i>Drop</i> it" Should I <b>drop</b> the old fixtures table?',
+    ]);
 
   sayBlips();
-  check("the panel raised no page errors", errors, []);
+  check("neither page raised an error", errors, []);
 } catch (e) {
   check("the suite could run at all", String((e && e.message) || e), "it ran");
 }

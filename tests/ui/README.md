@@ -265,10 +265,12 @@ node tests/ui/substrate.mjs       # no setup, no chromium, runs inside a box
 ```
 
 Approving a package installs it under every box in the fleet, so the decision the cockpit sends has
-to be the one its owner made: "remember" on by default, unticking it means install-now-don't-record,
-and a denial records nothing whatever the checkbox shows. It also pins the announcing, because a
-request sits pending until a person answers it — precisely the shape that produced the endless
-re-announcing fixed once already. Announced once, then quiet, however long it waits.
+to be the one its owner made: Approve records it, Approve once installs it now without recording,
+and a denial records nothing. Those are /next's Inbox answers (`inboxAnswers`, imported from
+`cockpit/src/inbox.mjs`). It also pins the current cockpit's announcing, which /next has no
+counterpart for, because a request sits pending until a person answers it — precisely the shape
+that produced the endless re-announcing fixed once already. Announced once, then quiet, however
+long it waits.
 
 ## `overlays.mjs` — an overlay that is not styled is not an overlay
 
