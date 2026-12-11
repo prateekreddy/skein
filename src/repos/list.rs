@@ -122,7 +122,12 @@ fn write_repos(repos: &[Repo]) -> Result<(), String> {
     let home = skein_home();
     fs::create_dir_all(&home).map_err(|e| format!("mkdir {}: {e}", home.display()))?;
     let bytes = serde_json::to_vec_pretty(repos).map_err(|e| e.to_string())?;
-    write_atomic(&repos_json(), &home, &bytes)
+    write_atomic(&repos_json(), &home, &bytes)?;
+    // And again once it is down: a reader between the drop above and the rename (the board's tick
+    // reads this every second) cached the list as it was, and every reader for the next second was
+    // handed the old list — a repo page's change read back as not made.
+    *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(())
 }
 
 /// Change the repo list: read, apply, write — all under one lock.
