@@ -1046,9 +1046,10 @@ fn a_blocked_scoped_box_gets_the_policy_hint_and_an_auth_answer_does_not() {
         blocked.contains("GitHub is blocked by the sandbox's network policy")
             && blocked.contains(&format!(
                 "sbx policy allow network --sandbox {FLEET_FIXTURE} github.com,api.github.com"
-            )),
+            ))
+            && blocked.contains("ask the owner with skein_ask_person"),
         "a blocked box must get the exact policy hint, with the real sandbox name substituted, \
-         got: {blocked}"
+         and the tool that asks the owner to run it, got: {blocked}"
     );
     // And never a half-written command: no placeholder left in, and no empty `--sandbox `.
     assert!(
@@ -1116,8 +1117,9 @@ fn a_box_never_told_its_sandbox_name_says_so_instead_of_writing_half_a_command()
     let said = String::from_utf8_lossy(&out.stderr);
 
     assert!(
-        said.contains("never told its sandbox's name"),
-        "a box with no sandbox name must say that plainly, got: {said}"
+        said.contains("never told its sandbox's name")
+            && said.contains("ask the owner with skein_ask_person"),
+        "a box with no sandbox name must say that plainly, and name the tool to ask with, got: {said}"
     );
     // The whole point: no unusable command. Not an empty `--sandbox `, and not a stale placeholder.
     assert!(
@@ -1173,6 +1175,57 @@ fn a_push_to_a_repo_this_box_cannot_write_files_the_ask_and_still_runs() {
     assert!(
         repo.got_the_push(&git),
         "the shim swallowed the push instead of running it — the remote holds {:?}, not {}: {said}",
+        repo.received(&git),
+        repo.head
+    );
+}
+
+/// **A push whose ask could not be filed names the tool that can still reach the owner**
+/// (SKEIN-1697). Filing fails when the box's drop-box cannot be written; then there is nothing in the
+/// cockpit to approve, and `skein_request_write` would run the same `--request-write` and fail the
+/// same way, so the line must send the agent to `skein_ask_person` — a separate drop-box — and must
+/// not point at a request above that was never written.
+///
+/// The drop-box is made unwritable as a *file* where its directory belongs, which `mkdir -p` refuses
+/// whoever runs it, so this holds as root as well as inside a box.
+#[test]
+fn a_push_whose_ask_could_not_be_filed_says_to_ask_the_owner_with_the_tool_that_still_works() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let Some(git) = real_git() else {
+        return skip("git is not installed, and the shim under test is a wrapper around it");
+    };
+    let b = Box_::new("shim-nofile");
+    let shim = build_git_shim(&b.fleet, &b.fleet.join("boxroot"), &git);
+    fs::create_dir_all(b.queue()).unwrap();
+    fs::write(b.queue().join("web-main"), "not a directory").unwrap();
+
+    let repo = Repo::new(&b, &git, "git@github.com:someone-else/private.git");
+    let out = shim_push(&shim, &b, &repo, true);
+    let said = String::from_utf8_lossy(&out.stderr);
+
+    assert!(
+        b.queued().is_empty() && b.loose().is_empty(),
+        "the drop-box was unwritable, yet something was filed: {said}"
+    );
+    assert!(
+        said.contains("could not file the request from here"),
+        "the agent was not told the ask was never filed: {said}"
+    );
+    assert!(
+        said.contains(
+            "ask the owner for write access to someone-else/private with skein_ask_person"
+        ),
+        "the could-not-file line must name the repo and the tool to ask with: {said}"
+    );
+    assert!(
+        !said.contains("Approve the request above") && !said.contains("whoever runs this fleet"),
+        "the could-not-file line points at a request that does not exist, or at nobody: {said}"
+    );
+    assert!(
+        repo.got_the_push(&git),
+        "the shim swallowed the push — the remote holds {:?}, not {}: {said}",
         repo.received(&git),
         repo.head
     );
