@@ -928,8 +928,8 @@ const BOX_RESTART_REASONS = {
 const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
 
 // What pressing Restart on `box` (an `/api/boxes` row) does, or null for no box. Each answer is
-//   can       whether there is anything running to restart (a stopped box or a failed start has
-//             none; starting one is not a restart);
+//   can       whether there is anything running to restart (a stopped box, a start under way or a
+//             failed one has none; starting a box is not a restart);
 //   whole     the whole box (true) or the agent alone;
 //   ask       whether the page asks before sending;
 //   path      the route under `/api/boxes/<name>/`;  body   what it is sent (null for none);
@@ -939,7 +939,9 @@ const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the ag
 function boxRestartPlan(box, groupOf) {
   if (!box || !box.name) return null;
   const state = box.state || "";
-  const can = state !== "failed" && groupOf(state) !== "stale";
+  // `not-reporting` is a box that is up with an agent gone quiet, which a restart is for, though
+  // the rail's groups file it under `stale`.
+  const can = state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale");
   const name = box.name;
   const label = boxAgentWord(box.agent);
   if (box.cover === "older") {

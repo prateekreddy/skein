@@ -257,5 +257,7 @@ test("a stopped box or a failed start has nothing to restart, and no box has no 
   assert.equal(boxRestartPlan({ name: "a", state: "unknown" }, groupOf).can, false);
   assert.equal(boxRestartPlan({ name: "a", state: "failed" }, groupOf).can, false);
   assert.equal(boxRestartPlan({ name: "a", state: "waiting" }, groupOf).can, true);
+  assert.equal(boxRestartPlan({ name: "a", state: "starting" }, groupOf).can, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "not-reporting" }, groupOf).can, true);
   assert.equal(boxRestartPlan(null, groupOf), null);
 });

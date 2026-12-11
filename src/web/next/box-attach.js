@@ -38,6 +38,9 @@ function renderAttachSaid() {
     el = document.createElement("div");
     el.id = "boxattach";
     el.setAttribute("aria-live", "polite");
+    // The box's view is a column whose body takes the height; this line takes only its own.
+    el.style.flex = "none";
+    el.style.padding = "4px 16px";
     document.getElementById("boxtabs").before(el);
   }
   const said = NX.box ? attachSaid.get(NX.box) : null;
