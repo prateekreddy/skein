@@ -164,7 +164,28 @@ impl Box_ {
         scoped: bool,
         argv: &[&str],
     ) -> (i32, String) {
+        self.ask_from(arg_box, env_box, scoped, None, argv)
+    }
+
+    /// [`Box_::ask`] from a box of a repo that lives only on this machine: `SKEIN_BOX_MASTER`
+    /// names its master copy, as `fleet::session_script` hands it to that box's launcher.
+    fn ask_machine_only(&self, box_name: &str, master: &str, argv: &[&str]) -> (i32, String) {
+        self.ask_from(box_name, None, false, Some(master), argv)
+    }
+
+    fn ask_from(
+        &self,
+        arg_box: &str,
+        env_box: Option<&str>,
+        scoped: bool,
+        master: Option<&str>,
+        argv: &[&str],
+    ) -> (i32, String) {
         let mut cmd = Command::new("bash");
+        match master {
+            Some(m) => cmd.env("SKEIN_BOX_MASTER", m),
+            None => cmd.env_remove("SKEIN_BOX_MASTER"),
+        };
         if scoped {
             cmd.env("SKEIN_GIT_TOKENS", &self.tokens);
         } else {
@@ -557,6 +578,49 @@ fn a_repository_name_that_could_address_something_else_never_reaches_the_queue()
         assert_eq!(code, 3, "{bad:?} was not refused: {out}");
     }
     assert!(b.queued().is_empty(), "{:?}", b.queued());
+}
+
+/// **A box of a repo that lives only on this machine is told, in plain words, that it already
+/// pushes to its own repo** (SKEIN-1674), and files nothing for it; a repository on GitHub it names
+/// as `owner/name` is filed as any box's is.
+///
+/// Its own repo has no GitHub name, so what it names for it is the repo's id or the master copy's
+/// path. The control is the same name from a box with a remote, which is refused as a name.
+/// Planted and watched to fail it: the launcher without its `SKEIN_BOX_MASTER` check (the id reads
+/// "not a repository name"), and the check made to refuse every name (`acme/thing` is not filed).
+#[test]
+fn a_machine_only_box_is_told_it_already_pushes_to_its_own_repo_and_asks_for_others() {
+    if !have("jq") {
+        return skip("jq is not installed");
+    }
+    let b = Box_::new("machineonly");
+    let master = b.fleet.join("home/.skein/repos/notes/master");
+    let master = master.to_string_lossy();
+    for own in ["notes", master.as_ref(), "origin"] {
+        let (code, out) = b.ask_machine_only("notes-main", &master, &[own, "push my work"]);
+        assert_eq!(code, 3, "{own:?} was not refused: {out}");
+        assert!(
+            out.contains("this box's repo lives only on this machine")
+                && out.contains("the box already pushes to it")
+                && out.contains(master.as_ref()),
+            "{own:?} was refused in other words: {out}"
+        );
+    }
+    assert!(b.queued().is_empty(), "{:?}", b.queued());
+
+    let (code, out) = b.ask("web-main", &["notes"]);
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        out.contains("is not a repository name") && !out.contains("only on this machine"),
+        "a box with a remote was told about a master copy: {out}"
+    );
+
+    let (code, out) = b.ask_machine_only("notes-main", &master, &["acme/thing", "a fix"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("pending approval"), "{out}");
+    let filed = b.filed_under("notes-main");
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(filed[0]["repo"], "acme/thing");
 }
 
 /// Build the `git` shim exactly as a box start builds it, and return its path.

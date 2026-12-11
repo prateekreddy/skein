@@ -132,6 +132,16 @@ pub struct Repo {
     /// is a repo with a remote, which is every repo registered before the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub machine_only: bool,
+    /// **Where a machine-only repo's history was copied from**, once, when it was added
+    /// ([`LocalStart::Copy`], SKEIN-1674): the URL as it was given, with any user name or password
+    /// in it left out ([`url_without_userinfo`]). Shown where the repo's details are, the repo page
+    /// and its card, because nothing else says it: the master copy keeps no remote, so nothing in
+    /// it leads back there, and nothing is ever fetched from it again.
+    ///
+    /// A record and not a link. Empty for every other repo, for one started empty or from a folder,
+    /// and for one added back over the master copy it kept, whose first add is not this one's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copied_from: String,
 }
 
 /// **What a registry entry with nothing but an id, a source and a store parses as** — and

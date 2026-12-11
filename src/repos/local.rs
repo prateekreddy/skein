@@ -16,7 +16,8 @@ pub enum LocalStart<'a> {
     /// cannot read the person's own disk. Read once; nothing remembers where it was.
     Folder(&'a Path),
     /// Every branch and tag of this remote as they are now. Copied once: the master copy keeps
-    /// no `origin`, so nothing fetches from the remote again and no box pushes to it.
+    /// no `origin`, so nothing fetches from the remote again and no box pushes to it. Where it
+    /// came from is kept only as a record, [`Repo::copied_from`].
     Copy(&'a str),
 }
 
@@ -192,6 +193,12 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
         id: id.clone(),
         store: store.to_string_lossy().into_owned(),
         machine_only: true,
+        // Recorded only when this add made the master copy: one kept from before was not copied
+        // by this add, and an add over it refuses any start but empty.
+        copied_from: match (start, &kept) {
+            (LocalStart::Copy(from), None) => url_without_userinfo(from.trim()),
+            _ => String::new(),
+        },
         // The same starting state `add_repo_with_token` decides for a repo with a remote, and for
         // its reasons: no queue (there is no GitHub to poll).
         review_queue: false,
@@ -226,6 +233,20 @@ pub fn add_machine_only_repo(id: &str, start: LocalStart) -> Result<MachineOnlyA
     })
     .map_err(undo)?;
     Ok(MachineOnlyAdded { repo, kept })
+}
+
+/// `url` with any `user:password@` before its host left out, for [`Repo::copied_from`]: a URL a
+/// person pasted may carry a token, and the record is shown on every page that shows the repo.
+/// The scp form (`git@github.com:o/n`) has a user and no secret, and is kept as given.
+pub fn url_without_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let end = rest.find('/').unwrap_or(rest.len());
+    match rest[..end].rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url.to_string(),
+    }
 }
 
 /// Why a machine-only repo cannot take this id: some registered repo has it. Unlike a repo with a
@@ -717,11 +738,13 @@ mod tests {
         );
     }
 
-    /// **A one-time copy has the remote's branches and tags, and nothing that leads back to it.**
+    /// **A one-time copy has the remote's branches and tags, and nothing that leads back to it**
+    /// but the record of where it came from (`Repo::copied_from`, SKEIN-1674).
     ///
     /// The remote is a directory here, reached through a URL git rewrites to it, so nothing
     /// leaves the machine. Planted and watched to fail it: `start_as_copy` without its `remote
-    /// remove`. The ref sweep was not broken.
+    /// remove`, and `add_machine_only_repo` recording no `copied_from`. The ref sweep was not
+    /// broken.
     #[test]
     fn a_one_time_copy_keeps_branches_and_tags_and_no_way_back_to_the_remote() {
         let _g = env_lock();
@@ -771,6 +794,14 @@ mod tests {
         );
         assert!(repo.source.is_empty() && repo.machine_only, "{repo:?}");
         assert_eq!(
+            load_repos()
+                .iter()
+                .find(|r| r.id == "copy")
+                .map(|r| r.copied_from.as_str()),
+            Some("https://git.example.test/upstream"),
+            "the registry does not say where the copy came from"
+        );
+        assert_eq!(
             in_bare(&mirror_path("copy"), &["rev-parse", "feature"]),
             in_bare(&master, &["rev-parse", "feature"]),
             "the mirror a box is cloned from lacks a branch of the copy"
@@ -778,6 +809,47 @@ mod tests {
         assert_eq!(
             in_bare(&master, &["symbolic-ref", "HEAD"]),
             "refs/heads/master"
+        );
+    }
+
+    /// **Where a copy came from is recorded without the user name or password a pasted URL may
+    /// carry**, and an empty start records nothing. Planted and watched to fail it:
+    /// `url_without_userinfo` returning its argument, and `copied_from` recorded for every start.
+    #[test]
+    fn where_a_copy_came_from_is_kept_without_its_password() {
+        for (given, kept) in [
+            (
+                "https://someone:skein-test-secret@git.example.test/acme/web.git",
+                "https://git.example.test/acme/web.git",
+            ),
+            (
+                "https://x-access-token@git.example.test/a/b",
+                "https://git.example.test/a/b",
+            ),
+            (
+                "https://github.com/acme/web.git",
+                "https://github.com/acme/web.git",
+            ),
+            ("ssh://git@github.com/acme/web", "ssh://github.com/acme/web"),
+            ("git@github.com:acme/web.git", "git@github.com:acme/web.git"),
+            // An `@` in the path is not userinfo.
+            (
+                "https://git.example.test/a/b@c",
+                "https://git.example.test/a/b@c",
+            ),
+        ] {
+            assert_eq!(url_without_userinfo(given), kept, "{given}");
+        }
+        let _g = env_lock();
+        let (_home, _env) = home();
+        let repo = add_machine_only_repo("notes", LocalStart::Empty)
+            .unwrap()
+            .repo;
+        assert_eq!(repo.copied_from, "", "an empty start says it was copied");
+        let written = fs::read_to_string(crate::config::repos_json()).unwrap();
+        assert!(
+            !written.contains("copied_from"),
+            "an empty record is written: {written}"
         );
     }
 
