@@ -1920,7 +1920,10 @@ fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
         ["web-two"],
         "{granted:?}"
     );
-    let two = b.filed_under("web-two")[0]["id"].as_str().unwrap().to_string();
+    let two = b.filed_under("web-two")[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let told: Vec<String> = fs::read_dir(home.join("boxes/web-two/inbox"))
         .unwrap()
         .flatten()
@@ -1942,7 +1945,10 @@ fn a_pair_grant_answers_the_next_box_of_that_repo_as_it_asks() {
             ("web-two".to_string(), String::new()),
         ]
     );
-    let api = b.filed_under("api-main")[0]["id"].as_str().unwrap().to_string();
+    let api = b.filed_under("api-main")[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(
         !skein::gitgate::decision_path("api-main", &api)
             .unwrap()

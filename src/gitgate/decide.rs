@@ -690,8 +690,11 @@ mod tests {
                 state: "pending".into(),
                 ..Default::default()
             };
-            std::fs::write(dir.join(format!("{id}.json")), serde_json::to_string(&r).unwrap())
-                .unwrap();
+            std::fs::write(
+                dir.join(format!("{id}.json")),
+                serde_json::to_string(&r).unwrap(),
+            )
+            .unwrap();
             r
         };
 
@@ -705,7 +708,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("acme/web", "acme/docs")]
         );
-        let web_main = grants().into_iter().find(|g| g.box_name == "web-main").unwrap();
+        let web_main = grants()
+            .into_iter()
+            .find(|g| g.box_name == "web-main")
+            .unwrap();
         assert_eq!(web_main.expires, "", "a pair's grant has no expiry");
 
         ask("web-two", "20261211-100100-2", "acme/docs");
@@ -721,10 +727,8 @@ mod tests {
             granted[0].1,
             "web-two may push to acme/docs: you allowed every box of acme/web to"
         );
-        let held: Vec<(String, String)> = grants()
-            .into_iter()
-            .map(|g| (g.box_name, g.repo))
-            .collect();
+        let held: Vec<(String, String)> =
+            grants().into_iter().map(|g| (g.box_name, g.repo)).collect();
         assert_eq!(
             held,
             [
@@ -738,7 +742,10 @@ mod tests {
             .map(|(_, m)| m["body"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(told, ["write request 20261211-100100-2, granted"]);
-        assert!(answer_by_pairs("no-such-sandbox").is_empty(), "answered twice");
+        assert!(
+            answer_by_pairs("no-such-sandbox").is_empty(),
+            "answered twice"
+        );
 
         revoke("web-two", "acme/docs").expect("revoked");
         assert!(pair_grants().is_empty(), "the pair outlived a revoke");
@@ -769,8 +776,7 @@ mod tests {
         let why = decide_for_pair("no-such-sandbox", &rendered).expect_err("a pair from nowhere");
         assert!(why.contains("no GitHub repository of its own"), "{why}");
         assert!(pair_grants().is_empty() && grants().is_empty());
-        assert!(decision_path("loose-main", "20261211-100000-1")
-            .is_some_and(|p| !p.exists()));
+        assert!(decision_path("loose-main", "20261211-100000-1").is_some_and(|p| !p.exists()));
     }
 
     fn inbox_messages(home: &std::path::Path) -> Vec<(String, serde_json::Value)> {

@@ -1476,6 +1476,9 @@ mod tests {
         );
         let long = quoted_question(&"é".repeat(QUOTE_MAX + 5));
         assert_eq!(long, format!("\"{}…\"", "é".repeat(QUOTE_MAX)));
-        assert_eq!(quoted_question(&"é".repeat(QUOTE_MAX)), format!("\"{}\"", "é".repeat(QUOTE_MAX)));
+        assert_eq!(
+            quoted_question(&"é".repeat(QUOTE_MAX)),
+            format!("\"{}\"", "é".repeat(QUOTE_MAX))
+        );
     }
 }

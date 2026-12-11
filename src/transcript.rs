@@ -649,7 +649,9 @@ pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Optio
 /// other line: the assistant's, a subagent's, bookkeeping, one with no `promptId` or no time.
 fn turn_of(line: &[u8]) -> Option<(chrono::DateTime<chrono::Utc>, String)> {
     let v = serde_json::from_slice::<serde_json::Value>(line).ok()?;
-    if v.get("type")?.as_str()? != "user" || v.get("isSidechain").and_then(|s| s.as_bool()) == Some(true) {
+    if v.get("type")?.as_str()? != "user"
+        || v.get("isSidechain").and_then(|s| s.as_bool()) == Some(true)
+    {
         return None;
     }
     let turn = v.get("promptId")?.as_str().filter(|p| !p.is_empty())?;
@@ -1544,7 +1546,11 @@ mod tests {
             turn("2026-10-02T09:00:30Z", "p-other", false) + "\n",
         )
         .unwrap();
-        assert_eq!(moved_on_since("web-main", ask), Some(false), "the same turn");
+        assert_eq!(
+            moved_on_since("web-main", ask),
+            Some(false),
+            "the same turn"
+        );
 
         let mut later = asking.clone();
         later.push(user("2026-10-02T09:01:00Z", "something else"));

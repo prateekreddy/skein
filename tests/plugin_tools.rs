@@ -1140,7 +1140,12 @@ fn the_answer_skein_delivers_is_the_one_skein_requests_reads() {
         skein::asks::answer(ask, &skein::asks::Reply::Answer("Keep it".into())).expect("answered");
     }
 
-    let got = b.call_in(&b.at("home/boxes/example"), "example", "skein_requests", json!({}));
+    let got = b.call_in(
+        &b.at("home/boxes/example"),
+        "example",
+        "skein_requests",
+        json!({}),
+    );
     let rows: Vec<(String, String, Value, Value)> = got["requests"]
         .as_array()
         .unwrap_or_else(|| panic!("{got}"))
@@ -1157,8 +1162,18 @@ fn the_answer_skein_delivers_is_the_one_skein_requests_reads() {
     assert_eq!(
         rows,
         vec![
-            ("q-1".into(), "answered".into(), json!("Keep it"), json!(true)),
-            ("q-2".into(), "answered".into(), json!("Keep it"), Value::Null),
+            (
+                "q-1".into(),
+                "answered".into(),
+                json!("Keep it"),
+                json!(true)
+            ),
+            (
+                "q-2".into(),
+                "answered".into(),
+                json!("Keep it"),
+                Value::Null
+            ),
         ],
         "{got}"
     );

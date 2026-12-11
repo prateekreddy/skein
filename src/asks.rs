@@ -372,6 +372,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
 
         let mut forged = ask("web-main", "q-00000001", "2026-09-24T10:00:00Z");
         forged.state = "answered".into();
@@ -431,6 +432,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
 
         let a = ask("web-main", "q-7f3a0000", "2026-09-24T10:00:00Z");
@@ -472,6 +474,7 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         std::fs::create_dir_all(home.join("boxes/web-main/inbox")).unwrap();
 
         let a = ask("web-main", "q-5e110000", "2026-09-24T10:00:00Z");
@@ -545,7 +548,11 @@ mod tests {
         // Asked in turn p-1 at 10:00; turn p-2 began at 10:05.
         std::fs::write(
             slug.join("s.jsonl"),
-            [line("2026-09-24T09:59:00Z", "p-1"), line("2026-09-24T10:05:00Z", "p-2")].join("\n")
+            [
+                line("2026-09-24T09:59:00Z", "p-1"),
+                line("2026-09-24T10:05:00Z", "p-2"),
+            ]
+            .join("\n")
                 + "\n",
         )
         .unwrap();
@@ -553,9 +560,15 @@ mod tests {
         std::fs::create_dir_all(&drop).unwrap();
         let filed = |id: &str, asked: &str| {
             let a = ask("web-main", id, asked);
-            std::fs::write(drop.join(format!("{id}.json")), serde_json::to_string(&a).unwrap())
-                .unwrap();
-            Ask { asked: String::new(), ..a }
+            std::fs::write(
+                drop.join(format!("{id}.json")),
+                serde_json::to_string(&a).unwrap(),
+            )
+            .unwrap();
+            Ask {
+                asked: String::new(),
+                ..a
+            }
         };
         let before = filed("q-00000001", "2026-09-24T10:00:00Z");
         let after = filed("q-00000002", "2026-09-24T10:06:00Z");
@@ -565,7 +578,10 @@ mod tests {
         let on_time = answer(&after, &Reply::Answer("Drop it".into())).expect("answered");
         let gone = answer(&dismissed, &Reply::Dismiss).expect("dismissed");
         assert_eq!((late.late, on_time.late, gone.late), (true, false, false));
-        assert_eq!(late.asked, "2026-09-24T10:00:00Z", "the asked time is the box's file's");
+        assert_eq!(
+            late.asked, "2026-09-24T10:00:00Z",
+            "the asked time is the box's file's"
+        );
 
         let mut bodies: Vec<String> = std::fs::read_dir(&inbox)
             .unwrap()
