@@ -184,8 +184,9 @@ pub(crate) fn origin_as_configured(dir: &Path) -> Option<String> {
 /// up-front (not an error). Two cases warn: a repo with **no `origin` remote** — a box can't push or
 /// open a PR until one exists; and an **SSH `origin`**, which only a repo registered before skein
 /// spoke only HTTPS can still have (SKEIN-1708). A box pushes over HTTPS with the repo's token, and
-/// no box reaches the host's ssh-agent (SKEIN-1643), so `ssh-add` is never the fix: a GitHub one
-/// is fetched and pushed at its https address all the same, and any other cannot be reached at all.
+/// its own agent socket is covered (SKEIN-1643), so `ssh-add` is never the fix: a GitHub one
+/// is fetched and pushed at its https address all the same, and skein neither fetches any other nor
+/// sets up a way for a box to push it.
 /// `None` for an HTTPS origin (the no-setup happy path; a URL clone always lands here).
 pub fn remote_warning(repo: &Repo) -> Option<String> {
     // Where the advice is typed matters, so it names the place a person can actually change: the
@@ -221,8 +222,8 @@ pub fn remote_warning(repo: &Repo) -> Option<String> {
         ),
         None => format!(
             "origin is an SSH address ({url}) on a host that is not GitHub, and skein speaks only \
-             HTTPS to git hosts, so neither skein nor a box can fetch or push it. Add the repo again \
-             by its https:// address:  skein add <https-url> --id {id}"
+             HTTPS to git hosts, so skein does not fetch it and sets up no way for a box to push it. \
+             Add the repo again by its https:// address:  skein add <https-url> --id {id}"
         ),
     })
 }
@@ -520,9 +521,10 @@ mod tests {
     }
 
     /// **What `skein add` and the add dialog say about an SSH origin is what is true since
-    /// SKEIN-1643** (SKEIN-1708): no box reaches the host's ssh-agent, so `ssh-add` is never the
-    /// fix. A GitHub one is fetched and pushed at its https address with the repo's token; any
-    /// other cannot be fetched or pushed at all, and the way out is to add it again by https.
+    /// SKEIN-1643** (SKEIN-1708): a box's own agent socket is covered, so `ssh-add` is never the
+    /// fix. A GitHub one is fetched and pushed at its https address with the repo's token; skein
+    /// neither fetches any other nor sets up a way to push it, and the way out is to add it again
+    /// by https.
     ///
     /// What would make this fail: the old sentence about the forwarded agent coming back, or the
     /// two cases being told the same thing.
@@ -548,7 +550,7 @@ mod tests {
         let said =
             remote_warning(&repo("tools", "ssh://git@gitlab.example.com/acme/tools")).unwrap();
         assert!(
-            said.contains("neither skein nor a box can fetch or push it")
+            said.contains("skein does not fetch it and sets up no way for a box to push it")
                 && said.contains("skein add <https-url> --id tools"),
             "{said}"
         );

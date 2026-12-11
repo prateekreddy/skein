@@ -533,10 +533,10 @@ another warden endpoint for an affordance used twice in a fleet's life.
 sandbox (`docs/delivery.md`, SKEIN-108), and skein once read it for its own mirror git, while the key
 file stayed on the host: the Settings field, the `ssh_key` setting and `$SKEIN_SSH_KEY` went with
 SKEIN-947, leaving a Settings sentence telling the owner to run `ssh-add` on the host. Since
-SKEIN-1643 no box reaches the agent, and since SKEIN-1671 nothing in skein does: it speaks only HTTPS
-to git hosts (`docs/decisions/https-only.md`), the sentence is gone, and a repo registered by an SSH
-address is moved to HTTPS at start. **There is no parity requirement here any more**: nothing an
-owner could do with the agent reaches skein or a box.
+SKEIN-1643 a box's own agent socket is covered and a box pushes over HTTPS, and since SKEIN-1671
+nothing in skein reads the agent: it speaks only HTTPS to git hosts (`docs/decisions/https-only.md`),
+the sentence is gone, and a repo registered by an SSH address is moved to HTTPS at start. **There is
+no parity requirement here any more**: nothing an owner could do with the agent reaches skein.
 
 **Transport reporting.** The first draft listed this as parity *and* deleted the transport. The
 transport goes; the readout goes with it. This is recorded here because §12.2 of the first draft

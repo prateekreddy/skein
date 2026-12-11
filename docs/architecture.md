@@ -1881,8 +1881,9 @@ create`'s doing, from the host into the **sandbox**, so `$SSH_AUTH_SOCK` inside 
 whether skein is beside it or outside it. The launcher's cover above is unaffected — it acts on the
 socket, which is in the same place — and every box gets it (§9.6).
 
-And skein does not use it. It took no key path since SKEIN-947, no box reaches the agent since
-SKEIN-1643, and since SKEIN-1671 skein's own git does not either: skein speaks only HTTPS to git
+And skein does not use it. It took no key path since SKEIN-947, a box's own agent socket is covered
+and a box pushes over HTTPS since SKEIN-1643, and since SKEIN-1671 skein's own git does not use the
+agent either: skein speaks only HTTPS to git
 hosts (`docs/decisions/https-only.md`), so the forward is something the launcher covers, not
 something skein reads.
 

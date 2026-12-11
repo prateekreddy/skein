@@ -1453,7 +1453,7 @@ fn cmd_doctor() -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(", ");
     println!(
-        "\n{DIM}host notes:{RESET}\n  {DIM}· runtimes: {runtimes}; each uses its native resume command and its own tmux session.\n  · jq and tmux are required managed-box dependencies; creation fails if either cannot be installed.\n  · a box reaches GitHub over HTTPS with its repository's identity's token, and none when the\n    repository has no identity. skein speaks only HTTPS to git hosts, so no key and no ssh-agent\n    is used, by skein or by a box.{RESET}"
+        "\n{DIM}host notes:{RESET}\n  {DIM}· runtimes: {runtimes}; each uses its native resume command and its own tmux session.\n  · jq and tmux are required managed-box dependencies; creation fails if either cannot be installed.\n  · a box reaches GitHub over HTTPS with its repository's identity's token, and none when the\n    repository has no identity. skein speaks only HTTPS to git hosts: it uses no key and no\n    ssh-agent, and sets none up for a box.{RESET}"
     );
     Ok(())
 }

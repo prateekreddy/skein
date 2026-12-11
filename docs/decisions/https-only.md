@@ -12,10 +12,12 @@ compatibility is kept beyond moving the boxes and repos that exist today.
 
 **Why.**
 
-- **No box reaches the agent since SKEIN-1643.** Every box runs the launcher's GitHub block, which
-  binds a regular file over the forwarded ssh-agent's socket and rewrites a GitHub SSH remote to
-  HTTPS, so a box already pushed over HTTPS with its repository's token. The only reader of the
-  host's ssh-agent left was skein's own mirror git, outside the boxes: a GitHub repository
+- **A box pushes over HTTPS, and its own agent socket is covered, since SKEIN-1643.** Every box runs the launcher's GitHub block, which
+  binds a regular file over the box's local ssh-agent socket and rewrites a GitHub SSH remote to
+  HTTPS, so a box already pushed over HTTPS with its repository's token. (The sandbox's gateway to
+  the host agent, `SSH_AUTH_SOCK_GATEWAY`, stays reachable from a box by owner decision, SKEIN-929;
+  `docs/threat-model.md` has it, and this decision does not touch it.) The only part of skein that
+  read the host's ssh-agent was its own mirror git, outside the boxes: a GitHub repository
   registered by its SSH address was mirrored with the host's key while the token stored for it
   played no part (the trace on SKEIN-1671).
 - **One credential path.** With SSH gone, the credential that reaches a repository is the one its
@@ -48,8 +50,8 @@ identities; a no-op once nothing is left):
   load a key.
 
 What this does not change: the launcher still covers the sandbox's forwarded ssh-agent socket in
-every box. That cover is box isolation against what `sbx` forwards into the sandbox, not something
-skein uses.
+every box, and the agent's gateway on TCP 3129 is still reachable from a box (SKEIN-929). Both are
+about what `sbx` forwards into the sandbox, not something skein uses.
 
 **Enforced at.**
 
