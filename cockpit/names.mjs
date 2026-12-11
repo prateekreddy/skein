@@ -16,8 +16,8 @@
 // build is the one place that sees every part together. It refuses both.
 //
 // **A deliberate override is listed, not marked.** A part may wrap another part's function on
-// purpose — `src/web/next/fleetset.js` replaces `showSetting` with one that knows its own page and
-// calls the original for the rest. That is written as a top-level assignment to a name another part
+// purpose — `src/web/next/fleetset.js` replaces identities.js's `showSetting` with one that knows its
+// own page and calls the original for the rest. That is written as a top-level assignment to a name another part
 // declared, and it is allowed only when `OVERRIDES` below names the file and the name, with a
 // reason. The list rather than a comment beside the assignment, because the list is in the one file
 // a reviewer of the build reads, an override is a claim about two files and not one, and an entry
@@ -42,7 +42,7 @@ export const OVERRIDES = [
   [
     "src/web/next/fleetset.js",
     "showSetting",
-    "adds the Fleet settings page and calls box-settings.js's showSetting for every other page",
+    "adds the Fleet settings page and calls identities.js's showSetting for every other page",
   ],
   [
     "src/web/next/fleetset.js",
@@ -311,11 +311,18 @@ const LEXICAL = new Set(["const", "let", "class"]);
 // `[{ file, text }]`, as a list of messages; empty when there is none. `overrides` is the allow
 // list, `[file, name, why]` — every entry of it that applies to these parts must be used, or that
 // is a clash too.
+//
+// Declarations are compared in order, the later one being the one that wins. Assignments are
+// compared against a declaration anywhere in the page, before or after: the page's parts are one
+// script, so a `function` in a part included after the wrap is hoisted to the top of that script and
+// the wrap still replaces it — fleetset.js wraps identities.js's `showSetting` from above it.
 export function clashes(parts, overrides = OVERRIDES) {
   const problems = [];
   const first = new Map(); // name -> the first declaration of it: { file, kind, line }
+  const assignments = []; // { file, name, line }
   const allowed = new Set(overrides.map(([file, name]) => `${file}\0${name}`));
   const used = new Set();
+  const at = (file, kind, name, line) => `${file}:${line} (\`${kind === "assign" ? `${name} = …` : `${kind} ${name}`}\`)`;
   for (const { file, text } of parts) {
     let names;
     try {
@@ -325,31 +332,17 @@ export function clashes(parts, overrides = OVERRIDES) {
       continue;
     }
     for (const site of names) {
-      const earlier = first.get(site.name);
-      const where = `${file}:${site.line} (\`${site.kind === "assign" ? `${site.name} = …` : `${site.kind} ${site.name}`}\`)`;
       if (site.kind === "assign") {
-        // An assignment in the file that declared the name is that file's own business; one in
-        // another file is a wrap of that file's binding, and must be listed.
-        if (!earlier || earlier.file === file) continue;
-        const key = `${file}\0${site.name}`;
-        const from = `${earlier.file}:${earlier.line} (\`${earlier.kind} ${site.name}\`)`;
-        if (earlier.kind === "const" || earlier.kind === "class") {
-          problems.push(`\`${site.name}\` is assigned at ${where}, and it is a ${earlier.kind} at ${from}: that assignment throws a TypeError`);
-        } else if (allowed.has(key)) {
-          used.add(key);
-        } else {
-          problems.push(
-            `\`${site.name}\` is replaced at ${where}, and it is declared at ${from}. If that is a ` +
-              `deliberate wrap, list it in OVERRIDES in cockpit/names.mjs with the reason; if not, rename one`
-          );
-        }
+        assignments.push({ file, name: site.name, line: site.line });
         continue;
       }
+      const earlier = first.get(site.name);
       if (!earlier) {
         first.set(site.name, { file, kind: site.kind, line: site.line });
         continue;
       }
-      const from = `${earlier.file}:${earlier.line} (\`${earlier.kind} ${site.name}\`)`;
+      const where = at(file, site.kind, site.name, site.line);
+      const from = at(earlier.file, earlier.kind, site.name, earlier.line);
       if (LEXICAL.has(site.kind) || LEXICAL.has(earlier.kind)) {
         problems.push(
           `\`${site.name}\` is declared at ${from} and again at ${where}. One of them is a ` +
@@ -367,6 +360,25 @@ export function clashes(parts, overrides = OVERRIDES) {
         `\`${site.name}\` is declared at ${from} and again at ${where}. The browser raises nothing: ` +
           `the later one silently replaces the earlier for every caller, including the ones written for ` +
           `the earlier. Rename one`
+      );
+    }
+  }
+  for (const { file, name, line } of assignments) {
+    const declared = first.get(name);
+    // An assignment in the file that declared the name is that file's own business, and one to a
+    // name no part declares is an implicit global nothing else claims.
+    if (!declared || declared.file === file) continue;
+    const where = at(file, "assign", name, line);
+    const from = at(declared.file, declared.kind, name, declared.line);
+    const key = `${file}\0${name}`;
+    if (declared.kind === "const" || declared.kind === "class") {
+      problems.push(`\`${name}\` is assigned at ${where}, and it is a ${declared.kind} at ${from}: that assignment throws a TypeError`);
+    } else if (allowed.has(key)) {
+      used.add(key);
+    } else {
+      problems.push(
+        `\`${name}\` is replaced at ${where}, and it is declared at ${from}. If that is a ` +
+          `deliberate wrap, list it in OVERRIDES in cockpit/names.mjs with the reason; if not, rename one`
       );
     }
   }

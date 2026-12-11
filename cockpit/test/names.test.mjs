@@ -88,18 +88,21 @@ test("a part declaring what a bundled module exports is refused, and a const cla
 
 // Fails on: a wrap passing unlisted, a listed wrap being refused, or a stale entry being kept.
 test("a wrap of another part's function passes only when OVERRIDES lists it, and a stale entry fails", () => {
-  const base = { file: "src/web/next/box-settings.js", text: "function showSetting(which) {}\n" };
+  // The wrap comes first, as fleetset.js does before identities.js: the parts are one script, so the
+  // later `function` is hoisted above the wrap and the wrap replaces it all the same.
   const wrap = { file: "src/web/next/fleetset.js", text: "const base = showSetting;\nshowSetting = function (w) { base(w); };\n" };
-  const unlisted = clashes([base, wrap], []);
+  const base = { file: "src/web/next/identities.js", text: "function showSetting(which) {}\n" };
+  const unlisted = clashes([wrap, base], []);
   assert.equal(unlisted.length, 1, unlisted.join("\n"));
   assert.match(unlisted[0], /`showSetting` is replaced at src\/web\/next\/fleetset\.js:2/);
   assert.match(unlisted[0], /OVERRIDES/);
 
   const entry = ["src/web/next/fleetset.js", "showSetting", "adds a page"];
-  assert.deepEqual(clashes([base, wrap], [entry]), []);
+  assert.deepEqual(clashes([wrap, base], [entry]), []);
+  assert.deepEqual(clashes([base, wrap], [entry]), [], "and in the other order");
 
   // The wrap removed, the entry left behind.
-  const stale = clashes([base, { file: wrap.file, text: "const other = 1;\n" }], [entry]);
+  const stale = clashes([{ file: wrap.file, text: "const other = 1;\n" }, base], [entry]);
   assert.equal(stale.length, 1, stale.join("\n"));
   assert.match(stale[0], /Remove the entry/);
 
