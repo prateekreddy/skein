@@ -5,7 +5,10 @@ against master `53e4d198`, 2026-12-11. A claim marked **[U]** is unverified and 
 item that rests on it. Every citation into `src/web/app/` dies with the swap; the swap item deletes
 this file or rewrites its inventory against the sha above.
 
-## Open questions for the owner
+## The owner's answers
+
+On 2026-12-11 the owner took all eight recommendations (question q-4371f1d7). Each question below
+now reads as decided, as recommended.
 
 1. **Desktop notifications.** Area B keeps them; I3 says "ignored for now, the owner reads the
    Inbox". `/next` has the tab count only. Recommended: drop at the swap, add with Telegram later.
