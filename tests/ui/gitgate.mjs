@@ -22,18 +22,17 @@
 //
 // **What a grant sends is /next's Inbox now** (SKEIN-1634): `inboxAnswers` and `inboxRecord` in
 // `cockpit/src/inbox.mjs`, imported here rather than lifted, for a request whose record was never
-// read, two boxes filing one id, and what each grant and the denial carry. **Everything else here
+// read, two boxes filing one id, and what each grant and the denial carry — and, with
+// `inboxWriteBlocked`, a request nothing can mint a token for (SKEIN-1706). **Everything else here
 // is still the current cockpit's, because /next's Inbox has no counterpart for it**: the toast a
 // press before a render gives; the hours field and the keep box, and what an unusable number in
-// them means (the Inbox offers fixed choices); a request nothing can mint a token for, drawn with
-// its Grant off (the Inbox offers every grant whatever `blocked` says, SKEIN-1706); the
-// announcement and its badge; the card's escaping (drawn by the page); and items 3 to 5 above,
-// which are Settings, not the Inbox. Revoking is on /next's identities page, whose suite
+// them means (the Inbox offers fixed choices); the announcement and its badge; the card's escaping
+// (drawn by the page); and items 3 to 5 above, which are Settings, not the Inbox. Revoking is on /next's identities page, whose suite
 // (`next-identities.mjs`) checks the slash is encoded; the check here stays with the old panel.
 //
 //   node tests/ui/gitgate.mjs
 import { grab, harness, page, pure } from "./lift.mjs";
-import { inboxAnswers, inboxItems, inboxRecord } from "../../cockpit/src/inbox.mjs";
+import { inboxAnswers, inboxItems, inboxRecord, inboxWriteBlocked } from "../../cockpit/src/inbox.mjs";
 
 const source = [
   // `gitqShown` is lifted with the function that owns it. It is module state — what each pending
@@ -206,14 +205,6 @@ check("and says why, rather than failing quietly", T.notes()[0], "toast:that req
 }
 
 // --- what the hours field and the keep box carry, on the current cockpit's card ----------------
-// Pressed through a rendered button's own `onclick`, read out of the card, rather than by calling
-// `decideGitq` with a key this suite spelled.
-const press = (html, label) => {
-  const m = html.match(new RegExp(`onclick="decideGitq\\(([^"]*)\\)">${label}<`));
-  if (!m) return "no button";
-  const args = m[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
-  return new Function("T", `return T.decideGitq(${args})`)(T);
-};
 T.reset();
 T.gitqCard(ask("r1"));
 T.setHours("2");
@@ -291,23 +282,26 @@ check("and the reason, which is the whole basis for deciding", card.includes("fi
 const decided = T.gitqCard(ask("a", { state: "granted" }));
 check("a granted request has no Grant button left", decided.includes("Grant write"), false);
 
-// --- a request nothing can mint a token for says so, by a Grant that is off ----------------------
-// The sentence is the host's (`gitgate::list`, `blocked`); the card prints it and turns Grant off,
-// because pressing can only be refused. Deny is still a control.
+// --- a request nothing can mint a token for says so, and offers no grant, on /next's Inbox --------
+// The sentence is the host's (`gitgate::list`, `blocked`, and `refusal` in parts); the Inbox shows
+// it and offers Deny alone, because a grant can only be refused (SKEIN-1706). It replaces the
+// current cockpit's check of a Grant drawn disabled; the browser half is in `next-inbox.mjs`.
 //
-// Fails on: the sentence not drawn; Grant drawn enabled beside it; Deny lost or disabled with it;
-// Grant disabled on a request that carries no reason.
+// Fails on: a grant offered beside the sentence; Deny lost with them, or sent as anything but a
+// denial; the sentence not given; grants withheld from a request that carries no reason.
 {
-  const why = "No write token can be made for acme/thing: no GitHub App is set up, and no stored token covers it. Store a token for acme/thing under Settings → GitHub & keys → Write tokens, then grant this.";
-  const esc = t => t.replace(/&/g, "&amp;"); // the only character of these the card escapes
-  T.reset();
-  const off = T.gitqCard(ask("a", { blocked: why }));
-  check("a request that cannot be granted yet shows why", off.includes(esc(why)), true);
-  check("and its Grant is disabled", /\)" disabled[^>]*>Grant write</.test(off), true);
-  check("while Deny can still be pressed", press(off, "Deny"), undefined);
-  check("and denies", T.sent()[0] && T.sent()[0].body.approve, false);
-  check("an ordinary request's Grant is not disabled", /disabled[^>]*>Grant write</.test(T.gitqCard(ask("b"))), false);
+  const why = "No write token can be made for acme/thing: no GitHub App is set up, and no stored token covers it.";
+  const row = { source: "git-write", need: "you", name: "web-main", id: "a", headline: "acme/thing", state: "waiting" };
+  const item = inboxItems([row])[0];
+  const blocked = ask("a", { blocked: `${why} Store a token for acme/thing under Settings → GitHub & keys → Write tokens, then grant this.`,
+    refusal: { by: "credential", says: why } });
+  const offered = inboxAnswers(item, blocked).choices;
+  check("a request that cannot be granted yet offers only Deny", offered.map(c => c.label), ["Deny"]);
+  check("which denies", offered[0].send.body.approve, false);
+  check("and shows why", inboxWriteBlocked(item, blocked).says, why);
+  check("an ordinary request is offered its grants", inboxAnswers(item, ask("a")).choices.length, 5);
 
+  const esc = t => t.replace(/&/g, "&amp;"); // the only character of these the row escapes
   const waiting = { status: "no_token", label: "no token", says: "", can_revoke: true };
   const g = { box: "web-main", repo: "acme/thing", granted: "", expires: "", access: waiting };
   const late = "Granted, but no token can be made for acme/thing: no GitHub App is set up, and no stored token covers it. Store a token for acme/thing under Settings → GitHub & keys → Write tokens.";

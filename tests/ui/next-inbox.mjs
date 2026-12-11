@@ -453,6 +453,74 @@ await check("the accepted rule ask is listed under Answered today, with the rule
   if (!t.includes(BOX) || !t.includes("a standing rule changed to: branch from <b>master</b>")) throw new Error(`today: ${t}`);
 });
 
+console.log("\nwrite access nothing can serve");
+// SKEIN-1706. `alpha` lives only on this machine (`source` is a path), so the REAL server refuses
+// any write access for its box by identity (`gitgate::grant_identity`: "belongs to no GitHub
+// repository") and says so on the request (`blocked`, and `refusal` in parts). The request is the
+// box's file, read by the real server; only the queue row is the browser's, as above.
+const STUCK = "20261211-090000-1";
+const stuckDir = path.join(fleet, ".skein", "gitgate", "requests", BOX);
+fs.mkdirSync(stuckDir, { recursive: true });
+fs.writeFileSync(path.join(stuckDir, `${STUCK}.json`), JSON.stringify({
+  id: STUCK, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending",
+}));
+const writeRow = id => ({ source: "git-write", need: "you", repo: "alpha", name: BOX, id, headline: "acme/alpha-docs",
+  state: "waiting", waiting_secs: 30, url: "", asked: ASKED });
+fakeQueue = [writeRow(STUCK)];
+await page.evaluate(() => loadQueue());
+// What would make this fail: a grant offered beside the reason (the route can only refuse it);
+// the host's reason not shown; "add a token" offered for a refusal no token changes; Deny lost.
+await check("a machine-only box's write request says why it cannot be granted, and offers only Deny", async () => {
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["acme/alpha-docs"])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  await page.locator("#inboxlist .qrow").first().click();
+  const why = detail.locator(".idblocked");
+  if (!(await until(async () => (await why.count()) === 1))) throw new Error(`detail: ${await detail.innerText()}`);
+  const said = await why.innerText();
+  if (!said.includes("alpha-main belongs to no GitHub repository")) throw new Error(`says: ${said}`);
+  if (!said.includes("denying it is the only answer")) throw new Error(`no next step: ${said}`);
+  if (await detail.locator("[data-setting-open]").count()) throw new Error("it offers a page whose token would not change this");
+  const labels = (await detail.locator(".opt .ot").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  if (JSON.stringify(labels) !== JSON.stringify(["1 Deny"])) throw new Error(`answers: ${JSON.stringify(labels)}`);
+});
+// What would make this fail: Deny not sent, or refused, while the grants are withheld.
+await check("and Deny is recorded by the server", async () => {
+  const sent = page.waitForResponse(r => r.url().includes(`/api/fleet/git-grants/${STUCK}`) && r.request().method() === "POST");
+  await detail.locator(".opt", { hasText: "Deny" }).click();
+  const r = await sent;
+  const body = JSON.parse(r.request().postData() || "null");
+  if (r.status() !== 200 || body.approve !== false) throw new Error(`HTTP ${r.status()}, sent ${JSON.stringify(body)}`);
+  const decided = path.join(home, "gitgate", BOX, `${STUCK}.json`);
+  if (!(await until(() => fs.existsSync(decided)))) throw new Error("no decision recorded");
+  if (JSON.parse(fs.readFileSync(decided, "utf8")).state !== "denied") throw new Error(fs.readFileSync(decided, "utf8"));
+});
+
+// A token missing is the other refusal, and storing one fixes it, so the item links to where one is
+// added. A repository with an identity and no token is what that takes, which this fixture has
+// none of, so the record is the browser's, spelled as `gitgate::list` writes it.
+const NO_TOKEN = "20261211-090000-2";
+const noTokenSays = "No write token can be made for acme/alpha-docs: Personal has no token ticked for it, and no GitHub App.";
+const noTokenGrants = route => route.fulfill({ status: 200, contentType: "application/json",
+  body: JSON.stringify({ requests: [{ id: NO_TOKEN, box: BOX, repo: "acme/alpha-docs", reason: "publish the API notes", asked: ASKED, state: "pending",
+    blocked: `${noTokenSays} Store a token for acme/alpha-docs under Settings → GitHub & keys → Write tokens, then grant this.`,
+    refusal: { by: "credential", says: noTokenSays } }] }) });
+await page.route("**/api/fleet/git-grants", noTokenGrants);
+fakeQueue = [writeRow(NO_TOKEN)];
+await page.evaluate(() => loadQueue());
+// What would make this fail: the link not drawn for a missing token, the old page's Settings path
+// shown instead of this page's step, or the link not opening GitHub identities.
+await check("a write request with no token to serve it links to GitHub identities, where one is added", async () => {
+  const why = detail.locator(".idblocked");
+  if (!(await until(async () => (await why.innerText().catch(() => "")).includes(noTokenSays)))) throw new Error(`detail: ${await detail.innerText()}`);
+  const said = await why.innerText();
+  if (said.includes("GitHub & keys")) throw new Error(`the old page's path: ${said}`);
+  if (!said.includes("Add a token that covers acme/alpha-docs")) throw new Error(`no next step: ${said}`);
+  if (await detail.locator(".opt").count() !== 1) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
+  await why.locator("[data-setting-open]").click();
+  if (!(await until(async () => page.locator("#identities").isVisible()))) throw new Error("GitHub identities is not on screen");
+});
+await page.unroute("**/api/fleet/git-grants", noTokenGrants);
+await page.evaluate(() => go("inbox"));
+
 console.log("\nwrite access for a pair of repos");
 // SKEIN-1634. A write request needs a repository with an identity and a token to be granted, which
 // this fixture has none of, so its row and `/api/fleet/git-grants` are faked as the prompts are;

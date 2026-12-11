@@ -1186,6 +1186,13 @@ function renderInboxDetail(item) {
   let body = `<h2 class="idask">${esc(item.text)}</h2>`;
   if (item.why) body += `<div class="idwhy"><span class="lab">Its reason, in its own words</span><span>${esc(item.why)}</span></div>`;
   if (item.fix) body += `<div class="idwhy"><span class="lab">What clears it</span><span>${esc(item.fix)}</span></div>`;
+  const cannot = inboxWriteBlocked(item, record);
+  if (cannot) {
+    body += `<div class="idwhy idblocked"><span class="lab">Why it cannot be granted yet</span><span>${esc(cannot.says)}</span>`
+      + (cannot.step ? `<span>${esc(cannot.step)}</span>` : "")
+      + (cannot.setting ? `<span><button type="button" class="btn" data-setting-open="${esc(cannot.setting)}">Open GitHub identities</button></span>` : "")
+      + `</div>`;
+  }
   const perm = inboxPermission(item);
   if (perm) {
     body += `<div class="idwhy idperm"><span class="lab">${esc(perm.tool)}${perm.agent ? ` · asked by its subagent ${esc(perm.agent)}` : ""}</span>`
@@ -1342,6 +1349,8 @@ ibDetail.addEventListener("click", e => {
   const item = ibSelected(ibItems());
   const t = e.target;
   if (t.closest("[data-close]")) { IB.open = false; renderInbox(); return; }
+  const setting = t.closest("[data-setting-open]");
+  if (setting) { NX.setting = setting.dataset.settingOpen; go("settings"); return; }
   const box = t.closest("[data-open]");
   if (box) { openBox(box.dataset.open); return; }
   const c = t.closest("[data-choice]");

@@ -1444,23 +1444,23 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:369"]
+["src/gitgate/mint.rs:386"]
 line = "return Err(\"no GitHub App configured: Settings → GitHub & keys → GitHub App ID\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:378"]
+["src/gitgate/mint.rs:395"]
 line = "\"the GitHub App ID must be the numeric id, not {id:?} — Settings → GitHub & keys → GitHub App ID\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:382"]
+["src/gitgate/mint.rs:399"]
 line = "return Err(format!(\"the GitHub App key is not at {key}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:421"]
+["src/gitgate/mint.rs:438"]
 line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:690"]
+["src/gitgate/mint.rs:707"]
 line = "true => std::fs::remove_dir_all(&path), // `read/`, one token per installation owner"
 cited_by = ["docs/recovery-survey.md"]
 
