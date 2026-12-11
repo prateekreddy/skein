@@ -204,19 +204,6 @@ mod tests {
         );
     }
 
-    fn rows_of_disk() -> Vec<crate::queue::Row> {
-        let mut disk = decision_row(
-            crate::queue::Source::Disk,
-            "web-main",
-            "asks for 20 GB disk (now 10 GB, using 12.6 GB)",
-        );
-        disk.disk = Some(crate::queue::DiskRef {
-            id: "d-0000aaaa".into(),
-            mb: 20480,
-        });
-        vec![disk]
-    }
-
     /// **There is no rebuild button, and no condition under which one appears** (SKEIN-467).
     ///
     /// It used to be a gate: `api_health` merged a `deployment` object onto the health report and
