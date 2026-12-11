@@ -9,12 +9,12 @@
 // became the only cockpit, every pointer into the old page's panes named a place that was gone.
 //
 // The rule, read out of the markup rather than kept here: the words after "Settings → " (or
-// "Settings, under ") start with the name of one of /next's Settings pages, each a `setbody`
-// named by its aria-label, whether written into src/web/next/shell.html or added by the page part
-// that draws it (src/web/next/fleetset.js adds Fleet that way). A further "→ X" whose X starts with
-// a capital is the name of a place too, and has to be something that page draws: a heading, a
-// label, a field or a button, read out of its page part (src/web/next/<id>.js) and its module
-// (cockpit/src/<id>.mjs). A lower-case one is an instruction ("→ add a GitHub App…") and is not a
+// "Settings, under ") start with the label of one of /next's Settings pages, each a row of
+// `SETTING_PAGES` in src/web/next/settings.js. A further "→ X" whose X starts with a capital is the
+// name of a place too, and has to be something that page draws: a heading, a label, a field or a
+// button, read out of its page part (src/web/next/<id>.js) and its module (cockpit/src/<id>.mjs),
+// the id being its body's, or its key's where no part is named after its body (keys.js draws the
+// body `keysheet`). A lower-case one is an instruction ("→ add a GitHub App…") and is not a
 // place.
 //
 // Only what a person reads is checked: comments are skipped, since they are written for the next
@@ -55,19 +55,18 @@ function drawn(id) {
   return [...out].filter(Boolean);
 }
 
-// /next's Settings pages, by the name a pointer uses, each with what it draws.
+// /next's Settings pages, by the name a pointer uses, each with what it draws. The list itself,
+// evaluated: its `show` functions name parts that are not loaded here, and are never called.
 function pages() {
+  const src = read("src/web/next/settings.js");
+  const start = src.indexOf("const SETTING_PAGES = [");
+  const end = src.indexOf("\n];\n", start);
+  assert.ok(start >= 0 && end > start, "src/web/next/settings.js has no SETTING_PAGES list");
+  const list = new Function(`${src.slice(start, end + 3)} return SETTING_PAGES;`)();
   const found = new Map();
-  const shell = read("src/web/next/shell.html").replace(/<!--[\s\S]*?-->/g, "");
-  for (const m of shell.matchAll(/<div class="setbody" id="([a-z]+)" aria-label="([^"]+)"/g))
-    found.set(m[2], drawn(m[1]));
-  // A page part that adds its own page: it makes a `setbody`, gives it an id and names it.
-  for (const name of readdirSync(join(ROOT, "src/web/next"))) {
-    if (!name.endsWith(".js")) continue;
-    const body = read(`src/web/next/${name}`);
-    if (!/className = "setbody"/.test(body)) continue;
-    const label = body.match(/setAttribute\("aria-label", "([^"]+)"\)/);
-    if (label) found.set(label[1], drawn(name.replace(/\.js$/, "")));
+  for (const p of list) {
+    const part = existsSync(join(ROOT, `src/web/next/${p.body}.js`)) ? p.body : p.key;
+    found.set(p.label, drawn(part));
   }
   return found;
 }

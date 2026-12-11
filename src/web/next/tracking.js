@@ -14,22 +14,12 @@
 // A token is typed into a password field and read from it when the request is made. It is never
 // put in `TRK`, in the page's HTML, or in anything said back.
 //
-// Its place in Settings (the nav button and its body) is made here, beside the others, so the
-// shell names this file once and nothing else.
+// Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
+// its body and calls `showTracking` when it is chosen. Its own styles are added here.
 const TRK = { status: null, error: "", adding: false, making: false, ask: null, said: {}, busy: "" };
 let trkTicket = 0;
-const trkEl = (() => {
-  const nav = document.querySelector(".setnav");
-  const page = document.querySelector(".setpage");
-  if (!nav || !page) return null;
-  const b = document.createElement("button");
-  b.type = "button"; b.className = "navi"; b.dataset.setting = "tracking";
-  b.innerHTML = `<span class="t">Work tracking</span>`;
-  nav.insertBefore(b, nav.querySelector(".note"));
-  const el = document.createElement("div");
-  el.className = "setbody"; el.id = "tracking"; el.hidden = true;
-  el.setAttribute("aria-label", "Work tracking");
-  page.appendChild(el);
+const trkEl = document.getElementById("tracking");
+(() => {
   const style = document.createElement("style");
   style.textContent = `
   #tracking input[type=text], #tracking input[type=password] { height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px;
@@ -38,7 +28,6 @@ const trkEl = (() => {
   #tracking .idcred { border-top:0; border-bottom:1px solid var(--line); }
   #tracking .trkfoot { padding:10px 16px; }`;
   document.head.appendChild(style);
-  return el;
 })();
 
 function showTracking() { drawTracking(); loadTracking(); }

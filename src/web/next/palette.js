@@ -33,10 +33,9 @@ function palCommands() {
     { sec: "Places", label: "Inbox", meta: NX.queue.length ? `${NX.queue.length} need you` : "", run: () => go("inbox") },
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
     { sec: "Places", label: "Settings", run: () => go("settings") },
-    { sec: "Places", label: "Cost", meta: "Settings", run: () => { NX.setting = "cost"; go("settings"); } },
-    { sec: "Places", label: "GitHub identities", meta: "Settings", run: () => { NX.setting = "identities"; go("settings"); } },
-    { sec: "Places", label: "Update skein", meta: "Settings", run: () => { NX.setting = "update"; go("settings"); } },
-    { sec: "Places", label: "Work tracking", meta: "Settings", run: () => { NX.setting = "tracking"; go("settings"); } },
+    ...SETTING_PAGES.map(p => ({
+      sec: "Places", label: p.find || p.label, meta: p.hint || "Settings", run: () => { NX.setting = p.key; go("settings"); },
+    })),
   ];
   const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
     sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),
@@ -47,7 +46,6 @@ function palCommands() {
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
     { sec: "Actions", label: "New box…", meta: glyph("⌘N"), run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
-    { sec: "Actions", label: "Keyboard shortcuts", meta: "?", run: () => openKeySheet() },
   ];
   acts.push(...mailboxCommands());
   if (NX.place === "box" && NX.box) {

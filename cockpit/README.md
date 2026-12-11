@@ -30,7 +30,7 @@ in one global scope, so a second `function x` silently replaces the first and a 
 blanks the page. Before writing or checking anything, the build reads each script's top-level
 names (`names.mjs`: a tokenizer that knows strings, comments, templates and regexes, so nothing
 inside a body counts) and refuses a clash between two parts, a part and a bundled module, or within
-one file. A part that wraps another's function on purpose — `fleetset.js` wrapping `showSetting` —
+one file. A part that wraps another's function on purpose
 is listed in `OVERRIDES` in `names.mjs` with its reason, and an entry nothing matches is refused.
 
 ```

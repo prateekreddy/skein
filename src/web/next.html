@@ -848,13 +848,7 @@
       <section class="place" id="place-memories" aria-label="Memories"><div class="rpwrap" id="mempage"></div></section>
       <section class="place" id="place-settings" aria-label="Settings">
         <div class="setpage">
-          <nav class="setnav" aria-label="Settings"><span class="lab">Settings</span>
-            <button type="button" class="navi on" data-setting="cost" aria-current="page"><span class="t">Cost</span></button>
-            <button type="button" class="navi" data-setting="identities"><span class="t">GitHub identities</span></button>
-            <button type="button" class="navi" data-setting="update"><span class="t">Update</span></button></nav>
-          <div class="setbody" id="cost" aria-label="Cost"></div>
-          <div class="setbody" id="identities" aria-label="GitHub identities" hidden></div>
-          <div class="setbody" id="update" aria-label="Update" hidden></div>
+          <nav class="setnav" aria-label="Settings"><span class="lab">Settings</span></nav>
         </div>
       </section>
       <section class="place" id="place-box" aria-label="Box">
@@ -914,7 +908,7 @@ const NX = {
   limits: null,       // /api/fleet/claude-limits
   place: "inbox",     // inbox | fleet | settings | box | setup (firstrun.js)
   box: null,          // the box on screen when place is "box"
-  setting: "cost",    // which of Settings' pages: cost | identities | update | tracking (identities.js)
+  setting: "cost",    // which of Settings' pages: a key of SETTING_PAGES (settings.js)
   repo: "",           // the repo on screen when place is "repo" (repo.js)
   repoSlugs: [],      // every registered repo's GitHub slug, for the add dialog's "Already added"
   tabs: [],           // box names open in a tab, in strip order
@@ -942,7 +936,7 @@ function loadView() {
     if (Array.isArray(v.tabs)) NX.tabs = v.tabs.filter(t => typeof t === "string");
     if (["inbox", "fleet", "settings", "box", "repo", "memories", "setup"].includes(v.place)) NX.place = v.place;
     if (typeof v.repo === "string") NX.repo = v.repo;
-    if (["identities", "update", "tracking"].includes(v.setting)) NX.setting = v.setting;
+    if (settingPage(v.setting)) NX.setting = v.setting;
     if (typeof v.box === "string") NX.box = v.box;
     if (v.folds && typeof v.folds === "object") NX.folds = v.folds;
   } catch { /* a convenience */ }
@@ -960,6 +954,69 @@ function go(place, box) {
   if (place === "setup") openFirstRun();
   renderTabs();
   renderRail();
+  saveView();
+}
+// ---------- Settings' pages, declared once (SKEIN-1754) ----------
+//
+// Every page under Settings is one row here: its key (what `NX.setting` holds and a reload brings
+// back), its label in the nav, the id of its body, and how it draws once it is on screen. The nav's
+// buttons and the bodies are made from this list, `showSetting` dispatches on it, `loadView`
+// (state.js) brings back only a key it names, and the palette (palette.js) offers one Places row
+// per page. A new page is one row here and its part's include line in shell.html; nothing else
+// names it.
+//
+// `show` runs only while Settings is on screen, after the page's body is unhidden, so a page may
+// read its body's `hidden` to know it is the one showing. The functions it calls are declared by
+// the page's own part, later in the one script; they are looked up when `show` runs, not here.
+// `find` is what the palette calls the page where its nav label alone would read as something else
+// (Fleet is also a place), and `hint` replaces the palette's "Settings" beside it.
+//
+// This part's include line comes right after state.js's: the bodies have to exist before the parts
+// that look them up by id (cost.js, identities.js, update.js, fleetset.js, tracking.js, keys.js).
+const SETTING_PAGES = [
+  { key: "cost", label: "Cost", body: "cost", show: () => renderCost() },
+  { key: "identities", label: "GitHub identities", body: "identities", show: () => { drawIds(); loadIds(); } },
+  { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
+  { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
+  { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
+  { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },
+];
+const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
+
+// The nav's buttons and the pages' bodies, in the list's order; the first is the one shown until
+// another is chosen.
+(() => {
+  const page = document.querySelector(".setpage");
+  const nav = page && page.querySelector(".setnav");
+  if (!page || !nav) return;
+  SETTING_PAGES.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "navi"; b.dataset.setting = p.key;
+    b.innerHTML = `<span class="t">${esc(p.label)}</span>`;
+    nav.appendChild(b);
+    const body = document.createElement("div");
+    body.className = "setbody"; body.id = p.body; body.hidden = i > 0;
+    body.setAttribute("aria-label", p.label);
+    page.appendChild(body);
+  });
+  nav.addEventListener("click", e => {
+    const b = e.target.closest("[data-setting]");
+    if (b) showSetting(b.dataset.setting);
+  });
+})();
+
+// Which of Settings' pages is on screen. `go("settings")` comes here; a key the list does not
+// name shows its first page.
+function showSetting(which) {
+  if (which) NX.setting = which;
+  const on = settingPage(NX.setting) || SETTING_PAGES[0];
+  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
+    b.classList.toggle("on", b.dataset.setting === on.key);
+    if (b.dataset.setting === on.key) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on.body;
+  if (NX.place !== "settings") return;
+  on.show();
   saveView();
 }
 // ---------- Notices (SKEIN-1651) ----------
@@ -1983,11 +2040,8 @@ coEl.addEventListener("click", e => {
 // Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
 // (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
 //
-// **It places itself.** Its nav button and its page are added here rather than written into
-// shell.html, and `showSetting` and `loadView` are wrapped so "fleet" is a Settings page that a
-// reload comes back to: one include line is this page part's whole footprint in the shell. Every
-// part of the page is one classic script, so `showSetting` here is the binding `go` and the nav's
-// click handler call, and the wrap holds wherever this file's include line sits.
+// Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
+// its body and calls `drawFleetSet` and `loadFleetSet` when it is chosen.
 const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
@@ -1997,47 +2051,7 @@ const FS = {
   applying: false,
 };
 let fsTicket = 0;
-const fsEl = (() => {
-  const page = document.querySelector(".setpage");
-  const nav = page && page.querySelector(".setnav");
-  if (!page || !nav) return null;
-  const b = document.createElement("button");
-  b.type = "button"; b.className = "navi"; b.dataset.setting = "fleet";
-  b.innerHTML = `<span class="t">Fleet</span>`;
-  nav.insertBefore(b, nav.querySelector(".note"));
-  const body = document.createElement("div");
-  body.className = "setbody"; body.id = "fleetset"; body.hidden = true;
-  body.setAttribute("aria-label", "Fleet");
-  page.appendChild(body);
-  return body;
-})();
-
-const fsShowBase = showSetting;
-showSetting = function (which) {
-  if (which) NX.setting = which;
-  if (NX.setting !== "fleet") {
-    if (fsEl) fsEl.hidden = true;
-    return fsShowBase();
-  }
-  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
-    const on = b.dataset.setting === "fleet";
-    b.classList.toggle("on", on);
-    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
-  }
-  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el !== fsEl;
-  if (NX.place !== "settings") return;
-  drawFleetSet();
-  loadFleetSet();
-  saveView();
-};
-const fsLoadViewBase = loadView;
-loadView = function () {
-  fsLoadViewBase();
-  try {
-    const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
-    if (v && v.setting === "fleet") NX.setting = "fleet";
-  } catch { /* a convenience */ }
-};
+const fsEl = document.getElementById("fleetset");
 
 async function loadFleetSet() {
   const ticket = ++fsTicket;
@@ -4415,23 +4429,6 @@ let idsFormDrawn = "";
 let idsInstallTimer = 0;
 const IDS_INSTALL_EVERY = 4000;
 
-// Which of Settings' pages is on screen. `go("settings")` comes here.
-function showSetting(which) {
-  if (which) NX.setting = which;
-  const on = ["identities", "update", "tracking"].includes(NX.setting) ? NX.setting : "cost";
-  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
-    b.classList.toggle("on", b.dataset.setting === on);
-    if (b.dataset.setting === on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
-  }
-  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on;
-  if (NX.place !== "settings") return;
-  if (on === "cost") renderCost();
-  else if (on === "update") showUpdate();
-  else if (on === "tracking") showTracking();
-  else { drawIds(); loadIds(); }
-  saveView();
-}
-
 async function loadIds() {
   const ticket = ++idsTicket;
   try {
@@ -5086,10 +5083,6 @@ if (idsEl) {
     e.preventDefault();
     if (IDS.form.kind === "replace") idsReplace(IDS.form.cred); else if (IDS.form.kind === "add") idsAdd();
   });
-  document.querySelector(".setnav")?.addEventListener("click", e => {
-    const b = e.target.closest("[data-setting]");
-    if (b) showSetting(b.dataset.setting);
-  });
 }
 // ---------- Settings → Update: skein's own build, and the versions boxes start on (SKEIN-1724) ----------
 //
@@ -5409,22 +5402,12 @@ updEl.addEventListener("click", e => {
 // A token is typed into a password field and read from it when the request is made. It is never
 // put in `TRK`, in the page's HTML, or in anything said back.
 //
-// Its place in Settings (the nav button and its body) is made here, beside the others, so the
-// shell names this file once and nothing else.
+// Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
+// its body and calls `showTracking` when it is chosen. Its own styles are added here.
 const TRK = { status: null, error: "", adding: false, making: false, ask: null, said: {}, busy: "" };
 let trkTicket = 0;
-const trkEl = (() => {
-  const nav = document.querySelector(".setnav");
-  const page = document.querySelector(".setpage");
-  if (!nav || !page) return null;
-  const b = document.createElement("button");
-  b.type = "button"; b.className = "navi"; b.dataset.setting = "tracking";
-  b.innerHTML = `<span class="t">Work tracking</span>`;
-  nav.insertBefore(b, nav.querySelector(".note"));
-  const el = document.createElement("div");
-  el.className = "setbody"; el.id = "tracking"; el.hidden = true;
-  el.setAttribute("aria-label", "Work tracking");
-  page.appendChild(el);
+const trkEl = document.getElementById("tracking");
+(() => {
   const style = document.createElement("style");
   style.textContent = `
   #tracking input[type=text], #tracking input[type=password] { height:26px; box-sizing:border-box; padding:0 8px; border-radius:6px;
@@ -5433,7 +5416,6 @@ const trkEl = (() => {
   #tracking .idcred { border-top:0; border-bottom:1px solid var(--line); }
   #tracking .trkfoot { padding:10px 16px; }`;
   document.head.appendChild(style);
-  return el;
 })();
 
 function showTracking() { drawTracking(); loadTracking(); }
@@ -5934,24 +5916,9 @@ document.addEventListener("keydown", e => {
 // boot.js's dispatcher handles, so the list is the dispatcher's own: a key the page does not act
 // on is not listed, and one it starts acting on appears. `?` and the palette open it.
 //
-// **It places itself**, as Settings → Fleet does (fleetset.js): its nav button and page are added
-// here, and `showSetting` and `loadView` are wrapped so "keys" is a Settings page a reload comes
-// back to. This file's include line must come after fleetset.js's and before boot.js's, which
-// calls `loadView`.
-const ksEl = (() => {
-  const page = document.querySelector(".setpage");
-  const nav = page && page.querySelector(".setnav");
-  if (!page || !nav) return null;
-  const b = document.createElement("button");
-  b.type = "button"; b.className = "navi"; b.dataset.setting = "keys";
-  b.innerHTML = `<span class="t">Keyboard shortcuts</span>`;
-  nav.insertBefore(b, nav.querySelector(".note"));
-  const body = document.createElement("div");
-  body.className = "setbody"; body.id = "keysheet"; body.hidden = true;
-  body.setAttribute("aria-label", "Keyboard shortcuts");
-  page.appendChild(body);
-  return body;
-})();
+// Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
+// its body and calls `drawKeySheet` when it is chosen.
+const ksEl = document.getElementById("keysheet");
 
 function drawKeySheet() {
   if (!ksEl) return;
@@ -5967,32 +5934,6 @@ function openKeySheet() {
   NX.setting = "keys";
   go("settings");
 }
-
-const ksShowBase = showSetting;
-showSetting = function (which) {
-  if (which) NX.setting = which;
-  if (NX.setting !== "keys") {
-    if (ksEl) ksEl.hidden = true;
-    return ksShowBase();
-  }
-  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
-    const on = b.dataset.setting === "keys";
-    b.classList.toggle("on", on);
-    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
-  }
-  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el !== ksEl;
-  if (NX.place !== "settings") return;
-  drawKeySheet();
-  saveView();
-};
-const ksLoadViewBase = loadView;
-loadView = function () {
-  ksLoadViewBase();
-  try {
-    const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
-    if (v && v.setting === "keys") NX.setting = "keys";
-  } catch { /* a convenience */ }
-};
 // ---------- First run (screen 9, SKEIN-1606) ----------
 //
 // Six steps, each ticked from what the server already reports, so a person can leave and come
@@ -6307,10 +6248,9 @@ function palCommands() {
     { sec: "Places", label: "Inbox", meta: NX.queue.length ? `${NX.queue.length} need you` : "", run: () => go("inbox") },
     { sec: "Places", label: "Fleet", run: () => go("fleet") },
     { sec: "Places", label: "Settings", run: () => go("settings") },
-    { sec: "Places", label: "Cost", meta: "Settings", run: () => { NX.setting = "cost"; go("settings"); } },
-    { sec: "Places", label: "GitHub identities", meta: "Settings", run: () => { NX.setting = "identities"; go("settings"); } },
-    { sec: "Places", label: "Update skein", meta: "Settings", run: () => { NX.setting = "update"; go("settings"); } },
-    { sec: "Places", label: "Work tracking", meta: "Settings", run: () => { NX.setting = "tracking"; go("settings"); } },
+    ...SETTING_PAGES.map(p => ({
+      sec: "Places", label: p.find || p.label, meta: p.hint || "Settings", run: () => { NX.setting = p.key; go("settings"); },
+    })),
   ];
   const boxes = [...NX.boxes].sort((a, b) => (a.name < b.name ? -1 : 1)).map(b => ({
     sec: "Boxes", label: b.name, meta: labelOf(b.state), dot: railDot(b.state, groupOf), run: () => openBox(b.name),
@@ -6321,7 +6261,6 @@ function palCommands() {
     { sec: "Actions", label: "Filter boxes", meta: "/", run: () => railFilter.focus() },
     { sec: "Actions", label: "New box…", meta: glyph("⌘N"), run: () => openPalette("new-box") },
     { sec: "Actions", label: "Add a repo…", run: () => openAddRepo() },
-    { sec: "Actions", label: "Keyboard shortcuts", meta: "?", run: () => openKeySheet() },
   ];
   acts.push(...mailboxCommands());
   if (NX.place === "box" && NX.box) {
