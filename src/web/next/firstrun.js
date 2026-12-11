@@ -132,8 +132,12 @@ function frBody(step, walk) {
     if (a.kind === "waiting") {
       app = `<div class="frchoice on" data-choice="app"><b>GitHub App ${esc(a.appId)}</b>`
         + `<span>Install it on GitHub on the account or organisation whose repos the boxes work on, and pick the repos there. Each box gets a short-lived key for its own repo.</span>`
-        + `<div class="fract"><a class="btn primary" data-fr="install" href="https://github.com/settings/apps" target="_blank" rel="noopener noreferrer">Install the App on GitHub</a></div>`
-        + `<span class="frwatch" id="frwatch">GitHub opens in a new tab, on your Apps: open App ${esc(a.appId)} there and choose Install App. When you finish, this step completes by itself; you do not need to come back and press anything.</span></div>`;
+        // The App's own install page (SKEIN-1709), which installs it on whichever account owns it.
+        // Without its name, which skein asks GitHub for, there is no page to link to.
+        + (a.install
+          ? `<div class="fract"><a class="btn primary" data-fr="install" href="${esc(a.install)}" target="_blank" rel="noopener noreferrer">Install the App on GitHub</a></div>`
+            + `<span class="frwatch" id="frwatch">GitHub opens in a new tab, on the App's install page: choose the account and the repos there. When you finish, this step completes by itself; you do not need to come back and press anything.</span></div>`
+          : `<span class="frwatch" id="frwatch">skein could not ask GitHub for App ${esc(a.appId)}'s install page yet. On GitHub, open the App from the settings of the account or organisation that owns it, under Developer settings → GitHub Apps, and choose Install App. When you finish, this step completes by itself.</span></div>`);
     } else if (a.kind === "offer") {
       app = `<div class="frchoice" data-choice="app"><b>GitHub App ${esc(a.appId)} <span class="dim">· suggested</span></b>`
         + `<span>This machine has a GitHub App set up. You pick the repos on GitHub; each box gets a short-lived key for its own repo. Nothing to renew.</span>`

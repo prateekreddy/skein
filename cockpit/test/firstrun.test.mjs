@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  FIRST_RUN_STEPS, firstRunAccess, firstRunIdentity, firstRunIdentityBody, firstRunInstalledOn,
+  FIRST_RUN_STEPS, firstRunAccess, firstRunIdentity, firstRunIdentityBody, firstRunInstallUrl, firstRunInstalledOn,
   firstRunMachineProblem, firstRunOpens, firstRunPolls, firstRunSteps,
 } from "../src/firstrun.mjs";
 
@@ -83,6 +83,19 @@ test("an identity holding the App waits until the App is installed, then moves o
   assert.equal(done.current, "repo");
   assert.equal(firstRunPolls(done), false);
   assert.match(done.steps[3].note, /installed on octo, acme/);
+});
+
+// Broken by: the link being the owner's own list of Apps again (SKEIN-1709), which does not list an
+// App an organisation owns; or a URL the server did not make drawn as the link.
+test("the waiting App links to its own install page, and only to one", () => {
+  const app = "https://github.com/apps/skein-test-app/installations/new";
+  const step = install => firstRunAccess({ ...ready, app_install_url: install }, null, false);
+  assert.equal(step(app).kind, "waiting");
+  assert.equal(step(app).install, app);
+  assert.equal(step("").install, "", "no name known is no link");
+  for (const bad of ["https://github.com/settings/apps", "https://evil.example/apps/x/installations/new",
+    "https://github.com/apps/x/installations/new\"><script>", "javascript:alert(1)", "https://github.com/apps/../installations/new"])
+    assert.equal(firstRunInstallUrl(bad), "", bad);
 });
 
 // Broken by: "installed" read from the repositories the App lists (SKEIN-1606): an installation

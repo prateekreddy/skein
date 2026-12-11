@@ -230,6 +230,62 @@ fn ask_as_app(app_id: &str, key_path: &std::path::Path) -> Result<AppSetUp, Stri
     })
 }
 
+/// How long after GitHub could not be asked for the App's name [`app_slug`] waits before asking
+/// again. `git-grants` is read every few seconds by an open page, and an App whose key is wrong or
+/// a GitHub that is down would otherwise be asked on every read.
+const ASK_SLUG_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Whom [`app_slug`] last could not ask GitHub about (skein's home and the App's id), and when.
+static SLUG_ASK_FAILED: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+/// **The App's name in GitHub's addresses, which its install link is made from** (SKEIN-1709).
+///
+/// An App set up on the identities page had its name kept then ([`set_up_app`]). One whose id was
+/// typed into the settings before that page existed has none, and its install link would be the
+/// owner's own list of Apps, which does not list an App an organisation owns. So for that App
+/// GitHub is asked once, `GET /app` as the App, and the name it answers is kept beside the id, the
+/// same as setting it up again would keep it. Empty when no App is set up, its key cannot sign, or
+/// GitHub could not be asked; asked again after [`ASK_SLUG_AGAIN_AFTER`], not on every read.
+pub fn app_slug() -> String {
+    let config = crate::config::load_config();
+    if !config.github_app_slug.trim().is_empty() {
+        return config.github_app_slug;
+    }
+    let Ok((app_id, key)) = app_credentials() else {
+        return String::new();
+    };
+    // Keyed by skein's home and the App too, so a different App is asked at once.
+    let asking = format!("{}\n{app_id}", crate::config::skein_home().display());
+    let mut last = SLUG_ASK_FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((who, when)) = last.as_ref() {
+        if *who == asking && when.elapsed() < ASK_SLUG_AGAIN_AFTER {
+            return String::new();
+        }
+    }
+    match ask_as_app(&app_id, std::path::Path::new(&key)) {
+        Ok(app) => {
+            *last = None;
+            let kept = crate::config::update_config(|c| {
+                // Only for the App that was asked about, and only if nothing has named it since.
+                if c.github_app_id.trim() == app_id && c.github_app_slug.trim().is_empty() {
+                    c.github_app_slug = app.slug.clone();
+                }
+                Ok(())
+            });
+            if let Err(why) = kept {
+                eprintln!("skein: the GitHub App's name could not be kept: {why}");
+            }
+            app.slug
+        }
+        Err(why) => {
+            eprintln!("skein: GitHub could not be asked for App {app_id}'s name: {why}");
+            *last = Some((asking, std::time::Instant::now()));
+            String::new()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +450,65 @@ mod tests {
                 .map(|i| i.id.clone()),
             Some("me".into())
         );
+    }
+
+    /// **An App whose id was typed into the settings is given its name by GitHub, once, and keeps
+    /// it** (SKEIN-1709).
+    ///
+    /// Before the identities page could set an App up, its id was typed into `config.json` and its
+    /// key placed by hand, so the machines running today have no `github_app_slug`, and first run
+    /// had only the owner's own list of Apps to link to. What would make it fail: GitHub not asked
+    /// (`app_slug` empty for the typed App); the name not kept (`github_app_slug` still empty, so
+    /// every read asks again); a refused ask repeated on the next read (the second call, against a
+    /// GitHub that would now answer, gives the name).
+    #[test]
+    fn an_app_typed_into_the_settings_is_given_its_name_by_github_and_keeps_it() {
+        let (_lock, home, mut env) = fresh_home();
+        let _hold = crate::github::HoldClear::new();
+        let keys = crate::testutil::tempdir();
+        let right = keys.join("right.pem");
+        let wrong = keys.join("wrong.pem");
+        new_key(&right);
+        new_key(&wrong);
+        assert_eq!(app_slug(), "", "a name with no App set up");
+
+        // The machine as it was set up by hand: the id typed in, a key that is not the App's.
+        std::fs::write(home.join("github-app.pem"), std::fs::read(&wrong).unwrap()).unwrap();
+        crate::config::update_config(|c| {
+            c.github_app_id = "123".into();
+            Ok(())
+        })
+        .unwrap();
+        env.set("SKEIN_GITHUB_API", github_knowing(right.clone()));
+        assert_eq!(
+            app_slug(),
+            "",
+            "GitHub refused the key and a name came back"
+        );
+        assert_eq!(crate::config::load_config().github_app_slug, "");
+
+        // The key put right: GitHub would answer now, and is not asked until the wait is over.
+        std::fs::write(home.join("github-app.pem"), std::fs::read(&right).unwrap()).unwrap();
+        assert_eq!(
+            app_slug(),
+            "",
+            "a refused ask was repeated on the next read"
+        );
+
+        // The wait over, GitHub is asked again and its name is kept beside the id.
+        *SLUG_ASK_FAILED.lock().unwrap() = None;
+        assert_eq!(app_slug(), "skein-test-app");
+        let config = crate::config::load_config();
+        assert_eq!(
+            (
+                config.github_app_id.as_str(),
+                config.github_app_slug.as_str()
+            ),
+            ("123", "skein-test-app")
+        );
+        // Kept: the next read does not need GitHub at all.
+        env.set("SKEIN_GITHUB_API", "http://127.0.0.1:9");
+        assert_eq!(app_slug(), "skein-test-app");
     }
 
     /// The install link is made only from a name GitHub gives an App, since the page draws it.
