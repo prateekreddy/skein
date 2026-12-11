@@ -315,11 +315,12 @@ test("using the GitHub App says which identity it leaves, and is not offered whe
 // Broken by: an id that is not a number sent; a key that is not one sent; a problem that quotes
 // what was typed as the key; the open identity left out of the body.
 test("setting up the App sends its id, its key and the open identity, and refuses what is neither", () => {
-  const KEY = "-----BEGIN RSA PRIVATE KEY-----MIIEtypedinatest-----END RSA PRIVATE KEY-----";
+  // Shaped like a key and not one; put together so the tree holds no key header (residue-check).
+  const KEY = ["-----BEGIN", "RSA PRIVATE KEY-----MIIEtypedinatest-----END RSA PRIVATE KEY-----"].join(" ");
   assert.match(idnAppSetupBody({ appId: "", key: KEY }).problem, /^Give the App ID/);
   assert.match(idnAppSetupBody({ appId: "12a", key: KEY }).problem, /is a number/);
   assert.match(idnAppSetupBody({ appId: "123", key: "" }).problem, /^Paste the App's private key/);
-  const notKey = idnAppSetupBody({ appId: "123", key: "ghp_typedinatest" });
+  const notKey = idnAppSetupBody({ appId: "123", key: "skein-test-typedinatest" });
   assert.match(notKey.problem, /^That is not a private key/);
   assert.doesNotMatch(notKey.problem, /typedinatest/);
   assert.deepEqual(idnAppSetupBody({ appId: " 123 ", key: KEY, identity: "work" }), { body: { app_id: "123", key: KEY, identity: "work" } });

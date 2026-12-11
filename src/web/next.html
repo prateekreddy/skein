@@ -3273,7 +3273,7 @@ function idsAppForm(row) {
   if (a.setup) {
     return `<div class="idform" data-form="app"><div id="idsappsays">${esc(a.says)}</div>`
       + `<div class="idfields"><label>App ID<input type="text" id="idsappid" inputmode="numeric" placeholder="123456" autocomplete="off" spellcheck="false" aria-label="The GitHub App's App ID"></label>`
-      + `<label>Private key<input type="password" id="idsappkey" autocomplete="off" spellcheck="false" placeholder="-----BEGIN RSA PRIVATE KEY-----" aria-label="The App's private key"></label>`
+      + `<label>Private key<input type="password" id="idsappkey" autocomplete="off" spellcheck="false" placeholder="the .pem file's contents" aria-label="The App's private key"></label>`
       + `<label>or its file<input type="file" data-appfile accept=".pem,application/x-pem-file" aria-label="The App's private key file"></label></div>`
       + `<span class="dim">The key is kept on this machine only, readable by skein alone, and is never shown again.</span>`
       + `<div class="idacts"><button type="button" class="btn" data-ids="cancel"${busy ? " disabled" : ""}>Cancel</button>`

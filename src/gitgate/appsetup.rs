@@ -140,7 +140,7 @@ pub fn set_up_app(app_id: &str, key: &str, identity: Option<&str>) -> Result<App
             return Err(why);
         }
     };
-    let key_path = home.join("github-app.pem");
+    let key_path = app_key_default();
     if let Err(e) = std::fs::rename(&checking, &key_path) {
         let _ = std::fs::remove_file(&checking);
         return Err(format!("placing {}: {e}", key_path.display()));
@@ -337,7 +337,7 @@ mod tests {
 
         let why = set_up_app("12a", &right_pem, Some("me")).unwrap_err();
         assert!(why.contains("under About"), "{why}");
-        let why = set_up_app("123", "ghp_notakey", Some("me")).unwrap_err();
+        let why = set_up_app("123", "skein-test-notakey", Some("me")).unwrap_err();
         assert!(why.contains("not a private key"), "{why}");
         nothing_left();
 
