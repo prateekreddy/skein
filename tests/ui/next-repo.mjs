@@ -83,6 +83,8 @@
 //   name is typed …" (armed by "ep").
 // - `api_delete_copy` (src/bin/skein-server/repos.rs) passing no boxes: "Delete the copy here lists
 //   each path …" (the box's checkout stayed).
+// - rail.js drawing "archived" after every archived repo's name: "the rail says where each repo in a
+//   move went, and archived only for one archived by hand" (SKEIN-1778).
 //
 //   node tests/ui/next-repo.mjs
 import { chromium } from "playwright";

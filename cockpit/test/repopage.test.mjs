@@ -209,4 +209,7 @@ test("the rail says where a repo in a move went", () => {
   assert.equal(repoRailNote({ id: "acme", archived: true, moving, moved_to: "mac-studio" }), "moving to mac-studio");
   assert.equal(repoRailNote({ id: "acme", archived: true, moving: { ...moving, arrived: true }, moved_to: "mac-studio" }), "moved to mac-studio on 11 Dec");
   assert.equal(repoRailNote({ id: "acme", archived: true, arrival: { bundle: "ab" }, arrival_code: "ab" }), "waiting to start");
+  const byFile = { to: { file: "/home/agent/.skein/moves/acme.sealed" }, at: "2026-12-11T10:00:00Z" };
+  assert.equal(repoRailNote({ id: "acme", archived: true, moving: byFile, moved_to: "the file /home/agent/.skein/moves/acme.sealed" }), "moving by file");
+  assert.equal(repoRailNote({ id: "acme", archived: true, moving: { ...byFile, arrived: true }, moved_to: "the file x" }), "moved by file on 11 Dec");
 });

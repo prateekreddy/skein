@@ -5135,8 +5135,10 @@ function repoRailNote(rec) {
   const mv = repoMove(rec);
   if (!mv) return "archived";
   if (mv.kind === "arrival") return "waiting to start";
-  if (mv.kind === "moving") return `moving to ${mv.to}`;
-  return `moved to ${mv.to}${repoMoveDay(rec.moving.at)}`;
+  // A file's path is too long for the rail, and says nothing of where the repo runs.
+  const to = rec.moving.to && rec.moving.to.file ? "by file" : `to ${mv.to}`;
+  if (mv.kind === "moving") return `moving ${to}`;
+  return `moved ${to}${repoMoveDay(rec.moving.at)}`;
 }
 
 // ── saved.mjs ──
