@@ -155,6 +155,42 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         return listen(fenced::router(), handed, listen_addr()).await;
     }
     skein::fence::release_log();
+    // **Still the owner, every five seconds** (SKEIN-1624). A take-over is pressed by a person on
+    // the other machine and never happens by itself; this is how the server it was taken from
+    // finds out while it is running, rather than at its next start. It stops at once: every loop
+    // below writes to the volume, and a process that has exited writes nothing. Behind the
+    // doorway it is started again at once and comes up as the fenced cockpit above, which says
+    // that this machine stepped back. The same beat is what tells the other machine's take-over
+    // page when this one was last heard from. Its own thread, since a pass reads the volume.
+    {
+        let home = home.clone();
+        let started = std::thread::Builder::new()
+            .name("fleet-owner".into())
+            .spawn(move || loop {
+                if let skein::fence::Beat::Lost(owner) = skein::fence::beat(&home) {
+                    skein::fence::hold_log();
+                    eprintln!(
+                        "skein-server: fleet {} on {} took this volume over, so this server stops \
+                         here and writes nothing more to it{}",
+                        owner.fleet_id,
+                        owner.machine,
+                        if skein::doorway::inherited_only() {
+                            "; it comes back as the cockpit that says who owns it"
+                        } else {
+                            "; start skein-server again to see who owns it"
+                        }
+                    );
+                    std::process::exit(0);
+                }
+                std::thread::sleep(skein::fence::BEAT_EVERY);
+            });
+        if let Err(e) = started {
+            eprintln!(
+                "skein-server: the ownership check could not be started ({e}); if another machine \
+                 takes this fleet over, this server will not notice until it is restarted"
+            );
+        }
+    }
     // Before the probe install, the kit and the port: those all write to the volume, and a volume
     // this binary does not understand must be refused rather than written to. `load_dotenv` comes
     // first because $SKEIN_HOME may be in the .env, and checking the wrong volume proves nothing.

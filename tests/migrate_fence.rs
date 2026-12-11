@@ -934,6 +934,149 @@ fn a_take_over_leaves_one_owner_and_boxes_can_start() {
     assert!(v.home.join("starts/thing-x.err").exists(), "{why}");
 }
 
+/// The owner record's neighbour, read the way the take-over page reads it.
+fn seen(home: &Path) -> Option<serde_json::Value> {
+    serde_json::from_slice(&fs::read(home.join("fleet-owner.seen")).ok()?).ok()
+}
+
+/// Poll `f` every 100 ms for up to `secs`; how long it took, or `None`.
+fn within(secs: u64, mut f: impl FnMut() -> bool) -> Option<std::time::Duration> {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(secs) {
+        if f() {
+            return Some(start.elapsed());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
+}
+
+fn owner_page(port: u16) -> serde_json::Value {
+    let (status, body) = http(port, "GET", "/api/fleet/owner", Some(TOKEN), "");
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+/// **A running owner that is taken over stops within seconds, and then writes nothing**
+/// (SKEIN-1624). Ownership used to be asked only at a start, so a server taken over kept running
+/// and writing until somebody restarted it.
+///
+/// The take-over is the CLI's, run as the other fleet, which is the same `flip` the button does; the
+/// running server takes nothing, it only notices. Its beat is asserted present first, so the
+/// volume standing still afterwards is the server having stopped, not one that never wrote.
+///
+/// Fails if the running server stops checking (it never comes back fenced), checks without stopping
+/// (the beat goes on changing the volume), or stops without saying on its own page that it did.
+#[test]
+fn a_running_owner_that_is_taken_over_stops_within_seconds() {
+    if !have("python3") {
+        skip("the take-over tests run the real doorway, which is python3");
+        return;
+    }
+    let (v, a, b) = fenced_fixture("running-taken", true);
+    let was = v.owner();
+    let d = door(&v, &a);
+    assert!(
+        within(10, || seen(&v.home).is_some_and(|s| s["fleet_id"]
+            == id_of(&a)
+            && s["epoch"] == was.epoch))
+        .is_some(),
+        "the running owner never said it was there: {:?}",
+        seen(&v.home)
+    );
+
+    let out = v.skein(&b, &["fleet-owner", "claim", &id_of(&a)]);
+    assert!(out.status.success(), "{}", said(&out));
+    let took = within(20, || {
+        let (status, body) = http(d.port, "GET", "/api/health", Some(TOKEN), "");
+        status == 200 && body.contains("\"fenced\":true")
+    });
+    let took = took.expect("the server that was taken over went on running as the owner");
+    assert!(
+        took <= std::time::Duration::from_secs(15),
+        "it stopped, but only after {took:?}"
+    );
+
+    let before = manifest(&v.home);
+    std::thread::sleep(std::time::Duration::from_secs(7));
+    assert_eq!(
+        manifest(&v.home),
+        before,
+        "the server that was taken over still writes to the volume"
+    );
+    let page = owner_page(d.port);
+    assert_eq!(page["owner"]["fleet_id"], id_of(&b), "{page}");
+    assert!(
+        page["stepped_back_at"].as_u64().is_some(),
+        "its page does not say this machine stopped by itself: {page}"
+    );
+    assert!(
+        page["heard_secs_ago"].is_null(),
+        "the new owner never ran, so it has never been heard from: {page}"
+    );
+    assert_eq!(v.owner().fleet_id, id_of(&b), "nothing took it back");
+}
+
+/// **The take-over page says when the owner was last heard from** (SKEIN-1624), from the beat a
+/// running owner writes and nothing else.
+///
+/// Fails if the page's age is not the beat's (a running owner must read as seconds, a beat ten
+/// minutes old as ten minutes), or if a beat is read for an ownership it was not written under: a
+/// server taken over may write one last beat in the moment after, and that must not make the new
+/// owner look alive.
+#[test]
+fn the_take_over_page_says_when_the_owner_was_last_heard_from() {
+    if !have("python3") {
+        skip("the take-over tests run the real doorway, which is python3");
+        return;
+    }
+    let (v, a, b) = fenced_fixture("last-heard", true);
+    let owner = v.owner();
+    let running = door(&v, &a);
+    let fenced = door(&v, &b);
+    assert!(
+        within(10, || owner_page(fenced.port)["heard_secs_ago"]
+            .as_u64()
+            .is_some_and(|secs| secs <= 10))
+        .is_some(),
+        "a running owner is not heard from: {}",
+        owner_page(fenced.port)
+    );
+    assert!(owner_page(fenced.port)["stepped_back_at"].is_null());
+    drop(running);
+
+    let old = |secs_ago: u64, epoch: u64| {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - secs_ago;
+        fs::write(
+            v.home.join("fleet-owner.seen"),
+            format!(
+                r#"{{"fleet_id":"{}","epoch":{epoch},"at":{at}}}"#,
+                owner.fleet_id
+            ),
+        )
+        .unwrap();
+    };
+    old(600, owner.epoch);
+    let heard = owner_page(fenced.port)["heard_secs_ago"].as_u64();
+    assert!(
+        heard.is_some_and(|secs| (600..=605).contains(&secs)),
+        "a beat ten minutes old read as {heard:?} seconds"
+    );
+
+    let newer = fence::flip(&v.home, Some(&owner), "fleet-newer", "mac").unwrap();
+    old(1, owner.epoch);
+    let page = owner_page(fenced.port);
+    assert_eq!(page["owner"]["fleet_id"], newer.fleet_id, "{page}");
+    assert!(
+        page["heard_secs_ago"].is_null(),
+        "the old owner's beat was read as the new owner's: {page}"
+    );
+}
+
 /// Fails if receive mode starts serving: its door stays closed.
 #[test]
 fn a_server_in_receive_mode_does_not_serve() {
