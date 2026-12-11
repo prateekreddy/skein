@@ -10,12 +10,17 @@
 // `{"archived": true|false}` (SKEIN-1657), the safe step Remove offers beside itself: it stops the
 // repo's boxes and keeps everything, and no box of it starts until it is unarchived.
 //
-// Not here: "Save to this Mac", which needs a route that bundles a box's branch. It is tracked.
+// Beside each box's Push branch, "Save to this Mac" (SKEIN-1658): the box's branches no remote
+// has, bundled by `POST /api/boxes/<name>/bundle` and saved by the browser (`saveBoxToMac`, in
+// box-settings.js). Each box's save is its own press with its own line, and Remove neither waits
+// on one nor asks for one.
 const repoEl = document.getElementById("repopage");
 // What the page knows about the repo on screen: its record, its kinds, each box's unpushed answer
 // (by name; absent while asking), what was last said under each setting, and Remove's own state.
 let RP = { id: "", rec: null, kinds: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
 let archiveBusy = false;
+// Each box's save from the Remove dialog, by name: `{ busy, text, tone }`. Cleared when it closes.
+let repoSaves = {};
 let repoTicket = 0;
 
 function openRepo(id) {
@@ -155,10 +160,17 @@ function renderRepoRemove() {
   el.innerHTML = `<div class="rpcard" role="dialog" aria-label="Remove ${esc(id)} from skein">`
     + `<div class="rpchead"><h2>Remove ${esc(id)} from skein</h2><span class="grow"></span><button type="button" class="btn quiet" data-rm="close" aria-label="Close">×</button></div>`
     + `<div class="rpcbody"><div id="rprmsays">${esc(r.says)}</div>`
-    + (r.lines.length ? `<div class="rplose">${r.lines.map(l => `<div class="rplrow" data-lose="${esc(l.name)}"><span class="mono rpln">${esc(l.name)}</span>`
-      + `<span class="rplw"><span class="mono dim">${esc(l.branch || "")}</span><span class="rploss ${l.tone}">${esc(l.says)}</span></span>`
+    + (r.lines.length ? `<div class="rplose">${r.lines.map(l => {
+      const saved = repoSaves[l.name] || {};
+      return `<div class="rplrow" data-lose="${esc(l.name)}"><span class="mono rpln">${esc(l.name)}</span>`
+      + `<span class="rplw"><span class="mono dim">${esc(l.branch || "")}</span><span class="rploss ${l.tone}">${esc(l.says)}</span>`
+      + (saved.text ? `<span class="rpsaid ${saved.tone || ""}" data-saved="${esc(l.name)}">${esc(saved.text)}</span>` : "")
+      + `</span>`
       + (l.push ? `<button type="button" class="btn" data-push="${esc(l.name)}" title="Opens the box and types the request into its agent, not sent">Push branch</button>` : "")
-      + `</div>`).join("")}</div>` : "")
+      + (saveOffered(RP.losses[l.name]) ? `<button type="button" class="btn" data-save="${esc(l.name)}" title="${esc(SAVE_SAYS)}"${saved.busy ? " disabled" : ""}>${saved.busy ? "Saving…" : "Save to this Mac"}</button>` : "")
+      + `</div>`;
+    }).join("")}</div>` : "")
+    + (r.lines.some(l => saveOffered(RP.losses[l.name])) ? `<div class="dim" id="rpsavesays">${esc(SAVE_SAYS)}</div>` : "")
     + `<div class="dim">${esc(r.kept)}</div>`
     + `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rptyped" value="${esc(RP.rm.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
     + `<div class="rpsaid bad" id="rprmsaid" aria-live="polite">${esc(RP.rm.said)}</div></div>`
@@ -168,7 +180,18 @@ function renderRepoRemove() {
     + `<button type="button" class="btn" data-rm="close">Keep ${esc(id)}</button>`
     + `<button type="button" class="btn danger" id="rprmgo"${armed ? "" : " disabled"}>${esc(RP.rm.busy ? "Removing…" : r.button)}</button></div></div>`;
 }
-function closeRepoRemove() { RP.rm = { open: false, typed: "", busy: false, said: "" }; renderRepoRemove(); }
+function closeRepoRemove() { RP.rm = { open: false, typed: "", busy: false, said: "" }; repoSaves = {}; renderRepoRemove(); }
+async function repoSaveBox(name) {
+  if ((repoSaves[name] || {}).busy) return;
+  repoSaves[name] = { busy: true };
+  renderRepoRemove();
+  let said;
+  try { said = { text: await saveBoxToMac(name), tone: "ok" }; }
+  catch (e) { said = { text: `Not saved: ${e.message}`, tone: "bad" }; }
+  if (!RP.rm.open) return;
+  repoSaves[name] = said;
+  renderRepoRemove();
+}
 async function removeRepoNow() {
   const id = RP.id;
   if (!repoRemoveArmed(id, RP.rm.typed) || RP.rm.busy) return;
@@ -215,6 +238,8 @@ document.addEventListener("click", e => {
   if (e.target.closest('[data-rm="archive"]')) { closeRepoRemove(); archiveRepoNow(true); return; }
   const push = e.target.closest("[data-push]");
   if (push) { repoAskPush(push.dataset.push); return; }
+  const save = e.target.closest("[data-save]");
+  if (save) { repoSaveBox(save.dataset.save); return; }
   if (e.target.closest("#rprmgo")) removeRepoNow();
 });
 document.addEventListener("input", e => {

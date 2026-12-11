@@ -187,6 +187,25 @@ pub(crate) const UNPUSHED_SCRIPT: &str =
 /// that is a file or a link, a `HEAD` that names no commit. Never "0 and 0" for a checkout it
 /// could not see.
 pub(crate) fn checkout_unpushed_script(tree: &str) -> String {
+    format!("{}{CHECKOUT_UNPUSHED_TAIL}", checkout_scratch(tree))
+}
+
+/// What [`checkout_unpushed_script`] counts once [`checkout_scratch`] has set the scratch
+/// repository up and checked the box's `HEAD` names a commit.
+const CHECKOUT_UNPUSHED_TAIL: &str = r#"c="$(git rev-list --count --branches --not --remotes)" || exit 1
+w="$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null --no-optional-locks status --porcelain --ignore-submodules=all)" || exit 1
+k=0
+if git rev-parse -q --verify refs/stash >/dev/null; then k="$(git rev-list --walk-reflogs --count refs/stash)" || exit 1; fi
+printf '%s\n%s\n%s\n' "$c" "$(printf '%s' "$w" | grep -c .)" "$k"
+"#;
+
+/// The scratch repository [`checkout_unpushed_script`] describes, set up over a stopped box's
+/// `tree` and left as the current directory with `GIT_DIR` pointing at it: the box's refs, logs,
+/// `HEAD` and index copied in as plain files, its objects reached as an alternate, and its own
+/// config never read. Shared by the two questions asked of a stopped box's checkout from outside
+/// it, what it holds that no remote has and the bundle of it (SKEIN-1658), so they read the same
+/// refs the same way.
+fn checkout_scratch(tree: &str) -> String {
     format!(
         r#"t={tree}; g="$t/.git"
 plain() {{ [ -f "$1" ] && [ ! -L "$1" ]; }}
@@ -208,17 +227,72 @@ mkdir -p "$d/objects/info" && printf '%s
 export GIT_DIR="$d" GIT_WORK_TREE="$t"
 cd "$t" || exit 1
 git rev-parse -q --verify HEAD >/dev/null || {{ echo "its HEAD names no commit skein can read" >&2; exit 1; }}
-c="$(git rev-list --count --branches --not --remotes)" || exit 1
-w="$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null --no-optional-locks status --porcelain --ignore-submodules=all)" || exit 1
-k=0
-if git rev-parse -q --verify refs/stash >/dev/null; then k="$(git rev-list --walk-reflogs --count refs/stash)" || exit 1; fi
-printf '%s
-%s
-%s
-' "$c" "$(printf '%s' "$w" | grep -c .)" "$k"
 "#,
         tree = sh_quote(tree),
     )
+}
+
+/// "Save to this Mac" (SKEIN-1658): a git bundle, on stdout, of every local branch with a commit
+/// no remote-tracking ref has — the same `--branches --not --remotes` [`Unpushed::commits`]
+/// counts, so the button is offered for exactly the work the dialog says would be lost.
+///
+/// **Whole branches, with their history, and no prerequisites**, so the file opens with a bare
+/// `git clone <file>` on a machine that has nothing else of the repo. A bundle cut at what the
+/// remote already has would be smaller and would open only into a clone of that remote, which is
+/// not what someone saving work before a removal has to hand. `HEAD` rides along when it names one
+/// of the saved branches, so the clone checks that branch out.
+///
+/// Uncommitted changes and stashes are not in it: a bundle carries refs and the commits they
+/// reach, and the page says so beside the button. A box with nothing to save says why on stderr
+/// and exits 1, so the route answers in words rather than with an empty file.
+const BUNDLE_TAIL: &str = r#"b=""
+for r in $(git for-each-ref --format='%(refname)' refs/heads); do
+  [ -z "$(git rev-list -n 1 "$r" --not --remotes)" ] || b="$b $r"
+done
+[ -n "$b" ] || { echo "every branch in it is already on a remote, so there is nothing to save" >&2; exit 1; }
+h="$(git symbolic-ref -q HEAD)" || h=""
+case "$b " in *" $h "*) [ -z "$h" ] || b="HEAD$b" ;; esac
+git bundle create - $b
+"#;
+
+/// [`BUNDLE_TAIL`] asked of a running box, inside it, from the top of its checkout — the way
+/// [`UNPUSHED_SCRIPT`] asks it what it has not pushed.
+pub(crate) fn bundle_script() -> String {
+    format!("cd \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\" || exit 1\n{BUNDLE_TAIL}")
+}
+
+/// [`BUNDLE_TAIL`] for a stopped box, read from outside it through [`checkout_scratch`]: the box's
+/// objects reached as an alternate and its config never read, as [`checkout_unpushed_script`]
+/// reads the same checkout. `git bundle` packs what the alternate holds, so the file is whole.
+pub(crate) fn checkout_bundle_script(tree: &str) -> String {
+    format!("{}{BUNDLE_TAIL}", checkout_scratch(tree))
+}
+
+/// The branches a git bundle holds, read from its header: `# v2 git bundle` (or v3, whose
+/// capability lines start `@`), then one `<sha> <ref>` line per ref, then a blank line before the
+/// pack. `None` when `raw` does not start as a bundle, names no branch, or needs commits it does
+/// not carry (a `-<sha>` prerequisite line), since any of those would not open with `git clone`.
+pub(crate) fn bundle_branches(raw: &[u8]) -> Option<Vec<String>> {
+    let end = raw.windows(2).position(|w| w == b"\n\n")?;
+    let head = std::str::from_utf8(&raw[..end]).ok()?;
+    let mut lines = head.lines();
+    if !matches!(lines.next()?, "# v2 git bundle" | "# v3 git bundle") {
+        return None;
+    }
+    let mut branches = Vec::new();
+    for line in lines {
+        if line.starts_with('@') {
+            continue;
+        }
+        if line.starts_with('-') {
+            return None;
+        }
+        let (_, name) = line.split_once(' ')?;
+        if let Some(branch) = name.strip_prefix("refs/heads/") {
+            branches.push(branch.to_string());
+        }
+    }
+    (!branches.is_empty()).then_some(branches)
 }
 
 /// [`UNPUSHED_SCRIPT`]'s and [`checkout_unpushed_script`]'s answer, or `None` when it is not three
@@ -501,6 +575,156 @@ mod tests {
         assert_eq!(parse_unpushed(&[]), None);
         assert_eq!(parse_unpushed(&["x".into(), "1".into()]), None);
         assert_eq!(parse_unpushed(&["1".into(), "1".into()]), None);
+    }
+
+    /// **"Save to this Mac" bundles every branch no remote has, and the file opens with a bare
+    /// `git clone`** (SKEIN-1658), asked inside a running box and read from a stopped one's
+    /// checkout from outside it. Real git, a scratch repository: `main` has a commit past
+    /// `origin/main`, `pushed` is exactly its remote, and `feature`, checked out, has a commit and a
+    /// file no remote has.
+    ///
+    /// What would make this fail: a bundle of `HEAD` alone (`main` is missing from it), one that
+    /// includes a pushed branch (`pushed` is in the clone), one cut at the remote with `--not
+    /// --remotes` on the bundle itself (the clone refuses its prerequisites, and
+    /// [`bundle_branches`] says `None`), the stopped box's scratch repository not reaching the
+    /// box's objects (the bundle is empty or refused), `HEAD` left out (the clone checks nothing
+    /// out, so `feature.txt` is not there), or a box with nothing to save answered with an empty
+    /// file rather than a reason.
+    #[test]
+    fn a_save_bundles_each_branch_no_remote_has_and_the_file_clones_on_its_own() {
+        use std::process::Command;
+        let dir = tempdir();
+        let git = |at: &std::path::Path, args: &[&str]| -> String {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(at)
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.email", "t@t"]);
+        git(&dir, &["config", "user.name", "t"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "pushed"]);
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&dir, &["branch", "pushed"]);
+        git(
+            &dir,
+            &["update-ref", "refs/remotes/origin/pushed", "pushed"],
+        );
+        git(
+            &dir,
+            &["commit", "-q", "--allow-empty", "-m", "main, not pushed"],
+        );
+        git(&dir, &["checkout", "-q", "-b", "feature"]);
+        fs::write(dir.join("feature.txt"), "only here\n").unwrap();
+        git(&dir, &["add", "feature.txt"]);
+        git(&dir, &["commit", "-q", "-m", "feature, not pushed"]);
+
+        let run = |script: &str| {
+            Command::new("sh")
+                .args(["-c", script])
+                .current_dir(&*dir)
+                .output()
+                .expect("sh runs")
+        };
+        let tree = dir.display().to_string();
+        for (from, script) in [
+            ("inside the box", bundle_script()),
+            ("its checkout", checkout_bundle_script(&tree)),
+        ] {
+            let out = run(&script);
+            assert!(out.status.success(), "{from}: {out:?}");
+            assert_eq!(
+                bundle_branches(&out.stdout),
+                Some(vec!["feature".to_string(), "main".to_string()]),
+                "{from}: the bundle does not hold exactly the two branches no remote has"
+            );
+            let at = tempdir();
+            let file = at.join("saved.bundle");
+            fs::write(&file, &out.stdout).unwrap();
+            let clone = at.join("clone");
+            let made = Command::new("git")
+                .arg("clone")
+                .arg("-q")
+                .arg(&file)
+                .arg(&clone)
+                .output()
+                .expect("git runs");
+            assert!(
+                made.status.success(),
+                "{from}: git clone of the bundle: {made:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(clone.join("feature.txt"))
+                    .ok()
+                    .as_deref(),
+                Some("only here\n"),
+                "{from}: the clone did not check the saved branch out"
+            );
+            assert_eq!(
+                git(&clone, &["log", "-1", "--format=%s", "origin/main"]),
+                "main, not pushed",
+                "{from}"
+            );
+            assert_eq!(
+                git(
+                    &clone,
+                    &[
+                        "for-each-ref",
+                        "--format=%(refname)",
+                        "refs/remotes/origin/"
+                    ]
+                )
+                .lines()
+                .filter(|r| *r != "refs/remotes/origin/HEAD")
+                .collect::<Vec<_>>(),
+                ["refs/remotes/origin/feature", "refs/remotes/origin/main"],
+                "{from}: a branch every remote already has was saved, or one was left out"
+            );
+        }
+
+        // Everything pushed: a reason, not an empty file.
+        git(
+            &dir,
+            &["update-ref", "refs/remotes/origin/feature", "feature"],
+        );
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+        for script in [bundle_script(), checkout_bundle_script(&tree)] {
+            let out = run(&script);
+            assert!(!out.status.success(), "{out:?}");
+            assert!(out.stdout.is_empty(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("nothing to save"),
+                "{out:?}"
+            );
+        }
+    }
+
+    /// What [`bundle_branches`] refuses: anything that is not a bundle, a bundle of no branch, and
+    /// one that needs commits it does not carry. Fails if any of them is read as a file to hand
+    /// the person, which would not open with `git clone`.
+    #[test]
+    fn only_a_bundle_that_opens_on_its_own_names_its_branches() {
+        let sha = "6ebb32f2b0864b8195584ee25442799c7b5145a5";
+        let whole = format!("# v2 git bundle\n{sha} HEAD\n{sha} refs/heads/a b\n\nPACK");
+        assert_eq!(
+            bundle_branches(whole.as_bytes()),
+            Some(vec!["a b".to_string()])
+        );
+        let v3 = format!("# v3 git bundle\n@object-format=sha1\n{sha} refs/heads/x\n\nPACK");
+        assert_eq!(bundle_branches(v3.as_bytes()), Some(vec!["x".to_string()]));
+        for refused in [
+            format!("# v2 git bundle\n-{sha} cut here\n{sha} refs/heads/a\n\nPACK"),
+            format!("# v2 git bundle\n{sha} HEAD\n\nPACK"),
+            format!("{sha} refs/heads/a\n\nPACK"),
+            "every branch in it is already on a remote".to_string(),
+            String::new(),
+        ] {
+            assert_eq!(bundle_branches(refused.as_bytes()), None, "{refused:?}");
+        }
     }
 
     /// [`checkout_unpushed_script`] run with `sh`, as the fleet side runs it, its stdout's lines.

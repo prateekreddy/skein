@@ -472,6 +472,64 @@ pub(super) async fn api_unpushed(Path(name): Path<String>) -> Response {
     .into_response()
 }
 
+/// "Save to this Mac" (SKEIN-1658): the box's branches that no remote has, as a git bundle the
+/// browser saves (`sandbox::bundle_box`). A download rather than a file kept under `~/.skein`: the
+/// cockpit is a page in the owner's browser, so the file lands on the machine they are at, and
+/// skein holds no copy to become a backup nobody asked for. `X-Skein-File` names the file and
+/// `X-Skein-Branches` lists what it holds, each percent-encoded and comma-separated, so the page
+/// can say both. A box with nothing to save, or one that could not be read, is a 409 in words.
+/// Nothing here touches a removal: Delete and Remove neither wait on this nor ask for it.
+pub(super) async fn api_bundle(Path(name): Path<String>) -> Response {
+    if !skein::util::valid_name(&name) {
+        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+    }
+    let file = format!(
+        "{name}-{}.bundle",
+        chrono::Utc::now().format("%Y-%m-%d-%H%M")
+    );
+    let got = tokio::task::spawn_blocking(move || skein::sandbox::bundle_box(&name)).await;
+    let bundle = match got {
+        Ok(Ok(bundle)) => bundle,
+        Ok(Err(why)) => return (StatusCode::CONFLICT, why).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let branches = bundle
+        .branches
+        .iter()
+        .map(|b| percent_encoded(b))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut response = bundle.bytes.into_response();
+    let headers = response.headers_mut();
+    for (key, value) in [
+        ("content-type", "application/octet-stream".to_string()),
+        (
+            "content-disposition",
+            format!("attachment; filename=\"{file}\""),
+        ),
+        ("x-skein-file", file.clone()),
+        ("x-skein-branches", branches),
+    ] {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            headers.insert(axum::http::HeaderName::from_static(key), value);
+        }
+    }
+    response
+}
+
+/// `s` with every byte outside `[A-Za-z0-9._/-]` as `%XX`, which the page reads back with
+/// `decodeURIComponent`. A branch name may hold any character a header value cannot.
+fn percent_encoded(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'/' | b'-' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// List a directory in a box's host-side workspace (`?path=rel/dir`, default root). Traversal,
 /// absolute paths, and symlink escapes are rejected in the lib (resolve_in_workspace).
 /// `?scope=box` lists the whole box from its own `/`, inside the box (SKEIN-1593).

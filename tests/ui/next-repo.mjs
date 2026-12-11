@@ -44,6 +44,9 @@
 //   its call in the `change` handler removed: "… another chosen is removed from the server at
 //   once"; its call in `closeAddRepo` removed: "… the dialog closed is removed from the server at
 //   once".
+// - box-settings.js's `saveBoxToMac` not handing the browser the file (the `a.click()` removed):
+//   "Save to this Mac is offered beside the box with work, downloads its bundle, …"; `saveOffered`
+//   answering true for nothing to lose: the same check, on the box with nothing to save.
 // - repo.js drawing the identity row for every repo: "its page says it lives only on this machine,
 //   asks for no identity, and Remove says its master copy stays".
 // The two checks of a machine-only repo before those ("is armed by a name the server takes" and
@@ -131,6 +134,28 @@ const UNPUSHED = {
   [BOX]: { known: true, commits: 2, changes: 3, stashes: 0, from: "box" },
   "alpha-old": { known: true, commits: 0, changes: 0, stashes: 0, from: "checkout" },
 };
+// "Save to this Mac" (SKEIN-1658): the bundle a box answers, faked here as its unpushed answer is,
+// with the headers `api_bundle` sends; that the real route's file clones is
+// tests/server/save.rs's. Held until `bundleGo` is set, so the check can see the removal is not
+// waiting on a save in flight.
+const BUNDLE_BYTES = "# v2 git bundle\n6ebb32f2b0864b8195584ee25442799c7b5145a5 refs/heads/feat/enclave\n\nPACK";
+const bundlePosts = [];
+let bundleGo = false;
+await page.route("**/api/boxes/*/bundle", async route => {
+  bundlePosts.push({ box: decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]), method: route.request().method() });
+  for (const end = Date.now() + 8000; !bundleGo && Date.now() < end;) await new Promise(r => setTimeout(r, 50));
+  route.fulfill({
+    status: 200, body: BUNDLE_BYTES,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename="${BOX}-2026-12-11-0300.bundle"`,
+      "X-Skein-File": `${BOX}-2026-12-11-0300.bundle`,
+      "X-Skein-Branches": "feat%2Fenclave",
+    },
+  });
+});
+const downloads = [];
+page.on("download", d => downloads.push(d));
 await page.route("**/api/boxes/*/unpushed", route => {
   const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/")[3]);
   route.fulfill(json(UNPUSHED[name] || { known: false, why: "no such box" }));
@@ -332,6 +357,27 @@ await check("Remove is armed only by the repo's name typed", async () => {
   if (!(await page.locator("#rprmgo").isDisabled())) throw new Error("armed by a wrong name");
   await page.locator("#rptyped").fill("alpha");
   if (await page.locator("#rprmgo").isDisabled()) throw new Error("not armed by the name");
+});
+await check("Save to this Mac is offered beside the box with work, downloads its bundle, says how to open it, and Remove does not wait on it", async () => {
+  if (!(await visible(`#rprmbox [data-save="${BOX}"]`))) throw new Error("no Save to this Mac for the box with commits no remote has");
+  if (await page.locator('#rprmbox [data-save="alpha-old"]').count()) throw new Error("Save to this Mac offered for a box with nothing to save");
+  if (!(await text("#rpsavesays")).includes("git clone")) throw new Error(`the offer reads ${JSON.stringify(await text("#rpsavesays"))}`);
+  await page.locator(`#rprmbox [data-save="${BOX}"]`).click();
+  if (!(await until(() => bundlePosts.length === 1))) throw new Error("nothing was asked of the server");
+  if (bundlePosts[0].box !== BOX || bundlePosts[0].method !== "POST") throw new Error(`it asked ${JSON.stringify(bundlePosts)}`);
+  if (!(await until(async () => (await text(`#rprmbox [data-save="${BOX}"]`)) === "Saving…"))) throw new Error("the button does not say it is saving");
+  if (await page.locator("#rprmgo").isDisabled()) throw new Error("Remove is held while the save is in flight");
+  bundleGo = true;
+  if (!(await until(() => downloads.length === 1))) throw new Error("the browser was handed no download");
+  const file = `${BOX}-2026-12-11-0300.bundle`;
+  if (downloads[0].suggestedFilename() !== file) throw new Error(`the download is named ${downloads[0].suggestedFilename()}`);
+  const got = fs.readFileSync(await downloads[0].path(), "utf8");
+  if (got !== BUNDLE_BYTES) throw new Error(`the file saved holds ${JSON.stringify(got)}`);
+  const want = `Saved ${file} where this browser keeps its downloads. It holds the branch feat/enclave. To open it: git clone ${file}`;
+  if (!(await until(async () => (await page.locator(`#rprmbox [data-saved="${BOX}"]`).count()) && (await text(`#rprmbox [data-saved="${BOX}"]`)) === want))) {
+    throw new Error(`it says ${JSON.stringify(await text(`#rprmbox [data-lose="${BOX}"]`))}`);
+  }
+  if (await page.locator("#rprmgo").isDisabled()) throw new Error("Remove is not armed after the save");
 });
 await check("the server refuses to remove a repo with boxes unless its name is sent, naming the box", async () => {
   const r = await page.evaluate(async () => {

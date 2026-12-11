@@ -734,6 +734,56 @@ pub fn destroy_loss(name: &str) -> Loss {
     }
 }
 
+/// A box's branches that no remote has, as one git bundle: "Save to this Mac", offered beside a
+/// box's Delete and beside each box in a repo's Remove (SKEIN-1658). A one-off file handed to the
+/// browser at the moment of removal, not a backup: skein keeps no copy, and nothing waits on it.
+#[derive(Debug)]
+pub struct Bundle {
+    /// The file's bytes, which open with `git clone <file>`.
+    pub bytes: Vec<u8>,
+    /// The branches it holds, read back from its own header.
+    pub branches: Vec<String>,
+}
+
+/// How long a bundle may take. A whole history is packed, so this is minutes rather than the
+/// seconds a count takes.
+const BUNDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// [`Bundle`] for box `name`, read where [`destroy_loss`] reads what it would lose: asked of a
+/// running box inside it, and from a stopped one's checkout through a scratch repository that
+/// never reads the box's own git config (`diff::checkout_bundle_script`). What comes back is
+/// checked to be a bundle that names a branch and needs nothing it does not carry, so a crossing
+/// that printed something else is a refusal rather than a file that will not open.
+pub fn bundle_box(name: &str) -> Result<Bundle, String> {
+    if !valid_name(name) {
+        return Err(crate::place::unplaced(name));
+    }
+    let raw = match box_liveness(name) {
+        Some(Liveness::Running) => {
+            crate::place::located(name)?.bytes(&crate::diff::bundle_script(), BUNDLE_TIMEOUT)
+        }
+        Some(Liveness::Stopped) => match shared_record(name).filter(|r| !r.tree.is_empty()) {
+            Some(rec) => own_sandbox(&rec.sandbox).bytes(
+                &crate::diff::checkout_bundle_script(&rec.tree),
+                BUNDLE_TIMEOUT,
+            ),
+            None => return Err(format!("skein has no record of where {name}'s checkout is")),
+        },
+        None => {
+            return Err(format!(
+                "skein could not tell whether {name} is running, so it did not read its branches"
+            ))
+        }
+    }
+    .map_err(|why| format!("skein could not save {name}'s branches: {}", why.trim()))?;
+    let branches = crate::diff::bundle_branches(&raw)
+        .ok_or_else(|| format!("what {name} answered is not a git bundle that opens on its own"))?;
+    Ok(Bundle {
+        bytes: raw,
+        branches,
+    })
+}
+
 /// The destroy route's guard: the person typed the box's own name (SKEIN-1596). Surrounding
 /// whitespace is forgiven, case and every other character are not.
 pub fn destroy_typed_name(name: &str, typed: Option<&str>) -> Result<(), String> {

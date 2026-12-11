@@ -6,6 +6,7 @@ import {
   BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
   boxCanStop, destroyArmed, destroyLoss, destroyNotice,
+  SAVE_SAYS, saveOffered, savedFile, savedSays,
 } from "../src/boxview.mjs";
 
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -219,4 +220,25 @@ test("a delete that left something to do says so by the box's name, and a clean 
   for (const answer of [{ ok: true }, { ok: true, warning: "" }, { ok: true, warning: "  " }, { ok: true, warning: null }, { ok: true, warning: 3 }, null, undefined]) {
     assert.equal(destroyNotice("web-main", answer), "", JSON.stringify(answer));
   }
+});
+
+// "Save to this Mac" (SKEIN-1658). Fails if it is offered while the loss is still being asked or for
+// uncommitted changes alone (a bundle holds neither), withheld when the loss could not be read, or
+// if what is said afterwards stops naming the file, its branches and `git clone`.
+test("Save to this Mac is offered for commits no remote has, and says where the file went and how to open it", () => {
+  assert.equal(saveOffered(undefined), false);
+  assert.equal(saveOffered({ known: true, commits: 0, changes: 4, stashes: 1 }), false);
+  assert.equal(saveOffered({ known: true, commits: 2, changes: 0, stashes: 0 }), true);
+  assert.equal(saveOffered({ known: false, why: "no answer" }), true);
+  assert.equal(saveOffered(null), true);
+  assert.match(SAVE_SAYS, /git clone/);
+  assert.match(SAVE_SAYS, /Uncommitted changes and stashes are not in it/);
+
+  assert.deepEqual(savedFile("web-main", "web-main-2026-12-11-0300.bundle", "work,fix%2Fa%20b"),
+    { file: "web-main-2026-12-11-0300.bundle", branches: ["work", "fix/a b"] });
+  assert.deepEqual(savedFile("web-main", null, ""), { file: "web-main.bundle", branches: [] });
+  assert.equal(savedSays("w.bundle", ["work"]),
+    "Saved w.bundle where this browser keeps its downloads. It holds the branch work. To open it: git clone w.bundle");
+  assert.equal(savedSays("w.bundle", ["a", "b", "c"]),
+    "Saved w.bundle where this browser keeps its downloads. It holds the branches a, b and c. To open it: git clone w.bundle");
 });
