@@ -68,12 +68,55 @@ export function loginForCheck(item, health) {
   return live.includes("claude") ? "" : "claude";
 }
 
+// The boxes `/api/health`'s `agent_login` check names as waiting at Claude Code's sign-in screen,
+// by name (`HealthCheck::boxes`, SKEIN-1760), whatever the fleet's login is.
+const signInBoxes = health => {
+  const named = health && health.agent_login && Array.isArray(health.agent_login.boxes) ? health.agent_login.boxes : [];
+  return [...new Set(named.filter(n => typeof n === "string" && n.trim()).map(n => n.trim()))];
+};
+
+// The boxes the `agent_login` check's row is to offer a Restart for: each box it names, once the
+// fleet holds a working Claude login, which is when the check's own fix is the restart; none while
+// it holds none (that row offers the login, `loginForCheck`) or before health is read.
+export function loginRestarts(item, health) {
+  if (!item || item.source !== "setup" || item.check !== "agent_login") return [];
+  const live = health && Array.isArray(health.logins) ? health.logins : null;
+  if (!live || !live.includes("claude")) return [];
+  return signInBoxes(health);
+}
+
+// What else a restart of box `name` must pick up, as `boxRestartPlan`'s `also`
+// (cockpit/src/boxview.mjs): `login` while it is at the sign-in screen and the fleet holds a working
+// login, because the launcher hands a box that login only as the box starts. One answer for the
+// Inbox's Restart and the box view's, so the two are the same restart, asked the same way.
+export function loginRestartAlso(name, health) {
+  const live = health && Array.isArray(health.logins) && health.logins.includes("claude");
+  return live && signInBoxes(health).includes(name) ? ["login"] : [];
+}
+
+// What the Inbox says once a restart it sent for a box at the sign-in screen has answered and
+// health has been read again. `plan` is the `boxRestartPlan` it sent, `answer` the route's `{ok,
+// error}`. A refusal is the server's reason and what to do; a restart that worked is judged by
+// health, not by the answer: `ok` only once the check no longer names the box.
+export function loginRestarted(name, plan, answer, health) {
+  if (!answer || !answer.ok) {
+    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell.` };
+  }
+  if (!signInBoxes(health).includes(name)) {
+    return { ok: true, text: `${plan.done} It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.` };
+  }
+  return { ok: false, text: `${plan.done} It still opens on Claude Code's sign-in screen, so its start did not take the fleet's login. Open the box to see its screen, or restart it again.` };
+}
+
 // The Inbox's whole list: the fleet's dead logins first, then the queue's items, the `agent_login`
-// row among them carrying the login it offers (`loginForCheck`).
+// row among them carrying the login it offers (`loginForCheck`) or the boxes it offers to restart
+// (`loginRestarts`).
 export function loginsAndItems(items, health, stamp) {
   const rest = (Array.isArray(items) ? items : []).map(i => {
     const login = loginForCheck(i, health);
-    return login ? { ...i, login } : i;
+    if (login) return { ...i, login };
+    const restarts = loginRestarts(i, health);
+    return restarts.length ? { ...i, restarts } : i;
   });
   return [...loginItems(health, stamp), ...rest];
 }

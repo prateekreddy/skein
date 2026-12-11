@@ -15,6 +15,7 @@ const IB = {
   sending: "",          // the key of the item whose answer is on its way
   said: "",             // what the last answer's refusal said, shown on its item
   typed: new Map(),     // item key -> the reply being written, kept across redraws
+  restart: null,        // { key, name, plan, asking, busy }: a box's Restart asked or under way
 };
 const ibEl = document.getElementById("inbox");
 const ibList = document.getElementById("inboxlist");
@@ -112,7 +113,7 @@ function renderInboxDetail(item) {
   if (!item) { ibPut(ibDetail, ""); ibDetail.dataset.item = ""; return; }
   const record = inboxRecord(item, IB.lists);
   const answers = inboxAnswers(item, record);
-  const busy = IB.sending === item.key ? " disabled" : "";
+  const busy = IB.sending === item.key || (IB.restart && IB.restart.key === item.key) ? " disabled" : "";
   const b = item.box ? boxNamed(item.box) : null;
   const head = `<div class="phead idhead"><span class="tag${item.bad ? " bad" : ""}">${esc(item.tag)}</span>`
     + (item.box ? `<button type="button" class="idbox" data-open="${esc(item.box)}">${esc(item.box)}</button>` : `<span class="mono">${esc(item.check)}</span>`)
@@ -172,7 +173,11 @@ function renderInboxDetail(item) {
     body += `<div class="dim">${IB.lists.asks === null ? "Reading this request…" : "This request is not in its list any more. It may have been answered elsewhere."}</div>`;
   }
   if (IB.sending === item.key) body += `<div class="dim">Sending…</div>`;
-  if (IB.said && IB.said.key === item.key) body += `<div class="idsaid">${esc(IB.said.text)}</div>`;
+  body += ibRestartHtml(item);
+  if (IB.said && IB.said.key === item.key) {
+    body += `<div class="idsaid">${esc(IB.said.text)}`
+      + (IB.said.open ? ` <button type="button" class="btn" data-open="${esc(IB.said.open)}">Open ${esc(IB.said.open)}</button>` : "") + `</div>`;
+  }
   const facts = b ? `<div class="idfacts"><span class="lab">This box</span>`
     + ibFact("State", labelOf(b.state)) + ibFact("Repo", b.repo || "") + ibFact("Branch", b.branch || "")
     + (b.headline ? ibFact("Doing", b.headline) : "") + `</div>` : "";
@@ -266,6 +271,7 @@ function ibAct(item, what) {
   if (!c) return;
   if (c.open) openBox(c.open);
   else if (c.login) ibLogin(item, c.login);
+  else if (c.restart) ibRestart(item, c.restart);
   else ibSend(item, c.send);
 }
 
@@ -282,6 +288,59 @@ function ibLogin(item, runtime) {
     if (ibItems().some(i => i.key === item.key)) IB.said = { key: item.key, text: closed.text };
     renderInbox();
   });
+}
+
+// A box at the sign-in screen, restarted from its item (SKEIN-1760). Which restart, and whether to
+// ask, is `boxRestartPlan` (cockpit/src/boxview.mjs) with what the login check adds to it
+// (`loginRestartAlso`, cockpit/src/login.mjs): the box view's Restart, asked the same way. While
+// it runs the item says so; once it answers, health and the queue are read again and the page says
+// from them whether the box is past the sign-in screen (`loginRestarted`), not from the answer.
+const ibRestartPlan = name => boxRestartPlan(boxNamed(name), groupOf, loginRestartAlso(name, NX.health));
+function ibRestart(item, name) {
+  if (IB.restart || IB.sending) return;
+  IB.said = "";
+  const plan = ibRestartPlan(name);
+  if (!plan || !plan.can) {
+    IB.said = { key: item.key, open: name, text: `${name} is not running, so there is nothing to restart. Open it to start it: a start hands it the fleet's login too.` };
+    renderInbox();
+    return;
+  }
+  if (!plan.ask) { ibRestartNow(item, name, plan); return; }
+  IB.restart = { key: item.key, name, plan, asking: true, busy: false };
+  renderInbox();
+  // Cancel has the focus, so a stray Enter costs nothing.
+  document.getElementById("ibrestartno")?.focus();
+}
+function ibRestartCancel() {
+  if (!IB.restart || IB.restart.busy) return;
+  IB.restart = null;
+  renderInbox();
+}
+async function ibRestartNow(item, name, plan) {
+  IB.restart = { key: item.key, name, plan, asking: false, busy: true };
+  renderInbox();
+  let d;
+  try {
+    const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/${plan.path}`, plan.body
+      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(plan.body) }
+      : { method: "POST" });
+    d = await r.json().catch(() => ({ ok: false, error: r.statusText }));
+  } catch (e) { d = { ok: false, error: e.message }; }
+  await Promise.all([loadQueue(), loadInboxLists(), loadBoxes()]);
+  IB.restart = null;
+  const out = loginRestarted(name, plan, d, NX.health);
+  if (out.ok) notice(out.text);
+  else IB.said = { key: item.key, open: name, text: out.text };
+  renderInbox();
+}
+function ibRestartHtml(item) {
+  const r = IB.restart;
+  if (!r || r.key !== item.key) return "";
+  if (r.busy) return `<div class="dim" id="ibrestarting" aria-live="polite">${esc(r.plan.doing)} It is handed the fleet's login as it starts; this can take a few minutes.</div>`;
+  return `<div class="idwhy" id="ibrestartask" role="group" aria-label="${esc(r.plan.question)}">`
+    + `<span class="lab">${esc(r.plan.question)}</span><span>${esc(r.plan.says)}</span>`
+    + `<span><button type="button" class="btn" id="ibrestartno">Cancel</button> `
+    + `<button type="button" class="btn primary" id="ibrestartyes">${esc(r.plan.button)}</button></span></div>`;
 }
 
 function ibSelect(key, open) {
@@ -303,6 +362,8 @@ ibDetail.addEventListener("click", e => {
   const item = ibSelected(ibItems());
   const t = e.target;
   if (t.closest("[data-close]")) { IB.open = false; renderInbox(); return; }
+  if (t.closest("#ibrestartno")) { ibRestartCancel(); return; }
+  if (t.closest("#ibrestartyes")) { const r = IB.restart; if (r && r.asking && item && item.key === r.key) ibRestartNow(item, r.name, r.plan); return; }
   const setting = t.closest("[data-setting-open]");
   if (setting) { NX.setting = setting.dataset.settingOpen; go("settings"); return; }
   const box = t.closest("[data-open]");
@@ -326,6 +387,8 @@ document.addEventListener("keydown", e => {
   if (NX.place !== "inbox") return;
   const t = e.target;
   const inField = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
+  // Escape takes back a Restart being asked before it closes anything.
+  if (e.key === "Escape" && IB.restart && IB.restart.asking) { e.preventDefault(); ibRestartCancel(); return; }
   const action = inboxKeyFor(e, { inField, dialogOpen: pal.classList.contains("open"), open: IB.open && ibNarrow() });
   if (!action) return;
   const items = ibItems();

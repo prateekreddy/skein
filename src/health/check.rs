@@ -69,6 +69,12 @@ pub struct HealthCheck {
     /// which is every check built faulty by [`HealthCheck::unsatisfied`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub problem: String,
+    /// **The boxes the fault is about, by name**, where a surface can act on each (SKEIN-1760):
+    /// `agent_login`'s boxes at the sign-in screen, which the Inbox offers a Restart for. `detail`
+    /// names them too, but as prose for a person, and a page that split it back into names would
+    /// break the first time the sentence changed. Empty for every check that names none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<String>,
 }
 
 impl HealthCheck {
@@ -79,6 +85,7 @@ impl HealthCheck {
             fix: String::new(),
             destructive: false,
             problem: String::new(),
+            boxes: Vec::new(),
         }
     }
 
@@ -91,6 +98,7 @@ impl HealthCheck {
             fix: fix.into(),
             destructive: false,
             problem: String::new(),
+            boxes: Vec::new(),
         }
     }
 
@@ -102,6 +110,7 @@ impl HealthCheck {
             fix: String::new(),
             destructive: false,
             problem: String::new(),
+            boxes: Vec::new(),
         }
     }
 
@@ -235,6 +244,7 @@ mod tests {
                 fix: String::new(),
                 destructive: false,
                 problem: String::new(),
+                boxes: Vec::new(),
             })
             .unwrap();
             assert!(

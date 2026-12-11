@@ -190,7 +190,7 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
         .map(|(name, prompt)| format!("{name} {}", prompt.says()))
         .collect::<Vec<_>>()
         .join("; ");
-    HealthCheck::unsatisfied(
+    let check = HealthCheck::unsatisfied(
         format!("{detail}, so Claude Code will ask to sign in before starting"),
         match fleet_live {
             true => format!(
@@ -202,7 +202,12 @@ pub fn login_health(asking: &[(String, LoginPrompt)], fleet_live: bool) -> Healt
                  so there is none to hand the box"
             ),
         },
-    )
+    );
+    // By name as well as in `detail`, for the Inbox to offer each one a Restart (SKEIN-1760).
+    HealthCheck {
+        boxes: asking.iter().map(|(name, _)| name.clone()).collect(),
+        ..check
+    }
 }
 
 #[cfg(test)]
@@ -361,5 +366,27 @@ mod tests {
         let none = login_health(&asking, false);
         assert!(none.fix.starts_with("`skein login`"), "{}", none.fix);
         assert!(!none.fix.contains('\n'), "one line: {}", none.fix);
+    }
+
+    /// **The login check names its boxes as names, every one, in the order it says them**
+    /// (SKEIN-1760): the Inbox offers a Restart per name from this field, not from `detail`'s
+    /// prose. What would make it fail: the field left empty (the Inbox offers nothing to press),
+    /// only the first box named (the one the fix spells), or a satisfied check naming any.
+    #[test]
+    fn the_login_check_names_every_box_it_is_about() {
+        let asking = [
+            ("web-main".to_string(), LoginPrompt::Expired),
+            ("api-fix".to_string(), LoginPrompt::Onboarding),
+        ];
+        assert_eq!(
+            login_health(&asking, true).boxes,
+            ["web-main".to_string(), "api-fix".to_string()]
+        );
+        assert_eq!(login_health(&asking, false).boxes.len(), 2);
+        assert!(login_health(&[], true).boxes.is_empty());
+        let wire = serde_json::to_value(login_health(&asking, true)).unwrap();
+        assert_eq!(wire["boxes"], serde_json::json!(["web-main", "api-fix"]));
+        let calm = serde_json::to_value(login_health(&[], true)).unwrap();
+        assert!(calm.get("boxes").is_none(), "{calm}");
     }
 }

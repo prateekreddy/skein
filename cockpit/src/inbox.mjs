@@ -173,7 +173,7 @@ const INBOX_WRITE_GRANTS = [
 
 // The answers an item offers, numbered as the keys that press them: each is
 // `{ label, note, send: { url, body } }`, `{ label, open: <box> }` for one only the box's
-// terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can. `reply` says whether the item also takes a line typed in the owner's own
+// terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can, or `{ label, restart: <box> }` for a box to restart. `reply` says whether the item also takes a line typed in the owner's own
 // words, and `dismiss` is the quiet answer that is not one of the numbered ones.
 export function inboxAnswers(item, record) {
   const none = { choices: [], reply: false, dismiss: null };
@@ -186,6 +186,11 @@ export function inboxAnswers(item, record) {
   // and the page opens its terminal rather than sending anything.
   if (item.login) {
     return { ...none, choices: [{ label: `Log in to ${item.login}`, note: "Opens its own sign-in in a terminal here; closing it ends the sign-in", login: item.login }] };
+  }
+  // Boxes at the sign-in screen once the fleet's login works (cockpit/src/login.mjs): `restart` is
+  // the box, and the page restarts it as the box view's Restart does, asking first.
+  if (Array.isArray(item.restarts) && item.restarts.length) {
+    return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
   }
   if (item.source === "permission") {
     const p = item.permission;

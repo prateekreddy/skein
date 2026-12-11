@@ -952,6 +952,11 @@ const BOX_RESTART_REASONS = {
   telemetry: "the telemetry setting was changed",
   "agent-cli": "a new agent CLI version was rolled out",
   "rust-toolchain": "a new Rust toolchain was rolled out",
+  // Not a `stale` key: a box at Claude Code's sign-in screen once the fleet holds a working login
+  // (`loginRestarts`, cockpit/src/login.mjs). The launcher hands a box the fleet's login, and marks
+  // its onboarding done, only as the box starts (`box-session.sh`), so the agent alone restarted
+  // would open on the same screen (SKEIN-1760).
+  login: "the fleet held a working Claude login",
 };
 
 const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
@@ -965,7 +970,10 @@ const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the ag
 //   question, says, button   the confirmation's heading, what it costs, and the button that does it;
 //   title     the Restart button's tooltip;
 //   doing, done, failed      what the page says while it runs, after, and before a refusal's reason.
-function boxRestartPlan(box, groupOf) {
+// `also` is what else only the box's start would pick up, as `BOX_RESTART_REASONS` keys, known to
+// the caller rather than to the row: `login` for a box at the sign-in screen. Any one of them makes
+// it the whole-box restart, said with the row's own reasons.
+function boxRestartPlan(box, groupOf, also = []) {
   if (!box || !box.name) return null;
   const state = box.state || "";
   // `not-reporting` is a box that is up with an agent gone quiet, which a restart is for, though
@@ -973,9 +981,11 @@ function boxRestartPlan(box, groupOf) {
   const can = state === "not-reporting" || (state !== "failed" && groupOf(state) !== "stale");
   const name = box.name;
   const label = boxAgentWord(box.agent);
-  if (box.cover === "older") {
-    const said = [...new Set((box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean))];
-    const reasons = said.length ? said : [BOX_RESTART_REASONS.launcher];
+  const extra = (Array.isArray(also) ? also : []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+  if (box.cover === "older" || extra.length) {
+    const stale = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
+    const older = box.cover !== "older" ? [] : stale.length ? stale : [BOX_RESTART_REASONS.launcher];
+    const reasons = [...new Set([...older, ...extra])];
     const before = reasons.join(" and before ");
     return {
       can, whole: true, ask: true, path: "restart", body: null,
@@ -2762,7 +2772,7 @@ const INBOX_WRITE_GRANTS = [
 
 // The answers an item offers, numbered as the keys that press them: each is
 // `{ label, note, send: { url, body } }`, `{ label, open: <box> }` for one only the box's
-// terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can. `reply` says whether the item also takes a line typed in the owner's own
+// terminal can take, or `{ label, login: <runtime> }` for one only the agent's sign-in can, or `{ label, restart: <box> }` for a box to restart. `reply` says whether the item also takes a line typed in the owner's own
 // words, and `dismiss` is the quiet answer that is not one of the numbered ones.
 function inboxAnswers(item, record) {
   const none = { choices: [], reply: false, dismiss: null };
@@ -2775,6 +2785,11 @@ function inboxAnswers(item, record) {
   // and the page opens its terminal rather than sending anything.
   if (item.login) {
     return { ...none, choices: [{ label: `Log in to ${item.login}`, note: "Opens its own sign-in in a terminal here; closing it ends the sign-in", login: item.login }] };
+  }
+  // Boxes at the sign-in screen once the fleet's login works (cockpit/src/login.mjs): `restart` is
+  // the box, and the page restarts it as the box view's Restart does, asking first.
+  if (Array.isArray(item.restarts) && item.restarts.length) {
+    return { ...none, choices: item.restarts.map(name => ({ label: `Restart ${name}`, note: "It is handed the fleet's login as it starts again", restart: name })) };
   }
   if (item.source === "permission") {
     const p = item.permission;
@@ -3805,12 +3820,55 @@ function loginForCheck(item, health) {
   return live.includes("claude") ? "" : "claude";
 }
 
+// The boxes `/api/health`'s `agent_login` check names as waiting at Claude Code's sign-in screen,
+// by name (`HealthCheck::boxes`, SKEIN-1760), whatever the fleet's login is.
+const signInBoxes = health => {
+  const named = health && health.agent_login && Array.isArray(health.agent_login.boxes) ? health.agent_login.boxes : [];
+  return [...new Set(named.filter(n => typeof n === "string" && n.trim()).map(n => n.trim()))];
+};
+
+// The boxes the `agent_login` check's row is to offer a Restart for: each box it names, once the
+// fleet holds a working Claude login, which is when the check's own fix is the restart; none while
+// it holds none (that row offers the login, `loginForCheck`) or before health is read.
+function loginRestarts(item, health) {
+  if (!item || item.source !== "setup" || item.check !== "agent_login") return [];
+  const live = health && Array.isArray(health.logins) ? health.logins : null;
+  if (!live || !live.includes("claude")) return [];
+  return signInBoxes(health);
+}
+
+// What else a restart of box `name` must pick up, as `boxRestartPlan`'s `also`
+// (cockpit/src/boxview.mjs): `login` while it is at the sign-in screen and the fleet holds a working
+// login, because the launcher hands a box that login only as the box starts. One answer for the
+// Inbox's Restart and the box view's, so the two are the same restart, asked the same way.
+function loginRestartAlso(name, health) {
+  const live = health && Array.isArray(health.logins) && health.logins.includes("claude");
+  return live && signInBoxes(health).includes(name) ? ["login"] : [];
+}
+
+// What the Inbox says once a restart it sent for a box at the sign-in screen has answered and
+// health has been read again. `plan` is the `boxRestartPlan` it sent, `answer` the route's `{ok,
+// error}`. A refusal is the server's reason and what to do; a restart that worked is judged by
+// health, not by the answer: `ok` only once the check no longer names the box.
+function loginRestarted(name, plan, answer, health) {
+  if (!answer || !answer.ok) {
+    return { ok: false, text: `${plan.failed}: ${String((answer && answer.error) || "no reason given").trim().replace(/[.\s]+$/, "")}. Restart it again, or run \`skein restart ${name}\` in a shell.` };
+  }
+  if (!signInBoxes(health).includes(name)) {
+    return { ok: true, text: `${plan.done} It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.` };
+  }
+  return { ok: false, text: `${plan.done} It still opens on Claude Code's sign-in screen, so its start did not take the fleet's login. Open the box to see its screen, or restart it again.` };
+}
+
 // The Inbox's whole list: the fleet's dead logins first, then the queue's items, the `agent_login`
-// row among them carrying the login it offers (`loginForCheck`).
+// row among them carrying the login it offers (`loginForCheck`) or the boxes it offers to restart
+// (`loginRestarts`).
 function loginsAndItems(items, health, stamp) {
   const rest = (Array.isArray(items) ? items : []).map(i => {
     const login = loginForCheck(i, health);
-    return login ? { ...i, login } : i;
+    if (login) return { ...i, login };
+    const restarts = loginRestarts(i, health);
+    return restarts.length ? { ...i, restarts } : i;
   });
   return [...loginItems(health, stamp), ...rest];
 }

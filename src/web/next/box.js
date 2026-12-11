@@ -46,7 +46,7 @@ function renderBoxHead() {
     return;
   }
   const st = boxHeadState(b, Date.now(), { groupOf, labelOf, railDot });
-  const rs = boxRestartPlan(b, groupOf);
+  const rs = boxRestartPlan(b, groupOf, loginRestartAlso(b.name, NX.health));
   const mine = boxRestart.name === name ? boxRestart : null;
   // The header is drawn afresh on every change the fleet reports, so the focus inside it (the
   // confirmation's Cancel, most of all) is put back where it was.
@@ -95,12 +95,13 @@ document.getElementById("boxhead").addEventListener("keydown", e => {
 
 // ---------- Restart (SKEIN-1720) ----------
 //
-// Which restart, and whether to ask, is cockpit/src/boxview.mjs's `boxRestartPlan`; this asks and
+// Which restart, and whether to ask, is cockpit/src/boxview.mjs's `boxRestartPlan`, with what a box
+// at the sign-in screen adds to it (`loginRestartAlso`, cockpit/src/login.mjs); this asks and
 // sends. One restart at a time per box: the button is disabled while one is asked or in flight,
 // and what was agreed to is the plan the question showed, even if the box moved on meanwhile.
 let boxRestart = { name: "", plan: null, asking: false, busy: false, said: "", tone: "" };
 function pressBoxRestart(name) {
-  const plan = boxRestartPlan(boxNamed(name), groupOf);
+  const plan = boxRestartPlan(boxNamed(name), groupOf, loginRestartAlso(name, NX.health));
   if (!plan || !plan.can || (boxRestart.name === name && (boxRestart.busy || boxRestart.asking))) return;
   if (!plan.ask) { restartBoxNow(name, plan); return; }
   boxRestart = { name, plan, asking: true, busy: false, said: "", tone: "" };
