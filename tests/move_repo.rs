@@ -388,7 +388,8 @@ fn a_taken_repo_id_or_box_key_is_refused_before_anything_lands() {
     assert_eq!(fx.rows(&fx.to).len(), 0);
 }
 
-/// Every path under `dir`, relative to it, sorted: what a refusal must leave as it found it.
+/// Every path under `dir`, relative to it, sorted: what a refusal must leave as it found it. Not
+/// `written-at`, which any skein command writes on a home that lacks one, as it opens the volume.
 fn every_path(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -401,6 +402,7 @@ fn every_path(dir: &Path) -> Vec<PathBuf> {
             found.push(path.strip_prefix(dir).unwrap().to_path_buf());
         }
     }
+    found.retain(|p| p != Path::new("written-at"));
     found.sort();
     found
 }
