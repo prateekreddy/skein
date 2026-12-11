@@ -14,6 +14,8 @@ async function loadBoxes() {
     if (!Array.isArray(boxes)) return;
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
+    // A tab for a box this list leaves out goes, and the view is saved without it (closeBox).
+    for (const name of goneTabs(NX.tabs, boxes)) closeBox(name);
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)

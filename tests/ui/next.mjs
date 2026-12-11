@@ -35,6 +35,9 @@
 // - box.js's terminal no longer handing ⌘N back: "⌘N from inside a box's terminal asks which repo,
 //   the box's own first".
 // - keys.js without its `loadView` wrap: "a reload comes back to the key list".
+// - `goneTabs` reading an empty list as every box gone: "an empty fleet list closes no tab" alone.
+// - loadBoxes not calling `goneTabs` at all: "a list that names boxes and leaves one out closes its
+//   tab, moves off it and saves that" alone.
 // - boot.js's dispatcher back on `shortcutFor` rather than `nextShortcutFor`: "n, with nothing
 //   focused, asks which repo a new box is for" alone.
 // - `nextShortcutFor` without its typing guard: "n typed into a box's terminal reaches the box,
@@ -338,6 +341,36 @@ await check("a reload comes back to the key list", async () => {
   if (!(await until(() => visible("#keysheet")))) throw new Error("the key list is not on screen after the reload");
   if (await visible("#cost")) throw new Error("Cost is on screen too");
 });
+console.log("\na tab for a box the fleet no longer lists (SKEIN-1776)");
+// The fleet's answer is rewritten here rather than a box destroyed: what is under test is the
+// page's reading of the list, and the two answers it must tell apart are an empty list (a slow
+// `sbx ls`, or the fleet not read yet) and a list that names boxes and leaves one out.
+const tabNames = () => page.locator("#tabs [data-tab]").evaluateAll(els => els.map(e => e.dataset.tab));
+const savedTabs = () => page.evaluate(() => JSON.parse(localStorage.getItem("skein.next.view") || "{}").tabs || []);
+let answer = null;
+await page.route("**/api/boxes", async r => {
+  const real = await (await r.fetch()).json();
+  r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer(real)) });
+});
+await check("an empty fleet list closes no tab", async () => {
+  await page.locator('#tabs [data-tab="beta-docs"]').click();
+  const before = await tabNames();
+  if (!before.includes("beta-docs")) throw new Error(`the tabs are ${JSON.stringify(before)}, want beta-docs among them`);
+  answer = () => [];
+  await page.evaluate(() => loadBoxes());
+  const after = await tabNames();
+  if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error(`the tabs went from ${JSON.stringify(before)} to ${JSON.stringify(after)}`);
+  if (!(await visible("#place-box"))) throw new Error("the box is no longer on screen");
+});
+await check("a list that names boxes and leaves one out closes its tab, moves off it and saves that", async () => {
+  answer = real => real.filter(b => b.name !== "beta-docs");
+  await page.evaluate(() => loadBoxes());
+  if (!(await until(async () => !(await tabNames()).includes("beta-docs")))) throw new Error(`the tabs are still ${JSON.stringify(await tabNames())}`);
+  if ((await page.evaluate(() => NX.box)) === "beta-docs" && (await page.evaluate(() => NX.place)) === "box") throw new Error("beta-docs is still on screen");
+  const saved = await savedTabs();
+  if (saved.includes("beta-docs") || !saved.length) throw new Error(`the saved tabs are ${JSON.stringify(saved)}`);
+});
+await page.unroute("**/api/boxes");
 if (process.env.SKEIN_NEXT_SHOT) {
   await page.locator('#railbody .rbox[data-box="alpha-main"]').click();
   await page.waitForTimeout(600);
