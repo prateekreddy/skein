@@ -418,11 +418,15 @@ Rebuild it: cargo build --bin skein-server --bin skein`);
 //
 // Measured rather than argued: with the server holding the inherited socket, a second `listen` on
 // the same port answers EADDRINUSE. That is the named check in `attach.mjs`.
-export function openDoor() {
+//
+// `port` is for a suite that kills its server and starts another where the page expects it
+// (panecover.mjs, a dropped terminal reconnecting by itself). That rebind is the one window this
+// otherwise closes, opened on purpose and only for the port the suite already held.
+export function openDoor(port = 0) {
   return new Promise((resolve, reject) => {
     const door = createServer();
     door.once("error", reject);
-    door.listen(0, "127.0.0.1", () => {
+    door.listen(port, "127.0.0.1", () => {
       const { port } = door.address();
       // Private, and checked rather than assumed: node exposes no supported way to read a
       // listener's descriptor, and `stdio: [..., undefined]` would be spawned as a pipe — a server

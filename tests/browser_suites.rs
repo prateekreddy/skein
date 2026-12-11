@@ -222,9 +222,8 @@ const BROWSER_SUITES: [&str; 31] = [
     // Here because the claims are a browser's: native paste from the real clipboard, focus, and
     // which element a press and a release land on.
     "popups",
-    // What a pane does after skein REFUSES it a terminal: whether the refusal is uncovered, whether
-    // the pane says what it is waiting for, and whether it comes back with nobody clicking anything
-    // (SKEIN-702). Here rather than in the node tier because the whole claim is about pixels — it
+    // What a pane on /next does after skein REFUSES it a terminal: whether the refusal is
+    // uncovered, and whether it comes back with nobody clicking anything (SKEIN-702, SKEIN-1730). Here rather than in the node tier because the whole claim is about pixels — it
     // asks `elementFromPoint` over every written row, since a sentence in the DOM under an opaque
     // card is the exact defect — and because the recovery it measures arrives on the page's own
     // `EventSource`.
