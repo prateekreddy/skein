@@ -190,6 +190,7 @@ pub fn add_repo_with_token(
         archived: false,
         // This add is of a remote. A repo with none is added by `add_machine_only_repo`.
         machine_only: false,
+        copied_from: String::new(),
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does
     // not work, and the failure would surface later as a box that never starts. This is the one
