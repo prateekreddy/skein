@@ -345,17 +345,19 @@ await check("each setting says when it takes effect", async () => {
 });
 await check("changing the base branch saves it alone", async () => {
   await page.locator("#rpbase").fill("develop");
+  // Enter alone is the change: the browser fires it, and nothing else is sent (SKEIN-1788).
   await page.locator("#rpbase").press("Enter");
-  await page.locator("#rpbase").evaluate(el => el.dispatchEvent(new Event("change", { bubbles: true })));
   if (!(await until(() => settingPosts.length >= 1))) throw new Error("nothing was saved");
   if (JSON.stringify(settingPosts[0]) !== JSON.stringify({ base_branch: "develop" })) throw new Error(`it sent ${JSON.stringify(settingPosts[0])}`);
   if (!(await until(async () => (await text('#repopage [data-said="base_branch"]')) === "Saved."))) throw new Error("it does not say it saved");
+  if (settingPosts.length !== 1) throw new Error(`one Enter saved ${settingPosts.length} times: ${JSON.stringify(settingPosts)}`);
   if (await page.locator("#rprestart").count()) throw new Error("a base branch change offered restarts, which it never reaches");
 });
 await check("changing the kinds saves them alone and offers a restart for each running box still on the old caches", async () => {
   await page.locator('#repopage [data-kind="node"]').click();
-  if (!(await until(() => settingPosts.length >= 2))) throw new Error("nothing was saved");
-  if (JSON.stringify(settingPosts.at(-1)) !== JSON.stringify({ kinds: ["rust", "node"] })) throw new Error(`it sent ${JSON.stringify(settingPosts.at(-1))}`);
+  const kindsPost = () => settingPosts.find(b => b && "kinds" in b);
+  if (!(await until(() => kindsPost()))) throw new Error(`nothing was saved with kinds: ${JSON.stringify(settingPosts)}`);
+  if (JSON.stringify(kindsPost()) !== JSON.stringify({ kinds: ["rust", "node"] })) throw new Error(`it sent ${JSON.stringify(kindsPost())}`);
   if (!(await until(() => visible("#rprestart")))) throw new Error("no restart line");
   if (!(await page.locator('#repopage [data-kind="node"]').isChecked())) throw new Error("the saved kind is not drawn ticked");
   const offered = await page.locator("#rprestart [data-restart]").evaluateAll(els => els.map(e => e.dataset.restart));
