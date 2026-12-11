@@ -1243,8 +1243,16 @@ fn start_box_inner(
     // The rest of this start still needs the placement, for the identity script below.
     let boxed = place_of(name).ok_or_else(|| format!("box {name} was not placed"))?;
 
-    // Every start, not only the one that built the box: a private HOME starts with no committer,
-    // and the box finds out when it tries to commit rather than when it was built.
+    // Every start, not just a migration's. `migrate_box` used to be the only caller, and its call
+    // sits *after* `start_box` — so a migration that failed here left the conversation under the old
+    // sandbox's slug with nothing that would ever move it, and the retry (`skein start`, because the
+    // placement already exists and `migrate` now refuses the box) started the agent on an empty
+    // transcript. Measured on lattice-feat-design-codex-claude: the work restored, the conversation
+    // did not. It is idempotent — a box that already has a conversation at its own slug keeps it —
+    // so the honest place for it is wherever a box comes up, not on one path through that.
+
+    // Same reasoning, same moment: a private HOME starts with no committer, and the box finds out
+    // when it tries to commit rather than when it was built.
     let (who, email) = box_identity(name);
     let script = identity_script(&who, &email);
     if !script.is_empty() {
