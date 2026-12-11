@@ -17,7 +17,7 @@ pub mod outcome;
 pub mod secret;
 pub mod serve;
 pub mod sightings;
-#[cfg(feature = "tunnel")]
+#[cfg(any(feature = "tunnel", feature = "untunnel"))]
 pub mod tunnel;
 pub mod wire;
 
