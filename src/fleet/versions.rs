@@ -31,7 +31,9 @@
 //! check of a claude-code entry.
 //!
 //! **What is kept.** Every entry a placed box records, the current version of each component and
-//! the one before it, for rollback. Removing the rest is offered ([`clean`]) and never automatic.
+//! the one before it, for rollback. Removing the rest is offered ([`clean`]); for Claude Code,
+//! which is fetched on skein's own clock, the watch also removes it by itself, keeping the floor
+//! and npm's newest besides, which it would only fetch again ([`let_go_of_unneeded`], SKEIN-1656).
 
 use super::depot::{self, Kind, Links};
 use super::*;
@@ -1178,8 +1180,9 @@ fn upstream_versions(sandbox: &str) -> BTreeMap<String, String> {
 
 /// **A CLI update, start to finish** (the owner's decisions 1 and A9): ask the registry, fill each
 /// version [`fetched_versions`] names that the depot lacks and the pinned TypeScript if it lacks
-/// that, test every entry that needs it ([`test_pass`]), and roll out the newest Claude Code that
-/// passes ([`roll_forward`]). Returns a line for each thing it did, for the server's log.
+/// that, test every entry that needs it ([`test_pass`]), roll out the newest Claude Code that
+/// passes ([`roll_forward`]), and then let go of the Claude Code versions nothing names
+/// ([`let_go_of_unneeded`]). Returns a line for each thing it did, for the server's log.
 pub fn watch_pass(sandbox: &str) -> Vec<String> {
     let mut said = Vec::new();
     depot::sweep_staging(&AGENT_CLI);
@@ -1216,6 +1219,7 @@ pub fn watch_pass(sandbox: &str) -> Vec<String> {
     }
     said.extend(test_pass(sandbox));
     said.extend(roll_forward());
+    said.extend(let_go_of_unneeded());
     said
 }
 
@@ -1537,6 +1541,78 @@ pub fn clean(kind_name: &str, names: &[String]) -> Result<depot::Cleaned, String
         Ok(())
     });
     Ok(done)
+}
+
+/// What the version watch must keep of Claude Code besides [`kept`]: the floor and npm's newest,
+/// which [`fetched_versions`] names. Removing either would only have the next pass fetch it again,
+/// hundreds of MB each, and test it again (SKEIN-1656).
+fn kept_by_the_watch(r: &Rollouts) -> BTreeSet<String> {
+    fetched_versions(&r.upstream)
+}
+
+/// Everything [`unneeded_claude`] keeps, or `None` when no Claude Code is rolled out yet. The
+/// record of rollouts is read strictly here: read as empty, a record that does not parse would name
+/// no current and no previous.
+fn claude_keep() -> Result<Option<BTreeSet<String>>, String> {
+    let r: Rollouts = crate::util::read_json_or_why(&rollouts_path())
+        .map_err(|e| format!("skein cannot read its record of rollouts: {e}"))?
+        .unwrap_or_default();
+    if !r.current.contains_key("claude") {
+        return Ok(None);
+    }
+    let mut keep = kept(&AGENT_CLI)?;
+    keep.extend(kept_by_the_watch(&r));
+    Ok(Some(keep))
+}
+
+/// **The Claude Code entries nothing names** (SKEIN-1656): published, and neither a version a
+/// placed box records, running or stopped, nor the current one, nor the one before it kept for
+/// rollback ([`kept`]), nor one the watch would fetch again ([`kept_by_the_watch`]).
+///
+/// Empty, rather than a guess, whenever skein cannot say what is in use: no record of rollouts, one
+/// that does not parse (read as empty it would name no current and no previous), no Claude Code
+/// rolled out yet, or a placement record that cannot be read. Only Claude Code (every entry of
+/// [`AGENT_CLI`] is one): it is the one component fetched on skein's own clock, and a Rust
+/// toolchain changes only by the owner's press.
+pub fn unneeded_claude() -> Result<Vec<String>, String> {
+    let Some(keep) = claude_keep()? else {
+        return Ok(Vec::new());
+    };
+    Ok(depot::published(&AGENT_CLI)
+        .into_iter()
+        .filter(|e| !keep.contains(e))
+        .collect())
+}
+
+/// **Let go of the Claude Code versions nothing names**, at the end of each [`watch_pass`], once
+/// any rollout of that pass is recorded. What is removed is checked again under the depot's lock
+/// at the moment of removal ([`depot::remove_unused`]), against the same rule. Returns a line for
+/// the server's log when it removed something or could not decide.
+pub fn let_go_of_unneeded() -> Option<String> {
+    let names = match unneeded_claude() {
+        Ok(names) if names.is_empty() => return None,
+        Ok(names) => names,
+        Err(e) => return Some(format!("kept every Claude Code version: {e}")),
+    };
+    let still_kept =
+        || claude_keep()?.ok_or_else(|| "no Claude Code is rolled out any more".to_string());
+    match depot::remove_unused(&AGENT_CLI, &names, still_kept) {
+        Ok(done) => {
+            let _ = update_rollouts(|r| {
+                for n in &done.removed {
+                    r.tested.remove(n);
+                }
+                Ok(())
+            });
+            Some(format!(
+                "removed {} from the fleet's depot, {} MB: no box records it, and it is not the \
+                 current Claude Code, the one kept for rollback, the floor or npm's newest",
+                done.removed.join(", "),
+                done.freed / (1024 * 1024)
+            ))
+        }
+        Err(e) => Some(format!("kept every Claude Code version: {e}")),
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2183,6 +2259,131 @@ mod tests {
             plugin: Some(plugin_build()),
             ..Default::default()
         }
+    }
+
+    /// A scratch fleet root and skein home under `dir`, for the let-go tests.
+    fn let_go_fleet(dir: &Path) -> crate::testutil::EnvPins {
+        let mut pins = env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        pins
+    }
+
+    /// **Only a Claude Code version nothing names is let go** (SKEIN-1656): a version a stopped
+    /// box still records, the current one, the one before it, the floor and npm's newest all stay,
+    /// and what goes is gone from the depot and from the record of tests.
+    ///
+    /// What would make it fail: [`kept`] not reading the placement records (the stopped box's
+    /// version goes), or not keeping `previous` (the rollback goes); [`unneeded_claude`] not
+    /// keeping what the watch fetches (the floor and npm's newest go, to be fetched again next
+    /// pass); [`let_go_of_unneeded`] not removing what it chose, or keeping a removed entry's
+    /// test record.
+    #[test]
+    fn only_a_version_nothing_names_is_let_go() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        let (a, b, c) = version_order(pinned("claude").unwrap()).unwrap();
+        let v = |n: u32| format!("claude@{a}.{b}.{}", c + n);
+        let stopped_pins = "claude@1.0.0".to_string();
+        let gone = ["claude@1.0.1".to_string(), v(3)];
+        let stays = [stopped_pins.clone(), v(0), v(1), v(2), v(4)];
+        for e in gone.iter().chain(&stays) {
+            publish_fixture(&AGENT_CLI, e);
+        }
+        update_rollouts(|r| {
+            r.current.insert(
+                "claude".into(),
+                Rolled {
+                    entry: v(2),
+                    previous: Some(v(1)),
+                    at: 0,
+                },
+            );
+            r.upstream
+                .insert("claude".into(), v(4).trim_start_matches("claude@").into());
+            for e in gone.iter().chain(&stays) {
+                r.tested.insert(e.clone(), passing());
+            }
+            Ok(())
+        })
+        .unwrap();
+        // A box that is not running: its record is all that says it will start on this version.
+        crate::place::record_place(
+            "stopped-main",
+            &crate::place::PlaceRecord {
+                versions: Some(BTreeMap::from([("claude".into(), stopped_pins.clone())])),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let chosen: BTreeSet<String> = unneeded_claude().unwrap().into_iter().collect();
+        assert_eq!(chosen, gone.iter().cloned().collect::<BTreeSet<_>>());
+
+        let said = let_go_of_unneeded().expect("something was removed");
+        assert!(said.contains(&gone[0]) && said.contains(&gone[1]), "{said}");
+        for e in &gone {
+            assert!(!depot::is_published(&AGENT_CLI, e), "{e} is still there");
+        }
+        for e in &stays {
+            assert!(depot::is_published(&AGENT_CLI, e), "{e} was removed");
+        }
+        let tested = rollouts().tested;
+        assert!(gone.iter().all(|e| !tested.contains_key(e)), "{tested:?}");
+        assert!(stays.iter().all(|e| tested.contains_key(e)), "{tested:?}");
+        assert_eq!(let_go_of_unneeded(), None, "a second pass found more");
+    }
+
+    /// **Nothing is let go when skein cannot say what is in use** (SKEIN-1656): no Claude Code
+    /// rolled out yet, a record of rollouts that does not parse, or a placement record that does
+    /// not.
+    ///
+    /// What would make it fail: [`claude_keep`] going ahead with no current rollout (every entry
+    /// no box records would go), reading a broken record of rollouts as empty (the current and
+    /// the rollback would go), or [`kept`] passing over a placement record it cannot read (the
+    /// versions that box uses would go).
+    #[test]
+    fn nothing_is_let_go_when_skein_cannot_say_what_is_in_use() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        let old = "claude@1.0.1".to_string();
+        publish_fixture(&AGENT_CLI, &old);
+        assert_eq!(unneeded_claude().unwrap(), Vec::<String>::new());
+        assert_eq!(let_go_of_unneeded(), None);
+
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        std::fs::write(rollouts_path(), "{ not json").unwrap();
+        let why = unneeded_claude().expect_err("a broken record read as empty");
+        assert!(why.contains("record of rollouts"), "{why}");
+        let said = let_go_of_unneeded().expect("it says why it kept everything");
+        assert!(said.starts_with("kept every"), "{said}");
+        assert!(depot::is_published(&AGENT_CLI, &old));
+
+        std::fs::remove_file(rollouts_path()).unwrap();
+        update_rollouts(|r| {
+            r.current.insert(
+                "claude".into(),
+                Rolled {
+                    entry: format!("claude@{}", pinned("claude").unwrap()),
+                    previous: None,
+                    at: 0,
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(unneeded_claude().unwrap(), vec![old.clone()]);
+        let places = dir.join("home/places");
+        std::fs::create_dir_all(&places).unwrap();
+        std::fs::write(places.join("broken-main.json"), "{ not json").unwrap();
+        assert!(
+            unneeded_claude().is_err(),
+            "an unreadable placement was passed over"
+        );
+        assert!(let_go_of_unneeded().is_some_and(|s| s.starts_with("kept every")));
+        assert!(depot::is_published(&AGENT_CLI, &old));
     }
 
     /// The version one patch above the floor.

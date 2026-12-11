@@ -33,6 +33,18 @@ tested again. Moving the floor is still a reviewed commit. Claude Code is the on
 manages: the Codex runtime is gone (SKEIN-1511), a `codex` key in the record of a box started
 before that is passed over, and a rollout of one is refused.
 
+**A Claude Code version nothing names is let go** (SKEIN-1656; the owner confirmed this rule on
+2026-12-11). Since the
+watch fetches npm's newest above the floor, every release is a depot entry of hundreds of MB, and
+the kind's budget refuses a fill once they fill it. At the end of each watch pass
+(`fleet::versions::let_go_of_unneeded`), after any rollout of that pass is recorded, skein removes
+each Claude Code entry that no placed box records, running or stopped, and that is not the current
+one, the one before it kept for rollback, the floor or npm's newest; the last two because the next
+pass would only fetch them again. It removes nothing when it cannot say what is in use: no Claude
+Code rolled out yet, a record of rollouts that does not parse, or a placement record that does not.
+Every name is checked again under the depot's lock at the moment of removal. A Rust toolchain is
+still removed only by the person's clean.
+
 **Truly idle** (A9; SKEIN-1617, SKEIN-1654). A box is moved only when all of this holds, each read
 when the box is first seen idle and again at the moment of the restart
 (`fleet::idle::truly`):
@@ -98,8 +110,8 @@ work, and an agent between tasks knows better than a heuristic when it is free.
   restarting without reading all of them again at that moment.
 - Reading the engine's `waiting` as idle for an unattended act without the engine's own facts.
 - Telling a box it was restarted when the restart failed, or telling a watcher's words as skein's.
-- Removing a version automatically, or removing one a placed box records, the current one, or the
-  one kept for rollback.
+- Removing a version automatically, except a Claude Code version by the rule above; removing one a
+  placed box records, the current one, or the one kept for rollback.
 - Treating a box's restart ask as anything but a request: skein acts on it only for a box that is
   behind and idle.
 - Running anything of a package outside the fill namespace; the upstream check reads the npm
@@ -114,7 +126,9 @@ work, and an agent between tasks knows better than a heuristic when it is free.
 `the_clean_refuses_a_version_in_use` (`tests/fleet_launch/versions.rs`);
 `a_toolchain_entry_is_named_for_everything_it_holds`, `a_hostile_toolchain_file_pins_nothing`,
 `the_fill_installs_what_the_entry_is_named_for` and
-`a_repos_pin_is_handed_over_without_a_fleet_default` (`src/fleet/versions.rs`); `only_an_idle_box_behind_on_a_version_is_restarted`,
+`a_repos_pin_is_handed_over_without_a_fleet_default` (`src/fleet/versions.rs`);
+`only_a_version_nothing_names_is_let_go` and
+`nothing_is_let_go_when_skein_cannot_say_what_is_in_use` (`src/fleet/versions.rs`); `only_an_idle_box_behind_on_a_version_is_restarted`,
 `an_untested_cli_is_not_rolled_out_and_the_last_one_is_kept` and
 `the_newest_version_that_passes_now_is_the_candidate_and_the_pin_is_the_floor`
 (`src/fleet/versions.rs`); `idle_is_a_finished_turn_with_nothing_open_and_nothing_running`,
