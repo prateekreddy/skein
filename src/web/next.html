@@ -3166,6 +3166,8 @@ async function idsMore(credId) {
   drawIds();
 }
 const idsIdentity = id => ((IDS.grants && IDS.grants.identities) || []).find(i => i.id === id) || null;
+// What `idnOrgPending` is told of a token typed under the open identity.
+const idsAsked = token => ({ login: (idsIdentity(IDS.open) || {}).login || "", classic: idnTypedClassic(token) });
 const idsDetail = id => ((IDS.grants && IDS.grants.credentials) || []).find(c => c.id === id) || null;
 const idsCred = id => { const i = idsIdentity(IDS.open); return (i && (i.credentials || []).find(c => c.id === id)) || null; };
 
@@ -3355,7 +3357,9 @@ function drawIds() {
 }
 
 // ---------- the writes ----------
-async function idsSend(url, opts) {
+// `token` is what is known of a token being sent, for a refusal that may be an organisation's
+// approval (`idnOrgPending`): the open identity's `login` and whether the token typed is `classic`.
+async function idsSend(url, opts, token) {
   const r = await fetch(url, opts);
   const text = await r.text();
   if (!r.ok) {
@@ -3363,7 +3367,7 @@ async function idsSend(url, opts) {
     // drawn as a link; never fetched.
     const said = text.trim() || r.statusText;
     const sso = idnSsoUrl(r.headers.get("x-skein-sso-url"));
-    const e = new Error(idnRefusal(said, sso));
+    const e = new Error(idnRefusal(said, sso, token));
     e.link = idnSsoLink(said, sso, "", Date.now());
     throw e;
   }
@@ -3393,7 +3397,8 @@ async function idsReplace(credId) {
   delete IDS.said[credId];
   drawIds();
   try {
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: credId, token: document.getElementById("idstoken").value.trim() }) });
+    const token = document.getElementById("idstoken").value.trim();
+    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: credId, token }) }, idsAsked(token));
     IDS.form = null;
     IDS.said[credId] = { text: "Replaced. Its ticks are as they were.", tone: "ok" };
   } catch (e) {
@@ -3430,7 +3435,8 @@ async function idsAdd() {
   delete IDS.said.add;
   drawIds();
   try {
-    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...made.body, token: document.getElementById("idstoken").value.trim() }) });
+    const token = document.getElementById("idstoken").value.trim();
+    await idsSend("/api/fleet/git-credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...made.body, token }) }, idsAsked(token));
     IDS.form = null;
     IDS.said.add = { text: `Added as ${made.body.id}. Its repos' boxes are being given it.`, tone: "ok" };
     delete IDS.listing[IDS.open];

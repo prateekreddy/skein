@@ -63,6 +63,9 @@
 //   next page of that token alone".
 // - the SSO note left saying Replace token is the only way to ask again (SKEIN-1688): "the address
 //   GitHub gives for authorising a token is a link the owner opens, and the page never asks for it".
+// - `idsSend` not passing on what is known of the token, and `idnRows` not giving the identity's
+//   login to its lines: "a fine-grained token GitHub hides an organisation's repo from says it may
+//   be waiting for that organisation's admin".
 // - `saveView` forgetting the setting: "a reload comes back to the identities, and a repo's name
 //   there opens its page".
 // - `idnPairs` drawing no pair, and separately `gitgate::withdraw_pair` withdrawing every pair:
@@ -442,6 +445,35 @@ await check("an address that is not on github.com is never a link", async () => 
   if (await page.locator("#identities a[data-sso]").count()) throw new Error(`a link was drawn to ${await page.locator("#identities a[data-sso]").first().getAttribute("href")}`);
   if ((await page.content()).includes("example.net")) throw new Error("the address is in the page");
   await page.locator('[data-cred="work-pat"] [data-ids="cancel"]').click();
+  held.more = {};
+  await readAgain();
+});
+// GitHub's 404 for a repo a fine-grained token may not see, as the server words it. GitHub documents
+// no answer of its own for a token waiting on an organisation's approval, only that such a token
+// reads public repos alone, so this is what it gets for an organisation's private one.
+const HIDDEN = "GitHub rejected it for acme/alpha (404: Not Found)";
+await check("a fine-grained token GitHub hides an organisation's repo from says it may be waiting for that organisation's admin", async () => {
+  posts.length = 0;
+  refuse = `This token was not saved: ${HIDDEN}. Paste a fine-grained token with Contents read and write on acme/alpha.`;
+  await page.locator('[data-cred="work-pat"] [data-ids="replace"]').click();
+  await page.locator("#idstoken").fill(TYPED);
+  await page.locator('[data-ids="replace-go"]').click();
+  if (!(await until(async () => (await said("work-pat")).startsWith("Waiting for an acme admin, or not given acme/alpha. GitHub does not show this token acme/alpha.")))) throw new Error(`it says ${await said("work-pat")}`);
+  if (!(await said("work-pat")).includes("(404: Not Found)")) throw new Error("GitHub's own words are gone");
+  if (await page.locator("#identities a[data-sso]").count()) throw new Error("a link was drawn for a refusal that gave none");
+  await page.locator('[data-cred="work-pat"] [data-ids="cancel"]').click();
+
+  // One kept from the tick's check: the token's own line says it, and that skein asks again.
+  held.more = { "infra-pat": { turned_down: HIDDEN.replace("acme/alpha", "acme/beta") } };
+  await readAgain();
+  if (!(await until(async () => (await text('[data-cred="infra-pat"] .idstate')) === "Waiting for an acme admin, or not given acme/beta"))) throw new Error(`its state reads ${await text('[data-cred="infra-pat"] .idstate')}`);
+  const says = await text('[data-cred="infra-pat"] .idsays');
+  if (!says.includes("GitHub emails you when they decide") || !says.includes("skein asks GitHub about it again on its own")) throw new Error(`it says ${says}`);
+
+  // The identity's own account is never waiting on an organisation: GitHub's words alone.
+  held.more = { "infra-pat": { turned_down: "GitHub rejected it for wk/notes (404: Not Found)" } };
+  await readAgain();
+  if (!(await until(async () => (await text('[data-cred="infra-pat"] .idstate')) === "Refused by GitHub"))) throw new Error(`its own repo reads ${await text('[data-cred="infra-pat"] .idstate')}`);
   held.more = {};
   await readAgain();
 });

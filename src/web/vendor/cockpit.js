@@ -1511,14 +1511,41 @@ function idnOrgToAuthorise(text) {
   return m ? m[1] : "an organisation";
 }
 
+// A fine-grained token that may be waiting for an organisation's admin (SKEIN-1602): GitHub's 404
+// for a repo whose owner is not the identity's own account, as the server passes it on ("GitHub
+// rejected it for acme/api (404: Not Found)"). GitHub documents no answer of its own for a token
+// pending approval, only that it "will only be able to read public resources until it is
+// approved", so an org's private repo is a 404 to it, as it is to a token made without that repo.
+// Both are said. A fine-grained token reaches one owner's repos, its account's or one org's, so a
+// repo of the identity's own account is never this, and a classic token is not asked for approval.
+// `token` is what the caller knows of the token refused: `login`, the identity's account on GitHub,
+// and `classic`. Without it, or with no login (skein could not ask GitHub whose account it is),
+// this answers null, since a 404 alone says nothing about approval.
+// Answers `{ org, slug }` or null.
+function idnOrgPending(text, token) {
+  if (!token || token.classic) return null;
+  const m = /rejected it for ([^/\s]+)\/([^\s()]+) \(404\b/.exec(String(text || ""));
+  if (!m || !String(token.login || "").trim() || idnSame(m[1], token.login)) return null;
+  return { org: m[1], slug: `${m[1]}/${m[2]}` };
+}
+
+// A typed token is classic by the prefixes the server reads it by (`gitgate::token_kind`).
+const idnTypedClassic = token => /^gh[po]_/.test(String(token || "").trim());
+
 // What to say for a refusal: GitHub's words, and before them what to do when the refusal is one
 // the owner clears on GitHub rather than by pasting another token. `sso` is the address GitHub
 // gave for doing it, when it gave one (`idnSsoUrl`): the page then draws the link, and this says
 // so instead of saying where to click.
-function idnRefusal(text, sso) {
+function idnRefusal(text, sso, token) {
   const t = String(text || "").trim();
   const org = idnOrgToAuthorise(t);
-  if (!org) return t;
+  if (!org) {
+    const wait = idnOrgPending(t, token);
+    if (!wait) return t;
+    return `Waiting for an ${wait.org} admin, or not given ${wait.slug}. GitHub does not show this token ${wait.slug}. `
+      + `A fine-grained token made for ${wait.org} reads only public repos until an ${wait.org} admin approves it, if ${wait.org} asks for that, and GitHub emails you when they decide. `
+      + `If it is not waiting, add ${wait.slug} to the token's repositories on GitHub, or use a token that has it. GitHub said: ${t}`;
+  }
   if (idnSsoUrl(sso)) return `Authorise this token for ${org}: GitHub gave the link below for it. GitHub said: ${t}`;
   return `Authorise this token for ${org}: on GitHub, open your personal access tokens and choose Configure SSO beside it. GitHub said: ${t}`;
 }
@@ -1617,8 +1644,9 @@ function idnExpiryOf(detail, now, repos) {
 // One credential of an identity as the screen draws it. `c` is the identity's own entry
 // (`id`, `kind`, `repos`, `reads_only`); `detail` is the same id's entry in `credentials`, which a
 // write token has and the App and the read token do not. `now` is the time its expiry is counted
-// from, in milliseconds.
-function idnCredential(c, detail, now) {
+// from, in milliseconds. `login` is the identity's account on GitHub, which tells a repo of its own
+// from an organisation's (`idnOrgPending`).
+function idnCredential(c, detail, now, login) {
   const d = detail || {};
   const repos = c.repos || [];
   if (c.kind === "app") {
@@ -1653,8 +1681,11 @@ function idnCredential(c, detail, now) {
     state = exp.state; tone = exp.tone; says = `${kind}. ${exp.says}`;
   } else if (d.turned_down) {
     const org = idnOrgToAuthorise(d.turned_down);
+    const asked = { login, classic: kind === "Classic" };
+    const wait = idnOrgPending(d.turned_down, asked);
     link = idnSsoLink(d.turned_down, d.sso_url, d.sso_asked, now);
-    state = org ? `Authorise it for ${org}` : "Refused by GitHub"; tone = "bad"; says = idnRefusal(d.turned_down, link ? link.href : "");
+    state = org ? `Authorise it for ${org}` : wait ? `Waiting for an ${wait.org} admin, or not given ${wait.slug}` : "Refused by GitHub";
+    tone = "bad"; says = idnRefusal(d.turned_down, link ? link.href : "", asked);
     if (!link) says += ` ${IDN_ASKS_AGAIN}`;
   } else if (d.unchecked) {
     state = "Not checked yet"; tone = "wait"; says = `GitHub could not be asked about it when it was saved (${d.unchecked}). skein asks again within twenty minutes.`;
@@ -1675,7 +1706,7 @@ function idnRows(grants, repos, filter, now) {
   const q = String(filter || "").trim().toLowerCase();
   const order = { bad: 0, wait: 1, ok: 2, dim: 3 };
   return (g.identities || []).map(i => {
-    const creds = (i.credentials || []).map(c => idnCredential(c, details.get(c.id), now));
+    const creds = (i.credentials || []).map(c => idnCredential(c, details.get(c.id), now, i.login));
     const tokens = creds.filter(c => c.token).length;
     const holds = [creds.some(c => c.id === "app") ? "GitHub App" : "", tokens ? idnPlural(tokens, "token") : "",
       !tokens && creds.some(c => c.id === "read") ? "read-only token" : ""].filter(Boolean);
