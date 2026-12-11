@@ -2608,9 +2608,10 @@ mod tests {
     /// too. Then the local job asks for more than is free: it holds the two free cores it waits
     /// for, and the visiting job does not get them, saying why.
     ///
-    /// What would make it fail: [`rank`] without its first term, the repo rule alone (the
-    /// sabotage that was run: `v1` is granted and `l1` waits, and in the second half `v1` takes
-    /// the two cores `l1` waits for).
+    /// What would make it fail, each sabotage run: [`rank`] without its first term (the order
+    /// reads `v1` then `l1`); [`schedule`] picking by the repo rule alone while the order keeps
+    /// [`rank`] (`l1` waits and `v1` is granted); the visiting arm of the held reason dropped (`v1`
+    /// says "another repo's job goes first").
     #[test]
     fn a_local_job_queued_behind_a_visiting_one_is_granted_first() {
         let queue = Queue {
