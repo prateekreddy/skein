@@ -270,7 +270,9 @@ await check("Clear on the list clears it too", async () => {
 
 console.log("\nin a narrow window");
 await check("in a narrow window the choice and toggle wrap under the field, and nothing scrolls sideways", async () => {
-  await page.setViewportSize({ width: 700, height: 844 });
+  // Wide enough that the rail stays beside the view (under 720 it goes above it), narrow enough
+  // that the field and its options do not fit on one line.
+  await page.setViewportSize({ width: 740, height: 844 });
   await page.waitForTimeout(300);
   const got = await page.evaluate(() => {
     const q = document.querySelector("#txq").getBoundingClientRect();
