@@ -172,7 +172,7 @@ fn fixture(tag: &str) -> Option<Fixture> {
     write(&tree.join(".worktrees/lane/unpushed.txt"), "lane work\n");
     write(&tree.join("src.txt"), "uncommitted\n");
     write(&fleet.join("web-one/home/.cache/pip/blob"), "rebuilds\n");
-    write(&fleet.join("web-one/home/.git-credentials"), SECRET);
+    write(&fleet.join("web-one").join("home/.git-credentials"), SECRET);
     write(
         &fleet.join("web-one/home/.claude/.credentials.json"),
         SECRET,
@@ -321,7 +321,7 @@ fn a_repo_moves_with_its_boxes_rules_and_memories_and_arrives_archived() {
         fx.to.join("repos/web/store/cache"),
         fx.to.join("boxes/web-one/git-tokens"),
         fx.fleet.join("web-one/home/.cache/pip"),
-        fx.fleet.join("web-one/home/.git-credentials"),
+        fx.fleet.join("web-one").join("home/.git-credentials"),
         fx.fleet.join("web-one/home/.claude/.credentials.json"),
     ] {
         assert!(!gone.exists(), "{} travelled", gone.display());

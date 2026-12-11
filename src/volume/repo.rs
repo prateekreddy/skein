@@ -312,7 +312,7 @@ impl Import {
 fn confined(stage: &Path, at: &Path, allowed: &[PathBuf]) -> Result<(), String> {
     for name in sorted_names(&stage.join(at))? {
         let rel = at.join(&name);
-        if allowed.iter().any(|a| rel == *a) {
+        if allowed.contains(&rel) {
             continue;
         }
         let leads_on = allowed.iter().any(|a| a.starts_with(&rel) && a != &rel);
@@ -674,7 +674,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         let mut row = Repo {
             id: "web".into(),
-            store: "/old/home/repos/web/store/data".into(),
+            store: "/old/skein/repos/web/store/data".into(),
             identity: Some("work".into()),
             archived: true,
             moving: Some(crate::repos::Move {
@@ -687,7 +687,7 @@ mod tests {
         let note = |row: &Repo| RepoNote {
             row: row.clone(),
             boxes: Vec::new(),
-            home: "/old/home".into(),
+            home: "/old/skein".into(),
             fleet_root: "/boxes".into(),
             gateway: String::new(),
         };
