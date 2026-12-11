@@ -1821,6 +1821,15 @@ mod tests {
 
         // 1. The box says who it is. That name is the filename AND it is inside the file.
         run(Some("alpha"), true);
+        // Its single-instance lock is taken in the temp directory `box_shell` gives the script,
+        // so the run leaves nothing on the machine's /tmp (SKEIN-1715). Fails if the lock goes
+        // back to a fixed `/tmp`.
+        let lock = home.join(".box-script/tmp/skein-pane.alpha.lock");
+        assert!(
+            lock.exists(),
+            "the observer's lock was not taken in the test's own temp directory, {}",
+            lock.display()
+        );
         let alpha = obs("alpha").expect("alpha wrote no observation");
         assert_eq!(
             alpha.box_name, "alpha",
