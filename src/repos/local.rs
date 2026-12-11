@@ -587,11 +587,12 @@ mod tests {
     /// sentence and leaves nothing behind; and the switch cannot be turned off while the machine
     /// holds a repo, the refusal naming it** (SKEIN-1739).
     ///
-    /// What would make it fail: `add_repo_with_token`, `add_machine_only_repo` or
-    /// `begin_folder_upload` not asking `config::holds_refusal` ("<path> was not refused"), the
-    /// machine-only add asking it only after making the master copy ("left a master copy");
-    /// `unless_holding` running its write with a repo held ("turned off over notes"), or not
-    /// running it with none ("never written").
+    /// What would make it fail: `add_repo_with_token` not asking `config::holds_refusal` before
+    /// it clones, `add_machine_only_repo` asking it nowhere, or `begin_folder_upload` not asking
+    /// it ("<path> was not refused"); `unless_holding` running its write with a repo held
+    /// ("turned off over notes"), or not running it with none ("never written"). The machine-only
+    /// add's early ask alone is not proved here: without it the ask under the lock still refuses,
+    /// and the add's undo removes the master copy it made.
     #[test]
     fn holds_off_refuses_every_add_and_cannot_be_turned_off_over_a_repo() {
         let _g = env_lock();
