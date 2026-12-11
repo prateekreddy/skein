@@ -119,6 +119,15 @@ pub struct Repo {
     /// Absent is not archived, which is every repo registered before the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// **Where this repo is going, or went, when it is moved to another machine**
+    /// (`docs/designs/move-a-repo.md` §2). Written in the same update as [`Repo::archived`] when a
+    /// move begins ([`archive_for_move`]), so nothing of the repo can start between the two: the
+    /// flag is what every start reads, and this says why the repo is archived and what the page
+    /// shows instead of **Unarchive**. `None` is a repo that is not being moved, which is every repo
+    /// registered before the field; unarchiving clears a move that has not arrived
+    /// ([`set_archived`]), which is how a move is called off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<Move>,
     /// **This repo lives only on this machine** (SKEIN-1660, plan 2.6): it has no remote
     /// anywhere else. Where another repo's boxes push to GitHub, this one's push to its **master
     /// copy**, a bare repository skein made itself at [`master_path`]
@@ -154,6 +163,28 @@ pub struct Repo {
     /// and for one added back over the master copy it kept, whose first add is not this one's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub copied_from: String,
+}
+
+/// Where a repo's move is taking it ([`Repo::moving`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveTo {
+    /// A paired machine, by the name it is shown under.
+    Machine(String),
+    /// A file to carry over by hand, by its path here: the machine it reaches is not known.
+    File(String),
+}
+
+/// A move of a repo to another machine, as its source records it ([`Repo::moving`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Move {
+    pub to: MoveTo,
+    /// When the move began, RFC 3339.
+    pub at: String,
+    /// The target confirmed it holds the repo and checked it (design §6): the repo then reads
+    /// "moved to", not "moving". False until that confirmation, which nothing writes yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arrived: bool,
 }
 
 /// **What a registry entry with nothing but an id, a source and a store parses as** — and
