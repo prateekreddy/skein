@@ -1,0 +1,542 @@
+//! `skein send-repo` and `skein receive-repo` between two skein homes: one repo packed with its
+//! boxes, rules and memories on one, imported archived into the other (`docs/designs/move-a-repo.md`
+//! §3 and §5). The real binary and real git; every path is pinned to the fixture.
+//!
+//! Two machines share one fleet root path (the design requires it), so the fixture plays the second
+//! machine by moving the first one's fleet directory aside and handing the import an empty one at
+//! the same path. Each test names the change that fails it.
+
+mod common;
+
+use common::{have, roomy_disk, skip, Scratch};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// In every file of the second repo, so a byte of it in the bundle is found.
+const OTHER: &str = "SECOND-REPO-MUST-NOT-TRAVEL";
+/// In every credential, which never travels.
+const SECRET: &str = "TOKEN-MUST-NOT-TRAVEL";
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+struct Fixture {
+    _scratch: Scratch,
+    base: PathBuf,
+    /// The machine the repo leaves.
+    from: PathBuf,
+    /// The machine it arrives on.
+    to: PathBuf,
+    /// The one fleet root path both machines use.
+    fleet: PathBuf,
+}
+
+impl Fixture {
+    fn bundle(&self) -> PathBuf {
+        self.base.join("out/web.bundle")
+    }
+
+    fn skein_at(&self, home: &Path, fleet: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_skein"))
+            .args(args)
+            .current_dir(&self.base)
+            .env("SKEIN_HOME", home)
+            .env("SKEIN_FLEET_ROOT", fleet)
+            .env(roomy_disk().0, roomy_disk().1)
+            // Archiving gives back each box's tokens, which asks a warden: none listens here.
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap()
+    }
+
+    fn send(&self) -> String {
+        let out = self.skein_at(
+            &self.from,
+            &self.fleet,
+            &["send-repo", "web", self.bundle().to_str().unwrap()],
+        );
+        assert!(out.status.success(), "send-repo failed: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// The first machine's fleet moves aside, and the second machine's, empty, takes its path.
+    fn become_the_other_machine(&self) {
+        fs::rename(&self.fleet, self.base.join("fleet-left-behind")).unwrap();
+        fs::create_dir_all(&self.fleet).unwrap();
+    }
+
+    fn receive_from(&self, file: &Path) -> Output {
+        self.skein_at(
+            &self.to,
+            &self.fleet,
+            &["receive-repo", file.to_str().unwrap()],
+        )
+    }
+
+    fn receive(&self) -> String {
+        let out = self.receive_from(&self.bundle());
+        assert!(out.status.success(), "receive-repo failed: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn rows(&self, home: &Path) -> Vec<serde_json::Value> {
+        serde_json::from_str(&fs::read_to_string(home.join("repos.json")).unwrap()).unwrap()
+    }
+}
+
+fn repo_row(home: &Path, id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "source": format!("https://example.invalid/{id}.git"),
+        "store": home.join("repos").join(id).join("store/data").to_string_lossy(),
+    })
+}
+
+/// Repo `web` with one box, and repo `web-api` with one box whose key starts with `web-`: the
+/// prefix a careless filter would take for `web`'s. Everything of `web-api` holds [`OTHER`].
+fn fixture(tag: &str) -> Option<Fixture> {
+    if !have("git") {
+        skip("a box's checkout is a real git repository");
+        return None;
+    }
+    let scratch = Scratch::temp(&format!("move-repo-{tag}"));
+    let base = scratch.path().to_path_buf();
+    let from = base.join("from");
+    let to = base.join("to");
+    let fleet = base.join("fleet");
+    for dir in [&from, &to, &fleet, &base.join("out")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    for home in [&from, &to] {
+        write(&home.join("VERSION"), "1\n");
+    }
+    write(&to.join("repos.json"), "[]\n");
+    let rows = vec![repo_row(&from, "web"), repo_row(&from, "web-api")];
+    write(
+        &from.join("repos.json"),
+        &serde_json::to_string_pretty(&rows).unwrap(),
+    );
+
+    // web: its directory, its rules and memory history, one box with real work.
+    write(
+        &from.join("repos/web/store/data/notes.md"),
+        "shared folder\n",
+    );
+    write(&from.join("repos/web/store/memory/fact.md"), "remembered\n");
+    write(
+        &from.join("repos/web/mirror/HEAD"),
+        "ref: refs/heads/main\n",
+    );
+    write(
+        &from.join("repos/web/store/cache/cargo/registry/blob"),
+        "rebuilds\n",
+    );
+    write(&from.join("rules/web.jsonl"), "{\"rule\":\"web-wide\"}\n");
+    write(
+        &from.join("memory-history/web/HEAD"),
+        "ref: refs/heads/main\n",
+    );
+    let tree = fleet.join("web-one/tree");
+    fs::create_dir_all(&tree).unwrap();
+    git_in(&tree, &["init", "-q", "-b", "main"]);
+    write(&tree.join("src.txt"), "first\n");
+    git_in(&tree, &["add", "src.txt"]);
+    git_in(&tree, &["commit", "-qm", "first"]);
+    git_in(
+        &tree,
+        &["worktree", "add", "-q", ".worktrees/lane", "-b", "lane"],
+    );
+    write(&tree.join(".worktrees/lane/unpushed.txt"), "lane work\n");
+    write(&tree.join("src.txt"), "uncommitted\n");
+    write(&fleet.join("web-one/home/.cache/pip/blob"), "rebuilds\n");
+    write(&fleet.join("web-one").join("home/.git-credentials"), SECRET);
+    write(
+        &fleet.join("web-one/home/.claude/.credentials.json"),
+        SECRET,
+    );
+    write(&from.join("declared/web-one/repo"), "web");
+    write(
+        &from.join("boxes/web-one/claude-projects/-t/session.jsonl"),
+        "{\"role\":\"user\"}\n",
+    );
+    write(
+        &from.join("boxes/web-one/rules.jsonl"),
+        "{\"rule\":\"own\"}\n",
+    );
+    write(&from.join("boxes/web-one/repo-id"), "web");
+    write(&from.join("boxes/web-one/git-tokens/acct"), SECRET);
+    write(&from.join("places/web-one.json"), "{}\n");
+
+    // web-api: the same shapes, each holding the marker.
+    for rel in [
+        "repos/web-api/store/data/notes.md",
+        "repos/web-api/mirror/HEAD",
+        "rules/web-api.jsonl",
+        "memory-history/web-api/HEAD",
+        "boxes/web-api-two/claude-projects/-t/session.jsonl",
+        "boxes/web-api-two/rules.jsonl",
+        "places/web-api-two.json",
+    ] {
+        write(&from.join(rel), OTHER);
+    }
+    write(&from.join("declared/web-api-two/repo"), "web-api");
+    write(&fleet.join("web-api-two/tree/file.txt"), OTHER);
+    Some(Fixture {
+        _scratch: scratch,
+        base,
+        from,
+        to,
+        fleet,
+    })
+}
+
+/// **Nothing of a second repo reaches the bundle or the machine it arrives on**, not even its name.
+///
+/// What fails it: the box list taken by name prefix rather than by each box's recorded repo
+/// (`web-api-two` starts with `web-`), or a unit that takes all of `rules/`, `memory-history/`,
+/// `boxes/` or `declared/` instead of `web`'s own entries.
+#[test]
+fn a_second_repos_files_never_appear_in_the_bundle() {
+    let Some(fx) = fixture("other") else { return };
+    fx.send();
+    let raw = fs::read(fx.bundle()).unwrap();
+    assert!(
+        !contains(&raw, OTHER.as_bytes()),
+        "a file of web-api is in the bundle"
+    );
+    assert!(
+        !contains(&raw, b"web-api"),
+        "web-api is named in the bundle"
+    );
+    assert!(
+        contains(&raw, b"lane work"),
+        "the bundle does not hold web's own work"
+    );
+
+    fx.become_the_other_machine();
+    fx.receive();
+    assert!(!fx.fleet.join("web-api-two").exists());
+    for rel in [
+        "repos/web-api",
+        "rules/web-api.jsonl",
+        "memory-history/web-api",
+    ] {
+        assert!(!fx.to.join(rel).exists(), "{rel} arrived");
+    }
+    let ids: Vec<String> = fx
+        .rows(&fx.to)
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ["web"]);
+}
+
+/// **The repo arrives whole: its boxes' work, conversations and rules, its store, rules and memory
+/// history, and its row last, archived, with the store rewritten for the home it lands in.**
+///
+/// What fails it: a unit missing (box state, declared files, the repo's rules or history); the row
+/// written without `archived`; the store path left pointing at the home it left; the move record
+/// carried over; or a credential, a placement record or a download cache travelling.
+#[test]
+fn a_repo_moves_with_its_boxes_rules_and_memories_and_arrives_archived() {
+    let Some(fx) = fixture("whole") else { return };
+    let said = fx.send();
+    assert!(said.contains("web-one"), "{said}");
+    let source = fx.rows(&fx.from);
+    let web = source.iter().find(|r| r["id"] == "web").unwrap();
+    assert_eq!(
+        web["archived"], true,
+        "the source was not archived for the move"
+    );
+    assert!(
+        web["moving"]["to"]["file"]
+            .as_str()
+            .is_some_and(|f| f.ends_with("web.bundle")),
+        "the move is not recorded beside the flag: {web}"
+    );
+    let other = source.iter().find(|r| r["id"] == "web-api").unwrap();
+    assert!(other.get("archived").is_none() && other.get("moving").is_none());
+    let raw = fs::read(fx.bundle()).unwrap();
+    assert!(
+        !contains(&raw, SECRET.as_bytes()),
+        "a credential is in the bundle"
+    );
+
+    fx.become_the_other_machine();
+    fx.receive();
+    let tree = fx.fleet.join("web-one/tree");
+    assert_eq!(
+        fs::read_to_string(tree.join("src.txt")).unwrap(),
+        "uncommitted\n"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.join(".worktrees/lane/unpushed.txt")).unwrap(),
+        "lane work\n"
+    );
+    assert!(git_in(&tree, &["log", "--oneline"]).contains("first"));
+    assert!(git_in(&tree, &["worktree", "list"]).contains("lane"));
+    for (rel, body) in [
+        ("repos/web/store/data/notes.md", "shared folder\n"),
+        ("repos/web/store/memory/fact.md", "remembered\n"),
+        ("rules/web.jsonl", "{\"rule\":\"web-wide\"}\n"),
+        ("memory-history/web/HEAD", "ref: refs/heads/main\n"),
+        (
+            "boxes/web-one/claude-projects/-t/session.jsonl",
+            "{\"role\":\"user\"}\n",
+        ),
+        ("boxes/web-one/rules.jsonl", "{\"rule\":\"own\"}\n"),
+        ("declared/web-one/repo", "web"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(fx.to.join(rel)).ok().as_deref(),
+            Some(body),
+            "{rel} did not arrive"
+        );
+    }
+    for gone in [
+        fx.to.join("places/web-one.json"),
+        fx.to.join("repos/web/store/cache"),
+        fx.to.join("boxes/web-one/git-tokens"),
+        fx.fleet.join("web-one/home/.cache/pip"),
+        fx.fleet.join("web-one").join("home/.git-credentials"),
+        fx.fleet.join("web-one/home/.claude/.credentials.json"),
+    ] {
+        assert!(!gone.exists(), "{} travelled", gone.display());
+    }
+    let rows = fx.rows(&fx.to);
+    let row = &rows[0];
+    assert_eq!(row["archived"], true, "the row arrived unarchived: {row}");
+    assert!(
+        row.get("moving").is_none(),
+        "the source's move record arrived: {row}"
+    );
+    let store = row["store"].as_str().unwrap();
+    let to = fx.to.canonicalize().unwrap();
+    assert!(
+        store.starts_with(&*to.to_string_lossy()) && store.ends_with("repos/web/store/data"),
+        "the store was not rewritten for this home: {store}"
+    );
+    assert!(!fx.to.join(".skein-import/web/stage").exists());
+    assert!(!fx.fleet.join(".skein-import/web").exists());
+}
+
+/// **A repo this machine already has is refused, and so is a box key it already has, with
+/// nothing written.**
+///
+/// What fails it: the registered-id check gone (the import merges into the other copy), the
+/// box-key check gone (the import lands over a box of the same key), or either check made after
+/// a unit is placed.
+#[test]
+fn a_taken_repo_id_or_box_key_is_refused_before_anything_lands() {
+    let Some(fx) = fixture("taken") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+
+    write(
+        &fx.to.join("repos.json"),
+        &serde_json::to_string(&[repo_row(&fx.to, "web")]).unwrap(),
+    );
+    let out = fx.receive_from(&fx.bundle());
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("already a repo on this machine") && said.contains("Remove it here first"),
+        "{said}"
+    );
+    assert!(
+        !fx.fleet.join("web-one").exists(),
+        "a refused import placed a box"
+    );
+    assert!(!fx.to.join("repos/web").exists());
+
+    write(&fx.to.join("repos.json"), "[]\n");
+    write(&fx.fleet.join("web-one/tree/mine.txt"), "this machine's\n");
+    let out = fx.receive_from(&fx.bundle());
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("already has files of web") && said.contains("web-one"),
+        "{said}"
+    );
+    assert!(
+        !fx.to.join("repos/web").exists(),
+        "a refused import placed the repo"
+    );
+    assert_eq!(fx.rows(&fx.to).len(), 0);
+}
+
+/// **A machine whose boxes run under another fleet root is refused**: a box's checkout must land
+/// at the path it had. What fails it: the comparison removed, or made on the unresolved strings.
+#[test]
+fn a_different_fleet_root_is_refused() {
+    let Some(fx) = fixture("root") else { return };
+    fx.send();
+    let elsewhere = fx.base.join("other-fleet");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let out = fx.skein_at(
+        &fx.to,
+        &elsewhere,
+        &["receive-repo", fx.bundle().to_str().unwrap()],
+    );
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("same fleet root"), "{said}");
+    assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+    assert!(!fx.to.join("repos/web").exists());
+}
+
+/// A frame with its digest, as the bundle writes one.
+fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut head = vec![kind];
+    head.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    let mut child = Command::new("sha256sum")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&head).unwrap();
+        stdin.write_all(payload).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let hex = text.split_whitespace().next().unwrap();
+    let digest: Vec<u8> = (0..32)
+        .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
+    [head, payload.to_vec(), digest].concat()
+}
+
+/// The bundle with its manifest changed by `edit`, re-sealed with a correct digest.
+fn with_manifest(raw: &[u8], edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    assert_eq!(raw[12], b'M');
+    let length = u64::from_be_bytes(raw[13..21].try_into().unwrap()) as usize;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&raw[21..21 + length]).unwrap();
+    edit(&mut manifest);
+    let rest = &raw[21 + length + 32..];
+    [
+        raw[..12].to_vec(),
+        frame(b'M', &serde_json::to_vec(&manifest).unwrap()),
+        rest.to_vec(),
+    ]
+    .concat()
+}
+
+/// **A bundle from another format or volume schema is refused with "update the older machine
+/// first"; a whole skein's bundle is refused by the import, and a repo's by the whole restore.**
+///
+/// What fails it: the manifest's format or schema not compared, or either command reading the
+/// other's kind of file.
+#[test]
+fn another_format_and_the_other_kind_of_bundle_are_refused() {
+    let Some(fx) = fixture("format") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+    let raw = fs::read(fx.bundle()).unwrap();
+    for (field, value) in [("format", 2), ("volume_schema", 2)] {
+        let file = fx.base.join(format!("out/{field}.bundle"));
+        fs::write(&file, with_manifest(&raw, |m| m[field] = value.into())).unwrap();
+        let out = fx.receive_from(&file);
+        assert!(!out.status.success(), "{field} {value} was imported");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("Update the older machine first"), "{said}");
+        assert!(!fx.to.join("repos/web").exists());
+    }
+    let whole = fx.base.join("out/whole.bundle");
+    fs::write(
+        &whole,
+        with_manifest(&raw, |m| {
+            m.as_object_mut().unwrap().remove("repo");
+        }),
+    )
+    .unwrap();
+    let out = fx.receive_from(&whole);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && said.contains("holds a whole skein"),
+        "{said}"
+    );
+
+    let into = fx.base.join("restored");
+    let out = fx.skein_at(
+        &fx.to,
+        &fx.fleet,
+        &[
+            "migrate",
+            "receive",
+            fx.bundle().to_str().unwrap(),
+            "--into",
+            into.to_str().unwrap(),
+        ],
+    );
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && said.contains("holds one repo"),
+        "{said}"
+    );
+    assert!(!into.exists(), "the whole restore wrote into its target");
+}
+
+/// **A cut file places its whole units and no row; the complete file then finishes the import
+/// from the receipt.**
+///
+/// What fails it: the row written before the last unit (a half-imported repo is registered), or
+/// the receipt not read on a rerun (the second run refuses its own files as taken).
+#[test]
+fn a_cut_file_registers_nothing_and_the_whole_file_finishes_it() {
+    let Some(fx) = fixture("cut") else { return };
+    fx.send();
+    fx.become_the_other_machine();
+    let raw = fs::read(fx.bundle()).unwrap();
+    let cut = fx.base.join("out/cut.bundle");
+    fs::write(&cut, &raw[..raw.len() * 3 / 4]).unwrap();
+    let out = fx.receive_from(&cut);
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("is incomplete") && said.contains("not registered"),
+        "{said}"
+    );
+    assert!(
+        fx.to.join("repos/web").exists(),
+        "no whole unit was placed from the cut file"
+    );
+    assert_eq!(
+        fx.rows(&fx.to).len(),
+        0,
+        "a half-imported repo was registered"
+    );
+
+    let said = fx.receive();
+    assert!(said.contains("already in place"), "{said}");
+    assert_eq!(fx.rows(&fx.to).len(), 1);
+    assert!(fx.fleet.join("web-one/tree/src.txt").exists());
+    let again = fx.receive_from(&fx.bundle());
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already imported"));
+}

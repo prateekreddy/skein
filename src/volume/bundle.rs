@@ -84,6 +84,29 @@ pub(super) struct Manifest {
     /// Counts and bytes as scanned before the copy; `sha256` is empty here and final in `Closing`.
     pub units: Vec<UnitLine>,
     pub docker: DockerNote,
+    /// Set when the bundle holds one repo rather than the whole skein (`super::repo`). A whole
+    /// skein's receive refuses such a file and a repo's import refuses one without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoNote>,
+}
+
+/// What a one-repo bundle says about the repo it holds, beyond its units.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub(super) struct RepoNote {
+    /// The repo's row of `repos.json` on the machine it left, exactly as it stood.
+    pub row: crate::repos::Repo,
+    /// The boxes the bundle holds, by key.
+    pub boxes: Vec<String>,
+    /// skein's home on the machine it left, resolved, so the row's paths under it can be
+    /// rewritten for the home it lands in.
+    pub home: String,
+    /// The fleet root it left, which the one it lands in must equal: a box's checkout lands at the
+    /// same path, which is what keeps its git worktrees working.
+    pub fleet_root: String,
+    /// The tracker gateway the repo's connection pointed at, so the target can match one of its
+    /// own by gateway. Empty when the repo was not tracked.
+    #[serde(default)]
+    pub gateway: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

@@ -84,6 +84,13 @@ fn main() {
             Some(id) => cmd_unarchive(id),
             None => Err("usage: skein unarchive <repo-id>".into()),
         },
+        "send-repo" => cmd_send_repo(rest),
+        "receive-repo" => match rest {
+            [file] if !file.starts_with("--") => {
+                skein::volume::receive_repo(file).map(|report| println!("{report}"))
+            }
+            _ => Err("usage: skein receive-repo <file>".into()),
+        },
         "doctor" => cmd_doctor(),
         "announce" => cmd_announce(),
         "migrate" => {
@@ -234,6 +241,11 @@ skein migrate send <file> [--leave-out-build-output] [--skip-unreadable]\n  \
                       back up this whole skein to one new file (only reads the fleet)\n  \
 skein migrate receive <file> --into <empty-dir>\n  \
                       restore a backup into an empty directory; rerun to resume\n  \
+skein send-repo <repo-id> <file> [--with-caches] [--leave-out-build-output] [--skip-unreadable]\n  \
+                      stop one repo for a move and pack it, with its boxes, rules and\n  \
+                      memories, into one new file\n  \
+skein receive-repo <file>\n  \
+                      import a packed repo into this skein, archived; rerun to resume\n  \
 skein migrate seal <bundle> <sealed-file> [--passphrase-fd <n> | --passphrase-file <path>]\n  \
                       encrypt a finished backup under a passphrase (keeps the plain file)\n  \
 skein migrate unseal <sealed-file> <bundle> [--passphrase-fd <n> | --passphrase-file <path>]\n  \
@@ -552,6 +564,53 @@ fn cmd_migrate_send(args: &[String]) -> Result<(), String> {
     }
     let file = file.ok_or(USAGE)?;
     skein::volume::migrate_send(file, &options).map(|report| println!("{report}"))
+}
+
+/// `skein send-repo <repo> <file>`: archive the repo with its move recorded, stop its boxes, then
+/// pack it (`docs/designs/move-a-repo.md` §2 and §3). Asked again after a failed pack, it goes on.
+fn cmd_send_repo(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: skein send-repo <repo-id> <file> [--with-caches] \
+                         [--leave-out-build-output] [--skip-unreadable]";
+    let mut words = Vec::new();
+    let mut options = skein::volume::RepoSendOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "--with-caches" => options.with_caches = true,
+            "--leave-out-build-output" => options.leave_out_build_output = true,
+            "--skip-unreadable" => options.skip_unreadable = true,
+            flag if flag.starts_with("--") => return Err(USAGE.into()),
+            word => words.push(word),
+        }
+    }
+    let [id, file] = words[..] else {
+        return Err(USAGE.into());
+    };
+    let boxes = skein::volume::repo_boxes(id);
+    let live = skein::fleet::fleet_liveness();
+    let running: Vec<String> = boxes
+        .iter()
+        .filter(|name| live.get(*name).copied().unwrap_or(false))
+        .cloned()
+        .collect();
+    let to = skein::repos::MoveTo::File(file.to_string());
+    let archived = skein::repos::archive_for_move(id, to, &boxes, &running, |name| {
+        eprintln!("{DIM}skein:{RESET} stopping {name}…");
+        skein::sandbox::stop_box(name)
+    })?;
+    for warning in &archived.warnings {
+        eprintln!("{DIM}skein:{RESET} {warning}");
+    }
+    if !archived.warnings.is_empty() && archived.stopped.len() < running.len() {
+        return Err(format!(
+            "{id} is archived for the move, but not every box of it stopped, so it was not \
+             packed. Stop them, then run this again; `skein unarchive {id}` calls the move off."
+        ));
+    }
+    skein::volume::send_repo(id, file, &options)
+        .map(|report| println!("{report}"))
+        .map_err(|why| {
+            format!("{why}\n{id} stays archived for the move: run this again, or `skein unarchive {id}` to call it off.")
+        })
 }
 
 fn cmd_migrate_receive(args: &[String]) -> Result<(), String> {

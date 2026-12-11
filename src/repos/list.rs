@@ -550,9 +550,75 @@ pub fn archive_repo(
     id: &str,
     boxes: &[String],
     running: &[String],
-    mut stop: impl FnMut(&str) -> Result<(), String>,
+    stop: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<ArchivedRepo, String> {
     let repo = set_archived(id, true)?;
+    Ok(stop_and_disarm(repo, boxes, running, stop))
+}
+
+/// **Begin moving a repo to another machine: archive it and record where it is going, in one
+/// update** (`docs/designs/move-a-repo.md` §2), then stop and disarm its boxes as
+/// [`archive_repo`] does.
+///
+/// One update, so no box can start between the flag and the record, and the record never stands
+/// on a repo that still runs. Refused for a repo that has arrived somewhere (it was moved, and is
+/// moved back from there), and for one already moving somewhere else. The same move asked again
+/// goes on, so a pack that failed partway can be run again.
+pub fn archive_for_move(
+    id: &str,
+    to: MoveTo,
+    boxes: &[String],
+    running: &[String],
+    stop: impl FnMut(&str) -> Result<(), String>,
+) -> Result<ArchivedRepo, String> {
+    let repo = update_repos(|repos| {
+        let repo = repos
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+        match &repo.moving {
+            Some(was) if was.arrived => {
+                return Err(format!(
+                    "{id} was already moved to {}, so it is not moved again from here.",
+                    move_to_text(&was.to)
+                ))
+            }
+            Some(was) if was.to != to => {
+                return Err(format!(
+                    "{id} is already moving to {}. Unarchive it to call that move off first.",
+                    move_to_text(&was.to)
+                ))
+            }
+            Some(_) => {}
+            None => {
+                repo.moving = Some(Move {
+                    to,
+                    at: chrono::Utc::now().to_rfc3339(),
+                    arrived: false,
+                })
+            }
+        }
+        repo.archived = true;
+        Ok(repo.clone())
+    })?;
+    Ok(stop_and_disarm(repo, boxes, running, stop))
+}
+
+/// Where a move goes, as a sentence says it.
+pub fn move_to_text(to: &MoveTo) -> String {
+    match to {
+        MoveTo::Machine(name) => name.clone(),
+        MoveTo::File(path) => format!("the file {path}"),
+    }
+}
+
+/// The half of archiving after the flag: stop what runs, then take back every box's tokens.
+fn stop_and_disarm(
+    repo: Repo,
+    boxes: &[String],
+    running: &[String],
+    mut stop: impl FnMut(&str) -> Result<(), String>,
+) -> ArchivedRepo {
     let mut stopped = Vec::new();
     let mut warnings = Vec::new();
     for name in running {
@@ -572,15 +638,19 @@ pub fn archive_repo(
             ));
         }
     }
-    Ok(ArchivedRepo {
+    ArchivedRepo {
         repo,
         stopped,
         warnings,
-    })
+    }
 }
 
 /// Set or clear [`Repo::archived`]. Unarchiving starts nothing: the boxes come back stopped, as
 /// archiving left them, and each starts when somebody starts it.
+///
+/// Unarchiving also calls off a move that has not arrived ([`Repo::moving`]): the repo runs here
+/// again, which is what the move's Cancel means (design, "Failure cases"). One that has arrived is
+/// left as it is, since the repo now runs on the other machine.
 pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
     update_repos(|repos| {
         let repo = repos
@@ -588,6 +658,9 @@ pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
             .find(|r| r.id == id)
             .ok_or_else(|| format!("no repo with id {id:?}"))?;
         repo.archived = on;
+        if !on && repo.moving.as_ref().is_some_and(|m| !m.arrived) {
+            repo.moving = None;
+        }
         Ok(repo.clone())
     })
 }
@@ -767,6 +840,76 @@ mod tests {
         assert!(!set_archived("acme", false).unwrap().archived);
         assert!(refuse_if_archived("acme", "acme-one").is_ok());
         assert!(archive_repo("nope", &[], &[], |_| Ok(())).is_err());
+    }
+
+    /// **A move archives the repo and records where it goes in the same write, before any box is
+    /// stopped; a second move elsewhere is refused, the same one goes on, and unarchiving calls an
+    /// unfinished move off** (`docs/designs/move-a-repo.md` §2, SKEIN-1746).
+    ///
+    /// What fails it: the record written in a second update after the flag (a stop sees the flag
+    /// without the record); a move to somewhere else allowed over one in progress; a retry of the
+    /// same move refused (a failed pack could never be run again); a moved repo moved again;
+    /// unarchiving leaving the record behind, or clearing one that has arrived.
+    #[test]
+    fn a_move_archives_the_repo_and_records_its_destination_in_one_write() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        one_repo();
+        let to = MoveTo::File("/carry/acme.bundle".into());
+        let running = vec!["acme-one".to_string()];
+        let mut seen_at_stop = Vec::new();
+        let out = archive_for_move("acme", to.clone(), &[], &running, |_| {
+            let repo = load_repos().remove(0);
+            seen_at_stop.push((repo.archived, repo.moving.map(|m| m.to)));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen_at_stop, [(true, Some(to.clone()))]);
+        assert_eq!(out.stopped, ["acme-one"]);
+        let first = load_repos().remove(0).moving.unwrap();
+        assert!(!first.arrived);
+
+        let elsewhere = archive_for_move(
+            "acme",
+            MoveTo::Machine("mac-studio".into()),
+            &[],
+            &[],
+            |_| Ok(()),
+        )
+        .expect_err("a second move went over the first");
+        assert!(
+            elsewhere.contains("already moving to the file /carry/acme.bundle"),
+            "{elsewhere}"
+        );
+        archive_for_move("acme", to.clone(), &[], &[], |_| Ok(())).expect("the same move refused");
+        assert_eq!(
+            load_repos().remove(0).moving.unwrap(),
+            first,
+            "a retry restamped the move"
+        );
+
+        let back = set_archived("acme", false).unwrap();
+        assert!(!back.archived && back.moving.is_none(), "{back:?}");
+
+        update_repos(|repos| {
+            repos[0].archived = true;
+            repos[0].moving = Some(Move {
+                to: MoveTo::Machine("mac-studio".into()),
+                at: "2026-12-11T00:00:00Z".into(),
+                arrived: true,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let moved = archive_for_move("acme", to, &[], &[], |_| Ok(()))
+            .expect_err("a moved repo was moved again");
+        assert!(moved.contains("already moved to mac-studio"), "{moved}");
+        assert!(set_archived("acme", false)
+            .unwrap()
+            .moving
+            .is_some_and(|m| m.arrived));
     }
 
     /// **Archiving takes the GitHub tokens out of every box of the repo, stopped, running or

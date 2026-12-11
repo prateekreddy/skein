@@ -28,10 +28,12 @@ use std::time::Duration;
 mod bundle;
 mod plan;
 mod receive;
+mod repo;
 mod seal;
 mod send;
 pub use plan::migrate_plan;
 pub use receive::migrate_receive;
+pub use repo::{receive_repo, repo_boxes, send_repo, RepoSendOptions};
 pub use seal::{
     migrate_seal, migrate_seal_command, migrate_unseal, migrate_unseal_command, PassphraseFrom,
 };
