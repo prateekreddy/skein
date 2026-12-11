@@ -250,7 +250,7 @@ pub fn load_views() -> Vec<BoxView> {
                     headline = Some(t);
                 }
             }
-            // error/ended carry their own reason from the probe (error_type / end reason) — that's the
+            // error/ended carry their own reason from the probe (the StopFailure `error` / end reason) — that's the
             // headline that matters for those rows, so it wins over the stale narrative/task signal.
             let is_outcome = state == "error" || state == "ended";
             if is_outcome {

@@ -156,6 +156,23 @@ fn a_state_that_carries_a_reason_keeps_it_across_a_compaction() {
 }
 
 #[test]
+fn a_turn_that_died_on_an_api_error_says_which_one_from_the_payload_the_engine_sends() {
+    if !have("jq") {
+        return skip("no jq, so the probe cannot read a detail back");
+    }
+    let p = Probe::new("stopfail");
+    // The StopFailure command hook's payload as Claude Code 2.1.332 sent it on a usage limit
+    // (SKEIN-1704, the permask probe's raw log), paths shortened: the kind is `error`.
+    p.fire_with(
+        "error",
+        r#"{"session_id":"552c4a92-09f5-4c87-b1e9-afbddf742da1","transcript_path":"/home/agent/.claude/projects/work/552c4a92.jsonl","cwd":"/home/agent/work","prompt_id":"e4f7e875-bfce-48e8-afe7-269aef9594d7","effort":{"level":"medium"},"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"You've hit your 5-hour limit · resets 2:05am (UTC)"}"#,
+    );
+    assert_eq!(p.state(), ("error".into(), "API error: rate limit".into()));
+    p.fire_with("error", r#"{"hook_event_name":"StopFailure","error":"billing_error"}"#);
+    assert_eq!(p.state(), ("error".into(), "API error: billing error".into()));
+}
+
+#[test]
 fn a_compaction_with_no_note_behind_it_falls_back_to_working() {
     let p = Probe::new("nonote");
     // An older skein wired PreCompact to a script that left no note, or the hook never fired.

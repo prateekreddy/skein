@@ -24,7 +24,7 @@
 #   payload). Claude Code disambiguates *before* invoking the hook, via each hook entry's own
 #   `matcher` in skein's plugin hooks — so the modes above are selected by which matcher routed here, wired
 #   as separate Notification entries in `turn_state_entries` (probes.rs), never by reading the payload.
-#   error        (StopFailure)      the turn died on an API error; .error_type → the detail (rate_limit…)
+#   error        (StopFailure)      the turn died on an API error; .error → the detail (rate_limit…)
 #   compacting   (PreCompact)       context compaction running — busy, not stuck; also writes down
 #                                    where the box was, for `compacted` to restore
 #   compacted    (PostCompact)      compaction done → back to wherever the box was before it
@@ -220,7 +220,10 @@ case "$mode" in
     ;;
   error)
     adjust reset
-    et="$(field error_type)"
+    # The kind is `error` on the payload (measured on Claude Code 2.1.332, SKEIN-1704: "rate_limit",
+    # "billing_error"); `error_type` is what this read before, kept for an engine that sent it.
+    et="$(field error)"
+    [ -n "$et" ] || et="$(field error_type)"
     if [ -n "$et" ]; then write_status error "API error: ${et//_/ }"; else write_status error "API error"; fi
     ;;
   compacting)

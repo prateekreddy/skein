@@ -1434,7 +1434,7 @@ pub(crate) fn fuse_status(
 }
 
 /// The human-readable `detail` the probe attaches to a state that carries one — the StopFailure
-/// `error_type` ("API error: rate limit") or the SessionEnd `reason` ("session ended: logout").
+/// `error` ("API error: rate limit") or the SessionEnd `reason` ("session ended: logout").
 /// Empty/absent for the common states. Surfaced as the box's headline so the row says *why*.
 pub fn current_status_detail(name: &str) -> Option<String> {
     if !valid_name(name) {
