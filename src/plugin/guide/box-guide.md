@@ -70,9 +70,10 @@ exits with its status.
 When you are blocked on a decision only the owner can make, ask with the `skein_ask_person` tool,
 giving `options` when the choices are clear. It may be listed by name only: load it through tool
 search first. At most 5 questions may wait, each at most 2 KB. The answer comes later as mail,
-delivered at a turn boundary: `question <id>, "<answer>"`, or
-`question <id> was dismissed without an answer`; `skein_requests` shows it too. Do not ask what you
-can decide yourself.
+delivered at a turn boundary, quoting your question: `question <id> "<question>", answered
+"<answer>"`, or `question <id> "<question>" was dismissed without an answer`; `skein_requests` shows
+it too. An answer that reads `answered late, after you had moved on` came after you had gone on to
+another turn: check it still applies before acting on it. Do not ask what you can decide yourself.
 
 ## Git in this box
 

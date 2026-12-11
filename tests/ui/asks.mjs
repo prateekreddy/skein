@@ -207,11 +207,11 @@ try {
     await until(() => page.evaluate(() => document.getElementById("decisions").hidden), 3000), true);
 
   await until(async () => inbox().length === 4);
-  check("each answer reached the box's inbox once, in the approved words", inbox().sort(), [
-    'answer: question q-00000001, "<i>Drop</i> it"',
-    'answer: question q-00000002, "7979"',
-    "answer: question q-00000003 was dismissed without an answer",
-    'answer: question q-00000004, "Merge them, but keep a backup"',
+  check("each answer reached the box's inbox once, quoting its question", inbox().sort(), [
+    'answer: question q-00000001 "Should I <b>drop</b> the old fixtures table?", answered "<i>Drop</i> it"',
+    'answer: question q-00000002 "Which port should the dev server use?", answered "7979"',
+    'answer: question q-00000003 "Is this still wanted?" was dismissed without an answer',
+    'answer: question q-00000004 "Merge the two config files?", answered "Merge them, but keep a backup"',
   ]);
   // **What would make this fail:** the decided questions sorted oldest first, or by when they were
   // asked rather than when they were decided (the day-old one was asked first of all).

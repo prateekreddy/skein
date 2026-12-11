@@ -574,6 +574,89 @@ pub fn read_transcript_before(
     }
 }
 
+// ---------- whether the box has moved on since a moment ----------
+
+/// **Whether box `name` has started another turn since `since`** — the turn it was in at that
+/// moment is over and a new prompt is being, or has been, worked on. What marks an answer to a
+/// question late (`asks::answer`, SKEIN-1634): the box asked, and by the time the owner answered,
+/// it had gone on to something else.
+///
+/// Read from the record rather than the engine signal. The engine's `at` is when its state was
+/// entered, and a permission or a question that settles mid-turn moves it to `working` again with a
+/// new `at`, so "working since after the ask" does not mean "a new turn"; and once a later turn has
+/// ended the engine reads `waiting`, as it does for the turn that asked. The record names each
+/// turn: every main-thread `user` line carries the `promptId` of the prompt whose turn it is in,
+/// the person's, a plugin's, a peer's or a task notification's alike. So the turn at `since` is the
+/// `promptId` of the last such line at or before it, and the box has moved on when a line after it
+/// names another.
+///
+/// `None` when it cannot be said: a runtime other than Claude, a box whose record is not on the
+/// host, no record, or a window of [`TRANSCRIPT_MAX_BYTES`] that is all after `since` and holds no
+/// turn of its own to compare with. The newest **session** record only, `<slug>/<session>.jsonl`:
+/// a subagent's record beside it, `<session>/subagents/agent-*.jsonl`, is not the box's turn, and a
+/// session record that begins after `since` is a new session, which is moving on.
+pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !valid_name(name) || agent_for_box(name) != "claude" || shared_record(name).is_none() {
+        return None;
+    }
+    let root = box_records(name);
+    let path = walk_jsonl(&root)
+        .into_iter()
+        .filter(|(path, _)| path.parent().and_then(|slug| slug.parent()) == Some(root.as_path()))
+        .max_by_key(|(_, mtime)| *mtime)
+        .map(|(path, _)| path)?;
+    let (mut file, meta) = crate::boxfile::open(&path).ok()?;
+    let size = meta.len();
+    let mut bytes = 256 * 1024u64;
+    loop {
+        let from = size.saturating_sub(bytes);
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut buf = Vec::new();
+        (&mut file).take(size - from).read_to_end(&mut buf).ok()?;
+        let complete = from == 0;
+        let start = match complete {
+            true => 0,
+            false => buf
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(buf.len(), |i| i + 1),
+        };
+        let mut then: Option<String> = None;
+        let mut after: Vec<String> = Vec::new();
+        for line in buf[start..].split_inclusive(|b| *b == b'\n') {
+            let Some((at, turn)) = turn_of(line) else {
+                continue;
+            };
+            match at <= since {
+                true => then = Some(turn),
+                false => after.push(turn),
+            }
+        }
+        if then.is_some() || complete || bytes >= TRANSCRIPT_MAX_BYTES {
+            return match (then, complete) {
+                (Some(then), _) => Some(after.iter().any(|t| *t != then)),
+                // The whole session is after `since`: it began after, which is a turn of its own.
+                (None, true) => Some(!after.is_empty()),
+                (None, false) => None,
+            };
+        }
+        bytes = (bytes * 2).min(TRANSCRIPT_MAX_BYTES);
+    }
+}
+
+/// A main-thread `user` line's time and the turn it is in ([`moved_on_since`]), or `None` for any
+/// other line: the assistant's, a subagent's, bookkeeping, one with no `promptId` or no time.
+fn turn_of(line: &[u8]) -> Option<(chrono::DateTime<chrono::Utc>, String)> {
+    let v = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+    if v.get("type")?.as_str()? != "user" || v.get("isSidechain").and_then(|s| s.as_bool()) == Some(true) {
+        return None;
+    }
+    let turn = v.get("promptId")?.as_str().filter(|p| !p.is_empty())?;
+    let at = chrono::DateTime::parse_from_rfc3339(v.get("timestamp")?.as_str()?).ok()?;
+    Some((at.with_timezone(&chrono::Utc), turn.to_string()))
+}
+
 // ---------- search: the whole record, not the loaded tail ----------
 
 /// Most messages one search returns. The cockpit draws each as a row, and past a couple of hundred
@@ -1414,6 +1497,63 @@ mod tests {
         let all = read_transcript_before("web-main", ask, 10).unwrap();
         assert_eq!(all.messages.len(), 4, "{:?}", all.messages);
         assert!(all.complete);
+    }
+
+    /// **A box has moved on when a turn after the moment names another prompt**, and only then:
+    /// the same turn going on (its tool results), a subagent's lines in the record, and a newer
+    /// subagent record beside it are not the box moving on; a new prompt is, and so is a session
+    /// begun after the moment.
+    ///
+    /// What would make it fail: `moved_on_since` counting any line after the moment (the same
+    /// turn's tool result reads as moved on); not skipping `isSidechain`; reading the newest
+    /// `*.jsonl` at any depth (the subagent record, all after the moment and of another prompt, is
+    /// read instead of the session's); or a session that begins after the moment read as not
+    /// knowing.
+    #[test]
+    fn a_box_has_moved_on_when_a_later_line_names_another_prompt() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let slug = searchable_box(&home);
+        let turn = |ts: &str, prompt: &str, sidechain: bool| {
+            serde_json::json!({"type": "user", "timestamp": ts, "promptId": prompt,
+                "isSidechain": sidechain, "message": {"content": [{"type": "tool_result", "content": "ok"}]}})
+            .to_string()
+        };
+        let ask = chrono::DateTime::parse_from_rfc3339("2026-10-02T09:00:05Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let write = |lines: &[String]| {
+            fs::write(slug.join("session.jsonl"), lines.join("\n") + "\n").unwrap();
+            stamp(&slug.join("session.jsonl"), 60);
+        };
+        let asking = vec![
+            turn("2026-10-02T09:00:00Z", "p-ask", false),
+            claude("2026-10-02T09:00:04Z", "asking"),
+            turn("2026-10-02T09:00:06Z", "p-ask", false),
+            turn("2026-10-02T09:00:07Z", "p-sub", true),
+        ];
+        write(&asking);
+        // A subagent's own record, newer than the session's and all of another prompt.
+        let sub = slug.join("session/subagents");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(
+            sub.join("agent-a1.jsonl"),
+            turn("2026-10-02T09:00:30Z", "p-other", false) + "\n",
+        )
+        .unwrap();
+        assert_eq!(moved_on_since("web-main", ask), Some(false), "the same turn");
+
+        let mut later = asking.clone();
+        later.push(user("2026-10-02T09:01:00Z", "something else"));
+        later.push(turn("2026-10-02T09:01:01Z", "p-next", false));
+        write(&later);
+        assert_eq!(moved_on_since("web-main", ask), Some(true), "a new prompt");
+
+        write(&[turn("2026-10-02T09:02:00Z", "p-new-session", false)]);
+        assert_eq!(moved_on_since("web-main", ask), Some(true), "a new session");
     }
 
     // Opening a result in another session: fails if `session` is ignored (the newest record is
