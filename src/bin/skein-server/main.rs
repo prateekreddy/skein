@@ -46,6 +46,7 @@ mod fleet;
 mod git;
 mod health;
 mod memories;
+mod pairing;
 mod repos;
 mod review;
 mod set_aside;
@@ -64,6 +65,7 @@ use fleet::*;
 use git::*;
 use health::*;
 use memories::*;
+use pairing::*;
 use repos::*;
 use review::*;
 use set_aside::*;
@@ -406,6 +408,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     tokio::spawn(skein::fleet::tidy::watch_classes());
     // The fleet's heavy-work queue (SKEIN-1388): every 2 s, apart from the minute above.
     tokio::spawn(skein::jobs::watch_jobs());
+    // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
+    // machine, on a listener of its own that serves none of the cockpit's routes.
+    start_machine_port(skein::config::skein_home());
     // The fleet's usage once an hour, and each box's own spend from it (SKEIN-1384).
     tokio::spawn(health::warm_usage());
     // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372): new ones fetched and tested
@@ -570,6 +575,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // This machine's name and its two switches, Holds repos and boxes and Takes jobs from
         // other machines (SKEIN-1739): what a paired machine will be answered with.
         .route("/api/machine/status", get(api_machine_status))
+        // Pairing with another machine (SKEIN-1740): a code opened here, or one typed here from
+        // the other machine's page, and the machines this one is paired with.
+        .route("/api/machine/pair/offer", post(api_pair_offer))
+        .route("/api/machine/pair/join", post(api_pair_join))
+        .route("/api/machine/peers", get(api_machine_peers))
         .route("/api/machine/doorstep", get(api_machine_doorstep))
         .route("/api/machine/pressure", get(api_machine_pressure))
         .route("/api/fleet/substrate", get(api_substrate))

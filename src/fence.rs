@@ -533,6 +533,17 @@ pub fn standing(home: &Path) -> Standing {
     }
 }
 
+/// This fleet's id, minting it if it has none: what a paired machine knows this one by
+/// (SKEIN-1740). The same id a take-over or an adopted volume would mint, so pairing first and
+/// adopting later agree on one.
+pub fn fleet_id_minted() -> Result<String, String> {
+    let dot = fleet_dir().ok_or_else(|| {
+        "this test has not pinned $SKEIN_FLEET_ROOT, so it has no fleet to name".to_string()
+    })?;
+    fs::create_dir_all(&dot).map_err(|e| format!("making {}: {e}", dot.display()))?;
+    ensure_fleet_id(&dot)
+}
+
 /// This fleet's id, if it has one. Never mints.
 pub fn fleet_id_here() -> Option<String> {
     fleet_id_in(&fleet_dir()?)

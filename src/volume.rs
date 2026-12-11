@@ -616,7 +616,13 @@ fn carry_the_volume_to(source: &Path, target: &Path) -> Result<String, String> {
     let mut dropped: Vec<&str> = Vec::new();
     for scoped in INSTANCE_SCOPED {
         let path = target.join(scoped);
-        if path.exists() && fs::remove_file(&path).is_ok() {
+        // `symlink_metadata`, so a link at the path is removed as a link and never followed.
+        let gone = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path).is_ok(),
+            Ok(_) => fs::remove_file(&path).is_ok(),
+            Err(_) => false,
+        };
+        if gone {
             dropped.push(scoped);
         }
     }
@@ -665,7 +671,17 @@ fn carry_the_volume_to(source: &Path, target: &Path) -> Result<String, String> {
 /// it). It travelling to a second volume would be a machine-pairing secret moving like data; the
 /// warden re-mints at the new home when it finds nothing (`warden/src/secret.rs`, `kept_in`),
 /// exactly as the agent token's writers do.
-pub const INSTANCE_SCOPED: &[&str] = &["fleet-agent.token", "fleet-agent.port", "warden/secret"];
+///
+/// `private/machine` is this installation's pairings with other machines (SKEIN-1740,
+/// `crate::machine::pair`): each peer's record and pair secret, and any code still open. A pairing
+/// is between two installations, so a moved one pairs again rather than answering as the old one.
+/// It is a directory, which is why the drop below removes either shape.
+pub const INSTANCE_SCOPED: &[&str] = &[
+    "fleet-agent.token",
+    "fleet-agent.port",
+    "warden/secret",
+    "private/machine",
+];
 
 /// Is `value` at or under `base`, and if so, what is below it?
 ///
@@ -1048,6 +1064,36 @@ mod tests {
             "a store outside the volume was rewritten"
         );
         assert!(report.contains("Repointed"), "{report}");
+    }
+
+    /// **A moved volume carries no pairing with another machine** (SKEIN-1740). The pairings are a
+    /// directory, one pair secret per peer under it, which the file-shaped plant above does not
+    /// exercise. What would make it fail: `private/machine` off the list, or the drop removing only
+    /// files, which leaves the directory and every secret in it on the new volume.
+    #[test]
+    fn a_moved_volume_carries_no_pairing_with_another_machine() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        populate(&home);
+        let pairs = home.join("private/machine/pair");
+        fs::create_dir_all(&pairs).unwrap();
+        fs::write(pairs.join("fleet-bbbb"), b"skein-test-pair-secret").unwrap();
+        fs::write(home.join("private/machine/peers.json"), b"[]").unwrap();
+
+        let elsewhere = tempdir();
+        let target = elsewhere.join("volume");
+        let report = carry_to(&target).unwrap();
+        assert!(
+            !target.join("private/machine").exists(),
+            "the pairings were copied, so two installations answer as one machine"
+        );
+        assert!(
+            pairs.join("fleet-bbbb").exists(),
+            "the move took the old volume's pairing"
+        );
+        assert!(report.contains("private/machine"), "{report}");
     }
 
     /// Every refusal, and each one names a state somebody can be in for a good reason.

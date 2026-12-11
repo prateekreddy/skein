@@ -1,0 +1,1037 @@
+//! Pairing two machines, once, with a code typed in both cockpits (SKEIN-1740,
+//! `docs/designs/jobs-on-another-machine.md`, "Finding and trusting each other without a hub").
+//!
+//! # What crosses, and what never does
+//!
+//! The machine that offers (mini-01) makes a **pairing code**: twenty letters and digits, 100 bits
+//! from the kernel, good for [`CODE_GOOD_FOR`] and for one pairing. The person reads it off that
+//! cockpit and types it, with mini-01's address, into the other one (m3-max). The code never
+//! crosses the network. m3-max sends a *proof* that it holds the code, an HMAC over its own fleet
+//! id, name and a fresh nonce; mini-01 checks it, answers with a proof of its own over both sides'
+//! nonces, and each side then derives the **pair secret** from the code and the two nonces. Neither
+//! the code nor the pair secret is ever on the wire, so somebody reading every byte between the two
+//! machines learns neither, and a forged answer is refused because it cannot carry mini-01's proof.
+//!
+//! A wrong proof counts against the code; [`WRONG_TRIES`] of them withdraw it, so the 100 bits are
+//! not something a caller gets to search.
+//!
+//! # What is not here yet: the certificate pin
+//!
+//! The design's pairing code also carries mini-01's certificate fingerprint, which m3-max pins, and
+//! every later request runs over TLS with both certificates pinned. skein has no TLS library
+//! (`Cargo.toml`), and adding one is its own change, so this module pins nothing and the machine
+//! port speaks plain HTTP. What that costs today is nothing secret: the only route on the machine
+//! port is the pairing, and it carries proofs, not secrets. It is not enough for the routes that
+//! carry a job's files and output (SKEIN-1741 onwards), which must not be built on this alone.
+//!
+//! # Where the records live
+//!
+//! Under `$SKEIN_HOME/private/machine`, as `api-token` is under `$SKEIN_HOME`: a box has
+//! `~/.skein/repos` and `~/.skein/boxes` bound into it and not `~/.skein` itself
+//! (`src/apiauth.rs`), so no box reads a peer's secret. The pair secrets are written by
+//! [`crate::secret::write`], the one credential writer. A whole-skein move drops the directory
+//! (`crate::volume::INSTANCE_SCOPED`): a pairing is between two installations, and the peer pairs
+//! again.
+
+use crate::secret::Secret;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long a pairing code may be used for, from when it is shown.
+pub const CODE_GOOD_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Wrong proofs a code survives. The next one withdraws it, and a new code has to be made.
+pub const WRONG_TRIES: u32 = 5;
+
+/// The machine port's number when an address names none. Chosen, beside the cockpit's 7878, and
+/// not measured against anything: SKEIN-1741 publishes the port and may move it.
+pub const DEFAULT_PORT: u16 = 7879;
+
+/// The one route the machine port serves today.
+pub const PAIR_PATH: &str = "/machine/pair";
+
+/// Crockford's base 32: no I, L, O or U, so a code read aloud or off a screen cannot be mistyped
+/// into another valid one by those letters.
+const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CODE_LEN: usize = 20;
+
+/// Every HMAC input starts with this, so a proof made for one purpose is never valid for another.
+const DOMAIN: &[u8] = b"skein-pair-v1";
+
+/// How long a join waits to connect and then for the answer.
+const CONNECT: Duration = Duration::from_secs(5);
+const REPLY: Duration = Duration::from_secs(15);
+
+/// This machine, as a pairing names it.
+#[derive(Debug, Clone)]
+pub struct Here {
+    pub home: PathBuf,
+    pub fleet_id: String,
+    pub machine: String,
+}
+
+impl Here {
+    /// This machine now: its home, its fleet's id (minted if it has none, since that id is what a
+    /// paired machine knows it by) and the name the take-over page shows.
+    pub fn now() -> Result<Here, String> {
+        Ok(Here {
+            home: crate::config::skein_home(),
+            fleet_id: crate::fence::fleet_id_minted()?,
+            machine: crate::fence::machine_name(),
+        })
+    }
+}
+
+/// A paired machine, as recorded. No secret is in it: the pair secret is a file of its own,
+/// written by the credential writer, so this can be served and logged as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Peer {
+    pub fleet_id: String,
+    /// The name it gave itself when it paired.
+    pub name: String,
+    /// Where this machine reaches it, when it is known. The machine that joined is known by what
+    /// the person typed; the machine that offered knows the joiner's address only if the joiner
+    /// has offered a code itself before, which is where a machine says where it is reached.
+    pub address: Option<String>,
+    /// Unix seconds.
+    pub paired_at: u64,
+}
+
+/// A code just made.
+pub struct Offered {
+    pub code: Secret,
+    /// Unix seconds.
+    pub expires_at: u64,
+    /// The address the person said other machines reach this one at, as it will be typed there.
+    pub address: String,
+}
+
+impl Offered {
+    /// The code as the page shows it, in groups of four. The person has to read it to type it into
+    /// the other cockpit; this is the one place it leaves the type.
+    pub fn code_for_the_page(&self) -> String {
+        grouped(self.code.expose())
+    }
+}
+
+/// What the joining machine sends to the machine port.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Asked {
+    pub fleet_id: String,
+    pub machine: String,
+    /// 32 bytes, hex.
+    pub nonce: String,
+    /// HMAC-SHA256 under the code, hex.
+    pub proof: String,
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+/// What the offering machine answers when the proof is right.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Answer {
+    pub fleet_id: String,
+    pub machine: String,
+    pub nonce: String,
+    pub proof: String,
+}
+
+/// Why the machine port refused a pairing.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The request is not one this protocol sends.
+    Malformed(String),
+    /// No code is open here, it expired, it was withdrawn, or the proof is not for it. One answer
+    /// for all of them: which one it was is worth something to a guesser and nothing to a person.
+    NotThisCode,
+    /// The caller is this machine's own fleet.
+    Itself,
+    /// This machine could not read or write its own records.
+    Failed(String),
+}
+
+impl Refusal {
+    pub fn status(&self) -> u16 {
+        match self {
+            Refusal::Malformed(_) => 400,
+            Refusal::NotThisCode => 403,
+            Refusal::Itself => 409,
+            Refusal::Failed(_) => 500,
+        }
+    }
+
+    pub fn said(&self) -> String {
+        match self {
+            Refusal::Malformed(why) => why.clone(),
+            Refusal::NotThisCode => "that pairing code is not open on this machine".to_string(),
+            Refusal::Itself => "a machine cannot pair with its own fleet".to_string(),
+            Refusal::Failed(why) => why.clone(),
+        }
+    }
+}
+
+/// Where a peer is reached: a host (an IP address or a name) and the machine port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    pub host: String,
+    pub port: u16,
+}
+
+impl std::fmt::Display for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
+    }
+}
+
+const ADDRESS_HELP: &str = "Give the address other machines reach it at: an IP address such as \
+                            192.168.1.20, or a name your network resolves, with :port if it is not \
+                            7879.";
+
+/// Read an address as a person types it: `192.168.1.20`, `mini-01.lan`, `fd00::2`, any of them
+/// with `:port` (`[fd00::2]:7879` for IPv6). No scheme and no path: this is a machine, not a URL.
+pub fn parse_address(typed: &str) -> Result<Address, String> {
+    let typed = typed.trim();
+    if typed.is_empty() || typed.contains("://") || typed.contains('/') || typed.contains(' ') {
+        return Err(ADDRESS_HELP.to_string());
+    }
+    let port_of = |p: &str| -> Result<u16, String> {
+        p.parse::<u16>()
+            .ok()
+            .filter(|n| *n != 0)
+            .ok_or_else(|| format!("{p} is not a port number. {ADDRESS_HELP}"))
+    };
+    let (host, port) = if let Some(rest) = typed.strip_prefix('[') {
+        let (inside, after) = rest
+            .split_once(']')
+            .ok_or_else(|| ADDRESS_HELP.to_string())?;
+        let port = match after {
+            "" => DEFAULT_PORT,
+            p => port_of(
+                p.strip_prefix(':')
+                    .ok_or_else(|| ADDRESS_HELP.to_string())?,
+            )?,
+        };
+        (inside.to_string(), port)
+    } else if typed.parse::<std::net::Ipv6Addr>().is_ok() {
+        (typed.to_string(), DEFAULT_PORT)
+    } else if let Some((h, p)) = typed.rsplit_once(':') {
+        (h.to_string(), port_of(p)?)
+    } else {
+        (typed.to_string(), DEFAULT_PORT)
+    };
+    let ip = host.parse::<std::net::IpAddr>().is_ok();
+    if !ip && !is_name(&host) {
+        return Err(format!(
+            "{host} is not an IP address or a name. {ADDRESS_HELP}"
+        ));
+    }
+    if host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err() {
+        return Err(ADDRESS_HELP.to_string());
+    }
+    Ok(Address {
+        host: host.to_ascii_lowercase(),
+        port,
+    })
+}
+
+fn is_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// A code as typed, made comparable: case and dashes and spaces ignored, and the letters Crockford
+/// reads as digits read as them.
+pub fn normalise_code(typed: &str) -> Result<Secret, String> {
+    let mut code = String::with_capacity(CODE_LEN);
+    for c in typed.chars() {
+        let c = match c.to_ascii_uppercase() {
+            '-' | ' ' => continue,
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        };
+        if !ALPHABET.contains(&(c as u8)) || !c.is_ascii() {
+            return Err(bad_code());
+        }
+        code.push(c);
+    }
+    if code.len() != CODE_LEN {
+        return Err(bad_code());
+    }
+    Ok(Secret::new(code))
+}
+
+fn bad_code() -> String {
+    "A pairing code is 20 letters and digits in groups of four, as the other machine's Fleet page \
+     shows it."
+        .to_string()
+}
+
+fn grouped(code: &str) -> String {
+    code.as_bytes()
+        .chunks(4)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+// ------------------------------------------------------------------------------------------------
+// The records.
+// ------------------------------------------------------------------------------------------------
+
+fn dir(home: &Path) -> PathBuf {
+    home.join("private").join("machine")
+}
+
+fn ensure_dir(home: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = dir(home);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("making {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+fn locked<T>(home: &Path, f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let dir = ensure_dir(home)?;
+    crate::util::with_lock(&dir.join(".lock"), || f(&dir))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OfferRecord {
+    expires_at: u64,
+    address: String,
+    #[serde(default)]
+    wrong: u32,
+}
+
+fn offer_code_path(dir: &Path) -> PathBuf {
+    dir.join("offer.code")
+}
+
+fn offer_path(dir: &Path) -> PathBuf {
+    dir.join("offer.json")
+}
+
+fn peers_path(dir: &Path) -> PathBuf {
+    dir.join("peers.json")
+}
+
+fn pair_dir(dir: &Path) -> PathBuf {
+    dir.join("pair")
+}
+
+/// Where this machine said it is reached, the last time it offered a code.
+fn own_address_path(dir: &Path) -> PathBuf {
+    dir.join("address")
+}
+
+fn withdraw(dir: &Path) {
+    let _ = std::fs::remove_file(offer_code_path(dir));
+    let _ = std::fs::remove_file(offer_path(dir));
+}
+
+fn read_offer(dir: &Path) -> Option<(OfferRecord, Secret)> {
+    let record: OfferRecord =
+        serde_json::from_str(&std::fs::read_to_string(offer_path(dir)).ok()?).ok()?;
+    let code = std::fs::read_to_string(offer_code_path(dir)).ok()?;
+    Some((record, Secret::new(code)))
+}
+
+fn write_json<T: Serialize>(dir: &Path, path: &Path, value: &T) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    crate::util::write_atomic(path, dir, text.as_bytes())
+}
+
+fn read_peers(dir: &Path) -> Vec<Peer> {
+    std::fs::read_to_string(peers_path(dir))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Record `peer` and its pair secret, replacing any earlier pairing with the same fleet.
+fn record(dir: &Path, peer: Peer, secret: &Secret) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let pairs = pair_dir(dir);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&pairs)
+        .map_err(|e| format!("making {}: {e}", pairs.display()))?;
+    crate::secret::write(&pairs.join(&peer.fleet_id), secret)?;
+    let mut peers = read_peers(dir);
+    peers.retain(|p| p.fleet_id != peer.fleet_id);
+    peers.push(peer);
+    write_json(dir, &peers_path(dir), &peers)
+}
+
+/// The machines this one is paired with.
+pub fn peers(home: &Path) -> Vec<Peer> {
+    read_peers(&dir(home))
+}
+
+/// The pair secret this machine holds for `fleet_id`, if they are paired.
+pub fn pair_secret(home: &Path, fleet_id: &str) -> Option<Secret> {
+    if !fleet_id_ok(fleet_id) {
+        return None;
+    }
+    let text = std::fs::read_to_string(pair_dir(&dir(home)).join(fleet_id)).ok()?;
+    Some(Secret::new(text))
+}
+
+// ------------------------------------------------------------------------------------------------
+// The two halves.
+// ------------------------------------------------------------------------------------------------
+
+/// Open a pairing code on this machine, replacing any code still open. `address` is where the
+/// person says other machines reach this one, kept so the page can say exactly what to type there.
+pub fn offer(here: &Here, address: &str, now: u64) -> Result<Offered, String> {
+    let address = parse_address(address)?.to_string();
+    let code = Secret::new(random_code()?);
+    let expires_at = now + CODE_GOOD_FOR.as_secs();
+    locked(&here.home, |dir| {
+        withdraw(dir);
+        crate::secret::write(&offer_code_path(dir), &code)?;
+        write_json(
+            dir,
+            &offer_path(dir),
+            &OfferRecord {
+                expires_at,
+                address: address.clone(),
+                wrong: 0,
+            },
+        )?;
+        crate::util::write_atomic(&own_address_path(dir), dir, address.as_bytes())
+    })?;
+    Ok(Offered {
+        code,
+        expires_at,
+        address,
+    })
+}
+
+/// The machine port's half: check a joining machine's proof against the open code and, when it
+/// holds, record the pairing and answer with this machine's proof.
+pub fn answer(here: &Here, asked: &Asked, now: u64) -> Result<Answer, Refusal> {
+    if !fleet_id_ok(&asked.fleet_id) {
+        return Err(Refusal::Malformed("fleet_id is not a fleet id".into()));
+    }
+    if let Some(why) = crate::fence::machine_name_problem(&asked.machine) {
+        return Err(Refusal::Malformed(why));
+    }
+    if !is_hex32(&asked.nonce) || !is_hex32(&asked.proof) {
+        return Err(Refusal::Malformed(
+            "nonce and proof are 32 bytes of hex".into(),
+        ));
+    }
+    let address = match asked.address.as_deref() {
+        None | Some("") => None,
+        Some(a) => Some(parse_address(a).map_err(Refusal::Malformed)?.to_string()),
+    };
+    if asked.fleet_id == here.fleet_id {
+        return Err(Refusal::Itself);
+    }
+    let outcome = locked(&here.home, |dir| {
+        let Some((mut offer, code)) = read_offer(dir) else {
+            return Ok(Err(Refusal::NotThisCode));
+        };
+        if now >= offer.expires_at {
+            withdraw(dir);
+            return Ok(Err(Refusal::NotThisCode));
+        }
+        let expected = Secret::new(mac(
+            &code,
+            &[
+                b"join",
+                asked.fleet_id.as_bytes(),
+                asked.machine.as_bytes(),
+                asked.nonce.as_bytes(),
+            ],
+        ));
+        if !expected.same(&asked.proof.to_ascii_lowercase()) {
+            offer.wrong += 1;
+            if offer.wrong >= WRONG_TRIES {
+                withdraw(dir);
+            } else {
+                write_json(dir, &offer_path(dir), &offer)?;
+            }
+            return Ok(Err(Refusal::NotThisCode));
+        }
+        // One pairing per code: it is gone before anything is recorded, so a second caller with the
+        // same proof finds nothing open.
+        withdraw(dir);
+        let ours = random_hex32()?;
+        let theirs = asked.nonce.to_ascii_lowercase();
+        let secret = Secret::new(mac(
+            &code,
+            &[
+                b"pair",
+                here.fleet_id.as_bytes(),
+                asked.fleet_id.as_bytes(),
+                theirs.as_bytes(),
+                ours.as_bytes(),
+            ],
+        ));
+        let proof = mac(
+            &code,
+            &[
+                b"accept",
+                here.fleet_id.as_bytes(),
+                here.machine.as_bytes(),
+                asked.fleet_id.as_bytes(),
+                theirs.as_bytes(),
+                ours.as_bytes(),
+            ],
+        );
+        record(
+            dir,
+            Peer {
+                fleet_id: asked.fleet_id.clone(),
+                name: asked.machine.clone(),
+                address,
+                paired_at: now,
+            },
+            &secret,
+        )?;
+        Ok(Ok(Answer {
+            fleet_id: here.fleet_id.clone(),
+            machine: here.machine.clone(),
+            nonce: ours,
+            proof,
+        }))
+    });
+    match outcome {
+        Ok(answered) => answered,
+        Err(why) => Err(Refusal::Failed(why)),
+    }
+}
+
+/// The cockpit's half on the joining machine: send a proof of `typed` to the machine at
+/// `address`, check its answer, and record the pairing.
+pub fn join(here: &Here, address: &str, typed: &str, now: u64) -> Result<Peer, String> {
+    let at = parse_address(address)?;
+    let code = normalise_code(typed)?;
+    if crate::util::in_test() && !loopback(&at.host) {
+        return Err(format!(
+            "refusing to reach {at} from a test process: a test pairs only over loopback"
+        ));
+    }
+    let nonce = random_hex32()?;
+    let own = std::fs::read_to_string(own_address_path(&dir(&here.home)))
+        .ok()
+        .filter(|a| parse_address(a).is_ok());
+    let asked = Asked {
+        fleet_id: here.fleet_id.clone(),
+        machine: here.machine.clone(),
+        proof: mac(
+            &code,
+            &[
+                b"join",
+                here.fleet_id.as_bytes(),
+                here.machine.as_bytes(),
+                nonce.as_bytes(),
+            ],
+        ),
+        nonce: nonce.clone(),
+        address: own,
+    };
+    let body = serde_json::to_string(&asked).map_err(|e| e.to_string())?;
+    let (status, reply) = post(&at, PAIR_PATH, &body)?;
+    match status {
+        200 => {}
+        403 => {
+            return Err(format!(
+                "{at} did not take that code: it is not the code open there, it has expired, or it \
+                 was mistyped. Make a new code on that machine and type it here."
+            ))
+        }
+        409 => {
+            return Err(format!(
+                "{at} is this machine's own fleet; pair with another machine"
+            ))
+        }
+        n => return Err(format!("{at} refused the pairing ({n}): {}", reply.trim())),
+    }
+    let answer: Answer = serde_json::from_str(&reply)
+        .map_err(|_| format!("{at} answered, but not as a skein machine port does"))?;
+    let forged = || {
+        format!(
+            "{at} answered, but not as the machine that made this code; nothing was recorded. \
+             Check the address."
+        )
+    };
+    if !fleet_id_ok(&answer.fleet_id)
+        || crate::fence::machine_name_problem(&answer.machine).is_some()
+        || !is_hex32(&answer.nonce)
+        || !is_hex32(&answer.proof)
+    {
+        return Err(forged());
+    }
+    if answer.fleet_id == here.fleet_id {
+        return Err(format!(
+            "{at} is this machine's own fleet; pair with another machine"
+        ));
+    }
+    let theirs = answer.nonce.to_ascii_lowercase();
+    let expected = Secret::new(mac(
+        &code,
+        &[
+            b"accept",
+            answer.fleet_id.as_bytes(),
+            answer.machine.as_bytes(),
+            here.fleet_id.as_bytes(),
+            nonce.as_bytes(),
+            theirs.as_bytes(),
+        ],
+    ));
+    if !expected.same(&answer.proof.to_ascii_lowercase()) {
+        return Err(forged());
+    }
+    let secret = Secret::new(mac(
+        &code,
+        &[
+            b"pair",
+            answer.fleet_id.as_bytes(),
+            here.fleet_id.as_bytes(),
+            nonce.as_bytes(),
+            theirs.as_bytes(),
+        ],
+    ));
+    let peer = Peer {
+        fleet_id: answer.fleet_id,
+        name: answer.machine,
+        address: Some(at.to_string()),
+        paired_at: now,
+    };
+    locked(&here.home, |dir| record(dir, peer.clone(), &secret))?;
+    Ok(peer)
+}
+
+fn loopback(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// One request, one answer, connection closed.
+fn post(at: &Address, path: &str, body: &str) -> Result<(u16, String), String> {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    let nothing = |e: &dyn std::fmt::Display| {
+        format!(
+            "nothing answered at {at} ({e}). Check the address, and that the other machine is \
+             answering other machines."
+        )
+    };
+    let addrs = (at.host.as_str(), at.port)
+        .to_socket_addrs()
+        .map_err(|e| nothing(&e))?;
+    let mut last: Option<std::io::Error> = None;
+    let mut stream = None;
+    for addr in addrs {
+        match std::net::TcpStream::connect_timeout(&addr, CONNECT) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let mut stream = stream.ok_or_else(|| match last {
+        Some(e) => nothing(&e),
+        None => nothing(&"the name resolved to no address"),
+    })?;
+    stream.set_read_timeout(Some(REPLY)).ok();
+    stream.set_write_timeout(Some(REPLY)).ok();
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {at}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| nothing(&e))?;
+    let mut raw = Vec::new();
+    stream
+        .take(64 * 1024)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("{at}'s answer could not be read: {e}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| format!("{at} answered, but not as a skein machine port does"))?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| format!("{at} answered, but not as a skein machine port does"))?;
+    Ok((status, body.to_string()))
+}
+
+// ------------------------------------------------------------------------------------------------
+// The machine port's address, once the server has bound it.
+// ------------------------------------------------------------------------------------------------
+
+static ANSWERING_AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Called by the server once it answers other machines on `addr`. Also written to
+/// `private/machine/port`, so a person (or a test) on this machine can read which port it took.
+pub fn now_answering_at(home: &Path, addr: &std::net::SocketAddr) -> Result<(), String> {
+    let _ = ANSWERING_AT.set(addr.to_string());
+    let dir = ensure_dir(home)?;
+    crate::util::write_atomic(&dir.join("port"), &dir, addr.port().to_string().as_bytes())
+}
+
+/// Where this server answers other machines, when it does.
+pub fn answering_at() -> Option<String> {
+    ANSWERING_AT.get().cloned()
+}
+
+/// Forget a port an earlier run wrote, when this run answers no other machine.
+pub fn not_answering(home: &Path) {
+    let _ = std::fs::remove_file(dir(home).join("port"));
+}
+
+// ------------------------------------------------------------------------------------------------
+// The arithmetic.
+// ------------------------------------------------------------------------------------------------
+
+fn fleet_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn is_hex32(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn random(n: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut raw = vec![0u8; n];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut raw))
+        .map_err(|e| format!("no randomness available for a pairing: {e}"))?;
+    Ok(raw)
+}
+
+fn random_hex32() -> Result<String, String> {
+    Ok(hex(&random(32)?))
+}
+
+/// Twenty characters, each from one random byte: 256 is a multiple of 32, so `& 31` is uniform.
+fn random_code() -> Result<String, String> {
+    let mut raw = random(CODE_LEN)?;
+    let code = raw
+        .iter()
+        .map(|b| ALPHABET[(*b & 31) as usize] as char)
+        .collect();
+    raw.fill(0);
+    Ok(code)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// HMAC-SHA256 under `key` of the parts, each length-prefixed after [`DOMAIN`], as hex. The length
+/// prefixes are what keep `("ab", "c")` and `("a", "bc")` from being the same message.
+fn mac(key: &Secret, parts: &[&[u8]]) -> String {
+    let mut message = Vec::new();
+    for part in std::iter::once(DOMAIN).chain(parts.iter().copied()) {
+        message.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        message.extend_from_slice(part);
+    }
+    let out = hmac_sha256(key.expose().as_bytes(), &message);
+    hex(&out)
+}
+
+/// RFC 2104 over [`crate::util::Sha256`], which skein already carries rather than a crate.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        let mut h = crate::util::Sha256::new();
+        h.update(key);
+        block[..32].copy_from_slice(&h.finish());
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = crate::util::Sha256::new();
+    inner.update(&block.map(|b| b ^ 0x36));
+    inner.update(message);
+    let inner = inner.finish();
+    let mut outer = crate::util::Sha256::new();
+    outer.update(&block.map(|b| b ^ 0x5c));
+    outer.update(&inner);
+    block.fill(0);
+    outer.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::*;
+
+    fn here(home: &Path, fleet: &str, machine: &str) -> Here {
+        Here {
+            home: home.to_path_buf(),
+            fleet_id: fleet.into(),
+            machine: machine.into(),
+        }
+    }
+
+    /// What the joining machine would send for `typed`, built the way [`join`] builds it.
+    fn asked_for(joiner: &Here, typed: &str) -> (Asked, String) {
+        let code = normalise_code(typed).unwrap();
+        let nonce = random_hex32().unwrap();
+        let proof = mac(
+            &code,
+            &[
+                b"join",
+                joiner.fleet_id.as_bytes(),
+                joiner.machine.as_bytes(),
+                nonce.as_bytes(),
+            ],
+        );
+        (
+            Asked {
+                fleet_id: joiner.fleet_id.clone(),
+                machine: joiner.machine.clone(),
+                nonce: nonce.clone(),
+                proof,
+                address: None,
+            },
+            nonce,
+        )
+    }
+
+    /// **RFC 4231's vectors**, cases 1, 2 and 6 (a key longer than a block). What would make it
+    /// fail: a wrong pad byte, the key not hashed when it is longer than 64, or the inner and
+    /// outer hashes swapped.
+    #[test]
+    fn hmac_sha256_matches_rfc_4231() {
+        assert_eq!(
+            hex(&hmac_sha256(&[0x0b; 20], b"Hi There")),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
+
+    /// **The length prefix keeps two splits of the same bytes apart.** What would make it fail:
+    /// `mac` concatenating its parts bare.
+    #[test]
+    fn two_splits_of_the_same_bytes_are_different_messages() {
+        let key = Secret::new("skein-test-k");
+        assert_ne!(mac(&key, &[b"ab", b"c"]), mac(&key, &[b"a", b"bc"]));
+    }
+
+    /// **A code reads back as typed, whatever the case, dashes or Crockford's look-alikes**, and
+    /// nothing else is a code. What would make it fail: `O`/`I`/`L` not folded, the length not
+    /// checked, or a letter outside the alphabet let through.
+    #[test]
+    fn a_typed_code_is_read_as_the_page_showed_it() {
+        let shown = grouped("7KQ2M0P1ABCDEFGH9XYZ");
+        assert_eq!(shown, "7KQ2-M0P1-ABCD-EFGH-9XYZ");
+        let typed = normalise_code(" 7kq2-mOpl abcd-efgh-9xyz ").unwrap();
+        assert!(typed.same("7KQ2M0P1ABCDEFGH9XYZ"));
+        assert!(normalise_code("7KQ2-M0P1-ABCD-EFGH-9XY").is_err(), "short");
+        assert!(normalise_code("7KQ2-M0P1-ABCD-EFGH-9XYU").is_err(), "U");
+        let made = random_code().unwrap();
+        assert_eq!(made.len(), CODE_LEN);
+        assert!(normalise_code(&grouped(&made)).unwrap().same(&made));
+    }
+
+    /// **An address is an IP or a name, with an optional port, and nothing else.** What would make
+    /// it fail: a URL accepted, a bare IPv6 address split at its last colon, or the default port
+    /// not applied.
+    #[test]
+    fn an_address_is_an_ip_or_a_name_with_an_optional_port() {
+        let at = |s: &str| parse_address(s).map(|a| a.to_string());
+        assert_eq!(at("192.168.1.20").unwrap(), "192.168.1.20:7879");
+        assert_eq!(at(" Mini-01.lan:9000 ").unwrap(), "mini-01.lan:9000");
+        assert_eq!(at("fd00::2").unwrap(), "[fd00::2]:7879");
+        assert_eq!(at("[fd00::2]:9000").unwrap(), "[fd00::2]:9000");
+        for bad in [
+            "",
+            "http://192.168.1.20",
+            "192.168.1.20/x",
+            "mini 01",
+            "host:0",
+            "host:http",
+            "-bad.lan",
+            "[fd00::2",
+        ] {
+            assert!(at(bad).is_err(), "{bad:?} was accepted");
+        }
+    }
+
+    /// **Both halves end with the same pair secret and each other's record, and the code is
+    /// spent.** Run through [`answer`] directly, so the property is the protocol's and not the
+    /// transport's; the two-server test in `tests/server/pair.rs` crosses a real socket. What
+    /// would make it fail: the two sides deriving the secret from different inputs, the answer
+    /// not recording the joiner, or the code still open after one pairing.
+    #[test]
+    fn a_right_proof_pairs_and_spends_the_code() {
+        let _g = env_lock();
+        let (a, b) = (tempdir(), tempdir());
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let max = here(&b, "fleet-bbbb", "m3-max");
+        let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
+        assert_eq!(offered.expires_at, 1_000 + 600);
+
+        let (asked, nonce) = asked_for(&max, &offered.code_for_the_page());
+        let answered = answer(&mini, &asked, 1_001).expect("the right proof is taken");
+        assert_eq!(answered.fleet_id, "fleet-aaaa");
+
+        let recorded = peers(&a);
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            (recorded[0].fleet_id.as_str(), recorded[0].name.as_str()),
+            ("fleet-bbbb", "m3-max")
+        );
+        // m3-max's side of the derivation, as `join` does it.
+        let theirs = Secret::new(mac(
+            &offered.code,
+            &[
+                b"pair",
+                b"fleet-aaaa",
+                b"fleet-bbbb",
+                nonce.as_bytes(),
+                answered.nonce.as_bytes(),
+            ],
+        ));
+        let kept = pair_secret(&a, "fleet-bbbb").unwrap();
+        assert!(
+            kept.same(theirs.expose()),
+            "the two sides derived different secrets"
+        );
+
+        assert_eq!(
+            answer(&mini, &asked, 1_002).unwrap_err(),
+            Refusal::NotThisCode,
+            "one code paired twice"
+        );
+    }
+
+    /// **A wrong proof is refused, counted, and the fifth withdraws the code; an expired code
+    /// pairs nobody.** What would make it fail: `same` replaced by a check that ignores the proof,
+    /// the count not kept between tries, or the expiry compared the wrong way round.
+    #[test]
+    fn wrong_proofs_withdraw_the_code_and_an_expired_one_pairs_nobody() {
+        let _g = env_lock();
+        let (a, b) = (tempdir(), tempdir());
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let max = here(&b, "fleet-bbbb", "m3-max");
+
+        let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
+        let (wrong, _) = asked_for(&max, "0000-0000-0000-0000-0000");
+        for _ in 0..WRONG_TRIES - 1 {
+            assert_eq!(
+                answer(&mini, &wrong, 1_001).unwrap_err(),
+                Refusal::NotThisCode
+            );
+        }
+        let (right, _) = asked_for(&max, &offered.code_for_the_page());
+        assert!(
+            answer(&mini, &right, 1_001).is_ok(),
+            "the code was withdrawn before its fifth wrong try"
+        );
+
+        let offered = offer(&mini, "127.0.0.1", 2_000).unwrap();
+        for _ in 0..WRONG_TRIES {
+            let _ = answer(&mini, &wrong, 2_001);
+        }
+        let (right, _) = asked_for(&max, &offered.code_for_the_page());
+        assert_eq!(
+            answer(&mini, &right, 2_001).unwrap_err(),
+            Refusal::NotThisCode,
+            "five wrong tries left the code open"
+        );
+
+        let offered = offer(&mini, "127.0.0.1", 3_000).unwrap();
+        let (right, _) = asked_for(&max, &offered.code_for_the_page());
+        assert_eq!(
+            answer(&mini, &right, 3_000 + 600).unwrap_err(),
+            Refusal::NotThisCode,
+            "an expired code paired"
+        );
+    }
+
+    /// **A machine does not pair with its own fleet.** What would make it fail: the check removed,
+    /// so a code typed into the cockpit that made it records the machine as its own peer.
+    #[test]
+    fn a_machine_does_not_pair_with_itself() {
+        let _g = env_lock();
+        let a = tempdir();
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
+        let (asked, _) = asked_for(&mini, &offered.code_for_the_page());
+        assert_eq!(answer(&mini, &asked, 1_001).unwrap_err(), Refusal::Itself);
+        assert!(peers(&a).is_empty());
+    }
+
+    /// **No secret is in a peer record or under a path a box is given.** The records are what a
+    /// route serves; the secrets are files of their own at 0600 under `private/`. What would make
+    /// it fail: the pair secret or the code written into `peers.json` or `offer.json`, or written
+    /// at a readable mode.
+    #[test]
+    fn the_records_carry_no_secret_and_the_secrets_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let (a, b) = (tempdir(), tempdir());
+        let mini = here(&a, "fleet-aaaa", "mini-01");
+        let max = here(&b, "fleet-bbbb", "m3-max");
+        let offered = offer(&mini, "127.0.0.1", 1_000).unwrap();
+        let code = offered.code.expose().to_string();
+        let offer_json = std::fs::read_to_string(dir(&a).join("offer.json")).unwrap();
+        assert!(!offer_json.contains(&code), "the code is in offer.json");
+        let (asked, _) = asked_for(&max, &offered.code_for_the_page());
+        answer(&mini, &asked, 1_001).unwrap();
+        let secret = pair_secret(&a, "fleet-bbbb").unwrap();
+        let peers_json = std::fs::read_to_string(dir(&a).join("peers.json")).unwrap();
+        assert!(
+            !peers_json.contains(secret.expose()),
+            "the pair secret is in peers.json"
+        );
+        assert!(!peers_json.contains(&code));
+        let mode = std::fs::metadata(dir(&a).join("pair").join("fleet-bbbb"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "the pair secret is readable by others: {mode:o}"
+        );
+        assert!(dir(&a).starts_with(a.join("private")));
+    }
+}
