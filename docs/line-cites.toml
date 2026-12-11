@@ -328,31 +328,31 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ".route(\"/next\", get(next_cockpit))"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:736"]
+["src/bin/skein-server/main.rs:738"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:746"]
+["src/bin/skein-server/main.rs:748"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:837"]
+["src/bin/skein-server/main.rs:839"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:843"]
+["src/bin/skein-server/main.rs:845"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1561"]
+["src/bin/skein-server/main.rs:1563"]
 line = "fn scanned() -> [(&'static str, &'static str); 5] {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1681"]
+["src/bin/skein-server/main.rs:1683"]
 line = "fn every_method_this_router_registers_has_a_caller_or_a_declared_reason() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1769"]
+["src/bin/skein-server/main.rs:1771"]
 line = "let outlived: Vec<String> = declared"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -961,11 +961,11 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/config.rs:519"]
+["src/config.rs:525"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:600"]
+["src/config.rs:606"]
 line = "let mut current = read_config()"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1563,23 +1563,23 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:434"]
+["src/gitgate/mint.rs:431"]
 line = "return Err(\"no GitHub App configured: Settings → GitHub & keys → GitHub App ID\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:443"]
+["src/gitgate/mint.rs:440"]
 line = "\"the GitHub App ID must be the numeric id, not {id:?} — Settings → GitHub & keys → GitHub App ID\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:447"]
+["src/gitgate/mint.rs:444"]
 line = "return Err(format!(\"the GitHub App key is not at {key}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:486"]
+["src/gitgate/mint.rs:489"]
 line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:755"]
+["src/gitgate/mint.rs:758"]
 line = "true => std::fs::remove_dir_all(&path), // `read/`, one token per installation owner"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2869,10 +2869,10 @@ line = "const NODE_SUITES: [&str; 25] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/browser_suites.rs:131"]
-line = "const BROWSER_SUITES: [&str; 31] = ["
+line = "const BROWSER_SUITES: [&str; 32] = ["
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["tests/browser_suites.rs:805"]
+["tests/browser_suites.rs:810"]
 line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 

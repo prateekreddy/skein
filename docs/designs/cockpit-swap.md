@@ -154,7 +154,7 @@ outputs and `--check` is a gate.
 **What the gates will say.** Three tests make the swap more than a route change:
 
 - `every_method_this_router_registers_has_a_caller_or_a_declared_reason`
-  (`src/bin/skein-server/main.rs:1681`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1561`). Every route
+  (`src/bin/skein-server/main.rs:1683`) reads the pages in `scanned()` (`src/bin/skein-server/main.rs:1563`). Every route
   only the old page calls loses its caller at the swap. The (c) and (d) rows above name them.
 - The bundle stays scanned, so a `cockpit/src` module only the old page uses keeps its routes
   looking called. By the exports each page names, these are old-page only: `announce`, `away`,
@@ -187,7 +187,7 @@ swap rewrites them as "at `53e4d198`" or drops them [U: how `tools/prose-check.p
 citation to a deleted file].
 
 **Browser and node suites.** `tests/browser_suites.rs:79` and `tests/browser_suites.rs:131` list them, and
-`tests/browser_suites.rs:805` requires every suite in `tests/ui/` to be in one list.
+`tests/browser_suites.rs:810` requires every suite in `tests/ui/` to be in one list.
 
 | Fate | Suites |
 |---|---|
@@ -217,7 +217,7 @@ lane merges them rather than keeping two.
    with the line "cut with the old page, SKEIN-<item>"; nothing server-side is deleted here, so
    the commit stays reviewable.
 5. *Server cuts*, parallel after the swap: each deletes its routes, handlers, modules and tests,
-   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1769`) fails on a `declared`
+   and its `declared` lines. The gate's second assertion (`src/bin/skein-server/main.rs:1771`) fails on a `declared`
    line whose route is gone, so a cut cannot leave one behind.
 
 `src/web/next/` keeps its name; renaming it would touch every citation of it for nothing.
