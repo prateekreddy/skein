@@ -29,6 +29,7 @@ mod fleet;
 mod memories;
 mod requests;
 mod routes;
+mod save;
 mod usage;
 
 use fixture::*;
