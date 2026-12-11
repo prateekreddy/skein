@@ -3,7 +3,7 @@ import { test } from "node:test";
 import {
   IDN_PAGE, idnAddBody, idnAddOffer, idnApp, idnCredential, idnIdentityBody, idnMove, idnSlugs, idnExpiry, idnGrants, idnNewId, idnOrgToAuthorise, idnProbe,
   idnRefusal, idnRemoval, idnRows, idnTickBody, idnTicks, idnUses,
-  IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl,
+  IDN_ASKS_AGAIN, IDN_WARN_DAYS, idnExpiryAt, idnMore, idnWithMore, idnExpiryOf, idnSsoLink, idnSsoUrl, idnOrgPending, idnTypedClassic,
 } from "../src/identities.mjs";
 
 // The shapes are `GET /api/fleet/git-grants`'s. No token is in it, and none is in this file.
@@ -92,6 +92,50 @@ test("a token an organisation has not authorised says which organisation, and an
   const other = "GitHub rejected it for acme/infra (403: Resource not accessible by personal access token)";
   assert.equal(idnOrgToAuthorise(other), "");
   assert.equal(idnRefusal(other), other);
+});
+
+// GitHub's 404 for a fine-grained token on a repo of an organisation, as the server words it. The
+// body is GitHub's for any repo a token may not see; none is documented for a token pending approval.
+const HIDDEN = "GitHub rejected it for acme/api (404: Not Found)";
+
+// Broken by: any 404 read as waiting for an admin (no `token` asked, a classic token, a repo of the
+// identity's own account, an unknown account); the org or the repo not taken from the refusal.
+test("a fine-grained token GitHub hides an organisation's repo from may be waiting for that organisation's admin, and only that", () => {
+  const fine = { login: "wk", classic: false };
+  assert.deepEqual(idnOrgPending(HIDDEN, fine), { org: "acme", slug: "acme/api" });
+  assert.deepEqual(idnOrgPending(`This token was not saved: ${HIDDEN}. Paste a fine-grained token.`, fine), { org: "acme", slug: "acme/api" });
+  assert.equal(idnOrgPending(HIDDEN), null, "a 404 alone says nothing about approval");
+  assert.equal(idnOrgPending(HIDDEN, { login: "wk", classic: true }), null, "a classic token is not approved by an organisation");
+  assert.equal(idnOrgPending(HIDDEN, { login: "ACME", classic: false }), null, "the account's own repo is not an organisation's");
+  assert.equal(idnOrgPending(HIDDEN, { login: "", classic: false }), null, "with no account known, it cannot be told from one's own");
+  assert.equal(idnOrgPending("GitHub rejected it for acme/api (403: Resource not accessible by personal access token)", fine), null);
+  assert.equal(idnOrgPending("GitHub rejected it for acme/api (401: Bad credentials)", fine), null);
+
+  const said = idnRefusal(HIDDEN, "", fine);
+  assert.ok(said.startsWith("Waiting for an acme admin, or not given acme/api. GitHub does not show this token acme/api. "), said);
+  assert.match(said, /reads only public repos until an acme admin approves it, if acme asks for that, and GitHub emails you when they decide\./);
+  assert.match(said, /If it is not waiting, add acme\/api to the token's repositories on GitHub, or use a token that has it\./);
+  assert.ok(said.endsWith(`GitHub said: ${HIDDEN}`), "GitHub's own words are kept");
+  assert.equal(idnRefusal(HIDDEN), HIDDEN, "without what is known of the token, GitHub's words alone");
+  assert.equal(idnRefusal(HIDDEN, "", { login: "acme" }), HIDDEN);
+
+  const line = idnCredential({ id: "t", kind: "fine_grained", repos: ["acme/api"] }, { has_token: true, turned_down: HIDDEN }, 0, "wk");
+  assert.equal(line.state, "Waiting for an acme admin, or not given acme/api");
+  assert.equal(line.tone, "bad");
+  assert.ok(line.says.startsWith("Waiting for an acme admin"), line.says);
+  assert.ok(line.says.endsWith(` ${IDN_ASKS_AGAIN}`), "it says skein asks again, so the line clears once approved");
+  assert.equal(idnCredential({ id: "t", kind: "classic", repos: ["acme/api"] }, { has_token: true, turned_down: HIDDEN }, 0, "wk").state, "Refused by GitHub");
+  assert.equal(idnCredential({ id: "t", kind: "fine_grained", repos: ["acme/api"] }, { has_token: true, reaches_all: true, turned_down: HIDDEN }, 0, "wk").state, "Refused by GitHub");
+  assert.equal(idnCredential({ id: "t", kind: "fine_grained", repos: ["acme/api"] }, { has_token: true, turned_down: HIDDEN }, 0, "acme").state, "Refused by GitHub");
+  // The identity's login reaches the line through the identity's row.
+  const rows = idnRows({ identities: [{ id: "w", login: "wk", credentials: [{ id: "t", kind: "fine_grained", repos: ["acme/api"] }] }],
+    credentials: [{ id: "t", has_token: true, turned_down: HIDDEN }] }, [], "", 0);
+  assert.equal(rows[0].creds[0].state, "Waiting for an acme admin, or not given acme/api");
+
+  assert.equal(idnTypedClassic("ghp_x"), true);
+  assert.equal(idnTypedClassic(" gho_x"), true);
+  assert.equal(idnTypedClassic("github_pat_x"), false);
+  assert.equal(idnTypedClassic("typed-in-a-test"), false);
 });
 
 // Broken by: a repo reached by another credential listed for this one; unticked sorted first; the
