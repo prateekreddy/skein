@@ -457,6 +457,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/settings", get(api_settings).post(api_set_settings))
         .route("/api/fleet/owner", get(fenced::api_fleet_owner))
         .route("/api/fleet/take-over", post(fenced::api_take_over))
+        // What this machine is called, asked at first run and on Fleet (SKEIN-1714).
+        .route(
+            "/api/fleet/machine",
+            get(fenced::api_machine).post(fenced::api_name_machine),
+        )
         .route("/api/fleet/plan", get(api_fleet_plan))
         .route("/api/fleet/create", post(api_fleet_create))
         .route("/api/fleet/resize", post(api_fleet_resize))
