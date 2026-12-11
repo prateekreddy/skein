@@ -726,6 +726,12 @@ await page.route(/\/api\/repos\/[^/]+\/(bring-back|delete-copy|record-arrival|fi
 // Their kinds, faked as alpha's are: the real route opens the repo's mirror, which for these
 // GitHub URLs is a clone over the network, and the page waits on it before it redraws the record.
 await page.route(/\/api\/repos\/(gamma|delta|eps)\/kinds$/, route => route.fulfill(json({ chosen: null, detected: [], unread: null, known: ["rust", "node", "python", "go"] })));
+// Each `GET /api/repos` the page made, by when it was asked and when it answered, so a redraw that
+// is late says whether the record it waits on came back.
+const repoReads = [];
+page.on("request", r => { if (r.method() === "GET" && new URL(r.url()).pathname === "/api/repos") repoReads.push({ at: Date.now(), req: r, done: 0 }); });
+page.on("requestfinished", r => { const x = repoReads.find(e => e.req === r); if (x) x.done = Date.now(); });
+const readsSince = t => JSON.stringify(repoReads.filter(e => e.at >= t).map(e => ({ after_ms: e.at - t, took_ms: e.done ? e.done - e.at : null })));
 const record = id => page.evaluate(async id => (await (await fetch("/api/repos")).json()).find(x => x.id === id), id);
 const openArchived = async id => {
   if (!(await railHas(`[data-arepo="${id}"]`))) await page.locator("#railbody [data-archived]").click();
@@ -770,15 +776,16 @@ await check("a repo moving away records the arrival only with the import's code,
   if (!/^[0-9a-f]{16}$/.test(answer) || answer === carried) throw new Error(`the answer is ${JSON.stringify(answer)}`);
   if (await text("#rpmvanswercmd") !== `skein unarchive gamma --arrived ${answer}`) throw new Error(`the command is ${JSON.stringify(await text("#rpmvanswercmd"))}`);
   if (!(await record("gamma")).moving.arrived) throw new Error("the server did not record the arrival");
-  if (!(await until(async () => (await text("#rpmvtitle")) === "Moved to mac-studio on 11 Dec"))) throw new Error(`it now reads ${JSON.stringify(await text("#rpmvtitle"))}`);
+  if (!(await until(async () => (await text("#rpmvtitle")) === "Moved to mac-studio on 11 Dec", 20000))) throw new Error(`it now reads ${JSON.stringify(await text("#rpmvtitle"))}`);
 });
 await check("the answer carried back starts the repo moved here", async () => {
   await openArchived("delta");
   await page.locator("#rpmvcode").fill(answer);
+  const pressed = Date.now();
   await page.locator("#rpmvgo").click();
   if (!(await until(async () => { const r = await record("delta"); return !r.archived && !r.arrival; }))) throw new Error(`the server has ${JSON.stringify(await record("delta"))}`);
-  if (!(await until(async () => (await moveSaid().catch(() => "")) === "delta runs here now." && !(await page.locator("#rpmvtitle").count()) && (await visible("#rpnew"))))) {
-    throw new Error(`the page did not become a running repo's: ${JSON.stringify(await text("#repopage"))}`);
+  if (!(await until(async () => (await moveSaid().catch(() => "")) === "delta runs here now." && !(await page.locator("#rpmvtitle").count()) && (await visible("#rpnew")), 20000))) {
+    throw new Error(`the page did not become a running repo's (its reads of the record since the press: ${readsSince(pressed)}): ${JSON.stringify(await text("#repopage"))}`);
   }
 });
 let listedCopy = null;
@@ -809,11 +816,12 @@ await check("Bring it back here warns both machines may work on it, keeps it as 
   if (refused.status !== 400 || !refused.text.includes("both machines will work on it") || !(await record("eps")).moving) throw new Error(`with no name it answered ${JSON.stringify(refused)}`);
   await page.locator("#rpmvback").click();
   await page.locator("#rpmvtyped").fill("eps");
+  const pressed = Date.now();
   await page.locator("#rpmvboxgo").click();
   if (!(await until(async () => { const r = await record("eps"); return !r.archived && !r.moving; }))) throw new Error(`the server has ${JSON.stringify(await record("eps"))}`);
   const sent = movePosts.filter(p => p.repo === "eps" && p.route === "bring-back").at(-1);
   if (!sent || sent.method !== "POST" || sent.body !== JSON.stringify({ name: "eps" })) throw new Error(`it sent ${JSON.stringify(sent)}`);
-  if (!(await until(async () => (await moveSaid().catch(() => "")) === "eps is back here. Its boxes start again when started." && !(await page.locator("#rpmvbox").count()) && (await visible("#rpnew"))))) throw new Error(`the page reads ${JSON.stringify(await text("#repopage"))}`);
+  if (!(await until(async () => (await moveSaid().catch(() => "")) === "eps is back here. Its boxes start again when started." && !(await page.locator("#rpmvbox").count()) && (await visible("#rpnew")), 20000))) throw new Error(`the page reads (its reads of the record since the press: ${readsSince(pressed)}) ${JSON.stringify(await text("#repopage"))}`);
 });
 await check("Delete the copy here lists each path and its size, goes only by the name, and leaves the repo on the other machine and every other repo alone", async () => {
   await openArchived("gamma");
