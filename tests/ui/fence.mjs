@@ -90,8 +90,26 @@ async function suite() {
     const whole = await text(page, "#fence-banner");
     value(`${where} says the old fleet must be stopped`, whole.includes("only if that fleet is stopped"), true);
     value(`${where} still hands over the command`, (await text(page, "#fence-claim")).includes("fleet-owner claim fleet-old"), true);
+    value(`${where} says the owner has never been heard from`,
+      (await text(page, "#fence-heard")).includes("has not been heard from"), true);
     await page.close();
   }
+
+  // The owner's running server beats beside the record (`fence::beat`, SKEIN-1624): one from two
+  // seconds ago is a skein running now, and the confirmation says taking over stops it.
+  const beat = path.join(home, "fleet-owner.seen");
+  fs.writeFileSync(beat, JSON.stringify({ fleet_id: "fleet-old", epoch: 1, at: Math.floor(Date.now() / 1000) - 2 }));
+  {
+    const page = await open("/");
+    const said = await text(page, "#fence-heard");
+    value("a beat two seconds old reads as running now", said.includes("seconds ago, so it is running now"), true);
+    await page.locator("#fence-take").click();
+    const asked = await text(page, "#fence-banner");
+    value("and the confirmation says it stops by itself", asked.includes("stops by itself within 5 seconds"), true);
+    await page.locator("#fence-cancel").click();
+    await page.close();
+  }
+  fs.rmSync(beat);
 
   const page = await open("/");
   await page.locator("#fence-take").click();
