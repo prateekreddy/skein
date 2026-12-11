@@ -1,0 +1,74 @@
+// Settings → Work tracking at /next (SKEIN-1723): the connections, and wiring one running box.
+// Pure: the page (src/web/next/tracking.js, and box-settings.js for the wiring) asks the routes and
+// draws what these say.
+//
+// A connection is one backlog: a `sync` gateway URL and the Plane token skein mints each box its
+// own token with, on this machine. `GET /api/sync` lists them (`tracking::sync_status`): `id`,
+// `label`, `gateway_url`, `token_set`, `ready` (both a URL and a token) and `repos`, the repos that
+// choose it. No route reads a token back.
+
+const trkList = names => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+// What the page says above the connections.
+export function trkNote(status) {
+  const conns = (status && status.connections) || [];
+  if (!conns.length) {
+    return {
+      tone: "",
+      says: "No connections yet. A connection is one backlog: the sync gateway your boxes claim work through, and the Plane token skein mints each box its own token with. Add one, then choose it on a repo's page.",
+    };
+  }
+  const half = conns.filter(c => !c.ready).map(c => c.label || c.id);
+  if (!half.length) {
+    return {
+      tone: "ok",
+      says: "Ready. Each box is wired up on its own, from Wire up in its settings: it gets its own token, so two boxes never hold the same item. Deleting a box revokes its token.",
+    };
+  }
+  return {
+    tone: "wait",
+    says: `${trkList(half)} ${half.length === 1 ? "is" : "are"} not usable yet: a connection needs both a gateway URL and a token before it can mint a box anything.`,
+  };
+}
+
+// One connection's card: its state, who uses it, and whether Remove can be pressed. The server
+// refuses to remove a connection a repo still chooses (`tracking::remove_connection`), so the card
+// says so before it is pressed rather than after.
+export function trkCard(c) {
+  const repos = (c && c.repos) || [];
+  const label = (c && (c.label || c.id)) || "";
+  return {
+    state: c.ready ? "ready" : c.token_set ? "no gateway URL" : "no token",
+    tone: c.ready ? "ok" : "wait",
+    used: repos.length ? `Used by ${trkList(repos)}.` : "No repo uses it yet.",
+    canRemove: !repos.length,
+    removeSays: repos.length
+      ? `${trkList(repos)} ${repos.length === 1 ? "uses" : "use"} it: choose another connection on ${repos.length === 1 ? "that repo's page" : "those repos' pages"} first.`
+      : `Remove ${label}? skein forgets it and its Plane token.`,
+    forgetSays: `Forget the Plane token for ${label}? Boxes already wired keep theirs; a box wired up on it after this gets none until another is pasted.`,
+    tokenHint: c.token_set ? "stored on this machine" : "plane_api_…",
+  };
+}
+
+// What saving a card sends to `POST /api/sync/connections`: the whole card in one request, so a URL
+// and its token are never half-saved against each other. `id` empty makes a new connection. A blank
+// token is left out, which leaves the stored one alone: Forget is the deliberate act.
+export function trkSaveBody(id, { label, gateway_url, token }) {
+  const body = { id: id || null, label: String(label || "").trim(), gateway_url: String(gateway_url || "").trim() };
+  const t = String(token || "").trim();
+  if (t) body.token = t;
+  return body;
+}
+
+// Wiring one box: what its settings' Wire up button says and whether it can be pressed, from
+// `GET /api/boxes/<name>/settings` (`effective_connection`, the connection's label, and `wired`,
+// whether a token is in the box) and whether the box is running. Only `POST /api/boxes/<name>/sync`
+// mints a token (`tracking::sync_provision_box`), and only for a running box: the token is written
+// inside it. Choosing a connection (`POST …/tracking`) mints nothing.
+export function trkBoxWire(cur, running) {
+  const conn = (cur && cur.effective_connection) || "";
+  if (!conn) return { disabled: true, label: "Wire up", says: "It claims work from nowhere: choose a connection above, or on its repo's page, first." };
+  if (!running) return { disabled: true, label: `Wire up ${conn}`, says: "It is not running. Its token is written inside it, so start it first." };
+  if (cur.wired) return { disabled: false, label: `Mint a new token at ${conn}`, says: `It holds a tracker token already. A new one from ${conn} replaces it.` };
+  return { disabled: false, label: `Wire up ${conn}`, says: `Mints it its own token at ${conn} and registers the tracker inside it. Its agent sees the tracker from its next start.` };
+}

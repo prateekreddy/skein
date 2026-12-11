@@ -42,15 +42,15 @@ let idsFormDrawn = "";
 // Which of Settings' pages is on screen. `go("settings")` comes here.
 function showSetting(which) {
   if (which) NX.setting = which;
-  const on = NX.setting === "identities" ? "identities" : "cost";
+  const on = NX.setting === "identities" || NX.setting === "tracking" ? NX.setting : "cost";
   for (const b of document.querySelectorAll(".setnav [data-setting]")) {
     b.classList.toggle("on", b.dataset.setting === on);
     if (b.dataset.setting === on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
-  document.getElementById("cost").hidden = on !== "cost";
-  idsEl.hidden = on !== "identities";
+  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on;
   if (NX.place !== "settings") return;
   if (on === "cost") renderCost();
+  else if (on === "tracking") showTracking();
   else { drawIds(); loadIds(); }
   saveView();
 }
