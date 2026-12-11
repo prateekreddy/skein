@@ -566,6 +566,9 @@ pub(crate) fn delist_box(name: &str) -> Result<(), String> {
         )
     })?;
     forget_box_files(&store, name);
+    // A first task its agent never opened on goes with the box, so a later box of the name is not
+    // given it.
+    let _ = fs::remove_file(first_task_path(name));
     delist_from_registry(&store, name)
 }
 
@@ -960,6 +963,67 @@ fn restored_from_snapshot(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The most a first task may be, in characters. It reaches the agent on its command line, through
+/// tmux, whose message to its server holds at most 16 KB (`MAX_IMSGSIZE`): 2000 characters of four
+/// bytes each, quoted, stay well inside that beside the rest of the command.
+pub const FIRST_TASK_MAX_CHARS: usize = 2000;
+
+/// Where a first task waits for the box's agent to start: under skein's own home, which no box
+/// reads, so one box cannot put words in another's first prompt.
+fn first_task_path(name: &str) -> PathBuf {
+    crate::config::skein_home().join("first-tasks").join(name)
+}
+
+/// Why `task` cannot be a first task, or `Ok` when it can: at most [`FIRST_TASK_MAX_CHARS`] once
+/// trimmed, and no NUL, which no command line can carry. Asked before a box is admitted, so a task
+/// refused makes no box.
+pub fn first_task_fits(task: &str) -> Result<(), String> {
+    let task = task.trim();
+    let chars = task.chars().count();
+    if chars > FIRST_TASK_MAX_CHARS {
+        return Err(format!(
+            "the first task is {chars} characters, and a first task can be at most \
+             {FIRST_TASK_MAX_CHARS}. Shorten it, or put the detail in a file in the repo and name \
+             the file there. No box was made."
+        ));
+    }
+    if task.contains('\0') {
+        return Err("the first task has a NUL character in it. No box was made.".into());
+    }
+    Ok(())
+}
+
+/// Keep what the owner typed as box `name`'s first task, for its agent to open on (SKEIN-1675):
+/// the add dialog's first box. Empty forgets any task a box of that name was given before.
+pub fn give_first_task(name: &str, task: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("invalid box name".into());
+    }
+    first_task_fits(task)?;
+    let task = task.trim();
+    let path = first_task_path(name);
+    if task.is_empty() {
+        let _ = fs::remove_file(&path);
+        return Ok(());
+    }
+    let dir = path.parent().ok_or("no directory for first tasks")?;
+    fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    write_atomic(&path, dir, task.as_bytes())
+}
+
+/// Take box `name`'s first task, once: the agent session about to be made opens on it, and no
+/// later one does. Read when the session's shell is built, which is when the first attach after
+/// the create asks for it.
+fn take_first_task(name: &str) -> Option<String> {
+    if !valid_name(name) {
+        return None;
+    }
+    let path = first_task_path(name);
+    let task = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    Some(task).filter(|t| !t.trim().is_empty())
+}
+
 pub(crate) fn agent_attach_argv(
     name: &str,
     runtime: &RuntimeAdapter,
@@ -1021,9 +1085,18 @@ fn agent_session_shell(
         &plugin,
         &crate::runtime::box_guide_under(&crate::util::fleet_root()),
     );
-    let command = crate::runtime::for_box_with(command, name, &plugin);
+    // **A first task is the first session's prompt and no other's** (SKEIN-1675). Substituted
+    // after `{box}` and `{plugin}`, so nothing the owner typed is read as either, and shell-quoted,
+    // so it reaches the agent as the words typed. Taken by whichever shell is built first after
+    // the create, which is the one that makes the session: a box just made has none to reattach to.
+    let task = take_first_task(name);
+    let command = match &task {
+        Some(task) => crate::runtime::for_box_with(runtime.interactive_first_task, name, &plugin)
+            .replace("{prompt}", &sh_quote(task)),
+        None => crate::runtime::for_box_with(command, name, &plugin),
+    };
     // Single-quoted: tmux's shell is given the guard as written, `$?` and all, and the attach
-    // shell expands nothing in it.
+    // shell expands nothing in it, nor in a first task.
     let command = sh_quote(&guarded_agent_command(agent, &command));
     // Every `tmux` below is this box's server, socket-qualified because the sandbox is shared: session
     // names are identical across boxes, so without the socket two boxes would both find a live
@@ -3561,5 +3634,128 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// **A first task is the first agent session's prompt, exactly as typed, and no later
+    /// session's** (SKEIN-1675).
+    ///
+    /// Runs the real shell [`agent_session_shell`] builds, with a stub `tmux` that runs the
+    /// command it is given under `sh -c`, as tmux does, and a stub `claude` that writes down its
+    /// argv. The task carries what a shell would act on: a command substitution, a backquote,
+    /// both quotes, a newline, a leading `-`, and skein's own placeholders.
+    ///
+    /// Planted and watched to fail it, one at a time: `agent_session_shell` quoting the command
+    /// for `new-session` as `{command:?}` again (the substitution runs and the newline arrives as
+    /// `\n`); the task put in without `sh_quote` (the shell splits it); `interactive_first_task`
+    /// without its `--` (the task is not after one); and `take_first_task` leaving the file (the
+    /// second session opens on it too).
+    #[test]
+    fn a_first_task_is_the_first_sessions_prompt_as_typed_and_no_later_ones() {
+        use std::os::unix::fs::PermissionsExt;
+        let _g = env_lock();
+        let dir = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_HOME", &*dir);
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let bin = dir.join("bin");
+        let home = dir.join("home");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let script = |path: &Path, body: &str| {
+            fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let argv = dir.join("claude-argv");
+        script(
+            &bin.join("tmux"),
+            "case \"$1\" in\n  has-session) exit 1 ;;\n  new-session) sh -c \"$5\" ;;\n  *) exit 0 ;;\nesac",
+        );
+        script(
+            &bin.join("claude"),
+            &format!("printf '%s\\0' \"$@\" >'{}'", argv.display()),
+        );
+        let run = |shell: &str| {
+            let _ = fs::remove_file(&argv);
+            let out = Command::new("bash")
+                .arg("-c")
+                .arg(shell)
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("HOME", &home)
+                .current_dir(&home)
+                .output()
+                .unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let args: Vec<String> = fs::read(&argv)
+                .unwrap_or_else(|_| panic!("claude was never started. The shell said:\n{said}"))
+                .split(|b| *b == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            args
+        };
+        let runtime = resolve_runtime("claude");
+        let shell = || {
+            agent_session_shell(
+                &own_sandbox("thing-x"),
+                "thing-x",
+                runtime,
+                "skein-agent",
+                runtime.interactive_resume,
+                false,
+                OnceCreated::Leave,
+            )
+        };
+
+        let typed =
+            "- fix the \"$(touch pwned)\" bug in `touch pwned2`,\nit's {box} and {plugin} \\n";
+        give_first_task("thing-x", &format!("\n {typed} \n")).unwrap();
+        let first = run(&shell());
+        assert_eq!(
+            first.last().map(String::as_str),
+            Some(typed),
+            "the first session did not open on the task as typed: {first:?}"
+        );
+        assert_eq!(
+            first.get(first.len() - 2).map(String::as_str),
+            Some("--"),
+            "the task is not after `--`, so a task starting with `-` is read as an option: {first:?}"
+        );
+        assert!(
+            !home.join("pwned").exists() && !home.join("pwned2").exists(),
+            "a shell ran what the task said"
+        );
+        assert!(
+            !first.iter().any(|a| a == "--continue"),
+            "a new box's first session continued something: {first:?}"
+        );
+
+        let later = run(&shell());
+        assert!(
+            !later.iter().any(|a| a.contains("fix the")),
+            "a later session opened on the first task again: {later:?}"
+        );
+
+        let fits = first_task_fits(&"é".repeat(FIRST_TASK_MAX_CHARS));
+        assert_eq!(
+            fits,
+            Ok(()),
+            "the limit is counted in bytes, not characters"
+        );
+        assert!(first_task_fits(&"é".repeat(FIRST_TASK_MAX_CHARS + 1)).is_err());
+    }
+
+    /// **The add dialog's field stops where the server does.**
+    ///
+    /// Planted and watched to fail it: `FIRST_TASK_MAX_CHARS` one higher.
+    #[test]
+    fn the_add_dialog_states_the_first_task_limit_the_server_enforces() {
+        let page = include_str!("../cockpit/src/addrepo.mjs");
+        let line = format!("export const ADD_REPO_FIRST_TASK_MAX = {FIRST_TASK_MAX_CHARS};");
+        assert!(page.contains(&line), "addrepo.mjs has no line {line:?}");
     }
 }

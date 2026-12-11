@@ -713,7 +713,9 @@ depends_on = ["config", "repos", "util"]
 # `diff` for what a destroy would lose (SKEIN-1596): the box's own count when it is running, and
 # `checkout_unpushed_script`, which reads a stopped box's checkout through a scratch repo of
 # skein's own so none of the box's git config runs.
-depends_on = ["diff", "fleet", "kit", "place", "registry", "repos", "runtime", "sbx", "tracking", "util", "warden_client"]
+# `config` for `skein_home`, where a box's first task waits on the host until its first agent
+# session takes it (`first_task_path`, SKEIN-1675): a place no box can read.
+depends_on = ["config", "diff", "fleet", "kit", "place", "registry", "repos", "runtime", "sbx", "tracking", "util", "warden_client"]
 
 [current.sbx]
 # `boxfile` for `branch_at`, which reads `.git` and `HEAD` out of a box's tree, a directory the box

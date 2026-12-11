@@ -553,7 +553,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // (`repos::FOLDER_MAX_BYTES`) as the bytes go past.
         .route(
             "/api/repo-folders/:ticket",
-            post(api_upload_repo_folder).layer(axum::extract::DefaultBodyLimit::disable()),
+            post(api_upload_repo_folder)
+                .layer(axum::extract::DefaultBodyLimit::disable())
+                // A folder the add dialog gave up on, removed at once (SKEIN-1690).
+                .delete(api_forget_repo_folder),
         )
         // Creating a box, for a surface that is not a terminal. The WebSocket path below still
         // works and still creates — this is beside it, not instead of it.

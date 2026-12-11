@@ -113,6 +113,10 @@ export const ADD_REPO_FOLDER_MAX_FILES = 20000;
 export const ADD_REPO_FOLDER_MAX_BYTES = 2147483648;
 const FOLDER_MAX_MB = ADD_REPO_FOLDER_MAX_BYTES / (1024 * 1024);
 
+// The longest first task the first box's agent can be given, in characters
+// (`sandbox::FIRST_TASK_MAX_CHARS`; a Rust test reads this line). The field stops there.
+export const ADD_REPO_FIRST_TASK_MAX = 2000;
+
 // The three things such a repo can start from, as the dialog offers them and the server takes them
 // (`repos::LocalStart`), each with what it says under itself before anything is pressed. A browser
 // hands over a file's name and bytes and not its mode, so the folder choice says what skein does

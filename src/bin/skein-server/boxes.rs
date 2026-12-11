@@ -88,6 +88,14 @@ pub(super) async fn api_create_box(
     // branch slug, its repo the prefix's answer. Admitting records the repo and refuses a key a box
     // already has — which is what replaces one box per branch.
     let branch = body.branch.trim().to_string();
+    // Refused before the box is admitted, so a task that cannot be given makes no box.
+    if let Err(why) = skein::sandbox::first_task_fits(&body.task) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": why })),
+        )
+            .into_response();
+    }
     let admitted = {
         let (name, repo) = (name.clone(), body.repo.clone());
         tokio::task::spawn_blocking(move || skein::fleet::admit_new_box(&name, repo.as_deref()))
@@ -116,6 +124,21 @@ pub(super) async fn api_create_box(
             )
                 .into_response()
         }
+    }
+    // Kept for the box's first agent session, which the first attach makes; written for every
+    // create, so an empty task also forgets one left by an earlier box of the same name.
+    let given = {
+        let (name, task) = (name.clone(), body.task.clone());
+        tokio::task::spawn_blocking(move || skein::sandbox::give_first_task(&name, &task)).await
+    };
+    if let Ok(Err(why)) | Err(why) = given.map_err(|e| e.to_string()) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(
+                serde_json::json!({ "error": format!("the first task could not be kept: {why}") }),
+            ),
+        )
+            .into_response();
     }
     let agent = body.agent.filter(|a| skein::runtime::valid_runtime(a));
     let id = skein::act::creating(&name);
@@ -199,6 +222,10 @@ pub(super) struct CreateBox {
     branch: String,
     #[serde(default)]
     agent: Option<String>,
+    /// What the box's agent starts on, in the owner's words: its first prompt (SKEIN-1675).
+    /// Absent or empty, the agent opens idle, as it always has.
+    #[serde(default)]
+    task: String,
 }
 
 /// A short name for a new box of this repo that no box of it has — what the create dialog fills

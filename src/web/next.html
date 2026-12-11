@@ -566,6 +566,8 @@
   .arfields { display:flex; flex-wrap:wrap; gap:10px; }
   .arfields label { flex:1 1 150px; display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--dim); }
   .arfields label.arwide { flex-basis:100%; }
+  .arfields textarea { box-sizing:border-box; padding:6px 8px; border-radius:6px; border:1px solid var(--border-2);
+    background:var(--inset); color:var(--text); font-family:inherit; font-size:12px; resize:vertical; min-height:44px; }
   .arfields label.archeck { flex:0 0 auto; flex-direction:row; align-items:center; gap:6px; align-self:flex-end; height:26px; }
   .arbox { display:flex; flex-direction:column; gap:8px; }
   .arstep { display:flex; gap:10px; }
@@ -2717,7 +2719,7 @@ async function newBoxFromRepo(id) {
 const AR = {
   open: false, mode: "github", ids: [], identity: "", listing: null, listingFor: "", listErr: "",
   query: "", pick: null, paste: "", create: { owner: "", name: "", private: true },
-  box: "", branch: "", at: "", done: [], failed: "", notes: [], busy: false,
+  box: "", branch: "", task: "", at: "", done: [], failed: "", notes: [], busy: false,
   made: null, added: null, boxKey: "", act: "",
   local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
 };
@@ -2730,7 +2732,7 @@ document.body.appendChild(arEl);
 
 async function openAddRepo(mode = "github") {
   Object.assign(AR, {
-    open: true, mode, query: "", pick: null, paste: "", box: "", branch: "", at: "", done: [], failed: "",
+    open: true, mode, query: "", pick: null, paste: "", box: "", branch: "", task: "", at: "", done: [], failed: "",
     notes: [], busy: false, made: null, added: null, boxKey: "", act: "", create: { owner: "", name: "", private: true },
     local: { name: "", start: "empty", from: "", picked: null, ticket: "", sent: 0, uploaded: false },
   });
@@ -2743,8 +2745,18 @@ async function openAddRepo(mode = "github") {
   renderAddRepo();
   loadArListing();
 }
+// A folder sent, or part-sent, that no repo was made from: forgotten by the server at once rather
+// than a day later (SKEIN-1690). The server keeps it while an add reads it and says so; that
+// refusal is not shown, since the 24-hour sweep still removes it.
+function arForgetFolder() {
+  const ticket = AR.local.ticket;
+  if (!ticket || AR.added) return;
+  AR.local.ticket = "";
+  fetch(`/api/repo-folders/${encodeURIComponent(ticket)}`, { method: "DELETE" }).catch(() => {});
+}
 function closeAddRepo() {
   if (AR.busy) return;
+  arForgetFolder();
   AR.open = false;
   arEl.hidden = true;
   arEl.innerHTML = "";
@@ -2858,7 +2870,9 @@ function renderAddRepo() {
   const t = arTarget();
   body += `<div class="arbox"><span class="lab">First box</span><div class="arfields">`
     + `<label>Name<input type="text" id="arboxname" value="${esc(AR.box)}" placeholder="chosen for you" spellcheck="false"></label>`
-    + `<label>Branches from<input type="text" id="arbranch" value="${esc(AR.branch)}" placeholder="its default branch" spellcheck="false"></label></div></div>`;
+    + `<label>Branches from<input type="text" id="arbranch" value="${esc(AR.branch)}" placeholder="its default branch" spellcheck="false"></label>`
+    // The owner's words, sent as they are: the server makes them the agent's first prompt (SKEIN-1675).
+    + `<label class="arwide">First task<textarea id="artask" rows="2" maxlength="${ADD_REPO_FIRST_TASK_MAX}" placeholder="What the agent starts on. Leave empty to start it idle." spellcheck="true">${esc(AR.task)}</textarea></label></div></div>`;
   const local = AR.mode === "local";
   const sending = local && AR.local.picked && AR.at === "upload" ? `${AR.local.sent} of ${AR.local.picked.files.length} files sent` : "";
   const steps = addRepoSteps({
@@ -2948,6 +2962,7 @@ async function runAddRepo() {
         AR.boxKey = key;
         const body = { repo: id };
         if (AR.branch.trim()) body.branch = AR.branch.trim();
+        if (AR.task.trim()) body.task = AR.task.trim();
         AR.act = (await arJson(`/api/boxes/${encodeURIComponent(key)}/create`, { method: "POST", ...json(body) })).v.id;
       } catch (e) { arFail("box", `${e.message}. The repo is added; name the box differently and carry on, or close and make one from the repo's page.`); return; }
       AR.done.push("box");
@@ -3008,6 +3023,7 @@ arEl.addEventListener("input", e => {
   else if (el.id === "arcopy") AR.local.from = el.value;
   else if (el.id === "arboxname") AR.box = el.value;
   else if (el.id === "arbranch") AR.branch = el.value;
+  else if (el.id === "artask") AR.task = el.value;
   else return;
   redrawArKeeping(el);
 });
@@ -3022,6 +3038,7 @@ arEl.addEventListener("change", e => {
   else if (e.target.id === "arprivate") { AR.create.private = e.target.checked; renderAddRepo(); }
   // A folder picked: what will be sent, and a new ticket, since it may not be the folder sent before.
   else if (e.target.id === "arfolder") {
+    arForgetFolder();
     Object.assign(AR.local, { picked: addRepoFolderFiles(e.target.files), ticket: "", sent: 0, uploaded: false });
     renderAddRepo();
   }

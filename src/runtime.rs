@@ -53,6 +53,9 @@ pub(crate) struct RuntimeAdapter {
     pub(crate) interactive_resume: &'static str,
     /// Headless command run inside an existing box; `{prompt}` is replaced with a shell-quoted value.
     pub(crate) headless_resume: &'static str,
+    /// The first interactive start of a new box given a first task (SKEIN-1675): a fresh
+    /// conversation that opens on that task. `{prompt}` is replaced with a shell-quoted value.
+    pub(crate) interactive_first_task: &'static str,
 }
 
 pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[
@@ -86,6 +89,12 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[
         // its flag "off, from the default"; 2.1.314 loads it either way. Here rather than in the
         // launcher's exports, because this runs through a crossing that does not inherit them.
         headless_resume: "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude --plugin-dir {plugin} --continue --print {prompt} || CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude --plugin-dir {plugin} --print {prompt}",
+        // Claude Code's one positional argument is the prompt its interactive session opens on.
+        // After `--`, so a task that begins with `-` is the prompt and not an option: measured on
+        // 2.1.332, `claude --bogus` is refused as an unknown option and `claude -- --bogus` is not.
+        // No `--continue`: a box given a first task is new, so there is nothing to continue, and a
+        // `|| claude` fallback would have to carry the task twice.
+        interactive_first_task: "claude --name '{box}' --plugin-dir {plugin} -- {prompt}",
     },
 ];
 
@@ -227,8 +236,8 @@ pub(crate) fn agent_instruction_setup(
 
 /// Resolve `{box}` in a runtime's start command, on the host, where the box's name is known.
 ///
-/// Deliberately not `$SKEIN_BOX` left for the box to expand. The command is embedded double-quoted
-/// in the attach shell, and that shell is a fresh entry into the box's namespace — a different
+/// Deliberately not `$SKEIN_BOX` left for the box to expand. The command is handed to tmux by the
+/// attach shell, and that shell is a fresh entry into the box's namespace — a different
 /// process lineage from the session `box-session.sh` exported that variable into, so it would be
 /// unset there. The obvious fallback, `$(hostname)`, is the trap: in a shared sandbox every box
 /// reports `skein-fleet`, so all of them would answer to one name and `SendMessage` would have
@@ -397,9 +406,9 @@ mod tests {
     /// single-quoted (the attach shell's `tmux new-session …`), and the one tmux runs it with.
     ///
     /// What would make it fail: dropping `LOGIN_BEATS_PLACEHOLDER` from `guarded_agent_command`
-    /// (the `claude login` row keeps the key), spelling it with `$HOME` (the outer shell
-    /// expands it to the test's own home), or unsetting without asking (the `no login` row loses
-    /// the key).
+    /// (the `claude login` row keeps the key), or unsetting without asking (the `no login` row
+    /// loses the key). Spelling it with `$HOME` no longer would: since SKEIN-1675 the outer shell
+    /// passes it on single-quoted, so tmux's shell expands it, here to the same home.
     #[test]
     fn an_agent_session_runs_on_a_login_placed_after_the_box_started() {
         let probe = guarded_agent_command("claude", "env | grep _API_KEY= | sort");
@@ -451,6 +460,7 @@ mod tests {
             ("interactive_start", claude.interactive_start),
             ("interactive_resume", claude.interactive_resume),
             ("headless_resume", claude.headless_resume),
+            ("interactive_first_task", claude.interactive_first_task),
         ] {
             let starts: Vec<&str> = command.split("||").map(str::trim).collect();
             for start in starts {

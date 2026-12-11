@@ -81,6 +81,22 @@ pub(super) async fn api_upload_repo_folder(
     }
 }
 
+/// Forget a folder the add dialog gave up on, at once: `DELETE /api/repo-folders/:ticket`, sent
+/// when the dialog is closed or another folder is chosen before a repo was made from it
+/// (SKEIN-1690). 409 while an add reads the ticket or a file of it still arrives, which keeps it;
+/// the 24-hour sweep (`repos::sweep_folder_uploads`) is still what removes a ticket nobody forgets.
+pub(super) async fn api_forget_repo_folder(Path(ticket): Path<String>) -> Response {
+    let ticket_ = ticket.clone();
+    match tokio::task::spawn_blocking(move || skein::repos::forget_folder_upload(&ticket_)).await {
+        Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(Err(why)) if skein::repos::folder_upload_dir(&ticket).is_err() => {
+            (StatusCode::BAD_REQUEST, why).into_response()
+        }
+        Ok(Err(why)) => (StatusCode::CONFLICT, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// What an upload spent, phase by phase, on the host's clock.
 ///
 /// Kept by the caller and filled in as the phases end, so a failure still carries the phases that
