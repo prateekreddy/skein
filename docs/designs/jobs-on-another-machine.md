@@ -45,7 +45,7 @@ page allows it."
 1. On mini-01: Fleet, **Add a machine**, then **Let another machine pair with this one**. The
    page shows a pairing code, good for 10 minutes, and asks for the address other Macs reach this
    one at: an IP address, or a name if your network resolves one. The sandbox cannot see the Mac's name
-   (`src/fence.rs:258` reads the sandbox's own hostname).
+   (`src/fence.rs:266` reads the sandbox's own hostname).
 2. On m3-max: Fleet, **Add a machine**, then **Pair with another machine**. Type mini-01's address and
    the code. Both cockpits then show the other's row.
 

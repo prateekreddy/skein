@@ -85,7 +85,7 @@ line = "|---|---|"
 window = "| architecture said | code says |\u000b|---|---|\u000b| no displayed state from an edge alone | …without saying so (§5) |"
 cited_by = ["docs/prose-symbols.toml"]
 
-["docs/modules.toml:581"]
+["docs/modules.toml:583"]
 line = "# (`seed_shared_paths`, `record_repo_source`) and for `write_atomic` to record where that checkout"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -254,24 +254,24 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ".route(\"/next\", get(next_cockpit))"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/fleet.rs:219"]
+["src/bin/skein-server/fleet.rs:228"]
 line = "Ok(Err(why)) => ("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:267"]
+["src/bin/skein-server/fleet.rs:276"]
 line = "Err(e) => ("
 window = "Ok(p) => Json(p).into_response(),\u000bErr(e) => (\u000bStatusCode::INTERNAL_SERVER_ERROR,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:368"]
+["src/bin/skein-server/fleet.rs:377"]
 line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:406"]
+["src/bin/skein-server/fleet.rs:415"]
 line = "if let Some(why) = skein::fleet::fleet_lifecycle_refusal(\"rebuild\", true) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:409"]
+["src/bin/skein-server/fleet.rs:418"]
 line = "match skein::fleet::resize_fleet(&r.memory, &r.cpus, &r.disk, r.drop_docker) {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -328,31 +328,31 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = ".route(\"/next\", get(next_cockpit))"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:743"]
+["src/bin/skein-server/main.rs:746"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:753"]
+["src/bin/skein-server/main.rs:756"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:844"]
+["src/bin/skein-server/main.rs:847"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:850"]
+["src/bin/skein-server/main.rs:853"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1568"]
+["src/bin/skein-server/main.rs:1571"]
 line = "fn scanned() -> [(&'static str, &'static str); 5] {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1688"]
+["src/bin/skein-server/main.rs:1691"]
 line = "fn every_method_this_router_registers_has_a_caller_or_a_declared_reason() {"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
-["src/bin/skein-server/main.rs:1776"]
+["src/bin/skein-server/main.rs:1779"]
 line = "let outlived: Vec<String> = declared"
 cited_by = ["docs/designs/cockpit-swap.md"]
 
@@ -961,11 +961,11 @@ cited_by = ["docs/designs/cockpit-swap.md"]
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/config.rs:525"]
+["src/config.rs:565"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:606"]
+["src/config.rs:646"]
 line = "let mut current = read_config()"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -989,8 +989,8 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub struct Owner {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/fence.rs:258"]
-line = "fn this_machine() -> String {"
+["src/fence.rs:266"]
+line = "fn sandbox_hostname() -> String {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
 ["src/files.rs:105"]
@@ -1806,7 +1806,7 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "Gone with `Repo::agent` (SKEIN-1207, the owner 2026-09-27: one fleet default plus a per-box pick). A repository has no runtime of its own any more, so `add_repo` takes none and this refusal of a bad one has nothing to refuse; `skein add --agent` is now refused outright by `src/bin/skein.rs`, naming where a runtime is chosen. Declared rather than re-pointed because the row is the record of the refusal as it was measured, and moving it onto a different message would make the survey claim it found words that were never in this file."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/add.rs:111"]
+["src/repos/add.rs:116"]
 line = "\"{source} is a path, and skein registers repos by remote. skein runs inside the fleet \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1818,16 +1818,16 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:274"]
+["src/repos/list.rs:311"]
 line = "return Err(format!("
 window = "Err(why) => {\u000breturn Err(format!(\u000b\"{id}'s per-pull-request triggers could not be read ({why}), so this would \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:477"]
+["src/repos/list.rs:514"]
 line = "pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/repos/list.rs:512"]
+["src/repos/list.rs:549"]
 line = "pub fn archive_repo("
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1922,7 +1922,7 @@ line = "return Err(\"invalid box name\".into());"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/sandbox.rs:1426"]
+["src/sandbox.rs:1433"]
 line = "fn refusal_argv(name: &str) -> Vec<String> {"
 cited_by = ["docs/recovery-survey.md"]
 

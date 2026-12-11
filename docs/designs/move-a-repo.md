@@ -73,9 +73,9 @@ source it lists the repo's boxes, which are running, which are mid-turn, the hea
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:477`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:514`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:512`).
+(`src/repos/list.rs:549`).
 
 A move adds one field beside the flag (`src/repos/record.rs:121`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
