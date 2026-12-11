@@ -123,7 +123,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Add repo: token, tracker, review fields (`src/web/app/shell.html:200`-`src/web/app/shell.html:262`) | | c | A1 "no questions at add time" |
 | New box dialog: agent, tracker, commit name (`src/web/app/settings.js:1063`) | `/api/runtimes` | c | A2 drop; A5 names |
 | GitHub: tokens, App id, probe (`src/web/app/panels.js:913`-`src/web/app/panels.js:1210`) | `git-credentials`, `git-probe` | a | `identities.js` |
-| GitHub: read-only token (`src/web/app/panels.js:1041`) | `git-read-token` | b [U] | `cockpit/src/identities.mjs:173` still says it is replaced on the old page |
+| GitHub: read-only token (`src/web/app/panels.js:1041`) | `git-read-token` | a | `identities.js`, its "Read-only token" section (`idnReadToken`, SKEIN-1728) |
 | Fleet: sandbox size, resize lines (`src/web/app/settings.js:1769`, `src/web/app/settings.js:1015`) | `/api/fleet/plan` | b | H2 keeps resize; it is host lines |
 | Fleet: ceilings and apply (`src/web/app/settings.js:930`) | `/api/fleet/limits` | d | Q3 |
 | Fleet: save every box (`src/web/app/settings.js:957`) | `/api/fleet/save` | d | Q5 |
@@ -178,8 +178,8 @@ outputs and `--check` is a gate.
 --include=*.sh` (Git, Repositories, Boxes, Fleet, Diagnostics, Work, Usage, Developer), and
 `cockpit/test/pointers.test.mjs` checks them against the old nav. `/next` itself points back at
 "the current cockpit" (`src/web/next/shell.html:69`, `src/web/next/repo.js:148`,
-`src/web/next/repo-add.js:109`, `cockpit/src/identities.mjs:173`). SKEIN-1712 and SKEIN-1717 are
-open on this.
+`src/web/next/repo-add.js:109`); the identities page's read-only token line did too until
+SKEIN-1728. SKEIN-1712 and SKEIN-1717 are open on this.
 
 **Documents.** `docs/recovery-survey.md` and `docs/line-cites.toml` cite `src/web/app/` lines
 (`grep -c 'web/app/'` on each). Those citations become unfollowable when the folder goes, so the
@@ -251,8 +251,10 @@ coordinator merges.
    `src/web/next/palette.js`, `cockpit/src/keys.mjs`. Not P with the first-run lanes (`boot.js`).
 9. **Settings → Fleet on `/next`** (after Q3): sandbox size and resize lines, and the fleet-wide
    settings the owner keeps. A new `fleetset.js` page part.
-10. **The read-only GitHub token is replaced on the identities page** [U whether it still exists
-    after phase 2]. `src/web/next/identities.js`, `cockpit/src/identities.mjs`.
+10. **The read-only GitHub token is replaced on the identities page.** Resolved: it still exists,
+    and is stored, replaced and forgotten in the "Read-only token" section beside the identities
+    (SKEIN-1728); what skein says about renewing or adding one names that section (SKEIN-1761).
+    `src/web/next/identities.js`, `cockpit/src/identities.mjs`.
 11. **Terminal recovery** (after Q2). `src/web/next/box.js`; repoint `recovery.mjs`,
     `panecover.mjs`, `closecode.mjs`. Not P with item 1.
 12. **Desktop notifications** (only if Q1 keeps them). `src/web/next/inbox.js`. Not P with 6.
