@@ -40,6 +40,22 @@ cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 line = "**If the sandbox dies**, re-run the install lines. `sbx create` on a name that exists is refused"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 
+["cockpit/build.mjs:120"]
+line = "function main() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["cockpit/src/boxview.mjs:178"]
+line = "// connections of `/api/sync` (`connections`). Each row: `key` (the route it saves through),"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["cockpit/src/boxview.mjs:226"]
+line = "return { path: \"tracking\", body: { connection: value === \"\" ? null : value === \"none\" ? \"\" : value } };"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["cockpit/src/identities.mjs:173"]
+line = "says: \"Boxes of this identity read with it and cannot push with it. It is replaced on the current cockpit.\","
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["cockpit/src/saved.mjs:22"]
 line = "return `${done} of ${all.length} copied out. ${names} did not — that work is still only inside the sandbox, and a destroy would take it.`;"
 cited_by = ["docs/recovery-survey.md"]
@@ -85,6 +101,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/answer.rs:223"]
+line = "let page = include_str!(\"web/index.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/apiauth.rs:47"]
 line = "fn token_path() -> std::path::PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
@@ -92,6 +112,10 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 ["src/apiauth.rs:57"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
+
+["src/apiauth.rs:379"]
+line = "let page = include_str!(\"web/index.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/bin/skein-server.rs:285"]
 historical = "the survey records this message as it read it on 2026-09-09. SKEIN-947 deleted the line along with the ssh_key setting, because skein in the fleet could not load a host key file, so there is no line left to re-point it at. The row stays as the record of what was there."
@@ -197,6 +221,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return (StatusCode::FORBIDDEN, \"cross-origin stream blocked\").into_response();"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein-server/door.rs:19"]
+line = "path == \"/\" || path == \"/v2\" || path == \"/next\" || path.starts_with(\"/vendor/\")"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/bin/skein-server/door.rs:115"]
+line = "pub(super) async fn index(Query(q): Query<HashMap<String, String>>) -> Response {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/bin/skein-server/door.rs:132"]
+line = "}"
+window = "page(&q, \"/next\", NEXT)\u000b}\u000b"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/bin/skein-server/door.rs:136"]
 line = "/// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was"
 cited_by = ["docs/threat-model.md"]
@@ -208,6 +245,14 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/bin/skein-server/events.rs:62"]
 line = "skein::stream::Tick::PtyFreed => \"pty-freed\","
 cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/fenced.rs:13"]
+line = ".route(\"/\", get(index))"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/bin/skein-server/fenced.rs:15"]
+line = ".route(\"/next\", get(next_cockpit))"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/bin/skein-server/fleet.rs:219"]
 line = "Ok(Err(why)) => ("
@@ -275,6 +320,14 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein-server/main.rs:458"]
+line = ".route(\"/\", get(index))"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/bin/skein-server/main.rs:462"]
+line = ".route(\"/next\", get(next_cockpit))"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/bin/skein-server/main.rs:716"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
@@ -290,6 +343,18 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/bin/skein-server/main.rs:823"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/main.rs:1541"]
+line = "fn scanned() -> [(&'static str, &'static str); 5] {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/bin/skein-server/main.rs:1661"]
+line = "fn every_method_this_router_registers_has_a_caller_or_a_declared_reason() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/bin/skein-server/main.rs:1749"]
+line = "let outlived: Vec<String> = declared"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/bin/skein-server/review.rs:103"]
 line = "return (StatusCode::NOT_FOUND, \"no such repo\").into_response();"
@@ -689,6 +754,16 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/board.rs:862"]
+line = "let page = include_str!(\"web/index.html\");"
+window = "// reason: a row that carries the flag and a page that ignores it look identical from here.\u000blet page = include_str!(\"web/index.html\");\u000bassert!("
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/board.rs:963"]
+line = "let page = include_str!(\"web/index.html\");"
+window = "// the tick — has to go and ask for them.\u000blet page = include_str!(\"web/index.html\");\u000bassert!("
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/box-session.sh:131"]
 line = "box_path=\"$HOME/.local/bin:/usr/local/share/npm-global/bin:$HOME/.repo-tools/tools/bin:$HOME/.cargo/bin:$HOME/.skein-bin:$PATH\""
 cited_by = ["docs/threat-model.md"]
@@ -833,6 +908,58 @@ cited_by = ["docs/designs/move-a-repo.md"]
 ["src/box_rules.rs:25"]
 line = "//! **A repo-wide rule** is one record in `skein_home()/rules/<repo>.jsonl`, host-only, copied into"
 cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/cockpit.rs:37"]
+line = "pub const INDEX: &str = include_str!(\"web/index.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:44"]
+line = "pub const V2: &str = include_str!(\"web/v2.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:51"]
+line = "pub const NEXT: &str = include_str!(\"web/next.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:129"]
+line = "fn the_new_board_reads_the_names_the_server_sends() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:281"]
+line = "fn a_decision_card_shows_a_boxs_words_as_text() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:552"]
+line = "!INDEX.contains(\"fleetPlan.exists\"),"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:729"]
+line = "fn the_workshop_switch_says_what_it_grants() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:782"]
+line = "fn the_setup_surface_writes_the_fields_the_server_reads() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:890"]
+line = "fn the_new_board_listens_and_resizes_in_the_words_the_server_uses() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:909"]
+line = "fn the_new_board_is_one_self_contained_document() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:1127"]
+line = "fn the_first_run_checklist_reads_the_warden_the_server_reports() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:1221"]
+line = "fn the_page_reads_the_update_flag_by_the_name_the_fleet_sends() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/cockpit.rs:1328"]
+line = "fn index_html_is_well_formed() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/config.rs:25"]
 line = "pub fn skein_home() -> PathBuf {"
@@ -1266,6 +1393,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "fn parse_resources(out: &str) -> Option<FleetResources> {"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/fleet/resources.rs:500"]
+line = "let page = include_str!(\"../web/index.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/fleet/server.rs:166"]
 line = "return Err(format!(\"invalid session name {session:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
@@ -1480,6 +1611,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "assert!(HealthCheck::unknown(\"x\").fix.is_empty());"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/health/check.rs:226"]
+line = "let page = include_str!(\"../web/index.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/health/disk.rs:60"]
 line = "return HealthCheck::unknown(format!("
 window = "let Some(r) = crate::fleet::fleet_resources() else {\u000breturn HealthCheck::unknown(format!(\u000b\"the sandbox has not answered the disk reading since skein started, and which half \\"
@@ -1536,6 +1671,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "false => HealthCheck::unsatisfied("
 window = "}\u000bfalse => HealthCheck::unsatisfied(\u000bmailbox_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:1487"]
+line = "let page = include_str!(\"../web/index.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/health/sandbox.rs:24"]
 line = "(Some(boxes), true) => HealthCheck::unknown(format!("
@@ -1658,6 +1797,10 @@ cited_by = ["docs/decisions/one-identity.md"]
 ["src/prq/write.rs:3"]
 line = "//! A verdict, a merge, a resolved thread. Every call here runs on your own credential for the"
 cited_by = ["docs/decisions/one-identity.md"]
+
+["src/queue.rs:66"]
+line = "PullRequest,"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/repos.rs:1035"]
 historical = "SKEIN-951 replaced this site: `clone_mirror`'s refusal is `git_refusal` at `src/repos.rs:1347` now. The verdict this row records for it — `n`, raw git stderr — IS the defect that item fixed, so the message here today names the repository, the `github-pats.json` and `github-read-token` skein read looking for a credential, and where to store one, with git's own words quoted after them. The row is the 2026-09-09 measurement of what was there, like `src/bin/skein-server.rs:4253`, and re-pointing it at the new sentence would make the survey claim it found a defect that is not there. Its third site, `src/repos.rs:1367` (`fetch_pull_head`), outlived it by a day and went the same way under SKEIN-954 — declared on its own entry, because the three were settled one at a time."
@@ -1822,6 +1965,10 @@ cited_by = ["docs/citations.toml"]
 ["src/stream.rs:243"]
 line = "pub fn pty_freed() {"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/stream.rs:567"]
+line = "let page = include_str!(\"web/index.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/testutil.rs:11"]
 line = "use crate::place::{record_place, PlaceRecord};"
@@ -2041,13 +2188,33 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
+["src/web/app/board.js:141"]
+line = "async function askForForeign() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/board.js:148"]
 line = "else { foreignRows = []; foreignError = (body && body.error) || `sbx could not be asked (${r.status})`; }"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/board.js:194"]
+line = "function toggleCollapse(id) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:208"]
+line = "+ `<button type=\"button\" class=\"gadd\" title=\"New box in this repo\" aria-label=\"New box in this repo\">`"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:267"]
+line = "function resumeBox(name) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/board.js:271"]
 line = "else notice(`could not continue ${name}: ${d.error || \"no reason given\"}`);"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/board.js:385"]
+line = "async function restartAgent(name) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/board.js:399"]
 line = "if (session) { session.dead = true; reconnectSession(name, \"agent\"); }"
@@ -2056,6 +2223,34 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/web/app/board.js:402"]
 line = "}).catch(error => notice(`could not restart ${runtimeLabel(runtime)} in ${name}: ${failText(error)}`)).finally(done);"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/board.js:404"]
+line = "function updateRow(el, b, showRepo) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:532"]
+line = "htext.title = hl || \"\";"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:537"]
+line = "ttext.title = showTask ? task : \"\";"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:569"]
+line = "function render(snapshot) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:711"]
+line = "// ---------- decisions (the decision inbox, SKEIN-1375) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:749"]
+line = "fetch(`/api/boxes/${encodeURIComponent(d.dataset.box)}/disk-ask`, {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:774"]
+line = "function openFilter() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/board.js:864"]
 line = "else if (s.dead) reconnectSession(name, kind); // clicking a disconnected tab reconnects it"
@@ -2073,6 +2268,14 @@ cited_by = ["docs/recovery-survey.md"]
 line = "const RETRY_BACKOFF_MS = [3000, 10000, 30000, 60000, 120000];"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/board.js:933"]
+line = "function scheduleRetry(s) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:959"]
+line = "function createSession(box, kind, launchBranch, runtime) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/board.js:966"]
 line = "disco.innerHTML = `<div class=\"disco-card\"><div class=\"disco-t\">session not connected</div><div class=\"disco-b\">click to reconnect</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
@@ -2085,6 +2288,14 @@ cited_by = ["docs/recovery-survey.md"]
 line = "ws.onclose = e => {"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/board.js:1135"]
+line = "function restoreSessions() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:1223"]
+line = "function showRecovery(s) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/board.js:1236"]
 line = "retryTries.delete(s.sid); reconnectSession(s.box, s.kind);"
 cited_by = ["docs/recovery-survey.md"]
@@ -2093,13 +2304,45 @@ cited_by = ["docs/recovery-survey.md"]
 line = "reconnectSession(s.box, s.kind, false);"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/board.js:1361"]
+line = "function screenBadge(b, isShell) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:1392"]
+line = "+ (m==='term' ? `<button class=\"kbtn ghost\" id=\"dattach\" title=\"attach files or a folder for the agent to read (or just paste / drag them onto the terminal)\"><svg class=\"ic\" viewBox=\"0 0 24 24\"><path d=\"M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48\"/></svg></button>` : \"\")"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/board.js:1397"]
+line = "+ (b.docs_update ? `<button class=\"kbtn ghost\" id=\"drefreshdocs\"${refreshingDocs.has(view.box) ? \" disabled\" : \"\"} title=\"the work-tracking rules in the store are newer than the ones this box installed — re-apply them. Only documents the box has not edited are rewritten; shift-click to also take ones installed before skein recorded what it wrote\">${refreshingDocs.has(view.box) ? \"applying…\" : \"⟳ Update rules\"}</button>` : \"\")"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/boot.js:1"]
+line = "// ---------- global keys ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/boot.js:81"]
+line = "// ---------- attachments: paste · drag-and-drop · attach button ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/boot.js:174"]
 line = "if (s && (s.dead || s.ws.readyState > 1)) reconnectSession(boxOf(sid), kindOf(sid));"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/boot.js:363"]
+line = "// ---------- resizable fleet sidebar ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/boot.js:391"]
+line = "// ---------- a warning at the top, hidden for a while (SKEIN-1244) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/boot.js:548"]
 line = "? `board not updated for ${age}s — the server stopped answering`"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/boot.js:572"]
+line = "function connect() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/boot.js:587"]
 line = "for (const b of (tick.boxes || [])) retryWaiting(\"wait-box\", b.name);"
@@ -2114,17 +2357,37 @@ cited_by = ["docs/recovery-survey.md"]
 line = "es.onerror = () => { document.getElementById(\"live\").classList.remove(\"on\"); document.getElementById(\"livetext\").textContent = \"reconnecting…\"; };"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/boot.js:629"]
+line = "function loadHealth() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/boot.js:733"]
 line = "return `${name.charAt(0).toUpperCase()}${name.slice(1)} is failing: ${sentence(health[lead]?.problem || health[lead]?.detail) || \"no reason given\"}.${fix ? ` To fix: ${fix}.` : \"\"}${extra}`;"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/boot.js:754"]
+line = "// ---------- the fleet's login, repaired from the page (SKEIN-212) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/boot.js:782"]
 line = "? `the fleet's ${esc(l.runtime)} login was refused at ${esc(localStamp(l.expired_at))}${l.said ? `: ${esc(l.said)}` : \"\"} — summaries, critiques and workflows are declining model calls`"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/boot.js:819"]
+line = "function updatePaneOpen() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/boot.js:1083"]
+line = "// ---------- the fleet's versions: agent CLIs and Rust toolchains (SKEIN-1372) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/boot.js:1190"]
 line = "if (!r.ok) { notice(`could not start the update: ${r.error}`); if (btn) { btn.disabled = false; btn.textContent = \"Update skein\"; } return; }"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/boot.js:1208"]
+line = "function tailUpdate() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/boot.js:1216"]
 line = "updateTail = setTimeout(step, 1500);"
@@ -2134,10 +2397,26 @@ cited_by = ["docs/recovery-survey.md"]
 line = "toast(r.ok ? \"skein updated — reloading\" : \"the update failed; the log says where\");"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/boot.js:1249"]
+line = "function openLoginTerminal(runtime) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/boot.js:1285"]
 line = "loadHealth();"
 window = "host.innerHTML = \"\";\u000bloadHealth();\u000btoast(st.said || `${runtime} login closed — nothing changed`);"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/boot.js:1295"]
+line = "// ---------- feedback: what a refusal says ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/boot.js:1352"]
+line = "// ---------- fleet gauges ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/boot.js:1434"]
+line = "// ---------- demo seed (only used under ?demo) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/boot.js:1499"]
 line = "setInterval(loadHealth, 15000);"
@@ -2147,9 +2426,21 @@ cited_by = ["docs/recovery-survey.md"]
 line = "setInterval(pollSubq, 20000);"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/box.js:7"]
+line = "function boxRunHtml() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:18"]
+line = "function stopBox(name) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/box.js:26"]
 line = "}).catch(e => notice(`could not stop ${name}: ${failText(e)}`))"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/box.js:45"]
+line = "function destroyBox(name) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/box.js:66"]
 line = "}).catch(e => notice(`could not destroy ${name}: ${failText(e)}`))"
@@ -2159,13 +2450,45 @@ cited_by = ["docs/recovery-survey.md"]
 line = "toast(`something went wrong in the page: ${line}`);"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/box.js:111"]
+line = "function toast(msg, url) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:136"]
+line = "function moveTab(id, to) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:161"]
+line = "function renderTabs() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:258"]
+line = "// ---------- session digest: \"what happened here\" (free — commits + journal + last message) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/box.js:260"]
 line = "sesspane.innerHTML = `<div class=\"sess\"><div class=\"note\">loading…</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/box.js:304"]
+line = "function loadTranscript(name, want) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:368"]
+line = "function openTxSearch(name) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:561"]
+line = "function loadFiles(name, path, file) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/box.js:666"]
 line = ".catch(e => { fv.innerHTML = `<div class=\"note\">could not read ${esc(path)} — ${esc(reason(e))}</div>`; });"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/box.js:671"]
+line = "function loadDiff(name) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/box.js:672"]
 line = "diffpane.innerHTML = `<div class=\"diff\"><div class=\"note\">asking the box…</div></div>`;"
@@ -2175,13 +2498,85 @@ cited_by = ["docs/recovery-survey.md"]
 line = "diffpane.innerHTML = `<div class=\"diff\"><div class=\"note\">could not load the diff — ${esc(failText(e))}</div></div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/box.js:738"]
+line = "// ---------- inline review comments → back to the agent ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:804"]
+line = "// ---------- mobile: on-screen keys + soft-keyboard sizing ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:827"]
+line = "// ---------- attention: title / favicon / notifications ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/box.js:851"]
+line = "function beep() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:11"]
+line = "async function showLoad() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:61"]
+line = "// ---------- the fleet's shared browsers (SKEIN-1341) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:111"]
+line = "// ---------- away digest: \"while you were gone\", from the server's journal ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:336"]
+line = "function commands() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:398"]
+line = "// ---------- mailbox (cross-box hand-offs + broadcast) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:495"]
+line = "// ---------- package requests (a box asks, the fleet's owner decides) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/panels.js:568"]
 line = "}).catch(() => { list.innerHTML = `<div class=\"note\">could not load package requests</div>`; });"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/panels.js:651"]
+line = "function openJobs(box = \"\") {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:696"]
+line = "function openAskq() { const o = document.getElementById(\"askq\"); o.classList.add(\"open\"); o.setAttribute(\"aria-hidden\",\"false\"); loadAskq(); }"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:842"]
+line = "function openGitq() { const o = document.getElementById(\"gitq\"); o.classList.add(\"open\"); o.setAttribute(\"aria-hidden\",\"false\"); loadGitq(); }"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:890"]
+line = "function gitqGrantRow(g) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:913"]
+line = "function gitCredRow(c) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:1041"]
+line = "function saveReadPat() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/panels.js:1136"]
 line = "}).catch(() => { out.textContent = \"could not run the test\"; })"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/panels.js:1210"]
+line = "function saidByBoxes(d) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/panels.js:1325"]
+line = "function renderDiagnostics() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/review.js:198"]
 line = "if (q.fresh === false && revStaleTries < REV_STALE_TRIES) {"
@@ -2231,6 +2626,18 @@ cited_by = ["docs/recovery-survey.md"]
 line = "}</b>${failed.map(f => `<div>${esc(f.repo_id)} — ${esc(f.error)}</div>`).join(\"\")}</div>`;"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/settings.js:1"]
+line = "// ---------- what the fleet costs: Settings → Usage (SKEIN-835) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:73"]
+line = "function renderKeys() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:223"]
+line = "function loadSync() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/settings.js:324"]
 line = ".catch(e => notice(failText(e)));"
 window = "})\u000b.catch(e => notice(failText(e)));\u000b}"
@@ -2241,6 +2648,14 @@ line = ".catch(e => notice(failText(e)));"
 window = ".then(s => { syncStatus = s; renderSync(); if (s.warning) notice(s.warning); else toast(`forgot the token for ${id}`); })\u000b.catch(e => notice(failText(e)));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/settings.js:336"]
+line = "function addConnection() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:478"]
+line = "function repoTokenRow(r) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/settings.js:493"]
 line = "? \"this repo was registered from a path, and skein can no longer read a remote from one. Add it again by its GitHub URL and this becomes a token field.\""
 cited_by = ["docs/recovery-survey.md"]
@@ -2249,9 +2664,41 @@ cited_by = ["docs/recovery-survey.md"]
 line = "? `${esc(host)} is not GitHub, and skein only holds GitHub push credentials, so this repo's boxes can commit but skein gives them nothing to push with. Nothing about your repo needs changing; this is a limit of skein.`"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/settings.js:559"]
+line = "// ---------- a repo's tools area, and its old download cache (SKEIN-1435) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:573"]
+line = "function repoKindsRow(r) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:619"]
+line = "function repoCacheRow(r) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:702"]
+line = "function renderRepoList() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:808"]
+line = "function joinShareWarning(slug, chosen) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:838"]
+line = "function removeRepo(id) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/settings.js:924"]
 line = ".catch(e => notice(`couldn't save: ${failText(e)}`));"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/app/settings.js:930"]
+line = "function applyBoxLimits() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:957"]
+line = "function saveBoxes() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/app/settings.js:969"]
 line = ".catch(e => { out.textContent = `nothing was copied out: ${e.message}`; })"
@@ -2261,13 +2708,161 @@ cited_by = ["docs/recovery-survey.md"]
 line = "row.appendChild(document.createTextNode(` — not saved: ${one.error}`));"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/settings.js:1015"]
+line = "function renderFleetPlanNotes() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:1063"]
+line = "function openNewBox() { newbox.classList.add(\"open\"); nbBranch.value = \"\"; nbSetMsg(\"\"); clearIdentityFields(); Promise.all([loadRuntimes(),loadSettings(),loadRepos(),loadSync()]).then(() => { fillRepoSelect(); fillSyncSelect(); gateLaunch(); }); nbBranch.focus(); }"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:1081"]
+line = "function firstRunHtml(foreignN = 0) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:1139"]
+line = "function gateLaunch() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:1179"]
+line = "// ---------- a box's resources, on hover ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:1284"]
+line = "function openBoxSettings(name) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:1332"]
+line = ": cur.wired ? `◇ Re-mint token at ${conn}` : `◇ Wire up ${conn}`;"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:1386"]
+line = "// ---------- caches and scratch in one box, and the clean (SKEIN-1341) ----------"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/settings.js:1495"]
+line = "function openAddRepo() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/settings.js:1623"]
 line = "arSetMsg(`${host} is not GitHub: boxes of this repo can commit but not push, and it has no review queue. Add it anyway?`, \"warn\");"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/app/settings.js:1769"]
+line = "async function loadFleetPlan() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:21"]
+line = "<button type=\"button\" class=\"fsbtn\" id=\"fsbtn\" onclick=\"toggleFilter()\" title=\"Filter boxes (/)\" aria-label=\"Filter boxes\" aria-expanded=\"false\"><svg class=\"ic\" viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><line x1=\"16.5\" y1=\"16.5\" x2=\"21\" y2=\"21\"/></svg></button>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:34"]
+line = "<button type=\"button\" class=\"kbtn ghost\" id=\"alerts\" title=\"Desktop alerts when a box needs you\" aria-label=\"Desktop alerts when a box needs you\"><svg class=\"ic\" viewBox=\"0 0 24 24\"><path d=\"M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9\"/><path d=\"M13.73 21a2 2 0 0 1-3.46 0\"/></svg></button>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:35"]
+line = "<button type=\"button\" class=\"kbtn ghost\" id=\"voice\" title=\"Say out loud when a box needs you\" aria-label=\"Say out loud when a box needs you\"><svg class=\"ic\" viewBox=\"0 0 24 24\"><polygon points=\"11 5 6 9 2 9 2 15 6 15 11 19 11 5\"/><path d=\"M15.54 8.46a5 5 0 0 1 0 7.07\"/><path d=\"M19.07 4.93a10 10 0 0 1 0 14.14\"/></svg></button>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:38"]
+line = "<span class=\"live\" id=\"live\" title=\"live connection\"><span class=\"pip\"></span><span id=\"livetext\">connecting…</span></span>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:41"]
+line = "<div class=\"gauges\" id=\"gauges\" onclick=\"showLoad()\" style=\"cursor:pointer\" title=\"the fleet sandbox's own VM — refreshed every 30s. Click for the same broken down by box (cpu, memory, disk)\"></div>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:44"]
+line = "<footer class=\"keyhints\" data-keys><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>↵</kbd> open · <kbd>d</kbd> diff · <kbd>]</kbd> next · <kbd>⌘K</kbd> palette · <kbd>?</kbd> <span class=\"lk\" onclick=\"openSettings('keys')\">all shortcuts</span> · sessions stay live in the dock</footer>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:60"]
+line = "<button data-k=\"esc\">esc</button>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:200"]
+line = "<div class=\"nb-head\"><b>Add a repository</b><button type=\"button\" class=\"x\" aria-label=\"Close\" onclick=\"closeAddRepo()\">✕</button></div>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:262"]
+line = "<div class=\"nb-foot\"><span class=\"hint\">clones the remote into <code>~/.skein/repos</code></span><button class=\"primary\" id=\"ar-go\">Add →</button></div>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:366"]
+line = "<label class=\"set-field narrow\"><span class=\"set-title\">Per-box hard cap</span><span class=\"desc\">The hard ceiling for one box (cgroup <code>memory.max</code>). Blank means 70% of the boxes' share of this sandbox's memory. <details><summary>what it protects against</summary>the most memory <b>one</b> box may use (cgroup <code>memory.max</code>). This is what stops a runaway build taking the fleet down with it: without a cap the kernel kills whichever process it likes, which is another box's agent as readily as the guilty one. Blank ⇒ 70% of the boxes' share of this sandbox's memory — high enough for a big build, low enough that two boxes can't exhaust the VM.</details></span><input id=\"set-boxmax\" placeholder=\"(70% of the boxes' share)\" autocomplete=\"off\" spellcheck=\"false\" /></label>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:368"]
+line = "<div class=\"set-field\"><span class=\"set-title\">Apply ceilings to running boxes</span><span class=\"desc\">Unlike the next create's memory, a per-box ceiling is <b>live</b> — it changes on a running box straight away, with nothing to save or restart. Use this after editing the two fields above; no rebuild, no interruption to any box mid-turn.</span><button id=\"set-applylimits\" class=\"btn\" type=\"button\">Apply to running boxes</button></div>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:382"]
+line = "<div class=\"set-field\" id=\"set-save-boxes\"><span class=\"set-title\">Save every box's work to the host</span><span class=\"desc\">Copies each box's <b>whole tree</b> out of the sandbox and onto the host — every checkout, everything uncommitted and unpushed, <code>/tmp</code> included — into a file that outlives the sandbox. <b>Nothing is stopped and nothing is destroyed</b>: boxes keep running and agents keep working through it. It takes about as much disk as the boxes are big, and minutes rather than seconds. When it finishes, this says where each box went and the line that puts it back.</span><button id=\"set-save-go\" class=\"btn\" type=\"button\">Save every box's work</button><div class=\"set-note\" id=\"set-save-out\"></div></div>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:417"]
+line = "<label class=\"set-field narrow\"><span class=\"set-title\">Per-box disk</span><span class=\"desc\">The share of the fleet's one filesystem a box may take. Blank means unlimited. <details><summary>how it is measured and enforced</summary>how much of the fleet's one shared filesystem each box may use. <b>Measured, not enforced</b> — nothing in the kernel stops a box, so this is what tells you who took the space before another box's build dies with no room left. A single box can be given its own allowance from its row.</details></span><input id=\"set-boxdisk\" placeholder=\"10g\" autocomplete=\"off\" spellcheck=\"false\" /></label>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:428"]
+line = "<label class=\"set-row\"><span class=\"set-txt\"><span class=\"set-title\">AI enrichment <span class=\"pill\"></span></span><span class=\"set-envnote\" data-held=\"ai_enrichment\" hidden></span><span class=\"desc\">Rationed Haiku calls on your Claude subscription (no API key) summarise boxes with no journal. <details><summary>why it is off by default</summary>spends <b>rationed Haiku calls on your Claude subscription</b> — no API key — to do one thing the free signals can't: a box with no journal gets a one-line summary of what it just did or is asking (marked in its <b>Session</b> tab, never mixed in with what the box actually said). Off by default because skein runs inside a box where <code>claude</code> is logged in, so these calls share the same rate-limit window as the fleet doing your real work; when on it's lazy, on demand, and cached per turn-end — never a per-tick sweep.</details></span></span><input type=\"checkbox\" id=\"set-ai\" class=\"switch\"></label>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/app/shell.html:432"]
+line = "<label class=\"set-row\"><span class=\"set-txt\"><span class=\"set-title\">skein in every agent's session</span><span class=\"set-envnote\" data-held=\"box_plugin\" hidden></span><span class=\"desc\">Lets skein hold one command when a box is short of disk, memory or processes, and gives agents skein's own tools: their box's resources and largest processes, asking you a question, and requesting a package or a repo write. Off, agents get neither. Package and write requests still work from the shell, and a question for you has no other way in. A running agent keeps what it started with until its next session. <details><summary>what it does not do</summary>It never stops anything. The kernel's limits hold whether this is on or off. It is loaded from skein's own read-only build, so every box has the same one and no box can change or remove it. It is fleet-wide on purpose; there is no per-box setting.</details></span></span><input type=\"checkbox\" id=\"set-boxplugin\" class=\"switch\"></label>"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/app/voice.js:124"]
 line = ".catch(() => toast(\"send failed\"));"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/web/next/boot.js:61"]
+line = "function follow() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/box-settings.js:107"]
+line = "+ `<label class=\"bstype\">Type <span class=\"mono\">${esc(name)}</span> to delete it`"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/box-settings.js:134"]
+line = "const r = await fetch(`/api/boxes/${encodeURIComponent(name)}/stop`, { method: \"POST\" });"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/box-transcript.js:6"]
+line = "// doubles the window. Its search (`/transcript/search`) is not carried yet."
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/box.js:11"]
+line = "// the same Shift+Enter that sends Ctrl+J to an agent (SKEIN-1243). What is not carried yet is the"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/inbox.js:48"]
+line = "document.title = n ? `(${n}) skein` : \"skein\";"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/rail.js:108"]
+line = "function renderGauges() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/repo-add.js:109"]
+line = ": `<span class=\"dim\">No GitHub identity yet: add a token or the App under Settings in <a href=\"/\">the current cockpit</a>.</span>`;"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/repo.js:121"]
+line = "`<span class=\"rphint dim\">Chosen by the token you give it, on its card in <a href=\"/\">the current cockpit</a>.</span>`);"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/repo.js:280"]
+line = "async function restartFromRepo(name, btn) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/repo.js:315"]
+line = "async function newBoxFromRepo(id) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["src/web/next/shell.html:65"]
+line = "<div class=\"note\">The other settings are on <a href=\"/\">the current cockpit</a>.</div></nav>"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["src/web/v2.html:222"]
 line = "events.onerror = () => { events.close(); setTimeout(follow, 4000); };"
@@ -2277,6 +2872,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "ws.onclose = () => term.write(\"\\r\\n\\x1b[2m— disconnected —\\x1b[0m\\r\\n\");"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/web/v2.html:327"]
+line = "// to be a `resolves`/`checkLater` pair here — a debounced `/api/path` lookup that answered \"found:"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["src/web/v2.html:350"]
 line = "said(\"addsaid\", body.error || (await answer.text?.()) || \"it could not be added\", \"warm\");"
 cited_by = ["docs/recovery-survey.md"]
@@ -2284,6 +2883,18 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/web/v2.html:408"]
 line = "said(\"makesaid\", body.error || `it was not accepted (${answer.status})`, \"warm\");"
 cited_by = ["docs/recovery-survey.md"]
+
+["tests/browser_suites.rs:79"]
+line = "const NODE_SUITES: [&str; 25] = ["
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["tests/browser_suites.rs:131"]
+line = "const BROWSER_SUITES: [&str; 31] = ["
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["tests/browser_suites.rs:805"]
+line = "fn every_suite_in_the_directory_is_in_one_of_the_lists() {"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/common/mod.rs:1002"]
 line = "pub fn env_pins() -> EnvPins {"
@@ -2297,9 +2908,39 @@ cited_by = ["docs/env-lock.toml"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
+["tests/page_scripts.rs:136"]
+line = "for page in [\"src/web/index.html\", \"src/web/v2.html\"] {"
+window = "\u000bfor page in [\"src/web/index.html\", \"src/web/v2.html\"] {\u000blet html ="
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["tests/page_scripts.rs:190"]
+line = "for page in [\"src/web/index.html\", \"src/web/v2.html\"] {"
+window = "\u000bfor page in [\"src/web/index.html\", \"src/web/v2.html\"] {\u000blet html ="
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["tests/page_scripts.rs:305"]
+line = "std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"src/web/index.html\"),"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["tests/parity_numbers.rs:98"]
+line = "let index = read(\"src/web/index.html\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["tests/queue_field_readers.rs:60"]
+line = "const PAGE: [&str; 2] = [\"src/web/index.html\", \"src/web/vendor/cockpit.js\"];"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
 ["tests/resize_rules.rs:279"]
 line = "!body.contains(\"resize_fleet(\"),"
 cited_by = ["docs/recovery-survey.md"]
+
+["tests/ui/fence.mjs:84"]
+line = "for (const where of [\"/\", \"/v2\"]) {"
+cited_by = ["docs/designs/cockpit-swap.md"]
+
+["tests/ui/lift.mjs:59"]
+line = "export const page = readFileSync(join(root, \"src\", \"web\", \"index.html\"), \"utf8\");"
+cited_by = ["docs/designs/cockpit-swap.md"]
 
 ["tests/ui/updatepane.mjs:192"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
