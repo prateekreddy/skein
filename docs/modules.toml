@@ -360,7 +360,9 @@ depends_on = ["diff", "fleet", "place", "registry", "repos", "runtime", "sbx", "
 depends_on = []
 
 [current.config]
-depends_on = ["runtime", "util"]
+# `fence` for one name: the machine a switch's refusal names (`holds_refusal`) is the one the
+# take-over page shows. `fence` reaches only `util`, so no cycle forms.
+depends_on = ["fence", "runtime", "util"]
 
 [current.diff]
 # `source` for one word: the diff is computed inside the box, and the answer says so by naming the
@@ -588,7 +590,10 @@ depends_on = ["config", "probes"]
 # recognisable as one, and where "which fleet is ours" is read from — and `sbx` for the listing.
 # Nothing else: this answers a question about the MACHINE, and a module that also knew about boxes
 # would drift back into being the foreign-box display that parity.md §7 removes.
-depends_on = ["place", "sbx"]
+#
+# `config` and `fence` for the machine's status (SKEIN-1739): its two switches, its name and its
+# fleet's id, which is what this machine says about itself, not about a box.
+depends_on = ["config", "fence", "place", "sbx"]
 
 [current.mailbox]
 # `fleet` for one path: `box_state`, which is where a box's own inbox lives. §9.5 R10's whole

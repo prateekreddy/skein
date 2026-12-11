@@ -1284,6 +1284,13 @@ pub fn restart_agent_session(name: &str, runtime: Option<&str>) -> Result<(), St
 /// cannot be started is refused in the same words wherever it was asked from — and, for a restart,
 /// refused *before* anything is stopped.
 pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), String> {
+    // `skein start` of a box that is not on disk yet makes one, so it is refused as the create
+    // route is on a machine set to hold no repos. A box already here is left to the rules below.
+    if !crate::fleet::name_taken(name) {
+        if let Some(why) = crate::config::holds_refusal() {
+            return Err(why);
+        }
+    }
     // **Not answerable with `--uncovered`, and saying so is the point.** A box whose name matches
     // no repository is uncovered (`fleet::refuse_if_uncovered`), but that is the smaller half of
     // what is missing here: there is no remote to clone from and no store to link, so there is no

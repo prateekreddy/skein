@@ -562,6 +562,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // "foreign boxes": `docs/parity.md` §7 removes that, and what survives is somebody running
         // more than one fleet needing to see them.
         .route("/api/machine/sandboxes", get(api_machine_sandboxes))
+        // This machine's name and its two switches, Holds repos and boxes and Takes jobs from
+        // other machines (SKEIN-1739): what a paired machine will be answered with.
+        .route("/api/machine/status", get(api_machine_status))
         .route("/api/machine/doorstep", get(api_machine_doorstep))
         .route("/api/machine/pressure", get(api_machine_pressure))
         .route("/api/fleet/substrate", get(api_substrate))

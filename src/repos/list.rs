@@ -154,6 +154,43 @@ pub fn update_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> Result<T, String>) -> R
     })
 }
 
+/// Why this machine cannot be set to hold no repos: the repos it holds, by id, and the sentence
+/// that says so and offers moving or removing them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StillHolding {
+    pub repos: Vec<String>,
+    pub said: String,
+}
+
+/// Run `f`, which turns **Holds repos and boxes** off, only while this machine holds no repo, and
+/// with the repo list's lock held until it returns.
+///
+/// The lock is what makes the refusal true rather than likely. Every add records its repo under
+/// this lock and asks `config::holds_refusal` inside it, so an add either lands before this reads
+/// the list (and is named here) or reads the switch after `f` wrote it (and is refused). Lock
+/// order is repo list, then settings; nothing takes them the other way round.
+///
+/// An archived repo is still held: its files and boxes are on this machine.
+pub fn unless_holding<T>(
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<Result<T, String>, StillHolding> {
+    let mut held: Option<StillHolding> = None;
+    let out = crate::util::with_lock(&repos_lock(), || {
+        let repos = read_repos_or_why().map_err(unreadable_refusal)?;
+        if !repos.is_empty() {
+            let ids: Vec<String> = repos.iter().map(|r| r.id.clone()).collect();
+            let said = crate::config::still_holding_said(&ids);
+            held = Some(StillHolding { repos: ids, said });
+            return Err(String::new());
+        }
+        f()
+    });
+    match held {
+        Some(still) => Err(still),
+        None => Ok(out),
+    }
+}
+
 /// Record that a repository was renamed on GitHub, rewriting the name wherever skein spells it.
 ///
 /// A repository NAME is not an identifier, and skein stored one as if it were. Everything downstream

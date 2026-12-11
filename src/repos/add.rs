@@ -57,6 +57,11 @@ pub fn add_repo_with_token(
     id: Option<&str>,
     token: AddToken,
 ) -> Result<Repo, String> {
+    // Before anything is fetched or written, and again under the lock below, so a switch turned
+    // off while the clone ran still refuses the record (`unless_holding` takes the same lock).
+    if let Some(why) = crate::config::holds_refusal() {
+        return Err(why);
+    }
     let token = match token {
         AddToken::Paste(t) if t.trim().is_empty() => AddToken::None,
         AddToken::Credential(c) if c.trim().is_empty() => AddToken::None,
@@ -274,6 +279,9 @@ pub fn add_repo_with_token(
         }
     }
     update_repos(|repos| {
+        if let Some(why) = crate::config::holds_refusal() {
+            return Err(why);
+        }
         // Again under the lock: another add may have taken the id during the clone.
         if let Some(why) = id_collision(repos, &id, source) {
             return Err(why);
