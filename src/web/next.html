@@ -1842,6 +1842,11 @@ coEl.addEventListener("click", e => {
 // its key and nothing else (`POST /api/settings` merges). What each row says, what a save sends
 // and what is said after is cockpit/src/fleetset.mjs; this asks and draws.
 //
+// Above them, this machine's two switches, Holds repos and boxes and Takes jobs from other machines
+// (SKEIN-1739), under the name `GET /api/machine/status` gives it. Turning Holds off over held
+// repos is refused with a 409 naming them, and each is offered as a button to its page, where it
+// is removed (and, once a repo can move, moved).
+//
 // Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
 // (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
 //
@@ -1851,7 +1856,8 @@ coEl.addEventListener("click", e => {
 // part of the page is one classic script, so `showSetting` here is the binding `go` and the nav's
 // click handler call, and the wrap holds wherever this file's include line sits.
 const FS = {
-  settings: null, plan: null, res: null, browsers: null,
+  settings: null, plan: null, res: null, browsers: null, machine: null,
+  held: [],          // the repos a refused Holds off named
   asked: false, error: "",
   said: {},          // by row key, and "apply": { text, tone }
   pending: Promise.resolve(),
@@ -1902,17 +1908,18 @@ loadView = function () {
 
 async function loadFleetSet() {
   const ticket = ++fsTicket;
-  const [settings, plan, res, browsers] = await Promise.all([
+  const [settings, plan, res, browsers, machine] = await Promise.all([
     readJson("/api/settings").catch(() => null),
     readJson("/api/fleet/plan").catch(() => null),
     readJson("/api/fleet/resources").catch(() => null),
     readJson("/api/fleet/browsers").catch(() => null),
+    readJson("/api/machine/status").catch(() => null),
   ]);
   if (ticket !== fsTicket) return;
   FS.asked = true;
   FS.error = settings ? "" : "skein could not read the fleet's settings.";
   if (settings) FS.settings = settings;
-  FS.plan = plan; FS.res = res; FS.browsers = browsers;
+  FS.plan = plan; FS.res = res; FS.browsers = browsers; FS.machine = machine;
   drawFleetSet();
 }
 
@@ -1932,7 +1939,18 @@ function fsRow(r) {
   return `<div class="bsrow" data-row="${r.key}"><div class="bsk"><span class="bsl">${esc(r.label)}</span>`
     + `<span class="bswhen">${esc(r.when)}</span>${held ? `<span class="bswhen" data-held="${r.key}">${held}</span>` : ""}</div>`
     + `<div class="bsv">${fsControl(r)}</div>`
-    + `<div class="bshint dim">${esc(r.hint)}</div>${fsSaidHtml(r.key)}</div>`;
+    + `<div class="bshint dim">${esc(r.hint)}</div>${fsSaidHtml(r.key)}`
+    + (r.key === "holds_repos" ? `<div class="bsv" data-fsheld="holds_repos">${fsHeldHtml()}</div>` : "")
+    + `</div>`;
+}
+// The repos a refused Holds off named, each a button to its page.
+function fsHeldHtml() {
+  return FS.held.map(id => `<button type="button" class="btn" data-fsrepo="${esc(id)}">Open ${esc(id)} to move or remove it</button>`).join(" ");
+}
+function fsShowHeld(repos) {
+  FS.held = repos;
+  const el = fsEl && fsEl.querySelector('[data-fsheld="holds_repos"]');
+  if (el) el.innerHTML = fsHeldHtml();
 }
 
 function drawFleetSet() {
@@ -1948,7 +1966,8 @@ function drawFleetSet() {
   const rows = fleetSetRows(FS.settings);
   const host = fleetHostLine(FS.plan);
   for (const g of FLEETSET_GROUPS) {
-    html += `<div class="bshead"><h2>${esc(g.title)}</h2>${g.sub ? `<span class="dim">${esc(g.sub)}</span>` : ""}</div><div class="bsrows">`;
+    const sub = g.key === "machine" ? fleetMachineSub(FS.machine) : g.sub;
+    html += `<div class="bshead" data-group="${g.key}"><h2>${esc(g.title)}</h2>${sub ? `<span class="dim">${esc(sub)}</span>` : ""}</div><div class="bsrows">`;
     for (const r of rows.filter(x => x.group === g.key)) html += fsRow(r);
     if (g.key === "next") {
       html += `<div class="bsrow" data-row="host"><div class="bsk"><span class="bsl">Making it again is a job for the host</span>`
@@ -1988,12 +2007,18 @@ function fsSave(key, raw) {
       const r = await fetch("/api/settings", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(w.body),
       });
-      if (!r.ok) throw new Error(((await r.text().catch(() => "")) || r.statusText || `the server answered ${r.status}`).trim());
+      if (!r.ok) {
+        const refused = fleetSaveRefused(r.status, (await r.text().catch(() => "")) || r.statusText);
+        fsSays(key, refused.said, "bad");
+        if (key === "holds_repos") fsShowHeld(refused.repos);
+        return;
+      }
       FS.settings = await r.json();
     } catch (e) {
       fsSays(key, `Not saved: ${e.message}`, "bad");
       return;
     }
+    if (key === "holds_repos") fsShowHeld([]);
     fsSays(key, fleetSetSaid(key, before, FS.settings[key]), "ok");
     const row = FLEETSET_ROWS.find(x => x.key === key);
     const shown = fleetSetRows(FS.settings).find(x => x.key === key);
@@ -2041,6 +2066,8 @@ if (fsEl) {
   fsEl.addEventListener("click", e => {
     const sw = e.target.closest("button[data-fs]");
     if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
+    const held = e.target.closest("button[data-fsrepo]");
+    if (held) { openRepo(held.dataset.fsrepo); return; }
     if (e.target.closest("#fsapply")) fsApply();
   });
 }

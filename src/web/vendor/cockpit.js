@@ -1753,6 +1753,18 @@ function fleetSandbox(view) {
 // The rows, in drawn order, by group. `kind` is "text" | "days" | "switch"; `blank` is what an
 // empty field saves as, where the server's own default is not what blank means.
 const FLEETSET_ROWS = [
+  // The two switches (docs/designs/jobs-on-another-machine.md, SKEIN-1739). This machine's only:
+  // other machines' rows come with pairing.
+  {
+    key: "holds_repos", group: "machine", kind: "switch", label: "Holds repos and boxes",
+    when: "Applies at once.",
+    hint: "Off, nothing can be put on this machine: adding a repo, creating a box and importing a repo are refused. It cannot be turned off while the machine holds a repo.",
+  },
+  {
+    key: "takes_jobs", group: "machine", kind: "switch", label: "Takes jobs from other machines",
+    when: "Applies at once. Jobs already running finish.",
+    hint: "On, a heavy job a paired machine sends may run here, after this machine's own. No machine is paired yet, so nothing is sent.",
+  },
   {
     key: "fleet_memory", group: "next", kind: "text", label: "Memory",
     placeholder: "26g",
@@ -1827,6 +1839,7 @@ const FLEETSET_ROWS = [
 ];
 
 const FLEETSET_GROUPS = [
+  { key: "machine", title: "This machine", sub: "" },
   { key: "next", title: "The next sandbox", sub: "What the sandbox is made with. The one running now keeps its size until it is made again." },
   { key: "boxes", title: "Every box", sub: "Shared by every box, unless a box has its own." },
   { key: "browsers", title: "Shared browsers", sub: "" },
@@ -1834,7 +1847,7 @@ const FLEETSET_GROUPS = [
 ];
 
 // A switch whose server default is on: a payload without the key reads as on.
-const FLEETSET_DEFAULT_ON = ["box_plugin"];
+const FLEETSET_DEFAULT_ON = ["box_plugin", "holds_repos"];
 
 // The rows with the stored values of `settings` (`GET /api/settings`). A day count of 0 is shown
 // as 0, since it is the setting that turns the offer off, not a blank.
@@ -1904,6 +1917,28 @@ function fleetHostLine(plan) {
     line: typeof p.lifecycle_refusal === "string" ? p.lifecycle_refusal : "",
     why: typeof p.why === "string" ? p.why : "",
   };
+}
+
+// The line under "This machine", from `GET /api/machine/status` (`machine::Status`): the name the
+// take-over page calls it by, or "" before it answers.
+function fleetMachineSub(status) {
+  const name = status && typeof status.machine === "string" ? status.machine.trim() : "";
+  return name ? `${name}. Other machines are listed here once they are paired.` : "";
+}
+
+// What a refused save says, from the status and body `POST /api/settings` answered: the server's
+// sentence, and for Holds repos and boxes turned off over held repos (a 409 carrying
+// `{ error, repos }`), the repos, so the page can offer each one's page to move or remove it.
+function fleetSaveRefused(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  if (status === 409) {
+    try {
+      const v = JSON.parse(raw);
+      const repos = Array.isArray(v.repos) ? v.repos.filter(x => typeof x === "string") : [];
+      if (typeof v.error === "string" && v.error) return { said: `Not saved: ${v.error}`, repos };
+    } catch { /* not the switch's answer: said as it came */ }
+  }
+  return { said: `Not saved: ${raw || `the server answered ${status}`}`, repos: [] };
 }
 
 // ── fleetsize.mjs ──

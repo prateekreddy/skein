@@ -516,6 +516,10 @@ pub(super) struct CreateGithubRepoReq {
 /// answers `gitgate::Created`, whose `credential` the add then reuses by id. Making it is all this
 /// does; nothing is registered until the add is sent.
 pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -> Response {
+    // Before GitHub is asked: the repository made there would be added next, and the add refuses.
+    if let Some(why) = skein::config::holds_refusal() {
+        return (StatusCode::BAD_REQUEST, why).into_response();
+    }
     let made = tokio::task::spawn_blocking(move || {
         skein::gitgate::create_repo(r.identity.trim(), &r.owner, r.name.trim(), r.private)
     })

@@ -251,11 +251,12 @@ fn ensure_fleet_id(dot: &Path) -> Result<String, String> {
     }
 }
 
-/// A label for the owner record. Identity is the fleet id; this is what a person reads.
+/// A label for the owner record. Identity is the fleet id; this is what a person reads, and the
+/// name the take-over page and the two switches' refusals call this machine by.
 ///
 /// The name the person gave this machine when there is one. The sandbox's hostname otherwise,
 /// which is the sandbox's own name and not the Mac's: the Mac's is not visible from in here.
-fn this_machine() -> String {
+pub fn machine_name() -> String {
     fleet_dir()
         .and_then(|dot| named_machine(&dot))
         .unwrap_or_else(sandbox_hostname)
@@ -435,7 +436,7 @@ fn adopt_volume(home: &Path, dot: &Path) -> Result<(), String> {
             return Ok(());
         }
     };
-    match flip(home, None, &id, &this_machine()) {
+    match flip(home, None, &id, &machine_name()) {
         Ok(_) => Ok(()),
         Err(FlipError::Lost(Some(owner))) => Err(fenced(home, dot, &owner)),
         Err(FlipError::Lost(None)) => Ok(()),
@@ -483,7 +484,7 @@ pub fn claim(home: &Path, from: &str) -> Result<String, String> {
     }
     fs::create_dir_all(&dot).map_err(|e| format!("mkdir {}: {e}", dot.display()))?;
     let mine = ensure_fleet_id(&dot)?;
-    let now = flip(home, Some(&owner), &mine, &this_machine()).map_err(|e| match e {
+    let now = flip(home, Some(&owner), &mine, &machine_name()).map_err(|e| match e {
         FlipError::Lost(Some(held)) => format!(
             "fleet {} claimed the volume first, so this fleet did not",
             held.fleet_id
@@ -680,7 +681,7 @@ pub fn take_over(home: &Path, fleet_id: &str, epoch: u64) -> Result<Took, TakeOv
     }
     fs::create_dir_all(&dot).map_err(|e| TakeOverError::Failed(format!("{e}")))?;
     let mine = ensure_fleet_id(&dot).map_err(TakeOverError::Failed)?;
-    let now = flip(home, Some(&owner), &mine, &this_machine()).map_err(|e| match e {
+    let now = flip(home, Some(&owner), &mine, &machine_name()).map_err(|e| match e {
         FlipError::Lost(held) => TakeOverError::Stale(held),
         FlipError::Failed(why) => TakeOverError::Failed(why),
     })?;

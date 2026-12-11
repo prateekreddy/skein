@@ -163,6 +163,10 @@ pub enum Refused {
 /// rule that used to fall out of naming: two boxes may sit on the same branch, and two boxes may
 /// not have the same name.
 pub fn admit_new_box(key: &str, repo: Option<&str>) -> Result<Repo, Refused> {
+    // First, so a machine set to hold no repos says that, not that the repo is unknown.
+    if let Some(why) = crate::config::holds_refusal() {
+        return Err(Refused::Bad(why));
+    }
     if !valid_name(key) {
         return Err(Refused::Bad(format!("{key:?} is not a usable box name")));
     }
@@ -420,6 +424,31 @@ mod tests {
             other => panic!("admitted into an archived repo: {other:?}"),
         }
         assert_eq!(recorded_repo("web-swift-otter"), None);
+    }
+
+    /// **No box is admitted on a machine set to hold no repos, and the sentence names the machine
+    /// and the switch** (SKEIN-1739). The repo is registered by hand here, since the switch cannot
+    /// be turned off over one: the refusal must not depend on that. What would make it fail:
+    /// `admit_new_box` not asking `config::holds_refusal` (admitted), or asking it after
+    /// `record_repo` (the name is left recorded).
+    #[test]
+    fn no_box_is_admitted_on_a_machine_set_to_hold_no_repos() {
+        let _g = env_lock();
+        let home = tempdir();
+        let fleet = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
+        crate::repos::save_repos(&[repo("web", &home)]).unwrap();
+        std::fs::write(home.join("config.json"), r#"{"holds_repos":false}"#).unwrap();
+        let said = crate::config::holds_refusal().expect("the switch is off");
+        match admit_new_box("web-swift-otter", Some("web")) {
+            Err(Refused::Bad(why)) => assert_eq!(why, said),
+            other => panic!("a box was admitted with Holds off: {other:?}"),
+        }
+        assert_eq!(recorded_repo("web-swift-otter"), None);
+        std::fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
+        admit_new_box("web-swift-otter", Some("web")).expect("admitted with Holds on");
     }
 
     /// **A suggestion is never a name the repo already has.** Drawn again past a taken one, and

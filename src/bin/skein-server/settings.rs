@@ -356,25 +356,46 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
     // store's limits are checked here (SKEIN-1357), against the merged result, so a page that sends
     // one of the pair is judged with the other as stored.
     let mut refused: Option<String> = None;
-    let saved = skein::config::update_config(|c| {
-        let mut merged = match serde_json::to_value(&*c) {
-            Ok(serde_json::Value::Object(map)) => map,
-            _ => return Err("unreadable config".to_string()),
-        };
-        for (key, value) in patch {
-            merged.insert(key.clone(), value.clone());
-        }
-        let next: skein::config::Config =
-            serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| e.to_string())?;
-        if let Err(why) =
-            skein::fleet::browsers::limits_from(&next.browser_store_budget, &next.browser_fill_cap)
-        {
-            refused = Some(why.clone());
-            return Err(why);
-        }
-        *c = next;
-        Ok(c.clone())
-    });
+    // Turning **Holds repos and boxes** off is refused while this machine holds a repo, with the
+    // repos named so the page can offer moving or removing each (`repos::unless_holding`, which
+    // holds the repo list's lock until the settings are written).
+    let turning_off = patch.get("holds_repos") == Some(&serde_json::Value::Bool(false));
+    let mut save = || {
+        skein::config::update_config(|c| {
+            let mut merged = match serde_json::to_value(&*c) {
+                Ok(serde_json::Value::Object(map)) => map,
+                _ => return Err("unreadable config".to_string()),
+            };
+            for (key, value) in patch {
+                merged.insert(key.clone(), value.clone());
+            }
+            let next: skein::config::Config =
+                serde_json::from_value(serde_json::Value::Object(merged))
+                    .map_err(|e| e.to_string())?;
+            if let Err(why) = skein::fleet::browsers::limits_from(
+                &next.browser_store_budget,
+                &next.browser_fill_cap,
+            ) {
+                refused = Some(why.clone());
+                return Err(why);
+            }
+            *c = next;
+            Ok(c.clone())
+        })
+    };
+    let saved = match turning_off {
+        false => save(),
+        true => match skein::repos::unless_holding(save) {
+            Ok(saved) => saved,
+            Err(still) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({ "error": still.said, "repos": still.repos })),
+                )
+                    .into_response()
+            }
+        },
+    };
     if let Some(why) = refused {
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
@@ -447,6 +468,71 @@ mod tests {
                 budget: 3 << 30,
                 fill_cap: 1 << 30
             }
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **Holds repos and boxes cannot be turned off while this machine holds a repo: a 409 naming
+    /// the repos, and nothing written. With none held it is turned off, and Takes jobs is saved
+    /// alone** (SKEIN-1739).
+    ///
+    /// What would make it fail: `api_set_settings` not asking `repos::unless_holding` when the
+    /// patch turns Holds off (200, and the switch written over `web`), answering the refusal as
+    /// something other than a 409 with the repos, or refusing with none held.
+    #[test]
+    fn holds_off_is_refused_while_a_repo_is_held_and_saved_once_none_is() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("1739");
+        let mut env = super::review::review_routes::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let post = |body: serde_json::Value| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a tokio runtime for this test's body")
+                .block_on(async {
+                    let response = api_set_settings(Json(body)).await;
+                    let status = response.status();
+                    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&body).to_string())
+                })
+        };
+        skein::repos::save_repos(&[skein::repos::Repo {
+            id: "web".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        let (status, body) = post(serde_json::json!({ "holds_repos": false }));
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["repos"], serde_json::json!(["web"]), "{body}");
+        assert!(
+            answer["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("holds web, so it cannot be set to hold no repos")),
+            "{body}"
+        );
+        assert!(
+            skein::config::load_config().holds_repos,
+            "turned off over web"
+        );
+
+        let (status, body) = post(serde_json::json!({ "takes_jobs": true }));
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let c = skein::config::load_config();
+        assert!(c.takes_jobs && c.holds_repos, "{c:?}");
+
+        skein::repos::update_repos(|r| {
+            r.clear();
+            Ok(())
+        })
+        .unwrap();
+        let (status, body) = post(serde_json::json!({ "holds_repos": false }));
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            !skein::config::load_config().holds_repos,
+            "not saved with none held"
         );
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -20,6 +20,18 @@
 // - `fsApply` not waiting for `FS.pending`: "Apply waits for a save still on its way, then says
 //   which box was left as it was".
 //
+// The two switches (SKEIN-1739), against the real routes, `GET /api/machine/status` among them:
+//
+// - `Config::holds_repos` defaulting off: "this machine's switches read as a fresh install has
+//   them, under the name the status answer gives it". (`FLEETSET_DEFAULT_ON` without it does not
+//   turn this red, since `GET /api/settings` always carries the field; the node test holds that.)
+// - `fsSave` dropping the repos of a refused Holds off (`fsShowHeld([])` on the refusal): "Holds
+//   off over a held repo is refused in the server's words, and its page is offered".
+// - `repos::unless_holding` not asked by the settings route: the same check, as a 200 and a
+//   written false.
+// - `config::holds_refusal` not asked by `add_repo_with_token` or `admit_new_box`: "with none
+//   held Holds turns off, and adding a repo and creating a box are then refused".
+//
 //   node tests/ui/next-fleetset.mjs
 import { chromium } from "playwright";
 import fs from "node:fs";
@@ -182,6 +194,58 @@ await check("the plugin switch saves off alone and says the approved sentence", 
   if (JSON.stringify(saves()) !== JSON.stringify([{ box_plugin: false }])) throw new Error(`sent ${JSON.stringify(saves())}`);
   if (stored().box_plugin !== false) throw new Error("config.json still has the plugin on");
   if ((await page.locator('#fleetset button[data-fs="box_plugin"]').getAttribute("aria-checked")) !== "false") throw new Error("the switch still reads on");
+});
+const sw = key => page.locator(`#fleetset button[data-fs="${key}"]`);
+const ask = (url, body) => page.evaluate(async ([u, b]) => {
+  const r = await fetch(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+  return { status: r.status, text: await r.text() };
+}, [url, body]);
+await check("this machine's switches read as a fresh install has them, under the name the status answer gives it", async () => {
+  const status = await page.evaluate(async () => (await fetch("/api/machine/status")).json());
+  if (status.holds_repos !== true || status.takes_jobs !== false) throw new Error(`the status answer is ${JSON.stringify(status)}`);
+  want(await text('#fleetset [data-group="machine"]'), status.machine, "This machine's line");
+  if ((await sw("holds_repos").getAttribute("aria-checked")) !== "true") throw new Error("Holds repos and boxes reads off on a fresh install");
+  if ((await sw("takes_jobs").getAttribute("aria-checked")) !== "false") throw new Error("Takes jobs reads on on a fresh install");
+});
+await check("Takes jobs saves alone, and the status answer reports it", async () => {
+  events.length = 0;
+  await sw("takes_jobs").click();
+  await saidSoon("takes_jobs", "Saved.");
+  if (JSON.stringify(saves()) !== JSON.stringify([{ takes_jobs: true }])) throw new Error(`sent ${JSON.stringify(saves())}`);
+  if (stored().takes_jobs !== true) throw new Error("config.json does not have it on");
+  const status = await page.evaluate(async () => (await fetch("/api/machine/status")).json());
+  if (status.takes_jobs !== true) throw new Error(`the status answer is ${JSON.stringify(status)}`);
+});
+await check("Holds off over a held repo is refused in the server's words, and its page is offered", async () => {
+  fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{ id: "web", source: "https://github.com/o/web.git", store: path.join(home, "repos/web/store/data") }]));
+  events.length = 0;
+  await sw("holds_repos").click();
+  await saidSoon("holds_repos", "holds web, so it cannot be set to hold no repos");
+  const answered = events.filter(e => e.what === "saved").pop();
+  if (answered.status !== 409) throw new Error(`the server answered ${answered.status}`);
+  if (stored().holds_repos === false) throw new Error("Holds was written off over web");
+  if ((await sw("holds_repos").getAttribute("aria-checked")) !== "true") throw new Error("the switch reads off after the refusal");
+  const offer = page.locator('#fleetset button[data-fsrepo="web"]');
+  if ((await offer.count()) !== 1) throw new Error("web's page is not offered");
+  await offer.click();
+  if (!(await until(async () => await page.locator("#place-repo").isVisible()))) throw new Error("the offer did not open web's page");
+  fs.writeFileSync(path.join(home, "repos.json"), "[]");
+  await page.locator("#nav-settings").click();
+  await page.locator('.setnav [data-setting="fleet"]').click();
+  if (!(await until(async () => (await sw("holds_repos").count()) === 1))) throw new Error("Fleet did not come back");
+});
+await check("with none held Holds turns off, and adding a repo and creating a box are then refused", async () => {
+  await sw("holds_repos").click();
+  await saidSoon("holds_repos", "Saved.");
+  if (stored().holds_repos !== false) throw new Error("config.json still has Holds on");
+  if ((await page.locator('#fleetset button[data-fsrepo]').count()) !== 0) throw new Error("a repo is still offered");
+  const status = await page.evaluate(async () => (await fetch("/api/machine/status")).json());
+  const sentence = `${status.machine} is set to hold no repos; turn on Holds repos and boxes in its Fleet page`;
+  const add = await ask("/api/repos", { source: "https://github.com/o/n.git" });
+  if (add.status !== 400 || !add.text.includes(sentence)) throw new Error(`the add was answered ${add.status}: ${add.text}`);
+  const made = await ask("/api/boxes/web-swift-otter/create", { repo: "web", branch: "", task: "" });
+  if (made.status !== 400 || !made.text.includes(sentence)) throw new Error(`the create was answered ${made.status}: ${made.text}`);
+  if (JSON.parse(fs.readFileSync(path.join(home, "repos.json"), "utf8")).length) throw new Error("a repo was recorded");
 });
 await check("another Settings page hides Fleet", async () => {
   await page.locator('.setnav [data-setting="cost"]').click();
