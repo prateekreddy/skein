@@ -1166,14 +1166,21 @@ mod cockpit_routes {
         if let Some(next) = window.find("fetch(") {
             window.truncate(next);
         }
-        for verb in ["POST", "PUT", "DELETE", "PATCH", "GET"] {
-            if window.contains(&format!("method: \"{verb}\""))
-                || window.contains(&format!("method:\"{verb}\""))
-            {
-                return verb;
-            }
-        }
-        "GET"
+        // The FIRST `method:` written, not the first verb of a fixed list found anywhere: a page
+        // helper such as `idsSend(url, { method: "DELETE" })` is not a `fetch(`, so the window does
+        // not stop at it, and a list searched in order read a DELETE followed by a POST call as a
+        // POST (SKEIN-1711).
+        ["POST", "PUT", "DELETE", "PATCH", "GET"]
+            .into_iter()
+            .filter_map(|verb| {
+                [format!("method: \"{verb}\""), format!("method:\"{verb}\"")]
+                    .iter()
+                    .filter_map(|spelled| window.find(spelled.as_str()))
+                    .min()
+                    .map(|at| (at, verb))
+            })
+            .min()
+            .map_or("GET", |(_, verb)| verb)
     }
 
     /// `page` with every HTML comment blanked out — same lines, same line numbers, and the code
@@ -1749,6 +1756,16 @@ mod cockpit_routes {
         assert_eq!(
             seen[0].2, "GET",
             "a request with no method of its own borrowed the one written below it"
+        );
+        assert_eq!(seen[1].2, "POST");
+        // A call that is not a `fetch(` does not cut the window, so a DELETE written just above a
+        // POST must still read its own method rather than the POST below it (SKEIN-1711).
+        let helpers = "  idsSend(`/api/x`, { method: \"DELETE\" });\n  idsSend(\"/api/y\", { method: \"POST\" });";
+        let seen = asked_for(helpers);
+        assert_eq!(seen[0].1, "/api/x");
+        assert_eq!(
+            seen[0].2, "DELETE",
+            "a DELETE read the POST written below it as its own method"
         );
         assert_eq!(seen[1].2, "POST");
         // And the no-argument shape still reads as a GET, which is the SKEIN-308 case itself.

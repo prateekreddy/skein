@@ -92,8 +92,12 @@ if [ "$event" = watch ]; then
 fi
 
 # One writer at a time, so `closed` reads and replaces the record in one step. In the box's own
-# /tmp, never the store (the box guide). No flock, no lock: the record is still written whole.
-exec 9>"/tmp/skein-launch.$name.lock" 2>/dev/null && { flock -w 5 9 2>/dev/null || true; }
+# temp directory, never the store (the box guide): `$TMPDIR` when it is set, which a box leaves
+# unset, so there it is /tmp; a test points it into its own directory, so it leaves no lock on the
+# machine running it (SKEIN-1710). The watcher inherits it from the `started` that spawned it, so
+# every writer for this box takes the same lock. No flock, no lock: the record is still written
+# whole.
+exec 9>"${TMPDIR:-/tmp}/skein-launch.$name.lock" 2>/dev/null && { flock -w 5 9 2>/dev/null || true; }
 if [ "$event" = closed ]; then
   case "$(cat "$record" 2>/dev/null)" in
     *"\"agent\":\"$agent\",\"event\":\"started\","*"\"pid\":$pid,"*) ;;
