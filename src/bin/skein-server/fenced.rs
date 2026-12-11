@@ -51,10 +51,16 @@ pub(super) fn router() -> Router {
 pub(super) async fn api_fleet_owner() -> Json<serde_json::Value> {
     let home = skein::config::skein_home();
     Json(match fence::standing(&home) {
+        // `heard_secs_ago`: how long since the owner's running server last said it was there,
+        // `null` when it never has. `stepped_back_at`: when this fleet's own server found it had
+        // been taken over and stopped (Unix seconds), `null` when it did not.
         Standing::Fenced(owner) => serde_json::json!({
             "fenced": true,
             "claim": fence::claim_command(&owner),
             "this_fleet": fence::fleet_id_here(),
+            "heard_secs_ago": fence::last_heard(&home, &owner),
+            "heard_every_secs": fence::BEAT_EVERY.as_secs(),
+            "stepped_back_at": fence::stepped_back_at(),
             "owner": owner,
         }),
         _ => serde_json::json!({ "fenced": false }),

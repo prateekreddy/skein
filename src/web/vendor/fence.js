@@ -29,6 +29,30 @@
   // `RESTORED_FLEET` in src/fence.rs.
   const RESTORED = "restored-backup";
 
+  const ago = secs => secs < 90 ? `${secs} second${secs === 1 ? "" : "s"}`
+    : secs < 5400 ? `${Math.round(secs / 60)} minutes`
+    : secs < 172800 ? `${Math.round(secs / 3600)} hours`
+    : `${Math.round(secs / 86400)} days`;
+
+  // A running owner says it is there every `heard_every_secs` (`fence::beat`); three missed beats
+  // is a skein that is not running. `null` is one that has never said so for this ownership.
+  function running(state) {
+    const heard = state.heard_secs_ago;
+    return typeof heard === "number" && heard <= 3 * (state.heard_every_secs || 5);
+  }
+
+  function heard(state) {
+    const { owner } = state;
+    const secs = state.heard_secs_ago;
+    if (typeof secs !== "number") {
+      return `skein on ${owner.machine} has not been heard from since it took charge: it has not run since, or it is an older skein that does not say.`;
+    }
+    if (running(state)) {
+      return `skein on ${owner.machine} was last heard from ${ago(secs)} ago, so it is running now.`;
+    }
+    return `skein on ${owner.machine} was last heard from ${ago(secs)} ago, so it is probably not running.`;
+  }
+
   function banner(card, state, note) {
     const { owner, claim } = state;
     card.replaceChildren();
@@ -44,6 +68,19 @@
       : `They belong to fleet ${owner.fleet_id} on ${owner.machine}. `
         + "Boxes will not start here while that is so.";
     card.append(who);
+    if (!restored) {
+      if (state.stepped_back_at) {
+        const when = new Date(state.stepped_back_at * 1000).toLocaleString();
+        const back = el("p", "margin:0 0 10px",
+          `This machine was in charge until ${when}, and stopped by itself when it was taken over. `
+          + "Boxes that were already running here were left running.");
+        back.id = "fence-stepped-back";
+        card.append(back);
+      }
+      const last = el("p", "margin:0 0 10px", heard(state));
+      last.id = "fence-heard";
+      card.append(last);
+    }
     card.append(el("p", "margin:0 0 14px", restored
       ? "Take over only if the fleet this backup came from is stopped. If it is still running, "
         + "both could push to the same branches and work on the same tasks."
@@ -80,9 +117,13 @@
     card.append(title);
     card.append(el("p", "margin:0 0 16px", restored
       ? "Confirm that the fleet this backup came from is stopped. No box or file is deleted."
-      : `Confirm that the fleet on ${owner.machine} is stopped. `
-        + "Once this fleet takes over, that one is refused, even if it starts again. No box or file "
-        + "is deleted."));
+      : running(state)
+        ? `skein on ${owner.machine} is running now. If you take over, it stops by itself within `
+          + `${state.heard_every_secs || 5} seconds and is refused from then on, but boxes already `
+          + "running there keep running until you stop them. No box or file is deleted."
+        : `Confirm that the fleet on ${owner.machine} is stopped. `
+          + "Once this fleet takes over, that one is refused, even if it starts again. No box or file "
+          + "is deleted."));
     const row = el("div", "display:flex;gap:8px;justify-content:flex-end");
     const cancel = el("button", BUTTON, "Cancel");
     cancel.type = "button";

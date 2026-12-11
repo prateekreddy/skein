@@ -27,6 +27,12 @@ pub const FENCED_EXIT: i32 = 3;
 
 /// Inside `.skein/private`, while this fleet's server may not write its log to the volume.
 const LOG_HOLD: &str = "fenced";
+/// On the volume, beside `fleet-owner`: when the owner's running server last said it was there.
+const SEEN_FILE: &str = "fleet-owner.seen";
+/// Inside `.skein/private`, VM-local: when this fleet's running server found it had been taken over.
+const STEPPED_BACK: &str = "stepped-back";
+/// How often a running owner checks it still owns the volume, and says it is there.
+pub const BEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The fleet a volume belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,11 +463,96 @@ pub fn hold_log() {
     }
 }
 
-/// Let the log reader write to the volume again.
+/// Let the log reader write to the volume again. Said when this fleet owns the volume, so it also
+/// forgets that it was once taken over.
 pub fn release_log() {
     if let Some(dot) = fleet_dir() {
         let _ = fs::remove_file(dot.join("private").join(LOG_HOLD));
+        let _ = fs::remove_file(dot.join("private").join(STEPPED_BACK));
     }
+}
+
+/// A running owner's last word, as `fleet-owner.seen` holds it.
+///
+/// It names the fleet and epoch that wrote it, so a beat written by an owner in the moment after it
+/// was taken over is never read as the new owner's.
+#[derive(Debug, Serialize, Deserialize)]
+struct Seen {
+    fleet_id: String,
+    epoch: u64,
+    /// Unix seconds, on the writer's clock.
+    at: u64,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// What one beat of a running server found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Beat {
+    /// Still the owner, and `fleet-owner.seen` now says so.
+    Owner,
+    /// Another fleet holds the volume now. Nothing was written to it.
+    Lost(Owner),
+    /// Neither: no owner, no fleet here, or a volume that could not be read. Not a take-over, so
+    /// a server carries on rather than stopping over a read that failed once.
+    Unsure,
+}
+
+/// The running server's check, every [`BEAT_EVERY`] (SKEIN-1624).
+///
+/// Ownership used to be asked only at server start, box start and in the CLI, so a server that was
+/// taken over kept running and writing until somebody restarted it. The check comes **before** the
+/// write: a server that has lost the volume writes nothing to it, not even this.
+///
+/// It takes nothing. A take-over is only ever pressed by a person on the other machine; this is the
+/// old owner noticing, and stepping back.
+pub fn beat(home: &Path) -> Beat {
+    match standing(home) {
+        Standing::Owner(owner) => {
+            let seen = Seen {
+                fleet_id: owner.fleet_id,
+                epoch: owner.epoch,
+                at: unix_now(),
+            };
+            if let Ok(json) = serde_json::to_vec(&seen) {
+                let _ = write_atomic(&home.join(SEEN_FILE), home, &json);
+            }
+            Beat::Owner
+        }
+        Standing::Fenced(owner) => {
+            if let Some(dot) = fleet_dir() {
+                let private = dot.join("private");
+                if fs::create_dir_all(&private).is_ok() {
+                    let _ = fs::write(private.join(STEPPED_BACK), unix_now().to_string());
+                }
+            }
+            Beat::Lost(owner)
+        }
+        _ => Beat::Unsure,
+    }
+}
+
+/// How many seconds ago `owner`'s running server last said it was there, or `None` when it never
+/// has (an owner that has not run since it took the volume, or a skein older than the beat).
+///
+/// Measured against this machine's clock, so a skew between the two machines shows in it; a beat
+/// from the future reads as now.
+pub fn last_heard(home: &Path, owner: &Owner) -> Option<u64> {
+    let text = fs::read(home.join(SEEN_FILE)).ok()?;
+    let seen: Seen = serde_json::from_slice(&text).ok()?;
+    (seen.fleet_id == owner.fleet_id && seen.epoch == owner.epoch)
+        .then(|| unix_now().saturating_sub(seen.at))
+}
+
+/// When this fleet's running server found it had been taken over and stopped (Unix seconds), if it
+/// has since. Cleared when this fleet owns the volume again.
+pub fn stepped_back_at() -> Option<u64> {
+    let text = fs::read_to_string(fleet_dir()?.join("private").join(STEPPED_BACK)).ok()?;
+    text.trim().parse().ok()
 }
 
 /// What a take-over did.
