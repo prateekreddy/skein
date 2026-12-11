@@ -42,7 +42,8 @@
 // - boot.js's dispatcher back on `shortcutFor` rather than `nextShortcutFor`: "n, with nothing
 //   focused, asks which repo a new box is for" alone.
 // - `nextShortcutFor` without its typing guard: "n typed into the filter is a letter of the
-//   filter, and opens nothing" alone. "n typed into a box's terminal ..." stays green then: xterm
+//   filter, and opens nothing", and the two key-list checks after it, under the palette that
+//   n left open. "n typed into a box's terminal ..." stays green then: xterm
 //   stops the keydown of a printable key itself, so the page's listener never sees it. That check
 //   is about the terminal keeping the letter, which no change in keys.mjs can break.
 // - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
