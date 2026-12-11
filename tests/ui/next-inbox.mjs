@@ -189,8 +189,10 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
     const row = document.querySelector("#inboxlist .qrow");
     row.focus();
     window.__agedRow = row;
-    window.__realNow = Date.now;
-    Date.now = () => window.__realNow() + 50 * 60 * 1000;
+    // Each drawn age is moved 50 minutes into the past, rather than the page's clock into the future:
+    // a queue re-read inside this window stamps its arrival with the page's clock, and a shifted
+    // clock made that re-read look like a fresh answer, setting the age back to 10m on a slow run.
+    for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - 50 * 60 * 1000);
   });
   try {
     if (!(await until(async () => (await age.innerText()) === "1h ago", 5000))) throw new Error(`the age still reads ${await age.innerText()}`);
@@ -199,7 +201,7 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
       && document.activeElement === window.__agedRow);
     if (!kept) throw new Error("the list was re-drawn to move an age, so the focus on its row was lost");
   } finally {
-    await page.evaluate(() => { Date.now = window.__realNow; });
+    // The shifted stamps go with the next draw; nothing on the page keeps them.
   }
 });
 // The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot

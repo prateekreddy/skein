@@ -8,14 +8,19 @@ async function readJson(url) {
   if (r.status !== 200) return null;
   return r.json();
 }
+// Every box this page has seen listed, and the tabs it restored; null until the first list (goneTabs).
+let NX_KNOWN_BOXES = null;
 async function loadBoxes() {
   try {
     const boxes = await readJson("/api/boxes");
     if (!Array.isArray(boxes)) return;
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
-    // A tab for a box this list leaves out goes, and the view is saved without it (closeBox).
-    for (const name of goneTabs(NX.tabs, boxes)) closeBox(name);
+    // A tab for a box this page knew and this list leaves out goes, and the view is saved without
+    // it (closeBox). The tabs restored from the saved view are known from the first list on.
+    if (!NX_KNOWN_BOXES) NX_KNOWN_BOXES = new Set(NX.tabs);
+    for (const name of goneTabs(NX.tabs, boxes, NX_KNOWN_BOXES)) closeBox(name);
+    for (const b of boxes) if (b && b.name) NX_KNOWN_BOXES.add(b.name);
     renderAll();
     frAfterBoxes();
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
