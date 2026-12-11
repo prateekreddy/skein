@@ -34,23 +34,21 @@
 /// anchor on the next.
 #[test]
 fn no_anchor_in_the_page_takes_its_href_straight_from_esc() {
-    for path in ["src/web/next.html"] {
-        let page =
-            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
-                .expect("read the cockpit page");
-        let offenders = unjudged_hrefs(&page);
-        assert!(
-            offenders.is_empty(),
-            "these anchors in {path} take an href straight from `esc`, which passes \
-             `javascript:` through untouched — use `link(url, inner)`, which asks `safeHref` \
-             first and degrades to plain text when the scheme is not one this page will follow:\n{}",
-            offenders
-                .iter()
-                .map(|(n, l)| format!("  {n}: {l}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-    }
+    let path = "src/web/next.html";
+    let page = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+        .expect("read the cockpit page");
+    let offenders = unjudged_hrefs(&page);
+    assert!(
+        offenders.is_empty(),
+        "these anchors in {path} take an href straight from `esc`, which passes \
+         `javascript:` through untouched — use `link(url, inner)`, which asks `safeHref` \
+         first and degrades to plain text when the scheme is not one this page will follow:\n{}",
+        offenders
+            .iter()
+            .map(|(n, l)| format!("  {n}: {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 
 /// Every line of `page` that builds `href="${esc(` without a judge of the address on it or on the
