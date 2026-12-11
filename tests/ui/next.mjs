@@ -341,7 +341,9 @@ await check("a visitor with no token is told how to open the cockpit, not shown 
 });
 await check("the wall notices the token arrive and opens the cockpit by itself", async () => {
   // The way it arrives in life: the `?t=` link opened in another tab of the same browser, which
-  // sets the cookie. The walled tab is not touched.
+  // sets the cookie. The walled tab is not touched, and it must be walled to start with, or the
+  // wall going away proves nothing.
+  if (!(await visitor.locator("#noauth").isVisible())) throw new Error("there is no wall to lift");
   const other = await visitorCtx.newPage();
   await other.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await other.close();
