@@ -327,7 +327,7 @@ await check("a permission prompt is one item, and the identity question reads as
   if (await q.locator(".tag.bad").count()) throw new Error("the identity question is drawn as a fault");
   if (await q.locator(".from").innerText() !== "GitHub identity") throw new Error(`it is from ${JSON.stringify(await q.locator(".from").innerText())}`);
   const text = await q.locator(".qtext").innerText();
-  if (!text.startsWith("alice and acme-bot can each reach acme/web") || !text.endsWith("belongs to.")) throw new Error(`it reads ${JSON.stringify(text)}`);
+  if (!text.startsWith("alice and acme-bot can each reach acme/web") || !text.endsWith("under Settings → GitHub identities.")) throw new Error(`it reads ${JSON.stringify(text)}`);
 });
 // What would make this fail: the input not shown, or shown with the box's markup rendered; the
 // rule "Always allow" saves not shown, or Always offered for a prompt with no rule to save.
