@@ -124,7 +124,7 @@ try {
   // **What would make this fail:** a threshold under a minute, or a pane that raised the notice on
   // its own clock rather than the server's `stalled`. The log was written a minute ago.
   age(60);
-  await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => typeof go === "function" && typeof showUpdate === "function");
   await page.evaluate(() => go("settings"));
   await page.click('.setnav [data-setting="update"]');

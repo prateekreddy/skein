@@ -135,7 +135,7 @@ const mail = () => {
   return fs.existsSync(dir) ? fs.readdirSync(dir).map(f => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")).body) : [];
 };
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
 console.log("\nthe list");
 // What would make this fail: the Inbox drawing every queue row (a working box is one), not

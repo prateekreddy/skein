@@ -93,7 +93,7 @@ await page.routeWebSocket(/\/api\/boxes\/[^/]+\/terminal/, ws => {
   ws.onMessage(m => { if (typeof m !== "string") sent[kind].push(Buffer.from(m).toString("latin1")); });
 });
 
-await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await page.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
 
 /** Open the box's tab on `kind`'s pane by its button, focus the terminal, and wait for its socket. */

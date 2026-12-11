@@ -1482,10 +1482,9 @@ mod tests {
         );
 
         // The page renders from them, and keeps no table of its own to drift from them.
-        let page = include_str!("../web/index.html");
         for own in ["const CHECKS = [", "const CHECKED = ["] {
             assert!(
-                !page.contains(own) && !crate::cockpit::NEXT.contains(own),
+                !crate::cockpit::NEXT.contains(own),
                 "the page keeps no label table of its own, and `{own}` is one: the banner and the \
                  diagnostics pane render from the report's `labels`"
             );

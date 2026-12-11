@@ -1,9 +1,12 @@
 # Swapping the cockpit: `/next` becomes `/`
 
-SKEIN-1598 (plan 1.12). A plan for the coordinator and the owner. Nothing here is built. Written
-against master `53e4d198`, 2026-12-11. A claim marked **[U]** is unverified and is checked by the
-item that rests on it. Every citation into `src/web/app/` dies with the swap; the swap item deletes
-this file or rewrites its inventory against the sha above.
+SKEIN-1598 (plan 1.12). A plan for the coordinator and the owner. Written against master
+`53e4d198`, 2026-12-11. A claim marked **[U]** is unverified and is checked by the item that rests on
+it. Steps 1 to 4 are done: `/` serves the page built from `src/web/next/`, and the old page, `/v2`
+and `/next` are gone (SKEIN-1734). Step 5's server cuts remain.
+
+The citations in this document name lines as they stood at `53e4d198`: the inventory below is a
+record of the old page, which the swap deleted, and is read in that tree.
 
 ## The owner's answers
 
@@ -48,7 +51,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Old control (where) | Routes | | `/next` or reason |
 |---|---|---|---|
 | Board, ranking, repo groups, collapse (`src/web/app/board.js:569`, `src/web/app/board.js:194`) | `/api/boxes`, `/api/events` | a | `rail.js` |
-| Per-group "new box" (`src/web/app/board.js:208`) | `/api/boxes/:n/create` | a | repo page New box (`src/web/next/repo.js:396`) |
+| Per-group "new box" (`src/web/app/board.js:208`) | `/api/boxes/:n/create` | a | repo page New box (`src/web/next/repo.js`) |
 | Filter box (`src/web/app/shell.html:21`, `src/web/app/board.js:774`) | | a | rail filter, `/` key |
 | `foreign:`/`managed:` filter, foreign sandboxes (`src/web/app/board.js:141`) | `/api/machine/sandboxes` | c | B, G0-1 |
 | Row badges: VM, scope, disk chip, age (`src/web/app/board.js:404`) | | a | rail dot and Fleet page (`fleet.js`) |
@@ -88,7 +91,7 @@ guide/phase-0-1.md §1.12. `/next` files are under `src/web/next/`.
 | Transcript (`src/web/app/box.js:304`) | `/:n/transcript` | a | `box-transcript.js` |
 | Transcript search (`src/web/app/box.js:368`) | `/:n/transcript/search` | a | `box-transcript.js`, `cockpit/src/txfind.mjs` (SKEIN-1722) |
 | Attachments: paste, drop, button (`src/web/app/boot.js:81`, `src/web/app/board.js:1392`) | `/:n/upload` | b | B "attachments stay" |
-| Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js:354`) |
+| Restart, agent-only or whole (`src/web/app/box.js:7`, `src/web/app/board.js:385`) | `/:n/restart`, `/:n/restart-agent` | b | A5; `/next` restarts only from the repo page (`src/web/next/repo.js`) |
 | Stop (`src/web/app/box.js:18`) | `/:n/stop` | a | `src/web/next/box-settings.js:214` |
 | Destroy (`src/web/app/box.js:45`) | `/:n/unpushed`, `/:n/destroy` | a | typed name (`src/web/next/box-settings.js:187`) |
 | Box settings: commit as, disk, tracking, developer box (`src/web/app/settings.js:1285`) | `/:n/settings` and writes | a | `box-settings.js` |
@@ -286,7 +289,7 @@ lanes (`rebuild/firstrun`, `rebuild/firstrun2`), which `onboarding.mjs` needs.
 18. **The PR review queue's server half goes**: `/api/review*`, `/api/repos/:id/review*`,
     set-aside, `src/prq/`, `tests/review_queue.rs`, the queue's pull-request rows. Done ahead of
     the swap in SKEIN-1735: the old page's review pane asks routes that are gone until step 4
-    deletes it, and the route gate's `CUT_AHEAD_OF_THE_OLD_PAGE` names them.
+    deletes it, and the route gate listed them as cut ahead of the old page until the swap.
 19. **Session and Diff go**: `/:n/session`, `/:n/narrate`, `/:n/diff`; `diff::box_unpushed`
     stays (guide §1.7).
 20. **Per-box resume and "Update rules" go**: `/:n/resume`, `/:n/sync/refresh`.
@@ -304,7 +307,7 @@ Items 17 to 23 do not share files except `main.rs`'s two lists.
 What I checked after writing, and corrected:
 
 - The first draft put the old page's restart in `/next`'s box view. `src/web/next/box*.js`
-  posts no `/restart`; only `src/web/next/repo.js:354` does. Moved to (b), item 1.
+  posts no `/restart`; only `src/web/next/repo.js` does. Moved to (b), item 1.
 - I had disk asks among the old-only routes. `/:n/disk-ask` is in the bundle
   (`cockpit/src/inbox.mjs`), which stays scanned. Moved to (a).
 - I had the `/sync` wiring as called by `/next`, from a hit in the bundle. The hit is a comment

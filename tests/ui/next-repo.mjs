@@ -316,7 +316,7 @@ const text = sel => page.locator(sel).innerText();
 const git = args => execFileSync("git", args, { encoding: "utf8" }).trim();
 const visible = async sel => (await page.locator(sel).count()) > 0 && page.locator(sel).first().isVisible();
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
 
 console.log("\nthe repo page");
