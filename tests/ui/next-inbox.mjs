@@ -175,6 +175,33 @@ await check("each failed check reads as a sentence, with what clears it in the l
   }
   await page.locator("#inboxlist .qrow").first().click();
 });
+// SKEIN-1764. The page's clock is moved fifty minutes on and nothing else happens: no event, no
+// fetch. What would make this fail: nothing re-drawing the ages between events (`tickAges`), an age
+// drawn without the moment its list arrived, or the tick re-drawing the list rather than its words
+// (the row would be a new element, and the focus on it gone).
+await check("an age moves on its own with no event, and nothing else is re-drawn", async () => {
+  const age = page.locator("#inboxlist .qrow .age").first();
+  const asked = detail.locator(".idhead .dim").first();
+  const before = await age.innerText();
+  if (!/^1[01]m ago$/.test(before)) throw new Error(`the question's age reads ${JSON.stringify(before)}`);
+  if (!/asked 1[01]m ago/.test(await asked.innerText())) throw new Error(`the detail says ${await asked.innerText()}`);
+  await page.evaluate(() => {
+    const row = document.querySelector("#inboxlist .qrow");
+    row.focus();
+    window.__agedRow = row;
+    window.__realNow = Date.now;
+    Date.now = () => window.__realNow() + 50 * 60 * 1000;
+  });
+  try {
+    if (!(await until(async () => (await age.innerText()) === "1h ago", 3000))) throw new Error(`the age still reads ${await age.innerText()}`);
+    if (!/asked 1h ago/.test(await asked.innerText())) throw new Error(`the detail still says ${await asked.innerText()}`);
+    const kept = await page.evaluate(() => document.querySelector("#inboxlist .qrow") === window.__agedRow
+      && document.activeElement === window.__agedRow);
+    if (!kept) throw new Error("the list was re-drawn to move an age, so the focus on its row was lost");
+  } finally {
+    await page.evaluate(() => { Date.now = window.__realNow; });
+  }
+});
 // The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot
 // be answered from here, so from now on the page is shown the queue without them: the rest of the
 // suite is about requests, and the calm page needs a queue with nothing in it.

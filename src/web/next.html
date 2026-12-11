@@ -1227,7 +1227,20 @@ async function loadInboxLists() {
 // The fleet's dead logins first, then the queue's items (`loginsAndItems`, cockpit/src/login.mjs).
 const ibItems = () => loginsAndItems(inboxItems(NX.queue), NX.health, localStamp);
 const ibSelected = items => items.find(i => i.key === IB.sel) || null;
-const ibAge = secs => ageNow(secs, Date.now() - NX.queueAt);
+// An age on the page carries the two numbers it is made of — `age_secs` as observed, and when the
+// page received it — so `tickAges` can re-draw the words alone, every second, with nothing else
+// re-rendered: a quiet fleet sends no event, and an age that moved only on an event said the age of
+// the last one for ever (SKEIN-1764). Only the text changes, so focus and an open menu stay put.
+const agedSpan = (secs, at, cls) => `<span class="${cls}" data-age-secs="${esc(String(secs))}" data-age-at="${esc(String(at))}">`
+  + `${esc(ageNow(secs, Date.now() - at))}</span>`;
+function tickAges() {
+  if (document.hidden) return;
+  for (const el of document.querySelectorAll("[data-age-at]")) {
+    const text = ageNow(Number(el.dataset.ageSecs), Date.now() - Number(el.dataset.ageAt));
+    if (el.textContent !== text) el.textContent = text;
+  }
+}
+setInterval(tickAges, 1000);
 const ibNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
 function renderInbox() {
@@ -1258,7 +1271,7 @@ function renderInbox() {
   ibPut(ibList, items.map(i => `<button type="button" class="qrow${i.key === IB.sel ? " on" : ""}" data-item="${esc(i.key)}">`
     + `<span class="qtop"><span class="tag${i.bad ? " bad" : ""}">${esc(i.tag)}</span>`
     + `<span class="from">${esc([i.box || i.check, i.repo].filter(Boolean).join(" · "))}</span>`
-    + `<span class="age">${i.secs === null ? "" : esc(ibAge(i.secs))}</span></span>`
+    + (i.secs === null ? `<span class="age"></span>` : agedSpan(i.secs, NX.queueAt, "age")) + `</span>`
     + `<span class="qtext">${esc(i.text)}</span>`
     // A failed check says what clears it in the list itself, so the list reads as what to do.
     + ((i.source === "setup" || i.source === "login") && i.fix ? `<span class="qfix">To clear it: ${esc(i.fix)}</span>` : "")
@@ -1269,7 +1282,6 @@ function renderInbox() {
 
 // Screen 14: nothing waiting is said, then what is working and what was decided today.
 function ibCalmHtml() {
-  const since = Date.now() - NX.boxesAt;
   const working = NX.boxes.filter(b => railDot(b.state, groupOf) === "work");
   return `<div class="icalm"><div class="big">Nothing needs you right now.</div>`
     + `<div class="dim">New questions, requests and failed checks appear here as they arrive, and the tab title shows the count.</div></div>`
@@ -1277,7 +1289,7 @@ function ibCalmHtml() {
       + working.map(b => `<button type="button" class="irow" data-open="${esc(b.name)}"><span class="dot work"></span>`
         + `<span class="mono ib-box">${esc(b.name)}</span><span class="dim ib-repo">${esc(b.repo || "")}</span>`
         + `<span class="ib-what">${esc(b.headline || labelOf(b.state))}</span>`
-        + `<span class="dim">${b.age_secs === undefined || b.age_secs === null ? "" : esc(ageNow(b.age_secs, since))}</span></button>`).join("")
+        + (b.age_secs === undefined || b.age_secs === null ? `<span class="dim"></span>` : agedSpan(b.age_secs, NX.boxesAt, "dim")) + `</button>`).join("")
       + `</div>` : "")
     + ibTodayHtml(true);
 }
@@ -1299,7 +1311,8 @@ function renderInboxDetail(item) {
   const b = item.box ? boxNamed(item.box) : null;
   const head = `<div class="phead idhead"><span class="tag${item.bad ? " bad" : ""}">${esc(item.tag)}</span>`
     + (item.box ? `<button type="button" class="idbox" data-open="${esc(item.box)}">${esc(item.box)}</button>` : `<span class="mono">${esc(item.check)}</span>`)
-    + `<span class="dim">${esc([item.repo, b && b.branch, item.secs === null ? "" : `asked ${ibAge(item.secs)}`].filter(Boolean).join(" · "))}</span>`
+    + `<span class="dim">${esc([item.repo, b && b.branch].filter(Boolean).join(" · "))}`
+    + `${item.secs === null ? "" : `${item.repo || (b && b.branch) ? " · " : ""}asked ${agedSpan(item.secs, NX.queueAt, "")}`}</span>`
     + `<span class="grow"></span>`
     + (item.box ? `<button type="button" class="btn" data-open="${esc(item.box)}">Open box</button>` : "")
     + `<button type="button" class="btn quiet idclose" data-close>Close <kbd>esc</kbd></button></div>`;
