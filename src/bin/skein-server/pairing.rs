@@ -92,12 +92,22 @@ pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
     }
 }
 
-/// The machine port's pairing route: a joining machine's proof, answered with this one's.
-async fn machine_pair(Json(asked): Json<skein::machine::pair::Asked>) -> Response {
+/// The two certificates a machine-port connection's handshake showed: this machine's own and the
+/// caller's, by fingerprint. Put on every request the connection carries, so a route judges the
+/// caller by the certificate whose key it proved, never by anything the request says.
+#[derive(Clone)]
+struct Caller(skein::machine::pair::Fingerprints);
+
+/// The machine port's pairing route: a joining machine's proof, answered with this one's. The
+/// proof is checked against the certificates this connection's handshake showed (SKEIN-1766).
+async fn machine_pair(
+    axum::Extension(Caller(seen)): axum::Extension<Caller>,
+    Json(asked): Json<skein::machine::pair::Asked>,
+) -> Response {
     let answered = tokio::task::spawn_blocking(move || {
         let here =
             skein::machine::pair::Here::now().map_err(skein::machine::pair::Refusal::Failed)?;
-        skein::machine::pair::answer(&here, &asked, unix_now())
+        skein::machine::pair::answer(&here, &asked, &seen, unix_now())
     })
     .await;
     match answered {
@@ -110,12 +120,62 @@ async fn machine_pair(Json(asked): Json<skein::machine::pair::Asked>) -> Respons
     }
 }
 
+/// Every route but the pairing is served only to a certificate one of this machine's peers paired
+/// with; anything else is refused before the route runs. The peer it is goes on the request.
+async fn pinned(
+    axum::Extension(Caller(seen)): axum::Extension<Caller>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let home = skein::config::skein_home();
+    let peer = tokio::task::spawn_blocking(move || {
+        skein::machine::pair::peer_with_fingerprint(&home, &seen.joiner)
+    })
+    .await
+    .ok()
+    .flatten();
+    match peer {
+        Some(peer) => {
+            req.extensions_mut().insert(peer);
+            next.run(req).await
+        }
+        None => refused(
+            StatusCode::FORBIDDEN,
+            "this machine is not paired with the certificate that called; pair the two machines \
+             again"
+                .to_string(),
+        ),
+    }
+}
+
+/// The machine port's first pinned route: who this machine is, to a peer checking it still is.
+async fn machine_hello() -> Response {
+    match tokio::task::spawn_blocking(skein::machine::pair::Here::now).await {
+        Ok(Ok(here)) => Json(skein::machine::pair::Hello {
+            fleet_id: here.fleet_id,
+            machine: here.machine,
+        })
+        .into_response(),
+        Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 /// The machine port's routes, and nothing else: no cockpit page, no API, no token. Its own
 /// listener, so the cockpit's port and its token stay out of reach of other machines
-/// (`docs/designs/jobs-on-another-machine.md`, "Finding and trusting each other").
-fn machine_routes() -> Router {
-    Router::new().route(skein::machine::pair::PAIR_PATH, post(machine_pair))
+/// (`docs/designs/jobs-on-another-machine.md`, "Finding and trusting each other"). Routes above
+/// the `route_layer` are pinned; the pairing, below it, is the one a certificate nobody has pinned
+/// may reach, and it pairs only with the code.
+fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
+    Router::new()
+        .route(skein::machine::pair::HELLO_PATH, get(machine_hello))
+        .route_layer(axum::middleware::from_fn(pinned))
+        .route(skein::machine::pair::PAIR_PATH, post(machine_pair))
+        .layer(axum::Extension(Caller(seen)))
 }
+
+/// How long a caller has to finish the TLS handshake before the connection is dropped.
+const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// Answer other machines on `$SKEIN_MACHINE_ADDR`, when it is set.
 ///
@@ -132,6 +192,30 @@ pub(super) fn start_machine_port(home: std::path::PathBuf) {
         return;
     };
     tokio::spawn(async move {
+        // This machine's certificate, made at first need (SKEIN-1766). Before the bind, so a
+        // machine that cannot make one never says it is answering.
+        let made = {
+            let home = home.clone();
+            tokio::task::spawn_blocking(move || {
+                let id = skein::machine::pair::identity(&home)?;
+                let config = skein::machine::tls::server_config(&id)?;
+                Ok::<_, String>((id.fingerprint, config))
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+        };
+        let (ours, config) = match made {
+            Ok(v) => v,
+            Err(e) => {
+                skein::machine::pair::not_answering(&home);
+                eprintln!(
+                    "skein-server: cannot answer other machines: this machine has no certificate \
+                     ({e}); pairing is refused until it has"
+                );
+                return;
+            }
+        };
         let listener = match tokio::net::TcpListener::bind(addr.trim()).await {
             Ok(l) => l,
             Err(e) => {
@@ -152,8 +236,57 @@ pub(super) fn start_machine_port(home: std::path::PathBuf) {
             }
             Err(e) => eprintln!("skein-server: the machine port has no address: {e}"),
         }
-        if let Err(e) = axum::serve(listener, machine_routes()).await {
-            eprintln!("skein-server: the machine port stopped: {e}");
-        }
+        serve_machine_port(listener, config, ours).await;
     });
+}
+
+/// The machine port's accept loop: TLS first, then the routes, with the handshake's two
+/// fingerprints on every request the connection carries. `axum::serve` cannot do the first, so the
+/// connection is served by hand, as the cockpit's is (`main.rs`).
+async fn serve_machine_port(
+    listener: tokio::net::TcpListener,
+    config: std::sync::Arc<rustls::ServerConfig>,
+    ours: String,
+) {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::conn::auto::Builder as ConnBuilder;
+    use hyper_util::service::TowerToHyperService;
+    let acceptor = tokio_rustls::TlsAcceptor::from(config);
+    let mut failing = 0u32;
+    loop {
+        let (stream, _) = match listener.accept().await {
+            Ok(v) => {
+                failing = 0;
+                v
+            }
+            Err(e) => {
+                failing = failing.saturating_add(1);
+                if failing == 1 {
+                    eprintln!("skein-server: the machine port cannot accept connections: {e}");
+                }
+                tokio::time::sleep(Duration::from_millis(100 * u64::from(failing.min(50)))).await;
+                continue;
+            }
+        };
+        let acceptor = acceptor.clone();
+        let ours = ours.clone();
+        tokio::spawn(async move {
+            // A caller that never finishes its handshake, or presents no certificate, is dropped
+            // without an answer: nothing on this port is served to an unproved key.
+            let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await else {
+                return;
+            };
+            let Some(theirs) = skein::machine::tls::peer_fingerprint(tls.get_ref().1) else {
+                return;
+            };
+            let routes = machine_routes(skein::machine::pair::Fingerprints {
+                offerer: ours,
+                joiner: theirs,
+            });
+            let builder = ConnBuilder::new(TokioExecutor::new());
+            let _ = builder
+                .serve_connection(TokioIo::new(tls), TowerToHyperService::new(routes))
+                .await;
+        });
+    }
 }

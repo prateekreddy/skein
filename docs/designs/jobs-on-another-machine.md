@@ -114,6 +114,23 @@ cockpit's port, its token and its page must stay out of reach of other machines.
   request, which mini-01 accepts only with the code and then pins. Neither side trusts a name or a
   certificate authority, and a machine in between cannot read or alter what crosses. skein has no TLS library today (`Cargo.toml`
   has none); this adds one.
+
+  **As built (SKEIN-1766).** rustls on its ring backend, TLS 1.3 only, with the certificate made by
+  rcgen (the owner's choice: no aws-lc-rs, no OpenSSL). Each machine's certificate is made at first
+  need, not at first run: when its machine port starts or it first joins (`machine::pair::identity`),
+  as `private/machine/cert.der`, with its key at `private/machine/key` through the credential writer.
+  One change from the text above: **the code does not carry mini-01's fingerprint; both proofs bind
+  both fingerprints instead**, each side using the fingerprints its own handshake showed, so the
+  code stays 20 characters. A machine in between has to show each side a certificate of its own,
+  the two sides then prove over different fingerprints, and it cannot make a right proof without
+  the code (`src/machine/pair.rs`, "What the proofs bind"). Each `Peer` records the other's
+  fingerprint. The machine port asks every caller for a certificate; the pairing route serves any
+  certificate (and pairs only with the code), and every other route is served only to a certificate
+  a peer paired with. A joining machine trusts any certificate while pairing and only the pinned one
+  afterwards, so a different certificate at a peer's address is refused before anything is sent.
+  The first pinned route is `GET /machine/hello`, a machine saying who it is. rustls 0.23.48
+  deprecates the ring backend because ring has no post-quantum key exchange, so the exchange is
+  classical X25519.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
 - **Reachability [U].** The cockpit's mapping is published to loopback only: the rows the warden's
