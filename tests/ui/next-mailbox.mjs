@@ -11,13 +11,14 @@
 // Each was broken, the page rebuilt and the suite run; the check named went red:
 //
 // - palette.js without its `mailboxCommands()` line: "the palette opens the mailbox".
-// - `mailboxRows` sorting oldest first: "every message is listed newest first, ...".
-// - `mailboxRows` reading `fromYou` from `from` rather than `sender`: "... skein's own marked as
-//   yours and a box's as its unchecked claim".
+// - `mailboxRows` reversing the server's order: "every message is listed newest first, ...".
+// - `mailboxRows` reading who a message is from out of `from`, which a box writes, rather than the
+//   server's `sender`: "who each is from: skein's own marked as yours and a box's as its unchecked
+//   claim".
 // - mailbox.js without its poll: "a message a box posts while it is open appears without asking".
 // - `closeMailboxReader` not clearing the poll: "Escape closes it and it stops asking".
-// - `loadMailboxReader` drawing an empty list on a failed read: "a failed read is said, and what
-//   was shown stays".
+// - `loadMailboxReader` replacing what was shown on a failed read: "a failed read is said, and
+//   what was shown stays".
 //
 //   node tests/ui/next-mailbox.mjs
 import { chromium } from "playwright";
