@@ -16,14 +16,14 @@
 // build is the one place that sees every part together. It refuses both.
 //
 // **A deliberate override is listed, not marked.** A part may wrap another part's function on
-// purpose — `src/web/next/fleetset.js` replaces identities.js's `showSetting` with one that knows its
-// own page and calls the original for the rest. That is written as a top-level assignment to a name another part
-// declared, and it is allowed only when `OVERRIDES` below names the file and the name, with a
-// reason. The list rather than a comment beside the assignment, because the list is in the one file
-// a reviewer of the build reads, an override is a claim about two files and not one, and an entry
-// nothing matches any more is refused too — so the list cannot outlive the code it excuses. A
-// redeclaration of a `const`, `let` or `class` cannot be listed: the engine refuses it whatever
-// anyone meant.
+// purpose — as fleetset.js and keys.js once wrapped `showSetting` and `loadView` to add their own
+// Settings pages, before those pages became rows of one list (settings.js, SKEIN-1754). That is
+// written as a top-level assignment to a name another part declared, and it is allowed only when
+// `OVERRIDES` below names the file and the name, with a reason. The list rather than a comment
+// beside the assignment, because the list is in the one file a reviewer of the build reads, an
+// override is a claim about two files and not one, and an entry nothing matches any more is refused
+// too — so the list cannot outlive the code it excuses. A redeclaration of a `const`, `let` or
+// `class` cannot be listed: the engine refuses it whatever anyone meant.
 //
 // **What it reads, and how.** A tokenizer that knows comments, strings, template literals (with
 // their `${}` nesting) and regular-expression literals, so a `function x` inside any of them, or
@@ -37,29 +37,8 @@
 // enough not to need one.
 
 // Every deliberate override in the pages: [file, name, why]. The file is the one doing the
-// overriding — the later one — as a path from the repository root.
-export const OVERRIDES = [
-  [
-    "src/web/next/fleetset.js",
-    "showSetting",
-    "adds the Fleet settings page and calls identities.js's showSetting for every other page",
-  ],
-  [
-    "src/web/next/fleetset.js",
-    "loadView",
-    "brings a reload back to the Fleet settings page, then calls state.js's loadView",
-  ],
-  [
-    "src/web/next/keys.js",
-    "showSetting",
-    "adds the Keyboard shortcuts settings page and calls the showSetting before it for every other page",
-  ],
-  [
-    "src/web/next/keys.js",
-    "loadView",
-    "brings a reload back to the Keyboard shortcuts page, then calls the loadView before it",
-  ],
-];
+// overriding — the later one — as a path from the repository root. None today.
+export const OVERRIDES = [];
 
 const KEYWORDS_BEFORE_REGEX = new Set([
   "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do",
@@ -325,7 +304,7 @@ const LEXICAL = new Set(["const", "let", "class"]);
 // Declarations are compared in order, the later one being the one that wins. Assignments are
 // compared against a declaration anywhere in the page, before or after: the page's parts are one
 // script, so a `function` in a part included after the wrap is hoisted to the top of that script and
-// the wrap still replaces it — fleetset.js wraps identities.js's `showSetting` from above it.
+// the wrap still replaces it, from above.
 export function clashes(parts, overrides = OVERRIDES) {
   const problems = [];
   const first = new Map(); // name -> the first declaration of it: { file, kind, line }

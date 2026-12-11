@@ -55,23 +55,6 @@ let idsFormDrawn = "";
 let idsInstallTimer = 0;
 const IDS_INSTALL_EVERY = 4000;
 
-// Which of Settings' pages is on screen. `go("settings")` comes here.
-function showSetting(which) {
-  if (which) NX.setting = which;
-  const on = ["identities", "update", "tracking"].includes(NX.setting) ? NX.setting : "cost";
-  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
-    b.classList.toggle("on", b.dataset.setting === on);
-    if (b.dataset.setting === on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
-  }
-  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on;
-  if (NX.place !== "settings") return;
-  if (on === "cost") renderCost();
-  else if (on === "update") showUpdate();
-  else if (on === "tracking") showTracking();
-  else { drawIds(); loadIds(); }
-  saveView();
-}
-
 async function loadIds() {
   const ticket = ++idsTicket;
   try {
@@ -725,9 +708,5 @@ if (idsEl) {
     if (e.target.id !== "idstoken" && e.target.id !== "idsmore") return;
     e.preventDefault();
     if (IDS.form.kind === "replace") idsReplace(IDS.form.cred); else if (IDS.form.kind === "add") idsAdd();
-  });
-  document.querySelector(".setnav")?.addEventListener("click", e => {
-    const b = e.target.closest("[data-setting]");
-    if (b) showSetting(b.dataset.setting);
   });
 }

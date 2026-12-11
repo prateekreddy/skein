@@ -17,11 +17,8 @@
 // Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
 // (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
 //
-// **It places itself.** Its nav button and its page are added here rather than written into
-// shell.html, and `showSetting` and `loadView` are wrapped so "fleet" is a Settings page that a
-// reload comes back to: one include line is this page part's whole footprint in the shell. Every
-// part of the page is one classic script, so `showSetting` here is the binding `go` and the nav's
-// click handler call, and the wrap holds wherever this file's include line sits.
+// Its place in Settings is its row in `SETTING_PAGES` (settings.js), which makes its nav button and
+// its body and calls `drawFleetSet` and `loadFleetSet` when it is chosen.
 const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
@@ -31,47 +28,7 @@ const FS = {
   applying: false,
 };
 let fsTicket = 0;
-const fsEl = (() => {
-  const page = document.querySelector(".setpage");
-  const nav = page && page.querySelector(".setnav");
-  if (!page || !nav) return null;
-  const b = document.createElement("button");
-  b.type = "button"; b.className = "navi"; b.dataset.setting = "fleet";
-  b.innerHTML = `<span class="t">Fleet</span>`;
-  nav.insertBefore(b, nav.querySelector(".note"));
-  const body = document.createElement("div");
-  body.className = "setbody"; body.id = "fleetset"; body.hidden = true;
-  body.setAttribute("aria-label", "Fleet");
-  page.appendChild(body);
-  return body;
-})();
-
-const fsShowBase = showSetting;
-showSetting = function (which) {
-  if (which) NX.setting = which;
-  if (NX.setting !== "fleet") {
-    if (fsEl) fsEl.hidden = true;
-    return fsShowBase();
-  }
-  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
-    const on = b.dataset.setting === "fleet";
-    b.classList.toggle("on", on);
-    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
-  }
-  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el !== fsEl;
-  if (NX.place !== "settings") return;
-  drawFleetSet();
-  loadFleetSet();
-  saveView();
-};
-const fsLoadViewBase = loadView;
-loadView = function () {
-  fsLoadViewBase();
-  try {
-    const v = JSON.parse(localStorage.getItem(NX_SAVED) || "null");
-    if (v && v.setting === "fleet") NX.setting = "fleet";
-  } catch { /* a convenience */ }
-};
+const fsEl = document.getElementById("fleetset");
 
 async function loadFleetSet() {
   const ticket = ++fsTicket;

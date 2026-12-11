@@ -1,0 +1,63 @@
+// ---------- Settings' pages, declared once (SKEIN-1754) ----------
+//
+// Every page under Settings is one row here: its key (what `NX.setting` holds and a reload brings
+// back), its label in the nav, the id of its body, and how it draws once it is on screen. The nav's
+// buttons and the bodies are made from this list, `showSetting` dispatches on it, `loadView`
+// (state.js) brings back only a key it names, and the palette (palette.js) offers one Places row
+// per page. A new page is one row here and its part's include line in shell.html; nothing else
+// names it.
+//
+// `show` runs only while Settings is on screen, after the page's body is unhidden, so a page may
+// read its body's `hidden` to know it is the one showing. The functions it calls are declared by
+// the page's own part, later in the one script; they are looked up when `show` runs, not here.
+// `find` is what the palette calls the page where its nav label alone would read as something else
+// (Fleet is also a place), and `hint` replaces the palette's "Settings" beside it.
+//
+// This part's include line comes right after state.js's: the bodies have to exist before the parts
+// that look them up by id (cost.js, identities.js, update.js, fleetset.js, tracking.js, keys.js).
+const SETTING_PAGES = [
+  { key: "cost", label: "Cost", body: "cost", show: () => renderCost() },
+  { key: "identities", label: "GitHub identities", body: "identities", show: () => { drawIds(); loadIds(); } },
+  { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
+  { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
+  { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
+  { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },
+];
+const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
+
+// The nav's buttons and the pages' bodies, in the list's order; the first is the one shown until
+// another is chosen.
+(() => {
+  const page = document.querySelector(".setpage");
+  const nav = page && page.querySelector(".setnav");
+  if (!page || !nav) return;
+  SETTING_PAGES.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "navi"; b.dataset.setting = p.key;
+    b.innerHTML = `<span class="t">${esc(p.label)}</span>`;
+    nav.appendChild(b);
+    const body = document.createElement("div");
+    body.className = "setbody"; body.id = p.body; body.hidden = i > 0;
+    body.setAttribute("aria-label", p.label);
+    page.appendChild(body);
+  });
+  nav.addEventListener("click", e => {
+    const b = e.target.closest("[data-setting]");
+    if (b) showSetting(b.dataset.setting);
+  });
+})();
+
+// Which of Settings' pages is on screen. `go("settings")` comes here; a key the list does not
+// name shows its first page.
+function showSetting(which) {
+  if (which) NX.setting = which;
+  const on = settingPage(NX.setting) || SETTING_PAGES[0];
+  for (const b of document.querySelectorAll(".setnav [data-setting]")) {
+    b.classList.toggle("on", b.dataset.setting === on.key);
+    if (b.dataset.setting === on.key) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  for (const el of document.querySelectorAll(".setpage .setbody")) el.hidden = el.id !== on.body;
+  if (NX.place !== "settings") return;
+  on.show();
+  saveView();
+}
