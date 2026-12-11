@@ -5,7 +5,7 @@ import { railDot } from "../src/rail.mjs";
 import {
   BOX_PANES, BOX_SETTING_WHEN, boxEngineState, boxHeadState, boxPane, boxSettingRows, boxSettingWrite, fileKind,
   filesCrumbs, filesDir, filesJoin, filesPlaces, filesResolve, rulesCount,
-  boxCanStop, destroyArmed, destroyLoss, destroyNotice,
+  boxCanStop, destroyArmed, destroyLoss, destroyNotice, boxRestartPlan,
 } from "../src/boxview.mjs";
 
 const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -219,4 +219,43 @@ test("a delete that left something to do says so by the box's name, and a clean 
   for (const answer of [{ ok: true }, { ok: true, warning: "" }, { ok: true, warning: "  " }, { ok: true, warning: null }, { ok: true, warning: 3 }, null, undefined]) {
     assert.equal(destroyNotice("web-main", answer), "", JSON.stringify(answer));
   }
+});
+
+// SKEIN-1720: one Restart, and skein chooses (SKEIN-1326). The row's `cover` is the only thing that
+// picks the whole box; the agent-only restart asks only of a working box (SKEIN-1262).
+test("Restart picks the agent alone unless the box started under an older cover, and asks only when it costs", () => {
+  const idle = boxRestartPlan({ name: "a", state: "idle", agent: "codex", cover: "", stale: [] }, groupOf);
+  assert.equal(idle.whole, false);
+  assert.equal(idle.path, "restart-agent");
+  assert.deepEqual(idle.body, { runtime: "codex" });
+  assert.equal(idle.ask, false);
+  assert.equal(idle.can, true);
+  assert.equal(idle.question, "Restart Codex in a?");
+  const working = boxRestartPlan({ name: "a", state: "working", agent: "claude" }, groupOf);
+  assert.equal(working.ask, true);
+  assert.equal(working.path, "restart-agent");
+  assert.deepEqual(working.body, { runtime: "claude" });
+  assert.match(working.says, /Its conversation and the files it wrote stay/);
+  assert.deepEqual(boxRestartPlan({ name: "a", state: "idle" }, groupOf).body, { runtime: "claude" });
+  const older = boxRestartPlan({ name: "a", state: "idle", agent: "claude", cover: "older", stale: ["scope", "workshop"] }, groupOf);
+  assert.equal(older.whole, true);
+  assert.equal(older.path, "restart");
+  assert.equal(older.body, null);
+  assert.equal(older.ask, true);
+  assert.equal(older.button, "Restart box");
+  assert.equal(older.says, "This box started before its GitHub access was changed and before its skein developer box setting "
+    + "was changed, so restarting Claude alone won't pick them up. Restarting the box stops everything running in it "
+    + "(Claude, its shell and anything left running in the background) and starts it again. Its files and conversation stay.");
+  // A reason with no words, or none at all, reads as the last update rather than as nothing.
+  assert.match(boxRestartPlan({ name: "a", state: "idle", cover: "older", stale: ["new-thing"] }, groupOf).says,
+    /^This box started before the last update, so restarting the agent alone won't pick it up\./);
+  assert.match(boxRestartPlan({ name: "a", state: "idle", cover: "older" }, groupOf).title, /before the last update/);
+});
+
+test("a stopped box or a failed start has nothing to restart, and no box has no plan", () => {
+  assert.equal(boxRestartPlan({ name: "a", state: "stale" }, groupOf).can, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "unknown" }, groupOf).can, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "failed" }, groupOf).can, false);
+  assert.equal(boxRestartPlan({ name: "a", state: "waiting" }, groupOf).can, true);
+  assert.equal(boxRestartPlan(null, groupOf), null);
 });

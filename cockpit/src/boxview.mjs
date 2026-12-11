@@ -322,3 +322,75 @@ export function destroyNotice(name, answer) {
   const warning = answer && typeof answer.warning === "string" ? answer.warning.trim() : "";
   return warning ? `${name} is deleted, but ${warning}` : "";
 }
+
+// ---------- Restart (SKEIN-1720) ----------
+//
+// **One Restart, and skein chooses** (SKEIN-1326, the owner's call), as on the old page. Restarting
+// the agent alone leaves the box in the namespace it was born with (its mounts, its isolation, where
+// `~/shared` points), and those are built only when the whole box starts. So a box whose row reads
+// `cover: "older"` (started before a decision skein would now make differently; `stale` says which,
+// `fleet::why_cover_is_stale`'s keys) is restarted whole, through `POST /api/boxes/<name>/restart`,
+// which is `skein restart`'s own path. Every other box gets `POST …/restart-agent`, which leaves a
+// dev server somebody left running alone.
+//
+// Restart ends the agent's process mid-turn, so an agent-only restart asks first only when the box
+// is working: an idle one has no turn to interrupt, and a question in front of the cheap case
+// teaches people to click through the expensive one (SKEIN-1262). The whole-box one always asks,
+// because it stops everything in the box, and says why it is the one on offer.
+
+// What each `stale` key means to the person it happened to. A key with no words here reads as the
+// last update, which is what every one of them is in the end.
+export const BOX_RESTART_REASONS = {
+  launcher: "the last update",
+  scope: "its GitHub access was changed",
+  workshop: "its skein developer box setting was changed",
+  exposure: "its repository was added or removed",
+  telemetry: "the telemetry setting was changed",
+  "agent-cli": "a new agent CLI version was rolled out",
+  "rust-toolchain": "a new Rust toolchain was rolled out",
+};
+
+const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
+
+// What pressing Restart on `box` (an `/api/boxes` row) does, or null for no box. Each answer is
+//   can       whether there is anything running to restart (a stopped box or a failed start has
+//             none; starting one is not a restart);
+//   whole     the whole box (true) or the agent alone;
+//   ask       whether the page asks before sending;
+//   path      the route under `/api/boxes/<name>/`;  body   what it is sent (null for none);
+//   question, says, button   the confirmation's heading, what it costs, and the button that does it;
+//   title     the Restart button's tooltip;
+//   doing, done, failed      what the page says while it runs, after, and before a refusal's reason.
+export function boxRestartPlan(box, groupOf) {
+  if (!box || !box.name) return null;
+  const state = box.state || "";
+  const can = state !== "failed" && groupOf(state) !== "stale";
+  const name = box.name;
+  const label = boxAgentWord(box.agent);
+  if (box.cover === "older") {
+    const said = [...new Set((box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean))];
+    const reasons = said.length ? said : [BOX_RESTART_REASONS.launcher];
+    const before = reasons.join(" and before ");
+    return {
+      can, whole: true, ask: true, path: "restart", body: null,
+      question: `Restart ${name}?`,
+      says: `This box started before ${before}, so restarting ${label} alone won't pick `
+        + `${reasons.length > 1 ? "them" : "it"} up. Restarting the box stops everything running in it `
+        + `(${label}, its shell and anything left running in the background) and starts it again. `
+        + "Its files and conversation stay.",
+      button: "Restart box",
+      title: `Restart the whole box: it started before ${before}, so restarting ${label} alone would not pick that up`,
+      doing: `Restarting ${name}…`, done: `${name} restarted.`, failed: `${name} not restarted`,
+    };
+  }
+  return {
+    can, whole: false, ask: groupOf(state) === "working", path: "restart-agent", body: { runtime: box.agent || "claude" },
+    question: `Restart ${label} in ${name}?`,
+    says: "Restart cuts off what the agent is doing right now. Its conversation and the files it wrote "
+      + "stay, and it picks up where it left off.",
+    button: "Restart",
+    title: `Restart ${label}: it picks up its conversation where it left off`,
+    doing: `Restarting ${label} in ${name}…`, done: `${label === "the agent" ? "The agent" : label} restarted in ${name}.`,
+    failed: `${label === "the agent" ? "The agent" : label} not restarted in ${name}`,
+  };
+}
