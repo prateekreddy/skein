@@ -463,6 +463,16 @@ function tokenReachNote(c) {
     + `If you want ${one ? "that repo" : "those repos"} to have it, share it with ${one ? "it" : "them"} on purpose from ${one ? "its card" : "their cards"}. `
     + `skein looks again within 20 minutes`;
 }
+// Where a repo that lives only on this machine keeps its history, in place of the write token and
+// the review queue a repo on GitHub has here, and where its history was copied from when it was a
+// one-time copy (`Repo::copied_from`, which holds no user name or password).
+function repoLocalRow(r) {
+  const from = (r.copied_from || "").trim();
+  return `<div class="set-field" data-local><span class="set-title">Lives only on this machine</span>`
+    + `<span class="desc">its boxes clone from a master copy skein keeps and push to it. They get no GitHub token, and nothing leaves this machine</span>`
+    + (from ? `<span class="desc" data-copiedfrom>copied once from <code>${esc(from)}</code> when it was added; nothing is fetched from there again</span>` : "")
+    + `</div>`;
+}
 // A repo's write token, on the repo's own card — because "which token does *this* repo push with"
 // is a question about the repo, and answering it three panes away is how it went unfound.
 function repoTokenRow(r) {
@@ -703,9 +713,13 @@ function renderRepoList() {
       [conn ? conn.label : "", true, conn ? (conn.ready ? conn.gateway_url : `${conn.gateway_url || "no gateway"} — not usable yet`) : ""],
     ].filter(([label]) => label)
      .map(([label, own, tip]) => `<span class="rtag${own ? " own" : ""}" title="${esc(tip)}">${esc(label)}</span>`).join("");
+    // A repo that lives only on this machine (SKEIN-1674) has no source to show and no GitHub side:
+    // no write token to offer, no identity it would choose, and no review queue to poll.
+    const local = !!r.machine_only;
+    const where = local ? "only on this machine" : r.source;
     return `<div class="rcard${openRepos.has(r.id) ? " open" : ""}" data-card="${esc(r.id)}">`
       + `<button type="button" class="rhead" aria-expanded="${openRepos.has(r.id)}"><span class="rid">${esc(r.id)}</span>`
-      + `<span class="rsrc" title="${esc(r.source)}">${esc(r.source)}</span>${tags}<span class="rchev">›</span></button>`
+      + `<span class="rsrc" title="${esc(where)}">${esc(where)}</span>${tags}<span class="rchev">›</span></button>`
       + `<div class="rbody">`
       // Per repo (the owner, 2026-09-27): it was one fleet-wide field, honoured only by the repos
       // whose remote happened to have that branch.
@@ -718,10 +732,10 @@ function renderRepoList() {
             ? `which backlog this repo's boxes claim work from — set up under <b>Work tracking</b>${conn && !conn.ready ? `. <b>${esc(conn.label)}</b> isn't usable yet: it needs both a gateway URL and a token` : ""}`
             : "no connections configured yet — add one under <b>Work tracking</b> and it'll appear here",
           [["", "Not tracked"], ...conns.map(c => [c.id, c.ready ? c.label : `${c.label} (not usable yet)`])])
-      + repoSelect(r, "review_queue", "Review queue",
+      + (local ? repoLocalRow(r) : repoSelect(r, "review_queue", "Review queue",
           "list this repo's pull requests, and count the ones waiting on you. Turn it off for a repo whose PRs are none of your business — a fork, a scratch clone — and skein stops asking GitHub about it entirely",
           [["true", "On"], ["false", "Off"]])
-      + repoTokenRow(r)
+      + repoTokenRow(r))
       + repoKindsRow(r)
       + repoCacheRow(r)
       + `<div class="rfoot"><button type="button" class="kbtn ghost danger" data-remove="${esc(r.id)}" title="skein forgets this repo; the clone and store stay on disk">Unregister</button></div>`
@@ -1513,10 +1527,22 @@ function openAddRepo() {
   loadGitCreds().then(arRenderTokens).catch(() => {});
   arUpdateDerived();
   document.getElementById("ar-go").textContent = "Add →";
+  arStage = "add";
   arModal().classList.add("open");
   setTimeout(() => src.focus(), 0);
 }
 function closeAddRepo() { arModal().classList.remove("open"); }
+// What the Add button does now (SKEIN-1696): "add"; "busy" while an add is on its way, when a click
+// or Enter does nothing; "done" once an add finished with a note to read, when it closes the
+// dialog. One click handler reads this. The button used to be given `onclick = closeAddRepo` for
+// Done on top of its listener, so Done also sent the add again, and since nothing took it off, every
+// later Add in the page closed the dialog the moment it was pressed. Set back to "add" on open.
+let arStage = "add";
+// An add finished: with notes, they stay up to be read and the button becomes Done.
+function arFinished(notes, id) {
+  if (notes.length) { arSetMsg(notes.join(" · "), "warn"); document.getElementById("ar-go").textContent = "Done"; arStage = "done"; }
+  else { arStage = "add"; closeAddRepo(); toast(`added ${id}`); }
+}
 // Is the dialog adding a repo that lives only on this machine (SKEIN-1674)?
 function arLocal() { return document.getElementById("ar-where").value === "local"; }
 // Shows what one kind of repo takes and hides what it does not: a repo that lives only here has no
@@ -1595,6 +1621,8 @@ function arUpdateDerived() {
 // the "anyway" (SKEIN-812). Cleared when the dialog opens, so a new visit asks again.
 let arWarnedHost = "";
 function submitAddRepo() {
+  if (arStage === "done") { closeAddRepo(); return; }
+  if (arStage === "busy") return;
   if (arLocal()) { submitAddLocalRepo(); return; }
   const src = document.getElementById("ar-src").value.trim();
   if (!src) { arSetMsg("Paste the repo's git URL.", "err"); return; }
@@ -1614,6 +1642,7 @@ function submitAddRepo() {
   // Streaming git's own progress is the better answer and a bigger change; until then, say that it
   // is working, how long it has been, and that minutes are normal.
   go.textContent = "Adding…"; go.disabled = true; arSetMsg("");
+  arStage = "busy";
   const began = performance.now();
   const tick = setInterval(() => {
     const secs = Math.round((performance.now() - began) / 1000);
@@ -1652,13 +1681,8 @@ function submitAddRepo() {
       return arApplySettings(repo).then(problems => {
         loadRepos();
         if (share || token) loadGitCreds().catch(() => {});
-        const notes = [res.warning, res.token_note, ...problems].filter(Boolean);
-        if (notes.length) {         // e.g. SSH origin — keep the modal up so the note is readable
-          arSetMsg(notes.join(" · "), "warn");
-          go.textContent = "Done"; go.onclick = closeAddRepo;
-        } else {
-          closeAddRepo(); toast(`added ${repo.id}`);
-        }
+        // e.g. SSH origin — the modal stays up so the note is readable
+        arFinished([res.warning, res.token_note, ...problems].filter(Boolean), repo.id);
       });
     })
     .catch(e => {
@@ -1673,7 +1697,7 @@ function submitAddRepo() {
           : `Couldn't add it: ${e.message}`,
         "err",
       );
-      go.textContent = "Add →";
+      go.textContent = "Add →"; arStage = "add";
     });
 }
 // A repo that lives only on this machine: empty, or a one-time copy of the URL given (SKEIN-1674).
@@ -1687,6 +1711,7 @@ function submitAddLocalRepo() {
   if (target.problem) { arSetMsg(target.problem, "err"); return; }
   const go = document.getElementById("ar-go");
   go.textContent = from ? "Copying…" : "Adding…"; go.disabled = true; arSetMsg("");
+  arStage = "busy";
   if (from) arSetMsg("copying every branch and tag once — a large repo takes minutes. Leave this open.", "warn");
   fetch("/api/repos", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(addRepoLocalBody(target)) })
     .then(async r => { if (!r.ok) throw await refused(r); return r.json(); })
@@ -1695,12 +1720,10 @@ function submitAddLocalRepo() {
       const repo = Object.assign({}, res.repo || res, { slug: "" });
       return arApplySettings(repo).then(problems => {
         loadRepos();
-        const notes = [res.kept, ...problems].filter(Boolean);
-        if (notes.length) { arSetMsg(notes.join(" · "), "warn"); go.textContent = "Done"; go.onclick = closeAddRepo; }
-        else { closeAddRepo(); toast(`added ${repo.id}`); }
+        arFinished([res.kept, ...problems].filter(Boolean), repo.id);
       });
     })
-    .catch(e => { go.disabled = false; go.textContent = "Add →"; arSetMsg(`Couldn't add it: ${e.message}`, "err"); });
+    .catch(e => { go.disabled = false; go.textContent = "Add →"; arStage = "add"; arSetMsg(`Couldn't add it: ${e.message}`, "err"); });
 }
 // The repo-specific settings, applied to a repo that now exists. Resolves to a list of things that
 // did not take — never rejects, and never unmakes the repo. The clone is the expensive, irreversible

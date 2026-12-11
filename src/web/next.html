@@ -2476,6 +2476,9 @@ function renderRepo() {
     if (local) {
       html += `<div class="rpset" data-row="machine_only"><div class="rpsk"><span class="rpsl">Lives</span><span class="mono">only on this machine</span></div>`
         + `<span class="rpwhen" id="rplocalsays">Its boxes clone from a master copy skein keeps and push to it. They get no GitHub token, and nothing leaves this machine.</span></div>`;
+      // A one-time copy says where it came from (`Repo::copied_from`): nothing in the master copy does.
+      if (rec.copied_from) html += `<div class="rpset" data-row="copied_from"><div class="rpsk"><span class="rpsl">Copied from</span><span class="mono" id="rpcopiedfrom">${esc(rec.copied_from)}</span></div>`
+        + `<span class="rpwhen">Once, when it was added. Nothing is fetched from there again.</span></div>`;
     } else {
       html += repoSettingRow("identity", "GitHub identity", `<span class="mono">${esc(rec.identity || "none")}</span>`,
         `<span class="rphint dim">Chosen by the token you give it, on its card in <a href="/">the current cockpit</a>.</span>`);

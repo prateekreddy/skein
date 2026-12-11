@@ -182,10 +182,14 @@ await page.route("**/api/github/repos*", route => {
 const createPosts = [];
 const addPosts = [];
 let refuseAdd = 0;
+// Where notes says it was copied from, laid over the server's record of it once set: the server's
+// own recording of it is `repos::local`'s test and addlocal.mjs's.
+let notesCopiedFrom = "";
 await page.route("**/api/repos", async route => {
   const req = route.request();
   if (req.method() !== "POST") {
     const real = await (await route.fetch()).json();
+    if (notesCopiedFrom && Array.isArray(real)) for (const r of real) if (r.id === "notes") r.copied_from = notesCopiedFrom;
     return route.fulfill(json(real));
   }
   const body = JSON.parse(req.postData() || "null");
@@ -516,11 +520,18 @@ await check("its page says it lives only on this machine, asks for no identity, 
   if ((await text("#rpsub")).includes("identity")) throw new Error(`it speaks of an identity: ${await text("#rpsub")}`);
   if (await page.locator('#repopage [data-row="identity"]').count()) throw new Error("it has a GitHub identity row");
   if (await page.locator("#repopage .phead a").count()) throw new Error("it offers Open on GitHub");
+  // Started empty, it names no copy; a one-time copy names where it came from (SKEIN-1674).
+  if (await page.locator('#repopage [data-row="copied_from"]').count()) throw new Error("an empty start names a copy");
   await page.locator("#rprm").click();
   if (!(await until(() => visible("#rprmbox .rpcard")))) throw new Error("no Remove dialog");
   if (!(await text("#rprmsays")).endsWith("Its master copy, with everything its boxes pushed, stays on this machine.")) throw new Error(`Remove says ${JSON.stringify(await text("#rprmsays"))}`);
   await page.keyboard.press("Escape");
   if (await visible("#rprmbox .rpcard")) throw new Error("Escape did not close it");
+  notesCopiedFrom = "https://git.example.test/upstream";
+  await page.locator('#railbody .rrepo[data-repo="notes"] .rn').click();
+  if (!(await until(async () => (await page.locator("#rpcopiedfrom").count()) > 0))) throw new Error("a one-time copy's page does not say where it came from");
+  if (await text("#rpcopiedfrom") !== notesCopiedFrom) throw new Error(`it says it was copied from ${await text("#rpcopiedfrom")}`);
+  notesCopiedFrom = "";
 });
 
 await check("the page raised no errors", () => {
