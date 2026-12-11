@@ -17,7 +17,7 @@
 // Not here: setting up a GitHub App (its id and key), which is done on the current cockpit's
 // Settings until SKEIN-1683, and adding a token, which is the identities page's.
 const FR = {
-  machine: null, health: null, grants: null, listing: null, asked: false, error: "",
+  health: null, grants: null, listing: null, asked: false, error: "",
   skipped: false, said: {}, busy: "", timer: 0, ticket: 0, opened: false, login: null, drawn: "",
 };
 const frEl = document.getElementById("setup");
@@ -26,7 +26,8 @@ try { FR.skipped = localStorage.getItem(FR_SKIP) === "1"; } catch { /* a conveni
 
 function frWalk() {
   return firstRunSteps({
-    machine: FR.machine, health: FR.health, grants: FR.grants, listing: FR.listing, skipped: FR.skipped,
+    // The name is NX.machine, which Fleet's rename sets too, so the walk never shows an older one.
+    machine: NX.machine, health: FR.health, grants: FR.grants, listing: FR.listing, skipped: FR.skipped,
     repos: NX.repos.map(id => ({ id, archived: NX.archived.includes(id) })),
     boxes: NX.boxes,
   });
@@ -40,9 +41,8 @@ function openFirstRun() {
 async function loadFirstRun() {
   const ticket = ++FR.ticket;
   try {
-    const [machine, health, grants] = await Promise.all([loadMachineName(), readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
+    const [, health, grants] = await Promise.all([loadMachineName(), readJson("/api/health"), readJson("/api/fleet/git-grants"), loadRepos()]);
     if (ticket !== FR.ticket) return;
-    FR.machine = machine || FR.machine;
     FR.health = health || FR.health;
     FR.grants = grants || FR.grants;
     FR.error = grants ? "" : "skein did not answer about your GitHub identities.";
