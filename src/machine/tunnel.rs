@@ -547,7 +547,7 @@ mod tests {
             .arg(format!("exec {}", prompt.command))
             .status()
             .unwrap();
-        let mut ended = |c: &mut std::process::Child| {
+        let ended = |c: &mut std::process::Child| {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 if c.try_wait().unwrap().is_some() {

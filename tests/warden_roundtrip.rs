@@ -513,15 +513,18 @@ fn a_forgotten_tunnel_ends_its_ssh_and_a_killed_wardens_ssh_is_ended_by_the_next
                    keyboard: &mut Box<dyn Write + Send>,
                    verb: &str| {
         let op = skein::warden_client::operation_id(verb, &sandbox, &route.argv());
-        let from = seen.len();
+        // A screen of its own: `wait_for` looks at the whole of what it is given, and the
+        // transcript so far already holds the last approval's words.
+        let mut fresh = String::new();
+        let asked = wait_for(screen, &mut fresh, "Type the operation id") && fresh.contains(&op);
+        seen.push_str(&fresh);
         assert!(
-            wait_for(screen, seen, "Type the operation id") && seen[from..].contains(&op),
-            "no approval for {verb} was put to the terminal:\n{}",
-            &seen[from..]
+            asked,
+            "no approval for {verb} was put to the terminal:\n{fresh}"
         );
         writeln!(keyboard, "{op}").unwrap();
         keyboard.flush().unwrap();
-        seen[from..].to_string()
+        fresh
     };
     let last_pid = || -> u32 {
         std::fs::read_to_string(&pids)
