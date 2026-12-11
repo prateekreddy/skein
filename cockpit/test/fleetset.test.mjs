@@ -2,8 +2,35 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetLimitsApplied,
-  fleetSetRows, fleetSetSaid, fleetSetWrite,
+  fleetMachineSub, fleetSaveRefused, fleetSetRows, fleetSetSaid, fleetSetWrite,
 } from "../src/fleetset.mjs";
+
+test("this machine's two switches read as a fresh install has them, and each saves alone", () => {
+  // Fails if Holds repos and boxes reads as off when the server leaves it out (it is on for a
+  // fresh install), Takes jobs as on, either is missing from the page, or a save sends more than
+  // its own key.
+  const rows = fleetSetRows({});
+  const by = k => rows.find(r => r.key === k);
+  assert.equal(by("holds_repos").value, true);
+  assert.equal(by("takes_jobs").value, false);
+  assert.equal(by("holds_repos").label, "Holds repos and boxes");
+  assert.equal(by("takes_jobs").label, "Takes jobs from other machines");
+  assert.equal(fleetSetRows({ holds_repos: false }).find(r => r.key === "holds_repos").value, false);
+  assert.equal(fleetSetRows({ takes_jobs: true }).find(r => r.key === "takes_jobs").value, true);
+  assert.deepEqual(fleetSetWrite("holds_repos", false), { body: { holds_repos: false } });
+  assert.deepEqual(fleetSetWrite("takes_jobs", true), { body: { takes_jobs: true } });
+});
+
+test("Holds off refused over held repos says the server's sentence and hands back the repos", () => {
+  // Fails if the 409's JSON is shown raw, its repos are dropped, or another refusal is read as
+  // naming repos.
+  const body = JSON.stringify({ error: "mini-01 holds web, so it cannot be set to hold no repos.", repos: ["web"] });
+  assert.deepEqual(fleetSaveRefused(409, body), { said: "Not saved: mini-01 holds web, so it cannot be set to hold no repos.", repos: ["web"] });
+  assert.deepEqual(fleetSaveRefused(400, "too small"), { said: "Not saved: too small", repos: [] });
+  assert.deepEqual(fleetSaveRefused(409, "not json"), { said: "Not saved: not json", repos: [] });
+  assert.equal(fleetMachineSub({ machine: "mini-01" }), "mini-01. Other machines are listed here once they are paired.");
+  assert.equal(fleetMachineSub(null), "");
+});
 
 test("the page holds the settings the owner kept, and none of the ones dropped", () => {
   // Fails if a kept setting is left off (Q3) or a dropped one comes back: AI enrichment (Q4), and
