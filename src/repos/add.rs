@@ -2,14 +2,14 @@
 
 use super::*;
 
-/// Add a repo to skein: mirror its remote, provision its shared store and skein's kit, seed gh
-/// auth, and record it in `repos.json`. Returns the stored `Repo`. This is the whole
-/// `skein add <git-url>` flow; the box launch then needs nothing from the repo.
-
 /// Every visiting repo's id starts with this: the repo skein records for a visiting box, which runs
 /// another machine's job here. The job queue ranks such a repo's jobs after this machine's own
 /// (`jobs::VISITING`), so no repo the person adds may take it.
 pub const VISITING_PREFIX: &str = "visiting-";
+
+/// Add a repo to skein: mirror its remote, provision its shared store and skein's kit, seed gh
+/// auth, and record it in `repos.json`. Returns the stored `Repo`. This is the whole
+/// `skein add <git-url>` flow; the box launch then needs nothing from the repo.
 pub fn add_repo(source: &str, id: Option<&str>) -> Result<Repo, String> {
     add_repo_with_token(source, id, AddToken::None)
 }
