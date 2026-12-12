@@ -253,9 +253,13 @@ pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
     let gone = tokio::task::spawn_blocking(move || -> Result<Option<serde_json::Value>, String> {
         if let Some(forgot) = skein::machine::pair::forget(&home, &fleet_id)? {
             skein::machine::look::drop_heard(&forgot.peer.fleet_id);
-            return Ok(Some(
-                serde_json::json!({ "forgotten": forgot.peer, "told": forgot.told }),
-            ));
+            // Its visiting boxes go with it (SKEIN-1742): what could not be removed is said.
+            let kept = skein::remotejob::forget_visiting(&home, &fleet_id);
+            return Ok(Some(serde_json::json!({
+                "forgotten": forgot.peer,
+                "told": forgot.told,
+                "visiting_kept": kept,
+            })));
         }
         Ok(skein::machine::pair::dismiss(&home, &fleet_id)?
             .map(|note| serde_json::json!({ "dismissed": note })))
@@ -420,6 +424,19 @@ fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
     Router::new()
         .route(skein::machine::pair::HELLO_PATH, post(machine_hello))
         .route(skein::machine::pair::FORGET_PATH, post(machine_forget))
+        // A job from a paired machine (SKEIN-1743): its list, then the job and its files, which
+        // may be any size, unpacked as they arrive.
+        .route(
+            skein::remotejob::OFFER_PATH,
+            post(super::remotejob::machine_jobs_offer).layer(axum::extract::DefaultBodyLimit::max(
+                skein::remotejob::MAX_HEADER_BYTES as usize,
+            )),
+        )
+        .route(
+            skein::remotejob::SEND_PATH,
+            post(super::remotejob::machine_jobs_send)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route_layer(axum::middleware::from_fn(pinned))
         .route(skein::machine::pair::PAIR_PATH, post(machine_pair))
         .layer(axum::Extension(Caller(seen)))

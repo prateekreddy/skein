@@ -783,19 +783,40 @@ mod tests {
             [
                 "ANTHROPIC_API_KEY",
                 "GH_TOKEN",
+                // SKEIN-1742: a visiting box holds none of the credential proxy's keys and modes,
+                // no MCP gateway and no SSH agent, so a crossing into one carries none either.
+                "GOOGLE_API_KEY",
+                "MCP_GATEWAY_URL",
+                "MCP_SENTINEL_TOKEN_NAME",
+                "MISTRAL_API_KEY",
+                "NEBIUS_API_KEY",
+                "OPENAI_API_KEY",
+                "OPENROUTER_API_KEY",
+                "SBX_CRED_ANTHROPIC_MODE",
+                "SBX_CRED_GOOGLE_MODE",
+                "SBX_CRED_MISTRAL_MODE",
+                "SBX_CRED_NEBIUS_MODE",
+                "SBX_CRED_OPENAI_MODE",
+                "SBX_CRED_OPENROUTER_MODE",
+                "SBX_CRED_XAI_MODE",
                 // SKEIN-1373: the repo's kinds, consumed by the launcher and held by no box.
                 "SKEIN_BOX_KINDS",
                 "SKEIN_BOX_STORE",
                 // SKEIN-1225: the telemetry switch, consumed by the launcher and held by no box.
                 "SKEIN_BOX_TELEMETRY",
+                // SKEIN-1742: a visiting box's tools area and its switch, consumed by the launcher.
+                "SKEIN_BOX_TOOLS",
                 // SKEIN-1372: the versions to bind, and the tests' npm prefix, both consumed by
                 // the launcher and held by no box.
                 "SKEIN_BOX_VERSIONS",
+                "SKEIN_BOX_VISITING",
                 "SKEIN_FLEET_LIMITS",
                 "SKEIN_FLEET_MOUNTS",
                 "SKEIN_MODEL_SCRATCH",
                 "SKEIN_NPM_PREFIX",
                 "SSH_AUTH_SOCK",
+                "SSH_AUTH_SOCK_GATEWAY",
+                "XAI_API_KEY",
             ],
             "the names a crossing takes from the box's session are not the inherited names \
              src/box-session.sh unsets"

@@ -1,0 +1,136 @@
+//! Starting a visiting box (SKEIN-1742): the box another machine's heavy job runs in, and nothing a
+//! box of a person's repo is given beyond its namespace, its cgroup and its own tools area.
+//!
+//! [`crate::repos::visiting`] says what one is and whose. This is the start, and it is
+//! [`start_box`]'s with every step that hands a box something left out: no clone (its files arrive
+//! from the sending machine, `crate::jobs::remote`), no store probe (it has none), no token
+//! (`gitgate::refresh_tokens` is not called, and its repo has no identity besides), no standing
+//! rules, no launch spec, no provisioning (the kit installs the agent's hooks and links the store),
+//! and no git identity. What is left is the launcher, which reads `SKEIN_BOX_VISITING` from
+//! [`session_script`], and the placement record, with [`crate::place::Purpose::Visiting`].
+//!
+//! **No agent.** The launcher starts the one session every box has, `skein-shell`, running a login
+//! shell, and nothing here asks for an agent's. A job runs in a window of that session
+//! ([`open_window`]).
+
+use super::*;
+
+/// Bring the visiting box `v` up, or leave it as it is when its session is already alive: it is
+/// kept between jobs so its build output stays warm.
+pub fn start_visiting_box(v: &crate::repos::visiting::Visiting) -> Result<(), String> {
+    let name = v.box_name.as_str();
+    if !valid_name(name) || crate::repos::visiting::for_box(name).as_ref() != Some(v) {
+        return Err(format!("{name} is not a visiting box skein made"));
+    }
+    crate::fence::ensure_owner(&skein_home(), false)?;
+    refuse_a_repurpose(name, crate::place::Purpose::Visiting)?;
+    let sandbox = fleet_sandbox();
+    ensure_fleet(&sandbox)?;
+    let fleet = own_sandbox(&sandbox);
+    let (_, has_session) = box_progress(&fleet, name)?;
+    if has_session && place_of(name).is_some() {
+        return Ok(());
+    }
+    let (launched, (ns_pid, generation, ns_start)) = if has_session {
+        (None, adopt_anchor(&sandbox, name)?)
+    } else {
+        let out = fleet.exec(
+            &session_script(name, "skein-shell", "exec bash -l"),
+            Duration::from_secs(120),
+        )?;
+        say_what_the_launcher_said(&out);
+        let pid = anchor_from_launch(&out)?;
+        let (generation, start) = stamp_anchor(&sandbox, name, pid)?;
+        (Some(out), (pid, generation, start))
+    };
+    record_place(
+        name,
+        &PlaceRecord {
+            sandbox: sandbox.clone(),
+            ns_pid,
+            home: sandbox_home(&fleet)?,
+            tree: format!("{}/tree", box_root(name)),
+            sock: box_sock(name),
+            generation,
+            ns_start,
+            launcher: launched
+                .as_deref()
+                .map(launcher_from_launch)
+                .unwrap_or_default(),
+            ceiling: launched
+                .as_deref()
+                .map(limits_from_launch)
+                .unwrap_or_default(),
+            scoped: launched.as_deref().and_then(scope_from_launch),
+            exposure: launched.as_deref().and_then(exposure_from_launch),
+            telemetry: launched.as_deref().and_then(telemetry_from_launch),
+            versions: launched
+                .as_deref()
+                .and_then(super::versions::versions_from_launch),
+            purpose: crate::place::Purpose::Visiting,
+        },
+    )
+}
+
+/// The argv that opens a new window in box `name`'s own session, running `command` in `cwd`.
+///
+/// **Through the box's tmux server, never a crossing.** The window's process is forked by that
+/// server, which is in the box's namespaces *and* its cgroup, and a process cannot leave its
+/// parent's cgroup by forking; a crossing (`place::argv`'s `nsenter`) enters the namespaces and not
+/// the cgroup (`src/jobs.rs`). The queue's whole accounting rests on the wrapper being in the box's
+/// cgroup, so this is the one way a job may be started in a box from outside it.
+/// `tests/fleet_launch/visiting.rs` reads the window's cgroup to prove it.
+///
+/// `-d` so nobody's view moves; `-P -F '#{window_id}'` so the caller learns which window it was;
+/// the name is the sending job's id, so a person attached to the box sees whose job it is.
+pub fn open_window_argv(sock: &str, window: &str, cwd: &str, command: &[String]) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        "tmux",
+        "-S",
+        sock,
+        "new-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{window_id}",
+        "-t",
+        "skein-shell:",
+        "-n",
+        window,
+        "-c",
+        cwd,
+        "--",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    argv.extend(command.iter().cloned());
+    argv
+}
+
+/// Open a window in box `name`'s session running `command` ([`open_window_argv`]), and answer the
+/// window's id.
+pub fn open_window(
+    name: &str,
+    window: &str,
+    cwd: &str,
+    command: &[String],
+) -> Result<String, String> {
+    let place = place_of(name).ok_or_else(|| format!("box {name} is not placed"))?;
+    if place.tmux_sock().is_empty() {
+        return Err(format!("box {name} has no session socket of its own"));
+    }
+    let argv = open_window_argv(place.tmux_sock(), window, cwd, command);
+    let out = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("running tmux for {name}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{name}'s session would not open a window: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}

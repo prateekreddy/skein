@@ -56,6 +56,7 @@ pub mod place;
 pub mod probes;
 pub mod queue;
 pub mod registry;
+pub mod remotejob;
 pub mod repos;
 pub mod resource_signal;
 pub mod runtime;

@@ -102,7 +102,7 @@ Pairing leaves each machine with a record per peer: its fleet id (the identity `
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs:47`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:679`). The peer pairs again.
+carries the warden's pairing secret (`src/volume.rs:680`). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
@@ -223,11 +223,11 @@ connection leaves it by finishing its handshake with a certificate a peer paired
    queue rests on today (`src/jobs.rs:22`): a crossing enters a box's namespaces and not its
    cgroup. The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1050`) changes but one rule: visiting jobs rank after the machine's own
+   scheduler (`src/jobs.rs:1080`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write
-   (`src/jobs.rs:154`), and the wrapper prints it and exits with the status. A job stopped from
+   (`src/jobs.rs:155`), and the wrapper prints it and exits with the status. A job stopped from
    either cockpit exits 137, as a local stop does (`src/plugin/bin/skein-job:94`).
 
 **The visiting box** is a box with no agent, no store, no tokens and no `~/shared`. Its repo is

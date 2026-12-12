@@ -196,6 +196,8 @@ pub fn add_repo_with_token(
         // This add is of a remote. A repo with none is added by `add_machine_only_repo`.
         machine_only: false,
         copied_from: String::new(),
+        // Off until the owner says its jobs may run on other machines (SKEIN-1743).
+        jobs_may_leave: false,
         tracker_gateway: String::new(),
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does

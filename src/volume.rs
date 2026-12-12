@@ -26,6 +26,7 @@ use std::process::Command;
 use std::time::Duration;
 
 mod bundle;
+pub mod jobfiles;
 mod plan;
 mod receive;
 mod repo;
