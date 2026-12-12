@@ -106,7 +106,7 @@ const NODE_SUITES: [&str; 11] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 31] = [
+const BROWSER_SUITES: [&str; 32] = [
     // Adding a private repository from /next's add dialog with the token an identity holds, reused
     // by id after GitHub's push check and cloned through it from a private host; the identities
     // page asking GitHub before it stores a token; and no response, page or log carrying a token
