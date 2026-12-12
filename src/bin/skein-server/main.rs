@@ -503,7 +503,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // What the fleet has spent. Beside the health report rather than under `/api/boxes`
         // because it is one reading of the whole fleet, not a per-box one (SKEIN-835).
         .route("/api/usage", get(api_usage))
-        .route("/api/runtimes", get(api_runtimes))
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
         .route("/api/repos/:id/archive", post(api_archive_repo))
@@ -544,10 +543,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         )
         .route("/api/repos/:id/box-name", get(api_suggest_box_name))
         .route(
-            "/api/repos/:id/cache",
-            get(api_repo_cache).post(api_repo_cache_clean),
-        )
-        .route(
             "/api/repos/:id/ci-builds",
             get(api_repo_ci_builds).post(api_set_repo_ci_builds),
         )
@@ -562,7 +557,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/plan", get(api_fleet_plan))
         .route("/api/fleet/create", post(api_fleet_create))
         .route("/api/fleet/resize", post(api_fleet_resize))
-        .route("/api/fleet/save", post(api_fleet_save))
         .route("/api/fleet/limits", post(api_fleet_limits))
         .route("/api/fleet/resources", get(api_fleet_resources))
         .route("/api/fleet/load", get(api_fleet_load))
@@ -571,10 +565,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // The fleet's heavy jobs, and the owner's stop of one (SKEIN-1422).
         .route("/api/fleet/jobs", get(api_fleet_jobs))
         .route("/api/fleet/jobs/:name/:id/stop", post(api_fleet_job_stop))
-        // What else is on this machine — a question about the MACHINE, asked by a person. Not
-        // "foreign boxes": `docs/parity.md` §7 removes that, and what survives is somebody running
-        // more than one fleet needing to see them.
-        .route("/api/machine/sandboxes", get(api_machine_sandboxes))
         // This machine's name and its two switches, Holds repos and boxes and Takes jobs from
         // other machines (SKEIN-1739): what a paired machine will be answered with.
         .route("/api/machine/status", get(api_machine_status))
@@ -598,7 +588,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/substrate", get(api_substrate))
         .route("/api/fleet/substrate/:id", post(api_substrate_decide))
         .route("/api/fleet/browsers", get(api_browsers))
-        .route("/api/fleet/browsers/clean", post(api_browsers_clean))
         .route("/api/fleet/versions", get(api_versions))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
@@ -625,8 +614,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/identities/:id/app", post(api_identity_app))
         // A GitHub App set up from its id and private key, checked with GitHub first (SKEIN-1683).
         .route("/api/fleet/github-app", post(api_github_app_setup))
-        .route("/api/fleet/repo-token", post(api_git_credential_alone))
-        .route("/api/fleet/repo-share", post(api_git_join_share))
         .route("/api/fleet/git-read-token", post(api_git_read_token))
         .route(
             "/api/fleet/git-credentials/:id",
@@ -650,24 +637,18 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/disk-asks", get(api_disk_asks))
         .route("/api/boxes/:name/settings", get(api_box_settings))
         .route("/api/boxes/:name/sync", post(api_sync_provision))
-        .route("/api/boxes/:name/sync/refresh", post(api_sync_refresh))
-        .route("/api/boxes/:name/diff", get(api_diff))
         .route("/api/boxes/:name/unpushed", get(api_unpushed))
         .route("/api/boxes/:name/bundle", post(api_bundle))
-        .route("/api/boxes/:name/session", get(api_session))
-        .route("/api/mailbox", get(api_mailbox).post(api_mailbox_send))
+        .route("/api/mailbox", get(api_mailbox))
         .route("/api/boxes/:name/transcript", get(api_transcript))
         .route(
             "/api/boxes/:name/transcript/search",
             get(api_transcript_search),
         )
-        .route("/api/boxes/:name/resume", post(api_resume))
         .route("/api/boxes/:name/restart-agent", post(api_restart_agent))
         .route("/api/boxes/:name/restart", post(api_restart_box))
-        .route("/api/boxes/:name/narrate", get(api_narrate))
         .route("/api/boxes/:name/stop", post(api_stop))
         .route("/api/boxes/:name/destroy", post(api_destroy))
-        .route("/api/boxes/:name/clean", get(api_cleanable).post(api_clean))
         .route(
             "/api/boxes/:name/upload",
             // Attachments (screenshots, PDFs, videos, whole folders) dwarf axum's 2 MB default body
@@ -692,9 +673,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/acts/:id/stream", get(act_stream))
         // Everything waiting on you, boxes and pull requests in one ordering.
         .route("/api/queue", get(api_queue))
-        // What happened while you were out, and the acknowledgement that ends it.
-        .route("/api/away", get(api_away))
-        .route("/api/away/seen", post(api_seen))
         .route("/api/events", get(api_events))
         // Settings -> Update (SKEIN-1037); `restart` POSTs SKEIN-1029's press, GETs the holder.
         .route("/api/update", get(api_update))
@@ -1809,86 +1787,6 @@ mod cockpit_routes {
                 "/api/login/:runtime/terminal",
                 "GET",
                 "a WebSocket upgrade — `src/web/next/login.js` opens it, no fetch is involved",
-            ),
-            (
-                "/api/away",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 17)",
-            ),
-            (
-                "/api/away/seen",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 17)",
-            ),
-            (
-                "/api/boxes/:name/session",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 19)",
-            ),
-            (
-                "/api/boxes/:name/narrate",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 19)",
-            ),
-            (
-                "/api/boxes/:name/diff",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 19)",
-            ),
-            (
-                "/api/boxes/:name/sync/refresh",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 20)",
-            ),
-            (
-                "/api/machine/sandboxes",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 21)",
-            ),
-            (
-                "/api/mailbox",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 22)",
-            ),
-            (
-                "/api/runtimes",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: the new box dialog's agent choice)",
-            ),
-            (
-                "/api/fleet/save",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: save, Q5)",
-            ),
-            (
-                "/api/boxes/:name/clean",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: clean, Q6)",
-            ),
-            (
-                "/api/repos/:id/cache",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: the old download cache, Q6)",
-            ),
-            (
-                "/api/repos/:id/cache",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: the old download cache, Q6)",
-            ),
-            (
-                "/api/fleet/browsers/clean",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: browsers, Q6)",
-            ),
-            (
-                "/api/fleet/repo-token",
-                "POST",
-                "cut with the old page, SKEIN-1795: `src/web/next/identities.js` stores a repo's token through `/api/fleet/git-credentials`",
-            ),
-            (
-                "/api/fleet/repo-share",
-                "POST",
-                "cut with the old page, SKEIN-1795, with `repo-token`",
             ),
         ];
 

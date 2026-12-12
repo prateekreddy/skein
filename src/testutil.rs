@@ -168,18 +168,6 @@ impl Drop for EnvGuard {
 pub(crate) struct EnvPins(Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>);
 
 /// Start pinning environment variables. See [`EnvPins`].
-/// Switch settings on the way a person does: in `$SKEIN_HOME/config.json`, through the same merge
-/// the Settings route uses. An environment variable can only hold a switch OFF
-/// (`config::env_holds_off`), so a test that needs `ai_enrichment` on says so
-/// here. `$SKEIN_HOME` must already be this test's own directory; `skein_home` refuses otherwise.
-pub(crate) fn switch_on(set: impl FnOnce(&mut crate::config::Config)) {
-    crate::config::update_config(|c| {
-        set(c);
-        Ok(())
-    })
-    .expect("write this test's config.json");
-}
-
 pub(crate) fn env_pins() -> EnvPins {
     EnvPins(Vec::new())
 }
@@ -494,40 +482,6 @@ pub(crate) fn sb(status: &str, last_seen: &str) -> Sandbox {
         last_seen: last_seen.into(),
         status: status.into(),
     }
-}
-
-/// A fake `claude` that answers the narration prompt skein's AI path sends it, so the enrichment
-/// can be tested without spending a token or needing a login.
-///
-/// **It reads the prompt from stdin, and no longer from the last argument** (SKEIN-684). That is
-/// where `ai::tried` puts it — a pipe has no `MAX_ARG_STRLEN` and does not show up in
-/// `/proc/<pid>/cmdline` — so a stub that still walked argv would be answering `?` to a prompt it
-/// had been handed in full. Deliberately with no argv fallback: the fixture matches the mechanism,
-/// and a prompt put back on argv makes these tests fail too rather than silently still passing.
-#[cfg(unix)]
-pub(crate) fn write_claude_stub(dir: &std::path::Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let p = dir.join("claude-stub.sh");
-    fs::write(
-        &p,
-        "#!/bin/sh\nasked=$(cat)\ncase \"$asked\" in\n  *Summarise*) echo 'It wired up the parser.' ;;\n  *) echo '?' ;;\nesac\n",
-    )
-    .unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-    p
-}
-
-/// The session signal a box writes at turn end, as a store file.
-#[cfg(unix)]
-pub(crate) fn write_session(dir: &std::path::Path, name: &str, last_message: &str) {
-    fs::create_dir_all(dir.join("sessions")).unwrap();
-    let body =
-        serde_json::json!({"ts":"2026-06-29T00:00:00Z","kind":"stop","lastMessage":last_message});
-    fs::write(
-        dir.join("sessions").join(format!("{name}.json")),
-        body.to_string(),
-    )
-    .unwrap();
 }
 
 /// Give `name` a placement record, which is what makes it a box skein can address.

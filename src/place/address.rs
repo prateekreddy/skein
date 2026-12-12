@@ -107,15 +107,6 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    /// Is this a box skein started and drives, rather than one a person made?
-    ///
-    /// Written as "not Manual" so a variant added later is managed by default. The mistake to make
-    /// here would be listing the managed variants: a new purpose forgotten in that list is a box
-    /// skein drives that the board files among the ones a person is responsible for.
-    pub fn managed(self) -> bool {
-        !matches!(self, Purpose::Manual)
-    }
-
     /// The word for this purpose in a sentence a person reads.
     ///
     /// Separate from the serde name on purpose, though they agree today: what lands on disk is a

@@ -57,7 +57,7 @@ bound read-only as a box binds it, and a stand-in `resources.json` asking for a 
   says so once on stderr, never on stdout. `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` did not turn it
   back on in 2.1.314. On 2.1.272 the default was off and that variable did turn it on, for `-p`.
 - *Headless.* So skein's headless start sets `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` on both halves of
-  its `claude --print` (`headless_resume` in `src/runtime.rs`), where a build that asks for it gets
+  its `claude --print` (the runtime's headless resume, since cut with per-box resume, SKEIN-1735), where a build that asks for it gets
   it. On 2.1.314 `claude -p /skein` answers with or without it.
 - *Read-only.* A session started from a folder it watches lays the build's types into
   `.claude-plugin/types/`. In a box that folder is read-only, the write fails with a debug line, and

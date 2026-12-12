@@ -479,7 +479,7 @@ fn publish_sync_gateway(store: &Path) -> Result<(), String> {
 /// skein's 24 turn-state hooks, as (event, command, optional matcher), before [`wire`] wraps each
 /// command. **They load from skein's plugin, not from the store's `settings.json`** (SKEIN-1062,
 /// box-plugin §2.1): [`turn_state_hooks`] is the plugin's `hooks/hooks.json`, and every box's argv
-/// names a plugin that carries them whatever the fleet's switch says ([`crate::runtime::for_box`]).
+/// names a plugin that carries them whatever the fleet's switch says ([`crate::runtime::box_plugin`]).
 /// The store's `settings.json` is writable by every box of the repo, so a box could delete a
 /// sibling's hooks there; it cannot unload a `--plugin-dir` the read-only launcher passes.
 ///
@@ -2718,7 +2718,7 @@ mod tests {
     /// only the resource holds, the monitor and the `skein_*` tools (the owner's decision on
     /// SKEIN-1057, carried out by SKEIN-1062).
     ///
-    /// Follows the argv to the bytes: for each switch value, the directory `for_box` names, then
+    /// Follows the argv to the bytes: for each switch value, the directory `for_box_with` names, then
     /// the files [`plugin_install`] puts there. What would make it fail: off dropping the flag
     /// (no directory is named, so no turn-state hook loads); the turn-state variant not installed,
     /// or installed without its hooks; either variant missing any of the 24 entries; the full one
@@ -2750,7 +2750,11 @@ mod tests {
         };
         for switch in ["on", "off"] {
             env.set("SKEIN_BOX_PLUGIN", switch);
-            let resolved = crate::runtime::for_box(claude.interactive_start, "web-main");
+            let resolved = crate::runtime::for_box_with(
+                claude.interactive_start,
+                "web-main",
+                &crate::runtime::box_plugin(),
+            );
             let dir = resolved
                 .split_once("--plugin-dir '")
                 .and_then(|(_, rest)| rest.split_once('\''))
