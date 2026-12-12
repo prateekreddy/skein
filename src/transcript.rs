@@ -393,7 +393,7 @@ pub fn read_transcript_at(
     at: Option<u64>,
 ) -> Result<TranscriptView, String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     if session.is_some_and(|id| !valid_session(id)) {
         return Err("invalid session".into());
@@ -486,7 +486,7 @@ pub fn read_transcript_before(
 ) -> Result<TranscriptView, String> {
     use std::io::{Read, Seek, SeekFrom};
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     let steps = steps.clamp(1, BEFORE_MAX_STEPS);
     let runtime = agent_for_box(name);
@@ -755,7 +755,7 @@ pub fn search_transcript(
     all: bool,
 ) -> Result<TranscriptSearch, String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     let query = query.trim();
     if query.is_empty() {

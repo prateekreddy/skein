@@ -284,7 +284,7 @@ fn place_record_path(name: &str) -> PathBuf {
 /// Record where a box was started, so later calls can reach it.
 pub fn record_place(name: &str, record: &PlaceRecord) -> Result<(), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     let dir = skein_home().join("places");
     fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
@@ -377,10 +377,11 @@ pub fn located(name: &str) -> Result<Place, String> {
 /// does not exist or its start failed.
 pub fn unplaced(name: &str) -> String {
     match valid_name(name) {
-        false => format!("unusable box name {name:?}"),
+        false => crate::util::box_name_refusal(name),
         true => format!(
             "skein has not placed a box called {name}, so it does not know where it runs \
-             (its start may have failed, or it may be a sandbox skein did not create)"
+             (its start may have failed, or it may be a sandbox skein did not create). `skein ls` \
+             lists the boxes there are"
         ),
     }
 }
@@ -462,8 +463,12 @@ mod tests {
         );
         let bad = located("../etc").expect_err("a path is no box name");
         assert!(
-            bad.contains("unusable box name"),
-            "a name that cannot be a box must be refused as a name: {bad}"
+            bad.contains("invalid box name") && bad.contains("may not begin with"),
+            "a name that cannot be a box must be refused as a name, with the grammar: {bad}"
+        );
+        assert!(
+            unrecorded.contains("`skein ls`") && bad.contains("`skein ls`"),
+            "each refusal names where the boxes there are can be read: {unrecorded} / {bad}"
         );
     }
 

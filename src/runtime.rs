@@ -118,6 +118,17 @@ pub fn supported_runtimes() -> Vec<RuntimeInfo> {
         .collect()
 }
 
+/// The refusal of a runtime skein has no adapter for, naming the ones it has (SKEIN-752). Every
+/// place a runtime is named says this, so none withholds the list another prints.
+pub fn runtime_refusal(id: &str) -> String {
+    let available = supported_runtimes()
+        .iter()
+        .map(|runtime| runtime.id)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("unsupported runtime {id:?}; available: {available}")
+}
+
 pub fn valid_runtime(id: &str) -> bool {
     runtime_adapter(id).is_some()
 }

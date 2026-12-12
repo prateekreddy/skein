@@ -305,9 +305,10 @@ pub fn box_write_argv(name: &str, dir: &str, path: &str) -> Result<Vec<String>, 
     // Validated before the lookup so the refusal says which problem it is: a name that could never
     // be a box is a caller bug, a valid name with no placement is a box that is not there.
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
-    let place = place_of(name).ok_or_else(|| format!("no box named {name}"))?;
+    let place = place_of(name)
+        .ok_or_else(|| format!("no box named {name}: `skein ls` lists the boxes there are"))?;
     Ok(place.write_argv(&box_write_script(dir, path)))
 }
 
@@ -375,7 +376,7 @@ fn open_log(path: &Path) -> Result<fs::File, String> {
 /// resumed turn hits genuine uncertainty it pauses again and returns to the inbox.
 pub fn resume_box(name: &str, prompt: &str) -> Result<(), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     // `box_liveness`, not `sbx ls` directly: a box in the fleet is not a sandbox, so it never
     // appears there and every one of them answered "box does not exist" — the cockpit's Continue
@@ -399,8 +400,7 @@ pub fn resume_box(name: &str, prompt: &str) -> Result<(), String> {
         prompt
     };
     let agent = agent_for_box(name);
-    let runtime =
-        runtime_adapter(&agent).ok_or_else(|| format!("box uses unsupported runtime {agent:?}"))?;
+    let runtime = runtime_adapter(&agent).ok_or_else(|| crate::runtime::runtime_refusal(&agent))?;
     let inner = match env::var("SKEIN_RESUME_CMD") {
         Ok(c) if !c.is_empty() => c
             .replace("{name}", &sh_quote(name))
@@ -491,7 +491,7 @@ pub fn stop_box(name: &str) -> Result<(), String> {
 
 fn stop_box_inner(name: &str) -> Result<(), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     // A shared box has no sandbox of its own to stop. `sbx stop <box>` would either fail or — worse
     // — stop an unrelated sandbox that happens to carry the same name. Killing its tmux server ends
@@ -557,7 +557,7 @@ pub(crate) fn destroy_script(name: &str, rec: &crate::place::PlaceRecord) -> Str
 /// gone — and ordering them the other way is what made the second conditional on the first.
 pub(crate) fn delist_box(name: &str) -> Result<(), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     let store = store_for_box(name).ok_or_else(|| {
         format!(
@@ -835,7 +835,7 @@ pub fn destroy_box(name: &str) -> Result<Option<String>, String> {
 
 fn destroy_box_inner(name: &str) -> Result<Option<String>, String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     // Before the box goes: a bearer token outlives the filesystem it was written to, so a destroy
     // that leaves it live hands the fleet a credential nobody is holding any more. Best-effort by
@@ -1038,7 +1038,8 @@ pub fn first_task_fits(task: &str) -> Result<(), String> {
         ));
     }
     if task.contains('\0') {
-        return Err("the first task has a NUL character in it. No box was made.".into());
+        return Err("the first task has a NUL character in it. No box was made. Take it out and make the box \
+             again.".into());
     }
     Ok(())
 }
@@ -1047,7 +1048,7 @@ pub fn first_task_fits(task: &str) -> Result<(), String> {
 /// the add dialog's first box. Empty forgets any task a box of that name was given before.
 pub fn give_first_task(name: &str, task: &str) -> Result<(), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     first_task_fits(task)?;
     let task = task.trim();
@@ -1239,17 +1240,19 @@ fn agent_session_shell(
 /// which is what they were not when this only ever ended the pane's process group.
 pub fn restart_agent_session(name: &str, runtime: Option<&str>) -> Result<(), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     let runtime = runtime
         .map(str::to_string)
         .unwrap_or_else(|| agent_for_box(name));
     let runtime = runtime.as_str();
     if !valid_runtime(runtime) {
-        return Err(format!("unsupported runtime {runtime:?}"));
+        return Err(crate::runtime::runtime_refusal(runtime));
     }
     if box_liveness(name) != Some(Liveness::Running) {
-        return Err(format!("box {name:?} is not running"));
+        return Err(format!(
+            "box {name:?} is not running: start it with `skein start {name}`, then try again"
+        ));
     }
     let session = agent_session_name(name, runtime);
     let place = crate::place::located(name)?;
@@ -1353,7 +1356,7 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
 /// what `skein start` would make of it.
 pub fn restart_box(name: &str, branch: Option<&str>) -> Result<(), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     let purpose = shared_record(name)
         .map(|record| record.purpose)
@@ -3949,6 +3952,30 @@ mod tests {
     /// reads it, as it did before (the second start opens idle); the marker written by the
     /// outer shell before it checks for the CLI (the same); and `task_kept` empty (nothing in the
     /// box says the task is kept).
+    /// **A refused box name or runtime says what to do next** (SKEIN-752): the name's grammar and
+    /// `skein ls`, and the runtimes there are.
+    ///
+    /// What fails it: either going back to the bare "invalid box name" or "unsupported runtime"
+    /// each once was.
+    #[test]
+    fn a_refused_box_name_or_runtime_names_the_next_step() {
+        let _g = env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let bad = restart_agent_session("../etc", None).unwrap_err();
+        assert!(
+            bad.contains("may not begin with") && bad.contains("`skein ls`"),
+            "{bad}"
+        );
+        let runtime = restart_agent_session("acme-main", Some("nope")).unwrap_err();
+        assert!(
+            runtime.contains("unsupported runtime \"nope\"; available: ")
+                && runtime.contains("claude"),
+            "{runtime}"
+        );
+    }
+
     #[test]
     fn a_first_task_is_kept_until_an_agent_starts_with_it() {
         use std::os::unix::fs::PermissionsExt;
