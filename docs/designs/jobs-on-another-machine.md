@@ -134,8 +134,8 @@ cockpit's port, its token and its page must stay out of reach of other machines.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
 - **Reachability [U].** The cockpit's mapping is published to loopback only: the rows the warden's
-  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:932`), and a publish
-  naming an address is refused (`warden/src/doer.rs:378`). The machine port needs a mapping other
+  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:996`), and a publish
+  naming an address is refused (`warden/src/doer.rs:398`). The machine port needs a mapping other
   Macs reach. That is a host act, so it is the warden's to do with the person prompted
   (`docs/decisions/warden-or-prompt.md`), or the person's to type (question 2). Two things are
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound

@@ -40,9 +40,13 @@ libc = "0.2"
 # `tunnel` keeps an `ssh -N -L` open to another of the person's machines (SKEIN-1752), with this
 # host's own keys; both ends of the forward are loopback. A host that should never open SSH to
 # anything builds without it.
-default = ["create", "destroy", "publish", "unpublish", "tunnel"]
+#
+# `untunnel` ends a tunnel `tunnel` keeps, or one a killed warden left running (SKEIN-1794): the
+# mirror of `tunnel`, as `unpublish` is of `publish`, and removable on its own.
+default = ["create", "destroy", "publish", "unpublish", "tunnel", "untunnel"]
 create = []
 destroy = []
 publish = []
 unpublish = []
 tunnel = []
+untunnel = []

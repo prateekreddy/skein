@@ -54,6 +54,14 @@ pub enum Capability {
     /// other machine's own loopback, so the doer cannot be aimed at anything else on its network
     /// (`crate::tunnel`, and `doer::argv_tunnel` for the shape it accepts).
     Tunnel,
+    /// End a tunnel this warden keeps, or one a warden before it left running (SKEIN-1794).
+    /// Removable.
+    ///
+    /// The mirror of [`Capability::Tunnel`], as unpublish is of publish: closing and opening are
+    /// not the same act, and a warden may be built with either alone. It takes the same line the
+    /// tunnel was opened with and only ever ends an `ssh` running exactly that line
+    /// (`crate::tunnel::close`); nothing it does starts one.
+    Untunnel,
 }
 
 impl Capability {
@@ -64,6 +72,7 @@ impl Capability {
             Capability::Publish => "publish",
             Capability::Unpublish => "unpublish",
             Capability::Tunnel => "tunnel",
+            Capability::Untunnel => "untunnel",
         }
     }
 }
@@ -89,6 +98,9 @@ pub fn linked() -> Vec<Capability> {
     }
     if cfg!(feature = "tunnel") {
         all.push(Capability::Tunnel);
+    }
+    if cfg!(feature = "untunnel") {
+        all.push(Capability::Untunnel);
     }
     all
 }
@@ -140,6 +152,7 @@ mod tests {
             Capability::Publish,
             Capability::Unpublish,
             Capability::Tunnel,
+            Capability::Untunnel,
         ] {
             assert_eq!(
                 is_linked(capability),
@@ -149,6 +162,7 @@ mod tests {
                     Capability::Publish => cfg!(feature = "publish"),
                     Capability::Unpublish => cfg!(feature = "unpublish"),
                     Capability::Tunnel => cfg!(feature = "tunnel"),
+                    Capability::Untunnel => cfg!(feature = "untunnel"),
                 },
                 "{} is advertised on evidence other than being compiled",
                 capability.name()

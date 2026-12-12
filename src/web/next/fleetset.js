@@ -36,7 +36,7 @@ const FS = {
   forgottenBy: [],   // and its `forgotten_by`
   freshFor: 30, protocol: null,
   pair: { open: "", offered: null, said: "", tone: "", busy: false }, // Add a machine
-  forget: { id: "", busy: false, said: "", tone: "" }, // Forget on a paired machine's line
+  forget: { id: "", busy: false, said: "", tone: "", tunnel: null }, // Forget on a paired machine's line; `tunnel` is fleetForgetTunnel's
   asked: false, error: "",
   said: {},          // by row key, and "apply": { text, tone }
   pending: Promise.resolve(),
@@ -139,7 +139,7 @@ async function fsForget(id) {
   const F = FS.forget;
   if (F.busy) return;
   const peer = FS.peers.find(p => p.fleet_id === id) || {};
-  F.busy = true; F.said = ""; F.tone = "";
+  F.busy = true; F.said = ""; F.tone = ""; F.tunnel = null;
   drawFleetSet();
   try {
     const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -149,7 +149,7 @@ async function fsForget(id) {
       let answer = {};
       try { answer = JSON.parse(text); } catch { /* said as a forget without its told */ }
       if (answer.dismissed) F.said = "";
-      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; }
+      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; F.tunnel = fleetForgetTunnel(answer); }
       F.id = "";
     }
   } catch (e) {
@@ -176,7 +176,8 @@ function fsMachinesHtml() {
   let html = `<div class="bsrow" data-row="peers"><div class="bsk"><span class="bsl">Paired machines</span>`
     + `<span class="bswhen">Each is its own skein. Pairing is done once, at both machines.</span></div>`
     + `<div class="bshint" id="fspeers">${fsPeersInner()}</div>` + fsTunnelsHtml()
-    + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div></div>`;
+    + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div>`
+    + fsForgetTunnelHtml() + `</div>`;
   html += `<div class="bsrow" data-row="pair"><div class="bsk"><span class="bsl">Add a machine</span>`
     + `<span class="bswhen">Open a code here and type it there, or the other way round.</span></div>`
     + `<div class="bsv"><button type="button" class="btn" data-fspair="offer"${P.open === "offer" ? ` aria-pressed="true"` : ""}>Let another machine pair with this one</button> `
@@ -265,6 +266,31 @@ function fsTunnelPromptHtml(p, key) {
     + `<button type="button" class="btn" data-fstcopy="${esc(key)}">Copy</button></div>`
     + (p.why ? `<div class="bshint dim">${esc(p.why)}</div>` : "")
     + (p.ifDeclined ? `<div class="bshint dim">If you don't: ${esc(p.ifDeclined)}</div>` : "");
+}
+
+// What became of the tunnel to a machine just forgotten, from the forget answer's `tunnel`
+// (`{ ended, said }` or `{ ended: false, prompt }`, SKEIN-1794): a sentence, and the line for the
+// person when the ssh is still running and nobody ended it. Null for a machine not reached
+// through SSH.
+function fleetForgetTunnel(answer) {
+  const t = answer && answer.tunnel;
+  if (!t || typeof t !== "object") return null;
+  const said = typeof t.said === "string" ? t.said.trim().replace(/\.$/, "") : "";
+  const prompt = fleetTunnelPrompt(t.prompt);
+  if (prompt) return { said: "Its ssh is still running on this Mac. To end it, run this in a terminal here:", prompt, tone: "bad" };
+  if (t.ended === true) return { said: "Its tunnel is closed: the warden ended the ssh.", prompt: null, tone: "ok" };
+  if (t.ended === false) return { said: said ? `Its tunnel stays open: ${said}.` : "Its tunnel stays open.", prompt: null, tone: "ok" };
+  return { said: `Whether its tunnel was closed is not known${said ? `: ${said}` : ""}.`, prompt: null, tone: "bad" };
+}
+
+// What became of a forgotten machine's tunnel, and the line to end its ssh when nobody did.
+function fsForgetTunnelHtml() {
+  const T = FS.forget.tunnel;
+  if (!T) return "";
+  return `<div id="fsforgettunnel"><div class="bssaid ${T.tone}">${esc(T.said)}</div>`
+    + fsTunnelPromptHtml(T.prompt, "forget")
+    + (T.prompt && T.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(T.prompt.wardenSaid)}</div>` : "")
+    + `</div>`;
 }
 
 function fsTunnelsInner() {

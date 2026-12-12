@@ -569,6 +569,12 @@ impl Warden {
         self.doer("tunnel", sandbox, argv, &[])
     }
 
+    /// End the SSH tunnel `argv` describes (SKEIN-1794): the same line [`Warden::tunnel`] sent, so
+    /// the warden ends the one `ssh` running it and nothing else (`warden/src/doer.rs::untunnel`).
+    pub fn untunnel(&self, sandbox: &str, argv: &[String]) -> Result<Answered, String> {
+        self.doer("untunnel", sandbox, argv, &[])
+    }
+
     /// Tell the warden something worth recording. Best-effort by design: an audit sink that could
     /// fail a lifecycle operation would be a reason to stop auditing.
     pub fn record(&self, operation: &str, what: &str, detail: &str) -> Result<(), String> {
@@ -907,6 +913,17 @@ pub enum Act {
         peer: String,
         local_port: u16,
     },
+    /// End that tunnel, once `peer` is forgotten (SKEIN-1794). The mirror of [`Act::Tunnel`] and a
+    /// separate doer from it (`capability::Capability::Untunnel`), with the same line. Prompted, it
+    /// is a `pkill` of an `ssh` forwarding `local_port` to `machine_port`, because the person's
+    /// own `ssh`, run from the tunnel's prompt, is not the warden's to end.
+    Untunnel {
+        sandbox: String,
+        argv: Vec<String>,
+        peer: String,
+        local_port: u16,
+        machine_port: u16,
+    },
 }
 
 impl Act {
@@ -963,6 +980,19 @@ impl Act {
                     .collect::<Vec<_>>()
                     .join(" ")
             ),
+            // Every `ssh` whose forward is this one: the person's, run from the tunnel's prompt,
+            // and the warden's, `-o BatchMode=yes` in front, alike. The space after the far port
+            // keeps :7879 from matching :78790.
+            Act::Untunnel {
+                local_port,
+                machine_port,
+                ..
+            } => format!(
+                "pkill -f {}",
+                sh_quote(&format!(
+                    "ssh .*-L 127.0.0.1:{local_port}:127.0.0.1:{machine_port} "
+                ))
+            ),
         }
     }
 
@@ -1016,6 +1046,14 @@ impl Act {
                  loopback. skein's pinned certificate and pair secret still run inside it, so SSH \
                  is only the road. Leave it running; the page notices when it is up."
             ),
+            Act::Untunnel {
+                peer, local_port, ..
+            } => format!(
+                "{peer} is forgotten here, and the ssh that carried :{local_port} on this Mac to \
+                 {peer} is still running: skein in its sandbox cannot end a process on this Mac. \
+                 This line ends it, whether you ran it in a terminal or a warden kept it. If you \
+                 ran it in a terminal that is still open, Ctrl-C there does the same."
+            ),
         }
     }
 
@@ -1063,6 +1101,14 @@ impl Act {
                  and nothing is sent there. Nothing else changes, and nothing is lost: run the \
                  line whenever you want the two machines to work together."
             ),
+            Act::Untunnel {
+                peer, local_port, ..
+            } => format!(
+                "the ssh goes on holding :{local_port} here and an SSH login to {peer} stays open, \
+                 until this Mac restarts or the link drops. Nothing crosses it: {peer} is \
+                 forgotten, so skein sends it nothing, and the pairing is gone whether or not the \
+                 ssh runs. Pairing with {peer} again over the same road uses the same port."
+            ),
         }
     }
 
@@ -1087,6 +1133,7 @@ impl Act {
                 sandbox_port,
             } => warden.unpublish(sandbox, *host_port, *sandbox_port),
             Act::Tunnel { sandbox, argv, .. } => warden.tunnel(sandbox, argv),
+            Act::Untunnel { sandbox, argv, .. } => warden.untunnel(sandbox, argv),
         }
     }
 

@@ -1962,27 +1962,27 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/warden_client.rs:1114"]
+["src/warden_client.rs:1161"]
 line = "pub struct Prompt {"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md", "docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1160"]
+["src/warden_client.rs:1207"]
 line = "/// **The rule**: for each privileged act, a warden that has that capability performs it; otherwise"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1169"]
+["src/warden_client.rs:1216"]
 line = "/// **Selection is detection, not configuration.** There is no setting and no first-run question: a"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1191"]
+["src/warden_client.rs:1238"]
 line = "pub fn perform(act: &Act) -> Performed {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1273"]
+["src/warden_client.rs:1320"]
 line = "&[(\"DOCKER_SANDBOXES_ROOT_SIZE\".into(), \"200g\".into())]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/warden_client.rs:1820"]
+["src/warden_client.rs:1867"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
@@ -2045,49 +2045,49 @@ cited_by = ["docs/recovery-survey.md"]
 line = "Err(e) => eprintln!("
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:77"]
+["warden/src/doer.rs:78"]
 line = "Err(format!("
 window = "fn approve(&self, request: &Request, what: &str) -> Result<(), String> {\u000bErr(format!(\u000b\"{what} for {} was not run: this warden has no approval surface, and a privileged host \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:309"]
+["warden/src/doer.rs:329"]
 line = "return Err(format!("
 window = "if argv.first().map(String::as_str) != Some(\"create\") {\u000breturn Err(format!(\u000b\"the create for {} does not begin with the `create` verb, so it is not a create: `sbx \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:311"]
+["warden/src/doer.rs:331"]
 line = "{}`\","
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:323"]
+["warden/src/doer.rs:343"]
 line = "[] => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:328"]
+["warden/src/doer.rs:348"]
 line = "_ => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:378"]
+["warden/src/doer.rs:398"]
 line = "pub fn argv_publish(request: &Request) -> Result<Vec<String>, String> {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["warden/src/doer.rs:525"]
+["warden/src/doer.rs:545"]
 line = "\"the unpublish for {} {why}, so it is not a withdrawal: `sbx {}`\","
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:541"]
+["warden/src/doer.rs:561"]
 line = "return refuse(\"is not exactly `ports <sandbox> --unpublish <mapping>`\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:696"]
+["warden/src/doer.rs:760"]
 line = ".map_err(|e| format!(\"could not run `sbx`: {e}\"))?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:699"]
+["warden/src/doer.rs:763"]
 line = "false => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/doer.rs:932"]
+["warden/src/doer.rs:996"]
 line = "mapped_in(&with(\"127.0.0.1\\t7878\\t7878\\ttcp\\n\"), asked),"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
@@ -2107,21 +2107,21 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein-warden: could not listen on port {port} at {wanted}: {e}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/main.rs:113"]
+["warden/src/main.rs:123"]
 line = "eprintln!("
 window = "if let Some(volume) = std::env::var_os(\"SKEIN_HOME\").filter(|s| !s.is_empty()) {\u000beprintln!(\u000b\"skein-warden: volume {} (from $SKEIN_HOME) — skein must be pointed at the same one, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/main.rs:129"]
+["warden/src/main.rs:139"]
 line = "eprintln!("
 window = "if port != WHERE_SKEIN_LOOKS {\u000beprintln!(\u000b\"skein-warden: this is not where skein looks by default — export \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/main.rs:141"]
+["warden/src/main.rs:151"]
 line = "true => eprintln!("
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/main.rs:153"]
+["warden/src/main.rs:163"]
 line = "\"none\" => eprintln!("
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2151,54 +2151,54 @@ line = "return Response::fault("
 window = "if !self.secret.matches(&request.secret) {\u000breturn Response::fault(\u000b401,"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:210"]
+["warden/src/serve.rs:214"]
 line = "_ => Response::fault("
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:240"]
+["warden/src/serve.rs:244"]
 line = "\"error\": format!(\"the sandboxes could not be listed: {why}\"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:271"]
+["warden/src/serve.rs:275"]
 line = "return Response::fault("
 window = "if !capability::is_linked(which) {\u000breturn Response::fault(\u000b404,"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:288"]
+["warden/src/serve.rs:292"]
 line = "\"this warden has no `approved` field, and adding one to the request would not \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["warden/src/serve.rs:658"]
-line = "return Err(format!("
-window = "if !named {\u000breturn Err(format!(\u000b\"{name:?} is not a sandbox name — letters, digits, `.`, `_` and `-`, up to 128 of them, \\"
 cited_by = ["docs/recovery-survey.md"]
 
 ["warden/src/serve.rs:665"]
 line = "return Err(format!("
+window = "if !named {\u000breturn Err(format!(\u000b\"{name:?} is not a sandbox name — letters, digits, `.`, `_` and `-`, up to 128 of them, \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["warden/src/serve.rs:672"]
+line = "return Err(format!("
 window = "if asked.args.len() > MOST_ARGS {\u000breturn Err(format!(\u000b\"the {} for {name} carries {} arguments, and more than {MOST_ARGS} is more than an \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:674"]
+["warden/src/serve.rs:681"]
 line = "return Err(format!("
 window = "if arg.len() > LONGEST_VALUE || !readable(arg) {\u000breturn Err(format!(\u000b\"an argument of the {} for {name} cannot be shown as what it is, so it cannot be \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:689"]
+["warden/src/serve.rs:696"]
 line = "return Err(format!("
 window = "if asked.env[..at].iter().any(|(seen, _)| seen == key) {\u000breturn Err(format!(\u000b\"`{key}` is given twice, and `sbx` would take the last one — so what ran would not \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:695"]
+["warden/src/serve.rs:702"]
 line = "return Err(format!("
 window = "if !allowed.contains(&key.as_str()) {\u000breturn Err(format!(\u000b\"this warden does not pass `{key}` to a {}. The environment decides what a relative \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:706"]
+["warden/src/serve.rs:713"]
 line = "return Err(format!("
 window = "if value.len() > LONGEST_VALUE || !readable(value) {\u000breturn Err(format!(\u000b\"the value of `{key}` cannot be shown as what it is, so it cannot be approved: \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["warden/src/serve.rs:731"]
+["warden/src/serve.rs:738"]
 line = "return Err(format!("
 window = "if shown.len() > LONGEST_APPROVAL {\u000breturn Err(format!(\u000b\"the approval for this {} would be {} bytes of text, and more than \\"
 cited_by = ["docs/recovery-survey.md"]

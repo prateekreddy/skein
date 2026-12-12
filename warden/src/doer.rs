@@ -29,7 +29,8 @@
     feature = "destroy",
     feature = "publish",
     feature = "unpublish",
-    feature = "tunnel"
+    feature = "tunnel",
+    feature = "untunnel"
 ))]
 use crate::outcome::{cross_then, Did, Reach};
 
@@ -129,6 +130,12 @@ pub fn described(
             described_env(request),
             argv_tunnel(request)?.join(" ")
         ),
+        Capability::Untunnel => format!(
+            "ends `{}ssh {}` — closes the tunnel to another of your machines that this warden \
+             keeps open, or that a warden before it left running; nothing is started",
+            described_env(request),
+            argv_untunnel(request)?.join(" ")
+        ),
     })
 }
 
@@ -222,6 +229,19 @@ pub fn undone(
                 true => None,
                 false => Some(format!(
                     "this warden is not keeping `ssh {}` open any more",
+                    argv.join(" ")
+                )),
+            })
+        }
+        // The mirror: a record of ending a tunnel stops answering once this process keeps that
+        // tunnel again, and the close is put to the person as new.
+        #[cfg(feature = "untunnel")]
+        Capability::Untunnel => {
+            let argv = argv_untunnel(request)?;
+            Ok(match crate::tunnel::kept(tunnel_port(&argv)?, &argv) {
+                false => None,
+                true => Some(format!(
+                    "this warden keeps `ssh {}` open again",
                     argv.join(" ")
                 )),
             })
@@ -565,6 +585,50 @@ pub fn tunnel(approver: &dyn Approver, request: &Request, reach: Reach<'_>) -> D
         Ok(()) => cross_then(reach, || crate::tunnel::keep(port, argv)),
         Err(why) => Did::Never(why),
     }
+}
+
+/// End a tunnel this warden keeps, or one a warden before it left running (SKEIN-1794).
+///
+/// The doer whose whole purpose is to CLOSE a tunnel, and the mirror of [`tunnel`]: approved like
+/// every other doer, and then [`crate::tunnel::close`] ends the `ssh` running exactly the line
+/// approved. A port this warden holds for another line is refused before anyone is asked.
+#[cfg(feature = "untunnel")]
+pub fn untunnel(approver: &dyn Approver, request: &Request, reach: Reach<'_>) -> Did {
+    let argv = match argv_untunnel(request) {
+        Ok(argv) => argv,
+        Err(why) => return Did::Never(why),
+    };
+    let port = match tunnel_port(&argv) {
+        Ok(port) => port,
+        Err(why) => return Did::Never(why),
+    };
+    if let Some(other) = crate::tunnel::kept_line(port).filter(|other| *other != argv) {
+        return Did::Never(format!(
+            "127.0.0.1:{port} is the near end of another tunnel this warden keeps (`ssh {}`), \
+             not `ssh {}`, so there is nothing of this request's to end",
+            other.join(" "),
+            argv.join(" ")
+        ));
+    }
+    let what = match described(request, crate::capability::Capability::Untunnel) {
+        Ok(what) => what,
+        Err(why) => return Did::Never(why),
+    };
+    match approver.approve(request, &what) {
+        Ok(()) => cross_then(reach, || crate::tunnel::close(port, &argv)),
+        Err(why) => Did::Never(why),
+    }
+}
+
+/// The argv of the tunnel to end: **the same line the tunnel was opened with**, checked by the
+/// same rules ([`argv_tunnel`]), with `-o BatchMode=yes` in front as the warden ran it. The line
+/// and not a port, so a request names the one `ssh` it ends and [`crate::tunnel::close`] can
+/// refuse a port held for anything else; and nothing here can open one, because the doer that
+/// reads this never starts a process.
+///
+/// Ungated, for [`argv_unpublish`]'s reason: [`described`] renders every verb in every build.
+pub fn argv_untunnel(request: &Request) -> Result<Vec<String>, String> {
+    argv_tunnel(request).map_err(|why| format!("ending {why}"))
 }
 
 /// The options every tunnel line carries, in this order, after `-N -L <forward> -p <port>`.

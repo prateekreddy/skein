@@ -258,6 +258,7 @@ pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
             return Ok(Some(serde_json::json!({
                 "forgotten": forgot.peer,
                 "told": forgot.told,
+                "tunnel": forgot.tunnel.as_ref().map(skein::machine::tunnel::closed_json),
                 "visiting_kept": kept,
             })));
         }
