@@ -269,7 +269,8 @@ files every current repo already has.
    wrote and unarchives the repo (`POST …/move-cancel`). The other machine imports it from
    Settings, Import a repo (`POST /api/repo-imports`, then `POST /api/repo-imports/<ticket>` with
    the passphrase), which is `skein receive-repo <file>`; a wrong passphrase keeps the file for
-   another try. To a paired machine, picking one says that sending straight to it waits on the
-   machine port carrying a file and offers the file instead; the check against the target (room,
-   the same repo there) waits on the same link.
+   another try. To a paired machine, picking one says that sending a repo straight to it is not
+   built and offers the file instead. What it waits on: a pinned machine route that takes a repo,
+   sent through `machine::call` as a job's files are (SKEIN-1743), the arrival code carried back,
+   and the check against the target (room, the same repo there) asked over the same port.
 7. Identity and tracker on arrival, asked on the repo's page. Built (SKEIN-1751).

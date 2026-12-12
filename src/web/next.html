@@ -4845,8 +4845,8 @@ if (repoEl) {
 // calls the wait off with nothing stopped.
 //
 // **To a paired machine** the dialog goes as far as the check: the machine is listed and picked,
-// what goes is sized and the warning said, but sending straight to it needs the machine port to
-// carry a file, which it does not yet, so Move stays off and the file route is offered instead.
+// what goes is sized and the warning said, but the machine port has no route that takes a repo yet
+// (it carries a job's files, SKEIN-1743), so Move stays off and the file route is offered instead.
 const repoMoveEl = () => document.getElementById("rpmovebox");
 const repoMoveFresh = id => ({
   id, open: false, plan: null, peers: null, protocol: null, to: "", caches: false, pass: "", again: "",
@@ -4947,7 +4947,7 @@ function renderRepoMove() {
     if (p && p.error) left = `<div class="rpsaid bad" id="mvrefused">${esc(p.error)}</div>`;
     else {
       left = repoMoveTargetHtml() + repoMoveGoesHtml();
-      if (peer) left += `<div class="rpsaid" id="mvpeer">Sending straight to ${esc(peer.name)} needs the link between the two machines to carry files, which skein does not do yet. Save to a file to carry over instead; ${esc(peer.name)} imports it from Settings, Import a repo.</div>`;
+      if (peer) left += `<div class="rpsaid" id="mvpeer">Sending a repo straight to ${esc(peer.name)} is not built yet. Save to a file to carry over instead; ${esc(peer.name)} imports it from Settings, Import a repo.</div>`;
       if (file) left += `<div class="mvsec"><label class="rptype">Passphrase<input type="password" id="mvpass" value="${esc(MV.pass)}" autocomplete="new-password"></label>`
         + `<label class="rptype">The same again<input type="password" id="mvagain" value="${esc(MV.again)}" autocomplete="new-password"></label>`
         + `<div class="dim" id="mvpasssays">${esc(problem || "It is not kept anywhere. Without it the file cannot be opened.")}</div>`
