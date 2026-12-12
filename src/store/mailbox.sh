@@ -234,6 +234,16 @@ case "$cmd" in
         echo "send: '$to' is not an address any more, and nothing was sent. Mail goes to one box of this repo, by name (--to <box>). To reach a running box, in this repo or another, use SendMessage; ListAgents names them." >&2
         exit 2;;
     esac
+    # A name that is not a box of this repo is refused too (SKEIN-1682). Mail stops at the repo, so
+    # mail to a box of another repo used to be written here, read as sent, and reach nobody; `list`
+    # only flagged it afterwards. Asked of the same registry `recipient_gone` reads, and let through
+    # when that cannot be read, which is not the same answer as "no such box".
+    boxes="$(registered_boxes)"
+    if [ -n "$boxes" ] && [ "$boxes" != "[]" ] &&
+      ! jq -en --arg t "$to" --argjson b "$boxes" '$b | index($t) != null' >/dev/null 2>&1; then
+      echo "send: '$to' is not a box of this repo, and nothing was sent. Mail stops at the repo: reach a box of another repo with SendMessage while it is running (ListAgents names them); one that is not running cannot be reached until it starts." >&2
+      exit 2
+    fi
     id="$(date -u +%s%N 2>/dev/null || echo 0)-$vmid-$$"
     f="$box/$id.json"
     tmp="$(mktemp "$box/.mail.XXXXXX" 2>/dev/null)" || exit 1
