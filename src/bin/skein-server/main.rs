@@ -223,6 +223,18 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         ),
         Err(e) => eprintln!("skein: the move to GitHub identities stopped: {e}"),
     }
+    // **The fleet's committer onto the identities**, after the move above has written them: a
+    // config.json from before SKEIN-1735 still names `git_name`/`git_email`, which go to every
+    // identity with no committer and then out of the file. A no-op once they are gone.
+    match tokio::task::spawn_blocking(skein::gitgate::migrate_committer).await {
+        Ok(Ok(Some(said))) => eprintln!("skein: {said}"),
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => eprintln!(
+            "skein: the fleet-wide committer was not moved onto the identities ({e}); it is \
+             tried again at the next start"
+        ),
+        Err(e) => eprintln!("skein: the move of the fleet-wide committer stopped: {e}"),
+    }
     // **The move to HTTPS** (SKEIN-1671): skein speaks only HTTPS to git hosts, so a repo registered
     // by a GitHub SSH address is rewritten to its https one, in `repos.json` and on its mirror,
     // before anything fetches. A no-op once nothing is left to move. A repo on another host's SSH
