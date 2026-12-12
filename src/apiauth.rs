@@ -44,8 +44,14 @@ use axum::http::{HeaderMap, StatusCode};
 /// (`/api/fleet/git-probe`, and the repo pull since removed) were not protected at all.
 pub const COOKIE: &str = "skein_api";
 
+/// `$SKEIN_HOME/private/api-token` (SKEIN-1152; at the top of `$SKEIN_HOME` before it).
 fn token_path() -> std::path::PathBuf {
-    crate::config::skein_home().join("api-token")
+    token_path_in(&crate::config::skein_home())
+}
+
+/// [`token_path`] on the volume at `home`.
+pub fn token_path_in(home: &std::path::Path) -> std::path::PathBuf {
+    crate::config::private_dir_in(home).join("api-token")
 }
 
 /// Is the auth-off switch set in this process's environment?
@@ -208,8 +214,9 @@ pub fn never_mint() {
 /// Give the volume at `home` a token if it has none. A restore needs one for its take-over page,
 /// because a backup never carries the old one.
 pub fn mint_at(home: &std::path::Path) -> Result<(), String> {
-    let path = home.join("api-token");
+    let path = token_path_in(home);
     if std::fs::symlink_metadata(&path).is_err() {
+        crate::secret::make_dir(&crate::config::private_dir_in(home))?;
         crate::secret::mint(&path, 32)?;
     }
     Ok(())
@@ -234,8 +241,7 @@ fn minted() -> Result<crate::secret::Secret, String> {
     if NEVER_MINT.load(std::sync::atomic::Ordering::Relaxed) {
         return Err("this fleet does not own the volume, so it mints no token there".to_string());
     }
-    let home = crate::config::skein_home();
-    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    crate::secret::make_dir(&crate::config::private_dir())?;
     crate::secret::mint(&path, 32)
 }
 
@@ -460,7 +466,7 @@ mod tests {
 
         assert_eq!(stored(), None, "nothing on disk is nothing to report");
         assert!(
-            !dir.join("api-token").exists(),
+            !dir.join("private/api-token").exists(),
             "looking must not have written one"
         );
 
@@ -478,7 +484,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join("api-token"))
+            let mode = std::fs::metadata(dir.join("private/api-token"))
                 .unwrap()
                 .permissions()
                 .mode()

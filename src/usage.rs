@@ -2113,7 +2113,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         env.set("HOME", dir.join("bare"));
-        let login = home.join("fleet-home/.claude");
+        let login = home.join("private/fleet-home/.claude");
         std::fs::create_dir_all(&login).unwrap();
         std::fs::write(
             login.join(".credentials.json"),
@@ -2188,7 +2188,7 @@ echo "$id"
         // A conversation already on disk from before skein labelled its calls: one record, long
         // ago, which no ledger window covers.
         let conversation = crate::ai::conversation_for("acme", 41);
-        let filed = home.join("fleet-home/.claude/projects/-stub");
+        let filed = home.join("private/fleet-home/.claude/projects/-stub");
         std::fs::create_dir_all(&filed).unwrap();
         std::fs::write(
             filed.join(format!("{conversation}.jsonl")),

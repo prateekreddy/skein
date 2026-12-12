@@ -1591,10 +1591,7 @@ mod tests {
 
         let hostile = [
             skein_home().to_string_lossy().into_owned(),
-            skein_home()
-                .join("github-pats")
-                .to_string_lossy()
-                .into_owned(),
+            crate::config::private_dir().to_string_lossy().into_owned(),
             skein_home().join("declared").to_string_lossy().into_owned(),
             parent.to_string_lossy().into_owned(),
             "/".to_string(),

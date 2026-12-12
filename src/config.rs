@@ -43,6 +43,25 @@ pub fn skein_home() -> PathBuf {
     home.join(".skein")
 }
 
+/// Where every credential skein keeps for itself on the volume lives: `$SKEIN_HOME/private/`
+/// (SKEIN-1152, the volume half of secrets Rule 1).
+///
+/// One directory rather than a name per file, for the reason [`crate::fleet::fleet_private_dir`]
+/// gives on the sandbox side: a credential put in the right place is covered by having been put
+/// there, and [`crate::secret::write`] refuses a path with no `private` component, so the next
+/// credential cannot be written beside `config.json` by forgetting. Each module still names its own
+/// file under here; `volume::private::MOVED` is the one list of what moved in, for the start-up
+/// move.
+pub fn private_dir() -> PathBuf {
+    private_dir_in(&skein_home())
+}
+
+/// [`private_dir`] for a volume that is not this process's `$SKEIN_HOME` — a restore's target, or
+/// the start-up move handed the home it is moving.
+pub fn private_dir_in(home: &std::path::Path) -> PathBuf {
+    home.join("private")
+}
+
 /// The volume `bootstrap.sh` found, recorded beside the binaries it installed.
 ///
 /// **Inside the sandbox, `$HOME/.skein` is the wrong answer and there is no second guess.** sbx

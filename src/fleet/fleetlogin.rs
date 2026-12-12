@@ -7,8 +7,11 @@ use super::*;
 ///
 /// Not the shared project store — that is data the boxes read, and a credential has no business in
 /// it. This is skein's own directory, beside the box state it already keeps there.
+///
+/// Under `$SKEIN_HOME/private/` (SKEIN-1152): what it exists to keep is a credential, and
+/// [`crate::secret::write_bytes`] writes one nowhere else.
 pub(crate) fn fleet_home_dir() -> std::path::PathBuf {
-    skein_home().join("fleet-home")
+    crate::config::private_dir().join("fleet-home")
 }
 
 /// Can this HOME's Claude credential still be used?
@@ -357,7 +360,7 @@ fn sync_fleet_login_with(sandbox: &str, allow_restore: bool) -> Vec<(&'static st
                 // `write_bytes` and not `write`: this is a JSON document that has to land exactly
                 // as it came out of the sandbox, and a `Secret` would trim it.
                 if let Some(parent) = host.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    let _ = crate::secret::make_dir(parent);
                     if crate::secret::write_bytes(&host, &in_sandbox).is_err() {
                         eprintln!(
                             "skein: could not save the {rel} login out of {sandbox} — the copy \

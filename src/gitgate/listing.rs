@@ -488,10 +488,10 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        std::fs::create_dir_all(home.join("github-pats")).unwrap();
+        std::fs::create_dir_all(home.join("private/github-pats")).unwrap();
         for (id, _) in creds.iter().filter(|(id, _)| !id.ends_with("-gone")) {
             crate::secret::write(
-                &home.join("github-pats").join(id),
+                &home.join("private/github-pats").join(id),
                 &Secret::new(format!("skein-test-{id}")),
             )
             .unwrap();

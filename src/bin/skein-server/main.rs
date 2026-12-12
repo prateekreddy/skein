@@ -199,6 +199,22 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         eprintln!("skein-server: {e}");
         std::process::exit(1);
     }
+    // **Every credential into `private/`** (SKEIN-1152), before anything reads or writes one: the
+    // writers refuse any other place, and nothing reads the old one. A no-op after the first start.
+    match skein::volume::private::move_into_private() {
+        Ok(said) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "skein-server: could not move skein's credentials into private/ ({e}); nothing \
+                 reads them where they are, so fix that and start again"
+            );
+            std::process::exit(1);
+        }
+    }
     // Install skein's turn-state probe into the shared store (idempotent), so every box reports
     // working/waiting/needs-input + task without the repo shipping hooks. Best-effort.
     if let Err(e) = skein::probes::ensure_probe_all() {

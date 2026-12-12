@@ -731,7 +731,7 @@ mod tests {
 
         // Now skein has one. `refreshTokenExpiresAt` far in the future — that field and NOT
         // `expiresAt`, which is the access token and expires hourly on a perfectly good login.
-        let fleet_home = home.join("fleet-home/.claude");
+        let fleet_home = home.join("private/fleet-home/.claude");
         fs::create_dir_all(&fleet_home).unwrap();
         fs::write(
             fleet_home.join(".credentials.json"),
@@ -740,7 +740,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             claude_oneshot("hi").as_deref(),
-            Some(home.join("fleet-home").to_string_lossy().as_ref()),
+            Some(home.join("private/fleet-home").to_string_lossy().as_ref()),
             "the call still read a HOME with no credential while skein was holding one"
         );
 
@@ -759,7 +759,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             claude_oneshot("hi").as_deref(),
-            Some(home.join("fleet-home").to_string_lossy().as_ref()),
+            Some(home.join("private/fleet-home").to_string_lossy().as_ref()),
             "the call read the ambient credential while skein held the one every box uses"
         );
 
@@ -772,7 +772,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             claude_oneshot("hi").as_deref(),
-            Some(home.join("fleet-home").to_string_lossy().as_ref()),
+            Some(home.join("private/fleet-home").to_string_lossy().as_ref()),
             "a dead refresh token was treated as a login"
         );
 
@@ -922,7 +922,7 @@ mod tests {
         let bare = home.join("bare");
         fs::create_dir_all(&bare).unwrap();
         env.set("HOME", &bare);
-        let fleet_home = home.join("fleet-home");
+        let fleet_home = home.join("private/fleet-home");
         fs::create_dir_all(fleet_home.join(".claude")).unwrap();
         fs::write(fleet_home.join(".claude/.credentials.json"), live).unwrap();
         assert_eq!(

@@ -55,7 +55,12 @@ pub(crate) fn connections_json() -> PathBuf {
 /// would be handed to every browser tab that opens Settings. The cockpit only ever learns whether
 /// a token is set.
 pub(crate) fn connection_token_path(id: &str) -> PathBuf {
-    skein_home().join("tokens").join(id)
+    connection_tokens_dir().join(id)
+}
+
+/// `$SKEIN_HOME/private/tokens/` (SKEIN-1152; `tokens/` at the top of `$SKEIN_HOME` before it).
+fn connection_tokens_dir() -> PathBuf {
+    crate::config::private_dir().join("tokens")
 }
 
 /// An id is a filename under `tokens/`, so it is checked like one — no separators, no dots, no
@@ -98,8 +103,8 @@ pub fn set_connection_token(id: &str, token: &str) -> Result<(), String> {
     if token.is_empty() {
         return crate::secret::forget(&path);
     }
-    let dir = skein_home().join("tokens");
-    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    let dir = connection_tokens_dir();
+    crate::secret::make_dir(&dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1666,7 +1671,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dir.join("tokens").join("shared"))
+            let mode = fs::metadata(dir.join("private/tokens").join("shared"))
                 .unwrap()
                 .permissions()
                 .mode();
