@@ -2945,23 +2945,21 @@ mod tests {
         env::remove_var("SKEIN_HOME");
         env::remove_var("SKEIN_FLEET_ROOT");
 
-        for (what, answered) in [("restart", restarted)] {
-            let said = match answered {
-                Ok(outcome) => panic!(
-                    "{what} with no stand-in installed ran the real crossing instead of being \
-                     refused: {outcome:?}"
-                ),
-                Err(e) => e
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .unwrap_or_else(|| "<not a string>".into()),
-            };
-            assert!(
-                said.contains("no stand-in is installed"),
-                "{what}'s refusal has to say what is missing, or it tells a contributor nothing: \
-                 {said}"
-            );
-        }
+        let said = match restarted {
+            Ok(outcome) => panic!(
+                "restart with no stand-in installed ran the real crossing instead of being \
+                 refused: {outcome:?}"
+            ),
+            Err(e) => e
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_else(|| "<not a string>".into()),
+        };
+        assert!(
+            said.contains("no stand-in is installed"),
+            "restart's refusal has to say what is missing, or it tells a contributor nothing: \
+             {said}"
+        );
     }
 
     /// **The Update pane's restart reopens the conversation and sends it nothing** (SKEIN-1071).
