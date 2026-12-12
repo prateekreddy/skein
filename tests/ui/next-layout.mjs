@@ -1,4 +1,4 @@
-// The new cockpit (/next) at the three widths people use it at — a phone (390px), a laptop (1280px)
+// The cockpit (/) at the three widths people use it at — a phone (390px), a laptop (1280px)
 // and a desktop (1600px) — measured in a real browser against a real `skein-server` (SKEIN-1789).
 //
 // Every claim is a measurement of a page a person could be looking at: a rectangle, what a click at
@@ -128,7 +128,7 @@ const hitAll = async (page, sels) => {
   if (bad.length) throw new Error(bad.join("; "));
 };
 
-/** A page on /next at `w`×`h`, with every box open in a tab and the last one on screen. */
+/** A page on the cockpit at `w`×`h`, with every box open in a tab and the last one on screen. */
 async function cockpit(w, h) {
   const page = await browser.newPage({ viewport: { width: w, height: h } });
   page.setDefaultTimeout(8000);
@@ -142,7 +142,7 @@ async function cockpit(w, h) {
     }));
   });
   await page.route("**/api/sync", route => route.fulfill(json({ connections: [], ready: true })));
-  await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(n => document.querySelectorAll("#railbody .rbox").length + document.querySelectorAll("#railbody .rrepo.folded").length >= 1
     && Array.isArray(NX.boxes) && NX.boxes.length >= n, BOXES.length, { timeout: 15000 });
   for (const name of BOXES) await page.evaluate(n => openBox(n), name);
