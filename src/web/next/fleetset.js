@@ -268,6 +268,21 @@ function fsTunnelPromptHtml(p, key) {
     + (p.ifDeclined ? `<div class="bshint dim">If you don't: ${esc(p.ifDeclined)}</div>` : "");
 }
 
+// What became of the tunnel to a machine just forgotten, from the forget answer's `tunnel`
+// (`{ ended, said }` or `{ ended: false, prompt }`, SKEIN-1794): a sentence, and the line for the
+// person when the ssh is still running and nobody ended it. Null for a machine not reached
+// through SSH.
+function fleetForgetTunnel(answer) {
+  const t = answer && answer.tunnel;
+  if (!t || typeof t !== "object") return null;
+  const said = typeof t.said === "string" ? t.said.trim().replace(/\.$/, "") : "";
+  const prompt = fleetTunnelPrompt(t.prompt);
+  if (prompt) return { said: "Its ssh is still running on this Mac. To end it, run this in a terminal here:", prompt, tone: "bad" };
+  if (t.ended === true) return { said: "Its tunnel is closed: the warden ended the ssh.", prompt: null, tone: "ok" };
+  if (t.ended === false) return { said: said ? `Its tunnel stays open: ${said}.` : "Its tunnel stays open.", prompt: null, tone: "ok" };
+  return { said: `Whether its tunnel was closed is not known${said ? `: ${said}` : ""}.`, prompt: null, tone: "bad" };
+}
+
 // What became of a forgotten machine's tunnel, and the line to end its ssh when nobody did.
 function fsForgetTunnelHtml() {
   const T = FS.forget.tunnel;

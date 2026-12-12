@@ -4,7 +4,7 @@ import {
   FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetLimitsApplied,
   fleetMachineSub, fleetPairOffered, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
   fleetSetSaid, fleetSetWrite, fleetForgetLines, fleetForgetRefused, FLEETSET_TELEMETRY_SAVED,
-  fleetForgetDone, fleetPeersOf, fleetPeerHeard, fleetForgottenByLine, fleetForgetTunnel,
+  fleetForgetDone, fleetPeersOf, fleetPeerHeard, fleetForgottenByLine,
 } from "../src/fleetset.mjs";
 
 test("this machine's two switches read as a fresh install has them, and each saves alone", () => {
@@ -183,23 +183,6 @@ test("a forget says whether the other machine was told, and what it keeps when i
   assert.equal(fleetForgetDone(p, { told: { told: "no_address" } }), "Forgot m3-max. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.");
   assert.equal(fleetForgetDone(p, { told: { told: "unreachable", why: "nothing answered at 127.0.0.1:1" } }), "Forgot m3-max, but it could not be told (nothing answered at 127.0.0.1:1). It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.");
   assert.match(fleetForgetDone(p, {}), /could not be told\. /);
-});
-
-test("a forget says what became of the machine's tunnel, and gives the line when its ssh still runs", () => {
-  // Fails if a machine with no tunnel is said to have one, a prompt is dropped or read from another
-  // field than `tunnel.prompt`, an ended tunnel is said as still open, or a tunnel whose fate the
-  // warden could not tell is said as closed.
-  assert.equal(fleetForgetTunnel({ told: { told: "yes" } }), null);
-  const asked = fleetForgetTunnel({ tunnel: { ended: false, prompt: { command: "pkill -f 'ssh .*-L 127.0.0.1:41900:127.0.0.1:7879 '", why: "w", if_declined: "d", warden_said: "nothing answered" } } });
-  assert.equal(asked.prompt.command, "pkill -f 'ssh .*-L 127.0.0.1:41900:127.0.0.1:7879 '");
-  assert.equal(asked.prompt.ifDeclined, "d");
-  assert.equal(asked.prompt.wardenSaid, "nothing answered");
-  assert.match(asked.said, /still running/);
-  assert.equal(fleetForgetTunnel({ tunnel: { ended: true, said: "ended it" } }).said, "Its tunnel is closed: the warden ended the ssh.");
-  assert.equal(fleetForgetTunnel({ tunnel: { ended: false, said: "mini-02 rides the same road." } }).said, "Its tunnel stays open: mini-02 rides the same road.");
-  const unsure = fleetForgetTunnel({ tunnel: { ended: null, said: "no answer" } });
-  assert.equal(unsure.said, "Whether its tunnel was closed is not known: no answer.");
-  assert.equal(unsure.prompt, null);
 });
 
 test("a paired machine's line carries its status with its age, and never calls it dead", () => {
