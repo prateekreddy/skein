@@ -100,6 +100,8 @@ says, and the rows below are mostly about files for that reason.
 | the cockpit, through a link carrying `?t=` that it has been shown — pasted into its terminal, left in a log it can read | **yes, the whole cockpit, until `api-token` is changed.** A known risk the owner chose to keep (SKEIN-516): the link carries the long-lived `api-token` itself, and the cookie it is swapped for is that same token for a year, so seeing the link is holding the token. Changing it means minting a new `api-token`, which signs out every browser that holds the old one | code: `src/bin/skein-server/door.rs:136-176` |
 | the host's `ssh-agent` through `$SSH_AUTH_SOCK` | **no**, a regular file is bound over the socket, in every box: there is no scope that skips it since SKEIN-1643 | code: `src/box-session.sh:3617`, under `src/box-session.sh:3420`; bwrap test `no_box_can_reach_the_forwarded_ssh_agent` |
 | the host's `ssh-agent` through the gateway on TCP 3129 | **yes**, left reachable by owner decision (SKEIN-929); usable if the host agent holds a key | architecture §9.6 |
+| the sandbox's MCP gateway, `mcp-gateway.docker.internal`, through the proxy | **yes, with no credential at all** (SKEIN-1797). Measured 2026-12-12: an `initialize` carrying no token was answered, and `tools/list` named `mcp-add`, `mcp-config-set`, `mcp-exec`, `mcp-find` and `code-mode`, so a box can change what the gateway serves every box. `MCP_GATEWAY_URL` is only how a box is told the address: a visiting box is not told it, which stops an accident and nothing else | measured; the command is under [Checking this page](#checking-this-page) |
+| the model providers' keys, through the credential proxy | **whatever the host has given the proxy, to any box that asks** (SKEIN-1797). The placeholder the proxy swaps for a real key is `proxy-managed`, the same fixed string in every box, so a box that is not handed it, a visiting box, can write it. Measured 2026-12-12: with no key, a garbage key and the placeholder, Anthropic, OpenAI and Google all refused, so the proxy held no key to swap | measured; the command is under [Checking this page](#checking-this-page) |
 | GitHub, from a box's `git` and `gh` | only with the box's own token: the GitHub hosts go into `NO_PROXY`, so those two tools never reach the proxy and are bounded by the token they present. **This routes the normal path around the proxy; it does not contain anything** — `NO_PROXY` is a variable anything in the box can set again, which the launcher says of itself — so what the proxy would do to a request that *is* on it is the row below | test `every_box_routes_github_direct_whatever_scope_an_old_host_passes` (`tests/git_write_request.rs`); live test `tests/github_reach_live.rs`, ignored unless `SKEIN_LIVE_FLEET=1` |
 | **GitHub through the sandbox proxy** instead of around it | **whatever the proxy decides, and skein cannot bound it — so skein measures it and says so.** Measured *not* injecting on 2026-09-21: an invalid credential sent through the proxy is refused, and an accepted request carries the anonymous hourly ceiling. It **was** injecting on 2026-09-06 and again on 2026-09-15, when the same probe came back authenticated as the account. Nothing in this tree changed between those dates; the substrate did, which is why this is a check and not a sentence | the `proxy_injection` health check — `proxy_injection_line` and `probe_proxy_injection_at` in `src/health/reach.rs` — red on the cockpit's banner when the answer is yes (SKEIN-927); tests `only_an_authenticated_acceptance_through_the_proxy_is_injection` and `the_probe_puts_nothing_but_a_marked_non_credential_on_the_wire`. The command is under [Checking this page](#checking-this-page) |
 | the rest of the internet | **yes — every host tried, and not bounded by skein** (SKEIN-926). **Open by decision rather than by oversight**: a box installs from npm, PyPI, crates.io, GitHub and the model APIs, so an allowlist that misses one produces a failure that reads as a broken build rather than as a policy. skein therefore sets no egress policy at all, and a box reaches whatever the host's `sbx` policy allows | measured 2026-09-21 from inside a scoped box with the proxy out of the path — the command is under [Checking this page](#checking-this-page), and all six hosts answered `200`. `grep -rn 'sbx policy' src` finds 9 hits, every one of them advice printed for a person to run on their own host; none sets a policy |
@@ -118,6 +120,16 @@ says, and the rows below are mostly about files for that reason.
   Other boxes' checkouts and state, and `.skein/private/`, are still covered. bwrap test
   `a_box_with_no_mount_manifest_is_uncovered_and_a_matched_box_is_not`; the start-up banner is
   asserted by `an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothing`.
+
+**A visiting box gets more of it** (SKEIN-1742): the box another machine's heavy job runs in has
+the whole cover (`SKEIN_EXPOSURE covered`), so neither the volume's `api-token` nor
+`.skein/private/` is in its reach, and none of the placeholder keys, gateway addresses, GitHub
+secret, SSH agent, login, peer network or Docker. Its network is every box's, by decision rather
+than by oversight (SKEIN-1797): the rows above that say **yes** with no credential (the MCP gateway,
+the SSH-agent gateway, the credential proxy's placeholder) are as true of it as of any box, and a
+job reaches them only if it sets out to. `docs/designs/jobs-on-another-machine.md` says why no wall
+is built. Test `a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup`, which
+plants the cockpit's token and the fleet agent's and looks for both from inside the box.
 
 ## What a box inherits
 
@@ -307,9 +319,10 @@ python3 tools/line-cite-check.py         # every file:line above still says what
 python3 tools/prose-check.py             # every test and function named above still exists
 ```
 
-**The two substrate rows are measured, not tested**, because what they are about is not in this
-repository. Run them from inside a box. Neither sends a credential: the first sends none at all,
-and the second sends a string that is marked as not being one.
+**The substrate rows are measured, not tested**, because what they are about is not in this
+repository. Run them from inside a box. None sends a credential: the egress and MCP probes send
+none at all, the GitHub probe sends a string marked as not being one, and the model probes send
+the placeholder every box is handed.
 
 ```sh
 # egress (SKEIN-926) — the proxy deliberately out of the path, so this is the direct reach
@@ -322,10 +335,24 @@ done
 curl -sS -x "$HTTPS_PROXY" --noproxy '' -o /dev/null -D - \
   -H 'Authorization: Bearer skein-test-not-a-credential' \
   https://api.github.com/rate_limit
+
+# the model keys (SKEIN-1797) — 401 (400 from Google) is the proxy holding no key for that
+# provider; a 200 is a key any box can spend by sending the placeholder
+curl -sS -o /dev/null -w "anthropic %{http_code}\n" -H 'x-api-key: proxy-managed' \
+  -H 'anthropic-version: 2023-06-01' https://api.anthropic.com/v1/models
+curl -sS -o /dev/null -w "openai %{http_code}\n" -H 'Authorization: Bearer proxy-managed' \
+  https://api.openai.com/v1/models
+curl -sS -o /dev/null -w "google %{http_code}\n" -H 'x-goog-api-key: proxy-managed' \
+  https://generativelanguage.googleapis.com/v1beta/models
+
+# the MCP gateway (SKEIN-1797) — any `result` is the gateway answering a caller with no token
+curl -sS -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}' \
+  http://mcp-gateway.docker.internal/mcp
 ```
 
-Both were last run on **2026-09-21**, and every date in the two rows above is a date somebody ran
-one of them. That is the point of writing the commands here and not the results alone: the
+The egress and GitHub probes were last run on **2026-09-21**, the model and MCP probes on
+**2026-12-12**, and every date in the rows above is a date somebody ran one of them. That is the point of writing the commands here and not the results alone: the
 substrate under this page belongs to somebody else, the proxy row already records it answering one
 way on 2026-09-15 and the other way six days later with nothing in this tree changing between, and
 a reader who needs today's answer rather than that day's can have it in two commands.
