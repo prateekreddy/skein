@@ -566,6 +566,42 @@ await check("a write request with no token to serve it links to GitHub identitie
   await why.locator("[data-setting-open]").click();
   if (!(await until(async () => page.locator("#identities").isVisible()))) throw new Error("GitHub identities is not on screen");
 });
+// SKEIN-1791. The check above timed out under a loaded full tier: the Deny before it reads the
+// lists and the queue again, and that read, sent before the lists were this item's, answered after
+// the newer one and took the record, and the link with it, away. Here the older read is held at the
+// route until the newer one is drawn. What would make this fail: `loadInboxLists` (inbox.js) or
+// `loadQueue` (boot.js) drawing whichever answer lands last rather than dropping an older one.
+await check("a read that answers after a newer one does not undo it", async () => {
+  await page.evaluate(() => go("inbox"));
+  const key = await page.locator("#inboxlist .qrow").first().getAttribute("data-item");
+  const holdFirst = answer => {
+    let release, n = 0;
+    const gate = new Promise(r => { release = r; });
+    const handler = async route => {
+      if (n++) return route.fallback();
+      await gate;
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer) }).catch(() => {});
+    };
+    return { handler, release };
+  };
+  const lists = holdFirst({ requests: [] });
+  await page.route("**/api/fleet/git-grants", lists.handler);
+  const queue = holdFirst({ waiting: [writeRow(STUCK)] });
+  await page.route("**/api/queue", queue.handler);
+  try {
+    await page.evaluate(() => { window.__older = Promise.all([loadInboxLists(), loadQueue()]); });
+    await page.evaluate(() => Promise.all([loadInboxLists(), loadQueue()]));
+    lists.release();
+    queue.release();
+    await page.evaluate(() => window.__older);
+  } finally {
+    await page.unroute("**/api/fleet/git-grants", lists.handler);
+    await page.unroute("**/api/queue", queue.handler);
+  }
+  const now = await page.locator("#inboxlist .qrow").evaluateAll(els => els.map(e => e.dataset.item));
+  if (JSON.stringify(now) !== JSON.stringify([key])) throw new Error(`the list went from ${key} to ${JSON.stringify(now)}`);
+  if ((await detail.locator(".idblocked [data-setting-open]").count()) !== 1) throw new Error(`detail: ${await detail.innerText()}`);
+});
 await page.unroute("**/api/fleet/git-grants", noTokenGrants);
 await page.evaluate(() => go("inbox"));
 

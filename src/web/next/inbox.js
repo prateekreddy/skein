@@ -21,7 +21,13 @@ const ibEl = document.getElementById("inbox");
 const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
+// Reads overlap: an answer sent reads the lists again while the stream's next read is already on
+// its way, and under load the older one can answer last. Each read takes a number as it is sent,
+// and an answer older than one already drawn is dropped, so a stale list never undoes a newer one:
+// a record put back missing took a write request's link away until the next read (SKEIN-1791).
+let ibListsSent = 0, ibListsDrawn = 0;
 async function loadInboxLists() {
+  const ticket = ++ibListsSent;
   const [asks, packages, grants, rules, disks, health] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
@@ -31,6 +37,8 @@ async function loadInboxLists() {
     // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
     readJson("/api/health").catch(() => null),
   ]);
+  if (ticket < ibListsDrawn) return;
+  ibListsDrawn = ticket;
   // The rail counts what the Inbox lists, so a login that died or came back is counted there too.
   if (health && typeof health === "object") { NX.health = health; renderRail(); }
   if (Array.isArray(asks)) IB.lists.asks = asks;

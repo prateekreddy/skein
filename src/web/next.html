@@ -118,14 +118,16 @@
   #main { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; }
   #tabs { flex:none; display:flex; flex-wrap:wrap; align-items:stretch; min-height:34px; background:var(--panel);
           border-bottom:1px solid var(--line); }
-  .tab { display:flex; align-items:center; gap:8px; padding:0 6px 0 12px; border:0; border-right:1px solid var(--line);
+  /* A tab is a full row tall even when the strip wraps: the strip's 34px is its least height, which a
+     wrapped strip would otherwise share among its rows (14px tabs at 390px, SKEIN-1789). */
+  .tab { display:flex; align-items:center; gap:8px; min-height:34px; padding:0 6px 0 12px; border:0; border-right:1px solid var(--line);
          background:transparent; color:var(--text-2); cursor:pointer; }
   .tab .tn { font-family:var(--mono); font-size:12px; }
   .tab.on { background:var(--bg); box-shadow:inset 0 2px 0 var(--accent); }
   .tab.on .tn { color:var(--text); font-weight:600; }
   .tab .tx { font-size:12px; color:var(--dim); padding:0 4px; border-radius:4px; }
   .tab .tx:hover { color:var(--text); background:var(--elevated); }
-  .tabadd { display:flex; align-items:center; padding:0 12px; border:0; background:transparent; color:var(--text-2);
+  .tabadd { display:flex; align-items:center; min-height:34px; padding:0 12px; border:0; background:transparent; color:var(--text-2);
             font-size:15px; cursor:pointer; }
   .tabgrow { flex:1 1 0; }
   .tabkeys { display:flex; align-items:center; gap:6px; padding:0 12px; font-size:11px; color:var(--dim); }
@@ -411,7 +413,9 @@
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }
   .bsfoot { padding:10px 16px; font-size:12px; }
-  .bsend { border-top:1px solid var(--line); }
+  /* Stop and Delete stay at the foot of the panel while the settings above them scroll, so a laptop's
+     window shows them without a scroll (SKEIN-1789); opened, Delete scrolls inside its own part. */
+  .bsend { position:sticky; bottom:0; max-height:70%; overflow:auto; flex:none; border-top:1px solid var(--line); background:var(--panel); }
   .bsend .bssaid { padding:0 16px 10px; }
   .btn.danger { border-color:var(--attn); color:var(--attn); }
   .btn.danger:disabled { border-color:var(--border-3); color:var(--dim); }
@@ -1351,7 +1355,13 @@ const ibEl = document.getElementById("inbox");
 const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
+// Reads overlap: an answer sent reads the lists again while the stream's next read is already on
+// its way, and under load the older one can answer last. Each read takes a number as it is sent,
+// and an answer older than one already drawn is dropped, so a stale list never undoes a newer one:
+// a record put back missing took a write request's link away until the next read (SKEIN-1791).
+let ibListsSent = 0, ibListsDrawn = 0;
 async function loadInboxLists() {
+  const ticket = ++ibListsSent;
   const [asks, packages, grants, rules, disks, health] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
@@ -1361,6 +1371,8 @@ async function loadInboxLists() {
     // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
     readJson("/api/health").catch(() => null),
   ]);
+  if (ticket < ibListsDrawn) return;
+  ibListsDrawn = ticket;
   // The rail counts what the Inbox lists, so a login that died or came back is counted there too.
   if (health && typeof health === "object") { NX.health = health; renderRail(); }
   if (Array.isArray(asks)) IB.lists.asks = asks;
@@ -7325,10 +7337,15 @@ async function loadBoxes() {
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
+// As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
+// a read sent before an answer and landing after it cannot put the answered item back (SKEIN-1791).
+let nxQueueSent = 0, nxQueueDrawn = 0;
 async function loadQueue() {
+  const ticket = ++nxQueueSent;
   try {
     const body = await readJson("/api/queue");
-    if (!body || !Array.isArray(body.waiting)) return;
+    if (!body || !Array.isArray(body.waiting) || ticket < nxQueueDrawn) return;
+    nxQueueDrawn = ticket;
     NX.queue = body.waiting;
     NX.queueAt = Date.now();
     renderAll();
