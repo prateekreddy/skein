@@ -497,22 +497,8 @@ b idle 5000000 4 1048576 1048576
     /// stops meaning what its name says.
     #[test]
     fn the_cockpit_shows_what_a_box_holds_rather_than_what_it_is_charged() {
-        let page = include_str!("../web/index.html");
-        assert!(
-            page.contains("r.mem_anon"),
-            "the page still renders the charge, which counts page cache"
-        );
-        assert!(
-            !page.contains("fmtGB(r.mem)"),
-            "the old total is still on screen somewhere"
-        );
-        assert!(
-            page.contains("r.mem_cache"),
-            "the cache is not shown at all, so a box whose two figures differ by an order of \
-             magnitude explains itself to nobody"
-        );
-        // `/next`'s Fleet page (SKEIN-1731): the row is drawn by `fleetRows`
-        // (cockpit/src/fleet.mjs), whose figure is what the box holds and whose hint is the cache.
+        // The Fleet page (SKEIN-1731): the row is drawn by `fleetRows` (cockpit/src/fleet.mjs),
+        // whose figure is what the box holds and whose hint is the cache.
         let bundle = crate::cockpit::BUNDLE;
         assert!(
             crate::cockpit::NEXT.contains("fleetRows("),

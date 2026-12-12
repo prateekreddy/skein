@@ -135,7 +135,7 @@ const mail = () => {
   return fs.existsSync(dir) ? fs.readdirSync(dir).map(f => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")).body) : [];
 };
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
 console.log("\nthe list");
 // What would make this fail: the Inbox drawing every queue row (a working box is one), not
@@ -196,12 +196,13 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
     const row = document.querySelector("#inboxlist .qrow");
     row.focus();
     window.__agedRow = row;
-    // Each drawn age is moved 50 minutes into the past, rather than the page's clock into the future.
-    for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - 50 * 60 * 1000);
-    // And so is the moment the queue arrived, which every redraw stamps into its ages: a redraw the
-    // hold does not stop (the Inbox's lists read again, a box's event) would otherwise put back the
-    // stamp the line above moved, and the age said 10m again under a loaded full tier (SKEIN-1791).
-    NX.queueAt -= 50 * 60 * 1000;
+    // The moment each list arrived is moved 50 minutes into the past, rather than the page's clock
+    // into the future: in the page's own record (any re-draw, a git-grants refresh say, stamps its
+    // ages from it again) and in the ages already drawn.
+    const past = 50 * 60 * 1000;
+    NX.queueAt -= past;
+    if (NX.boxesAt) NX.boxesAt -= past;
+    for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - past);
   });
   try {
     if (!(await until(async () => (await age.innerText()) === "1h ago", 5000))) throw new Error(`the age still reads ${await age.innerText()}`);

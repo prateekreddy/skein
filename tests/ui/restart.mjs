@@ -93,7 +93,7 @@ const logs = [];
 async function openPane(port) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   const seen = erring(page, { say: (kind, text) => `${kind}: ${text}` });
-  await page.goto(`http://127.0.0.1:${port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => typeof go === "function" && typeof showUpdate === "function");
   await page.evaluate(() => go("settings"));
   await page.click('.setnav [data-setting="update"]');

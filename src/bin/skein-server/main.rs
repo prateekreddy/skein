@@ -34,7 +34,7 @@ use std::io::{Read, Write};
 use std::time::Duration;
 use tokio_stream::StreamExt;
 
-use skein::cockpit::{INDEX, NEXT, V2};
+use skein::cockpit::NEXT;
 
 mod asks;
 mod boxes;
@@ -479,10 +479,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     let addr = listen_addr();
     let app = Router::new()
         .route("/", get(index))
-        // Beside `/`, not instead of it: the cutover is its own change, and a reversible one.
-        .route("/v2", get(board_v2))
-        // The new cockpit (SKEIN-1587), beside `/` until the swap.
-        .route("/next", get(next_cockpit))
         .route("/vendor/xterm.js", get(|| asset("xterm.min.js")))
         .route("/vendor/xterm.css", get(|| asset("xterm.min.css")))
         .route("/vendor/addon-fit.js", get(|| asset("addon-fit.min.js")))
@@ -569,6 +565,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/machine/pair/offer", post(api_pair_offer))
         .route("/api/machine/pair/join", post(api_pair_join))
         .route("/api/machine/peers", get(api_machine_peers))
+        // A machine reached through SSH (SKEIN-1752): whether the tunnel to one being paired is
+        // up, each paired one's tunnel, and opening one by the warden or by the person.
+        .route("/api/machine/tunnel/up", post(api_tunnel_up))
+        .route("/api/machine/tunnels", get(api_machine_tunnels))
+        .route("/api/machine/tunnels/:fleet_id", post(api_open_tunnel))
         // Forget one of them, here only (SKEIN-1767).
         .route(
             "/api/machine/peers/:fleet_id",
@@ -1310,7 +1311,7 @@ mod cockpit_routes {
     /// the closer than a page with 6,000 commented-out lines. So no input makes this see LESS than
     /// the per-line filter saw, and none makes it blank past a `-->`.
     ///
-    /// Blanked rather than deleted, because the gates report `index.html:1895` and a deleted line
+    /// Blanked rather than deleted, because the gates report the old page's line 1895 and a deleted line
     /// would move every number under it. Measured over [`scanned`]: 17 openers, all of them
     /// multi-line and all of them closed, changing 104 lines of 13,922.
     fn without_html_comments(page: &str) -> String {
@@ -1451,7 +1452,7 @@ mod cockpit_routes {
     ///
     /// **`<!--` is in that list, and leaving it out cost the gate both ways** (SKEIN-987). Two of
     /// the three scanned files are HTML and their comments open `<!--`, which is none of the three
-    /// Rust/JS forms: `src/web/index.html:1905` says the usage pane is "Rendered from
+    /// Rust/JS forms: the old page's line 1905 says the usage pane is "Rendered from
     /// `/api/usage`", in backticks, and that sentence read as a request to that route. The visible
     /// direction is a false accusation — with the route deleted, the missing-path gate reported
     /// three asks where the page makes two, and named a line nobody fetches from. The costly
@@ -1461,11 +1462,11 @@ mod cockpit_routes {
     ///
     /// **`<!--` has since left that per-line list and become a SPAN** (SKEIN-991), because the
     /// per-line form saw the line a comment opens on and not the interior of one that runs on:
-    /// `src/web/index.html:1895` named `/api/fleet/plan` in backticks, three lines inside a comment
+    /// the old page's line 1895 named `/api/fleet/plan` in backticks, three lines inside a comment
     /// that opened at 1880, and counted as a request to it. [`without_html_comments`] blanks the
     /// whole span instead, and carries the argument about the direction that would be worse.
     /// Measured across [`scanned`]: 100 asks before, 97 after — the three it drops are prose
-    /// (`index.html:1881` `/api/health`, `:1895` `/api/fleet/plan`, `:1931` `/api/update`), and all
+    /// (the old page's lines 1881 `/api/health`, 1895 `/api/fleet/plan` and 1931 `/api/update`), and all
     /// three routes are fetched for real elsewhere in the same page, so nothing became uncalled.
     ///
     /// **`/*` is a span too now** (SKEIN-1014): a block comment whose interior lines do not begin
@@ -1568,23 +1569,6 @@ mod cockpit_routes {
             })
     }
 
-    /// Routes cut before the old page that still asks them is deleted: the PR review queue's,
-    /// cut by SKEIN-1735 while `src/web/index.html` waits for the swap (SKEIN-1734). The design
-    /// drops the pane with the page (`docs/designs/cockpit-swap.md`, step 18), so the old page's
-    /// review pane is broken until then, and only the old page may ask these.
-    ///
-    /// **Both directions are checked**, so the list cannot outlive its reason: a route here that
-    /// the router serves again, or that the old page no longer asks — the swap deleted it — fails
-    /// the test below, and the fix is deleting the line.
-    const CUT_AHEAD_OF_THE_OLD_PAGE: [&str; 6] = [
-        "/api/review",
-        "/api/review/counts",
-        "/api/repos/:id/review/:number/act",
-        "/api/repos/:id/review/:number/archive",
-        "/api/repos/:id/review/:number/snooze",
-        "/api/repos/:id/set-aside/:file/move-aside",
-    ];
-
     #[test]
     fn the_cockpit_never_asks_for_a_route_this_server_does_not_serve() {
         let routes = registered(super::server_source());
@@ -1596,36 +1580,14 @@ mod cockpit_routes {
         );
         let mut asks = 0;
         let mut missing = Vec::new();
-        let mut still_asked = std::collections::BTreeSet::new();
         for (name, page) in scanned() {
             for (line, path, _) in asked_for(page) {
                 asks += 1;
-                if routes.iter().any(|r| serves(r, &path)) {
-                    continue;
-                }
-                let cut = CUT_AHEAD_OF_THE_OLD_PAGE
-                    .iter()
-                    .find(|cut| serves(cut, &path))
-                    .filter(|_| name == "src/web/index.html");
-                match cut {
-                    Some(cut) => {
-                        still_asked.insert(*cut);
-                    }
-                    None => missing.push(format!("{name}:{line} asks {path}")),
+                if !routes.iter().any(|r| serves(r, &path)) {
+                    missing.push(format!("{name}:{line} asks {path}"));
                 }
             }
         }
-        let stale: Vec<&str> = CUT_AHEAD_OF_THE_OLD_PAGE
-            .iter()
-            .filter(|cut| routes.contains(*cut) || !still_asked.contains(*cut))
-            .copied()
-            .collect();
-        assert!(
-            stale.is_empty(),
-            "these are listed as cut ahead of the old page, and the router serves them again or \
-             the old page no longer asks them — delete the lines:\n  {}",
-            stale.join("\n  ")
-        );
         assert!(
             asks > 80,
             "the page scan found {asks} requests — it stopped reading the pages"
@@ -1649,10 +1611,8 @@ mod cockpit_routes {
     /// change. It survived because this list named only the two HTML files, and two tests asserted
     /// the broken string rather than the route table. One list, used by both gates, so the bundle
     /// cannot fall out of one of them.
-    fn scanned() -> [(&'static str, &'static str); 5] {
+    fn scanned() -> [(&'static str, &'static str); 3] {
         [
-            ("src/web/index.html", include_str!("../../web/index.html")),
-            ("src/web/v2.html", include_str!("../../web/v2.html")),
             ("src/web/next.html", include_str!("../../web/next.html")),
             (
                 "src/web/vendor/cockpit.js",
@@ -1716,7 +1676,7 @@ mod cockpit_routes {
         let mut wrong = Vec::new();
         for (name, line, path, method) in every_ask() {
             // **A literal ending in `/` is half a URL, and this declines to judge it.**
-            // `revokeGitq` builds its path by concatenation —
+            // The old page's grant revoke built its path by concatenation —
             // `"/api/fleet/git-grants/" + encodeURIComponent(box) + "/" + …` — so the scanner sees
             // the prefix and cannot know two segments follow. The path-only gate passes it by
             // accident, because a `:param` route matches the empty last segment; judging its
@@ -1826,6 +1786,91 @@ mod cockpit_routes {
                  attempt lease that stops two presses becoming two fleets. The owner's decision on \
                  SKEIN-627 declined that reading without refuting it, so this stays rather than \
                  being rebuilt the day something wants it",
+            ),
+            (
+                "/api/login/:runtime/terminal",
+                "GET",
+                "a WebSocket upgrade — `src/web/next/login.js` opens it, no fetch is involved",
+            ),
+            (
+                "/api/away",
+                "GET",
+                "cut with the old page, SKEIN-1735 (step 5 item 17)",
+            ),
+            (
+                "/api/away/seen",
+                "POST",
+                "cut with the old page, SKEIN-1735 (step 5 item 17)",
+            ),
+            (
+                "/api/boxes/:name/session",
+                "GET",
+                "cut with the old page, SKEIN-1735 (step 5 item 19)",
+            ),
+            (
+                "/api/boxes/:name/narrate",
+                "GET",
+                "cut with the old page, SKEIN-1735 (step 5 item 19)",
+            ),
+            (
+                "/api/boxes/:name/diff",
+                "GET",
+                "cut with the old page, SKEIN-1735 (step 5 item 19)",
+            ),
+            (
+                "/api/boxes/:name/sync/refresh",
+                "POST",
+                "cut with the old page, SKEIN-1735 (step 5 item 20)",
+            ),
+            (
+                "/api/machine/sandboxes",
+                "GET",
+                "cut with the old page, SKEIN-1735 (step 5 item 21)",
+            ),
+            (
+                "/api/mailbox",
+                "POST",
+                "cut with the old page, SKEIN-1735 (step 5 item 22)",
+            ),
+            (
+                "/api/runtimes",
+                "GET",
+                "cut with the old page, SKEIN-1735 (step 5 item 23: the new box dialog's agent choice)",
+            ),
+            (
+                "/api/fleet/save",
+                "POST",
+                "cut with the old page, SKEIN-1735 (step 5 item 23: save, Q5)",
+            ),
+            (
+                "/api/boxes/:name/clean",
+                "GET",
+                "cut with the old page, SKEIN-1735 (step 5 item 23: clean, Q6)",
+            ),
+            (
+                "/api/repos/:id/cache",
+                "GET",
+                "cut with the old page, SKEIN-1735 (step 5 item 23: the old download cache, Q6)",
+            ),
+            (
+                "/api/repos/:id/cache",
+                "POST",
+                "cut with the old page, SKEIN-1735 (step 5 item 23: the old download cache, Q6)",
+            ),
+            (
+                "/api/fleet/browsers/clean",
+                "POST",
+                "cut with the old page, SKEIN-1735 (step 5 item 23: browsers, Q6)",
+            ),
+            (
+                "/api/fleet/repo-token",
+                "POST",
+                "cut with the old page, SKEIN-1795: `src/web/next/identities.js` stores a repo's token through `/api/fleet/git-credentials`",
+            ),
+            (
+                "/api/fleet/repo-share",
+                "POST",
+                "cut with the old page, SKEIN-1795, with `repo-token`",
             ),
         ];
 
@@ -2001,7 +2046,7 @@ mod cockpit_routes {
             "the fixture router did not parse, so what follows proves nothing"
         );
 
-        // The shape `src/web/index.html:1905` is in: prose, the path in backticks, no fetch.
+        // The shape the old page's line 1905 is in: prose, the path in backticks, no fetch.
         let page = "          <!-- The pane is rendered from `/api/only-in-a-comment` rather than \
                     written here. -->";
         assert!(
@@ -2026,7 +2071,7 @@ mod cockpit_routes {
     /// **And the same for a route named on a comment's INTERIOR line** (SKEIN-991).
     ///
     /// The half SKEIN-987 left: its filter was per line, so it saw the line a comment opens on and
-    /// not the lines under it. `src/web/index.html:1895` names `/api/fleet/plan` in backticks
+    /// not the lines under it. The old page's line 1895 names `/api/fleet/plan` in backticks
     /// inside a comment that opened at 1880, and it counted as a request — so the sentence above
     /// about a handler reachable only by typing its URL was still true, one line further down.
     ///
@@ -2052,7 +2097,7 @@ mod cockpit_routes {
             "the fixture router did not parse, so what follows proves nothing"
         );
 
-        // The shape `src/web/index.html:1895` is in: the route named in backticks, two lines under
+        // The shape the old page's line 1895 is in: the route named in backticks, two lines under
         // the `<!--` that opened the comment.
         let page = [
             "        <!-- Where the fleet pane's two sentences come from:",
@@ -2105,16 +2150,12 @@ mod cockpit_routes {
         // The same string, planted into the real pages, and measured on the MASK rather than on
         // the request count — which is not a preference.
         //
-        // **A stray opener cannot cost this gate a request on today's pages, so a count would
-        // prove nothing.** Measured: index.html's 16 closers all sit between 1648 and 1956 and its
-        // first request is at 2109; v2.html's one closer is at 144 and its first request at 239;
-        // cockpit.js holds no `-->` at all. There is no position in any of the three where a
-        // comment a string opened could reach a `fetch`. Written as a request count this passed
-        // against a scanner that treated `<!--` anywhere on a line as an opener, which is the
-        // exact defect it is here for. So the property itself is asserted, one level down: a
-        // `<!--` inside a string must not blank a line that was not already blank. 104 lines
-        // blanked across the three pages — index.html 97, v2.html 7, cockpit.js 0 — where under
-        // that scanner index.html alone goes to 1,721.
+        // **A stray opener could not cost this gate a request on the pages it was written against,
+        // so a count would prove nothing.** Measured then, on the old page and `/v2` (both gone at
+        // the swap): every closer sat above the first request. Written as a request count this
+        // passed against a scanner that treated `<!--` anywhere on a line as an opener, which is
+        // the exact defect it is here for. So the property itself is asserted, one level down: a
+        // `<!--` inside a string must not blank a line that was not already blank.
         let blanked_lines = |text: &str| -> usize {
             let masked = without_html_comments(text);
             text.lines()
@@ -2122,25 +2163,18 @@ mod cockpit_routes {
                 .filter(|(raw, cooked)| raw != cooked)
                 .count()
         };
-        let mut plantable = 0;
+        // Since the swap (SKEIN-1734) no scanned page holds a `-->` at all: `next.html`'s shell
+        // comments are its include lines, which the build replaces. So each page gets one real
+        // comment closed at its END, which gives a stray opener the whole page to run to.
         for (name, page) in scanned() {
-            // `cockpit.js` holds no `-->` at all, so nothing in it can be swallowed.
-            if !page.contains("-->") {
-                continue;
-            }
-            plantable += 1;
+            let page = format!("{page}\n<!-- a comment that closes -->\n");
             assert_eq!(
                 blanked_lines(&format!("  page.innerHTML = '<!-- ' + x;\n{page}")),
-                blanked_lines(page),
+                blanked_lines(&page),
                 "{name}: one `<!--` inside a string blanked lines that are not comments, and every \
                  request among them stops being counted"
             );
         }
-        assert!(
-            plantable > 0,
-            "no page holds a `-->` at all, so there is nowhere a stray opener could run to and the \
-             counts above would be equal whatever this scanner did"
-        );
     }
 
     /// **And a route named on the interior of a `/* … */` block comment** (SKEIN-1014).
@@ -2171,7 +2205,7 @@ mod cockpit_routes {
             "the fixture router did not parse, so what follows proves nothing"
         );
 
-        // The shape `src/web/index.html:502` is in: an interior line that does not begin with `*`.
+        // The shape the old page's line 502 is in: an interior line that does not begin with `*`.
         let page = [
             "  /* The old pane polled on every tick:",
             "     fetch(\"/api/only-in-a-block-comment\") — which is why it is gone. */",

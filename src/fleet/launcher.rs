@@ -27,7 +27,7 @@ pub fn cover_is_current(name: &str, record: &crate::place::PlaceRecord) -> bool 
 /// A list of reasons rather than a yes or no, because the cockpit says which one it is before it
 /// restarts a whole box (SKEIN-1326): "started before the last update" and "started before its
 /// GitHub access was changed" are different things to have done to you. Each entry is a key the page
-/// has words for (`src/web/app/board.js`, `RESTART_REASONS`).
+/// has words for (`BOX_RESTART_REASONS`, cockpit/src/boxview.mjs).
 ///
 /// **The pattern each entry follows**: the launcher reports a decision on stdout at start, the
 /// placement record keeps it (`PlaceRecord`), and this compares it with what the configuration

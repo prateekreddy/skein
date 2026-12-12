@@ -122,7 +122,7 @@ const palette = async words => {
   await page.keyboard.press("Enter");
 };
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
 
 console.log("\na repo's memory files");

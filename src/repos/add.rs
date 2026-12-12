@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Every visiting repo's id starts with this: the repo skein records for a visiting box, which runs
+/// another machine's job here. The job queue ranks such a repo's jobs after this machine's own
+/// (`jobs::VISITING`), so no repo the person adds may take it.
+pub const VISITING_PREFIX: &str = "visiting-";
+
 /// Add a repo to skein: mirror its remote, provision its shared store and skein's kit, seed gh
 /// auth, and record it in `repos.json`. Returns the stored `Repo`. This is the whole
 /// `skein add <git-url>` flow; the box launch then needs nothing from the repo.
@@ -82,6 +87,17 @@ pub fn add_repo_with_token(
     // before this line existed; reproduced against a running server, not reasoned.
     if !valid_name(&id) {
         return Err(repo_id_refusal(&id));
+    }
+    // **A visiting repo's prefix is skein's own** (SKEIN-1796): the job queue ranks a job after
+    // every one of this machine's own when its repo id starts with it (`VISITING_PREFIX`), so a repo
+    // of the person's named so would have its jobs wait behind everyone else's.
+    if id.starts_with(VISITING_PREFIX) {
+        return Err(format!(
+            "{id:?} cannot be a repo id: ids starting with `{}` are kept for the boxes that run \
+             another machine's jobs here, and a repo of yours named so would have its jobs wait \
+             behind every other repo's. Pass `--id <name>` to choose another.",
+            VISITING_PREFIX
+        ));
     }
     let home = skein_home();
     // The repo's shared-data folder (its store), shared live across all the repo's boxes —
@@ -436,6 +452,41 @@ mod tests {
             !home.join("repos/tools").exists(),
             "the refused add wrote a store or a mirror under the first repo's id"
         );
+    }
+
+    /// **A repo id starting with the visiting prefix is refused, with nothing written**
+    /// (SKEIN-1796): its jobs would rank as another machine's. Asked for outright, and derived from
+    /// a remote whose name has the prefix.
+    ///
+    /// What makes it fail: removing the prefix check in `add_repo_with_token`. The add then goes on
+    /// to scaffold `repos/visiting-tools` and fails at the clone with another sentence. Planted and
+    /// watched.
+    #[test]
+    fn a_repo_id_with_the_visiting_prefix_is_refused() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        for (source, id) in [
+            (
+                "https://127.0.0.1:1/owner/tools.git",
+                Some("visiting-tools"),
+            ),
+            ("https://127.0.0.1:1/owner/visiting-tools.git", None),
+        ] {
+            let why = add_repo(source, id).expect_err("the visiting prefix is skein's own");
+            assert!(
+                why.contains("\"visiting-tools\" cannot be a repo id")
+                    && why.contains("another machine's jobs")
+                    && why.contains("--id <name>"),
+                "the refusal does not say why or how to choose another: {why}"
+            );
+            assert!(
+                !home.join("repos/visiting-tools").exists(),
+                "the refused add wrote a store or a mirror"
+            );
+        }
+        assert!(load_repos().is_empty(), "the registry changed");
     }
 
     /// **Only a different repository collides.** Fails if `same_remote` compares the strings as

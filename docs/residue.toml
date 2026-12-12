@@ -45,15 +45,14 @@
 "elsewhere" = "the off-origin script src in the comment explaining the page's CSP"
 "evil.com" = "the plain refusal case in that test"
 "gist.github.com" = "GitHub's own, named here because it is one of the five hosts the sandbox's proxy terminates TLS for: it is in the NO_PROXY set that takes a scoped box off the proxy (SKEIN-548) and in the --noproxy list skein's own curl calls carry"
-"git.example.com" = "a synthetic remote in the cockpit's gitgate suite"
 "github.com" = "the code host skein reads and writes, and Cargo.lock's crate registry index"
 "gitlab.com" = "not used — recognised, so a GitLab remote is parsed and then refused by name"
 "github.com.example.net" = "a look-alike of github.com under an RFC 2606 name: the address a single sign-on header must NOT be believed from, in the tests of `github::is_github_page` and the identities page's `idnSsoUrl`"
 "gitlab.example.com" = "a synthetic GitLab remote, for the refusal path"
+"mini-01.example.net" = "the other machine in the SSH-tunnel tests (SKEIN-1752): what `ssh -N -L` would log in to, and never does — no test runs ssh at a host. RFC 2606 reserved"
 "host" = "the placeholder in the doc comment that shows the SSH-to-HTTPS URL rewrite"
 "host.docker.internal" = "how a container reaches the sandbox host — the documented Docker name"
 "nope.local" = "the host that is not on that allow-list, and refused"
-"plane" = "a single-label placeholder for the tracker in two page comments"
 "plane.example.com" = "the work tracker's placeholder host, used in `src/fleet/create.rs`'s tests"
 "plane.example.net" = "a SECOND placeholder gateway, distinct from the one above: two tracking connections that must not read as one. RFC 2606 reserved, like every other host in this table."
 "plane.host" = "a placeholder host in a tracking.rs test"
@@ -62,7 +61,6 @@
 "sh.rustup.rs" = "the rustup installer bootstrap.sh runs when a box has no toolchain"
 "www.apache.org" = "the Apache License 2.0's own header and appendix, in LICENSE-APACHE — part of the licence text, not a host anything reaches"
 "www.jsdelivr.com" = "the CDN banner inside the vendored xterm bundles; not fetched at runtime"
-"www.w3.org" = "an SVG namespace URI in the page's markup, not a host anything reaches"
 
 # A home directory, which names a person and often a machine.
 [homes]
@@ -87,6 +85,7 @@
 "git@github.com" = "the SSH login on every GitHub remote URL — a username, not a mailbox"
 "git@gitlab.com" = "the same login on the GitLab remotes the URL parser recognises"
 "git@gitlab.example.com" = "the same, on a synthetic remote in the SSH refusal, move and fetch tests (src/repos/source.rs, src/repos/fleetgit.rs, src/repos/add.rs, src/health/repair.rs)"
+"agent@mini-01.example.net" = "not a mailbox: an SSH destination, `user@host`, in the SSH-tunnel tests and the module note of `machine::tunnel` (SKEIN-1752)"
 "git@thing.git" = "not an address: a malformed SCP-style remote in a src/repos/source.rs refusal test"
 "toolchain@v0.0.1-go1.22.0.linux-amd64" = "not an address: the module path go gives a toolchain it fetched, in `src/fleet/repotools.rs` and its tests"
 

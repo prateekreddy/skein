@@ -6,10 +6,8 @@
 <title>skein</title>
 <link rel="stylesheet" href="/vendor/xterm.css" />
 <style>
-/* The visual tokens, as src/web/app/cockpit.css's :root has them (SKEIN-1587). Copied rather than
-   included: each page's folder is built under its own "every file included once" rule, and the old
-   folder is deleted at the swap, at which point this copy is the only one. Change a token in both
-   until then. */
+/* The visual tokens, as the old page's cockpit.css had them (SKEIN-1587). The old page went at the
+   swap (SKEIN-1734), so this is the only copy. */
   :root {
     /* surfaces: darkest → lightest */
     --bg:#0a0c0f; --inset:#06080a; --panel:#13161b; --elevated:#1a1e25; --overlay:#212733;
@@ -811,8 +809,8 @@
   .ksrow { display:flex; gap:14px; align-items:baseline; padding:4px 0; border-bottom:1px solid var(--line); }
   .kskeys { flex:0 0 150px; display:flex; flex-wrap:wrap; gap:4px; }
   .kssays { flex:1 1 0; color:var(--text-2); }
-  /* The wall a visitor without the fleet's token gets (noauth.js), as the old page draws it
-     (src/web/app/cockpit.css): it covers everything, because the board behind it is empty for a
+  /* The wall a visitor without the fleet's token gets (noauth.js), as the old page drew it
+     (its cockpit.css): it covers everything, because the board behind it is empty for a
      reason that is not "no boxes". */
   #noauth { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center;
             background:rgba(8,9,11,.92); padding:24px; overflow:auto; }
@@ -990,7 +988,7 @@ function go(place, box) {
 // cockpit's comment calls worse than no note: an empty rail and an empty Inbox, insisting there is
 // nothing here. That is what a teammate handed the bare `127.0.0.1:7878/next` lands on.
 //
-// Caught once, at `fetch`, as the old page does (src/web/app/board.js): a refusal is a property of
+// Caught once, at `fetch`, as the old page did (its board.js): a refusal is a property of
 // the page's credentials, not of whichever request noticed first, and every caller's own error
 // path stays as it was. A wall, not a notice: nothing behind it is real without the token.
 //
@@ -2282,6 +2280,7 @@ async function loadFleetSet() {
   FS.plan = plan; FS.res = res; FS.browsers = browsers; FS.machine = machine;
   fsTakePeers(peers);
   drawFleetSet();
+  fsLoadTunnels();
 }
 
 function fsTakePeers(answer) {
@@ -2394,7 +2393,7 @@ function fsMachinesHtml() {
   const P = FS.pair;
   let html = `<div class="bsrow" data-row="peers"><div class="bsk"><span class="bsl">Paired machines</span>`
     + `<span class="bswhen">Each is its own skein. Pairing is done once, at both machines.</span></div>`
-    + `<div class="bshint" id="fspeers">${fsPeersInner()}</div>`
+    + `<div class="bshint" id="fspeers">${fsPeersInner()}</div>` + fsTunnelsHtml()
     + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div></div>`;
   html += `<div class="bsrow" data-row="pair"><div class="bsk"><span class="bsl">Add a machine</span>`
     + `<span class="bswhen">Open a code here and type it there, or the other way round.</span></div>`
@@ -2413,7 +2412,9 @@ function fsMachinesHtml() {
   if (P.open === "join") {
     html += `<div class="bsv" id="fsjoinform"><input id="fsjoinaddr" placeholder="192.168.1.20" aria-label="The other machine's address" style="width:200px"> `
       + `<input id="fsjoincode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="The code its Fleet page shows" autocomplete="off" style="width:240px"> `
-      + `<button type="button" class="btn" id="fsjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`;
+      + `<button type="button" class="btn" id="fsjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`
+      + `<div class="bshint dim">An IP address or a name, or ssh://user@host when the other Mac is reached through SSH.</div>`
+      + fsJoinTunnelHtml();
   }
   html += `<div class="bssaid${P.tone ? ` ${P.tone}` : ""}" id="fspairsaid">${esc(P.said)}</div></div>`;
   return html;
@@ -2432,7 +2433,8 @@ async function fsPair(kind) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const text = await r.text().catch(() => "");
-    if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
+    if (kind === "join" && fsJoinNeedsTunnel(r.status, text, body)) { P.said = ""; }
+    else if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
     else if (kind === "offer") { P.offered = JSON.parse(text); P.said = ""; }
     else {
       const peer = (JSON.parse(text) || {}).peer || {};
@@ -2450,6 +2452,147 @@ async function fsPair(kind) {
     const el = document.getElementById(id);
     if (el) el.value = v;
   }
+}
+
+// ---------- A machine reached through SSH (SKEIN-1752) ----------
+//
+// A paired machine may be reached through an SSH tunnel this Mac keeps (`machine::tunnel`). The
+// warden keeps it when it can; otherwise the person is given the line to run here, with Copy, and
+// the page looks for the tunnel every two seconds and carries on when it answers: a join is sent
+// again by itself, and a paired machine's line turns to up. What each line says is
+// cockpit/src/fleetset.mjs (`fleetTunnel*`); this asks and draws, into `#fstunnels` and
+// `#fsjointunnel` alone, so the fields typed in around them keep their focus and values.
+const FT = {
+  tunnels: [],       // GET /api/machine/tunnels
+  join: null,        // { prompt, address, code, said } while a join waits for its tunnel
+  said: {},          // by fleet id: { said, tone, prompt } after Open the tunnel
+  busy: "",          // the fleet id being opened
+  timer: 0,
+};
+
+async function fsLoadTunnels() {
+  const v = await readJson("/api/machine/tunnels").catch(() => null);
+  FT.tunnels = Array.isArray(v) ? v : [];
+  fsDrawTunnels();
+  fsTunnelWatch();
+}
+
+function fsTunnelPromptHtml(p, key) {
+  if (!p) return "";
+  return `<div class="bshint"><span class="mono" data-fstline="${esc(key)}">${esc(p.command)}</span> `
+    + `<button type="button" class="btn" data-fstcopy="${esc(key)}">Copy</button></div>`
+    + (p.why ? `<div class="bshint dim">${esc(p.why)}</div>` : "")
+    + (p.ifDeclined ? `<div class="bshint dim">If you don't: ${esc(p.ifDeclined)}</div>` : "");
+}
+
+function fsTunnelsInner() {
+  return FT.tunnels.map(t => {
+    const id = String(t.fleet_id || "");
+    const row = fleetTunnelRow(t);
+    const done = FT.said[id];
+    let html = `<div data-fstunnel="${esc(id)}"><div class="bssaid ${row.tone}">${esc(row.text)}</div>`;
+    if (!t.up) {
+      html += `<div class="bsv"><button type="button" class="btn" data-fstopen="${esc(id)}"${FT.busy === id ? " disabled" : ""}>${FT.busy === id ? "Asking the warden…" : "Open it with the warden"}</button></div>`
+        + fsTunnelPromptHtml((done && done.prompt) || row.prompt, id);
+    }
+    if (done && done.said) html += `<div class="bssaid ${done.tone}">${esc(done.said)}</div>`;
+    return html + `</div>`;
+  }).join("");
+}
+function fsTunnelsHtml() {
+  return `<div class="bshint" id="fstunnels">${fsTunnelsInner()}</div>`;
+}
+
+function fsJoinTunnelInner() {
+  const J = FT.join;
+  if (!J) return "";
+  return `<div class="bssaid bad">The other machine is reached through SSH, and the tunnel to it is not open. Run this in a terminal on this Mac:</div>`
+    + fsTunnelPromptHtml(J.prompt, "join")
+    + (J.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(J.prompt.wardenSaid)}</div>` : "")
+    + `<div class="bshint" id="fsjoinwait" aria-live="polite">${esc(J.said)}</div>`;
+}
+function fsJoinTunnelHtml() {
+  return `<div id="fsjointunnel">${fsJoinTunnelInner()}</div>`;
+}
+
+function fsDrawTunnels() {
+  const list = document.getElementById("fstunnels");
+  if (list) list.innerHTML = fsTunnelsInner();
+  const join = document.getElementById("fsjointunnel");
+  if (join) join.innerHTML = fsJoinTunnelInner();
+}
+
+// A join answered with a tunnel to open first: keep what was typed, show the line, and watch.
+function fsJoinNeedsTunnel(status, text, body) {
+  const prompt = fleetJoinTunnel(status, text);
+  if (!prompt) { FT.join = null; return false; }
+  FT.join = { prompt, address: body.address, code: body.code, said: fleetTunnelWaiting(null).said };
+  fsTunnelWatch();
+  return true;
+}
+
+function fsTunnelWatch() {
+  if (FT.timer) return;
+  FT.timer = setInterval(fsTunnelTick, 2000);
+}
+async function fsTunnelTick() {
+  // The join form was closed: the wait is over, and nothing is sent by itself.
+  if (FT.join && !document.getElementById("fsjointunnel")) FT.join = null;
+  const down = FT.tunnels.some(t => !t.up);
+  if (!fsEl || fsEl.hidden || (!FT.join && !down)) { clearInterval(FT.timer); FT.timer = 0; return; }
+  if (FT.join) {
+    const J = FT.join;
+    const r = await fetch("/api/machine/tunnel/up", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: J.address }),
+    }).then(x => x.json()).catch(() => null);
+    if (FT.join !== J) return;
+    const w = fleetTunnelWaiting(r);
+    J.said = w.said;
+    fsDrawTunnels();
+    if (w.done) {
+      FT.join = null;
+      for (const [id, v] of Object.entries({ fsjoinaddr: J.address, fsjoincode: J.code })) {
+        const el = document.getElementById(id);
+        if (el) el.value = v;
+      }
+      fsPair("join");
+    }
+  }
+  if (down) {
+    const v = await readJson("/api/machine/tunnels").catch(() => null);
+    if (Array.isArray(v)) { FT.tunnels = v; fsDrawTunnels(); }
+  }
+}
+
+async function fsOpenTunnel(id) {
+  if (FT.busy) return;
+  FT.busy = id; delete FT.said[id];
+  fsDrawTunnels();
+  try {
+    const r = await fetch(`/api/machine/tunnels/${encodeURIComponent(id)}`, { method: "POST" });
+    FT.said[id] = fleetTunnelOpened(r.status, await r.text().catch(() => ""));
+  } catch (e) {
+    FT.said[id] = { said: `Not opened: ${e.message}`, tone: "bad", prompt: null };
+  }
+  FT.busy = "";
+  const v = await readJson("/api/machine/tunnels").catch(() => null);
+  if (Array.isArray(v)) FT.tunnels = v;
+  fsDrawTunnels();
+  fsTunnelWatch();
+}
+
+// The tunnel's buttons; true when the click was one of them.
+function fsTunnelClick(e) {
+  const copy = e.target.closest("button[data-fstcopy]");
+  if (copy) {
+    const line = fsEl.querySelector(`[data-fstline="${CSS.escape(copy.dataset.fstcopy)}"]`);
+    try { navigator.clipboard?.writeText(line ? line.textContent : "").catch(() => {}); } catch { /* a convenience */ }
+    copy.textContent = "Copied";
+    return true;
+  }
+  const open = e.target.closest("button[data-fstopen]");
+  if (open) { fsOpenTunnel(open.dataset.fstopen); return true; }
+  return false;
 }
 
 function drawFleetSet() {
@@ -2564,6 +2707,7 @@ if (fsEl) {
     if (e.key === "Enter" && e.target.dataset && e.target.dataset.fs && e.target.tagName === "INPUT") e.target.blur();
   });
   fsEl.addEventListener("click", e => {
+    if (fsTunnelClick(e)) return;
     const sw = e.target.closest("button[data-fs]");
     if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
     const way = e.target.closest("button[data-fspair]");
@@ -2594,7 +2738,7 @@ if (fsEl) {
 // settings beside them when opened (screen 12). Which tab is which, and what the header says of a
 // state, is cockpit/src/boxview.mjs; this draws and acts.
 //
-// The terminal is the current cockpit's (`createSession`, src/web/app/board.js), moved rather than
+// The terminal is the old page's (`createSession`, its board.js), moved rather than
 // redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
 // box's shell), the same binary PTY frames one way and keystrokes the other, the same
 // `{"resize":{"cols","rows"}}` frame the server's terminal route parses, the same OSC 52 copy, and
@@ -2992,7 +3136,7 @@ document.addEventListener("copy", e => {
 });
 // ---------- a box's Files: the whole box, from its own root (SKEIN-1593) ----------
 //
-// The current cockpit's Files pane (src/web/app/box.js), widened from the checkout to the box's
+// The old page's Files pane (its box.js), widened from the checkout to the box's
 // `/`. `/files?scope=box` lists inside the box's own namespace, so this can never show more than
 // the box itself can, and its root listing says where the box's checkout and HOME are; the pane
 // opens at the checkout, with both as shortcuts. A box that is not running cannot be read whole —
@@ -3124,7 +3268,7 @@ async function readFile(name, path) {
 }
 // ---------- a box's Transcript: the conversation from the box's own record (SKEIN-1593) ----------
 //
-// The current cockpit's Transcript pane (src/web/app/box.js), on the same route
+// The old page's Transcript pane (its box.js), on the same route
 // (`/api/boxes/<name>/transcript?bytes=`): the JSONL the runtime itself writes, so a box reboot
 // costs the colours and nothing else. Tail-first, because the record is megabytes; "load older"
 // doubles the window.
@@ -3740,7 +3884,7 @@ boxSetEl.addEventListener("change", e => {
 // to open (`attachHandover`, cockpit/src/attach.mjs). One drop is one batch, so a folder keeps its
 // structure. A text paste is untouched: it goes to the terminal as before.
 //
-// Carried from the old page's attach path (src/web/app/boot.js), which SKEIN-267 and SKEIN-269
+// Carried from the old page's attach path (its boot.js), which SKEIN-267 and SKEIN-269
 // shaped: the handover waits by terminal, not on the session object, so a terminal that dropped
 // and reconnected still gets it; "attached →" is said only once the terminal has been sent it;
 // every sentence that is not that one names where the file is in the box; and an upload that has
@@ -5728,7 +5872,7 @@ if (idsEl) {
 }
 // ---------- Settings → Update: skein's own build, and the versions boxes start on (SKEIN-1724) ----------
 //
-// The current cockpit's Update pane (src/web/app/boot.js), moved: the same routes, the same
+// The old page's Update pane (its boot.js), moved: the same routes, the same
 // polling, and what it decides is cockpit/src/update.mjs. What changed is that a confirmation is a
 // line drawn in the row it is about, with its two buttons, never `confirm()`, and that a result is
 // said in the pane rather than in a toast.
@@ -6860,7 +7004,7 @@ function frAfterBoxes() {
 }
 // ---------- the command palette ----------
 //
-// The current cockpit's palette (src/web/app/panels.js), with its matching moved to
+// The old page's palette (its panels.js), with its matching moved to
 // cockpit/src/palette.mjs. ⌘K opens it from anywhere, a terminal included.
 //
 // ⌘N opens the same palette asking only which repo a new box is for (SKEIN-1727): the repo on
@@ -6968,7 +7112,7 @@ document.getElementById("palbtn").addEventListener("click", () => openPalette())
 // reader (`#mailbox`), a repo's Remove (`#rprmbox`) and the agent's sign-in (`#loginterm`). Each
 // says how it opens, how it draws and how it closes; this file does the rest, once, so a popup added
 // later gets it by being named in `DLG_LIST` rather than by its author remembering five things. The
-// current cockpit learned the same lesson (src/web/app/panels.js, "the dialog layer"): patched one
+// old page learned the same lesson (its panels.js, "the dialog layer"): patched one
 // popup at a time, each patch covered what its author was looking at.
 //
 // * **Watched, not called.** Each popup's own open and close end in the DOM changing — `#pal`'s

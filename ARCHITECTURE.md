@@ -1,9 +1,9 @@
 # skein — architecture
 
-**This page is a signpost. It contains no architecture.** The design is written down in four
+**This page is a signpost. It contains no architecture.** The design is written down in three
 documents under `docs/`, and this page's only job is to send you to the right one.
 
-## The four documents
+## The three documents
 
 They are meant to be read together, and in this order if you are new. This table is the only list
 of them; every other document that mentions them points here:
@@ -12,8 +12,10 @@ of them; every other document that mentions them points here:
 |---|---|
 | [`docs/inventory.md`](docs/inventory.md) | **what skein actually does**, derived from the code — start here if you want the truth about today |
 | [`docs/architecture.md`](docs/architecture.md) | **the destination design** — five primitives, and every feature written as a composition of them |
-| [`docs/parity.md`](docs/parity.md) | **the acceptance gate** — what the rewrite must still do when it is finished |
 | [`docs/delivery.md`](docs/delivery.md) | **the sequence** — order, migration, and the landmines |
+
+There was a fourth, the acceptance gate that audited the old cockpit page's capabilities; the owner
+retired it with that page at the swap (SKEIN-1734), and `git log` has it.
 
 [`README.md`](README.md) sits beside them: it is how you *use* skein rather than how it is built.
 What no test on a developer machine can answer, because it needs a real sandbox, is the last
@@ -37,12 +39,12 @@ only way that survives: **every claim on this page is a claim that a named file 
 command checks all of them.**
 
 ```sh
-ls docs/inventory.md docs/architecture.md docs/parity.md docs/delivery.md \
+ls docs/inventory.md docs/architecture.md docs/delivery.md \
    docs/modules.toml docs/sources.toml README.md CLAUDE.md CONTRIBUTING.md \
-   tools/module-check.py tools/source-check.py tests/parity_numbers.rs
+   tools/module-check.py tools/source-check.py
 ```
 
-If that command prints twelve paths, this page is true. If it fails, this page is stale in the only
+If that command prints ten paths, this page is true. If it fails, this page is stale in the only
 way a signpost *can* be stale — something moved and the sign was not repainted — and the failure
 names the file. There is no third state, because there is nothing else on this page to be wrong
 about.
@@ -61,13 +63,12 @@ thing**: a path named in the PAST TENSE, as gone, must stay off. `docs/in-fleet-
 sentence whose whole content is that the file is not there. So: every path this page names as
 EXISTING.
 
-The four documents are held to a much harder standard than a signpost needs, by gates that run
+The three documents are held to a much harder standard than a signpost needs, by gates that run
 themselves:
 
 ```sh
 python3 tools/module-check.py     # the module graph against docs/modules.toml
 python3 tools/source-check.py     # every cross-unit reach against docs/sources.toml
-cargo test --test parity_numbers  # docs/parity.md's own counts, re-derived from the code
 ```
 
 Each prints the counts it measured. **Those counts are deliberately not repeated on this page** — a
@@ -89,7 +90,7 @@ document.
 A summary of code drifts because the code moves and the prose does not. This page cannot drift,
 because it asserts nothing about the code: it asserts only where things are, and `ls` settles that.
 
-The rule the four documents were written to enforce, and the reason they are trustworthy where this
+The rule the three documents were written to enforce, and the reason they are trustworthy where this
 page's predecessor was not, is **derive, do not assert** — stated once, at the top of
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 

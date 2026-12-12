@@ -109,64 +109,44 @@ fn server_serves_ui_vendor_and_guards_routes() {
         "the server beside the 404 is not answering real routes either"
     );
 
-    // The new board, beside the old one. `docs/delivery.md` names treating "ground-up surfaces" and
-    // "new topology" as one project as the biggest avoidable risk in the plan, and this route is
-    // what keeps them separate — so the test that matters is that BOTH answer.
-    let (st, v2) = http_get(&addr, "/v2");
-    assert_eq!(st, 200, "the new board is not served");
+    // The cockpit (SKEIN-1587) is what `/` serves, and the two pages it was served beside are gone
+    // (SKEIN-1734): `/v2` and `/next` answer like a path that never existed. No redirect, by the
+    // owner's word (2026-12-11): nothing needs a bookmark to them kept.
+    let (st, page) = http_get(&addr, "/");
+    assert_eq!(st, 200, "the cockpit is not served");
     assert!(
-        v2.contains("/vendor/cockpit.js"),
-        "the new board does not load the bundle"
+        page.contains("/vendor/cockpit.js") && page.contains("id=\"rail\""),
+        "/ is not the cockpit built from src/web/next: {}",
+        &page[..page.len().min(400)]
     );
-    assert!(v2.contains("</html>"), "the new board is truncated");
-    assert!(
-        v2.to_ascii_lowercase().contains("cache-control: no-store"),
-        "a cached new board outlives the binary its API belongs to"
+    // Open to a visitor with no session yet: the `?t=` link a person is handed is exactly such a
+    // visit, and a 401 there would leave them nowhere to land.
+    let (st, _) = http_get_unauthenticated(&addr, "/");
+    assert_eq!(st, 200, "/ refuses a visitor who has not got a session yet");
+    let (st, exchanged) = http_get(&addr, &format!("/?t={API_TOKEN}"));
+    assert_eq!(
+        st, 303,
+        "the token offered to / was not exchanged for a session"
     );
-
-    // `?t=` lands back on the page it was offered to. Redirecting to `/` would look exactly like
-    // the new board silently not existing.
-    let (st, exchanged) = http_get(&addr, &format!("/v2?t={API_TOKEN}"));
-    assert_eq!(st, 303, "the token was not exchanged for a session");
     assert!(
-        exchanged.to_ascii_lowercase().contains("location: /v2"),
-        "the session exchange sent the visitor to a different board: {exchanged}"
+        exchanged.to_ascii_lowercase().contains("location: /\r\n"),
+        "the session exchange sent the visitor somewhere other than /: {exchanged}"
     );
     assert!(
         exchanged.contains("HttpOnly"),
         "the session cookie is reachable from script"
     );
-
-    // The new cockpit (SKEIN-1587), served the same way: the page, uncached, and a token offered
-    // to it exchanged for a session that lands back on it.
-    let (st, next) = http_get(&addr, "/next");
-    assert_eq!(st, 200, "the new cockpit is not served");
-    assert!(
-        next.contains("/vendor/cockpit.js") && next.contains("id=\"rail\""),
-        "/next is not the new cockpit: {}",
-        &next[..next.len().min(400)]
-    );
-    assert!(
-        next.to_ascii_lowercase()
-            .contains("cache-control: no-store"),
-        "a cached new cockpit outlives the binary its API belongs to"
-    );
-    // Open to a visitor with no session yet, like `/`: the `?t=` link a person is handed is exactly
-    // such a visit, and a 401 there would leave them nowhere to land.
-    let (st, _) = http_get_unauthenticated(&addr, "/next");
-    assert_eq!(
-        st, 200,
-        "/next refuses a visitor who has not got a session yet"
-    );
-    let (st, exchanged) = http_get(&addr, &format!("/next?t={API_TOKEN}"));
-    assert_eq!(
-        st, 303,
-        "the token offered to /next was not exchanged for a session"
-    );
-    assert!(
-        exchanged.to_ascii_lowercase().contains("location: /next"),
-        "the session exchange sent the visitor away from /next: {exchanged}"
-    );
+    let (never_st, _) = http_get(&addr, "/never-a-page-skein-1734");
+    assert_eq!(never_st, 404, "an unknown page is not a 404 here");
+    for gone in ["/v2", "/next"] {
+        let (st, body) = http_get(&addr, gone);
+        assert_eq!(
+            st,
+            never_st,
+            "{gone} is answered differently from a page that never existed: {}",
+            &body[..body.len().min(400)]
+        );
+    }
 
     // The four vendor URLs are unchanged — the code behind them moved to the generated table, and
     // "unchanged" is the whole claim of that move.
