@@ -96,7 +96,7 @@ const until = async (fn, arg, why) => {
   catch { check(why, "it never happened", "it happened"); return false; }
 };
 
-await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await page.waitForFunction(() => typeof go === "function" && typeof showUpdate === "function");
 await page.evaluate(() => go("settings"));
 await page.click('.setnav [data-setting="update"]');

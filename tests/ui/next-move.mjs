@@ -1,4 +1,4 @@
-// Move to another machine at /next (SKEIN-1750, `docs/designs/move-a-repo.md` screen 13), in a real
+// Move to another machine in the cockpit (SKEIN-1750, `docs/designs/move-a-repo.md` screen 13), in a real
 // browser against two real `skein-server`s: the machine a repo leaves and the one it reaches.
 //
 // Real: the move plan's sizes, the move by file (`skein send-repo --seal`, run by the source's
@@ -135,7 +135,7 @@ const visible = async (sel, on = page) => (await on.locator(sel).count()) > 0 &&
 const record = (id, on = page) => on.evaluate(async i => (await (await fetch("/api/repos")).json()).find(x => x.id === i) || null, id);
 const steps = () => page.locator("#mvsteps li").evaluateAll(els => els.map(e => e.classList.contains("done") ? "x" : e.classList.contains("now") ? ">" : "-").join(""));
 
-await page.goto(`${base("from")}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base("from")}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("web"));
 
 console.log("\nthe dialog");
@@ -238,7 +238,7 @@ await check("Cancel before the file is whole stops the move, keeps no file and b
 
 console.log("\non the other machine");
 const other = await open("to");
-await other.goto(`${base("to")}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await other.goto(`${base("to")}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await check("Settings, Import a repo takes the file, refuses a wrong passphrase in the design's words, and imports it with the right one", async () => {
   await other.locator("#nav-settings").click();
   await other.locator('.setnav [data-setting="import"]').click();

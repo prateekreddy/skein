@@ -6,10 +6,8 @@
 <title>skein</title>
 <link rel="stylesheet" href="/vendor/xterm.css" />
 <style>
-/* The visual tokens, as src/web/app/cockpit.css's :root has them (SKEIN-1587). Copied rather than
-   included: each page's folder is built under its own "every file included once" rule, and the old
-   folder is deleted at the swap, at which point this copy is the only one. Change a token in both
-   until then. */
+/* The visual tokens, as the old page's cockpit.css had them (SKEIN-1587). The old page went at the
+   swap (SKEIN-1734), so this is the only copy. */
   :root {
     /* surfaces: darkest → lightest */
     --bg:#0a0c0f; --inset:#06080a; --panel:#13161b; --elevated:#1a1e25; --overlay:#212733;
@@ -824,8 +822,8 @@
   .ksrow { display:flex; gap:14px; align-items:baseline; padding:4px 0; border-bottom:1px solid var(--line); }
   .kskeys { flex:0 0 150px; display:flex; flex-wrap:wrap; gap:4px; }
   .kssays { flex:1 1 0; color:var(--text-2); }
-  /* The wall a visitor without the fleet's token gets (noauth.js), as the old page draws it
-     (src/web/app/cockpit.css): it covers everything, because the board behind it is empty for a
+  /* The wall a visitor without the fleet's token gets (noauth.js), as the old page drew it
+     (its cockpit.css): it covers everything, because the board behind it is empty for a
      reason that is not "no boxes". */
   #noauth { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center;
             background:rgba(8,9,11,.92); padding:24px; overflow:auto; }
@@ -1004,7 +1002,7 @@ function go(place, box) {
 // cockpit's comment calls worse than no note: an empty rail and an empty Inbox, insisting there is
 // nothing here. That is what a teammate handed the bare `127.0.0.1:7878/next` lands on.
 //
-// Caught once, at `fetch`, as the old page does (src/web/app/board.js): a refusal is a property of
+// Caught once, at `fetch`, as the old page did (its board.js): a refusal is a property of
 // the page's credentials, not of whichever request noticed first, and every caller's own error
 // path stays as it was. A wall, not a notice: nothing behind it is real without the token.
 //
@@ -2747,7 +2745,7 @@ if (fsEl) {
 // settings beside them when opened (screen 12). Which tab is which, and what the header says of a
 // state, is cockpit/src/boxview.mjs; this draws and acts.
 //
-// The terminal is the current cockpit's (`createSession`, src/web/app/board.js), moved rather than
+// The terminal is the old page's (`createSession`, its board.js), moved rather than
 // redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
 // box's shell), the same binary PTY frames one way and keystrokes the other, the same
 // `{"resize":{"cols","rows"}}` frame the server's terminal route parses, the same OSC 52 copy, and
@@ -3145,7 +3143,7 @@ document.addEventListener("copy", e => {
 });
 // ---------- a box's Files: the whole box, from its own root (SKEIN-1593) ----------
 //
-// The current cockpit's Files pane (src/web/app/box.js), widened from the checkout to the box's
+// The old page's Files pane (its box.js), widened from the checkout to the box's
 // `/`. `/files?scope=box` lists inside the box's own namespace, so this can never show more than
 // the box itself can, and its root listing says where the box's checkout and HOME are; the pane
 // opens at the checkout, with both as shortcuts. A box that is not running cannot be read whole —
@@ -3277,7 +3275,7 @@ async function readFile(name, path) {
 }
 // ---------- a box's Transcript: the conversation from the box's own record (SKEIN-1593) ----------
 //
-// The current cockpit's Transcript pane (src/web/app/box.js), on the same route
+// The old page's Transcript pane (its box.js), on the same route
 // (`/api/boxes/<name>/transcript?bytes=`): the JSONL the runtime itself writes, so a box reboot
 // costs the colours and nothing else. Tail-first, because the record is megabytes; "load older"
 // doubles the window.
@@ -3893,7 +3891,7 @@ boxSetEl.addEventListener("change", e => {
 // to open (`attachHandover`, cockpit/src/attach.mjs). One drop is one batch, so a folder keeps its
 // structure. A text paste is untouched: it goes to the terminal as before.
 //
-// Carried from the old page's attach path (src/web/app/boot.js), which SKEIN-267 and SKEIN-269
+// Carried from the old page's attach path (its boot.js), which SKEIN-267 and SKEIN-269
 // shaped: the handover waits by terminal, not on the session object, so a terminal that dropped
 // and reconnected still gets it; "attached →" is said only once the terminal has been sent it;
 // every sentence that is not that one names where the file is in the box; and an upload that has
@@ -6240,7 +6238,7 @@ if (idsEl) {
 }
 // ---------- Settings → Update: skein's own build, and the versions boxes start on (SKEIN-1724) ----------
 //
-// The current cockpit's Update pane (src/web/app/boot.js), moved: the same routes, the same
+// The old page's Update pane (its boot.js), moved: the same routes, the same
 // polling, and what it decides is cockpit/src/update.mjs. What changed is that a confirmation is a
 // line drawn in the row it is about, with its two buttons, never `confirm()`, and that a result is
 // said in the pane rather than in a toast.
@@ -7372,7 +7370,7 @@ function frAfterBoxes() {
 }
 // ---------- the command palette ----------
 //
-// The current cockpit's palette (src/web/app/panels.js), with its matching moved to
+// The old page's palette (its panels.js), with its matching moved to
 // cockpit/src/palette.mjs. ⌘K opens it from anywhere, a terminal included.
 //
 // ⌘N opens the same palette asking only which repo a new box is for (SKEIN-1727): the repo on
@@ -7480,8 +7478,8 @@ document.getElementById("palbtn").addEventListener("click", () => openPalette())
 // reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`) and the agent's sign-in
 // (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
 // once, so a popup added later gets it by being named in `DLG_LIST` rather than by its author
-// remembering five things. The current cockpit learned the same lesson (src/web/app/panels.js, "the
-// dialog layer"): patched one popup at a time, each patch covered what its author was looking at.
+// remembering five things. The old page learned the same lesson (its panels.js, "the dialog
+// layer"): patched one popup at a time, each patch covered what its author was looking at.
 //
 // * **Watched, not called.** Each popup's own open and close end in the DOM changing — `#pal`'s
 //   `open` class, the overlays' `hidden`, `#rprmbox` made and removed — so the layer follows the DOM

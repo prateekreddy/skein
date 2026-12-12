@@ -150,7 +150,7 @@ const open = async () => {
   if (!(await until(async () => (await field("box_memory_max").count()) === 1))) throw new Error(`the page never drew: ${JSON.stringify(await text("#fleetset"))}`);
 };
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
 console.log("\nSettings → Fleet");
 await check("Fleet is a page of Settings, and a reload comes back to it", async () => {

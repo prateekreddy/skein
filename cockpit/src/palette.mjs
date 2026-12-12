@@ -1,6 +1,6 @@
 // The command palette's matching: which commands a typed query keeps, in what order.
 //
-// The rule is the current cockpit's (`fuzzy` in src/web/app/panels.js): every character of the
+// The rule is the old page's (`fuzzy` in its panels.js): every character of the
 // query appears in the label, in order, ignoring case. Moved here so the new cockpit's palette is
 // the same palette and can be tested without a page.
 

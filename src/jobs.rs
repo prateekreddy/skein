@@ -63,6 +63,7 @@ pub mod cgroup;
 pub mod history;
 pub mod machine;
 pub mod pulse;
+pub mod remote;
 
 /// How often the queue is looked at: fast enough that freed cores are taken within a couple of
 /// seconds. Its own loop, apart from the resource signal's minute, because a job waiting a minute
@@ -104,7 +105,7 @@ pub const BEHIND_OWN_BOX: &str = "behind this box's own job";
 /// another machine's job here (`docs/designs/jobs-on-another-machine.md`, "The visiting box"). A
 /// job of one is [`Job::visiting`]. Read from the repo skein looked up for the box, never from
 /// anything the box wrote, so a visiting job cannot rank itself as this machine's own.
-pub const VISITING: &str = "visiting-";
+pub const VISITING: &str = crate::repos::VISITING_PREFIX;
 
 /// What a visiting job waiting behind this machine's own says.
 pub const BEHIND_LOCAL: &str = "this machine's own jobs go first";
@@ -125,7 +126,7 @@ const SHOW_FINISHED: Duration = Duration::from_secs(600);
 const VIEW_FRESH: Duration = Duration::from_secs(20);
 
 /// A request file larger than this is not read.
-const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 
 // ───────────────────────────── where things live ─────────────────────────────
 
@@ -192,6 +193,10 @@ pub struct Request {
     /// command did, kept by [`merge`] as [`Job::exit`] when it is a shell status, 0 to 255.
     #[serde(default)]
     pub exit: Option<i64>,
+    /// The paired machine the box asks to run it on (`skein-job run --on`, SKEIN-1743): its name
+    /// as it paired, or its fleet id. Empty for a job run here. An ask: `remotejob::send` decides.
+    #[serde(default)]
+    pub on: String,
 }
 
 /// One job, as the queue holds it. Every field but the box's words (`class`, `command`, `cwd`) is
@@ -286,6 +291,15 @@ pub struct Job {
     /// too for a job cancelled or gone, and one whose wrapper predates the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<u8>,
+    /// The machine its box asked it to run on ([`Request::on`]), while it is `sending` and after.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on: String,
+    /// Why it runs here after all, when it was asked to run on [`Job::on`] (`remotejob::send`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on_said: String,
+    /// What crossed and where it runs, once it is `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<remote::Sent>,
 }
 
 /// What a finished job used, from its own cgroup.
@@ -458,8 +472,10 @@ impl Job {
         self.repo.starts_with(VISITING)
     }
 
+    /// Waiting, running, or on its way to another machine (`sending`, [`remote`]): a job whose
+    /// wrapper is still there to end it.
     fn is_active(&self) -> bool {
-        self.state == "waiting" || self.state == "granted"
+        self.state == "waiting" || self.state == "granted" || self.state == "sending"
     }
 
     /// The seconds a granted job has been idle at `now`, once it counts as idle: read under
@@ -711,6 +727,13 @@ pub struct ViewJob {
     /// be made: it waits on something else, or a job it waits behind has never run before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_secs: Option<i64>,
+    /// [`Job::on`], [`Job::on_said`] and [`Job::sent`], for the wrapper to say (SKEIN-1743).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on_said: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<remote::Sent>,
 }
 
 // ───────────────────────────── one tick ─────────────────────────────
@@ -761,7 +784,7 @@ fn secs_between(from: &str, to: DateTime<Utc>) -> i64 {
 }
 
 /// A request id: a filename, so the whitelist every other queue's ids keep.
-fn id_is_nameable(id: &str) -> bool {
+pub(crate) fn id_is_nameable(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && !id.starts_with('-')
@@ -934,6 +957,13 @@ pub fn merge(
             // No ask is left at zero, and the tick fills it from the command's history before it
             // is scheduled.
             job.cores = req.cores.unwrap_or(0);
+            // Asked to run on another machine: `sending` until `remotejob::send` says where it
+            // runs. Never granted while it is (the schedule takes only `waiting` jobs).
+            let on = req.on.trim();
+            if !on.is_empty() && on.len() <= 128 {
+                job.on = on.to_string();
+                job.state = "sending".into();
+            }
             queue.jobs.push(job);
         }
     }
@@ -1297,6 +1327,9 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
             start_secs: (job.state == "waiting")
                 .then(|| rough_start(queue, &order, i, pool, now))
                 .flatten(),
+            on: job.on.clone(),
+            on_said: job.on_said.clone(),
+            sent: job.sent.clone(),
         });
     }
     View {
@@ -1395,7 +1428,7 @@ pub fn read_view(state: &Path) -> Option<View> {
     serde_json::from_str(&raw).ok()
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("{} has no directory", path.display()))?;
@@ -1436,6 +1469,8 @@ pub fn tick(
     // The owner's stops, read from the host and never from a box's file (SKEIN-1422).
     let stops = read_stops(&stops_dir(places));
     apply_owner_stops(&mut queue, &stops, now);
+    // Where each job sent to another machine went, or why it runs here (SKEIN-1743).
+    remote::apply_results(&mut queue, &remote::results_dir(places), now);
     // What each command used before (SKEIN-1421), read only on a tick that needs it: one with a
     // job that ended or one waiting.
     let mut history: Option<history::History> = None;
@@ -1686,9 +1721,10 @@ pub fn repo_of_box(name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-/// The loop skein-server runs. Never returns. An error is printed once each time it changes, so a
+/// The loop skein-server runs, handing each job asked onto another machine to `send`
+/// (`remotejob::dispatcher`, SKEIN-1743). Never returns. An error is printed once each time it changes, so a
 /// fleet with a broken drop-box does not print a line every two seconds.
-pub async fn watch_jobs() {
+pub async fn watch_jobs(send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'static) {
     let mut tick_every = tokio::time::interval(LOOK_EVERY);
     tick_every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last = String::new();
@@ -1717,7 +1753,7 @@ pub async fn watch_jobs() {
                 &mut rates,
                 &busy,
             );
-            (rates, machine, r.map(|_| ()))
+            (rates, machine, r.map(|q| remote::to_send(&q)))
         });
         let ran = pulse::timed(&pulse::PULSE, look, &mut say).await;
         let said = match ran {
@@ -1725,7 +1761,10 @@ pub async fn watch_jobs() {
                 rates = kept;
                 machine = read;
                 match r {
-                    Ok(()) => String::new(),
+                    Ok(sending) => {
+                        send(sending);
+                        String::new()
+                    }
                     Err(e) => format!("skein: the heavy-work queue: {e}"),
                 }
             }

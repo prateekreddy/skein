@@ -27,6 +27,7 @@ use std::time::Duration;
 
 mod bundle;
 mod carry;
+pub mod jobfiles;
 mod plan;
 mod receive;
 mod repo;

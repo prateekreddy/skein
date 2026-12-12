@@ -120,7 +120,7 @@ await page.route("**/api/fleet/asks", r => r.fulfill({ json: [{ id: "q-1", box: 
 await page.route("**/api/fleet/substrate", r => r.request().method() === "GET"
   ? r.fulfill({ json: [{ id: "p-1", box: BOX, kind: "apt", packages: ["libnss3"], asked, state: "pending" }] }) : r.fallback());
 
-await page.goto(`${origin}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${origin}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await page.waitForFunction(() => typeof go === "function" && typeof NX !== "undefined" && NX.boxes.length === 1);
 
 const until = (fn, arg, ms = 3000) => page.waitForFunction(fn, arg, { timeout: ms });

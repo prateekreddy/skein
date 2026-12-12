@@ -100,6 +100,10 @@ pub enum Purpose {
     /// box but managed automatically."* Same placement record, same sandbox, same tmux contract —
     /// the only difference is who asked for it, which is exactly what this field records.
     Review,
+    /// skein made this box to run another machine's heavy job (SKEIN-1742,
+    /// `docs/designs/jobs-on-another-machine.md`, "The visiting box"): no agent, no store, no
+    /// token, login, `~/shared` or Docker. [`crate::repos::visiting`] says whose it is.
+    Visiting,
 }
 
 impl Purpose {
@@ -124,6 +128,7 @@ impl Purpose {
         match self {
             Purpose::Manual => "manual",
             Purpose::Review => "review",
+            Purpose::Visiting => "visiting",
         }
     }
 }

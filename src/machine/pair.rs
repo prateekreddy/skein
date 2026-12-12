@@ -571,8 +571,9 @@ pub struct Forgot {
 ///
 /// What a pairing's going does to the work that rides on it is the design's (`docs/designs/
 /// jobs-on-another-machine.md`): the visiting box "is removed with its pairing", and jobs already
-/// running finish while new ones follow the change. No visiting box and no job crosses machines yet,
-/// so there is nothing here to stop; that work removes its box from here.
+/// running finish while new ones follow the change. This forgets the pairing and tells the peer;
+/// the cockpit's forget route then removes the machine's visiting boxes
+/// (`remotejob::forget_visiting`, SKEIN-1742), which `machine` does not reach.
 pub fn forget(home: &Path, fleet_id: &str) -> Result<Option<Forgot>, String> {
     if !fleet_id_ok(fleet_id) {
         return Ok(None);
@@ -1102,7 +1103,7 @@ pub fn hello(home: &Path, fleet_id: &str, ours: &Hello) -> Result<Hello, Unheard
     Ok(hello)
 }
 
-fn only_loopback_in_a_test(at: &Address) -> Result<(), String> {
+pub(super) fn only_loopback_in_a_test(at: &Address) -> Result<(), String> {
     if crate::util::in_test() && !loopback(&at.host) {
         return Err(format!(
             "refusing to reach {at} from a test process: a test pairs only over loopback"
@@ -1119,13 +1120,17 @@ fn loopback(host: &str) -> bool {
 }
 
 /// A finished TLS handshake with another machine's port, and the fingerprint it presented.
-struct Open {
-    tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
-    theirs: String,
+pub(super) struct Open {
+    pub(super) tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+    pub(super) theirs: String,
 }
 
 /// Connect to `at` and finish the handshake, presenting `id` and trusting the server by `pin`.
-fn open(id: &super::tls::Identity, at: &Address, pin: super::tls::Pin) -> Result<Open, String> {
+pub(super) fn open(
+    id: &super::tls::Identity,
+    at: &Address,
+    pin: super::tls::Pin,
+) -> Result<Open, String> {
     use std::net::ToSocketAddrs;
     let nothing = |e: &dyn std::fmt::Display| {
         format!(

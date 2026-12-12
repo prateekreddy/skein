@@ -8,7 +8,7 @@
 // page.
 //
 // `esc` is an argument because these modules are concatenated into one script and may not import
-// (cockpit/build.mjs refuses one that does). The page's own `esc` (src/web/index.html:1889) is the
+// (cockpit/build.mjs refuses one that does). The page's own `esc` (src/web/next/state.js) is the
 // one it is called with, so there is one escaper in the product and no second copy to drift.
 //
 // **The numbers this was built against**, so the shapes below are not designed on lorem: a fleet

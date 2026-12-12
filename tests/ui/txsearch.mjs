@@ -143,7 +143,7 @@ const onScreen = sel => page.evaluate(sel => {
   return r.bottom > c.top && r.top < c.bottom && !!hit && el.contains(hit);
 }, sel);
 
-await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await page.waitForFunction(() => typeof openBox === "function" && typeof showTranscript === "function");
 
 console.log("\nthe search row");

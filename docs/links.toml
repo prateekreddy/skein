@@ -23,9 +23,11 @@
 "src/fleet.rs" = "past tense, twice: the third comment cutter that reported nothing for this file, and the SKEIN-810 snapshot incident. Both happened to the single file SKEIN-934 later split into `src/fleet/`."
 
 ["docs/architecture.md"]
+"docs/parity.md" = "past tense: the audited capability inventory of the old cockpit page, retired with that page at the swap (SKEIN-1734, the owner's answer 8 in docs/designs/cockpit-swap.md). The companion-documents line says so and that every mention reads it at `53e4d198`, where its reproductions still are."
 "src/health.rs" = "past tense: the barrier that was never there had been copied into this file before anybody checked. SKEIN-1099 made it `src/health/`; the copy was made into the file."
 
 ["docs/delivery.md"]
+"docs/parity.md" = "past tense: §7 of the old cockpit page's capability inventory, which recorded what a person stops being told; retired with that page at the swap (SKEIN-1734) and read at `53e4d198`."
 ".claude/hooks/slice-gate.sh" = "somebody else's: the paragraph says in as many words that this hook is in another repository's store, not in this one. It only looks like one of this tree's paths since this repository started tracking `.claude/` (SKEIN-1053)."
 ".claude/hooks/wf-journal.sh" = "somebody else's: the same sentence, the other of that repository's two hooks."
 "src/deployment.rs" = "past tense: the module that carried `SKEIN_IN_FLEET` and its enumerated list, deleted by SKEIN-521 and SKEIN-576. The paragraph is the record of how the migration arrived."
@@ -37,12 +39,14 @@
 ["docs/operating.md"]
 ".claude/settings.local.json" = "somebody else's: a box's own settings file, named as where the kit puts skein's subagent cache default; the kit writes it in each box's checkout at runtime and `.gitignore` keeps it out of this tree (SKEIN-1048, SKEIN-1218)."
 
-["docs/parity.md"]
-"tests/ui/review.mjs" = "past tense: the review pane's suite, deleted with the review queue (SKEIN-1735); the row records what that pane did and how it was checked."
-"src/review/summary.rs" = "past tense: where the summary type lived when this cut was made; the review engine has since been removed."
-"src/fleet-agent.py" = "past tense: the sentence says this file is deleted (SKEIN-573) and lists what went with it."
-
+["docs/designs/cockpit-swap.md"]
+"docs/parity.md" = "past tense: the design's owner's answer 8 is the decision to delete it, and step 4 did (SKEIN-1734). The document's citations name lines at `53e4d198`."
+"tests/parity_numbers.rs" = "past tense: deleted with docs/parity.md at the swap (SKEIN-1734), as the design's answer 8 says."
+"tests/queue_field_readers.rs" = "past tense: deleted with the review queue's server half (SKEIN-1735), which the sentence records."
+"tests/review_queue.rs" = "past tense: step 18's file list, deleted by SKEIN-1735."
 ["docs/recovery-survey.md"]
+"src/web/index.html" = "past tense: the old cockpit page §0's two counts and §7's rows were measured in; deleted at the swap (SKEIN-1734), and both places say to read it at `53e4d198`."
+"src/web/v2.html" = "past tense: the `/v2` board §7 surveyed two rows of, deleted at the swap (SKEIN-1734)."
 "src/reviewbox.rs" = "past tense: one of the files a guard was removed from, before the review box itself was deleted."
 "src/bin/skein-server.rs" = "past tense: the survey (2026-09-09) names the six refusal paths it found in this file as Offender 1, before SKEIN-1103 split it into `src/bin/skein-server/`. Its `path:line` citations of the same file are declared historical in `docs/line-cites.toml`; this is the plain mention beside them."
 "src/fleet.rs" = "past tense: rows and notes the survey measured in this file before SKEIN-934 split it, one sentence saying so in as many words, and the SKEIN-756 guards that were gone before the pass. Its line citations are historical in `docs/line-cites.toml`."
@@ -77,6 +81,3 @@
 "docs/pr-review.md" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."
 "docs/pr-workflow.md" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."
 
-["docs/designs/cockpit-swap.md"]
-"tests/queue_field_readers.rs" = "past tense: the gate that held every PR-queue field to a reader, deleted with the review queue (SKEIN-1735); the design names it as one of the steps it went in."
-"tests/review_queue.rs" = "past tense: step 18 lists what the review queue's cut deleted, this test among it (SKEIN-1735)."

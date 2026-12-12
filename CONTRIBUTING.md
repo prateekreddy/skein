@@ -15,7 +15,8 @@ One rule governs everything below, and it is the one to internalise:
 That applies to a pull request description, a code comment and a commit message alike. It is not a
 style preference: `tools/prose-check.py` is a build gate that fails when the prose names a symbol
 the code does not have, and it exists because one review cut left nine live references to deleted
-machinery, two of them in `docs/parity.md` — the acceptance gate — for as long as nobody looked.
+machinery, two of them in the acceptance gate of the day (a parity document, since retired with the
+old page) for as long as nobody looked.
 
 ## Be honest with yourself about what you can run
 
@@ -704,7 +705,7 @@ what SKEIN-903 was, and the verdict a reader quoted named a run they had not mad
 only after `--verify` says the file is one whole run.
 
 If you touched the page, run the browser suite for what you touched as well. The page's sources are
-`src/web/app/`, and `node cockpit/build.mjs` assembles them into `src/web/index.html`; both it and
+`src/web/next/`, and `node cockpit/build.mjs` assembles them into `src/web/next.html`; both it and
 the cockpit bundle are embedded in the binary and `cargo build` does not run node, so a stale one is
 a cockpit quietly serving last week's code.
 

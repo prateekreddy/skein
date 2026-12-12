@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Every visiting repo's id starts with this: the repo skein records for a visiting box, which runs
+/// another machine's job here. The job queue ranks such a repo's jobs after this machine's own
+/// (`jobs::VISITING`), so no repo the person adds may take it.
+pub const VISITING_PREFIX: &str = "visiting-";
+
 /// Add a repo to skein: mirror its remote, provision its shared store and skein's kit, seed gh
 /// auth, and record it in `repos.json`. Returns the stored `Repo`. This is the whole
 /// `skein add <git-url>` flow; the box launch then needs nothing from the repo.
@@ -84,14 +89,14 @@ pub fn add_repo_with_token(
         return Err(repo_id_refusal(&id));
     }
     // **A visiting repo's prefix is skein's own** (SKEIN-1796): the job queue ranks a job after
-    // every one of this machine's own when its repo id starts with it (`jobs::VISITING`), so a repo
+    // every one of this machine's own when its repo id starts with it (`VISITING_PREFIX`), so a repo
     // of the person's named so would have its jobs wait behind everyone else's.
-    if id.starts_with(crate::jobs::VISITING) {
+    if id.starts_with(VISITING_PREFIX) {
         return Err(format!(
             "{id:?} cannot be a repo id: ids starting with `{}` are kept for the boxes that run \
              another machine's jobs here, and a repo of yours named so would have its jobs wait \
              behind every other repo's. Pass `--id <name>` to choose another.",
-            crate::jobs::VISITING
+            VISITING_PREFIX
         ));
     }
     let home = skein_home();
@@ -191,6 +196,8 @@ pub fn add_repo_with_token(
         // This add is of a remote. A repo with none is added by `add_machine_only_repo`.
         machine_only: false,
         copied_from: String::new(),
+        // Off until the owner says its jobs may run on other machines (SKEIN-1743).
+        jobs_may_leave: false,
         tracker_gateway: String::new(),
     };
     // Before registering it: a repo whose boxes cannot clone is a repo that looks added and does

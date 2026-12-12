@@ -234,12 +234,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEDGER = os.path.join(ROOT, "docs", "line-cites.toml")
 LEDGER_REL = "docs/line-cites.toml"
 
-# Files ASSEMBLED from a directory, and the directory. `cockpit/build.mjs` builds `src/web/index.html`
-# from `src/web/app/` byte for byte (SKEIN-1104), so the page is on disk and every line of it is a
+# Files ASSEMBLED from a directory, and the directory. `cockpit/build.mjs` builds `src/web/next.html`
+# from `src/web/next/` byte for byte (SKEIN-1104; the old page's `index.html` from `src/web/app/`
+# until the swap, SKEIN-1734), so the page is on disk and every line of it is a
 # line of one of the parts — but it is the one copy nobody may edit, and a citation into it sends its
 # reader there. So a citation of it is followed into the parts exactly as a split file's is into its
 # directory (`Tree.successors`), and is a finding until it names the part.
-ASSEMBLED = {"src/web/index.html": "src/web/app"}
+ASSEMBLED = {"src/web/next.html": "src/web/next"}
 
 # The one citation reader every gate shares. `prose-check.py` owns the regex, the fence stripping,
 # the path resolution and the `CITATIONS_AT` pin; a second copy of any of them would be a second
@@ -1293,8 +1294,8 @@ def moved_path(written, old, new):
     Only for a split or an assembled file (`Tree.successors`), and `new` must be a file under the
     directory `old` became or is built from. The document's own spelling is kept: whatever it left
     off the front of `old` is left off `new` too — `src/fleet.rs` becomes `src/fleet/login.rs` and
-    a tail `fleet.rs` becomes `fleet/login.rs`; `src/web/index.html` becomes
-    `src/web/app/board.js` and a tail `index.html` becomes `app/board.js`.
+    a tail `fleet.rs` becomes `fleet/login.rs`; `src/web/next.html` becomes
+    `src/web/next/rail.js` and a tail `next.html` becomes `next/rail.js`.
     """
     home = ASSEMBLED.get(old) or (old[:-3] if old.endswith(".rs") else None)
     if home is None or not new.startswith(home + "/"):
@@ -2411,7 +2412,7 @@ def self_check():
         bad.append(f"a split citation off its row's words was not `misanchored` — got {found}")
 
     # 30. A FILE ASSEMBLED FROM A DIRECTORY IS FOLLOWED INTO IT WHILE IT IS STILL ON DISK
-    #     (SKEIN-1104). `src/web/index.html` is built from `src/web/app/` and is identical to the
+    #     (SKEIN-1104). `src/web/next.html` is built from `src/web/next/` and is identical to the
     #     parts, so every citation of it is RIGHT about the line — and still sends its reader to the
     #     one copy they must not edit. The page stays, so nothing about it looks split; this asks
     #     the real `successors`, `scan`, `moved_path` and `rewrite_line`, with only the disk faked.
@@ -2429,21 +2430,21 @@ def self_check():
         def listing(self, rel_dir):
             return sorted(k for k in self._now if k.startswith(rel_dir + "/"))
 
-    built_parts = {"src/web/app/one.js": SELF_APART[:6], "src/web/app/two.js": SELF_APART[6:]}
-    built = FakeBuilt({"src/web/index.html": SELF_APART, **built_parts})
-    built_row = "| `src/web/index.html:4`, `index.html:10` | the disk is full · nothing to reconnect |"
+    built_parts = {"src/web/next/one.js": SELF_APART[:6], "src/web/next/two.js": SELF_APART[6:]}
+    built = FakeBuilt({"src/web/next.html": SELF_APART, **built_parts})
+    built_row = "| `src/web/next.html:4`, `next.html:10` | the disk is full · nothing to reconnect |"
     built_ledger = {
-        "src/web/index.html:4": {"line": norm(SELF_APART[3])},
-        "src/web/index.html:10": {"line": norm(SELF_APART[9])},
+        "src/web/next.html:4": {"line": norm(SELF_APART[3])},
+        "src/web/next.html:10": {"line": norm(SELF_APART[9])},
     }
     built_cites, built_skipped = scan(
         [("docs/fake.md", built_row + "\n", True)],
-        ["docs/fake.md", "src/web/index.html", *built_parts],
+        ["docs/fake.md", "src/web/next.html", *built_parts],
         True,
         built,
     )
     if [(c.key, c.heirs) for c in built_cites] != [
-        ("src/web/index.html:4", sorted(built_parts)), ("src/web/index.html:10", sorted(built_parts))
+        ("src/web/next.html:4", sorted(built_parts)), ("src/web/next.html:10", sorted(built_parts))
     ] or built_skipped["split"] != 2:
         bad.append(
             "a citation of the assembled page, which is on disk and right, was not followed into"
@@ -2451,16 +2452,16 @@ def self_check():
         )
     else:
         found = check(built_cites, dict(built_ledger), built, {"docs/fake.md": {}})
-        want = [("moved", "src/web/app/one.js:4"), ("moved", "src/web/app/two.js:4")]
+        want = [("moved", "src/web/next/one.js:4"), ("moved", "src/web/next/two.js:4")]
         if [(v, d) for _, v, d in found] != want:
             bad.append(f"a citation of the assembled page did not move to its part — got {found}")
         else:
             #     The document keeps its own spelling: a full path gets the part's full path, and
-            #     the tail `index.html` gets the tail `app/two.js`, which still resolves to one file.
+            #     the tail `next.html` gets the tail `next/two.js`, which still resolves to one file.
             for cite, detail in relocate(found)[0]:
                 target, new = detail.rsplit(":", 1)
                 out = rewrite_line(f"See `{cite.text}`.", cite, int(new), target)
-                spelled = "src/web/app/one.js:4" if cite.line == 4 else "app/two.js:4"
+                spelled = "src/web/next/one.js:4" if cite.line == 4 else "next/two.js:4"
                 if out != f"See `{spelled}`.":
                     bad.append(f"the assembled page's citation {cite.text} was rewritten as {out!r}")
 

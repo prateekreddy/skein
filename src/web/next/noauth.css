@@ -1,5 +1,5 @@
-  /* The wall a visitor without the fleet's token gets (noauth.js), as the old page draws it
-     (src/web/app/cockpit.css): it covers everything, because the board behind it is empty for a
+  /* The wall a visitor without the fleet's token gets (noauth.js), as the old page drew it
+     (its cockpit.css): it covers everything, because the board behind it is empty for a
      reason that is not "no boxes". */
   #noauth { position:fixed; inset:0; z-index:200; display:flex; align-items:center; justify-content:center;
             background:rgba(8,9,11,.92); padding:24px; overflow:auto; }
