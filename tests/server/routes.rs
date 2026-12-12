@@ -234,7 +234,7 @@ fn server_serves_ui_vendor_and_guards_routes() {
     let (st, _) = http_get(&addr, "/api/acts/never-started");
     assert_eq!(st, 404);
 
-    let (st, _) = http_get(&addr, "/api/boxes/x..y/diff");
+    let (st, _) = http_get(&addr, "/api/boxes/x..y/settings");
     assert_eq!(st, 400, "path-traversal name must be rejected");
 
     // Attachments: the route is wired for any content type (not just images) and rejects a bad box
