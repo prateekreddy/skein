@@ -15,7 +15,7 @@ use crate::sbx::{box_liveness, Liveness};
 use crate::util::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -1138,33 +1138,6 @@ pub(crate) fn placed_env_file(gateway: &str, token: &str) -> String {
     )
 }
 
-/// Does this repo's store hold work-tracking documents newer than the ones installed from it?
-///
-/// Free, and host-side on purpose: the skill and the memory live in the store, so answering costs
-/// two file reads and never touches a box. That matters because this runs on every fleet snapshot,
-/// and a signal that woke every box to ask it a question would cost more than the correction it is
-/// advertising.
-///
-/// It cannot see the CLAUDE.md block, which lives inside each box's own clone. So this is "a newer
-/// version exists", not "this box is stale" — the box-level truth comes back from the refresh
-/// itself, which is the only thing that can read it.
-pub fn sync_docs_available(store: &Path) -> bool {
-    let newer =
-        |installed: PathBuf, reference: PathBuf| match (fs::read(&installed), fs::read(&reference))
-        {
-            // Absent means never installed here, which is Track work's job rather than a refresh's.
-            (Ok(a), Ok(b)) => a != b,
-            _ => false,
-        };
-    newer(
-        store.join("skills/work-tracking/SKILL.md"),
-        store.join("skein/sync/work-tracking.skill.md"),
-    ) || newer(
-        store.join("memory/work-tracking.md"),
-        store.join("skein/sync/work-tracking.memory.md"),
-    )
-}
-
 /// The shell that runs the tracker's installer inside a box: skein's read-only copy under the fleet
 /// root's `.skein` (SKEIN-1149), not the store's, which every box of the repo can write. The script
 /// finds the store itself, through the box's own `.claude`, because that is the store however it
@@ -1276,6 +1249,7 @@ mod tests {
     use crate::repos::set_repo_settings;
     use crate::sandbox::destroy_box;
     use crate::testutil::*;
+    use std::path::Path;
 
     /// A box chooses at creation; the repo's setting is the default it starts from.
     ///
@@ -1844,34 +1818,6 @@ mod tests {
             fs::read_to_string(store.join("skein/sync/work-tracking.skill.md")).unwrap(),
             "Replace did not take it"
         );
-    }
-
-    /// The button only appears when there is something to deliver, so the signal behind it has to be
-    /// quiet by default — an indicator that is always lit is one nobody reads.
-    #[test]
-    fn the_cockpit_only_offers_an_update_when_the_store_has_a_newer_one() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
-        let store = home.join("store").join(".claude");
-        ensure_store(&store).unwrap();
-        assert!(
-            !sync_docs_available(&store),
-            "nothing installed yet is Track work's job, not an update"
-        );
-        fs::create_dir_all(store.join("skills/work-tracking")).unwrap();
-        fs::copy(
-            store.join("skein/sync/work-tracking.skill.md"),
-            store.join("skills/work-tracking/SKILL.md"),
-        )
-        .unwrap();
-        assert!(
-            !sync_docs_available(&store),
-            "an up-to-date box must stay quiet"
-        );
-        fs::write(store.join("skills/work-tracking/SKILL.md"), "older\n").unwrap();
-        assert!(sync_docs_available(&store));
     }
 
     #[test]

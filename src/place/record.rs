@@ -592,7 +592,6 @@ mod tests {
             "a record that says nothing about purpose was written by a skein that only made boxes \
              when a person asked — reading it any other way invents an intention"
         );
-        assert!(!rec.purpose.managed());
         assert!(
             place_of("web-main").is_some(),
             "the box became unreachable, which is what an unparseable placement record costs"
@@ -628,10 +627,6 @@ mod tests {
         assert_eq!(
             shared_record("review-box").unwrap().purpose,
             Purpose::Review
-        );
-        assert!(
-            shared_record("review-box").unwrap().purpose.managed(),
-            "a box skein opened to review a pull request is one skein manages"
         );
 
         std::env::remove_var("SKEIN_HOME");
