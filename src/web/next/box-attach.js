@@ -7,7 +7,7 @@
 // to open (`attachHandover`, cockpit/src/attach.mjs). One drop is one batch, so a folder keeps its
 // structure. A text paste is untouched: it goes to the terminal as before.
 //
-// Carried from the old page's attach path (src/web/app/boot.js), which SKEIN-267 and SKEIN-269
+// Carried from the old page's attach path (its boot.js), which SKEIN-267 and SKEIN-269
 // shaped: the handover waits by terminal, not on the session object, so a terminal that dropped
 // and reconnected still gets it; "attached →" is said only once the terminal has been sent it;
 // every sentence that is not that one names where the file is in the box; and an upload that has

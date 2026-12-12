@@ -498,6 +498,15 @@ pub(super) fn start_machine_port(home: std::path::PathBuf) {
 /// request, where a browser opens six per tab; a chosen figure, not a measured one.
 pub(super) const MACHINE_ROOM: usize = 16;
 
+/// The machine port's one doorstep, process-wide as the cockpit's is (`skein::knock::doorstep`),
+/// so `/api/machine/doorstep` can serve its count beside the cockpit's (SKEIN-1793): a flood from
+/// another machine is bounded by it, and would be invisible if its evictions reached nothing.
+pub(super) fn machine_doorstep() -> &'static std::sync::Arc<skein::knock::Doorstep> {
+    static ONE: std::sync::OnceLock<std::sync::Arc<skein::knock::Doorstep>> =
+        std::sync::OnceLock::new();
+    ONE.get_or_init(|| skein::knock::Doorstep::with_room(MACHINE_ROOM))
+}
+
 /// The machine port's accept loop: TLS first, then the routes, with the handshake's two
 /// fingerprints on every request the connection carries. `axum::serve` cannot do the first, so the
 /// connection is served by hand, as the cockpit's is (`main.rs`).
@@ -518,7 +527,7 @@ async fn serve_machine_port(
     use hyper_util::server::conn::auto::Builder as ConnBuilder;
     use hyper_util::service::TowerToHyperService;
     let acceptor = tokio_rustls::TlsAcceptor::from(config);
-    let door = skein::knock::Doorstep::with_room(MACHINE_ROOM);
+    let door = machine_doorstep();
     let grace = skein::knock::grace();
     let mut failing = 0u32;
     loop {

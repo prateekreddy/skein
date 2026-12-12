@@ -178,7 +178,7 @@ const screenOf = (map, name) => page.evaluate(([m, n]) => {
 const tab = key => page.locator(`#boxtabs .btab[data-pane="${key}"]`);
 const text = sel => page.locator(sel).innerText();
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
 await page.evaluate(n => openBox(n), BOX);
 

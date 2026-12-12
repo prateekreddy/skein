@@ -1,15 +1,14 @@
-// Lift a top-level declaration out of index.html by name, so the page's pure logic can be tested
-// in plain node — which works inside a box, where `smoke.mjs` cannot run at all (it needs chromium's
-// system libraries and a box has no working sudo to install them).
+// Lift a top-level declaration out of the cockpit page (src/web/next.html) by name, so the page's
+// pure logic can be tested in plain node — which works inside a box, where `smoke.mjs` cannot run at
+// all (it needs chromium's system libraries and a box has no working sudo to install them).
 //
-// Shared by `voice.mjs` and `tabs.mjs`. It lives here rather than being copied into each because it
+// Shared by the node suites that lift (`tabs.mjs`, `loginban.mjs` and others). It lives here rather than being copied into each because it
 // is a brace matcher, and two copies of a subtle brace matcher is one that quietly drifts.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative, resolve as resolvePath, sep } from "node:path";
-import { safeHref } from "../../cockpit/src/links.mjs";
 import { codeOnly, endAbandoned, quiesceOnExit, testMarker } from "./harness/leaks.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -56,11 +55,10 @@ process.env[testMarker(root)] ??= "1";
 // shell happened to export and is not the run's to depend on. SKEIN-861's seven orphans were from
 // hand runs, so the hand-run case is exactly the one that has to work.
 process.env.SKEIN_TEST_WORKTREE ??= root;
-export const page = readFileSync(join(root, "src", "web", "index.html"), "utf8");
-const PAGE = page;
-// The cockpit at /next, built the same way, for a suite whose feature has moved there (`grab`'s
-// second argument).
+// The cockpit page, served at `/`. It was served at `/next` beside the old page until the swap
+// (SKEIN-1734), which is where the name comes from; `grab` reads it whether or not it is passed.
 export const nextPage = readFileSync(join(root, "src", "web", "next.html"), "utf8");
+const PAGE = nextPage;
 
 // Brace-matched rather than regex-to-end-of-line, because these span lines; a wrong slice throws
 // here rather than silently testing a truncated function.
@@ -92,7 +90,7 @@ export function grab(name, from) {
       else if (c === "\n" && depth === 0) return page.slice(from, i);
     }
   }
-  throw new Error(`could not lift \`${name}\` out of ${from === nextPage ? "next.html" : "index.html"} — did it get renamed?`);
+  throw new Error(`could not lift \`${name}\` out of next.html — did it get renamed?`);
 }
 
 // The page's own `esc`, as a callable — for a world built with `new Function("esc", …)` rather than
@@ -108,24 +106,6 @@ export function grab(name, from) {
 // point is that the suites and the browser run the SAME function, and a second spelling of it is a
 // second thing to drift.
 export const esc = new Function(`${grab("esc")}; return esc;`)();
-
-// **`link` too, with the real `safeHref` behind it** (SKEIN-602).
-//
-// The page builds every anchor through `link`, which asks `safeHref` whether the scheme is one this
-// page will follow and degrades to plain text when it is not. A lifted world that stubbed that
-// judgement would be testing a page that cannot exist — and the suites below assert on rendered
-// anchors, so the stub would decide their answers. `safeHref` is imported from the cockpit bundle
-// rather than re-lifted, because it is the same module the browser loads.
-//
-// `document.baseURI` is what `safeHref` resolves relative URLs against. A fixed loopback origin is
-// right here for the reason the page's own is: what is under test is the SCHEME, and a relative
-// href has no scheme to judge.
-export const link = new Function(
-  "esc",
-  "safeHref",
-  "document",
-  `${grab("link")}; return link;`,
-)(esc, safeHref, { baseURI: "http://127.0.0.1/" });
 
 // A cockpit module, as source a lifted world can evaluate.
 //
@@ -303,7 +283,7 @@ reader; do not list the files by hand.`);
 //
 // **A third way this silently drifted, and it needed no missing binary at all** (SKEIN-887). A
 // `$SKEIN_SERVER_BIN` that exists and runs can still have been built before the last edit to
-// `src/web/index.html`, and it then serves that OLD markup while `node tests/ui/<suite>.mjs` checks
+// `src/web/next.html`, and it then serves that OLD markup while `node tests/ui/<suite>.mjs` checks
 // it against the tree on disk — a check that is not wrong so much as its evidence is: `usage.mjs`
 // stayed green against a sabotaged page for exactly this reason, and was only caught because that
 // sabotage was EXPECTED to go red. `tests/browser_suites.rs` never hits this — see below — so the
@@ -342,7 +322,7 @@ export function serverBinary(repo = root) {
 // the same invocation, strictly before any suite runs (`common::skein_server_for_the_browser_suites`,
 // `tests/common/mod.rs`). Two things hold because of that:
 //
-//   - cargo rebuilds `skein-server` whenever a file it tracks as an input — `src/web/index.html`
+//   - cargo rebuilds `skein-server` whenever a file it tracks as an input — `src/web/next.html`
 //     among them, because `include_str!` makes it one — carries a newer mtime than the last build
 //     recorded, so a freshly built binary cannot be older than a page whose CONTENT changed since.
 //     A page whose mtime moved with no content change (a checkout, `git submodule update`, a rebase

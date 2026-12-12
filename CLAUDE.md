@@ -22,7 +22,7 @@ with the context; the tracker is the record.
 
 ## The design
 
-The design is in four documents under `docs/`. [`ARCHITECTURE.md`](ARCHITECTURE.md) is the one
+The design is in three documents under `docs/`. [`ARCHITECTURE.md`](ARCHITECTURE.md) is the one
 place that lists them and says in what order to read them; it makes no claim about the code, so
 there is nothing in it to go stale.
 

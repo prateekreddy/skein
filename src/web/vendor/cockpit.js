@@ -301,183 +301,6 @@ function localStamp(iso, short = false) {
   return short ? time : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
 }
 
-// ── announce.mjs ──
-// What to announce, and on which channel. The decision only — the speaking and the notifying are
-// the caller's, because a function that reaches for `speechSynthesis` is one that has to be mocked
-// rather than called.
-//
-// **Voice and alerts are independent switches**, and that is the property this exists to keep. They
-// were once one condition, and turning alerts off silenced the voice — a bug that is invisible in
-// the source unless you are looking for it, which is exactly why asserting it by matching the page's
-// text was standing in for a test.
-//
-// Two outputs from one rule, so they cannot drift into disagreeing about what is worth interrupting
-// somebody for.
-//
-// **The speech grammar lives here too, and did not at first.** When this module was extracted the
-// page kept `sayName`, `forSpeech`, `VERB` and `utteranceFor`, and `sentenceFor` was written fresh —
-// so the standing-debt channel quietly stopped saying what a box was asking for and started reading
-// box names literally. `proj s 6 wants permission. run rm -rf build` became `proj-s6 needs you`. That
-// is the sentence that decides whether somebody gets up, and every one of these functions is a rule
-// learned out loud. `docs/delivery.md` §5: the architecture is the easy half; the grammar is the
-// product. So the grammar is here, where it is tested in node, and there is one of it.
-
-// How long a person must have been away before anything speaks. Being at the board is not being
-// interrupted; announcing what is on screen in front of them is a nag.
-const OWED_GRACE_MS = 20_000;
-
-// Past a couple, a count is all anybody can act on — and six banners stacked on a lock screen is the
-// same nag wearing a different hat.
-const NAME_AT_MOST = 2;
-
-// Decide what this tick should announce.
-//
-// `fresh` is the boxes newly owed that have not been announced yet — the caller keeps that
-// bookkeeping, because it is state and this is not. Returns what to do, never what was done.
-// `opts.groupOf` maps a box's state to its board group, and it is an argument rather than an import
-// because `cockpit/build.mjs` concatenates these modules and refuses one that imports — what belongs
-// here is leaf functions with every input passed in. The sentence needs it: what a box is asking is
-// different from that it finished or that it broke.
-function announcementsFor(fresh, opts) {
-  const {
-    voiceOn = false,
-    alertsOn = false,
-    awayForMs = 0,
-    speakingAlready = false,
-    groupOf = null,
-  } = opts || {};
-  const quiet = { notes: [], say: "", beep: false };
-
-  // Nothing to announce *with*. The caller keeps its backlog rather than clearing it, so turning a
-  // channel on tells you what you missed instead of starting from silence — which is why this
-  // returns "say nothing" rather than "there is nothing".
-  if (!voiceOn && !alertsOn) return quiet;
-  if (awayForMs < OWED_GRACE_MS) return quiet;
-  if (!fresh || !fresh.length) return quiet;
-  // Another sentence is being read on this tick. Let it stand alone and say this on the next one.
-  if (speakingAlready) return quiet;
-
-  // A notification is **read**, so it carries the box's real name — the string on the board row and
-  // in the tag the browser dedupes on. Only the spoken channel gets `sayName`. The two look like the
-  // same string and are not: one is an identifier you click, the other is something said out loud.
-  //
-  // It gets the verb, though, and for the reason the sentence does: `web-main is waiting` and
-  // `web-main wants permission` are two different reasons to pick the phone up and `web-main needs
-  // you` is neither. This said "needs you" for a while and `noteFor` sat in the page, defined and
-  // called by nothing — the same regression as the spoken one, in the channel where the text is all
-  // there is.
-  const notes = !alertsOn
-    ? []
-    : fresh.length <= NAME_AT_MOST
-      ? fresh.map(b => ({
-          body: `${b.name} ${noteFor(b, groupOf ? groupOf(b.state) : "attn")}`,
-          tag: b.name,
-        }))
-      : [{ body: `${fresh.length} boxes need you`, tag: "skein-owed" }];
-
-  return {
-    notes,
-    // **Independent.** `voiceOn` is read on its own and not alongside `alertsOn`; a reader who has
-    // to check both to know whether the voice speaks is reading the bug this had.
-    say: voiceOn ? sentenceFor(fresh, groupOf) : "",
-    beep: alertsOn && notes.length > 0,
-  };
-}
-
-// The sentence, for however many boxes.
-//
-// One box gets the whole utterance — what it is asking, in the words that distinguish "wants
-// permission" from "needs you to sign in" — because with one box there is a decision to describe and
-// describing it is the difference between getting up and not. Two get named, spoken. Past that a
-// list of names read aloud is not something anybody hears, so it is a count.
-function sentenceFor(fresh, groupOf) {
-  if (!fresh || !fresh.length) return "";
-  if (fresh.length === 1) {
-    // No `groupOf` means the caller could not say which group this is in, and every caller that
-    // cannot is asking about a box that is owed — which is what `attn` is.
-    return utteranceFor(fresh[0], groupOf ? groupOf(fresh[0].state) : "attn");
-  }
-  if (fresh.length <= NAME_AT_MOST) {
-    return `${fresh.map(b => sayName(b.name)).join(" and ")} need you`;
-  }
-  return `${fresh.length} boxes need you`;
-}
-
-// A box name is written to be read, not spoken: `example-report-parsing` said literally is three
-// words run together, and `PROJ-S6` comes out as a word. Hyphens and underscores become pauses, and
-// a letter/digit boundary gets a space so "S6" is "S 6" rather than a syllable.
-const sayName = n => String(n || "").replace(/[-_]+/g, " ").replace(/([A-Za-z])(\d)/g, "$1 $2");
-
-// What a box that just stopped is actually asking. The kind matters more than the words: "wants
-// permission" and "needs you to sign in" want completely different things from you, and a single
-// "needs you" for both is what makes you go and look — which is the cost this is removing.
-const VERB = {
-  permission: "wants permission",
-  question: "asks",
-  trust: "needs you to trust the folder",
-  auth: "needs you to sign in",
-};
-
-// Headlines are agent prose, and agent prose is full of things that are unbearable out loud: absolute
-// paths, URLs, backticked identifiers, markdown. Speaking `/boxes/example-work/tree/src/place.rs`
-// costs eight seconds and communicates nothing — the basename communicates all of it. This is the
-// single biggest difference between a voice that helps and one that gets muted.
-function forSpeech(text) {
-  let s = String(text || "");
-  s = s.replace(/`+/g, " ");                                  // code spans: the ticks are noise
-  s = s.replace(/\*\*?|__|~~/g, " ");                          // markdown emphasis
-  s = s.replace(/https?:\/\/\S+/g, " a link ");                // nobody wants a URL read out
-  // A path becomes its basename. Deliberately not every token with a slash in it — "and/or" and
-  // "24/7" are words, not paths — so a token qualifies only by looking like one: rooted at /, ~/ or
-  // ./, or ending in something with a file extension.
-  s = s.replace(/\S+/g, token => {
-    if (!token.includes("/")) return token;
-    const last = token.split("/").filter(Boolean).pop() || token;
-    const isPath = /^[~.]?\//.test(token) || /^[\w.-]+\.[A-Za-z]{1,8}$/.test(last);
-    return isPath ? last : token;
-  });
-  s = s.replace(/\s+/g, " ").trim();
-  // Close the gap the strippers left. A backtick becomes a space so `a`+`b` does not fuse into one
-  // word — but a span that ended right before punctuation then reads as "build ?", and a speech
-  // engine hears that space as a pause in the wrong place.
-  s = s.replace(/\s+([,.;:!?])/g, "$1");
-  // One breath. A long ask is a reason to look, not something to recite — the row on the board has
-  // the full text, and cutting at a sentence boundary keeps what was said grammatical.
-  if (s.length > 160) {
-    const cut = s.slice(0, 160);
-    const stop = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
-    s = (stop > 60 ? cut.slice(0, stop + 1) : cut.replace(/\s+\S*$/, "")) + "…";
-  }
-  return s;
-}
-
-// One box, said in full. `group` is the board group it is in — the caller has it, and passing it
-// keeps this a leaf function.
-function utteranceFor(b, group) {
-  const name = sayName(b.name);
-  const head = forSpeech(b.headline);
-  if (group === "error") return head ? `${name} hit an error. ${head}` : `${name} hit an error.`;
-  if (group === "done") return `${name} finished.`;
-  // A box that ended its turn. Distinct from `attn` on purpose: nothing is blocking it, it has said
-  // its piece and stopped, so "needs you" would overstate what it is asking for.
-  if (group === "waiting") return head ? `${name} is waiting. ${head}` : `${name} is waiting.`;
-  const verb = VERB[b.blocked_kind] || (b.pause === "proceed" ? "wants to continue" : "needs you");
-  // Trust and auth are self-explaining — appending the box's last words to them adds length and no
-  // information, because the ask is the state itself rather than anything the agent said.
-  if (!head || b.blocked_kind === "trust" || b.blocked_kind === "auth") return `${name} ${verb}.`;
-  return `${name} ${verb}. ${head}`;
-}
-
-// The same thing in a banner's worth of words — no name, because the notification puts it in front.
-//
-// Shorter than `utteranceFor` on purpose: a notification is glanced at on a lock screen and the
-// headline that helps in a spoken sentence is length that gets it dismissed unread.
-function noteFor(b, group) {
-  if (group === "error") return "hit an error";
-  if (group === "waiting") return "is waiting";
-  return VERB[b.blocked_kind] || (b.pause === "proceed" ? "wants to continue" : "needs you");
-}
-
 // ── arrival.mjs ──
 // A repo's GitHub identity and its tracker, asked on its page when skein could not settle them
 // itself (SKEIN-1751, `docs/designs/move-a-repo.md` "On the target"). A repo moved here from another
@@ -570,58 +393,6 @@ function attachHandover(paths) {
   }
   const text = [...dirs, ...loose].join(" ");
   return { text, paste: text ? `\x1b[200~${text}\x1b[201~ ` : "" };
-}
-
-// ── away.mjs ──
-// What the away digest lists, from the server's journal of state changes (`GET /api/away`).
-//
-// The journal is the server's, and so is the mark it is read from (`src/stream.rs`): a delta kept in
-// a tab's memory dies on reload and disagrees with every other tab, which is why the page no longer
-// computes one of its own. What is left here is only the reading — several moments for one box
-// become one line about where it ended up.
-//
-// `groupOf` is an argument rather than an import because this module is concatenated into the page
-// beside `groups.mjs` (see cockpit/build.mjs), and a leaf takes its dependencies as arguments.
-
-// What a box that ENDED UP in each group did while you were away, and how high it sorts: what needs
-// you first, then what finished, then what merely moved.
-const SAID = {
-  attn: [0, "now needs you"],
-  waiting: [0, "is waiting for your next instruction"],
-  error: [0, "hit an error"],
-  done: [1, "finished"],
-  working: [3, "went back to work"],
-  ended: [2, "ended"],
-  idle: [3, "went idle"],
-  stale: [2, "stopped reporting"],
-};
-
-function awayItems(moments, boxes, groupOf) {
-  const now = new Map((boxes || []).map(b => [b.name, b]));
-  // Oldest first, as the server keeps them, so the first moment holds where a box started from and
-  // the last where it is now.
-  const by = new Map();
-  for (const m of moments || []) {
-    const seen = by.get(m.name);
-    if (seen) seen.to = m.to;
-    else by.set(m.name, { from: m.from, to: m.to });
-  }
-  const items = [];
-  for (const [name, { from, to }] of by) {
-    const box = now.get(name);
-    if (!box) {
-      items.push({ pri: 2, name, kind: "gone", text: "left the board (destroyed or merged)" });
-      continue;
-    }
-    const g = groupOf(to);
-    // A box that went somewhere and came back is where you left it, and saying otherwise is noise.
-    if (g === groupOf(from)) continue;
-    const [pri, text] = SAID[g] || SAID.stale;
-    const headline = box.headline ? ` — ${box.headline}` : "";
-    items.push({ pri, name, kind: g, text: text + (pri === 0 ? headline : "") });
-  }
-  items.sort((a, b) => a.pri - b.pri || a.name.localeCompare(b.name));
-  return items;
 }
 
 // ── boxview.mjs ──
@@ -1067,280 +838,6 @@ function boxRestartPlan(box, groupOf, also = []) {
   };
 }
 
-// ── decisions.mjs ──
-// The decision inbox: every question waiting on the person, as one strip above the board.
-//
-// **No store of its own.** The rows are `/api/queue`'s, ranked by the server's one comparator
-// (`queue::who_needs_you`), and this only chooses which of them are decisions and draws them. A
-// second ordering here would be the disagreement `queue.rs` exists to prevent.
-//
-// **Every card has a way to act on it, and the way is one the page can honour.** A question asked
-// with `skein_ask_person`, a package request and a write request each have a panel that answers
-// them. A disk ask has none: its card carries Approve and Deny itself, each sending back the ask the
-// card was drawn from (`row.disk`), because the box can rewrite its ask between the render and the
-// press (SKEIN-1425). The agent's own question on its screen has no such panel — only its terminal can take the
-// answer — so its card says that and opens the terminal, rather than offering a click that would do
-// nothing. A row this file has no action for is not drawn as a card at all: a card with nothing to
-// press reads as a decision the cockpit lost.
-//
-// **Every word a box wrote is escaped, as plain text**, under "its own words, unverified" — the
-// wording the owner signed off for a box's question (SKEIN-1060). The question, the packages, the
-// repository, the reason and the box's name are all the box's.
-
-const DECISION_ACTIONS = {
-  "question": {
-    what: "question",
-    before: "asked by",
-    after: "",
-    open: "askq",
-    press: "Answer in Questions",
-  },
-  "package": {
-    what: "package",
-    before: "",
-    after: "asks for it to be installed for the fleet",
-    open: "subq",
-    press: "Decide in Package requests",
-  },
-  "git-write": {
-    what: "write access",
-    before: "",
-    after: "asks to write to a repo that is not its own",
-    open: "gitq",
-    press: "Decide in Repo write access",
-  },
-  "disk": {
-    what: "disk allowance",
-    before: "",
-    after: "",
-    open: "",
-    press: "",
-  },
-};
-
-// The agent's own question, on its screen. Its terminal is the only place it can be answered.
-const DECISION_IN_TERMINAL = {
-  what: "question",
-  before: "",
-  after: "is asking in its terminal",
-  open: "terminal",
-  press: "Open its terminal to answer",
-};
-
-// The panels a link can open by its hash — the `url` the server puts on each decision row
-// (`/#askq`, `/#subq`, `/#gitq`). `/v2` has no panel of its own for these, so its click opens that
-// link, and this is what makes it land on the panel that answers the row rather than on the board.
-const DECISION_PANELS = ["askq", "subq", "gitq"];
-function panelForHash(hash) {
-  const h = String(hash || "").replace(/^#/, "");
-  return DECISION_PANELS.includes(h) ? h : null;
-}
-
-const decisionEsc = s =>
-  String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
-
-// What a row's card does, or null when the row is not a decision this page can act on.
-function decisionAction(row) {
-  if (!row || !row.name) return null;
-  if (row.source === "box") return row.blocked === "question" ? DECISION_IN_TERMINAL : null;
-  // A disk card's buttons send back the ask it was drawn from, so one without it has nothing to press.
-  if (row.source === "disk" && !(row.disk && row.disk.id && row.disk.mb)) return null;
-  return DECISION_ACTIONS[row.source] || null;
-}
-
-// The rows that are decisions, in the server's order.
-const decisionRows = rows => (Array.isArray(rows) ? rows : []).filter(r => decisionAction(r));
-
-// The strip, as HTML, or "" when nothing is waiting on a decision — the board then hides it.
-//
-// `seen` is when the rows arrived and `ageText(secs)` the board's own formatter, so the age on a card
-// is written the way every other age on the page is, and the board's one-second tick keeps it moving.
-function decisionsHtml(rows, seen, ageText) {
-  const cards = decisionRows(rows).map(r => {
-    const a = decisionAction(r);
-    const secs = r.waiting_secs === null || r.waiting_secs === undefined ? "" : String(r.waiting_secs | 0);
-    const age = ageText ? decisionEsc(ageText(secs === "" ? null : Number(secs))) : "";
-    const verb = [a.before, `<b>${decisionEsc(r.name)}</b>`, a.after].filter(Boolean).join(" ");
-    if (r.source === "disk") {
-      // `<box> asks for 20 GB disk (now 10 GB, using 12.6 GB): <reason>` — the box's name and reason
-      // are its own words; the figures are skein's.
-      const ref = ` data-box="${decisionEsc(r.name)}" data-id="${decisionEsc(r.disk.id)}" data-mb="${Number(r.disk.mb) || 0}"`;
-      return `<div class="dcard" data-source="disk">`
-        + `<div class="sq-meta">${decisionEsc(a.what)} · its reason in its own words, unverified · `
-        + `<span class="age" data-secs="${secs}" data-seen="${Number(seen) || 0}">${age}</span></div>`
-        + `<div class="aq-body"><b>${decisionEsc(r.name)}</b> ${decisionEsc(r.headline || "")}: ${decisionEsc(r.why || "")}</div>`
-        + `<div class="sq-row"><button type="button" class="kbtn primary" data-disk="approve"${ref}>Approve</button>`
-        + `<button type="button" class="kbtn ghost" data-disk="deny"${ref}>Deny</button></div>`
-        + `</div>`;
-    }
-    return `<div class="dcard" data-source="${decisionEsc(r.source)}">`
-      + `<div class="sq-meta">${decisionEsc(a.what)} · ${verb} — its own words, unverified · `
-      + `<span class="age" data-secs="${secs}" data-seen="${Number(seen) || 0}">${age}</span></div>`
-      + `<div class="aq-body">${decisionEsc(r.headline || "")}</div>`
-      + (r.why ? `<div class="dc-why">${decisionEsc(r.why)}</div>` : "")
-      + `<div class="sq-row"><button type="button" class="kbtn primary" data-open="${decisionEsc(a.open)}" data-box="${decisionEsc(r.name)}">${decisionEsc(a.press)}</button></div>`
-      + `</div>`;
-  });
-  if (!cards.length) return "";
-  return `<div class="dhead"><b>Decisions</b><span class="n">${cards.length}</span>`
-    + `<span class="sub">waiting on you, longest first</span></div>` + cards.join("");
-}
-
-// ── density.mjs ──
-// Dense when the fleet is large, comfortable when it is small — §11.7, same components either way.
-//
-// It is a function of how many rows there are, not of the window: a fleet of three is comfortable on
-// a laptop and on a wall display, and a fleet of forty is a list you scan on both. Tying it to
-// viewport width would make the same fleet read differently on two screens, which is the opposite of
-// an identity learned once.
-
-const COMFORTABLE = "comfortable";
-const DENSE = "dense";
-
-// Where it switches. Twelve rows is about where a page stops being read and starts being scanned —
-// and it is one number in one place so that "adaptive" cannot come to mean two components
-// disagreeing about what a large fleet is.
-const MANY = 12;
-
-const densityFor = rows => ((rows || 0) >= MANY ? DENSE : COMFORTABLE);
-
-// ── dismiss.mjs ──
-// Hiding a warning at the top of the cockpit for a while (SKEIN-1244), as the decisions it rests on.
-//
-// The owner's ask: "the warning that come at the top should be dismissable, they can come back after
-// some time but there should be a way to dismiss them temporarily". So a dismissal is two facts —
-// WHAT was hidden and UNTIL WHEN — and the page shows a row again the moment either stops holding.
-//
-// **What was hidden is a list of problems, never the row's text.** Each row says something that
-// changes while the problem does not: the staleness row counts seconds, the login row says when the
-// refusal was heard, a health check's sentence can carry a percentage. A dismissal keyed on the text
-// would come undone on the next poll, and one keyed on nothing would hide a second, different
-// problem behind the first. So each row names its problems as stable ids, and a dismissal covers the
-// ids that were on the row when it was pressed: a row whose every problem was dismissed stays
-// hidden, and a row carrying one problem that was not shows at once. A problem that went away and
-// left the others is not new, so the row stays hidden.
-//
-// Leaf functions — all inputs as arguments, no DOM, no storage — so the rule is tested in node
-// (cockpit/test/dismiss.test.mjs) and the page only stores and draws.
-
-const HOUR = 60 * 60 * 1000;
-
-// The three lengths a dismissal can have, in the order the menu offers them. The first is what a
-// plain press of ✕ means.
-const DISMISS_CHOICES = [
-  ["hour", "for 1 hour"],
-  ["hours4", "for 4 hours"],
-  ["tomorrow", "until tomorrow"],
-];
-
-// When a dismissal made `now` (ms since the epoch) stops holding. "until tomorrow" is the start of
-// the next day on this browser's own clock — local midnight, the moment it IS tomorrow. Anything
-// this does not know is an hour, the shortest, so a mistake costs the least hiding.
-function dismissUntil(choice, now) {
-  if (choice === "hours4") return now + 4 * HOUR;
-  if (choice === "tomorrow") {
-    const next = new Date(now);
-    next.setHours(24, 0, 0, 0);
-    return next.getTime();
-  }
-  return now + HOUR;
-}
-
-// Is the row whose problems are `ids` still covered by `record` (what storage held, or null)?
-//
-// Every doubt answers "no", because a wrong "no" costs a row a person already chose to hide, and a
-// wrong "yes" hides a warning nobody chose to hide. So: no record, a record of the wrong shape, one
-// that has run out, a row with no problems named, or a record reaching further ahead than the
-// longest choice can (a clock that was wrong when it was written) all show the row.
-function stillDismissed(record, ids, now) {
-  if (!record || typeof record !== "object") return false;
-  if (!Array.isArray(record.ids) || typeof record.until !== "number") return false;
-  if (!(now < record.until)) return false;
-  if (record.until - now > 25 * HOUR) return false;
-  if (!Array.isArray(ids) || !ids.length) return false;
-  const had = new Set(record.ids);
-  return ids.every(id => had.has(id));
-}
-
-// The environment row's problems: each failed check the report COUNTS, by its key, and each box
-// named for having gone dark or being on old probes. Not the uncounted checks — they cannot raise
-// the row on their own, so they are not what a person hid it from — and not a check that could not
-// be answered, which is not a fault. Never the detail sentence, which can carry a changing number.
-function healthProblems(health) {
-  const h = health || {};
-  const counted = new Set(h.counted || []);
-  const keys = (h.labels || []).map(l => l.key);
-  return [
-    ...keys.filter(k => counted.has(k) && h[k]?.level === "unsatisfied").map(k => `check:${k}`),
-    ...(h.dark_boxes || []).map(b => `dark:${b}`),
-    ...(h.stale_boxes || []).map(b => `stale:${b}`),
-  ];
-}
-
-// The login row's problems: one per runtime whose login is dead. Not when it died or how skein
-// found out — a second refusal of the same login is the same problem, and its new time is exactly
-// the changing text a dismissal must not be keyed on.
-function loginProblems(expired) {
-  return (expired || []).map(l => `login:${l.runtime}`);
-}
-
-// The staleness row's one problem: THIS outage, named by the moment the server last spoke. Every
-// poll of a single outage names the same moment however many seconds the row counts, and the board
-// going live moves it — so a dismissal lasts for one outage, or the time chosen, whichever ends
-// first, and the next outage shows at once.
-function staleProblems(lastWordAt) {
-  return [`quiet-since:${lastWordAt}`];
-}
-
-// ── filter.mjs ──
-// The board's filter, as a function of what it is given.
-//
-// `foreign:` is the one term that changes WHICH boxes are eligible rather than narrowing them. A
-// sandbox skein did not place is not on the board's tick at all any more — it is fetched when
-// somebody asks — so the eligible pool is passed in rather than filtered out of the board's rows.
-
-const FOREIGN_TERM = "foreign:";
-const wantsForeign = q => (q || "").includes(FOREIGN_TERM);
-const withoutForeignTerm = q => (q || "").split(FOREIGN_TERM).join(" ").trim();
-
-// `managed:` is the other half of that pair and it is deliberately NOT the same kind of term.
-//
-// A managed box — one skein started itself, to review a pull request — is skein's own box in
-// skein's own sandbox, and it can get stuck or ask a question like any other. So it is on the board
-// by default and `managed:` NARROWS to those rows; it does not reveal them. Hiding them the way
-// `foreign:` hides a stranger's sandbox would mean a box spending model calls where nobody can see
-// it, which is the one failure a board exists to prevent.
-const MANAGED_TERM = "managed:";
-const wantsManaged = q => (q || "").includes(MANAGED_TERM);
-const withoutManagedTerm = q => (q || "").split(MANAGED_TERM).join(" ").trim();
-
-// Does this row match the words typed? Every word must appear somewhere, so adding one narrows.
-function matchesFilter(b, q) {
-  if (!q) return true;
-  const hay = `${b.name} ${b.branch || ""} ${b.repo || ""} ${b.headline || ""}`.toLowerCase();
-  return q.split(/\s+/).filter(Boolean).every(t => hay.includes(t));
-}
-
-// Which rows the board draws, for a fleet, a filter, and the foreign rows if any have been fetched.
-//
-// **`foreign` is an argument.** It used to be module state the function reached out for, which is
-// exactly what made this untestable — a pure function is one whose inputs are all in front of you.
-//
-// Eligibility first, then the text match over what is left, because `foreign:` answers "which boxes"
-// and the rest answers "which of those".
-function boardRows(all, rawFilter, foreign) {
-  const q = (rawFilter || "").trim().toLowerCase();
-  const pool = wantsForeign(q) ? (foreign || []) : (all || []);
-  // `foreign:` swaps the pool; `managed:` only narrows the one already chosen. A row is never both
-  // — a sandbox skein did not place has no placement record, and the purpose is written in that
-  // record — so the two terms compose without either having to know about the other.
-  const eligible = pool
-    .filter(b => (wantsForeign(q) ? b.foreign : !b.foreign))
-    .filter(b => (wantsManaged(q) ? !!b.managed : true));
-  const text = withoutManagedTerm(withoutForeignTerm(q));
-  return text ? eligible.filter(b => matchesFilter(b, text)) : eligible;
-}
-
 // ── firstrun.mjs ──
 // First run at /next (SKEIN-1606, plan 2.9, screen 9): six steps, each ticked from what the
 // server already reports, so leaving and coming back carries on from where it was. Pure: the page
@@ -1550,7 +1047,7 @@ function firstRunIdentityBody(name, commitsAs) {
 //
 // Leaf functions only (cockpit/build.mjs concatenates this file into the page's one script):
 // `groupOf` and `labelOf` are the caller's to pass. Every name here starts with `fleet` or `fl`,
-// because the bundle is one global scope and `jobs.mjs` already declares `cores` and `gb`.
+// because the bundle is one global scope (the old page's `jobs.mjs` declared `cores` and `gb`).
 
 const flNum = x => typeof x === "number" && Number.isFinite(x);
 
@@ -2288,7 +1785,7 @@ function sandboxSize(r, fmt) {
 // **An empty list is not evidence.** The server answers with an empty, or the last good, list
 // while `sbx ls` is slow or failing, and the current cockpit once read such an answer as "none of
 // these boxes exist any more", dropped every tab, and saved that over the only record of them
-// (`openPending` in src/web/app/board.js, and tests/ui/tabs.mjs for the story). So the same rule
+// (`openPending` in the old page's board.js, and tests/ui/tabs.mjs for the story). So the same rule
 // here: nothing is given up while the fleet lists no box at all — which is also what "not loaded
 // yet" looks like — and a box missing from a list that does name boxes is gone.
 //
@@ -3340,161 +2837,6 @@ function inboxStep(items, key, d) {
   const i = items.findIndex(x => x.key === key);
   if (i < 0) return items[0].key;
   return items[Math.max(0, Math.min(items.length - 1, i + d))].key;
-}
-
-// ── jobs.mjs ──
-// The heavy-jobs list: every job waiting or running in the fleet, and a Stop on each (SKEIN-1422).
-//
-// **No store of its own.** The rows are `/api/fleet/jobs`'s, which is what the queue's last tick
-// wrote (`jobs::fleet_view`): running jobs first, then waiting ones in the order they go. This only
-// draws them.
-//
-// **The owner sees everything.** Every box is named, and every repo, and the whole command is on
-// the row's hover beside its two-word form: the owner chose named over counted (2026-10-31). The
-// command, the folder and the box's class are the box's own words, so every one is escaped.
-//
-// **An idle job's cores are lent** (SKEIN-1469): a running row with `idle_secs` says so in its
-// figures, and the pool says how many of the granted cores are lent, as the queue counted them.
-//
-// **The CPU figures may be averaged** over the last 1, 5 or 15 minutes or a job's whole run, by the
-// owner's pick; "now" is the rate between the queue's last two readings, two seconds apart, which
-// swings with a bursty build. A job's `using` and the machine's busy cores follow the same pick. A
-// span not covered yet, because the job or skein's watching of it is younger than that, shows the
-// longest that is, and says which. A waiting job's reason is the queue's own words for why it
-// waits, from its last reading, and is never averaged.
-//
-// **A link can open it**: `/#jobs` for the whole fleet, `/#jobs-<box>` for one box's jobs, so a
-// box's terminal pane can link to its own.
-
-const jobsEsc = s =>
-  String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
-
-// `{ box: "" }` for `#jobs`, `{ box: "<name>" }` for `#jobs-<name>`, else null. A box name is
-// letters, digits, `.`, `_` and `-`, not starting with `.` or `-` (`util::valid_name`), so anything
-// else after `jobs-` is not a box and opens nothing.
-function jobsForHash(hash) {
-  const h = String(hash || "").replace(/^#/, "");
-  if (h === "jobs") return { box: "" };
-  const m = /^jobs-([A-Za-z0-9_][A-Za-z0-9._-]{0,127})$/.exec(h);
-  return m && !m[1].includes("..") ? { box: m[1] } : null;
-}
-
-// Seconds as a short span: `40s`, `3m`, `2h 5m`.
-function jobSpan(secs) {
-  const s = Math.max(0, Math.floor(Number(secs) || 0));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return m ? `${h}h ${m}m` : `${h}h`;
-}
-
-// What the figures may be averaged over, keyed as `jobs::FleetJob`'s `using_avg` and
-// `jobs::FleetView`'s `busy_avg` are, with `now` first: the default.
-const JOB_OVER = [["now", "now"], ["60", "1 min"], ["300", "5 min"], ["900", "15 min"], ["run", "whole run"]];
-
-// `over` if it is one of JOB_OVER's, else "now".
-function jobsOver(over) {
-  return JOB_OVER.some(([k]) => k === over) ? over : "now";
-}
-
-// The pick, as a labelled select with `over` chosen.
-function jobsOverHtml(over) {
-  const o = jobsOver(over);
-  const opts = JOB_OVER.map(([k, label]) => `<option value="${k}"${k === o ? " selected" : ""}>${label}</option>`).join("");
-  return `<label class="jb-over">average over <select data-jobs-over>${opts}</select></label>`;
-}
-
-const jobsNum = x => typeof x === "number" && Number.isFinite(x);
-
-// A running job's cores used over `over`, and what to say beside them when that is not the span
-// picked: `{ cores, note }`, or null when it was never read. A span its readings do not cover yet
-// gives its whole run so far, which is all of the time it has run.
-function jobUsing(j, over = "now") {
-  const o = jobsOver(over);
-  const avg = j && j.using_avg && typeof j.using_avg === "object" ? j.using_avg : {};
-  if (o !== "now" && jobsNum(avg[o])) return { cores: avg[o], note: "" };
-  if (o !== "now" && jobsNum(avg.run)) return { cores: avg.run, note: ` (all ${jobSpan(j.secs)} so far)` };
-  if (!jobsNum(j && j.using)) return null;
-  return { cores: j.using, note: o === "now" ? "" : " (now)" };
-}
-
-// The whole machine's busy cores over `over`, as `jobUsing` gives a job's. The machine has no run
-// of its own, so "whole run" and a span not covered yet give the longest span that is.
-function machineBusy(v, over = "now") {
-  const o = jobsOver(over);
-  const avg = v && v.busy_avg && typeof v.busy_avg === "object" ? v.busy_avg : {};
-  if (o !== "now") {
-    if (jobsNum(avg[o])) return { cores: avg[o], note: "" };
-    const upto = o === "run" ? Infinity : Number(o);
-    const longest = JOB_OVER.filter(([k]) => k !== "now" && k !== "run" && Number(k) < upto && jobsNum(avg[k])).pop();
-    if (longest) return { cores: avg[longest[0]], note: ` (last ${longest[1]})` };
-  }
-  if (!jobsNum(v && v.busy)) return null;
-  return { cores: v.busy, note: o === "now" ? "" : " (now)" };
-}
-
-const cores = n => (n === 1 ? "1 core" : `${n | 0} cores`);
-const gb = mib => {
-  const s = (Number(mib) / 1024).toFixed(1);
-  return s.endsWith(".0") ? s.slice(0, -2) : s;
-};
-
-// One row's figures, in words: what it asked for and has, its memory, and how long. Its CPU is
-// averaged over `over` (JOB_OVER).
-function jobFigures(j, over = "now") {
-  const running = j.state === "granted";
-  const parts = [];
-  if (running) {
-    parts.push(j.granted_cores && j.granted_cores !== j.cores
-      ? `asked ${cores(j.cores)}, granted ${j.granted_cores}` : `${cores(j.granted_cores || j.cores)}`);
-    const u = jobUsing(j, over);
-    if (u) parts.push(`using ${u.cores.toFixed(1)}${u.note}`);
-    if (typeof j.idle_secs === "number") parts.push(`idle ${jobSpan(j.idle_secs)}, its cores lent`);
-    parts.push(j.mem_measured ? `${gb(j.mem_mib)} GB` : `~${gb(j.mem_mib)} GB`);
-    parts.push(`running ${jobSpan(j.secs)}`);
-  } else {
-    parts.push(j.min && j.min < j.cores ? `asks ${j.min}–${j.cores} cores` : `asks ${cores(j.cores)}`);
-    parts.push(`needs ~${gb(j.mem_mib)} GB`);
-    parts.push(`waiting ${jobSpan(j.secs)}`);
-  }
-  return parts.join(" · ");
-}
-
-// The list, as HTML. `box` narrows it to one box's jobs ("" for all); `over` is what the CPU figures
-// are averaged over (JOB_OVER).
-function jobsHtml(view, box = "", over = "now") {
-  const v = view && typeof view === "object" ? view : {};
-  const all = Array.isArray(v.jobs) ? v.jobs : [];
-  const jobs = box ? all.filter(j => j.box === box) : all;
-  const lent = v.lent | 0 ? ` · <b>${v.lent | 0}</b> lent` : "";
-  const m = machineBusy(v, over);
-  const busy = m ? ` · machine busy <b>${m.cores.toFixed(1)}</b>${m.note}` : "";
-  const pool = `<div class="jb-pool"><b>${v.cores | 0}</b> cores · <b>${v.granted | 0}</b> granted${lent} · <b>${v.free | 0}</b> free${busy}</div>`;
-  const stale = v.running === false
-    ? `<div class="note jb-stale">The queue is not running: skein has not looked at it for a while, so this may be out of date.</div>` : "";
-  const scope = box
-    ? `<div class="jb-scope">${jobsEsc(box)}'s jobs only · <a href="#jobs" class="lk" data-jobs-all>show every box</a></div>` : "";
-  if (!jobs.length) {
-    const none = box ? `${jobsEsc(box)} has nothing waiting or running.`
-      : `Nothing is waiting or running. A box runs heavy work with <code>skein-job run -- &lt;command&gt;</code>.`;
-    return pool + stale + scope + `<div class="note">${none}</div>`;
-  }
-  const rows = jobs.map(j => {
-    const running = j.state === "granted";
-    const key = `${j.box}/${j.id}`;
-    const what = j.short || (j.command || "").split(" ").slice(0, 2).join(" ") || j.id;
-    const where = running ? "running" : (j.position ? `waiting, ${j.position} in line` : "waiting");
-    return `<div class="msg jb-row" data-card="${jobsEsc(key)}" data-state="${running ? "running" : "waiting"}">`
-      + `<div class="sq-meta"><b>${jobsEsc(j.box)}</b> · ${jobsEsc(j.repo)} · ${jobsEsc(j.class)} · ${where}</div>`
-      + `<div class="aq-body jb-cmd" title="${jobsEsc(j.command || "")}">${jobsEsc(what)}</div>`
-      + `<div class="sq-meta jb-fig">${jobsEsc(jobFigures(j, over))}</div>`
-      + (j.reason ? `<div class="sq-log jb-why">${jobsEsc(j.reason)}</div>` : "")
-      + `<div class="sq-row"><button type="button" class="kbtn ghost" data-stop data-box="${jobsEsc(j.box)}" data-id="${jobsEsc(j.id)}"`
-      + ` title="${running ? "Kill its processes. The agent is told you stopped it." : "Take it out of the queue. The agent is told you stopped it."}">Stop</button>`
-      + `<span class="sq-meta sq-sending" hidden>stopping…</span></div>`
-      + `</div>`;
-  });
-  return pool + stale + scope + rows.join("");
 }
 
 // ── keys.mjs ──
@@ -4691,7 +4033,7 @@ const boxNameFor = (repoId, branch) => `${repoId}-${slug(branch)}`;
 // ── palette.mjs ──
 // The command palette's matching: which commands a typed query keeps, in what order.
 //
-// The rule is the current cockpit's (`fuzzy` in src/web/app/panels.js): every character of the
+// The rule is the old page's (`fuzzy` in its panels.js): every character of the
 // query appears in the label, in order, ignoring case. Moved here so the new cockpit's palette is
 // the same palette and can be tested without a page.
 
@@ -4856,7 +4198,7 @@ function railOrder(tree) {
 // A box's terminal on /next after its socket closes: what it does next by itself, and what it says
 // meanwhile (SKEIN-1730). Leaf functions only; box.js keeps the timers and the sockets.
 //
-// Carried from the current cockpit (`src/web/app/board.js`, `RECOVERY`, `scheduleRetry`,
+// Carried from the old page (its `board.js`, `RECOVERY`, `scheduleRetry`,
 // `showRecovery`), with one change the owner made (docs/designs/cockpit-swap.md Q2): **a terminal
 // that simply dropped now reconnects by itself** on the same backoff `retry` uses, where the old
 // page put up "click to reconnect" and waited. What did not come across is the strip under a pane
@@ -5210,31 +4552,6 @@ function repoMove(rec) {
   };
 }
 
-// ── saved.mjs ──
-// What `POST /api/fleet/save` came back with, as the one sentence above the list (SKEIN-680).
-//
-// **The partial case is the only one worth a function.** A save that copied seven boxes out of
-// eight has to name the eighth: it is the box whose work is still only inside the sandbox, and it
-// is the box a person is about to destroy. "7 boxes saved" is an aggregate the failure fits inside,
-// which is the shape this exists to refuse — the same rule the CLI's report keeps, said once here
-// so the two surfaces cannot drift into disagreeing about the same run.
-//
-// An entry is a box that made it out when its `error` is empty; the server sends one entry per box
-// either way, and a 200 with failures in it is a real answer rather than a fault.
-function savedSummary(boxes) {
-  const all = Array.isArray(boxes) ? boxes : [];
-  // Not the same as a failure, and not a success either: nothing was asked to happen. Saying "0
-  // boxes copied out. Nothing was destroyed" would read as reassurance about an act that did not run.
-  if (!all.length) return "no box was copied out.";
-  const failed = all.filter(b => b && b.error);
-  const done = all.length - failed.length;
-  if (!failed.length) {
-    return `${done} box${done === 1 ? "" : "es"} copied out to the host. Nothing was stopped and nothing was destroyed.`;
-  }
-  const names = failed.map(b => (b && b.name) || "an unnamed box").join(", ");
-  return `${done} of ${all.length} copied out. ${names} did not — that work is still only inside the sandbox, and a destroy would take it.`;
-}
-
 // ── sizes.mjs ──
 // Sizes, in the units a person reads.
 //
@@ -5247,71 +4564,6 @@ const fmtGB = b =>
 
 // Mebibytes.
 const fmtGb = mb => (mb >= 1024 ? `${(mb / 1024).toFixed(1)}G` : `${mb}M`);
-
-// ── tone.mjs ──
-// The identity, as a function: what colour a row is allowed to be, and what the board says it is.
-//
-// §11.7 settles this once so it is not re-argued per component. The board is **mostly monochrome**,
-// and the whole colour budget belongs to one question — *is a human needed?*
-//
-//   warm   a human is needed
-//   cool   the machine is working
-//   done   finished, muted green
-//   grey   nothing is happening
-//
-// Four words, learned in one glance. A fifth would spend the budget and mean the first four stop
-// being read.
-//
-// Keyed on `need` and never on `source`, for the reason `queue.rs` merges the two lists server-side:
-// a pull request awaiting review and a box awaiting an answer are the same thing to the person
-// looking at them, and colouring by which subsystem produced a row is how they stop being.
-
-const TONES = ["warm", "cool", "done", "grey"];
-
-// Every key quoted, including the ones that need no quotes: these are the words the server sends,
-// not identifiers, and `src/cockpit.rs` asserts each `Need` variant appears here by its serialised
-// tag. A bare key would make that assertion pass on a coincidence.
-const BY_NEED = {
-  "you": "warm",
-  "your-attention": "warm",
-  "done": "done",
-  "machine": "cool",
-  "quiet": "grey",
-  "gone": "grey",
-};
-
-// An unknown need is grey rather than warm: a row this page has never heard of is not evidence that
-// somebody is needed, and the cost of guessing warm is the one thing warm must never become — noise.
-const toneOf = need => BY_NEED[need] || "grey";
-
-// Is this row one of the ones the board exists to surface? `standing` counts the same two needs, on
-// the server, from the same rows — so this narrows what is shown and never decides the headline.
-const needsAHuman = row => toneOf(row && row.need) === "warm";
-
-// The headline for each of the three states (§11.3), and the argument for saying the third out loud:
-// a dashboard that looks the same whether or not anything is wrong has failed at its only job, so
-// "nothing needs you" is a state with words rather than an empty list nobody notices.
-//
-// The server decides which state it is, from the rows it built. This only says it in English —
-// deriving it here as well would be a second implementation, and the two would disagree on the day
-// a rule changes.
-function headlineOf(standing) {
-  const s = standing || {};
-  if (s.standing === "setup-incomplete") {
-    const n = s.faults || 0;
-    return { tone: "warm", title: `${n} thing${n === 1 ? "" : "s"} to set up`, sub: "the fleet cannot do the thing you came for until this is fixed" };
-  }
-  if (s.standing === "needs-you") {
-    const n = s.rows || 0;
-    return { tone: "warm", title: `${n} need${n === 1 ? "s" : ""} you`, sub: "work has stopped and is waiting on you" };
-  }
-  if (s.standing === "calm") {
-    return { tone: "grey", title: "nothing needs you", sub: "everything running is running on its own" };
-  }
-  // Not a state — the answer has not arrived. Distinct from calm on purpose: "we have not asked yet"
-  // and "we asked and nothing is waiting" are the two things this board must never conflate.
-  return { tone: "grey", title: "…", sub: "asking" };
-}
 
 // ── tracking.mjs ──
 // Settings → Work tracking at /next (SKEIN-1723): the connections, and wiring one running box.
@@ -5447,7 +4699,7 @@ function txFindRanges(text, q) {
 // ── update.mjs ──
 // Settings → Update on /next (SKEIN-1724): skein's own build, and the versions boxes start on.
 //
-// The current cockpit's pane (src/web/app/boot.js, `loadUpdate` to `tailUpdate`), with what it
+// The old page's pane (its boot.js, `loadUpdate` to `tailUpdate`), with what it
 // decides moved here so it can be called: which revisions disagree, how a revision is cut, what a
 // refused token or a refused restart says, when a quiet log counts as no progress, and which
 // version rows offer a press. The page (src/web/next/update.js) fetches, polls and draws.
@@ -5628,7 +4880,7 @@ function updVersionView(view) {
 // page.
 //
 // `esc` is an argument because these modules are concatenated into one script and may not import
-// (cockpit/build.mjs refuses one that does). The page's own `esc` (src/web/index.html:1889) is the
+// (cockpit/build.mjs refuses one that does). The page's own `esc` (src/web/next/state.js) is the
 // one it is called with, so there is one escaper in the product and no second copy to drift.
 //
 // **The numbers this was built against**, so the shapes below are not designed on lorem: a fleet

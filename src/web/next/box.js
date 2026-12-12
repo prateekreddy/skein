@@ -4,7 +4,7 @@
 // settings beside them when opened (screen 12). Which tab is which, and what the header says of a
 // state, is cockpit/src/boxview.mjs; this draws and acts.
 //
-// The terminal is the current cockpit's (`createSession`, src/web/app/board.js), moved rather than
+// The terminal is the old page's (`createSession`, its board.js), moved rather than
 // redesigned: the same socket (`/api/boxes/<name>/terminal?agent=<runtime>`, or `?shell=1` for the
 // box's shell), the same binary PTY frames one way and keystrokes the other, the same
 // `{"resize":{"cols","rows"}}` frame the server's terminal route parses, the same OSC 52 copy, and

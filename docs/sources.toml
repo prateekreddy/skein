@@ -120,7 +120,8 @@ reaches = {}
 # start; it carries HMAC proofs and no secret, and SKEIN-1766 puts it under pinned TLS. Two
 # spellings for that one reach since SKEIN-1766: the `connect_timeout` that opens it, and the type
 # of the TLS stream it is wrapped in (`Open::tls`). The status, the forget notice and the pairing
-# all go through that one `open` (SKEIN-1741, SKEIN-1777).
+# all go through that one `open` (SKEIN-1741, SKEIN-1777); after pairing it trusts only the
+# certificate it pinned.
 reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 2, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]

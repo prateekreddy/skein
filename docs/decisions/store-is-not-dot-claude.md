@@ -48,7 +48,7 @@ checkout's `.claude`. The ones that name or derive the store's location are:
 | `src/sbx.rs` `repo_workspace` | tells a per-VM box's store from its workspace by a `/.claude` suffix |
 | `src/health/report.rs` | a fix line spelling `repos/*/store/.claude/...` |
 | `src/store/agent-guide.sh` | points the agent at `.claude/skein/SHARED-HOME.md` |
-| `src/web/app/shell.html`, `src/repos/record.rs`, `src/registry.rs`, store `README.md` | words |
+| the old cockpit page's `shell.html` (deleted at the swap, SKEIN-1734), `src/repos/record.rs`, `src/registry.rs`, store `README.md` | words |
 
 Everything else reaches the store through `repos.json`'s `store` value or `$SKEIN_BOX_STORE`, so
 moving the value moves them.

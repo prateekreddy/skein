@@ -3,7 +3,7 @@
 // A page is the bundle plus every part its shell includes, all classic scripts in one global scope.
 // A first-run lane's `function loadMachine` replaced boot.js's gauge loader of the same name, and
 // nothing failed: two `function`s raise nothing, and every node suite imports one module at a time.
-// `clashes` in cockpit/names.mjs is the check, and `node cockpit/build.mjs` runs it on both pages.
+// `clashes` in cockpit/names.mjs is the check, and `node cockpit/build.mjs` runs it on the page.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join, dirname } from "node:path";
@@ -79,11 +79,11 @@ test("a function declared in two parts is refused, naming both files and lines",
 test("a part declaring what a bundled module exports is refused, and a const clash is never allowed", () => {
   const parts = [
     { file: "cockpit/src/naming.mjs", text: "export function slug(s) { return s; }\n" },
-    { file: "src/web/app/board.js", text: "const slug = 1;\n" },
+    { file: "src/web/next/rail.js", text: "const slug = 1;\n" },
   ];
-  const problems = clashes(parts, [["src/web/app/board.js", "slug", "on purpose"]]);
+  const problems = clashes(parts, [["src/web/next/rail.js", "slug", "on purpose"]]);
   assert.equal(problems.length, 2, problems.join("\n"));
-  assert.match(problems[0], /cockpit\/src\/naming\.mjs:1.*src\/web\/app\/board\.js:1/);
+  assert.match(problems[0], /cockpit\/src\/naming\.mjs:1.*src\/web\/next\/rail\.js:1/);
   assert.match(problems[0], /already been declared/);
   assert.match(problems[1], /no longer replaces/, "and the entry that excused nothing is stale");
 });
@@ -116,8 +116,8 @@ test("a wrap of another part's function passes only when OVERRIDES lists it, and
 
 // Fails on: the real tree having a clash the build would refuse, or `pageScripts` reading too
 // little of a page for this to mean anything.
-test("neither real page has a clash, and each is read in full", () => {
-  for (const page of ["app", "next"]) {
+test("the real page has no clash, and is read in full", () => {
+  for (const page of ["next"]) {
     const scripts = pageScripts(join(web, page));
     assert.ok(scripts.some(s => s.file.startsWith("cockpit/src/")), `${page}: the bundle's modules are read`);
     assert.ok(scripts.some(s => s.file === `src/web/${page}/boot.js`), `${page}: its parts are read`);

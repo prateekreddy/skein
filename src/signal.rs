@@ -283,10 +283,12 @@ pub enum Signal {
     /// it is a signal at all. `knock` bounds a flood so it cannot deny the cockpit (§9.4), which
     /// makes the flood *harmless* and leaves it *invisible* — and a steady eviction rate means one
     /// of two opposite things: either something is flooding the port, or [`crate::knock::ROOM`] is
-    /// too small for how the cockpit is really used and honest handshakes are being displaced.
+    /// too small for how the cockpit is really used and honest handshakes are being displaced. The
+    /// machine port, which other machines reach, has a doorstep of its own (SKEIN-1780), and its two
+    /// numbers are served beside the cockpit's (SKEIN-1793).
     ///
     /// It costs nothing: the numbers are already in this process, and the endpoint that serves them
-    /// reads two integers under a lock. That is worth declaring rather than leaving unstated — a
+    /// reads two integers under each doorstep's lock. That is worth declaring rather than leaving unstated — a
     /// free signal and an undeclared one look identical from the outside, and only one of them has
     /// been thought about.
     MachineDoorstep,
@@ -523,8 +525,8 @@ impl Signal {
                  and `/proc/vmstat` — files, no subprocess on either side",
             ),
             Signal::MachineDoorstep => Cost::free(
-                "two integers under a lock, src/knock.rs `knocking` and `turned_away` — no \
-                 subprocess, no file, no socket",
+                "two integers under each doorstep's lock, the cockpit's and the machine port's, \
+                 src/knock.rs `knocking` and `turned_away` — no subprocess, no file, no socket",
             ),
         }
     }

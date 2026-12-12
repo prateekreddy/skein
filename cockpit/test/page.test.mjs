@@ -1,8 +1,10 @@
-// The properties of `src/web/index.html` that nothing else is in a position to check.
+// The properties of the cockpit page, `src/web/next.html`, that nothing else is in a position to
+// check.
 //
 // The cockpit's testable code lives in `cockpit/src` and is imported by the suites beside this one.
-// None of them is about a function: they are about the 10,000-line inline script as a text, and each
-// of them is a bug that shipped. `tests/page_scripts.rs` holds the page properties that are
+// None of them is about a function: they are about the page's inline script as a text, and each of
+// them is a bug that shipped on the old page, whose properties these were until the swap
+// (SKEIN-1734) pointed them at the page that replaced it. `tests/page_scripts.rs` holds the page properties that are
 // about *declarations*; these are about what the page builds and what it calls, which is JavaScript
 // reasoning, so they are written in JavaScript.
 //
@@ -13,7 +15,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const PAGE = readFileSync(new URL("../../src/web/index.html", import.meta.url), "utf8");
+const PAGE = readFileSync(new URL("../../src/web/next.html", import.meta.url), "utf8");
 const BUNDLE = readFileSync(new URL("../../src/web/vendor/cockpit.js", import.meta.url), "utf8");
 
 // `onclick="f('${esc(x)}')"` is an XSS site, and the `'` that `esc` encodes does not close it: an
@@ -35,11 +37,16 @@ test("no handler attribute builds a JavaScript string by quoting an interpolatio
 
 // Fails on: dropping any of the five characters from `esc`.
 test("esc encodes everything that can end an attribute or a tag", () => {
-  const line = PAGE.match(/^const esc = .*$/m);
-  assert.ok(line, "the page still defines esc on one line");
+  // To the first line that ends its statement: the page writes it over two.
+  const line = PAGE.match(/^const esc = [\s\S]*?;$/m);
+  assert.ok(line, "the page still defines esc");
   const esc = new Function(`${line[0]}; return esc;`)();
   assert.equal(esc(`&<>"'`), "&amp;&lt;&gt;&quot;&#39;");
-  assert.equal(esc(null), "null", "coercion is unchanged — callers pass it anything");
+  // Callers pass it anything: a number is its digits, and a missing value is nothing at all rather
+  // than the old page's "null".
+  assert.equal(esc(5), "5");
+  assert.equal(esc(null), "");
+  assert.equal(esc(undefined), "");
 });
 
 // A syntax error anywhere in the inline script fails the WHOLE script before a line of it runs, and
@@ -73,6 +80,13 @@ test("the page declares every function it calls by bare name", () => {
     }
     for (const m of src.matchAll(/([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function|\()/g)) {
       declared.add(m[1]);
+    }
+    // A function's parameters: `frDo(key, work)` calls the `work()` it was handed.
+    for (const m of src.matchAll(/function\s*[A-Za-z_$]*[\w$]*\s*\(([^)]*)\)/g)) {
+      for (const p of m[1].split(",")) {
+        const name = p.trim().match(/^[A-Za-z_$][\w$]*/);
+        if (name) declared.add(name[0]);
+      }
     }
   }
   const called = new Set();

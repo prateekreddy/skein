@@ -555,33 +555,6 @@ mod tests {
         );
     }
 
-    /// The heartbeat arrives sooner than the board gives up, and the two numbers live in two files.
-    ///
-    /// `ALIVE_EVERY` is a count of ticks here; `STALE_AFTER_S` is seconds in the page. Equal is not
-    /// enough — a heartbeat due exactly when the banner fires loses the race half the time, and the
-    /// failure is a banner that flickers on a healthy fleet, which is the bug this pair exists to
-    /// end. Read out of the page rather than restated, because a copy here is a second place to
-    /// update and the drift would just move.
-    #[test]
-    fn the_heartbeat_arrives_before_the_board_calls_the_server_dead() {
-        let page = include_str!("web/index.html");
-        let stated = page
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("const STALE_AFTER_S = "))
-            .and_then(|rest| rest.trim_end_matches(';').parse::<u64>().ok())
-            .expect(
-                "the page no longer declares `const STALE_AFTER_S = <n>;` — if it moved, this test \
-                 has to follow it, because nothing else keeps these two numbers in step",
-            );
-        let beat = ALIVE_EVERY * TICK.as_secs();
-        assert!(
-            beat * 2 <= stated,
-            "the producer says it is alive every {beat}s and the board calls it dead after \
-             {stated}s. One heartbeat of margin is not margin: a tick that is late, a client that \
-             is briefly busy, and the banner fires on a fleet where nothing is wrong."
-        );
-    }
-
     /// The digest is about **state**, and a restart is not the whole fleet moving at once.
     #[test]
     fn the_journal_remembers_a_state_change_and_not_a_restart() {
