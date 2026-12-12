@@ -273,7 +273,12 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
             plain(&repo.store)
         ));
     }
-    let target = check_destination(Path::new(file))?;
+    // Skein's own folder for moves is inside its home, which a whole-skein send reads and so
+    // refuses; a repo's send reads none of it (`super::carry::moves_dir`).
+    let target = match super::carry::in_moves_dir(Path::new(file))? {
+        Some(target) => target,
+        None => check_destination(Path::new(file))?,
+    };
     let boxes = repo_boxes(id);
     let heads = boxes
         .iter()

@@ -81,9 +81,9 @@ source it lists the repo's boxes, which are running, which are mid-turn, the hea
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:542`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:549`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:577`).
+(`src/repos/list.rs:584`).
 
 A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
@@ -140,7 +140,7 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:722`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:727`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
   chosen as adding a repo chooses one (`src/gitgate/identities.rs:708`), asked only when two
@@ -196,8 +196,10 @@ above, or each path with its size), keeps the copy as it is unless the name is t
 command that does the same. `POST /api/repos/<id>/bring-back` and `…/delete-copy` call the same
 functions as the commands. The page's Move rows carry the two codes too: on the machine a repo left,
 a field for the import's code that answers the code to carry back (`…/record-arrival`); on the
-machine it reached, the code to give and a field for the answer (`…/finish-arrival`). The rail
-still says "archived" for a moved repo (SKEIN-1778).
+machine it reached, the code to give and a field for the answer (`…/finish-arrival`). The rail's
+line of archived repos says where each went, from the same reading of the record: "moved to
+mac-studio on 11 Dec", "moving to mac-studio", "waiting to start" for one moved here, and "moving by
+file" for a move by file, whose path is too long for it (SKEIN-1778).
 
 ### Moving the current boxes and repos to this version
 
@@ -252,5 +254,23 @@ files every current repo already has.
 5. The source's after state: "moved to", **Bring it back here** with its two checks, **Delete the
    copy here**. Built on the command line (SKEIN-1749) and on the repo page (SKEIN-1774); asking
    the target waits for the link.
-6. The dialog (screen 13), the preflight, the progress, and the file route with its seal.
+6. The dialog (screen 13), the preflight, the progress, and the file route with its seal. Built
+   by file (SKEIN-1750); to a paired machine as far as the check. The repo page's **Move to
+   another machine** opens it: the paired machines (`GET /api/machine/peers`), one with Holds repos
+   and boxes off, unheard, or on another protocol greyed with why; What goes, sized by
+   `volume::move_plan` (`GET /api/repos/<id>/move-plan`), the caches unticked; what never travels;
+   Docker's volumes named as staying. With an agent of the repo mid-turn or a heavy job of it
+   running, **Wait for the agents, then move** comes first and **Move now** second; the wait is the
+   page's, asking the box list and jobs every two seconds, and closing the dialog calls it off with
+   nothing stopped. By file is `skein send-repo <id> <file> --seal`, run by the server with the
+   passphrase on its standard input (`POST …/move-to-file`), into `$SKEIN_HOME/moves/`; its
+   progress ticks steps 1, 2 and 5 (`GET …/move-progress`), the file is downloaded from
+   `GET …/move-file`, and **Cancel**, until the file is whole, stops the command, removes what it
+   wrote and unarchives the repo (`POST …/move-cancel`). The other machine imports it from
+   Settings, Import a repo (`POST /api/repo-imports`, then `POST /api/repo-imports/<ticket>` with
+   the passphrase), which is `skein receive-repo <file>`; a wrong passphrase keeps the file for
+   another try. To a paired machine, picking one says that sending a repo straight to it is not
+   built and offers the file instead. What it waits on: a pinned machine route that takes a repo,
+   sent through `machine::call` as a job's files are (SKEIN-1743), the arrival code carried back,
+   and the check against the target (room, the same repo there) asked over the same port.
 7. Identity and tracker on arrival, asked on the repo's page. Built (SKEIN-1751).

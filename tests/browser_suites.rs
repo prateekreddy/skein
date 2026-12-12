@@ -175,6 +175,11 @@ const BROWSER_SUITES: [&str; 31] = [
     // words, a one-time copy the server records, and two adds in a row each sent once (SKEIN-1674,
     // SKEIN-1696).
     "next-repo",
+    // Move to another machine at /next, between two real servers: the To list with Holds-off
+    // greyed, what goes with sizes, a paired machine as far as the check, the wait for an agent
+    // mid-turn before the move by file, the sealed file downloaded, Cancel bringing a repo back,
+    // and the import on the other machine refusing a wrong passphrase (SKEIN-1750).
+    "next-move",
     // Settings → GitHub identities at /next: one identity open at a time with a filter, a token's
     // repos searched and paged, a tick sent without a token and the last one refused, Replace
     // keeping the ticks with nothing typed left on the page, an organisation's refusal named,

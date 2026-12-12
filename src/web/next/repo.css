@@ -100,3 +100,20 @@
     .rpdisk, .rprow.rphead > :nth-child(4) { display:none; }
     .rpside, .arside { border-left:0; border-top:1px solid var(--line); max-width:none; }
   }
+  /* Move to another machine (SKEIN-1750): what goes on the left, the five steps on the right. */
+  .rpcard.mvcard { flex-basis:900px; }
+  .mvbody { flex-direction:row; flex-wrap:wrap; align-items:flex-start; }
+  .mvleft { flex:1 1 420px; min-width:0; display:flex; flex-direction:column; gap:12px; }
+  .mvright { flex:0 1 300px; min-width:0; }
+  .mvsec { display:flex; flex-direction:column; gap:6px; }
+  .mvto, .mvgo { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; font-size:12px; }
+  .mvto.off { opacity:.55; }
+  .mvtn { color:var(--text); font-weight:600; }
+  .mvts, .mvgs { flex-basis:100%; padding-left:22px; font-size:11px; }
+  .mvsz { margin-left:auto; }
+  .mvsteps { margin:6px 0 0; padding-left:0; list-style:none; display:flex; flex-direction:column; gap:8px; font-size:12px; }
+  .mvsteps li { display:flex; gap:8px; color:var(--text-2); }
+  .mvsteps li.done { color:var(--text); }
+  .mvsteps li.now { color:var(--text); font-weight:600; }
+  .mvsteps li.there { color:var(--dim); }
+  .mvtick { flex:0 0 14px; }
