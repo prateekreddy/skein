@@ -333,7 +333,7 @@ mod tests {
         env.set("SKEIN_HOME", &home).set("SKEIN_FLEET_ROOT", &fleet);
         fs::create_dir_all(&fleet).unwrap();
         fs::create_dir_all(&home).unwrap();
-        let store = home.join("repos/acme/store");
+        let store = home.join("repos/acme/store/data");
         save_repos(&[
             Repo {
                 id: "acme".into(),
@@ -345,16 +345,16 @@ mod tests {
                 id: "other".into(),
                 source: "https://example.com/other.git".into(),
                 store: home
-                    .join("repos/other/store")
+                    .join("repos/other/store/data")
                     .to_string_lossy()
                     .into_owned(),
                 ..Default::default()
             },
         ])
         .unwrap();
-        write(&store.join("shared/notes.md"), 3000);
-        write(&home.join("repos/acme/cache/pip/blob"), 5000);
-        write(&home.join("repos/other/store/shared/big"), 70000);
+        write(&store.join("notes.md"), 3000);
+        write(&home.join("repos/acme/store/cache/pip/blob"), 5000);
+        write(&home.join("repos/other/store/data/big"), 70000);
         write(&home.join("rules/acme.jsonl"), 100);
         write(&home.join("memory-history/acme/1.json"), 200);
 
