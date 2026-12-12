@@ -9,14 +9,27 @@
 //! its partial file, which in this process would take those signals from the server; and because a
 //! child is what Cancel can stop partway.
 //!
-//! Streaming straight to a paired machine is not here: it needs the machine port to carry a file,
-//! which it does not yet. The dialog lists the paired machines and says so.
+//! **To a paired machine** (SKEIN-1805, `skein::volume::tomachine`): the target is asked for room
+//! first, then `skein send-repo <id> <bundle> --for-machine <name>` stops and packs the repo as a
+//! move by file does, into a hidden plain bundle in the moves folder, and this server streams it
+//! through `machine::call`, carries the import's code back as the two codes a file has the person
+//! carry, and removes the bundle however the stream ends. The target's three routes are below
+//! (`machine_repo_*`), pinned on the machine port.
+//!
+//! **Cancel stops the command at once** (SKEIN-1806): the command runs in a process group of its
+//! own, Cancel signals the group and kills it if it has not ended within [`CANCEL_GRACE`], and the
+//! move ends when the command does, not when the last process holding its error stream lets go.
 
 use super::*;
+use skein::volume::tomachine::{self, Sending};
 use std::collections::HashMap as Map;
 use std::io::BufRead;
+use std::os::unix::process::CommandExt;
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// How long Cancel lets the command end by itself before it is killed.
+const CANCEL_GRACE: Duration = Duration::from_secs(3);
 
 /// The `skein` beside this server, the build that matches it, or the one on `$PATH`.
 fn skein_program() -> std::path::PathBuf {
@@ -27,22 +40,58 @@ fn skein_program() -> std::path::PathBuf {
         .unwrap_or_else(|| "skein".into())
 }
 
-/// A move by file in flight or just ended, by repo id. In memory: a server restarted mid-move
-/// leaves the repo archived with its move recorded, which its page shows and Unarchive calls off.
+/// A move in flight or just ended, by repo id, by file or to a paired machine. In memory: a server
+/// restarted mid-move leaves the repo archived with its move recorded, which its page shows and
+/// Unarchive calls off.
 #[derive(Clone, serde::Serialize)]
 struct FileMove {
-    /// `stop`, `pack`, `seal`, then `done`, `failed` or `cancelled`.
+    /// `stop`, `pack`, then `seal` by file or `send` to a machine (read as `check` once the whole
+    /// stream has gone), `start` once its code is back, then `done`, `failed` or `cancelled`.
     stage: &'static str,
-    /// The sealed file, by its path here.
+    /// The sealed file, by its path here. Empty for a move to a machine, whose bundle is its own.
     file: String,
+    /// The machine a move to a paired machine goes to, by the name it paired with; empty by file.
+    to: String,
     /// What the command said at the end, or why it failed or what Cancel did.
     said: String,
+    /// The packed bundle's size, once it is packed, for a move to a machine.
+    bytes: u64,
     /// Set by Cancel; the stage becomes `cancelled` once the command has ended.
     #[serde(skip)]
     cancel: bool,
     #[serde(skip)]
     pid: u32,
+    /// The stream to the machine, while it is sent.
+    #[serde(skip)]
+    sending: Option<Arc<Sending>>,
+    /// The bundle packed for the machine.
+    #[serde(skip)]
+    outgoing: std::path::PathBuf,
+    /// A move to a machine that failed before the machine had the whole stream: Cancel still
+    /// brings the repo back here.
+    #[serde(skip)]
+    undelivered: bool,
 }
+
+impl FileMove {
+    fn new(file: String, to: String, pid: u32) -> FileMove {
+        FileMove {
+            stage: "stop",
+            file,
+            to,
+            said: String::new(),
+            bytes: 0,
+            cancel: false,
+            pid,
+            sending: None,
+            outgoing: Default::default(),
+            undelivered: false,
+        }
+    }
+}
+
+/// The stages Cancel still calls a move off in.
+const CANCELLABLE: [&str; 4] = ["stop", "pack", "seal", "send"];
 
 fn moves() -> std::sync::MutexGuard<'static, Map<String, FileMove>> {
     static MOVES: std::sync::OnceLock<Mutex<Map<String, FileMove>>> = std::sync::OnceLock::new();
@@ -108,14 +157,8 @@ pub(super) async fn api_move_to_file(
     if !skein::util::valid_name(&id) {
         return (StatusCode::BAD_REQUEST, "not a repo id").into_response();
     }
-    if let Some(on) = moves().get(&id) {
-        if matches!(on.stage, "stop" | "pack" | "seal") {
-            return (
-                StatusCode::CONFLICT,
-                format!("{id} is already being moved."),
-            )
-                .into_response();
-        }
+    if let Some(busy) = already_moving(&id) {
+        return busy;
     }
     let id_ = id.clone();
     let refused = tokio::task::spawn_blocking(move || skein::volume::move_refusal(&id_))
@@ -139,6 +182,7 @@ pub(super) async fn api_move_to_file(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,
@@ -156,36 +200,67 @@ pub(super) async fn api_move_to_file(
     let shown = file.display().to_string();
     moves().insert(
         id.clone(),
-        FileMove {
-            stage: "stop",
-            file: shown.clone(),
-            said: String::new(),
-            cancel: false,
-            pid: child.id(),
-        },
+        FileMove::new(shown.clone(), String::new(), child.id()),
     );
     std::thread::spawn(move || follow_move(id, file, child));
     Json(serde_json::json!({ "file": shown })).into_response()
 }
 
-/// Read the command's progress off its error stream until it ends, then record how it ended. A
-/// move cancelled is called off: the files beside the sealed one and the sealed one go, and the
-/// repo is unarchived, which also clears its move.
-fn follow_move(id: String, file: std::path::PathBuf, mut child: std::process::Child) {
-    let mut out = String::new();
+/// A move already under way for `id`, refused.
+fn already_moving(id: &str) -> Option<Response> {
+    let on = moves().get(id).map(|m| m.stage)?;
+    (CANCELLABLE.contains(&on) || matches!(on, "start")).then(|| {
+        (
+            StatusCode::CONFLICT,
+            format!("{id} is already being moved."),
+        )
+            .into_response()
+    })
+}
+
+/// Follow `skein send-repo` until it ends: each stage it begins (`stopping`, `packing`, `sealing`
+/// on its error stream) recorded for `id`, and its words at the end. Ends when the command does:
+/// a process it left holding its error stream does not hold the move up (SKEIN-1806). Answers
+/// whether it succeeded and what it said.
+fn run_command(id: &str, mut child: std::process::Child) -> (bool, String) {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
     if let Some(stdout) = child.stdout.take() {
-        // Its report is short and comes at the end; read it on its own thread so neither pipe fills.
-        let reader = std::thread::spawn(move || {
+        let tx = tx.clone();
+        // Its report is short and comes at the end; read on its own thread so neither pipe fills.
+        std::thread::spawn(move || {
             let mut text = String::new();
             let _ = std::io::BufReader::new(stdout).read_to_string(&mut text);
-            text
+            let _ = tx.send(Err(text));
         });
-        let mut errors = Vec::new();
-        if let Some(stderr) = child.stderr.take() {
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
             for line in std::io::BufReader::new(stderr)
                 .lines()
                 .map_while(Result::ok)
             {
+                if tx.send(Ok(line)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(tx);
+    let mut out = String::new();
+    let mut errors = Vec::new();
+    let mut ended: Option<(bool, std::time::Instant)> = None;
+    loop {
+        // Once the command has ended, what it wrote is read for a moment longer and no more.
+        let wait = match ended {
+            Some((_, at)) => match Duration::from_secs(1).checked_sub(at.elapsed()) {
+                Some(left) => left,
+                None => break,
+            },
+            None => Duration::from_millis(100),
+        };
+        match rx.recv_timeout(wait) {
+            Ok(Ok(line)) => {
                 let stage = if line.contains("packing ") {
                     Some("pack")
                 } else if line.contains("sealing ") {
@@ -195,7 +270,7 @@ fn follow_move(id: String, file: std::path::PathBuf, mut child: std::process::Ch
                 };
                 match stage {
                     Some(stage) => {
-                        if let Some(on) = moves().get_mut(&id) {
+                        if let Some(on) = moves().get_mut(id) {
                             on.stage = stage;
                         }
                     }
@@ -203,32 +278,59 @@ fn follow_move(id: String, file: std::path::PathBuf, mut child: std::process::Ch
                     None => {}
                 }
             }
+            Ok(Err(text)) => out = text,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) if ended.is_some() => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let ok = child.wait().is_ok_and(|s| s.success());
+                ended = Some((ok, std::time::Instant::now()));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
-        out = reader.join().unwrap_or_default();
-        out.push_str(&errors.join("\n"));
+        if ended.is_none() {
+            if let Ok(Some(status)) = child.try_wait() {
+                ended = Some((status.success(), std::time::Instant::now()));
+            }
+        }
     }
-    let ok = child.wait().is_ok_and(|s| s.success());
+    let ok = ended.is_some_and(|(ok, _)| ok);
+    out.push_str(&errors.join("\n"));
     // The command archived the repo in the list; this server's copy of it is up to a second older.
     skein::repos::reread_repos();
+    (ok, out)
+}
+
+/// Call a move off once its command has ended: what it wrote is removed by `remove`, and the repo
+/// unarchived, which also clears its move.
+fn called_off(id: &str, remove: impl FnOnce(), said: String) -> (&'static str, String) {
+    remove();
+    match skein::repos::set_archived(id, false) {
+        Ok(_) => ("cancelled", said),
+        Err(why) => (
+            "cancelled",
+            format!("The move was stopped, but {id} is still archived: {why}"),
+        ),
+    }
+}
+
+/// Follow a move by file until its command ends, then record how it ended. A move cancelled is
+/// called off: the files beside the sealed one and the sealed one go, and the repo is unarchived.
+fn follow_move(id: String, file: std::path::PathBuf, child: std::process::Child) {
+    let (ok, out) = run_command(&id, child);
     let cancelled = moves().get(&id).is_some_and(|m| m.cancel);
     let (stage, said) = if cancelled {
-        for path in beside(&file) {
-            let _ = std::fs::remove_file(path);
-        }
-        let _ = std::fs::remove_file(&file);
-        match skein::repos::set_archived(&id, false) {
-            Ok(_) => (
-                "cancelled",
-                format!(
-                    "{id} is back here, and no file was kept. Its boxes are stopped: start each \
-                     from its page."
-                ),
+        called_off(
+            &id,
+            || {
+                for path in beside(&file) {
+                    let _ = std::fs::remove_file(path);
+                }
+                let _ = std::fs::remove_file(&file);
+            },
+            format!(
+                "{id} is back here, and no file was kept. Its boxes are stopped: start each from \
+                 its page."
             ),
-            Err(why) => (
-                "cancelled",
-                format!("The move was stopped, but {id} is still archived: {why}"),
-            ),
-        }
+        )
     } else if ok {
         ("done", out.trim().to_string())
     } else {
@@ -265,52 +367,138 @@ fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// How repo `id`'s move by file goes: `{stage, file, said, written}`, `written` the bytes of the
-/// file being written now. `null` when no move by file was started here since the server started.
+/// How repo `id`'s move goes: `{stage, file, to, said, bytes, written}`, `written` the bytes of the
+/// file being written now, or of the bundle sent so far once a move to a machine is sending. A move
+/// to a machine whose whole stream has gone reads `check` while the machine imports it. `null`
+/// when no move was started here since the server started.
 pub(super) async fn api_move_progress(Path(id): Path<String>) -> Json<serde_json::Value> {
     let Some(on) = moves().get(&id).cloned() else {
         return Json(serde_json::Value::Null);
     };
-    let file = std::path::PathBuf::from(&on.file);
-    let written = beside(&file)
-        .iter()
-        .chain(std::iter::once(&file))
-        .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
-        .max()
-        .unwrap_or(0);
+    let written = match &on.sending {
+        Some(sending) if on.stage == "send" => {
+            sending.sent.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        _ if !on.to.is_empty() => std::fs::metadata(&on.outgoing)
+            .map(|m| m.len())
+            .unwrap_or(0),
+        _ => {
+            let file = std::path::PathBuf::from(&on.file);
+            beside(&file)
+                .iter()
+                .chain(std::iter::once(&file))
+                .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+                .max()
+                .unwrap_or(0)
+        }
+    };
+    let whole = on
+        .sending
+        .as_ref()
+        .is_some_and(|s| s.state() == tomachine::WHOLE);
     let mut body = serde_json::to_value(&on).unwrap_or_default();
+    if on.stage == "send" && whole {
+        body["stage"] = serde_json::json!("check");
+    }
     body["written"] = serde_json::json!(written);
     body["written_size"] = serde_json::json!(skein::repos::sized(written));
+    body["bytes_size"] = serde_json::json!(skein::repos::sized(on.bytes));
     Json(body)
 }
 
-/// **Cancel a move by file before its file is whole**: the command is stopped, what it wrote is
-/// removed and the repo unarchived (`follow_move`). Refused once the file is written: from then on
-/// the repo's page offers Unarchive, which says what calling a move off means.
+/// Stop the command of a move, its whole process group: asked to end, then killed if it has not
+/// within [`CANCEL_GRACE`] (SKEIN-1806).
+fn stop_command(id: String, pid: u32) {
+    // SAFETY: kill(2) on the process group of the child this server spawned as its leader
+    // (`process_group(0)`) and has not yet reaped: the move still reads a running stage, which
+    // only `run_command`'s caller ends, after the reaping.
+    unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGTERM) };
+    std::thread::spawn(move || {
+        std::thread::sleep(CANCEL_GRACE);
+        let still = moves()
+            .get(&id)
+            .is_some_and(|m| m.pid == pid && matches!(m.stage, "stop" | "pack" | "seal"));
+        if still {
+            // SAFETY: as above; the stage still reads running, so the group is not yet reaped.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        }
+    });
+}
+
+/// **Cancel a move before the other side has it whole**: by file, until the file is written; to a
+/// machine, until the last of its stream has gone. The command is stopped or the stream cut short,
+/// what was written is removed and the repo unarchived (`follow_move`, `follow_machine_move`), and
+/// the machine discards what it had. Refused after that: from then on the repo's page offers
+/// Unarchive, which says what calling a move off means. A move to a machine that failed before the
+/// machine had it whole is called off here and now.
 pub(super) async fn api_move_cancel(Path(id): Path<String>) -> Response {
-    let pid = {
+    enum Then {
+        Stop(u32),
+        Cut(Arc<Sending>, String),
+        CallOff(String),
+    }
+    let then = {
         let mut all = moves();
         let Some(on) = all.get_mut(&id) else {
             return (
                 StatusCode::NOT_FOUND,
-                format!("{id} is not being moved by file here."),
+                format!("{id} is not being moved here."),
             )
                 .into_response();
         };
-        if !matches!(on.stage, "stop" | "pack" | "seal") {
-            return (
-                StatusCode::CONFLICT,
-                format!("The move of {id} has already ended ({}).", on.stage),
-            )
-                .into_response();
+        match (on.stage, &on.sending) {
+            ("stop" | "pack" | "seal", _) => {
+                on.cancel = true;
+                Then::Stop(on.pid)
+            }
+            ("send", Some(sending)) => {
+                on.cancel = true;
+                Then::Cut(sending.clone(), on.to.clone())
+            }
+            ("failed", _) if on.undelivered => Then::CallOff(on.to.clone()),
+            (stage, _) => {
+                return (
+                    StatusCode::CONFLICT,
+                    format!("The move of {id} has already ended ({stage})."),
+                )
+                    .into_response()
+            }
         }
-        on.cancel = true;
-        on.pid
     };
-    // SAFETY: kill(2) on the child this server spawned and has not yet reaped (`follow_move`
-    // waits for it), so the pid is still that child's.
-    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    match then {
+        Then::Stop(pid) => stop_command(id, pid),
+        Then::Cut(sending, to) => {
+            if !sending.cancel() {
+                return (
+                    StatusCode::CONFLICT,
+                    format!(
+                        "The whole copy of {id} is on {to} now, so the move goes on: it is no \
+                         longer called off from here."
+                    ),
+                )
+                    .into_response();
+            }
+        }
+        Then::CallOff(to) => {
+            let id_ = id.clone();
+            let (stage, said) = tokio::task::spawn_blocking(move || {
+                called_off(&id_, || {}, runs_here_again(&id_, &to))
+            })
+            .await
+            .unwrap_or(("failed", "The move was not called off.".into()));
+            if let Some(on) = moves().get_mut(&id) {
+                on.stage = stage;
+                on.said = said;
+                on.undelivered = false;
+            }
+        }
+    }
     Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+/// What a move to a machine called off says, in the design's words.
+fn runs_here_again(id: &str, to: &str) -> String {
+    format!("{id} runs here again. Nothing was started on {to}. Its boxes are stopped: start each from its page.")
 }
 
 /// **The sealed file of repo `id`'s move by file**, to download: only the file its move records,
@@ -548,5 +736,339 @@ pub(super) async fn api_forget_import(Path(ticket): Path<String>) -> Response {
             Json(serde_json::json!({ "ok": true })).into_response()
         }
         Err(why) => (StatusCode::BAD_REQUEST, why).into_response(),
+    }
+}
+
+// ───────────────────────────── to a paired machine ─────────────────────────────
+
+#[derive(Deserialize)]
+pub(super) struct MoveToMachineReq {
+    /// The paired machine, by its fleet id or the name it paired with.
+    #[serde(default)]
+    machine: String,
+    #[serde(default)]
+    with_caches: bool,
+}
+
+/// **Move repo `id` straight to a paired machine**, given `{"machine", "with_caches"}` (SKEIN-1805).
+/// The machine is asked first whether it would take the repo, and its refusal is answered here with
+/// nothing stopped; then the repo is stopped and packed by `skein send-repo --for-machine`, in a
+/// child this answers before, and the bundle streamed (`follow_machine_move`). Answers `{"to"}`;
+/// `GET …/move-progress` says how it goes.
+pub(super) async fn api_move_to_machine(
+    Path(id): Path<String>,
+    Json(req): Json<MoveToMachineReq>,
+) -> Response {
+    if !skein::util::valid_name(&id) {
+        return (StatusCode::BAD_REQUEST, "not a repo id").into_response();
+    }
+    if let Some(busy) = already_moving(&id) {
+        return busy;
+    }
+    let home = skein::config::skein_home();
+    let Some(peer) = skein::machine::call::peer_named(&home, &req.machine) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "{} is not a machine this one is paired with. Pair it under Settings, Fleet.",
+                req.machine
+            ),
+        )
+            .into_response();
+    };
+    let (id_, peer_, with_caches) = (id.clone(), peer.clone(), req.with_caches);
+    let asked = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let plan = skein::volume::move_plan(&id_)?;
+        let caches = if with_caches { plan.caches.bytes } else { 0 };
+        // The bundle lands whole under the machine's home before it is imported, then the repo's
+        // directory and rules beside it; the boxes land under its fleet root.
+        let room = tomachine::RoomAsk {
+            id: id_.clone(),
+            boxes: plan.boxes.iter().map(|b| b.key.clone()).collect(),
+            home_bytes: plan.total.bytes + caches + plan.shared.bytes + plan.memories.bytes,
+            fleet_bytes: plan.boxes_total.bytes + caches,
+        };
+        tomachine::ask_room(&home, &peer_, &room)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    if let Err(why) = asked {
+        return (StatusCode::CONFLICT, why).into_response();
+    }
+    let outgoing = skein::volume::outgoing_bundle(&id);
+    let mut command = std::process::Command::new(skein_program());
+    command
+        .arg("send-repo")
+        .arg(&id)
+        .arg(&outgoing)
+        .args(["--for-machine", &peer.name]);
+    if req.with_caches {
+        command.arg("--with-caches");
+    }
+    let spawned = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("skein could not be run to move {id}: {e}"),
+            )
+                .into_response()
+        }
+    };
+    let mut on = FileMove::new(String::new(), peer.name.clone(), child.id());
+    on.outgoing = outgoing.clone();
+    moves().insert(id.clone(), on);
+    let to = peer.name.clone();
+    std::thread::spawn(move || follow_machine_move(id, peer, outgoing, child));
+    Json(serde_json::json!({ "to": to })).into_response()
+}
+
+/// Set how a move ends, or the stage it is at.
+fn set_stage(id: &str, stage: &'static str, said: String, undelivered: bool) {
+    if let Some(on) = moves().get_mut(id) {
+        on.stage = stage;
+        on.said = said;
+        on.undelivered = undelivered;
+    }
+}
+
+/// Follow a move to a paired machine: the command that stops and packs it, then the stream, the
+/// import there, and the two codes, each recorded as the stage the dialog ticks. The bundle is
+/// removed however it ends: a move whose stream did not finish is sent again from a new pack.
+fn follow_machine_move(
+    id: String,
+    peer: skein::machine::pair::Peer,
+    outgoing: std::path::PathBuf,
+    child: std::process::Child,
+) {
+    let home = skein::config::skein_home();
+    let to = peer.name.clone();
+    let remove = || {
+        let _ = std::fs::remove_file(&outgoing);
+    };
+    let (ok, out) = run_command(&id, child);
+    if moves().get(&id).is_some_and(|m| m.cancel) {
+        let (stage, said) = called_off(&id, remove, runs_here_again(&id, &to));
+        return set_stage(&id, stage, said, false);
+    }
+    if !ok {
+        remove();
+        return set_stage(
+            &id,
+            "failed",
+            format!(
+                "{}\nNothing has left this machine. {id} stays archived for the move: Cancel \
+                 brings it back here.",
+                strip_ansi(out.trim())
+            ),
+            true,
+        );
+    }
+    let sending = Arc::new(Sending::default());
+    if let Some(on) = moves().get_mut(&id) {
+        on.stage = "send";
+        on.bytes = std::fs::metadata(&outgoing).map(|m| m.len()).unwrap_or(0);
+        on.sending = Some(sending.clone());
+    }
+    let landed = skein::volume::tomachine::send_bundle(&home, &peer, &outgoing, &sending);
+    remove();
+    let landed = match landed {
+        Ok(landed) => landed,
+        Err(_) if sending.state() == tomachine::CANCELLED => {
+            let (stage, said) = called_off(&id, || {}, runs_here_again(&id, &to));
+            return set_stage(&id, stage, said, false);
+        }
+        Err(why) if sending.state() == tomachine::WHOLE => {
+            return set_stage(
+                &id,
+                "failed",
+                format!(
+                    "{why}\nThe whole copy went to {to}, so {id} stays archived here. If {to} \
+                     has it, its import ended with a code: type it on {id}'s page here, under \
+                     Move. If it does not, Unarchive on that page calls the move off."
+                ),
+                false,
+            )
+        }
+        Err(why) => {
+            return set_stage(
+                &id,
+                "failed",
+                format!(
+                    "Copying stopped: {why}\nNothing was started on {to}, and it kept nothing of \
+                     {id}. {id} stays archived for the move: Cancel brings it back here."
+                ),
+                true,
+            )
+        }
+    };
+    set_stage(&id, "start", String::new(), false);
+    // Recorded here first, then carried back: the order that keeps it running on one machine.
+    let answer = match skein::repos::confirm_arrival(&id, &landed.code) {
+        Ok(answer) => answer,
+        Err(why) => {
+            return set_stage(
+                &id,
+                "failed",
+                format!(
+                    "{to} imported {id} and ended with the code {}, which this machine did not \
+                     accept: {why}",
+                    landed.code
+                ),
+                false,
+            )
+        }
+    };
+    let ask = tomachine::StartAsk {
+        id: id.clone(),
+        answer: answer.clone(),
+    };
+    let said = match tomachine::ask_start(&home, &peer, &ask) {
+        Ok(started) => {
+            let boxes = match started.started.len() {
+                0 => "None of its boxes was running here, so none was started there.".to_string(),
+                _ => format!("Started there: {}.", started.started.join(", ")),
+            };
+            let warned = started
+                .warnings
+                .iter()
+                .map(|w| format!("\n{w}"))
+                .collect::<String>();
+            format!(
+                "{id} is on {to}, checked and running there. {boxes} The copy here stays, \
+                 switched off.{warned}"
+            )
+        }
+        Err(why) => format!(
+            "{id} is on {to} and checked, and recorded here as moved, but {to} did not start it: \
+             {why}\nOn {id}'s page there, type this code to start it: {answer}"
+        ),
+    };
+    skein::repos::reread_repos();
+    set_stage(&id, "done", said, false);
+}
+
+// ─────────────── the machine port's routes, on the machine a repo is moved to ───────────────
+
+fn machine_refused(status: StatusCode, said: String) -> Response {
+    (status, Json(serde_json::json!({ "error": said }))).into_response()
+}
+
+/// **Would this machine take the repo?** Asked by the machine it leaves before anything stops
+/// there (`skein::volume::import_refusal`): the Holds repos and boxes switch, the repo or its
+/// boxes already here, and the room. Answers `{"machine"}`, or 409 with the reason.
+pub(super) async fn machine_repo_room(Json(ask): Json<tomachine::RoomAsk>) -> Response {
+    let refused = tokio::task::spawn_blocking(move || {
+        skein::repos::reread_repos();
+        skein::volume::import_refusal(&ask.id, &ask.boxes, ask.home_bytes, ask.fleet_bytes)
+    })
+    .await
+    .unwrap_or_else(|e| Some(e.to_string()));
+    match refused {
+        Some(why) => machine_refused(StatusCode::CONFLICT, why),
+        None => {
+            Json(serde_json::json!({ "machine": skein::fence::machine_name() })).into_response()
+        }
+    }
+}
+
+/// **A repo's bundle, streamed from the machine it leaves**: written under skein's home as it
+/// arrives, and imported once it is whole, as `skein receive-repo` does. A stream cut short, which
+/// is what Cancel there makes, is discarded with nothing imported. Answers `tomachine::Landed`.
+pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
+    if let Some(why) = tokio::task::spawn_blocking(skein::config::holds_refusal)
+        .await
+        .unwrap_or(None)
+    {
+        return machine_refused(StatusCode::SERVICE_UNAVAILABLE, why);
+    }
+    let mut raw = [0u8; 16];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut raw))
+        .is_err()
+    {
+        return machine_refused(StatusCode::INTERNAL_SERVER_ERROR, "no randomness".into());
+    }
+    let name: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = skein::config::skein_home().join(".skein-import-files");
+    let path = dir.join(format!("{name}.bundle"));
+    let partial = dir.join(format!("{name}.partial"));
+    let wrote: Result<(), String> = async {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+        let mut out = std::fs::File::create(&partial)
+            .map_err(|e| format!("creating {}: {e}", partial.display()))?;
+        let mut stream = body.into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("the repo stopped arriving: {e}"))?;
+            out.write_all(&chunk).map_err(|e| {
+                format!(
+                    "{} ran out of room or could not write: {e}",
+                    skein::fence::machine_name()
+                )
+            })?;
+        }
+        out.sync_all()
+            .map_err(|e| format!("writing {}: {e}", partial.display()))?;
+        std::fs::rename(&partial, &path).map_err(|e| format!("placing the bundle: {e}"))
+    }
+    .await;
+    if let Err(why) = wrote {
+        let _ = std::fs::remove_file(&partial);
+        return machine_refused(StatusCode::BAD_REQUEST, why);
+    }
+    let imported = tokio::task::spawn_blocking(move || {
+        let before: Vec<String> = skein::repos::reread_repos()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let said = skein::volume::receive_repo(&path.to_string_lossy());
+        let _ = std::fs::remove_file(&path);
+        let said = said?;
+        // The repo the import brought: the row now here that was not before, waiting to start.
+        let row = skein::repos::reread_repos()
+            .into_iter()
+            .find(|r| r.arrival.is_some() && !before.contains(&r.id))
+            .ok_or_else(|| "the import ended without a repo waiting to start".to_string())?;
+        let bundle = row
+            .arrival
+            .as_ref()
+            .map(|a| a.bundle.clone())
+            .unwrap_or_default();
+        Ok::<_, String>(tomachine::Landed {
+            repo: row.id,
+            code: skein::repos::arrival_code(&bundle),
+            said,
+        })
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match imported {
+        Ok(landed) => Json(landed).into_response(),
+        Err(why) => machine_refused(StatusCode::BAD_REQUEST, why),
+    }
+}
+
+/// **Start a repo moved here**, given the answer of the machine it left, carried back by it:
+/// `skein::sandbox::start_arrived_repo`, as the repo page's field and `skein unarchive --arrived`
+/// do. Answers `tomachine::Started`.
+pub(super) async fn machine_repo_start(Json(ask): Json<tomachine::StartAsk>) -> Response {
+    let started = tokio::task::spawn_blocking(move || {
+        skein::sandbox::start_arrived_repo(&ask.id, &ask.answer)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match started {
+        Ok(arrived) => Json(tomachine::Started {
+            started: arrived.started,
+            warnings: arrived.warnings,
+        })
+        .into_response(),
+        Err(why) => machine_refused(StatusCode::BAD_REQUEST, why),
     }
 }

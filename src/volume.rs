@@ -33,13 +33,14 @@ mod receive;
 mod repo;
 mod seal;
 mod send;
+pub mod tomachine;
 pub use carry::{
-    move_plan, move_refusal, moves_dir, receive_repo_file, send_repo_sealed, BoxPart, MovePlan,
-    Part, WRONG_PASSPHRASE,
+    move_plan, move_refusal, moves_dir, outgoing_bundle, receive_repo_file, send_repo_sealed,
+    sweep_moves, BoxPart, MovePlan, Part, WRONG_PASSPHRASE,
 };
 pub use plan::migrate_plan;
 pub use receive::migrate_receive;
-pub use repo::{receive_repo, repo_boxes, send_repo, RepoSendOptions};
+pub use repo::{import_refusal, receive_repo, repo_boxes, send_repo, RepoSendOptions};
 pub use seal::{
     migrate_seal, migrate_seal_command, migrate_unseal, migrate_unseal_command, PassphraseFrom,
 };

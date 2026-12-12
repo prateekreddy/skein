@@ -100,7 +100,7 @@ pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
 /// finished, and a code that is not its bundle's. Asked again with the same code it answers the same,
 /// so a person who lost the answer can ask for it again.
 pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
-    update_repos(|repos| {
+    let answer = update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
@@ -127,7 +127,10 @@ pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
         moving.arrived = true;
         repo.archived = true;
         Ok(arrived_code(&moving.bundle))
-    })
+    })?;
+    // The copy is there and checked, so a sealed file of it here is a second copy (SKEIN-1806).
+    crate::volume::sweep_moves();
+    Ok(answer)
 }
 
 /// What starting a repo that arrived did: the record as it now stands, the boxes started, and the
