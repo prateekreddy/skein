@@ -189,6 +189,16 @@ pub(super) fn update_credentials<R>(
 /// no repository uses yet. New, the token is filed there. Already stored under another identity,
 /// the write is refused before `f` runs: one token answering for two accounts is what identities
 /// exist to prevent.
+/// The refusal of an identity id skein holds no identity by, and where the ones it holds are
+/// listed (SKEIN-752). A page that read the list before an identity was removed sends the old id,
+/// so the next step is to read the list again.
+pub(crate) fn identity_gone(id: &str) -> String {
+    format!(
+        "there is no GitHub identity {id:?} any more: Settings → GitHub identities lists the ones \
+         skein has"
+    )
+}
+
 pub(super) fn update_credentials_under<R>(
     identity: &str,
     credential: &str,
@@ -196,7 +206,7 @@ pub(super) fn update_credentials_under<R>(
 ) -> Result<R, String> {
     update_identities(|ids| {
         let Some(home) = ids.identities.iter().position(|i| i.id == identity) else {
-            return Err(format!("there is no identity {identity:?} any more"));
+            return Err(identity_gone(identity));
         };
         if let Some(held) = ids.holding(credential).filter(|i| i.id != identity) {
             return Err(format!(
@@ -947,12 +957,13 @@ pub fn set_repo_identity(repo_id: &str, identity: &str) -> Result<crate::repos::
         .any(|i| i.id == identity);
     if !known {
         return Err(format!(
-            "{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had"
+            "{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \
+             Choose one Settings → GitHub identities lists"
         ));
     }
     crate::repos::update_repos(|repos| {
         let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
-            return Err(format!("{repo_id} is not registered any more"));
+            return Err(crate::repos::no_such_repo(repo_id));
         };
         answer_identity(r, identity);
         Ok(r.clone())
@@ -981,7 +992,7 @@ pub fn set_local_identity(
         .collect();
     crate::repos::update_repos(|repos| {
         let Some(r) = repos.iter_mut().find(|r| r.id == repo_id) else {
-            return Err(format!("{repo_id} is not registered any more"));
+            return Err(crate::repos::no_such_repo(repo_id));
         };
         if !r.machine_only {
             return Err(format!(
@@ -993,7 +1004,8 @@ pub fn set_local_identity(
             Some("") => None,
             Some(id) if !known.iter().any(|k| k == id) => {
                 return Err(format!(
-                    "{id:?} is not one of your GitHub identities, so {repo_id} keeps what it had"
+                    "{id:?} is not one of your GitHub identities, so {repo_id} keeps what it had. \
+                     Choose one Settings → GitHub identities lists"
                 ))
             }
             Some(id) => Some(id.to_string()),
@@ -1106,7 +1118,7 @@ pub fn edit_identity(id: &str, edit: &IdentityEdit) -> Result<Identity, String> 
             None => None,
         };
         let Some(i) = ids.identities.iter_mut().find(|i| i.id == id) else {
-            return Err(format!("there is no identity {id:?} any more"));
+            return Err(identity_gone(id));
         };
         let (commit_name, commit_email) = committer(
             edit.commit_name.as_deref().unwrap_or(&i.commit_name),
@@ -1142,7 +1154,7 @@ pub fn set_app_identity(id: &str) -> Result<Identity, String> {
     }
     update_identities(|ids| {
         if !ids.identities.iter().any(|i| i.id == id) {
-            return Err(format!("there is no identity {id:?} any more"));
+            return Err(identity_gone(id));
         }
         let mut app = None;
         for i in ids.identities.iter_mut() {
@@ -1161,7 +1173,7 @@ pub fn set_app_identity(id: &str) -> Result<Identity, String> {
                 i.credentials.push(app);
                 Ok(i.clone())
             }
-            None => Err(format!("there is no identity {id:?} any more")),
+            None => Err(identity_gone(id)),
         }
     })
 }
@@ -1553,7 +1565,20 @@ mod tests {
             "{why}"
         );
         let why = set_local_identity("notes", Some("nobody"), None).unwrap_err();
-        assert!(why.contains("not one of your GitHub identities"), "{why}");
+        assert!(
+            why.contains("not one of your GitHub identities")
+                && why.contains("Settings → GitHub identities lists"),
+            "{why}"
+        );
+        // And each refusal of something not there names where the ones there are listed.
+        let why = set_local_identity("ghost", Some("work"), None).unwrap_err();
+        assert!(why.contains("`skein repos`"), "{why}");
+        let why = edit_identity("nobody", &IdentityEdit::default()).unwrap_err();
+        assert!(
+            why.contains("no GitHub identity \"nobody\"")
+                && why.contains("Settings → GitHub identities lists"),
+            "{why}"
+        );
         let repos = crate::repos::load_repos();
         assert!(repos.iter().all(|r| !r.identity_reads_only), "{repos:?}");
         assert_eq!(repos[0].identity, None);

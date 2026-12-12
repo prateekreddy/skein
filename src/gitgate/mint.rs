@@ -86,7 +86,9 @@ pub(super) fn sign_jwt(claim: &str, key_path: &str) -> Result<Secret, String> {
         .map_err(|e| format!("openssl: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "could not sign the App JWT: {}",
+            "could not sign the App JWT: {}. The App's private key cannot be used: set the App up \
+             again on its identity under Settings → GitHub identities, with a key its settings \
+             page on GitHub makes under Private keys",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
@@ -483,7 +485,10 @@ pub fn app_credentials() -> Result<(String, String), String> {
         ));
     }
     if !std::path::Path::new(&key).exists() {
-        return Err(format!("the GitHub App key is not at {key}"));
+        return Err(format!(
+            "the GitHub App key is not at {key}: set the App up again on its identity under \
+             Settings → GitHub identities, with its private key"
+        ));
     }
     Ok((id, key))
 }
@@ -806,7 +811,11 @@ fn discard_tokens(dir: &std::path::Path) -> Result<(), String> {
     }
     match failed.is_empty() {
         true => Ok(()),
-        false => Err(format!("could not withdraw {}", failed.join("; "))),
+        false => Err(format!(
+            "could not withdraw {}. Delete those files by hand: until they go, the box can still \
+             use them",
+            failed.join("; ")
+        )),
     }
 }
 
@@ -2221,6 +2230,45 @@ mod tests {
         assert!(
             why.contains("numeric"),
             "the id must be refused by name, not left to produce a puzzling 401: {why}"
+        );
+    }
+
+    /// **An App whose key cannot be used, and a token that cannot be withdrawn, say what to do**
+    /// (SKEIN-752): set the App up again under Settings → GitHub identities, or delete the files.
+    ///
+    /// What fails it: any of the three going back to stopping at the failure, as each once did.
+    #[test]
+    fn an_unusable_app_key_or_a_stuck_token_names_the_next_step() {
+        let (_lock, home, _env) = fresh_home();
+        let mut cfg = crate::config::load_config();
+        cfg.github_app_id = "123".into();
+        cfg.github_app_key = home.join("no-such.pem").to_string_lossy().into_owned();
+        crate::config::save_config(&cfg).unwrap();
+        let why = app_credentials().unwrap_err();
+        assert!(
+            why.contains("key is not at") && why.contains("Settings → GitHub identities"),
+            "{why}"
+        );
+
+        let key = home.join("garbage.pem");
+        std::fs::write(&key, "not a key").unwrap();
+        let why = sign_jwt("{}", &key.to_string_lossy()).err().unwrap();
+        assert!(
+            why.contains("could not sign the App JWT") && why.contains("set the App up again"),
+            "{why}"
+        );
+
+        let dir = home.join("tokens");
+        std::fs::create_dir_all(dir.join("read")).unwrap();
+        std::fs::write(dir.join("read/a"), "t").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("read"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        // `read/` is removed whole, and a directory whose own entries cannot be unlinked stops it.
+        let why = discard_tokens(&dir).unwrap_err();
+        std::fs::set_permissions(dir.join("read"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            why.contains("could not withdraw") && why.contains("Delete those files by hand"),
+            "{why}"
         );
     }
 
