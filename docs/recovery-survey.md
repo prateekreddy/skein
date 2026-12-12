@@ -19,8 +19,8 @@ for nothing is worse than a button.
 
 **A path that cannot say what to do next is a defect in that path, not a constraint to design
 around.** Nothing below is marked "no next step possible" as an acceptable state; where a path has
-none, that is the finding. One row is the written-down exception, and says why: §7's Write token row
-for a repo on another host (SKEIN-812).
+none, that is the finding. One row was the written-down exception, and said why: §7's Write token
+row for a repo on another host (SKEIN-812), which went with the old page (see §7).
 
 ---
 
@@ -57,7 +57,7 @@ repo` said seven and is thirteen, and `usage: skein` said eight subcommands and 
 | **N** — names no next step | 130 | the finding. States a failure and stops |
 | **U** — says what to do, and it cannot be watched | 12 | the act is off this machine, or it is a person's deliberate "no" |
 
-Two further rows carry no verdict. The Write token row (§7, SKEIN-812) is the one documented
+Two further rows carry no verdict. The Write token row (§7, SKEIN-812, dropped with the old page) is the one documented
 exception to SKEIN-752, added after the 2026-09-09 measurement; and `src/fleet/disk.rs:374` is a
 well-written refusal that `src/health/disk.rs:188` swallows, so nobody ever reads it.
 
@@ -121,15 +121,13 @@ Ranked by reachability × severity — how easily an ordinary session lands here
 person is when it does.
 
 **1. The terminal reconnect overlay waits for a click, over a sentence it hides.**
-`src/web/app/board.js:966` paints *"session not connected / click to reconnect"* on any box terminal
+The old page's `board.js` painted *"session not connected / click to reconnect"* on any box terminal
 whose socket drops with a code that is not `CLOSE_CHILD_ENDED`. There was no retry timer
 when this was written: `reconnectSession` had four call sites, and every one of them was a person
 acting — a restart, a tab click, the overlay itself, a file drop. **That is no longer true**
-(re-read 2026-09-23, `grep -n 'reconnectSession(' src/web/app/*.js` prints its definition and
-six calls):
-`src/web/app/board.js:399`, `src/web/app/board.js:864`, `src/web/app/board.js:967`,
-`src/web/app/board.js:1236` (the recovery card's *Try again*), `src/web/app/board.js:1268` and
-`src/web/app/boot.js:174` — and the fifth is not a person: `retryWaiting` reconnects every pane
+(re-read 2026-09-23, `grep -n 'reconnectSession('` over the old page's scripts printed its
+definition and six calls: five in its `board.js`, one of them the recovery card's *Try again*, and
+one in its `boot.js`) — and the fifth is not a person: `retryWaiting` reconnects every pane
 waiting on a condition the moment the board tick or a `pty-freed` event says it cleared. Worse,
 the six failure sentences in `terminal_session`, `login_session` and `pump_pty`
 (`src/bin/skein-server.rs:4253`, `src/bin/skein-server.rs:4307`, `src/bin/skein-server.rs:4491`,
@@ -243,6 +241,9 @@ grep -rnE 'Err\((format!\(|")'       src/*.rs | wc -l                           
 for f in src/fleet/*.rs; do awk '/^#\[cfg\(test\)\]/{exit} /eprintln!/{c++} END{print c+0}' "$f"; done \
   | awk '{s+=$1} END{print s}'                                                         # 37
 ```
+
+The two `src/web/index.html` counts are the old page's, which went at the swap (SKEIN-1734); they
+run against `53e4d198`.
 
 **468 candidate sites.** The 200 split 146 `format!` and 54 literal, and the two patterns are
 disjoint. The `src/*.rs` glob is flat, so `src/bin/` is excluded from it automatically and counted
@@ -462,7 +463,7 @@ documents the field as never empty for an unsatisfied check. Twelve production s
 twelve carry a real fix**.
 
 They are also the only family in this survey that satisfies requirement 3 by construction:
-`src/web/app/boot.js:1499` re-polls `/api/health` every 15 seconds, `loadHealth` removes the banner
+the old page's `boot.js` re-polled `/api/health` every 15 seconds, `loadHealth` removes the banner
 when `health.ok`, and `skein doctor` prints the same `fix` at `src/bin/skein.rs:898`. Recovery is
 detected and the surface clears with nobody pressing anything.
 
@@ -492,7 +493,7 @@ is the shape available to an `unknown`, and the remaining rows in this table cou
 
 | where | what a person sees | reach | reachable how | to do? | watchable? | v |
 |---|---|---|---|---|---|---|
-| `src/health/disk.rs:60` | the sandbox has not answered the disk reading since skein started, and which half failed cannot be told apart from here … Ask the same question directly with `df -Pm {root}`; skein re-asks at most every 30 seconds and this clears itself the moment one reading arrives, with nothing to restart | **R** — and now for the reason it gives (SKEIN-770). It read *"no fleet sandbox is configured, so there is no filesystem to measure"*: `fleet_resources()` had two `None` paths, the blank-name one was foreclosed by `load_config` (`src/config.rs:565`) and SKEIN-756 deleted it, so what is left is the measurement failing — either the command did not run (`src/place/run.rs:91`, `src/place/run.rs:92`) or it printed nothing `parse_resources` could read (`src/fleet/resources.rs:345`), which this cannot tell apart and says so | health banner and `skein doctor`, whenever the fleet's own `/proc` and `df` reading has not landed once since startup | y — `df -Pm` against the root `resource_script` measures, and the row says nothing needs restarting | yes, and already: the 30s gate keeps asking and the 15s health poll (`src/web/app/boot.js:1499`) redraws | C |
+| `src/health/disk.rs:60` | the sandbox has not answered the disk reading since skein started, and which half failed cannot be told apart from here … Ask the same question directly with `df -Pm {root}`; skein re-asks at most every 30 seconds and this clears itself the moment one reading arrives, with nothing to restart | **R** — and now for the reason it gives (SKEIN-770). It read *"no fleet sandbox is configured, so there is no filesystem to measure"*: `fleet_resources()` had two `None` paths, the blank-name one was foreclosed by `load_config` (`src/config.rs:565`) and SKEIN-756 deleted it, so what is left is the measurement failing — either the command did not run (`src/place/run.rs:91`, `src/place/run.rs:92`) or it printed nothing `parse_resources` could read (`src/fleet/resources.rs:345`), which this cannot tell apart and says so | health banner and `skein doctor`, whenever the fleet's own `/proc` and `df` reading has not landed once since startup | y — `df -Pm` against the root `resource_script` measures, and the row says nothing needs restarting | yes, and already: the 30s gate keeps asking and the 15s health poll (the old page's `boot.js`) redraws | C |
 | `src/health/disk.rs:217` | the sandbox is not answering, so its disk figures are the last ones that arrived — and they carry no total | **R** — catch a poll while `sbx` is wedged: `r.disk_total == 0` with `r.stale` | health banner while `sbx` is wedged | n | yes — `sbx` answering; already polled | N |
 | `src/health/scratch.rs:68` | {whose} could not be asked whether anything has taken the model's temp directory ({why}) | **R** — the scratch probe's `exec` fails | health banner | n | yes — the probe answering | N |
 | `src/health/scratch.rs:98` | {whose} answered something this cannot read ({line}), so whether anything has taken the model's temp directory is unknown | **R** — the probe answers something that is neither one word nor three | health banner | n | yes | N |
@@ -588,7 +589,7 @@ same shape and all of them conform.
 **Already owned: SKEIN-702**, which is decided and blocked only on file ownership. Included so the
 table is complete, and because measuring them changed one thing: the defect is not only that some
 say nothing, it is that *none of the six early returns sends a close code*, so
-`src/web/app/board.js:1039` reads 1006, decides the connection went away, and covers the sentence with
+the old page's `board.js` read 1006, decides the connection went away, and covers the sentence with
 the reconnect card. `CLOSE_CHILD_ENDED` (`src/bin/skein-server.rs:4469`) is only sent at `src/bin/skein-server.rs:4405`,
 which is reached solely when `pump_pty` returned a child's exit code.
 
@@ -623,12 +624,12 @@ which is reached solely when `pump_pty` returned a child's exit code.
 >     pane comes back (`src/bin/skein-server/terminal.rs:249`); the refusal closes with `AFTER_WAIT_PTY`
 >     (`src/bin/skein-server/terminal.rs:82`); releasing a permit publishes `Tick::PtyFreed`
 >     (`src/stream.rs:243`); the server forwards that as `pty-freed` (`src/bin/skein-server/events.rs:62`);
->     and the page reconnects every pane waiting on it (`src/web/app/boot.js:612`), offering no
+>     and the page reconnects every pane waiting on it (the old page's `boot.js`), offering no
 >     control, because a control beside a promise to come back is an invitation to press something
->     that was not needed (`src/web/app/board.js:915`). Watched, and it recovers unasked.
+>     that was not needed (the old page's `board.js`). Watched, and it recovers unasked.
 >   * **The absent box — W → C.** The same shape one token along: the refusal adds
 >     `watching_for_box` (`src/bin/skein-server/terminal.rs:255`) and the board's own ticks drive the
->     reconnect (`src/web/app/boot.js:587`).
+>     reconnect (the old page's `boot.js`).
 >   * **The login modal's copy of the PTY cap — W → C on the other arm of C**: it is not watched,
 >     deliberately, because that surface is a modal that closes with its socket and one that reopened
 >     itself over whatever somebody had moved on to would be worse than the walk back
@@ -638,7 +639,7 @@ which is reached solely when `pump_pty` returned a child's exit code.
 >     is met: `skeins_own_fault` says whose failure it is, that nothing will reopen the pane by
 >     itself, and which control to use (`src/bin/skein-server/terminal.rs:283`), and `AFTER_NO_WATCH`
 >     (`src/bin/skein-server/terminal.rs:384`) is what puts that button on the page instead of a spinner
->     (`src/web/app/board.js:919`). Requirement 3 is open, and that is what W is for: three of the four
+>     (the old page's `board.js`). Requirement 3 is open, and that is what W is for: three of the four
 >     rows below already NAME the condition in their `watchable?` cell — a pty slot freeing, the
 >     program appearing on PATH, fd pressure easing — and the fourth is that same fd pressure one
 >     call later. Each is a poll this tree knows how to write, `openpty` being the cheapest of them
@@ -650,7 +651,7 @@ which is reached solely when `pump_pty` returned a child's exit code.
 >     pump failures now close with `retry` (`src/bin/skein-server/terminal.rs:389`), and the pane
 >     tries again at 3s, 10s, 30s, 60s and 120s through `retryWaiting`, saying when the next try is
 >     and offering no button, then hands over to the button after the fifth
->     (`src/web/app/board.js:928`). `openpty` failing spawns nothing, so a try risks nothing. The
+>     (the old page's `board.js`). `openpty` failing spawns nothing, so a try risks nothing. The
 >     login modal's copy of the same four stays `no-watch` and keeps its button, for the reason the
 >     cap refusal above gives. `tests/ui/recovery.mjs` drives the whole run on Playwright's clock and
 >     counts the tries off the wire. The row letters below are still the 2026-09-09 measurement.
@@ -712,10 +713,10 @@ does it by reaching for
 | `src/bin/skein-server/main.rs:275` | skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay dead and cost a fleet rebuild | **R** — OS thread creation failing (RLIMIT_NPROC) | server start | n — highest stake of the startup family | yes | N |
 | `src/bin/skein-server/main.rs:379` | skein: {warden detail} — the same words as §1, with no fix, since SKEIN-1184 made the warden optional | **R** — start the server with no host warden — the ordinary local state | server start with no warden | y — inherited from §1 | yes | C |
 | `src/bin/skein-server.rs:285` | skein: ssh key not loaded ({e}); SSH git push from boxes may fail | **R** — an ssh key configured while the host agent is unreachable | server start | n | yes — `ssh-add -l` listing a key | N |
-| `src/bin/skein-server/main.rs:755` | {doorway::missing()}, then exit 1 | **R** — set the doorway's inherited-only variable and start the binary directly rather than through the supervisor | server start without the doorway | not established — text is `doorway`'s | yes — the doorway appearing | W |
-| `src/bin/skein-server/main.rs:765` | skein-server: {why} for a bad inherited fd, then exit 1 | **R** — **and the survey undersold it as "not established"** — a misconfigured socket-activation supervisor: `LISTEN_FDS=2`, or a `LISTEN_PID` naming another process (`src/doorway.rs:80-107`) | not established — a supervisor handing a bad fd | n | none | N |
-| `src/bin/skein-server/main.rs:856` | skein-server: cannot accept connections ({e}) — N in a row. The usual cause is running out of file descriptors; the cockpit keeps trying. | **R** — fd exhaustion (EMFILE) in the accept loop | a server under fd exhaustion | y — names the cause, and says it keeps trying | yes, and it *does*: this is a retry loop that narrates itself | C |
-| `src/bin/skein-server/main.rs:862` | skein-server: N consecutive accept failures ({e}) and not one connection ever served … Exiting rather than sitting up and quiet, which is indistinguishable from working. | **R** — the same, before a single connection has been served | the same, never having served | y — both branches named | n/a — it exits deliberately | C |
+| `src/bin/skein-server/main.rs:751` | {doorway::missing()}, then exit 1 | **R** — set the doorway's inherited-only variable and start the binary directly rather than through the supervisor | server start without the doorway | not established — text is `doorway`'s | yes — the doorway appearing | W |
+| `src/bin/skein-server/main.rs:761` | skein-server: {why} for a bad inherited fd, then exit 1 | **R** — **and the survey undersold it as "not established"** — a misconfigured socket-activation supervisor: `LISTEN_FDS=2`, or a `LISTEN_PID` naming another process (`src/doorway.rs:80-107`) | not established — a supervisor handing a bad fd | n | none | N |
+| `src/bin/skein-server/main.rs:852` | skein-server: cannot accept connections ({e}) — N in a row. The usual cause is running out of file descriptors; the cockpit keeps trying. | **R** — fd exhaustion (EMFILE) in the accept loop | a server under fd exhaustion | y — names the cause, and says it keeps trying | yes, and it *does*: this is a retry loop that narrates itself | C |
+| `src/bin/skein-server/main.rs:858` | skein-server: N consecutive accept failures ({e}) and not one connection ever served … Exiting rather than sitting up and quiet, which is indistinguishable from working. | **R** — the same, before a single connection has been served | the same, never having served | y — both branches named | n/a — it exits deliberately | C |
 | `src/bin/skein-server.rs:3245` | skein: ssh key not loaded ({e}) | **R** — Settings → Save with an ssh key skein cannot load | pressing Save in cockpit settings | **cannot tell** — a person causes it and a person will not see it: it goes to the server's stderr while the Save returns 200 | yes | N |
 | `src/bin/skein-server/boxes.rs:81` | invalid box name | **R** — any API call carrying a box name with `/`, a space, a leading `-`/`.`, or `..`; eighteen sites, derived rather than listed: `cat src/bin/skein-server/*.rs | grep -c '"invalid box name"'` | any cockpit action on a name with a disallowed character | **n** — never states the grammar; `warden/src/serve.rs:658` does, for the same class | no — a keystroke, but not one the person can make blind | N |
 | `src/bin/skein-server/memories.rs:51` | no such repo | **R** — remove a repo in Settings while a stale tab still names its id; derived rather than listed: `grep -n '"no such repo"' src/bin/skein-server/*.rs` prints every return | a cockpit action against a repo that was removed | n | yes — the repo record appearing | N |
@@ -729,50 +730,15 @@ does it by reaching for
 
 ## 7. The cockpit
 
-`src/web/index.html` holds **32 failure toasts** and **14 in-place failure renders**. The page has
-exactly two self-healing patterns, and they are good: the health poll (§1) and `revStaleTimer`
-(`src/web/app/review.js:198`), a 4/8/16/32/64s re-ask that degrades to a visible "try again" control
-after `REV_STALE_TRIES`. Everything below either copies those or does not.
+**The page this section surveyed went at the swap (SKEIN-1734)**: `src/web/app/`, the
+`src/web/index.html` it built, and `/v2`'s `src/web/v2.html`. Its 25 rows named lines of that page
+and were dropped with it: 14 **N**, 8 **C**, 2 **W**, and the Write token row, which carried no
+verdict (SKEIN-812's documented exception: a repo on another host has no next step, so the row said
+whose limit it was and stopped). They read as they were measured in
+`git show 53e4d198:docs/recovery-survey.md`, beside the page in the same tree. The counts in
+[the summary](#summary) are the survey's as measured, those rows included.
 
-| where | what a person sees | reach | reachable how | to do? | watchable? | v |
-|---|---|---|---|---|---|---|
-| `src/web/app/board.js:966` | session not connected / click to reconnect | **R** — any terminal websocket closing for a reason other than the child ending — a server restart does it | any box terminal whose socket drops with a code that is not `CLOSE_CHILD_ENDED` | partly — a control, but no diagnosis, and it covers the sentence that had one | yes — the page holds `es.readyState`, `lastTickAt` and the box's state on the stream. `reconnectSession` has four call sites, all of them a person acting | W |
-| `src/web/app/board.js:271`, `src/web/app/board.js:402`, `src/web/app/box.js:26`, `src/web/app/box.js:66` | could not continue {box}: {why} · could not restart {agent} in {box}: {why} · could not stop {box}: {why} · could not destroy {box}: {why} | **R** — any of the four resume/restart/stop/destroy POSTs answering non-ok | the row action buttons on the fleet board. The batch Continue N that once answered beside them is removed (SKEIN-1582). | **y** — all four say the server's whole reason in a notice that stays until closed (SKEIN-1265, SKEIN-1313); a second stop or destroy while one is in flight sends nothing, and the row says "stopping…" or "destroying…" until it answers | yes — the box's own state on `/api/events`: a stop that failed leaves the box running | N |
-| `src/web/app/voice.js:124` | send failed | **R** — `POST /api/mailbox` failing | Mailbox → Send with a failing POST | **n** — two words. The typed text survives, and nothing says so | yes — the HTTP status distinguishes a safely re-sendable 5xx from a 4xx | N |
-| `src/web/app/panels.js:1136` | could not run the test | **R** — the git-probe POST failing | Settings → GitHub & keys → test writes | **n** | yes — `health.gitgate` already carries the same fact on the 15s poll | N |
-| `src/web/app/box.js:683` | could not load the diff — {why} | **R** — the diff GET failing with the Diff tab open | box → Diff tab when the endpoint rejects | **n** — but it now says the server's reason after the dash, as the ok path's `d.note` does (SKEIN-1299) | yes — the box's run state | N |
-| `src/web/app/box.js:666` | could not read {path} — {reason} | **R** — opening a file whose read fails — a race with the box vanishing | box → Files → click a file | n | yes | N |
-| `src/web/app/box.js:260` | loading… | **R** — trivially: `loadSession` sets it before the fetch, so every open of the pane | box → session digest pane | **n**, and there is no failure arm at all: a rejected fetch leaves the spinner up for ever and only the global handler says anything | yes — the fetch settling. **The worst spinner in the file** | N |
-| `src/web/app/settings.js:984`, `src/web/app/settings.js:970` | — not saved: {server error}, per box · nothing was copied out: {e} | **R** — a save act returning a per-box error, or refusing for want of room | Settings → Save every box's work, partial failure | partly — the headline from `cockpit/src/saved.mjs:22` states the stake ("a destroy would take it"); the per-box line is a bare server string with no per-box retry | yes — the failed names are already a list; one endpoint away | N |
-| `src/web/app/boot.js:1233` | the update failed; the log says where | **R** — Settings → Update skein failing | Settings → Update skein | partly — points at the pane below, which `loadUpdate` does refresh | yes — and the log tail at `src/web/app/boot.js:1216` is exemplary, retrying every 1.5s across the binary swap | W |
-| `src/web/app/review.js:680` | {repo} — {error}, under "N repos' queues could not be built" | **R** — one repo's GitHub queue build failing — a bad token or a rate limit | Review pane, several repos failing | **n**, while the same fact in the clear-screen at `src/web/app/review.js:403` adds "try again" and `src/web/app/review.js:396` adds "Settings → Repositories" | yes — `revStaleTimer` already exists, three lines away | N |
-| `src/web/app/review.js:663` | GitHub said: {error}, under "the queue could not be built" | **R** — the whole queue fetch failing | Review pane, GitHub refusing | y — `src/web/app/review.js:656` adds "try again" and "Settings → GitHub & keys", and `src/web/app/review.js:657` keeps the remembered queue with a caveat | yes — `revStaleTimer` | C |
-| `src/web/app/review.js:402`, `src/web/app/review.js:395` | {repo} — skein could not read this queue: {error} — try again · skein did not ask: {why} — Settings → Repos | **R** — the same data rendered on the cleared screen | Review pane cold, all repos failing | y | yes | C |
-| `src/web/app/board.js:148` | sbx could not be asked ({status}) | **R** — type `foreign:` in the board filter while `sbx` is wedged | typing `foreign:` in the board filter | n | yes — but `askForForeign` runs only on demand | N |
-| `src/web/app/boot.js:548` | board not updated for Ns — the server stopped answering | **R** — the SSE producer stalling with the socket still open | the EventSource open, the producer wedged | **n** — and nothing re-dials. The sibling state at the same site, "reconnecting…", is honest because the browser is retrying | yes — a tick arriving; `lastTickAt` is already the clock | N |
-| `src/web/app/boot.js:623` | reconnecting… | **R** — trivially: any `EventSource` error — a server restart | the stream erroring | y — implicit, and true: EventSource retries by itself | yes — already watched | C |
-| `src/web/app/boot.js:782` | the fleet's {runtime} login was refused at {time}: {said} — summaries, critiques and workflows are declining model calls | **R** — a runtime credential expiring | an expired fleet credential | y — a "log in" button that opens a PTY (`login_terminal`, `src/bin/skein-server/terminal.rs:617`) | **yes, and watched** — the same 15s health poll clears `expired_logins`, and `src/web/app/boot.js:1285` re-reads on close. **The best surface in the product** | C |
-| `src/web/app/boot.js:733` | {Check} is failing: {failing clause}. To fix: {fix's first sentence}. (+N more) — or, for dark and old probes, how many boxes and the restart (SKEIN-1298) | **R** — any of the ten checked health keys going unsatisfied | any unsatisfied health check | y — clicking opens Settings → diagnostics, where the `fix` is | yes — §1 | C |
-| `src/web/app/box.js:89` | something went wrong in the page: {first line of the exception} | **R** — trivially: the page's catch-all for any uncaught exception | any uncaught error or rejected promise | **n** — de-duped 60s, deliberately does not re-render | none — it is the catch-all | N |
-| `src/web/app/settings.js:317`, `src/web/app/settings.js:325`, `src/web/app/settings.js:325`, `src/web/app/settings.js:925`, `src/web/app/boot.js:1190` | {server string} · couldn't save: {e} · could not start the update: {r.error} … | **R** — each a settings/sync/repo/update endpoint answering non-2xx. **Seventeen sites, derived rather than listed** (SKEIN-878): `grep -cE -e 'toast\(e\.message\)' -e 'toast\([^;]*\$\{e\.message\}' -e 'toast\([^;]*\$\{error\.message\}' -e 'toast\([^;]*\$\{r\.error\}' -e 'toast\([^;]*\$\{e\}' src/web/index.html` printed 18 when this row was written, and prints 0 since SKEIN-1313 moved the last of them, the box-actions row above's restart, to `notice` as well. The cells name the three identical bare copies and the three the message column quotes; the 2026-09-09 reading said fourteen, listed fifteen addresses, and one of the fifteen was the success toast one line above `src/web/app/settings.js:325`'s `.catch` | settings fields, repo actions, sync cards, update controls | **y** — since SKEIN-1265 and SKEIN-1299, the server's whole reason in a notice that stays until it is closed, rather than a 3.5s toast; no step beyond the reason, no retry | varies; each has a status code that distinguishes retryable from not | N |
-| `src/web/app/box.js:672` | asking the box… | **R** — trivially: `loadDiff` sets it before the fetch, so every open of the Diff tab | box → Diff tab | n/a — a spinner that waits on a real `git` fork, and has a catch. Honest but unbounded, with no elapsed counter | yes — the fetch settling | C |
-| `src/web/app/review.js:655` | asking GitHub… | **R** — a cold open of the Review pane, before the first queue fetch resolves | Review pane, cold open | n/a — waits on `/api/review`; `src/web/app/review.js:648` replaces it on failure | yes | C |
-| `src/web/app/panels.js:568` | could not load package requests | **R** — the substrate GET rejecting while the package panel is open; it re-polls, so it clears itself | the package-request panel | n | **yes, and watched** — the panel re-loads every 20s while open (`src/web/app/boot.js:1507`), so it self-heals within a cycle | C |
-| `src/web/v2.html:350`, `src/web/v2.html:408` | it could not be added · it was not accepted ({status}) | **R** — submit a repo source or branch that passes the client's empty-check and fails server-side | v2 add-a-repo, make-a-box | n — the button re-enables, unremarked | no — a keystroke | N |
-| `src/web/v2.html:276` | — disconnected — | **R** — the v2 terminal websocket closing, for any reason | v2 terminal socket closing | **n** — written into the buffer, then nothing. No overlay, no retry. It does at least not cover the last line | yes — `src/web/v2.html:222` already auto-reconnects the *stream* every 4s; the terminal does not | N |
-| `src/web/app/settings.js:496`, `src/web/app/settings.js:494` | Write token — {host} is not GitHub, and skein only holds GitHub push credentials, so this repo's boxes can commit but skein gives them nothing to push with. Nothing about your repo needs changing; this is a limit of skein. · Write token — this repo was registered from a path, and skein can no longer read a remote from one. Add it again by its GitHub URL and this becomes a token field. | **R** — any repo whose `slug` comes back empty: registered from a GitLab, Bitbucket or self-hosted URL (the first sentence), or a legacy entry registered from a path whose mirror has no GitHub `origin` (the second) | Settings → Repos → the repo's card, its Write token row | the path arm: **y** — re-add by URL; `repos::add_repo` replaces the entry with the same id in place and touches no box. The host arm: **no, and correctly** — see below the table | the path arm: nothing to watch, the person's own add re-renders the card. The host arm: none — nothing about the repo can change that would make a GitHub push credential mean something for it | — |
-
-**The Write token row is the one place in this survey where a row legitimately stops at naming the
-problem** (SKEIN-812, decided 2026-09-23), and it carries no verdict because the
-three requirements presuppose a next step that this case does not have. The token exists to let a
-box push to GitHub; a repo on another host is not there, and nothing its owner could do to the repo
-changes that — the missing thing is non-GitHub push credentials in skein, which is a statement about
-skein's support rather than a step. So the sentence says whose limit it is and that the repo is
-fine, and stops. The add dialog says the same before the clone (`src/web/app/settings.js:1624`), so
-nobody meets it for the first time on the card. **This is an exception, written down so it stays
-one**: the row used to carry advice to give a host clone an `origin` (removed by SKEIN-588), which
-was false advice added to fill the gap, and a rule with an undocumented exception is how the next
-person re-adds it. The path arm is not the exception — it has a next step and says it.
+The cockpit that replaced it, built from `src/web/next/`, has not been surveyed row by row.
 
 ## 8. The board's rows
 

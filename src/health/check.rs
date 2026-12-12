@@ -232,7 +232,6 @@ mod tests {
     /// check as unknown, which is the one failure mode that looks like a working screen.
     #[test]
     fn the_wire_names_are_the_names_the_page_switches_on() {
-        let page = include_str!("../web/index.html");
         for (level, name) in [
             (Level::Satisfied, "satisfied"),
             (Level::Unsatisfied, "unsatisfied"),
@@ -251,12 +250,8 @@ mod tests {
                 json.contains(&format!("\"level\":\"{name}\"")),
                 "{level:?} does not serialise as {name}: {json}"
             );
-            assert!(
-                page.contains(&format!("{name}:")) || page.contains(&format!("\"{name}\"")),
-                "the cockpit does not mention the `{name}` level at all"
-            );
-            // `/next` (SKEIN-1731) compares a check's level with the name, in the page or in the
-            // bundle it calls: first run's sandbox check, the identities page's token checks.
+            // The page compares a check's level with the name, in the page or in the bundle it
+            // calls: first run's sandbox check, the identities page's token checks (SKEIN-1731).
             let compared = format!("level === \"{name}\"");
             assert!(
                 crate::cockpit::NEXT.contains(&compared)

@@ -296,7 +296,7 @@ const said = key => text(`#identities [data-said="${key}"]`);
 const names = async sel => (await page.locator(sel).allInnerTexts()).map(s => s.trim());
 const tokenOnPage = async () => (await page.content()).includes(TYPED);
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
 
 console.log("\nthe list");

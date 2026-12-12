@@ -654,7 +654,7 @@ pub fn versions_from_launch(out: &str) -> Option<BTreeMap<String, String>> {
 
 /// The stale-reason keys for a box born with `born` when skein would now hand it `now`:
 /// `agent-cli` when a CLI moved, `rust-toolchain` when its toolchain did. Each is "restart to
-/// apply" on the board (`src/web/app/board.js`, `RESTART_REASONS`).
+/// apply" on a box (`BOX_RESTART_REASONS`, cockpit/src/boxview.mjs).
 pub fn stale_keys(
     born: &BTreeMap<String, String>,
     now: &BTreeMap<String, String>,

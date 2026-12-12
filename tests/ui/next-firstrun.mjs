@@ -128,7 +128,7 @@ const stepIs = async (key, state) => (await stepState(key)).split(/\s+/).include
 const note = key => page.locator(`#setup [data-step="${key}"] .frnote`).innerText();
 const visible = async sel => (await page.locator(sel).count()) > 0 && page.locator(sel).first().isVisible();
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
 await check("a fleet with no box opens on the walk, at the machine", async () => {
   if (!(await until(() => visible("#place-setup.on")))) throw new Error("the page did not open on the walk");
