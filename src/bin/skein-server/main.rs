@@ -581,8 +581,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/identities/:id/app", post(api_identity_app))
         // A GitHub App set up from its id and private key, checked with GitHub first (SKEIN-1683).
         .route("/api/fleet/github-app", post(api_github_app_setup))
-        .route("/api/fleet/repo-token", post(api_git_credential_alone))
-        .route("/api/fleet/repo-share", post(api_git_join_share))
         .route("/api/fleet/git-read-token", post(api_git_read_token))
         .route(
             "/api/fleet/git-credentials/:id",
@@ -1756,16 +1754,6 @@ mod cockpit_routes {
                 "/api/login/:runtime/terminal",
                 "GET",
                 "a WebSocket upgrade — `src/web/next/login.js` opens it, no fetch is involved",
-            ),
-            (
-                "/api/fleet/repo-token",
-                "POST",
-                "cut with the old page, SKEIN-1795: `src/web/next/identities.js` stores a repo's token through `/api/fleet/git-credentials`",
-            ),
-            (
-                "/api/fleet/repo-share",
-                "POST",
-                "cut with the old page, SKEIN-1795, with `repo-token`",
             ),
         ];
 
