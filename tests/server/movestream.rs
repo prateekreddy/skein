@@ -333,18 +333,19 @@ fn a_target_that_holds_no_repos_refuses() {
     assert!(names_in(&p.to_home.join(".skein-import-files")).is_empty());
 }
 
-/// **Cancel before the target has it whole leaves both sides as they were**: the repo runs here
-/// again, unarchived with no move, nothing of the bundle is left here, and the target holds no repo
-/// and none of the stream.
+/// **Cancel while the bundle streams, before the target has it whole, leaves both sides as they
+/// were**: the repo runs here again, unarchived with no move, nothing of the bundle is left here,
+/// and the target holds no repo and none of the stream.
 #[test]
 fn cancel_before_the_target_has_it_whole_leaves_both_sides_as_they_were() {
     let p = paired("cancel", 96 << 20, |_| {}, &[]);
     let (status, said) = move_it(&p);
     assert_eq!(status, 200, "{said}");
-    let pr = progress_until(&p.from, "web", &["pack", "send", "done", "failed"], 60);
-    assert!(
-        pr["stage"] == "pack" || pr["stage"] == "send",
-        "the move ended before it could be cancelled: {pr}"
+    // Once it is streaming, which is the Cancel that has to stop the other machine's half too.
+    let pr = progress_until(&p.from, "web", &["send", "check", "done", "failed"], 60);
+    assert_eq!(
+        pr["stage"], "send",
+        "the stream was whole before it could be cancelled: {pr}"
     );
     let (status, raw) = post(&p.from, "/api/repos/web/move-cancel", serde_json::json!({}));
     assert_eq!(status, 200, "{raw}");

@@ -294,8 +294,6 @@ fn run_command(id: &str, mut child: std::process::Child) -> (bool, String) {
     }
     let ok = ended.is_some_and(|(ok, _)| ok);
     out.push_str(&errors.join("\n"));
-    // The command archived the repo in the list; this server's copy of it is up to a second older.
-    skein::repos::reread_repos();
     (ok, out)
 }
 
@@ -316,6 +314,8 @@ fn called_off(id: &str, remove: impl FnOnce(), said: String) -> (&'static str, S
 /// called off: the files beside the sealed one and the sealed one go, and the repo is unarchived.
 fn follow_move(id: String, file: std::path::PathBuf, child: std::process::Child) {
     let (ok, out) = run_command(&id, child);
+    // The command archived the repo in the list; this server's copy of it is up to a second older.
+    skein::repos::reread_repos();
     let cancelled = moves().get(&id).is_some_and(|m| m.cancel);
     let (stage, said) = if cancelled {
         called_off(
@@ -853,6 +853,8 @@ fn follow_machine_move(
         let _ = std::fs::remove_file(&outgoing);
     };
     let (ok, out) = run_command(&id, child);
+    // The command archived the repo in the list; this server's copy of it is up to a second older.
+    skein::repos::reread_repos();
     if moves().get(&id).is_some_and(|m| m.cancel) {
         let (stage, said) = called_off(&id, remove, runs_here_again(&id, &to));
         return set_stage(&id, stage, said, false);
@@ -1070,5 +1072,76 @@ pub(super) async fn machine_repo_start(Json(ask): Json<tomachine::StartAsk>) -> 
         })
         .into_response(),
         Err(why) => machine_refused(StatusCode::BAD_REQUEST, why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawned(script: &str) -> std::process::Child {
+        std::process::Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    /// **A move ends when its command does**, not when the last process holding its error stream
+    /// lets go (SKEIN-1806): a command that left something running with its pipes, as a stop or a
+    /// git it ran can, does not hold Cancel up. Broken by: reading the error stream to its end
+    /// before waiting for the command, as the first version did, which waits out the `sleep`.
+    #[test]
+    fn a_move_ends_when_its_command_does() {
+        let id = "ends-with-its-command";
+        moves().insert(id.into(), FileMove::new(String::new(), String::new(), 0));
+        let child = spawned("echo 'skein: packing x' >&2; (sleep 30) & exit 3");
+        let began = std::time::Instant::now();
+        let (ok, _) = run_command(id, child);
+        assert!(!ok, "a command that failed read as done");
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the move waited {:?} for a process the command left behind",
+            began.elapsed()
+        );
+        assert_eq!(moves().get(id).map(|m| m.stage), Some("pack"));
+        moves().remove(id);
+    }
+
+    /// **Cancel stops the whole command, and kills what will not stop** (SKEIN-1806): the group is
+    /// asked to end, and killed after [`CANCEL_GRACE`] if it has not. Broken by: signalling the
+    /// command's pid alone (the child it started goes on), or no kill after the grace (the command
+    /// that ignores the signal goes on).
+    #[test]
+    fn cancel_stops_the_whole_command_and_kills_what_will_not_stop() {
+        let id = "stopped-whole";
+        let child = spawned("trap '' TERM; sleep 60 & trap '' TERM; wait");
+        let pid = child.id();
+        let mut on = FileMove::new(String::new(), String::new(), pid);
+        on.stage = "pack";
+        moves().insert(id.into(), on);
+        let began = std::time::Instant::now();
+        stop_command(id.into(), pid);
+        let (_, _) = run_command(id, child);
+        let took = began.elapsed();
+        moves().remove(id);
+        assert!(
+            took < CANCEL_GRACE + Duration::from_secs(5),
+            "a command that ignores SIGTERM was not killed: {took:?}"
+        );
+        // The sleep it started went with it: nothing of the group is left once the killed are
+        // reaped.
+        let gone = std::time::Instant::now() + Duration::from_secs(5);
+        // SAFETY: kill(2) with signal 0 only asks whether the group exists.
+        while unsafe { libc::kill(-(pid as libc::pid_t), 0) } == 0 {
+            assert!(
+                std::time::Instant::now() < gone,
+                "a process of the command's group outlived Cancel"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
