@@ -512,17 +512,17 @@ def prose_sources():
     # read them for the citation rule. `docs_markdown` has the list; `main`'s count guard holds it.
     for label, path in docs_markdown():
         yield label, open(path, encoding="utf-8").read().split("\n")
-    # The page's SOURCES, not the page: `src/web/index.html` is assembled from `src/web/app/` by
+    # The page's SOURCES, not the page: `src/web/next.html` is assembled from `src/web/next/` by
     # `cockpit/build.mjs` (SKEIN-1104), byte for byte, so its comments are the same comments — but a
     # finding labelled with the assembled file sends its reader to the one copy that must not be
     # edited, and at a line number that exists nowhere they could fix it. Reading both would report
-    # every finding twice.
-    app = os.path.join(ROOT, "src", "web", "app")
+    # every finding twice. (This read the old page's `src/web/app/` until the swap, SKEIN-1734.)
+    app = os.path.join(ROOT, "src", "web", "next")
     for f in sorted(os.listdir(app)) if os.path.isdir(app) else []:
         lines = open(os.path.join(app, f), encoding="utf-8").read().split("\n")
         # Only the comments: the page's own source names its own functions constantly, and a
         # function that is defined three lines down is not a claim about anything.
-        yield "src/web/app/" + f, [l if PAGE_COMMENT.match(l) else "" for l in lines]
+        yield "src/web/next/" + f, [l if PAGE_COMMENT.match(l) else "" for l in lines]
     for label, path in rust_files():
         yield label, rust_comment_lines(open(path, encoding="utf-8").read())
     for label, path in shell_files():

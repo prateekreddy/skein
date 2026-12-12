@@ -76,25 +76,13 @@ use std::sync::{Condvar, Mutex, OnceLock};
 
 /// Needs only node. `lift.mjs` is absent on purpose — it is the shared helper the others import,
 /// not a suite, and running it asserts nothing.
-const NODE_SUITES: [&str; 25] = [
+const NODE_SUITES: [&str; 11] = [
     "attach",
-    // The away digest's wiring: it reads the server's journal and moves the server's mark.
-    "away",
     // The arrival of the close code `panecover.mjs` reads. It drives one terminal socket by hand,
     // because the condition — a frame landing after the pump stopped reading, at a client that has
     // not drained its own receive queue — is not something a page can be asked to do (SKEIN-746).
     "closecode",
-    "conversation",
-    "foreign",
     "gitgate",
-    // The health banner, which SKEIN-1009 asked for in the browser tier — "the banner is drawn from
-    // a fetch inside `loadHealth`, so it is a browser-tier suite or nothing". It is here instead,
-    // beside `loginban`, which has lifted that same function and driven it against a stubbed fetch
-    // since SKEIN-212. What a browser would add is a real /api/health, and that is exactly the half
-    // no suite can drive: the reports worth asserting are a fleet with a dead registry and a fleet
-    // that then recovers, and nothing can put this machine into either state. Every fixture would
-    // be an intercepted route, which is the stub again at the price of a chromium.
-    "healthban",
     // The harness's own two escape hatches, and the two pins they escape. Here rather than in the
     // browser tier because it drives `skein-server` over HTTP and opens no page — and because the
     // thing it guards, `harness/server.mjs`, is what every suite in BOTH lists starts its server
@@ -104,17 +92,10 @@ const NODE_SUITES: [&str; 25] = [
     // looks exactly like a leaked one for as long as it takes to ask about it (SKEIN-687).
     "leakcheck",
     "loginban",
-    "overlays",
     // The same hand-driven terminal socket as `closecode`, for the opposite half of the same loop:
     // a client that reads everything and writes more input than the child is consuming, proving the
     // pane keeps saying what its command says (SKEIN-750).
     "ptystall",
-    "rail",
-    "resources",
-    "revbadge",
-    "review_return",
-    "screenhalf",
-    "stacksteps",
     // `serverBinary()` refusing a `$SKEIN_SERVER_BIN` older than a page it embeds — a hole only the
     // by-hand loop had, since this suite's own `env!("CARGO_BIN_EXE_skein-server")` is always fresh
     // (SKEIN-887).
@@ -122,14 +103,10 @@ const NODE_SUITES: [&str; 25] = [
     "stream",
     "substrate",
     "tabs",
-    "undo",
-    "unowned",
-    "voice",
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 33] = [
-    "actfail",
+const BROWSER_SUITES: [&str; 30] = [
     // Adding a private repository from /next's add dialog with the token an identity holds, reused
     // by id after GitHub's push check and cloned through it from a private host; the identities
     // page asking GitHub before it stores a token; and no response, page or log carrying a token
@@ -138,19 +115,11 @@ const BROWSER_SUITES: [&str; 33] = [
     // A box's question in the Inbox at /next: its text and its offered answers shown as plain
     // text, and each answer, typed line and dismissal reaching the box's inbox and Answered today
     // (SKEIN-1061, SKEIN-1634); a typed line on a question that offered options too (SKEIN-1466).
-    // And on the current cockpit, what /next has no counterpart for: the `#askq` link, and
-    // answered ones under a closed row until two days have passed.
     "asks",
     // A box's ask for a bigger disk allowance, approved in the Inbox at /next: the reason as plain
     // text, the allowance raised at once, the box's inbox told, and the decision under Answered
     // today (SKEIN-1425, SKEIN-1634).
     "diskask",
-    // Hiding a warning at the top for a while: the ✕ and its menu on all four rows, by pointer and
-    // keyboard, a reload that remembers, a clock that runs the hour out, a different problem showing
-    // at once, and a browser that refuses storage still showing every row (SKEIN-1244). Here
-    // because the claims are a page's — a button inside a button, a press reaching the row under
-    // it, a reload — and because time is Playwright's clock.
-    "dismiss",
     // What /next says when a request fails or takes a while: the server's reason on a Fleet
     // setting's row and on an Inbox item, Files and a box's settings saying they are asking, an
     // answer and Stop that cannot send twice, a refused New box that opens nothing, a box setting
@@ -165,11 +134,6 @@ const BROWSER_SUITES: [&str; 33] = [
     // of the real queue and a running one killed, each wrapper saying the owner stopped it
     // (SKEIN-1422). Here because the claim is a click and what the agent's wrapper then says.
     "jobs",
-    // The board and a box's toolbar at a phone's, a laptop's and a desktop's width, measured as
-    // rectangles and hit tests: Destroy on screen at 1280, no sideways scroll at 390, a question
-    // readable in full, a signed-out box that says so, a slow board that says it is loading, and
-    // Restart that asks only when the agent is working (SKEIN-1262 … SKEIN-1300).
-    "layout",
     // The new cockpit at /next: the rail with the fixture's boxes under their repos, quiet repos
     // and the stopped box folded, a box opened in a tab with a terminal that works both ways over
     // the real terminal route, the tab keys from inside it, the palette, and a reload that keeps
@@ -261,9 +225,8 @@ const BROWSER_SUITES: [&str; 33] = [
     // card is the exact defect — and because the recovery it measures arrives on the page's own
     // `EventSource`.
     "recovery",
-    // A fleet that does not own its volume: the banner on /next and `/`, and on /next the
-    // confirmation, a stale owner refused, and a take-over that brings the cockpit back
-    // (SKEIN-1539).
+    // A fleet that does not own its volume: the banner, the confirmation, a stale owner refused,
+    // and a take-over that brings the cockpit back (SKEIN-1539).
     "fence",
     // "Restart on new build" against a real doorway: an old build running, a new one installed, one
     // click, and the same page served by the new build; and a server with no doorway, which is
@@ -970,8 +933,8 @@ fn prose() -> impl Iterator<Item = (usize, &'static str)> {
 /// The files outside this one that make the same claim about the same lists.
 ///
 /// SKEIN-613 fixed the copies in this file and SKEIN-656 found more of them here — most already
-/// disagreeing with the lists, and one in `docs/parity.md` still carrying a figure from an era when
-/// the whole directory was that size. Widening the guard immediately named two the item had not
+/// disagreeing with the lists, and one in `docs/parity.md` (deleted at the swap, SKEIN-1734) still
+/// carrying a figure from an era when the whole directory was that size. Widening the guard immediately named two the item had not
 /// found, in `tests/ui/README.md` and in the workflow, and then named this sentence when it first
 /// quoted the offending numbers. The guard was scoped to this file first, deliberately — a guard
 /// that reddens files an agent may not edit is a guard somebody turns off — and these were
@@ -979,9 +942,8 @@ fn prose() -> impl Iterator<Item = (usize, &'static str)> {
 ///
 /// Read from disk rather than `include_str!` so that a path which stops existing is a failure
 /// here rather than a check that silently covers one file fewer.
-const COUNTED_ELSEWHERE: [&str; 4] = [
+const COUNTED_ELSEWHERE: [&str; 3] = [
     "CONTRIBUTING.md",
-    "docs/parity.md",
     "tests/ui/README.md",
     ".github/workflows/ci.yml",
 ];

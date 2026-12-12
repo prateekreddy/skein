@@ -223,7 +223,7 @@ const failedAt = key => page.locator(`#addrepo .arstep.failed[data-step="${key}"
 const dialogOpen = async () => (await page.locator("#addrepo .rpcard").count()) > 0;
 
 try {
-  await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await until(async () => (await page.locator("#addrepobtn").count()) > 0);
 
   // --- the add dialog lists what the identity's token reaches -----------------------------------

@@ -149,7 +149,7 @@ await page.routeWebSocket(/\/api\/login\/[^/]+\/terminal/, ws => {
 // routes can reach a real fleet's queues, so every non-GET under it is answered by this stand-in.
 await page.route(/\/api\/fleet\//, r => r.request().method() === "GET" ? r.fallback() : r.fulfill({ json: {} }));
 
-await page.goto(`${origin}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${origin}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 // The fleet has no box, so first run opens its walk once the boxes are read (firstrun.js); the box
 // is opened after that, or the walk would take the place back from it.
 await page.waitForFunction(() => typeof openBox === "function" && NX.boxesAt > 0 && FR.opened);

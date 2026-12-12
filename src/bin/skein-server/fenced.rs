@@ -11,8 +11,6 @@ use skein::fence::{self, Standing, TakeOverError, Took};
 pub(super) fn router() -> Router {
     Router::new()
         .route("/", get(index))
-        .route("/v2", get(board_v2))
-        .route("/next", get(next_cockpit))
         .route("/vendor/xterm.js", get(|| asset("xterm.min.js")))
         .route("/vendor/xterm.css", get(|| asset("xterm.min.css")))
         .route("/vendor/addon-fit.js", get(|| asset("addon-fit.min.js")))

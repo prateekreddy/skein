@@ -572,6 +572,12 @@ fn paired_machines_hear_each_others_status_with_its_age() {
 /// hello at the end could not be made to fail by removing the doorstep, since this test does not
 /// run the process out of descriptors; it is there to show the eviction leaves a paired machine
 /// served, not to prove the cap.
+///
+/// And the flood is seen (SKEIN-1793): mini-01's `/api/machine/doorstep` serves the machine port's
+/// doorstep beside the cockpit's, and its `turned_away` has risen by at least the room once the
+/// oldest are closed, while the cockpit's has not moved. What would make that fail: the endpoint
+/// reading a doorstep other than the one the port admits through (the sabotage that was run: the
+/// port given a fresh `Doorstep::with_room` again, and the count stays at zero).
 #[test]
 fn a_flood_of_unfinished_handshakes_does_not_tie_up_the_machine_port() {
     let (mini_home, max_home) = (token_home("flood-mini"), token_home("flood-max"));
@@ -580,6 +586,13 @@ fn a_flood_of_unfinished_handshakes_does_not_tie_up_the_machine_port() {
     let port = machine_port(&mini_home);
     pair_through_the_pages(&mini, &max, &port);
     let max_id = fleet_id(&max_home);
+    let doorstep = || {
+        let (status, raw) = http_get(&mini, "/api/machine/doorstep");
+        assert_eq!(status, 200, "{raw}");
+        json_body(&raw)
+    };
+    let before = doorstep();
+    assert_eq!(before["machine_port"]["room"], 16, "{before}");
 
     // The server's room is `MACHINE_ROOM`, 16; twice that, held open and silent.
     const ROOM: usize = 16;
@@ -620,6 +633,18 @@ fn a_flood_of_unfinished_handshakes_does_not_tie_up_the_machine_port() {
     assert!(
         newest_open > ROOM / 2,
         "the newest arrivals were closed rather than the oldest ({newest_open} of {ROOM} open)"
+    );
+
+    let after = doorstep();
+    let turned = |d: &serde_json::Value| d["machine_port"]["turned_away"].as_u64().unwrap();
+    assert!(
+        turned(&after) >= turned(&before) + ROOM as u64,
+        "the machine port closed {ROOM} connections and its doorstep's count did not say so: \
+         {before} then {after}"
+    );
+    assert_eq!(
+        after["turned_away"], before["turned_away"],
+        "the machine port's flood was counted against the cockpit's doorstep: {after}"
     );
 
     let (status, raw) = hello_from(&port, &max_home.join("private/machine"), &max_id);
@@ -857,7 +882,7 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     assert_eq!(status, 200, "{raw}");
 
     let (_, on_max) = http_get(&max, "/api/machine/peers");
-    let peer = &json_body(&on_max)[0];
+    let peer = &json_body(&on_max)["peers"][0];
     assert_eq!(peer["address"], typed.as_str(), "{on_max}");
     assert_eq!(peer["ssh"]["local_port"], local, "{on_max}");
     assert_eq!(peer["fingerprint"], own_fingerprint(&mini_home).as_str());

@@ -61,5 +61,5 @@ about what `sbx` forwards into the sandbox, not something skein uses.
 - `repos::fleetgit::tests::fleet_side_git_never_speaks_ssh`;
 - `health::repair::tests::a_repo_left_on_ssh_is_said_until_it_is_added_again` and
   `repos::add::tests::a_repo_left_on_ssh_is_moved_by_adding_it_again_by_https`;
-- `cockpit::tests::the_setup_surface_writes_the_fields_the_server_reads`, which holds Settings to
-  saying nothing about an SSH key or agent.
+- `cockpit::tests::the_page_never_asks_about_a_typed_path_or_an_ssh_key`, which holds the cockpit
+  to saying nothing about an SSH key or agent.
