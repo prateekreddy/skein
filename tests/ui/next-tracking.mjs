@@ -141,7 +141,7 @@ const server = () => page.evaluate(async () => (await fetch("/api/sync")).json()
 const card = id => `#tracking [data-conn="${id}"]`;
 let CONN = "";
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#nav-settings").count()) > 0);
 
 console.log("\nSettings → Work tracking");

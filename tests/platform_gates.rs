@@ -147,7 +147,7 @@ const GATED: &[(&str, &str)] = &[
 /// Every `.rs` file under `dir`, at any depth, sorted.
 ///
 /// The whole tree, not one level of it: a module that became a directory (`src/fleet/`,
-/// `src/prq/`) keeps its tests in the files beneath it, and a flat read of `src/` drops every one
+/// `src/gitgate/`) keeps its tests in the files beneath it, and a flat read of `src/` drops every one
 /// of them out of the gates in this file while they go on passing.
 fn rust_files_under(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();

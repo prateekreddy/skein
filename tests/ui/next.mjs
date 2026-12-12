@@ -46,8 +46,8 @@
 //   n left open. "n typed into a box's terminal ..." stays green then: xterm
 //   stops the keydown of a printable key itself, so the page's listener never sees it. That check
 //   is about the terminal keeping the letter, which no change in keys.mjs can break.
-// - `/next` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on
-//   /next", and everything after it, since the page never loads.
+// - `/` taken out of `open_to_all`: "the token is exchanged and the visitor lands back on /", and
+//   everything after it, since the page never loads.
 // - noauth.js's `fetch` wrapper not calling `wallUnauthorised`: "a visitor with no token is told
 //   how to open the cockpit, not shown an empty fleet", and the check after it.
 // - `askAgain` not reloading on an answer that is not a 401: "the wall notices the token arrive
@@ -138,11 +138,11 @@ const screen = name => page.evaluate(n => {
   return out.join("\n");
 }, name);
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
 console.log("\nthe rail");
-await check("the token is exchanged and the visitor lands back on /next", async () => {
-  if (new URL(page.url()).pathname !== "/next") throw new Error(`landed on ${page.url()}`);
+await check("the token is exchanged and the visitor lands back on /", async () => {
+  if (new URL(page.url()).pathname !== "/") throw new Error(`landed on ${page.url()}`);
   // The title carries the Inbox's count when something waits (SKEIN-1589).
   if (!/^(\(\d+\) )?skein$/.test(await page.title())) throw new Error(`the page is titled ${await page.title()}`);
 });
@@ -398,7 +398,7 @@ const visitorCtx = await browser.newContext({ viewport: { width: 1280, height: 8
 const visitor = await visitorCtx.newPage();
 visitor.setDefaultTimeout(6000);
 await check("a visitor with no token is told how to open the cockpit, not shown an empty fleet", async () => {
-  await visitor.goto(`${base}/next`, { waitUntil: "domcontentloaded" });
+  await visitor.goto(`${base}/`, { waitUntil: "domcontentloaded" });
   await visitor.waitForSelector("#noauth", { state: "visible", timeout: 8000 });
   const said = await visitor.locator("#noauth").innerText();
   // `apiauth::OPEN_FROM_THE_HOST`, as the API's own refusal gives it.

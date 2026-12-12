@@ -165,7 +165,7 @@ quiet. The checklist's sign-in step and that `sign in` chip both open a login te
 cockpit.
 
 **Then add a repo, press + box**, name a branch, and an agent starts working on it. The board's
-first-run checklist (`firstRunHtml` in `src/web/app/settings.js`) says what is left, and `skein doctor` diagnoses the environment if anything looks wrong.
+first-run walk (`src/web/next/firstrun.js`) says what is left, and `skein doctor` diagnoses the environment if anything looks wrong.
 
 **Creating and destroying the sandbox stays yours.** It is the most privileged thing in skein, and
 skein inside the fleet cannot do it at all — there is no skein until the fleet exists. So the create
@@ -190,9 +190,6 @@ route, against a checkout you have [built](#build) yourself.)*
 *(`SKEIN_REGISTRY=…` is the pre-`skein add` single-repo path; see [Registry
 resolution](docs/operating.md#registry-resolution-first-match-wins). Managed repos need none of it.)*
 
-*(`/v2` is the next board, served beside this one until it reaches parity: one queue of what needs
-you, a box's terminal, and adding a repo and a box. It has no fleet controls and no settings screen
-yet; `docs/parity.md` §7.1 is the walk that says what is left before it replaces `/`.)*
 
 A self-contained dark page (no build step) that live-updates over SSE. The fleet is an **attention
 inbox**: boxes sort "who needs you first" (a decision-blocked box, then a turn that ended on a

@@ -1,7 +1,7 @@
 // A box's terminal on /next after its socket closes: what it does next by itself, and what it says
 // meanwhile (SKEIN-1730). Leaf functions only; box.js keeps the timers and the sockets.
 //
-// Carried from the current cockpit (`src/web/app/board.js`, `RECOVERY`, `scheduleRetry`,
+// Carried from the old page (its `board.js`, `RECOVERY`, `scheduleRetry`,
 // `showRecovery`), with one change the owner made (docs/designs/cockpit-swap.md Q2): **a terminal
 // that simply dropped now reconnects by itself** on the same backoff `retry` uses, where the old
 // page put up "click to reconnect" and waited. What did not come across is the strip under a pane

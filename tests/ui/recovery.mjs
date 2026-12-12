@@ -202,7 +202,7 @@ const noise = [];
 page.on("pageerror", e => noise.push(`[pageerror] ${e.message}`));
 page.on("response", r => { if (r.status() >= 500) noise.push(`[${r.status()}] ${r.url()}`); });
 
-await page.goto(`http://127.0.0.1:${port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await page.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
 
 // **Every click anywhere on this page, counted in the capture phase.** "No click was needed" is the
@@ -443,7 +443,7 @@ try {
     tries.push(w.url());
     if (tries.length === 1) w.on("framereceived", f => { if (typeof f.payload === "string") told.push(f.payload); });
   });
-  await page2.goto(`http://127.0.0.1:${port2}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page2.goto(`http://127.0.0.1:${port2}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   await page2.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
   await page2.evaluate(UNWRAP);
   // From here the page's clock only moves when this says so, so every delay below is measured

@@ -126,7 +126,7 @@ page.on("websocket", w => {
   for (const name of Object.keys(sockets)) if (w.url().includes(`/${name}/terminal`)) sockets[name]++;
 });
 
-await page.goto(`http://127.0.0.1:${port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await page.waitForFunction(() => typeof openBox === "function" && typeof terms !== "undefined");
 // Every click anywhere on the page, counted in the capture phase: "with no click" is a claim about
 // the page, and a suite that merely refrains from clicking asserts something about itself.

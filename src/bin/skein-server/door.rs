@@ -14,9 +14,7 @@ use super::*;
 /// state read, nothing mutated. `/` is here so an unauthenticated visitor gets a page that can
 /// explain itself instead of a bare 401, and so `?t=` has somewhere to land.
 fn open_to_all(path: &str) -> bool {
-    // `/v2` and `/next` for the same reason as `/`: each is the same bytes for every fleet, reads no
-    // state, and is where `?t=` lands. An unauthenticated visitor gets a page that can explain itself.
-    path == "/" || path == "/v2" || path == "/next" || path.starts_with("/vendor/")
+    path == "/" || path.starts_with("/vendor/")
 }
 
 /// The whole cockpit, when the auth-off switch is set where it is refused (SKEIN-962).
@@ -112,30 +110,19 @@ pub(super) async fn gate(
 /// The document itself is served to anyone who asks. It holds no secrets — it is the same HTML
 /// compiled into this binary — and gating it would only mean an unauthenticated visitor got a blank
 /// page instead of one that can say what is wrong.
-pub(super) async fn index(Query(q): Query<HashMap<String, String>>) -> Response {
-    page(&q, "/", INDEX)
-}
-
-/// The new board, beside the old one rather than instead of it.
 ///
-/// `docs/delivery.md` names treating "ground-up surfaces" and "new topology" as one project as the
-/// single biggest avoidable risk in the plan, and shipping beside is what keeps them separate: `/`
-/// keeps working, unchanged, until `docs/parity.md` §7 has been walked against this page item by
-/// item. A surface that is 90% ported and cut over is worse than one that is 60% ported and not.
-pub(super) async fn board_v2(Query(q): Query<HashMap<String, String>>) -> Response {
-    page(&q, "/v2", V2)
-}
-
-/// The new cockpit (SKEIN-1587), beside the current one until the swap, for the reason `/v2` is.
-pub(super) async fn next_cockpit(Query(q): Query<HashMap<String, String>>) -> Response {
-    page(&q, "/next", NEXT)
+/// The page is the one built from `src/web/next/` (SKEIN-1587). The old page, the `/v2` board and
+/// `/next`, where this page was served beside the old one, went at the swap (SKEIN-1734); a
+/// bookmark to either path is answered like any other unknown path.
+pub(super) async fn index(Query(q): Query<HashMap<String, String>>) -> Response {
+    page(&q, "/", NEXT)
 }
 
 /// One page, one session exchange.
 ///
 /// `?t=<token>` is exchanged for an `HttpOnly` cookie and redirected **back to the page that was
-/// asked for**, which is the only part of this that is per-page: a `/v2` link that landed you on `/`
-/// would look like the new board silently not existing.
+/// asked for**. There is one page now; the path stays an argument because the redirect is a
+/// property of the exchange, not of `/`.
 fn page(q: &HashMap<String, String>, self_path: &str, body: &'static str) -> Response {
     let headers = [
         (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),

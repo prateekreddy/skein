@@ -212,31 +212,6 @@ mod tests {
             .is_current());
     }
 
-    /// The wire change reached the only client there is.
-    ///
-    /// Renaming a serialised field is not a rename, it is a protocol change: the server stops
-    /// sending `source` and every reader still asking for it silently gets `undefined`, which in
-    /// this code reads as "current" — the fallback would stop announcing itself, which is the exact
-    /// bug the whole type exists to prevent. So the cockpit is asserted against, not assumed.
-    #[test]
-    fn the_cockpit_reads_the_axis_it_is_sent() {
-        let page = include_str!("web/index.html");
-        assert!(
-            page.contains("a.vantage") && page.contains("d.vantage"),
-            "the cockpit still reads the old field name, so every fallback renders as current"
-        );
-        assert!(
-            !page.contains("a.source") && !page.contains("d.source"),
-            "a reader of the removed field survives, and `undefined !== \"box\"` is false"
-        );
-        // And the second axis is there to be inspected, which is the claim `source.rs` makes for
-        // being serialisable at all.
-        assert!(
-            page.contains("a.reach"),
-            "the reach is sent and nothing reads it"
-        );
-    }
-
     // Trimming a huge patch must not quietly turn a store answer into a box one.
     #[test]
     fn mapping_the_value_keeps_the_provenance() {

@@ -127,7 +127,7 @@ const visible = async sel => (await page.locator(sel).count()) > 0 && page.locat
 const said = () => text('#identities [data-said=":app"]');
 const keyOnPage = async () => { const html = await page.content(); return [RIGHT, WRONG].some(k => html.includes(inside(k))); };
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await page.locator("#nav-settings").click();
 await page.locator('.setnav [data-setting="identities"]').click();
 await until(async () => (await page.locator("#identities .idrow").count()) === 1);

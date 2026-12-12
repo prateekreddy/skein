@@ -170,7 +170,7 @@ const settle = async () => {
 const lastAsk = () => asks.filter(a => a !== "all").pop();
 const want = (got, w, what) => { if (!got.includes(w)) throw new Error(`${what} has no ${JSON.stringify(w)}: ${JSON.stringify(got)}`); };
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#nav-settings").count()) > 0);
 
 console.log("\nthe cost page");
@@ -368,7 +368,7 @@ const luntil = async (f, ms = 20000) => {
 const boxRow = () => lt(`#costboxes [data-box="${FIXTURE_BOX}"]`);
 const onScreen = sel => lp.evaluate(s => { const el = document.querySelector(s); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }, sel);
 
-await lp.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await lp.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await luntil(async () => (await lp.locator("#nav-settings").count()) > 0);
 
 console.log("\nthe real server's reading");

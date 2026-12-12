@@ -4,6 +4,7 @@ import {
   FLEETSET_ROWS, FLEETSET_PLUGIN_SAVED, fleetBrowserUse, fleetHostLine, fleetLimitsApplied,
   fleetMachineSub, fleetPairOffered, fleetPairRefused, fleetPeerLine, fleetSaveRefused, fleetSetRows,
   fleetSetSaid, fleetSetWrite, fleetForgetLines, fleetForgetRefused, FLEETSET_TELEMETRY_SAVED,
+  fleetForgetDone, fleetPeersOf, fleetPeerHeard, fleetForgottenByLine,
 } from "../src/fleetset.mjs";
 
 test("this machine's two switches read as a fresh install has them, and each saves alone", () => {
@@ -161,15 +162,57 @@ test("a refused pairing says the server's sentence, not its JSON", () => {
 
 test("Forget says its cost and the other machine's half before it acts, and a refusal in the server's words", () => {
   // Fails if the cost or the other side's sentence stops naming the machine, the cost stops saying
-  // a new pairing is needed at both machines, the other side is said to be told, or a refusal's
+  // a new pairing is needed at both machines, the other side is not said to be told, or a refusal's
   // JSON is shown raw.
   const l = fleetForgetLines({ fleet_id: "f1", name: "m3-max" });
   assert.equal(l.ask, "Forget m3-max?");
   assert.equal(l.cost, "This machine deletes its record of m3-max and the secret they share. To work with m3-max again, pair again with a new code, at both machines.");
-  assert.equal(l.other, "m3-max is not told: it still lists this machine until you forget this one in its own Fleet page.");
+  assert.equal(l.other, "m3-max is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.");
   assert.equal(l.go, "Forget m3-max");
-  assert.equal(l.done, "Forgot m3-max. It still lists this machine until you forget this one there.");
   assert.equal(fleetForgetLines({}).go, "Forget the other machine");
   assert.equal(fleetForgetRefused(404, JSON.stringify({ error: "no machine with that id is paired with this one" })), "Not forgotten: no machine with that id is paired with this one");
   assert.equal(fleetForgetRefused(500, ""), "Not forgotten: the server answered 500");
+});
+
+test("a forget says whether the other machine was told, and what it keeps when it was not", () => {
+  // Fails if `fleetForgetDone` reads another field than the answer's `told.told`, says "told" of a
+  // machine that was not, or drops the reason an unreachable one was not told.
+  const p = { name: "m3-max" };
+  assert.equal(fleetForgetDone(p, { told: { told: "yes" } }), "Forgot m3-max, and told it: it no longer lists this machine.");
+  assert.equal(fleetForgetDone(p, { told: { told: "already" } }), "Forgot m3-max. It had already forgotten this machine.");
+  assert.equal(fleetForgetDone(p, { told: { told: "no_address" } }), "Forgot m3-max. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.");
+  assert.equal(fleetForgetDone(p, { told: { told: "unreachable", why: "nothing answered at 127.0.0.1:1" } }), "Forgot m3-max, but it could not be told (nothing answered at 127.0.0.1:1). It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.");
+  assert.match(fleetForgetDone(p, {}), /could not be told\. /);
+});
+
+test("a paired machine's line carries its status with its age, and never calls it dead", () => {
+  // Fails if a stale status is drawn as current (the `freshFor` check gone), a missed look is not
+  // said as "not heard from since", the free cores are made up when the peer did not say them,
+  // another protocol's status is drawn, or a machine with no address reads as unreachable.
+  const t = s => `T${s}`;
+  const status = { fleet_id: "f", machine: "mini-01", protocol: 1, arch: "aarch64", cores: 8, cores_free: 6, holds_repos: true, takes_jobs: false };
+  const peer = (heard, address = "10.0.0.2:7879") => ({ name: "mini-01", address, heard });
+  assert.deepEqual(fleetPeerHeard(peer({ at: 100, ago: 12, status }), t, 30, 1),
+    { line: "Seen 12 s ago · aarch64 · 8 cores, 6 free · takes no jobs.", why: "", fresh: true });
+  assert.equal(fleetPeerHeard(peer({ at: 100, ago: 125, status: { ...status, cores_free: null, takes_jobs: true, holds_repos: false } }), t, 300, 1).line,
+    "Seen 2 min ago · aarch64 · 8 cores, free cores not known · takes jobs · holds no repos.");
+  assert.deepEqual(fleetPeerHeard(peer({ at: 100, ago: 31, status }), t, 30, 1), { line: "Not heard from since T100.", why: "", fresh: false });
+  assert.deepEqual(fleetPeerHeard(peer({ at: 100, ago: 5, status, missed: "nothing answered" }), t, 30, 1),
+    { line: "Not heard from since T100.", why: "nothing answered", fresh: false });
+  assert.equal(fleetPeerHeard(peer({ at: 100, ago: 5, status: { ...status, protocol: 0 } }), t, 30, 1).line,
+    "Seen 5 s ago. mini-01 runs a different skein from this one, so nothing more is shown of it until both run the same.");
+  assert.deepEqual(fleetPeerHeard(peer({ at: null, missed: "nothing answered" }), t), { line: "Not heard from yet.", why: "nothing answered", fresh: false });
+  assert.equal(fleetPeerHeard(peer({}, null), t).line, "Not heard from yet: this machine does not know where it is reached, so it is heard from when it asks this one.");
+  for (const h of [{ at: 1, ago: 1, status }, { at: 1, ago: 99, status }, {}]) {
+    assert.doesNotMatch(fleetPeerHeard(peer(h), t, 30, 1).line, /dead|lost/i);
+  }
+});
+
+test("the peers answer is read as its four parts, and a machine that forgot this one is said", () => {
+  // Fails if `fleetPeersOf` takes the old bare array as peers, or drops the notes.
+  assert.deepEqual(fleetPeersOf([{ name: "x" }]), { peers: [], forgottenBy: [], freshFor: 30, protocol: null });
+  assert.deepEqual(fleetPeersOf({ peers: [{ name: "x" }], forgotten_by: [{ name: "y" }], fresh_for: 30, protocol: 1 }),
+    { peers: [{ name: "x" }], forgottenBy: [{ name: "y" }], freshFor: 30, protocol: 1 });
+  assert.equal(fleetForgottenByLine({ name: "mini-01", at: 5 }, s => `D${s}`, s => `T${s}`),
+    "mini-01 forgot this machine on D5 at T5, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.");
 });

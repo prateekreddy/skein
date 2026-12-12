@@ -857,26 +857,6 @@ mod tests {
             "a box skein started for itself was dropped from the board instead of grouped: {rows:?}"
         );
 
-        // The joins nothing in the language checks. `foreign` has the same three and for the same
-        // reason: a row that carries the flag and a page that ignores it look identical from here.
-        let page = include_str!("web/index.html");
-        assert!(
-            page.contains("b.managed"),
-            "the page no longer reads the flag, so skein's own boxes would draw as ordinary ones"
-        );
-        // The filter's own `title`, not the bare word: `managed: false` appears in the page as an
-        // object literal, so matching `managed:` alone would pass on a page that had lost the hint
-        // entirely — which is the state where the term works and nobody can find out that it does.
-        assert!(
-            page.contains("Type `managed:`"),
-            "without the term in the filter's own help there is no way to discover it"
-        );
-        assert!(
-            crate::cockpit::BUNDLE.contains("wantsManaged"),
-            "the page offers `managed:` and the bundle no longer implements it, so typing it \
-             would narrow to nothing and read as an empty fleet"
-        );
-
         forget_place("demo-task");
         forget_place("pr-review-7");
         env::remove_var("SKEIN_FLEET_ROOT");
@@ -954,32 +934,6 @@ mod tests {
         assert!(
             !stranger.ours && !stranger.skein_fleet,
             "a sandbox skein never placed a box in was called a skein fleet"
-        );
-
-        // The flag is only half the feature: a row that carries it and a cockpit that ignores it look
-        // identical from here, and that is how a tag silently stops appearing. The cockpit hides
-        // these rows by default, reveals them on `foreign:`, and — since they stopped arriving on
-        // the tick — has to go and ask for them.
-        let page = include_str!("web/index.html");
-        assert!(
-            page.contains("b.foreign"),
-            "the cockpit no longer reads the flag, so foreign boxes would show as ordinary ones"
-        );
-        // The HINT, not the term. `foreign:` alone also matches the `foreign: true` object literal
-        // in `asRow` a few hundred lines below, so this assertion passed on a page that had lost
-        // the one sentence telling anybody the term exists — which for a row hidden by default is
-        // the whole of the feature. Found while giving `managed:` the same assertion (SKEIN-484's
-        // sibling), and the wording is matched to the placeholder rather than to the code.
-        assert!(
-            page.contains("Type `foreign:`"),
-            "the page no longer offers `foreign:`, so rows hidden by default have no way to be \
-             seen at all — and the term still appears in this file as an object key, which is what \
-             let this assertion pass while the hint was gone"
-        );
-        assert!(
-            page.contains("/api/machine/sandboxes"),
-            "the rows no longer arrive on the tick, so a cockpit that does not ask for them shows \
-             an empty list where a machine's other sandboxes should be"
         );
 
         forget_place("demo-task");

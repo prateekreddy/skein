@@ -147,7 +147,6 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         store: store.to_string_lossy().into_owned(),
         plane_project: String::new(),
         sync_connection: String::new(),
-        review_queue: true,
         ..Default::default()
     };
     save_repos(std::slice::from_ref(&repo)).expect("register the repo");

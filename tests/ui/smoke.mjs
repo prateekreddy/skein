@@ -191,7 +191,7 @@ const EXPECTED_404 = new RegExp(`/api/boxes/${STOPPED}/files|/api/collisions`);
 const { errors: noise, sayBlips } = erring(page, { expected: m => EXPECTED_404.test(m.location()?.url || "") });
 page.on("response", r => { if (r.status() >= 500) noise.push(`[${r.status()}] ${r.url()}`); });
 
-await page.goto(`http://127.0.0.1:${port}/next?t=${apiToken()}`, { waitUntil: "domcontentloaded" });
+await page.goto(`http://127.0.0.1:${port}/?t=${apiToken()}`, { waitUntil: "domcontentloaded" });
 await settle();
 
 console.log("\nthe rail");
@@ -391,21 +391,21 @@ await check("a wrong token is no better than none", async () => {
 // Every new route is guarded by default — the layer covers the router, so the only way to be open
 // is to be named in `open_to_all`. This asserts that list is what it says it is.
 await check("the page and its vendored assets stay open, so a visitor sees something", async () => {
-  for (const p of ["/next", "/vendor/xterm.js", "/vendor/marked.js", "/vendor/cockpit.js"]) {
+  for (const p of ["/", "/vendor/xterm.js", "/vendor/marked.js", "/vendor/cockpit.js"]) {
     const r = await bare(p);
     if (!r.ok) throw new Error(`${p} should be served without a token, got ${r.status}`);
   }
 });
 await check("the token in a URL is exchanged for a cookie and then dropped from it", async () => {
-  const r = await fetch(`http://127.0.0.1:${port}/next?t=${apiToken()}`, { redirect: "manual" });
+  const r = await fetch(`http://127.0.0.1:${port}/?t=${apiToken()}`, { redirect: "manual" });
   if (r.status !== 303) throw new Error(`expected a redirect, got ${r.status}`);
-  if (r.headers.get("location") !== "/next") throw new Error(`the token must not survive in the URL: ${r.headers.get("location")}`);
+  if (r.headers.get("location") !== "/") throw new Error(`the token must not survive in the URL: ${r.headers.get("location")}`);
   const cookie = r.headers.get("set-cookie") || "";
   if (!cookie.includes("HttpOnly")) throw new Error("page script must not be able to read it back");
   if (!cookie.includes("SameSite=Strict")) throw new Error("SameSite=Strict is what closes cross-site POSTs");
 });
 await check("a wrong token in the URL sets no cookie", async () => {
-  const r = await fetch(`http://127.0.0.1:${port}/next?t=${"z".repeat(64)}`, { redirect: "manual" });
+  const r = await fetch(`http://127.0.0.1:${port}/?t=${"z".repeat(64)}`, { redirect: "manual" });
   if (r.headers.get("set-cookie")) throw new Error("a guess must not be handed a session");
 });
 

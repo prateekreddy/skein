@@ -154,7 +154,7 @@ const cpuGauge = () => page.locator("#gauges .gauge").first().innerText();
 const rowText = name => page.locator(`#fleetlist .frow[data-row="${name}"]`).innerText();
 const jobsText = () => page.locator("#fleetlist .fjobs").innerText();
 
-await page.goto(`${base}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`${base}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 await until(async () => (await page.locator("#railbody").innerText()).includes("alpha"));
 
 console.log("\nthe rail's CPU gauge");

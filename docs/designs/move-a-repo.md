@@ -75,17 +75,17 @@ repo from a file**, choose it, type the passphrase. The same steps follow.
 The source asks the target for room, both switches and whether it already has a repo with this id
 or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
 source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
-(`src/jobs.rs:1971` is what stops one), and the containers.
+(`src/jobs.rs:2003` is what stops one), and the containers.
 
 ### 2. Stop the repo here: archive it, and mark where it is going
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:540`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:542`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:575`).
+(`src/repos/list.rs:577`).
 
-A move adds one field beside the flag (`src/repos/record.rs:129`): where the repo went and when,
+A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
 the target confirms, it reads "moved to mac-studio", and **Unarchive** gives way to **Bring it back
 here**. That replaces the per-repo "moved-out" mark the pool design proposed
@@ -191,7 +191,13 @@ As built (SKEIN-1749): until the link exists, the target is never asked, so **Br
 (`skein bring-back <id>`) is always the confirm-in-words case and takes the repo's name given
 again. **Delete the copy here** (`skein delete-copy <id>`) lists each path with its size and takes
 the name given again; its boxes go first as a box's Delete does, the row last. The repo page's two
-buttons are not built yet.
+buttons are built (SKEIN-1774): each opens a dialog on the page that says its cost (the warning
+above, or each path with its size), keeps the copy as it is unless the name is typed, and shows the
+command that does the same. `POST /api/repos/<id>/bring-back` and `…/delete-copy` call the same
+functions as the commands. The page's Move rows carry the two codes too: on the machine a repo left,
+a field for the import's code that answers the code to carry back (`…/record-arrival`); on the
+machine it reached, the code to give and a field for the answer (`…/finish-arrival`). The rail
+still says "archived" for a moved repo (SKEIN-1778).
 
 ### Moving the current boxes and repos to this version
 
@@ -244,7 +250,7 @@ files every current repo already has.
 4. Check on the target: hashes, `git fsck`, branch heads; then the confirm back to the source.
    Built (SKEIN-1748), with the confirmation carried as two codes.
 5. The source's after state: "moved to", **Bring it back here** with its two checks, **Delete the
-   copy here**. Built on the command line (SKEIN-1749); the page's buttons and asking the target
-   wait for the dialog and the link.
+   copy here**. Built on the command line (SKEIN-1749) and on the repo page (SKEIN-1774); asking
+   the target waits for the link.
 6. The dialog (screen 13), the preflight, the progress, and the file route with its seal.
 7. Identity and tracker on arrival, asked on the repo's page. Built (SKEIN-1751).

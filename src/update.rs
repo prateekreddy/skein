@@ -188,7 +188,7 @@ fn stamp_of(version: &str) -> String {
 /// What holds the cockpit's port, as facts for the page to put into words (SKEIN-1029).
 ///
 /// Facts rather than a sentence because every sentence the restart puts in front of a person is in
-/// one object in the page (`RESTART_WORDS`), for the owner to read as a whole.
+/// one object in the page (`UPD_WORDS`, cockpit/src/update.mjs), for the owner to read as a whole.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PortHolder {
     /// The cockpit's port inside the sandbox.

@@ -158,7 +158,6 @@ mod tests {
                 store: "/s".into(),
                 plane_project: String::new(),
                 sync_connection: String::new(),
-                review_queue: true,
                 ..Default::default()
             },
             Repo {
@@ -167,7 +166,6 @@ mod tests {
                 store: "/s".into(),
                 plane_project: String::new(),
                 sync_connection: String::new(),
-                review_queue: true,
                 ..Default::default()
             },
         ];

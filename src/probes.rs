@@ -1298,7 +1298,6 @@ mod tests {
     /// been enabled — it would have, on the first one.
     #[test]
     fn a_box_retries_the_plugins_it_failed_to_install() {
-        use std::os::unix::fs::PermissionsExt;
         let block: String = BOOTSTRAP_SH
             .lines()
             .skip_while(|l| !l.starts_with("marker="))
@@ -1335,25 +1334,43 @@ mod tests {
         .unwrap();
 
         // A `claude` whose installs either work or silently do not — which is the whole question
-        // here, since the real one fails exactly that quietly.
-        let fake_claude = |installs: bool| {
-            let script = format!(
-                "#!/bin/sh\necho \"claude $* (installs: {installs})\" >> {trace}\n\
-                 case \"$1 $2\" in\n\
-                 'plugin list') cat {listed} 2>/dev/null || true ;;\n\
-                 'plugin install') {act} ;;\n\
-                 *) : ;;\nesac\nexit 0\n",
-                trace = trace.display(),
-                listed = root.join("listed").display(),
-                act = if installs {
-                    format!("echo \"$3\" >> {}", root.join("listed").display())
-                } else {
-                    ":".to_string()
-                },
-            );
-            std::fs::write(bin.join("claude"), script).unwrap();
-            std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
+        // here, since the real one fails exactly that quietly. Which of the two is a file it reads,
+        // `installs`, and the script itself is written once, by a child process (SKEIN-1783). It
+        // used to be rewritten here before each leg, and an exec of a file this process has just
+        // written fails "Text file busy" while a sibling test's fork still holds the write
+        // descriptor: in a full `cargo test --lib`, the install leg then installed nothing.
+        // Holding `bin/claude` open for write across that leg gives exactly the recorded failure.
+        let installs = root.join("installs");
+        let script = format!(
+            "#!/bin/sh\nif [ -e {installs} ]; then works=true; else works=false; fi\n\
+             echo \"claude $* (installs: $works)\" >> {trace}\n\
+             case \"$1 $2\" in\n\
+             'plugin list') cat {listed} 2>/dev/null || true ;;\n\
+             'plugin install') if $works; then echo \"$3\" >> {listed}; fi ;;\n\
+             *) : ;;\nesac\nexit 0\n",
+            installs = installs.display(),
+            trace = trace.display(),
+            listed = root.join("listed").display(),
+        );
+        let mut writer = box_shell(root)
+            .arg("-c")
+            .arg(r#"cat > "$1" && chmod 755 "$1""#)
+            .arg("sh")
+            .arg(bin.join("claude"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("a shell to write the fake claude");
+        std::io::Write::write_all(&mut writer.stdin.take().unwrap(), script.as_bytes()).unwrap();
+        assert!(
+            writer.wait().unwrap().success(),
+            "the fake claude was not written"
+        );
+        let fake_claude = |works: bool| {
+            if works {
+                std::fs::write(&installs, "").unwrap();
+            } else {
+                let _ = std::fs::remove_file(&installs);
+            }
         };
         let marker = home.join(".claude/.skein-plugins-materialized");
         // Each run's trace on its own, so a failure shows the leg that failed and not the ones

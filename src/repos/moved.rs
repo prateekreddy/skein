@@ -280,8 +280,8 @@ pub fn copy_left_behind(id: &str, boxes: &[String]) -> Result<Vec<(PathBuf, u64)
         .collect())
 }
 
-/// A size as the deletion's list says it.
-fn sized(bytes: u64) -> String {
+/// A size as the deletion's list says it, here and on the repo page.
+pub fn sized(bytes: u64) -> String {
     match bytes {
         b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),

@@ -92,8 +92,7 @@ pub(super) fn runtime_of(_rel: &str) -> &'static str {
 /// **This is evidence that a refusal is out of date**, and that is the only thing it is for. A
 /// remembered refusal (`crate::ai::auth_refusal`) is a fact about the credential that was there at
 /// one moment; a credential written after that moment is a different credential, and nothing the
-/// model said about the old one applies to it. See `crate::ai`'s refusal memory for the rule and
-/// `prq::what_github_said` for where this project first wrote it down.
+/// model said about the old one applies to it. See `crate::ai`'s refusal memory for the rule.
 ///
 /// **Both HOMEs, newest wins**, because `crate::ai::tried` chooses between exactly these two: the
 /// fleet's own `fleet-home` when it holds a refreshable login, and the ambient `$HOME` when it does

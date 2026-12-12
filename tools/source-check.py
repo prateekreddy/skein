@@ -96,6 +96,11 @@ SPELLINGS = {
     # count silently fell from two to one, and the call it stopped counting was the one that still
     # runs `sbx`. A pattern that depends on formatting is a law that a reformat can repeal.
     "sbx": [r'\(\s*"sbx"'],
+    # Not a Source of its own either, and tracked for the same reason as `sbx`: `ssh` is how the
+    # warden carries one machine's port to another's (SKEIN-1752), a road for an `http` reach rather
+    # than a reach, and it uses the host's own keys. Its spelling is the literal program, which
+    # `warden/src/tunnel.rs` keeps for this pattern's sake.
+    "ssh": [r'Command::new\("ssh"\)'],
 }
 
 

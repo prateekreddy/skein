@@ -1,4 +1,4 @@
-// A box's question, answered in the Inbox at /next, from the real server reading a real queue
+// A box's question, answered in the Inbox, from the real server reading a real queue
 // (SKEIN-1061, moved to /next by SKEIN-1634).
 //
 // Every word on the item is the box's own: it wrote the file, in a drop-box bound read-write into
@@ -12,12 +12,9 @@
 // owner answers in their own words instead (SKEIN-1466). And two the owner answered earlier, one a
 // day ago and one three days ago.
 //
-// **What is still checked on the current cockpit, because /next has no counterpart**, all of it
-// before anything is answered: the `/#askq` link opening the questions panel (/next has no panel;
-// the Inbox is a page of its own), the answered questions under one closed "Answered" row that a
-// redraw keeps open once opened, a question answered three days ago left off it while one a day
-// old is on it (/next lists only today's decisions, so neither is shown there), and the card's line
-// saying whose words these are. Everything from the Decisions strip on is /next's.
+// The old page's half of this suite went with that page (SKEIN-1734): the `/#askq` link opening its
+// questions panel, the answered questions under one closed row, and the card's line saying whose
+// words these are. The Inbox lists only today's decisions, so neither earlier answer is shown.
 //
 //   node tests/ui/asks.mjs
 import { chromium } from "playwright";
@@ -90,7 +87,6 @@ const until = async (f, ms = 8000) => {
   for (let t = 0; t < ms; t += 200) { if (await f()) return true; await page.waitForTimeout(200); }
   return !!(await f());
 };
-const card = text => page.locator("#askq .msg", { hasText: text }).first();
 // The text of the first match, or null when there is none — so a check reads a missing element as a
 // wrong answer rather than waiting out Playwright's timeout and failing the whole suite.
 const textOf = async loc => (await loc.count()) ? (await loc.first().textContent()).trim() : null;
@@ -114,48 +110,8 @@ const open = async text => {
 const gone = text => until(async () => (await rowOf(text).count()) === 0);
 
 try {
-  // ── the current cockpit: what /next has no counterpart for ─────────────────────────────────
-  // By the link `/v2` opens for a question row: the hash names the panel (SKEIN-1375).
-  await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}#askq`, { waitUntil: "domcontentloaded" });
-  // **What would make this fail:** the hash router not run at boot, or `#askq` naming no panel.
-  check("a link to /#askq opens the questions panel, and leaves the address clean",
-    { open: await until(() => page.evaluate(() => document.getElementById("askq").classList.contains("open"))),
-      hash: await page.evaluate(() => location.hash) },
-    { open: true, hash: "" });
-
-  // Answered questions are kept out of the way (SKEIN-1466).
-  const done = page.locator("#askq details.aq-done");
-  // **What would make this fail:** the decided questions drawn in the list as before rather than
-  // under a `<details>`, or that `<details>` drawn `open` for a viewer who never opened it.
-  check("answered questions sit under one closed row, their answers out of sight", {
-    row: await until(async () => (await done.count()) === 1) && (await textOf(done.locator("summary"))),
-    open: (await done.count()) ? await done.evaluate(d => d.open) : null,
-    seen: await card("debug logging").isVisible(),
-  }, { row: "Answered · 1", open: false, seen: false });
-  // **What would make this fail:** `ASKQ_DECIDED_SHOWN_MS` longer than three days, or the filter on
-  // the decision time dropped from `askqListHtml`.
-  check("a question answered three days ago is not shown at all, though its record stays",
-    { cards: await page.locator("#askq .msg", { hasText: "cache directory" }).count(),
-      record: fs.existsSync(path.join(fx.home, "asks", BOX, "q-00000006.json")) },
-    { cards: 0, record: true });
-  // **What would make this fail:** `ASKQ_DECIDED_SHOWN_MS` under a day, so the recent answer goes
-  // too; or the summary not opening its `<details>`.
-  if (await done.count()) await done.locator("summary").click();
-  check("opening the row shows the question answered a day ago, with the answer given", {
-    seen: await until(() => card("debug logging").isVisible()),
-    said: (await textOf(card("debug logging").locator(".sq-row")))?.replace(/ · .*$/, ""),
-  }, { seen: true, said: 'answered: "Yes, off for good"' });
-  // **What would make this fail:** the `toggle` listener not saving the state, or `askqListHtml`
-  // not reading it back — the redraw replaces the `<details>`, and a fresh one is closed.
-  await page.evaluate(() => loadAskq());
-  check("the row stays open across a redraw of the panel, once this viewer opened it",
-    await page.evaluate(() => document.querySelector("#askq details.aq-done")?.open ?? null), true);
-  await until(async () => (await card("fixtures table").locator(".sq-meta").count()) > 0);
-  check("the card says whose words these are", (await card("fixtures table").locator(".sq-meta").first().textContent()).trim(),
-    "question · asked by web-main — its own words, unverified · 2026-09-24 10:12");
-
-  // ── the Inbox at /next ─────────────────────────────────────────────────────────────────────
-  await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  // ── the Inbox ───────────────────────────────────────────────────────────────────────────────
+  await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   // This fixture has no boxes, so first run opens its walk over the Inbox once the boxes are read
   // (`frAfterBoxes`); wait for that, then open the Inbox as a person would.
   await page.waitForFunction(() => FR.opened, null, { timeout: 15000 });
@@ -250,7 +206,7 @@ try {
     ]);
 
   sayBlips();
-  check("neither page raised an error", errors, []);
+  check("the page raised no error", errors, []);
 } catch (e) {
   check("the suite could run at all", String((e && e.message) || e), "it ran");
 }

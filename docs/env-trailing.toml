@@ -304,15 +304,6 @@ vars = ["SKEIN_HOME"]
 [leaks."src/probes::no_probe_files_a_signal_under_the_sandboxs_name"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/prq/refresh::a_module_note_is_not_called_fresh_because_the_mirror_never_heard_about_the_change"]
-vars = ["SKEIN_HOME"]
-
-[leaks."src/prq/refresh::a_repo_that_was_never_asked_says_so_instead_of_disappearing"]
-vars = ["SKEIN_HOME"]
-
-[leaks."src/prq/write::the_head_a_post_falls_back_to_is_the_one_this_machine_remembers"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/registry::a_registry_says_which_variable_named_it_or_that_nothing_did"]
 vars = ["SKEIN_REGISTRY", "SKEIN_SHARED"]
 

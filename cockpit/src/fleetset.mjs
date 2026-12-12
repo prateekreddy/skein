@@ -263,21 +263,95 @@ export function fleetPairRefused(status, text) {
   return `Not paired: ${raw || `the server answered ${status}`}`;
 }
 
-// What Forget on a paired machine's line says before it acts, and after (SKEIN-1767). The cost
+// What Forget on a paired machine's line says before it acts (SKEIN-1767, SKEIN-1777). The cost
 // first: this machine's record and pair secret for it go, and working together again is a new
-// pairing at both machines. Then the other side's half, plainly: nothing is sent to it, so it
-// still lists this machine until this one is forgotten there too (`machine::pair::forget` says why
-// nothing is sent).
+// pairing at both machines. Then the other side's half: it is told when it can be reached, and
+// forgets this one too; when it cannot, the pairing goes here all the same.
 export function fleetForgetLines(peer) {
   const p = peer || {};
   const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
   return {
     ask: `Forget ${name}?`,
     cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new code, at both machines.`,
-    other: `${name} is not told: it still lists this machine until you forget this one in its own Fleet page.`,
+    other: `${name} is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.`,
     go: `Forget ${name}`,
-    done: `Forgot ${name}. It still lists this machine until you forget this one there.`,
   };
+}
+
+// What is said once `DELETE /api/machine/peers/:fleet_id` forgot a machine, from its answer's
+// `told` (`machine::pair::Told`: `{ told, why }`): whether the other machine was told, and when it
+// was not, what happens to its record of this one.
+export function fleetForgetDone(peer, answer) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
+  const t = (answer && answer.told) || {};
+  const why = typeof t.why === "string" && t.why ? t.why.trim().replace(/\.$/, "") : "";
+  switch (t.told) {
+    case "yes": return `Forgot ${name}, and told it: it no longer lists this machine.`;
+    case "already": return `Forgot ${name}. It had already forgotten this machine.`;
+    case "no_address": return `Forgot ${name}. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.`;
+    default: return `Forgot ${name}, but it could not be told${why ? ` (${why})` : ""}. It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.`;
+  }
+}
+
+// The peers answer, `GET /api/machine/peers`: `{ peers, forgotten_by, fresh_for, protocol }`.
+// Anything else reads as no peers and no notes.
+export function fleetPeersOf(answer) {
+  const a = answer && typeof answer === "object" && !Array.isArray(answer) ? answer : {};
+  return {
+    peers: Array.isArray(a.peers) ? a.peers : [],
+    forgottenBy: Array.isArray(a.forgotten_by) ? a.forgotten_by : [],
+    freshFor: Number.isFinite(a.fresh_for) ? a.fresh_for : 30,
+    protocol: Number.isFinite(a.protocol) ? a.protocol : null,
+  };
+}
+
+// How long ago, in the words the row uses: "12 s", "3 min", "2 h".
+function fleetAgo(secs) {
+  if (secs < 60) return `${secs} s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)} min`;
+  return `${Math.floor(secs / 3600)} h`;
+}
+
+// A paired machine's status with its age (SKEIN-1741), from its row's `heard` (`machine::look::Heard`
+// with `ago` worked out by the server): `{ line, why, fresh }`. Seen within `freshFor` seconds, its
+// status: architecture, cores and those free, and its switches. Heard from before but not since,
+// "not heard from since" the time it last was, never "dead": skein cannot tell a sleeping machine
+// from a lost one. A machine on another protocol is said to run a different skein, and its status
+// is not drawn. `why` is why the last look did not reach it, when one did not.
+export function fleetPeerHeard(peer, fmtTime, freshFor = 30, protocol = null) {
+  const p = peer || {};
+  const h = p.heard || {};
+  const s = h.status || null;
+  const name = typeof p.name === "string" && p.name ? p.name : "It";
+  const why = typeof h.missed === "string" ? h.missed : "";
+  const known = typeof p.address === "string" && p.address;
+  if (!Number.isFinite(h.at) || !s) {
+    return {
+      line: known ? "Not heard from yet." : "Not heard from yet: this machine does not know where it is reached, so it is heard from when it asks this one.",
+      why, fresh: false,
+    };
+  }
+  const ago = Number.isFinite(h.ago) ? h.ago : Infinity;
+  if (ago > freshFor || why) {
+    return { line: `Not heard from since ${fmtTime ? fmtTime(h.at) : "its last answer"}.`, why, fresh: false };
+  }
+  if (protocol != null && s.protocol !== protocol) {
+    return { line: `Seen ${fleetAgo(ago)} ago. ${name} runs a different skein from this one, so nothing more is shown of it until both run the same.`, why: "", fresh: true };
+  }
+  const free = Number.isFinite(s.cores_free) ? `, ${s.cores_free} free` : ", free cores not known";
+  const parts = [`Seen ${fleetAgo(ago)} ago`, s.arch || "architecture not said", `${s.cores} cores${free}`,
+    s.takes_jobs ? "takes jobs" : "takes no jobs"];
+  if (s.holds_repos === false) parts.push("holds no repos");
+  return { line: parts.join(" · ") + ".", why: "", fresh: true };
+}
+
+// A machine that forgot this one (SKEIN-1777, `machine::pair::ForgottenBy`), in place of its row.
+export function fleetForgottenByLine(note, fmtDay, fmtTime) {
+  const n = note || {};
+  const name = typeof n.name === "string" && n.name ? n.name : "A machine";
+  const when = Number.isFinite(n.at) && fmtDay && fmtTime ? ` on ${fmtDay(n.at)} at ${fmtTime(n.at)}` : "";
+  return `${name} forgot this machine${when}, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.`;
 }
 
 // What a refused forget says, from the status and body `DELETE /api/machine/peers/:fleet_id`
@@ -289,4 +363,71 @@ export function fleetForgetRefused(status, text) {
     if (v && typeof v.error === "string" && v.error) return `Not forgotten: ${v.error}`;
   } catch { /* said as it came */ }
   return `Not forgotten: ${raw || `the server answered ${status}`}`;
+}
+
+// ---------- A machine reached through SSH (SKEIN-1752) ----------
+//
+// The tunnel's line for the person, from a `tunnel` object a route answered with
+// (`machine::tunnel::prompt_json`: `command`, `why`, `if_declined`, `warden_said`), or null when
+// there is none. The command is shown exactly as it came, so what the person copies and what the
+// warden would have run cannot drift.
+export function fleetTunnelPrompt(t) {
+  if (!t || typeof t.command !== "string" || !t.command) return null;
+  const str = v => (typeof v === "string" ? v : "");
+  return {
+    command: t.command,
+    why: str(t.why),
+    ifDeclined: str(t.if_declined),
+    wardenSaid: str(t.warden_said),
+  };
+}
+
+// The tunnel a join asked for first, from the status and body `POST /api/machine/pair/join`
+// answered: a 409 carrying `tunnel` means the other machine is reached through SSH and its tunnel
+// is not open, and the page shows the line and waits for it. Anything else is not that, and null.
+export function fleetJoinTunnel(status, text) {
+  if (status !== 409) return null;
+  try {
+    const v = JSON.parse(String(text == null ? "" : text));
+    return fleetTunnelPrompt(v && v.tunnel);
+  } catch { return null; }
+}
+
+// What the page says while it waits for a tunnel it asked the person to open, from
+// `POST /api/machine/tunnel/up` (`{ up, said }`): `done` once it answers.
+export function fleetTunnelWaiting(res) {
+  const r = res || {};
+  if (r.up === true) return { done: true, said: "The tunnel is up. Pairing…" };
+  return { done: false, said: "Waiting for the tunnel: run the line above in a terminal on this Mac and leave it running. This page notices when it is up." };
+}
+
+// One SSH peer's tunnel line, from a row of `GET /api/machine/tunnels`
+// (`{ fleet_id, name, address, up, said, tunnel }`): what it says, its tone, and the prompt to
+// offer when it is down.
+export function fleetTunnelRow(row) {
+  const r = row || {};
+  const name = typeof r.name === "string" && r.name ? r.name : "a machine";
+  const through = typeof r.address === "string" && r.address ? ` (${r.address})` : "";
+  if (r.up === true) return { text: `${name}: the SSH tunnel${through} is up.`, tone: "ok", prompt: null };
+  return {
+    text: `${name}: the SSH tunnel${through} is not up, so this machine cannot reach ${name}. Open it with the warden, or run the line below in a terminal on this Mac.`,
+    tone: "bad",
+    prompt: fleetTunnelPrompt(r.tunnel),
+  };
+}
+
+// What `POST /api/machine/tunnels/:fleet_id` answered, as the page says it: up, a line for the
+// person (the warden could not or would not), or the server's sentence.
+export function fleetTunnelOpened(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  let v = null;
+  try { v = JSON.parse(raw); } catch { /* said as it came */ }
+  if (status === 200 && v && v.up === true) return { said: "The tunnel is up.", tone: "ok", prompt: null };
+  if (status === 200 && v && v.tunnel) {
+    const prompt = fleetTunnelPrompt(v.tunnel);
+    const warden = prompt && prompt.wardenSaid ? ` The warden said: ${prompt.wardenSaid}` : "";
+    return { said: `The warden did not open it, so it is yours to run.${warden}`, tone: "bad", prompt };
+  }
+  const why = v && typeof v.error === "string" && v.error ? v.error : (raw || `the server answered ${status}`);
+  return { said: `Not opened: ${why}`, tone: "bad", prompt: null };
 }

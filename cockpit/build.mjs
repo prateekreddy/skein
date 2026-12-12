@@ -11,21 +11,19 @@
 // checks rather than assumes; a module that grew a dependency fails the build instead of producing a
 // bundle whose behaviour differs from the modules the tests import.
 //
-// **It also assembles the page, `src/web/index.html`, from `src/web/app/`** — the same arrangement
-// for the same reason. The page was one 12,213-line file, over the ~3,000-line ceiling SKEIN-524
-// sets, and it is still one classic script when it reaches the browser: `src/web/app/shell.html` is
-// the page with each `<!-- include NAME -->` line standing where the file NAME's bytes go, and that
-// shell IS the manifest — the order the parts run in is the order it names them, with nothing
-// else to keep in step. The assembly is plain text substitution and nothing more, so the page the
-// browser receives is byte for byte the page the parts spell, and every gate that reads
-// `src/web/index.html` reads what is served (SKEIN-1104).
+// **It also assembles the page, `src/web/next.html`, from `src/web/next/`** — the same arrangement
+// for the same reason. The old page was one 12,213-line file, over the ~3,000-line ceiling
+// SKEIN-524 sets, before it was split this way; the page is still one classic script when it reaches
+// the browser: `src/web/next/shell.html` is the page with each `<!-- include NAME -->` line standing
+// where the file NAME's bytes go, and that shell IS the manifest — the order the parts run in is
+// the order it names them, with nothing else to keep in step. The assembly is plain text
+// substitution and nothing more, so the page the browser receives is byte for byte the page the
+// parts spell, and every gate that reads `src/web/next.html` reads what is served (SKEIN-1104).
 //
 // Both outputs are committed, because the binary embeds them (`src/cockpit.rs`) and `cargo build`
-// does not run node. So edit `src/web/app/`, never `src/web/index.html`, then run this.
+// does not run node. So edit `src/web/next/`, never `src/web/next.html`, then run this.
 //
-// The new cockpit at `/next` is built the same way from `src/web/next/` into `src/web/next.html`.
-//
-//   node cockpit/build.mjs           rewrite the bundle and both pages
+//   node cockpit/build.mjs           rewrite the bundle and the page
 //   node cockpit/build.mjs --check   fail if any committed output is not what its sources build
 //
 // Either way it first refuses a page whose scripts declare one top-level name twice — two parts, or
@@ -40,12 +38,8 @@ import { clashes } from "./names.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const src = join(here, "src");
 const bundle = join(here, "..", "src", "web", "vendor", "cockpit.js");
-const app = join(here, "..", "src", "web", "app");
-const pageOut = join(here, "..", "src", "web", "index.html");
-// The new cockpit (SKEIN-1587), served at `/next` beside the page above until the swap. Its own
-// folder and its own shell, under the same rule: every file in `src/web/next/` is included by its
-// shell exactly once. The two pages share nothing but the bundle, so neither folder's rule can be
-// satisfied by a file in the other.
+// The cockpit (SKEIN-1587), served at `/`: every file in `src/web/next/` is included by its shell
+// exactly once.
 const next = join(here, "..", "src", "web", "next");
 const nextOut = join(here, "..", "src", "web", "next.html");
 
@@ -84,11 +78,11 @@ export function build() {
 
 // A page: `<dir>/shell.html` with every include line replaced by the named part, verbatim.
 //
-// Every file in the page's folder (`src/web/app/` for `/`, `src/web/next/` for `/next`) must be named by the shell exactly once, and every part must end in a
-// newline. A part nothing includes is code that is not served while it reads as if it were; a part
+// Every file in the page's folder (`src/web/next/`) must be named by the shell exactly once, and
+// every part must end in a newline. A part nothing includes is code that is not served while it reads as if it were; a part
 // included twice runs twice; and a part without its final newline would glue its last line to the
 // shell's next one. Each of those is refused rather than built.
-export function buildPage(dir = app) {
+export function buildPage(dir = next) {
   const where = `src/web/${basename(dir)}`;
   const shell = readFileSync(join(dir, "shell.html"), "utf8");
   const parts = readdirSync(dir).filter(f => f !== "shell.html").sort();
@@ -122,7 +116,7 @@ export function buildPage(dir = app) {
 // path from the repository root: the bundle's modules as `cockpit/src` spells them, then the page's
 // `.js` parts in the order its shell includes them. They share one global scope, which is what
 // `clashes` in names.mjs is about.
-export function pageScripts(dir = app) {
+export function pageScripts(dir = next) {
   const where = `src/web/${basename(dir)}`;
   const modules = readdirSync(src)
     .filter(f => f.endsWith(".mjs"))
@@ -143,7 +137,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();
 function main() {
   // Before anything is written or compared: a page whose parts declare one name twice builds into a
   // page that is wrong in a way no other check here can see (SKEIN-1757, cockpit/names.mjs).
-  const problems = [app, next].flatMap(dir => clashes(pageScripts(dir)));
+  const problems = clashes(pageScripts(next));
   if (problems.length) {
     console.error(
       `${problems.length} top-level name clash(es) between the scripts of one page. The bundle and ` +
@@ -154,12 +148,6 @@ function main() {
   }
   const outputs = [
     [bundle, build(), "cockpit/src has changed and src/web/vendor/cockpit.js has not"],
-    [
-      pageOut,
-      buildPage(),
-      "src/web/index.html is not what src/web/app/ builds — a part was edited without a rebuild, or\n" +
-        "the page was edited by hand. Edit src/web/app/, never src/web/index.html",
-    ],
     [
       nextOut,
       buildPage(next),
@@ -181,8 +169,7 @@ function main() {
     }
     if (stale) process.exit(1);
     console.log(
-      "the cockpit bundle is what cockpit/src builds, and each page is what its folder builds " +
-        "(src/web/app, src/web/next)"
+      "the cockpit bundle is what cockpit/src builds, and the page is what src/web/next builds"
     );
   } else {
     for (const [path, built] of outputs) {

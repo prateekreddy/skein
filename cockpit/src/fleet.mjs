@@ -16,7 +16,7 @@
 //
 // Leaf functions only (cockpit/build.mjs concatenates this file into the page's one script):
 // `groupOf` and `labelOf` are the caller's to pass. Every name here starts with `fleet` or `fl`,
-// because the bundle is one global scope and `jobs.mjs` already declares `cores` and `gb`.
+// because the bundle is one global scope (the old page's `jobs.mjs` declared `cores` and `gb`).
 
 const flNum = x => typeof x === "number" && Number.isFinite(x);
 

@@ -4,7 +4,7 @@
 // reader (`#mailbox`), a repo's Remove (`#rprmbox`) and the agent's sign-in (`#loginterm`). Each
 // says how it opens, how it draws and how it closes; this file does the rest, once, so a popup added
 // later gets it by being named in `DLG_LIST` rather than by its author remembering five things. The
-// current cockpit learned the same lesson (src/web/app/panels.js, "the dialog layer"): patched one
+// old page learned the same lesson (its panels.js, "the dialog layer"): patched one
 // popup at a time, each patch covered what its author was looking at.
 //
 // * **Watched, not called.** Each popup's own open and close end in the DOM changing — `#pal`'s

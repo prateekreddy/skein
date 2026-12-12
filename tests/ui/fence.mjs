@@ -1,15 +1,14 @@
 // A fleet that does not own its volume, in a real browser against a real doorway (SKEIN-1539).
 //
-// The banner names the owner on /next and on the current cockpit at `/` (both load
-// `/vendor/fence.js`; `/v2` is not walked, since it goes at the swap), and on /next the button asks
-// first, Cancel changes nothing, a page whose owner has gone stale is refused and shows the new one,
-// and a take-over brings the normal cockpit back with no manual restart.
+// The banner names the owner on the cockpit at `/` (it loads `/vendor/fence.js`), and its button
+// asks first, Cancel changes nothing, a page whose owner has gone stale is refused and shows the new
+// one, and a take-over brings the normal cockpit back with no manual restart.
 //
-// What fails it: the script tag gone from a page (the banner checks: taken out of /next's shell, the
-// five /next banner checks went red and the take-over checks after them, which start on /next, could
-// not run), the confirmation step skipped (the Cancel check), the route's owner comparison removed
-// (the stale check), or the doorway restart not happening (the "comes back" check). Only the first
-// was planted against /next.
+// What fails it: the script tag gone from the page (the banner checks: taken out of the shell, the
+// five banner checks went red and the take-over checks after them could not run), the confirmation
+// step skipped (the Cancel check), the route's owner comparison removed (the stale check), or the
+// doorway restart not happening (the "comes back" check). Only the first was planted, when the page
+// was served at /next beside the old one.
 //
 //   node tests/ui/fence.mjs
 import { chromium } from "playwright";
@@ -84,7 +83,8 @@ async function suite() {
     return page;
   };
 
-  for (const where of ["/next", "/"]) {
+  {
+    const where = "/";
     const page = await open(where);
     value(`${where} shows the banner`, await visible(page, "#fence-take"), true);
     const said = await text(page, "#fence-owner");
@@ -103,7 +103,7 @@ async function suite() {
   const beat = path.join(home, "fleet-owner.seen");
   fs.writeFileSync(beat, JSON.stringify({ fleet_id: "fleet-old", epoch: 1, at: Math.floor(Date.now() / 1000) - 2 }));
   {
-    const page = await open("/next");
+    const page = await open("/");
     const said = await text(page, "#fence-heard");
     value("a beat two seconds old reads as running now", said.includes("seconds ago, so it is running now"), true);
     await page.locator("#fence-take").click();
@@ -114,7 +114,7 @@ async function suite() {
   }
   fs.rmSync(beat);
 
-  const page = await open("/next");
+  const page = await open("/");
   await page.locator("#fence-take").click();
   value("the button asks first", await visible(page, "#fence-confirm"), true);
   value("and Cancel has the focus", await page.evaluate(() => document.activeElement?.id), "fence-cancel");

@@ -1,6 +1,6 @@
 // ---------- Settings → Update: skein's own build, and the versions boxes start on (SKEIN-1724) ----------
 //
-// The current cockpit's Update pane (src/web/app/boot.js), moved: the same routes, the same
+// The old page's Update pane (its boot.js), moved: the same routes, the same
 // polling, and what it decides is cockpit/src/update.mjs. What changed is that a confirmation is a
 // line drawn in the row it is about, with its two buttons, never `confirm()`, and that a result is
 // said in the pane rather than in a toast.

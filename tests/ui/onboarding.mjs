@@ -311,7 +311,7 @@ const sent = [];
 page.on("request", r => sent.push(`${r.method()} ${new URL(r.url()).pathname}`));
 
 console.log("\nfirst run");
-await page.goto(`http://127.0.0.1:${port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+await page.goto(`http://127.0.0.1:${port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 
 // The walk's own steps — naming the machine, signing in, the identity, the App, and its repo and box
 // steps — are `next-firstrun.mjs`'s, against a fixture whose volume is already owned. What is held

@@ -82,7 +82,7 @@ whatever the developer happened to be logged in as. The first CI run of the brow
 token and all three failed with an empty queue, 82 checks between them (SKEIN-621). A suite that
 wants the no-credential case asks for it: `GH_TOKEN: ""` in its own `env`.
 
-Run a suite on its own before shipping anything that touches `src/web/index.html`.
+Run a suite on its own before shipping anything that touches `src/web/next.html`.
 
 ## Where the fixtures go, and who cleans them up
 
@@ -246,18 +246,6 @@ a page. It pins the case that lost tabs for good: a reload landing while `sbx ls
 empty first snapshot, read it as "those boxes are gone", and then persisted an empty list over the
 saved one. An empty snapshot is not evidence; a populated one is.
 
-## `resources.mjs` — a box's own cpu, memory and disk on hover
-
-```sh
-node tests/ui/resources.mjs       # no setup, no chromium, runs inside a box
-```
-
-The card has two halves with very different costs, which is the whole design: disk rides on
-`/api/boxes` and is free, while cpu and memory need an `sbx exec` and a half-second cgroup sample.
-So the card must be useful *before* the sandbox answers. This pins that it is never empty, that
-concurrent hovers share one cached request rather than firing one each, and that disk colours itself
-against the box's allowance.
-
 ## `substrate.mjs` — what an approval actually sends, and how often it nags
 
 ```sh
@@ -266,64 +254,6 @@ node tests/ui/substrate.mjs       # no setup, no chromium, runs inside a box
 
 Approving a package installs it under every box in the fleet, so the decision the cockpit sends has
 to be the one its owner made: Approve records it, Approve once installs it now without recording,
-and a denial records nothing. Those are /next's Inbox answers (`inboxAnswers`, imported from
-`cockpit/src/inbox.mjs`). It also pins the current cockpit's announcing, which /next has no
-counterpart for, because a request sits pending until a person answers it — precisely the shape
-that produced the endless re-announcing fixed once already. Announced once, then quiet, however
-long it waits.
+and a denial records nothing. Those are the Inbox's answers (`inboxAnswers`, imported from
+`cockpit/src/inbox.mjs`).
 
-## `overlays.mjs` — an overlay that is not styled is not an overlay
-
-```sh
-node tests/ui/overlays.mjs        # no setup, no chromium, runs inside a box
-```
-
-This exists because one wasn't. The Repo write access panel shipped with markup, a button, a
-poller, a badge, decision handlers and sixteen passing tests — and no CSS. It was missing from the
-two rules that make an overlay an overlay, so it rendered as a static div in normal flow, below the
-fold, and clicking its button added `.open` to something nothing styled. A complete UI that could
-not be reached, found by a person opening the page rather than by any test here.
-
-Nothing caught it because every other suite lifts functions out of the page and runs them against a
-stubbed DOM — the right way to test decision logic, and structurally blind to whether the thing
-those decisions render into is visible at all. This checks the invariant textually instead: an
-overlay is declared as `<div id=X aria-hidden="true">`, and the stylesheet must style both `#X` and
-`#X.open`. Deliberately weaker than "is in the shared rule", since `#pal` carries its own copy of
-the same declarations — requiring one particular rule would encode today's grouping rather than the
-property that matters.
-
-## `screenhalf.mjs` — does the board say when half the turn signal is missing
-
-```sh
-node tests/ui/screenhalf.mjs      # no setup, no chromium, runs inside a box
-```
-
-The badge exists because a missing screen half is invisible: the row falls back to hook edges and
-looks entirely normal. It has failed at that twice in the same way. `screen_health` gained
-`misfiled` in Rust and `SHALF` in the page was never told, so a refused observation rendered
-nothing — and nothing is exactly what a healthy screen renders.
-
-So the first check reads the states out of `src/signals.rs` rather than from a list kept here, since
-a list kept here is the thing that goes stale; and the rest pin that an unrecognised value names
-itself instead of disappearing. A badge that cannot say "I do not know this state" lies by omission,
-and it lies in the direction of confidence.
-
-## `voice.mjs` — what the mouth says, without a browser
-
-```sh
-node tests/ui/voice.mjs           # no setup, no chromium, runs inside a box
-```
-
-The smoke test above cannot run in a box (chromium's system libraries need a working `sudo`), so
-everything about the voice shipped unverified — and shipped wrong. `waiting`, a box that ended its
-turn and wants your next instruction, counted as "needs you" for the tab title and the needs-you
-navigation and was left out of both voice paths. The tab said *3 need you* while the mouth stayed
-shut, and "read what needs me" answered *nothing needs you* with boxes waiting on screen.
-
-The sentences are pure functions of a fleet snapshot, so this lifts them out of `index.html` by name
-and runs them directly — a test that works in the place the fix gets written. It asserts what is
-**said**, and when: the grace period before a standing debt is announced, that the same debt is not
-repeated, and that a changed one earns a new sentence.
-
-If you rename one of the lifted declarations the test fails loudly rather than silently testing
-nothing.

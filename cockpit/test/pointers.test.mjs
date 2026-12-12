@@ -18,8 +18,8 @@
 // place.
 //
 // Only what a person reads is checked: comments are skipped, since they are written for the next
-// programmer and are allowed to say how a pointer used to read. The old page (src/web/app, and the
-// built pages) is not read: it goes with the swap, and its pointers name its own panes.
+// programmer and are allowed to say how a pointer used to read. The built page is not read: it is
+// these parts.
 //
 // Fails on: writing "Settings → Repositories" or "Settings → GitHub & keys" back into
 // src/gitgate/mint.rs; writing "in Settings, under GitHub & keys" back into src/plugin/bin/skein-mcp;
@@ -71,9 +71,8 @@ function pages() {
   return found;
 }
 
-// Every file a person-facing string can come from, less the old page and the built pages (they
-// are these parts, or go with the swap).
-const SKIP = ["src/web/app/", "src/web/vendor/", "src/web/index.html", "src/web/v2.html", "src/web/next.html"];
+// Every file a person-facing string can come from, less the built files (they are these parts).
+const SKIP = ["src/web/vendor/", "src/web/next.html"];
 function sources() {
   const out = [];
   const walk = dir => {

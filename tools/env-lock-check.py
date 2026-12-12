@@ -176,11 +176,11 @@ DROPPED = re.compile(r"\blet\s+_\s*=\s*[^;]*?\b(?:env_lock\s*\(\s*\)|ENV_LOCK\s*
 # of its body without ever spelling `env_lock()`, so the two regexes above — which read one body —
 # cannot see it, and would report a locked test as unlocked.
 #
-# This tree has the shape twice and both are called `fresh_home`: `src/gitgate/testkit.rs:14` and
-# `src/prq/store.rs:240`, each returning `(EnvGuard, TempDir, EnvPins)` and each destructured by its
-# callers as `let (_lock, _home, _env) = fresh_home();`. It is the arrangement `src/prq/store.rs`'s
-# own doc comment insists on — the guard FIRST so it drops LAST, after `$SKEIN_HOME` has stopped
-# naming a directory that is about to be removed.
+# This tree has the shape in `fresh_home` (`src/gitgate/testkit.rs:14`), returning
+# `(EnvGuard, TempDir, EnvPins)` and destructured by its callers as
+# `let (_lock, _home, _env) = fresh_home();`. It is the arrangement its own doc comment insists on —
+# the guard FIRST so it drops LAST, after `$SKEIN_HOME` has stopped naming a directory that is
+# about to be removed.
 #
 # **The guard's tuple slot, not just a yes/no**, because `let (_, _home, _env) = fresh_home();` is
 # the `let _ = env_lock()` hazard one level of indirection away: one character, the whole lifetime

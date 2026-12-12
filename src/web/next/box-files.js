@@ -1,6 +1,6 @@
 // ---------- a box's Files: the whole box, from its own root (SKEIN-1593) ----------
 //
-// The current cockpit's Files pane (src/web/app/box.js), widened from the checkout to the box's
+// The old page's Files pane (its box.js), widened from the checkout to the box's
 // `/`. `/files?scope=box` lists inside the box's own namespace, so this can never show more than
 // the box itself can, and its root listing says where the box's checkout and HOME are; the pane
 // opens at the checkout, with both as shortcuts. A box that is not running cannot be read whole —

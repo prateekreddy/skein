@@ -5,7 +5,7 @@
 // cockpit's comment calls worse than no note: an empty rail and an empty Inbox, insisting there is
 // nothing here. That is what a teammate handed the bare `127.0.0.1:7878/next` lands on.
 //
-// Caught once, at `fetch`, as the old page does (src/web/app/board.js): a refusal is a property of
+// Caught once, at `fetch`, as the old page did (its board.js): a refusal is a property of
 // the page's credentials, not of whichever request noticed first, and every caller's own error
 // path stays as it was. A wall, not a notice: nothing behind it is real without the token.
 //

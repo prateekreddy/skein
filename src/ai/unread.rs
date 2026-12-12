@@ -127,7 +127,7 @@ impl Unread {
 /// That is right in a diagnostic and wrong in a queue row. Seen in the review pane: a row whose
 /// reading failed because `sbx` was absent carried ~300 characters of search path beside a pull
 /// request title — longer than the row it was attached to, and the page draws the same string
-/// twice per open row (`src/web/index.html:5511` and `:5895`).
+/// twice per open row (the old page's lines 5511 and 5895).
 ///
 /// So the row gets the sentence and [`Unread::detail`] keeps the dump.
 ///
@@ -375,7 +375,7 @@ mod tests {
     /// ```
     ///
     /// Longer than the pull request row it was attached to, and the page draws the same string
-    /// twice on an open row (`src/web/index.html:5511` for the gist, `:5895` for the body). **The
+    /// twice on an open row (the old page's line 5511 for the gist, 5895 for the body). **The
     /// diagnosis is not the defect** — it is genuinely the fact a reader cannot look up afterwards,
     /// because by the time they check they are checking their shell's PATH. Where it is put is the
     /// defect, so it moves to [`Unread::detail`] and `skein doctor` prints it

@@ -99,7 +99,7 @@ try {
   const waiting = job("api-main", 4096, ["touch", ran]);
   jobs.push(waiting);
   const pid = Number(fs.readFileSync(said, "utf8").trim());
-  await page.goto(`http://127.0.0.1:${door.port}/next?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`http://127.0.0.1:${door.port}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
   // This fixture has no repo, so first run opens its walk once the boxes are read (`frAfterBoxes`);
   // wait for that, then open the Fleet page as a person would.
   await page.waitForFunction(() => FR.opened, null, { timeout: 15000 });

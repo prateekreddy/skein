@@ -1,6 +1,6 @@
-//! What a request can ask for and what it is refused: the review queue as rows, a path
-//! that tries to climb out of `$SKEIN_HOME`, the token a printed cockpit URL carries, and a
-//! store outside the home refused over HTTP.
+//! What a request can ask for and what it is refused: a path that tries to climb out of
+//! `$SKEIN_HOME`, the token a printed cockpit URL carries, and a store outside the home refused
+//! over HTTP.
 
 use super::*;
 
@@ -17,15 +17,14 @@ use super::*;
 /// separator to the router, and `Path<String>` then percent-decodes it into `../../`. That is the
 /// step this exercises and a call to the library function cannot.
 ///
-/// Four routes, and they were not all wrong the same way. `archive` and `snooze` had no check of
-/// any kind where fifteen sibling `/api/repos/:id` routes resolve the id through `load_repos()`.
-/// `tracking` and `mailbox` reach library functions that build a path out of a box name that no
-/// caller had validated. `POST /api/repos` minted a repo id straight into a directory name.
+/// Three routes, and they were not all wrong the same way. (The review queue's `archive` and
+/// `snooze` were two more until they went, SKEIN-1735.) `tracking` and `mailbox` reach library
+/// functions that build a path out of a box name that no caller had validated. `POST /api/repos` minted a repo id straight into a directory name.
 #[test]
 fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
     let home = token_home("traversal");
     // The marker sits one level above `$SKEIN_HOME`, which is exactly where `../../` from
-    // `<home>/review/<id>` and `<home>/boxes/<name>` lands.
+    // `<home>/boxes/<name>` lands.
     let marker = home
         .to_path_buf()
         .parent()
@@ -38,12 +37,6 @@ fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
     );
     let raw_climb = format!("../../{}", marker.file_name().unwrap().to_string_lossy());
 
-    // One registered repo, so the ordinary half of each pair has something real to act on.
-    std::fs::write(
-        home.to_path_buf().join("repos.json"),
-        br#"[{"id":"probe","source":"https://github.com/acme/thing.git","store":"/nonexistent","agent":"claude"}]"#,
-    )
-    .unwrap();
     // One configured work-tracking connection, so the ordinary tracking write below names one that
     // exists: a choice naming no configured connection is refused on its own (SKEIN-1134), and
     // without this the ordinary half would be refused for that instead of succeeding.
@@ -67,44 +60,6 @@ fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
     let _kid = Kid(child);
 
     let json = "Content-Type: application/json\r\n";
-
-    // ── the review archive and snooze ────────────────────────────────────────────────────────
-    let (_, ok) = http_post(
-        &addr,
-        "/api/repos/probe/review/7/archive",
-        json,
-        br#"{"on":true}"#,
-    );
-    assert!(
-        ok.contains("\"ok\":true"),
-        "a registered repo cannot be archived, so the refusal below proves nothing: {ok}"
-    );
-    assert!(
-        home.to_path_buf()
-            .join("review/probe/archived.json")
-            .exists(),
-        "the ordinary archive wrote nothing"
-    );
-    let (_, no) = http_post(
-        &addr,
-        &format!("/api/repos/{climb}/review/7/archive"),
-        json,
-        br#"{"on":true}"#,
-    );
-    assert!(
-        no.contains("no such repo"),
-        "a traversing repo id was not refused as an unknown repo: {no}"
-    );
-    let (_, no) = http_post(
-        &addr,
-        &format!("/api/repos/{climb}/review/7/snooze"),
-        json,
-        br#"{"head_sha":"abc"}"#,
-    );
-    assert!(
-        no.contains("no such repo"),
-        "a traversing repo id was not refused by snooze: {no}"
-    );
 
     // ── a box's tracking choice ──────────────────────────────────────────────────────────────
     let (st, _) = http_post(

@@ -14,8 +14,8 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
         .unwrap_or_default();
     // **Your GitHub identity, per repository** (SKEIN-1179): which credential skein reads each
     // managed repository with and which it posts, merges and labels with — the same answer
-    // `prq::token_for` gives the queue, the verdict and the tick, from the same resolver, so the
-    // page cannot describe a credential the calls do not use. Blocking because the last source is
+    // `gitgate::credential_for_repo` gives every call about the repository, so the page cannot
+    // describe a credential the calls do not use. Blocking because the last source is
     // the host's `gh` login, which is a subprocess the first time it is asked.
     let identity = tokio::task::spawn_blocking(|| {
         let repos: Vec<serde_json::Value> = skein::repos::load_repos()
@@ -25,15 +25,15 @@ pub(super) async fn api_git_grants() -> Json<serde_json::Value> {
                 Some(serde_json::json!({
                     "repo": repo.id,
                     "slug": slug,
-                    "reads": skein::prq::repo_token_source(&slug, skein::prq::Need::Read).key(),
-                    "writes": skein::prq::repo_token_source(&slug, skein::prq::Need::Write).key(),
+                    "reads": skein::gitgate::repo_token_source(&slug, skein::gitgate::Need::Read).key(),
+                    "writes": skein::gitgate::repo_token_source(&slug, skein::gitgate::Need::Write).key(),
                 }))
             })
             .collect();
         serde_json::json!({
-            // "Who am I" — the one call that names no repository, and so the one that may be
-            // answered by a token stored for some other repository.
-            "viewer": skein::prq::host_token_source().key(),
+            // The host's own login — what names no repository, and so may be a token stored for
+            // some other repository.
+            "viewer": skein::gitgate::host_token_source().key(),
             "repos": repos,
         })
     })
@@ -611,7 +611,7 @@ mod tests {
     fn the_identity_routes_make_rename_move_and_refuse_in_words() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1668");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
             .set("SKEIN_REGISTRY", home.join("sandboxes.json"))
@@ -725,7 +725,7 @@ mod tests {
             Some("work")
         );
         // A save that does not name an identity leaves it.
-        let (status, body) = settings(serde_json::json!({ "review_queue": false }));
+        let (status, body) = settings(serde_json::json!({}));
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             skein::repos::load_repos()[0].identity.as_deref(),
@@ -764,7 +764,7 @@ mod tests {
     fn a_machine_only_repos_identity_is_set_in_full_for_reading_only_or_none() {
         let _env = super::env_lock();
         let home = super::scratch_dir("1605");
-        let mut env = super::review::review_routes::env_pins();
+        let mut env = super::env_pins();
         env.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"))
             .set("SKEIN_REGISTRY", home.join("sandboxes.json"))

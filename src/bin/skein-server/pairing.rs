@@ -49,50 +49,225 @@ pub(super) struct JoinReq {
 }
 
 /// Pair with the machine at `address`, using the code its cockpit shows.
+///
+/// `address` may be an SSH destination (SKEIN-1752, `machine::tunnel`). Then the tunnel is looked
+/// for first; when it is not up the warden is asked to keep it, and with no warden that will, the
+/// answer is a 409 carrying `tunnel`: the line for the person to run, which the page shows with a
+/// copy button while it asks `POST /api/machine/tunnel/up` until the tunnel answers, and then sends
+/// this again. The code stays open on the other machine meanwhile, for its ten minutes.
 pub(super) async fn api_pair_join(Json(req): Json<JoinReq>) -> Response {
     let joined = tokio::task::spawn_blocking(move || {
-        let here = skein::machine::pair::Here::now()?;
-        skein::machine::pair::join(&here, &req.address, &req.code, unix_now())
+        let here = skein::machine::pair::Here::now().map_err(Joined::No)?;
+        if let skein::machine::pair::Way::Ssh(route) =
+            skein::machine::pair::Way::typed(&here.home, &req.address).map_err(Joined::No)?
+        {
+            if skein::machine::tunnel::up(&here.home, &route, None).is_err() {
+                let host = route
+                    .destination
+                    .rsplit('@')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                match skein::machine::tunnel::open(&here.home, &route, &host, None) {
+                    skein::machine::tunnel::Opened::Up => {}
+                    skein::machine::tunnel::Opened::Prompt(prompt) => {
+                        return Err(Joined::Tunnel(skein::machine::tunnel::prompt_json(&prompt)))
+                    }
+                    skein::machine::tunnel::Opened::Unsure(why) => return Err(Joined::No(why)),
+                }
+            }
+        }
+        skein::machine::pair::join(&here, &req.address, &req.code, unix_now()).map_err(Joined::No)
     })
     .await;
     match joined {
         Ok(Ok(peer)) => Json(serde_json::json!({ "peer": peer })).into_response(),
         // A refusal from the other machine and a wrong address read alike to the person: both are
         // theirs to correct, and the sentence says how.
-        Ok(Err(why)) => refused(StatusCode::BAD_GATEWAY, why),
+        Ok(Err(Joined::No(why))) => refused(StatusCode::BAD_GATEWAY, why),
+        Ok(Err(Joined::Tunnel(tunnel))) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "the other machine is reached through SSH, and the tunnel to it is not \
+                          open yet",
+                "tunnel": tunnel,
+            })),
+        )
+            .into_response(),
         Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
-/// The machines this one is paired with. No secret is in a record (`machine::pair::Peer`).
-pub(super) async fn api_machine_peers() -> Json<Vec<skein::machine::pair::Peer>> {
-    let home = skein::config::skein_home();
-    Json(
-        tokio::task::spawn_blocking(move || skein::machine::pair::peers(&home))
-            .await
-            .unwrap_or_default(),
-    )
+/// Why a join did not pair: a sentence, or a tunnel for the person to open first.
+enum Joined {
+    No(String),
+    Tunnel(serde_json::Value),
 }
 
-/// Forget a paired machine (SKEIN-1767): its record and its pair secret go from this machine. The
-/// other machine keeps its own until it forgets this one too (`machine::pair::forget` says why
-/// nothing is sent to it). The answer names the machine forgotten and carries no secret.
+#[derive(Deserialize)]
+pub(super) struct TunnelUpReq {
+    address: String,
+}
+
+/// Is the tunnel to the SSH destination `address` up yet? What the page asks, every couple of
+/// seconds, while it shows the person the line to run (SKEIN-1752). It asks nobody to open
+/// anything: a TLS handshake at the tunnel's near end, and nothing sent.
+pub(super) async fn api_tunnel_up(Json(req): Json<TunnelUpReq>) -> Response {
+    let home = skein::config::skein_home();
+    let looked = tokio::task::spawn_blocking(move || {
+        match skein::machine::pair::Way::typed(&home, &req.address)? {
+            skein::machine::pair::Way::Ssh(route) => {
+                Ok(skein::machine::tunnel::up(&home, &route, None))
+            }
+            skein::machine::pair::Way::Direct(_) => {
+                Err("that is an address, not an SSH destination; it needs no tunnel".to_string())
+            }
+        }
+    })
+    .await;
+    match looked {
+        Ok(Ok(Ok(()))) => Json(serde_json::json!({ "up": true })).into_response(),
+        Ok(Ok(Err(why))) => Json(serde_json::json!({ "up": false, "said": why })).into_response(),
+        Ok(Err(why)) => refused(StatusCode::BAD_REQUEST, why),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Each machine reached through SSH, and whether its tunnel is up: the tunnel's near end finishes
+/// a handshake with the pinned certificate (SKEIN-1752). A tunnel that is down carries the line a
+/// person would run, so the page can offer it beside asking the warden. Read-only: nothing is
+/// opened here, `POST /api/machine/tunnels/:fleet_id` does that.
+pub(super) async fn api_machine_tunnels() -> Response {
+    let home = skein::config::skein_home();
+    let rows = tokio::task::spawn_blocking(move || {
+        skein::machine::pair::peers(&home)
+            .into_iter()
+            .filter_map(|peer| {
+                let route = peer.ssh.clone()?;
+                let looked = skein::machine::tunnel::up(&home, &route, peer.fingerprint.clone());
+                let prompt = route.act(&peer.name).prompt(None);
+                Some(serde_json::json!({
+                    "fleet_id": peer.fleet_id,
+                    "name": peer.name,
+                    "address": route.shown(),
+                    "up": looked.is_ok(),
+                    "said": looked.err(),
+                    "tunnel": skein::machine::tunnel::prompt_json(&prompt),
+                }))
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    match rows {
+        Ok(rows) => Json(rows).into_response(),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Open the tunnel to a paired machine reached through SSH: the warden keeps it if it can, and
+/// otherwise the answer carries the line for the person (`docs/decisions/warden-or-prompt.md`).
+/// What the page asks when it finds a tunnel down, for instance after the warden restarted.
+pub(super) async fn api_open_tunnel(Path(fleet_id): Path<String>) -> Response {
+    let home = skein::config::skein_home();
+    let opened = tokio::task::spawn_blocking(move || {
+        let peer = skein::machine::pair::peers(&home)
+            .into_iter()
+            .find(|p| p.fleet_id == fleet_id)
+            .ok_or_else(|| "no machine with that id is paired with this one".to_string())?;
+        let route = peer
+            .ssh
+            .clone()
+            .ok_or_else(|| format!("{} is reached at its address, not through SSH", peer.name))?;
+        if skein::machine::tunnel::up(&home, &route, peer.fingerprint.clone()).is_ok() {
+            return Ok(skein::machine::tunnel::Opened::Up);
+        }
+        Ok(skein::machine::tunnel::open(
+            &home,
+            &route,
+            &peer.name,
+            peer.fingerprint.clone(),
+        ))
+    })
+    .await;
+    match opened {
+        Ok(Ok(skein::machine::tunnel::Opened::Up)) => {
+            Json(serde_json::json!({ "up": true })).into_response()
+        }
+        Ok(Ok(skein::machine::tunnel::Opened::Prompt(prompt))) => Json(serde_json::json!({
+            "up": false,
+            "tunnel": skein::machine::tunnel::prompt_json(&prompt),
+        }))
+        .into_response(),
+        Ok(Ok(skein::machine::tunnel::Opened::Unsure(why))) => {
+            refused(StatusCode::BAD_GATEWAY, why)
+        }
+        Ok(Err(why)) => refused(StatusCode::NOT_FOUND, why),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// The machines this one is paired with, each with what was last heard from it and how long ago
+/// (SKEIN-1741, `machine::look`), and the machines that forgot this one (SKEIN-1777). No secret is
+/// in a record (`machine::pair::Peer`). `ago` is worked out here, against this machine's clock, so
+/// the page never compares a time from the sandbox with the browser's.
+pub(super) async fn api_machine_peers() -> Json<serde_json::Value> {
+    let home = skein::config::skein_home();
+    let (peers, notes) = tokio::task::spawn_blocking(move || {
+        (
+            skein::machine::pair::peers(&home),
+            skein::machine::pair::forgotten_by(&home),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    let now = unix_now();
+    let rows: Vec<serde_json::Value> = peers
+        .into_iter()
+        .map(|peer| {
+            let heard = skein::machine::look::heard(&peer.fleet_id).unwrap_or_default();
+            let mut row = serde_json::to_value(&peer).unwrap_or_default();
+            row["heard"] = serde_json::json!({
+                "at": heard.at,
+                "ago": heard.at.map(|at| now.saturating_sub(at)),
+                "status": heard.status,
+                "missed_at": heard.missed_at,
+                "missed": heard.missed,
+            });
+            row
+        })
+        .collect();
+    Json(serde_json::json!({
+        "peers": rows,
+        "forgotten_by": notes,
+        "fresh_for": skein::machine::look::FRESH_FOR.as_secs(),
+        "protocol": skein::machine::pair::PROTOCOL,
+    }))
+}
+
+/// Forget a paired machine (SKEIN-1767), and tell it (SKEIN-1777): its record and its pair secret
+/// go from this machine whether or not it could be told, and the answer says which
+/// (`machine::pair::Told`). The same route dismisses a note that a machine forgot this one, since
+/// that note is all that is left of it here. No answer carries a secret.
 pub(super) async fn api_forget_peer(Path(fleet_id): Path<String>) -> Response {
     let home = skein::config::skein_home();
-    let gone = tokio::task::spawn_blocking(move || {
-        let peer = skein::machine::pair::forget(&home, &fleet_id)?;
-        // Its visiting boxes go with it (SKEIN-1742): what could not be removed is said.
-        let kept = match &peer {
-            Some(_) => skein::remotejob::forget_visiting(&home, &fleet_id),
-            None => Vec::new(),
-        };
-        Ok::<_, String>(peer.map(|p| (p, kept)))
+    let gone = tokio::task::spawn_blocking(move || -> Result<Option<serde_json::Value>, String> {
+        if let Some(forgot) = skein::machine::pair::forget(&home, &fleet_id)? {
+            skein::machine::look::drop_heard(&forgot.peer.fleet_id);
+            // Its visiting boxes go with it (SKEIN-1742): what could not be removed is said.
+            let kept = skein::remotejob::forget_visiting(&home, &fleet_id);
+            return Ok(Some(serde_json::json!({
+                "forgotten": forgot.peer,
+                "told": forgot.told,
+                "tunnel": forgot.tunnel.as_ref().map(skein::machine::tunnel::closed_json),
+                "visiting_kept": kept,
+            })));
+        }
+        Ok(skein::machine::pair::dismiss(&home, &fleet_id)?
+            .map(|note| serde_json::json!({ "dismissed": note })))
     })
     .await;
     match gone {
-        Ok(Ok(Some((peer, kept)))) => {
-            Json(serde_json::json!({ "forgotten": peer, "visiting_kept": kept })).into_response()
-        }
+        Ok(Ok(Some(said))) => Json(said).into_response(),
         Ok(Ok(None)) => refused(
             StatusCode::NOT_FOUND,
             "no machine with that id is paired with this one".to_string(),
@@ -158,16 +333,86 @@ async fn pinned(
     }
 }
 
-/// The machine port's first pinned route: who this machine is, to a peer checking it still is.
-async fn machine_hello() -> Response {
-    match tokio::task::spawn_blocking(skein::machine::pair::Here::now).await {
-        Ok(Ok(here)) => Json(skein::machine::pair::Hello {
-            fleet_id: here.fleet_id,
-            machine: here.machine,
-        })
-        .into_response(),
+/// What this machine says about itself to a paired machine (SKEIN-1741): who it is, the protocol,
+/// its architecture and switches (`machine::status`), its cores (`jobs::limits`) and those free
+/// now, from the heavy-work queue's last tick when that tick is recent.
+fn our_hello() -> Result<skein::machine::pair::Hello, String> {
+    let here = skein::machine::pair::Here::now()?;
+    let status = skein::machine::status();
+    let (view, fresh) = skein::jobs::read_fleet_view(chrono::Utc::now());
+    Ok(skein::machine::pair::Hello {
+        fleet_id: here.fleet_id,
+        machine: here.machine,
+        protocol: skein::machine::pair::PROTOCOL,
+        arch: status.arch.to_string(),
+        cores: skein::jobs::limits().cores,
+        cores_free: fresh.then_some(view.free),
+        holds_repos: status.holds_repos,
+        takes_jobs: status.takes_jobs,
+    })
+}
+
+/// The machine port's first pinned route: a paired machine says its status and is answered with
+/// this one's. What it said is what this machine's Fleet page shows of it, which is how a peer this
+/// machine has no address for is still heard from (`machine::look`).
+async fn machine_hello(
+    axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
+    Json(theirs): Json<skein::machine::pair::Hello>,
+) -> Response {
+    skein::machine::look::heard_from(&peer.fleet_id, theirs, unix_now());
+    match tokio::task::spawn_blocking(our_hello).await {
+        Ok(Ok(ours)) => Json(ours).into_response(),
         Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
         Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// The machine port's notice that the calling peer forgot this machine (SKEIN-1777). The caller is
+/// the certificate the pinned layer found, never a fleet the request names, so only the machine
+/// that paired can end its own pairing here. Its record and secret go, and a note says so on this
+/// machine's Fleet page.
+async fn machine_forget(
+    axum::Extension(peer): axum::Extension<skein::machine::pair::Peer>,
+) -> Response {
+    let home = skein::config::skein_home();
+    let id = peer.fleet_id.clone();
+    let gone = tokio::task::spawn_blocking(move || {
+        skein::machine::pair::was_forgotten_by(&home, &peer, unix_now())
+    })
+    .await;
+    skein::machine::look::drop_heard(&id);
+    match gone {
+        Ok(Ok(_)) => Json(serde_json::json!({ "forgotten": true })).into_response(),
+        Ok(Err(why)) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Look at every paired machine every `machine::look::look_every()` (SKEIN-1741): tell each this
+/// machine's status and hear its own. Whether or not this machine answers other machines itself: a
+/// machine that only ever joined has no machine port and still looks at the ones it joined. Its
+/// own thread, since a look is blocking network, and a stalled peer must not hold a runtime worker.
+pub(super) fn start_machine_look(home: std::path::PathBuf) {
+    let every = skein::machine::look::look_every();
+    let started = std::thread::Builder::new()
+        .name("machine-look".into())
+        .spawn(move || loop {
+            if !skein::machine::pair::peers(&home).is_empty() {
+                match our_hello() {
+                    Ok(ours) => skein::machine::look::look_once(&home, &ours, unix_now),
+                    Err(e) => eprintln!(
+                        "skein-server: paired machines were not looked at: this machine cannot say \
+                         who it is ({e})"
+                    ),
+                }
+            }
+            std::thread::sleep(every);
+        });
+    if let Err(e) = started {
+        eprintln!(
+            "skein-server: paired machines will not be looked at ({e}); their rows read not heard \
+             from"
+        );
     }
 }
 
@@ -178,7 +423,8 @@ async fn machine_hello() -> Response {
 /// may reach, and it pairs only with the code.
 fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
     Router::new()
-        .route(skein::machine::pair::HELLO_PATH, get(machine_hello))
+        .route(skein::machine::pair::HELLO_PATH, post(machine_hello))
+        .route(skein::machine::pair::FORGET_PATH, post(machine_forget))
         // A job from a paired machine (SKEIN-1743): its list, then the job and its files, which
         // may be any size, unpacked as they arrive.
         .route(
@@ -196,9 +442,6 @@ fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
         .route(skein::machine::pair::PAIR_PATH, post(machine_pair))
         .layer(axum::Extension(Caller(seen)))
 }
-
-/// How long a caller has to finish the TLS handshake before the connection is dropped.
-const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// Answer other machines on `$SKEIN_MACHINE_ADDR`, when it is set.
 ///
@@ -263,9 +506,34 @@ pub(super) fn start_machine_port(home: std::path::PathBuf) {
     });
 }
 
+/// How many connections may be waiting on the machine port's doorstep at once (SKEIN-1780): TLS
+/// handshakes in flight, and connections from a certificate no peer paired with. Its own doorstep,
+/// not the cockpit's (`skein::knock::doorstep`): a flood at one port must not evict the other's
+/// arrivals, and this one is reachable from other machines. Smaller than the cockpit's
+/// `knock::ROOM`, because a machine has a handful of peers, each opening one connection per
+/// request, where a browser opens six per tab; a chosen figure, not a measured one.
+pub(super) const MACHINE_ROOM: usize = 16;
+
+/// The machine port's one doorstep, process-wide as the cockpit's is (`skein::knock::doorstep`),
+/// so `/api/machine/doorstep` can serve its count beside the cockpit's (SKEIN-1793): a flood from
+/// another machine is bounded by it, and would be invisible if its evictions reached nothing.
+pub(super) fn machine_doorstep() -> &'static std::sync::Arc<skein::knock::Doorstep> {
+    static ONE: std::sync::OnceLock<std::sync::Arc<skein::knock::Doorstep>> =
+        std::sync::OnceLock::new();
+    ONE.get_or_init(|| skein::knock::Doorstep::with_room(MACHINE_ROOM))
+}
+
 /// The machine port's accept loop: TLS first, then the routes, with the handshake's two
 /// fingerprints on every request the connection carries. `axum::serve` cannot do the first, so the
 /// connection is served by hand, as the cockpit's is (`main.rs`).
+///
+/// **Through a doorstep, as the cockpit's port is** (`skein::knock`, SKEIN-1780). Every arrival is
+/// admitted, and over [`MACHINE_ROOM`] the oldest connection that has not proved itself is closed,
+/// so a flood of connections that never finish their handshake displaces itself and not the next
+/// paired machine. A connection proves itself by finishing the handshake with a certificate one of
+/// this machine's peers paired with, and leaves the doorstep then; anything else (a handshake
+/// still going, or a certificate nobody pinned, which may only pair) stays evictable and is closed
+/// at `knock::grace()` whatever it is doing.
 async fn serve_machine_port(
     listener: tokio::net::TcpListener,
     config: std::sync::Arc<rustls::ServerConfig>,
@@ -275,6 +543,8 @@ async fn serve_machine_port(
     use hyper_util::server::conn::auto::Builder as ConnBuilder;
     use hyper_util::service::TowerToHyperService;
     let acceptor = tokio_rustls::TlsAcceptor::from(config);
+    let door = machine_doorstep();
+    let grace = skein::knock::grace();
     let mut failing = 0u32;
     loop {
         let (stream, _) = match listener.accept().await {
@@ -291,25 +561,60 @@ async fn serve_machine_port(
                 continue;
             }
         };
+        let knock = door.admit();
         let acceptor = acceptor.clone();
         let ours = ours.clone();
         tokio::spawn(async move {
+            let deadline = tokio::time::sleep(grace);
+            tokio::pin!(deadline);
             // A caller that never finishes its handshake, or presents no certificate, is dropped
             // without an answer: nothing on this port is served to an unproved key.
-            let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await else {
-                return;
+            let tls = tokio::select! {
+                done = acceptor.accept(stream) => match done {
+                    Ok(tls) => tls,
+                    Err(_) => return,
+                },
+                _ = knock.ousted() => return,
+                _ = &mut deadline => return,
             };
             let Some(theirs) = skein::machine::tls::peer_fingerprint(tls.get_ref().1) else {
                 return;
             };
+            let pinned = {
+                let home = skein::config::skein_home();
+                let fp = theirs.clone();
+                tokio::task::spawn_blocking(move || {
+                    skein::machine::pair::peer_with_fingerprint(&home, &fp).is_some()
+                })
+                .await
+                .unwrap_or(false)
+            };
+            if pinned {
+                knock.prove();
+            }
             let routes = machine_routes(skein::machine::pair::Fingerprints {
                 offerer: ours,
                 joiner: theirs,
             });
             let builder = ConnBuilder::new(TokioExecutor::new());
-            let _ = builder
-                .serve_connection(TokioIo::new(tls), TowerToHyperService::new(routes))
-                .await;
+            let conn =
+                builder.serve_connection(TokioIo::new(tls), TowerToHyperService::new(routes));
+            tokio::pin!(conn);
+            // As the cockpit's loop: the deadline is disarmed rather than obeyed once it fires on a
+            // proven connection, and an unproven one is closed by it or by eviction.
+            let mut watching = true;
+            loop {
+                tokio::select! {
+                    _ = &mut conn => break,
+                    _ = knock.ousted() => break,
+                    _ = &mut deadline, if watching => {
+                        watching = false;
+                        if !knock.proven() {
+                            break;
+                        }
+                    }
+                }
+            }
         });
     }
 }

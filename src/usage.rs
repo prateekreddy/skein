@@ -1620,8 +1620,7 @@ fn age_secs(read_at_unix: u64) -> u64 {
 /// The freshness rule itself: a stored reading is served only while it is **strictly younger** than
 /// the window the caller named.
 ///
-/// Its own function, in the idiom of `prq::refresh`'s `unexpired_within`, because it is the
-/// smallest statement of the rule and the only piece of it a test can hold without a clock. Every
+/// Its own function because it is the smallest statement of the rule and the only piece of it a test can hold without a clock. Every
 /// interesting case is an equality, and an equality against `SystemTime::now()` cannot be asserted
 /// twice the same way; `the_freshness_window_excludes_its_own_boundary` asserts them all against
 /// this.
@@ -1630,7 +1629,7 @@ fn age_secs(read_at_unix: u64) -> u64 {
 /// the one the fleet noticed:
 ///
 /// * `Duration::ZERO` rescans, always — not by a special case, but because nothing is younger than
-///   no time at all. `prq::refresh::queue` has spelled `force` that way since SKEIN-430 and got the
+///   no time at all. The review queue spelled `force` that way from SKEIN-430 and got the
 ///   comparison right; this module wrote the same idiom with `<=` and so served a reading taken in
 ///   the same whole second (`age_secs == 0`) back to the one caller that had asked for a guaranteed
 ///   re-read.

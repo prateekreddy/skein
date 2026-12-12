@@ -1,6 +1,6 @@
 // ---------- the command palette ----------
 //
-// The current cockpit's palette (src/web/app/panels.js), with its matching moved to
+// The old page's palette (its panels.js), with its matching moved to
 // cockpit/src/palette.mjs. ⌘K opens it from anywhere, a terminal included.
 //
 // ⌘N opens the same palette asking only which repo a new box is for (SKEIN-1727): the repo on

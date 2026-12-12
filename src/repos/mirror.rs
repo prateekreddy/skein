@@ -597,7 +597,6 @@ mod tests {
             store: home.join("store").to_string_lossy().to_string(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
         assert!(
@@ -647,7 +646,6 @@ mod tests {
             store: home.join("store").to_string_lossy().to_string(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
 

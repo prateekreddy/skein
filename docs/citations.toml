@@ -42,11 +42,6 @@ commit = "11e295a9381480aae1df9d0782c35e75e2003bad"
 subject = "feat(fleet): create and destroy are asked of the warden, from host skein"
 date = "2026-08-21T11:49:49Z"
 
-[citations."12824652"]
-commit = "12824652a8dcab3a75accfcfa6a4186902c93f5f"
-subject = "feat(cockpit): the reading view's orphaned keys say where the thing they addressed went"
-date = "2026-09-07T04:17:21Z"
-
 [citations."148df14"]
 commit = "148df143661330f7a8cbcccb8896d887afaf5a1d"
 subject = "feat(repos): a box clones from the repo's mirror, not from somebody's checkout"
@@ -126,11 +121,6 @@ commit = "708518c72cc2464a9fefc2556c9dd71e8ad282d0"
 subject = "feat(skein): generalize to any repo — skein-owned repos, own kit, settings"
 date = "2026-06-29T11:54:06Z"
 
-[citations."7b39014"]
-commit = "7b3901498f59bf140368af3ab9f90880ede9a149"
-subject = "refactor(fleet,skein,fleet_move): the host stops installing the cockpit, and publishing its port becomes a recipe a person runs (SKEIN-576)"
-date = "2026-09-07T08:33:43Z"
-
 [citations."8790d34"]
 commit = "8790d34d0e68b39aa41b64574b899295cd72978a"
 subject = "feat(warden): a flood cannot buy an approval, or block one"
@@ -144,11 +134,6 @@ sites = ["docs/line-cites.toml", "tests/ui/updatepane.mjs"]
 commit = "8d7206c614d515aa810490c489324267596469a7"
 subject = "fix(store): a mirror is a remote; the gitignored files come from a source tree"
 date = "2026-08-21T01:41:04Z"
-
-[citations."9116043"]
-commit = "9116043693947ecb1ff0bd81b5d9a8f84a9da75f"
-subject = "feat(cockpit): the pure functions are modules, tested in node"
-date = "2026-08-21T15:51:53Z"
 
 [citations."94c3426"]
 commit = "94c3426308d392fbee383534da330ad13aaa9e63"

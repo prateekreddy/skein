@@ -1,6 +1,6 @@
 // ---------- a box's Transcript: the conversation from the box's own record (SKEIN-1593) ----------
 //
-// The current cockpit's Transcript pane (src/web/app/box.js), on the same route
+// The old page's Transcript pane (its box.js), on the same route
 // (`/api/boxes/<name>/transcript?bytes=`): the JSONL the runtime itself writes, so a box reboot
 // costs the colours and nothing else. Tail-first, because the record is megabytes; "load older"
 // doubles the window.

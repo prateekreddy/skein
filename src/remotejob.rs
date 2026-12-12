@@ -565,6 +565,7 @@ mod tests {
             address: None,
             paired_at: 0,
             fingerprint: None,
+            ssh: None,
         };
         let ask = OfferAsk {
             from_box: "synapse-amber".into(),

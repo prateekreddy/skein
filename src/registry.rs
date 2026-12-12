@@ -349,7 +349,6 @@ mod tests {
             store: store.display().to_string(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         };
         save_repos(std::slice::from_ref(&repo)).unwrap();

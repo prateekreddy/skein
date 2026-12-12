@@ -1018,7 +1018,6 @@ mod tests {
             store: home.join("gone/.claude").to_string_lossy().into_owned(),
             plane_project: String::new(),
             sync_connection: String::new(),
-            review_queue: true,
             ..Default::default()
         }])
         .unwrap();
@@ -1483,10 +1482,9 @@ mod tests {
         );
 
         // The page renders from them, and keeps no table of its own to drift from them.
-        let page = include_str!("../web/index.html");
         for own in ["const CHECKS = [", "const CHECKED = ["] {
             assert!(
-                !page.contains(own) && !crate::cockpit::NEXT.contains(own),
+                !crate::cockpit::NEXT.contains(own),
                 "the page keeps no label table of its own, and `{own}` is one: the banner and the \
                  diagnostics pane render from the report's `labels`"
             );

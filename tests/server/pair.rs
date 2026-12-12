@@ -16,6 +16,9 @@ fn machine(home: &Scratch, name: &str, machine_port: Option<&str>) -> (Kid, Stri
     cmd.env("SKEIN_HOME", home.path())
         .env("SKEIN_FLEET_ROOT", fleet_root_in(home))
         .env("SKEIN_WARDEN", "127.0.0.1:1")
+        // A look at each paired machine every second rather than ten (`machine::look`), so a test
+        // sees one without waiting the design's cadence.
+        .env("SKEIN_MACHINE_LOOK", "1")
         .env_remove("SKEIN_SHARED")
         .env_remove("SKEIN_MACHINE_ADDR")
         .stdout(Stdio::null())
@@ -76,6 +79,16 @@ fn own_fingerprint(home: &Scratch) -> String {
 /// One request to a machine port over TLS, presenting the identity kept in `identity_dir` and
 /// trusting whatever the port presents: what any caller on the network can do.
 fn machine_get(port: &str, identity_dir: &Path, path: &str) -> (u16, String) {
+    machine_req(port, identity_dir, "GET", path, "")
+}
+
+fn machine_req(
+    port: &str,
+    identity_dir: &Path,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (u16, String) {
     let id = skein::machine::tls::identity_in(identity_dir).unwrap();
     let (conn, _) = skein::machine::tls::client(&id, skein::machine::tls::Pin::Learn).unwrap();
     let sock = TcpStream::connect(port).unwrap();
@@ -84,7 +97,9 @@ fn machine_get(port: &str, identity_dir: &Path, path: &str) -> (u16, String) {
     let mut tls = rustls::StreamOwned::new(conn, sock);
     write!(
         tls,
-        "GET {path} HTTP/1.1\r\nHost: {port}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {port}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     )
     .unwrap();
     let mut raw = Vec::new();
@@ -96,6 +111,69 @@ fn machine_get(port: &str, identity_dir: &Path, path: &str) -> (u16, String) {
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
     (status, raw)
+}
+
+/// A status as a machine sends it on a hello, for a test that calls one itself.
+fn a_status(fleet_id: &str, machine: &str) -> skein::machine::pair::Hello {
+    skein::machine::pair::Hello {
+        fleet_id: fleet_id.to_string(),
+        machine: machine.to_string(),
+        protocol: skein::machine::pair::PROTOCOL,
+        arch: std::env::consts::ARCH.to_string(),
+        cores: 1,
+        cores_free: None,
+        holds_repos: true,
+        takes_jobs: false,
+    }
+}
+
+/// A hello from the certificate in `identity_dir`, with a status that names `fleet_id`.
+fn hello_from(port: &str, identity_dir: &Path, fleet_id: &str) -> (u16, String) {
+    let body = serde_json::to_string(&a_status(fleet_id, "caller")).unwrap();
+    machine_req(
+        port,
+        identity_dir,
+        "POST",
+        skein::machine::pair::HELLO_PATH,
+        &body,
+    )
+}
+
+/// `/api/machine/peers`, as its `peers` list.
+fn peers_on(addr: &str) -> serde_json::Value {
+    let (status, raw) = http_get(addr, "/api/machine/peers");
+    assert_eq!(status, 200, "{raw}");
+    json_body(&raw)["peers"].clone()
+}
+
+/// `/api/machine/peers`, as its `forgotten_by` notes.
+fn notes_on(addr: &str) -> serde_json::Value {
+    json_body(&http_get(addr, "/api/machine/peers").1)["forgotten_by"].clone()
+}
+
+/// Wait up to 20 s for `f` to hold, saying `what` if it never does.
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !f() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Pair `max` with `mini` through both cockpits, as a person would, at the machine port `port`.
+fn pair_through_the_pages(mini: &str, max: &str, port: &str) {
+    let (_, offered) = post_json(
+        mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": port }),
+    );
+    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
+    let (status, joined) = post_json(
+        max,
+        "/api/machine/pair/join",
+        &serde_json::json!({ "address": port, "code": code }),
+    );
+    assert_eq!(status, 200, "{joined}");
 }
 
 /// Copy a machine's records into another home, leaving its certificate and key behind: a machine
@@ -176,9 +254,8 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     );
     assert_eq!(status, 502, "a wrong code was not refused: {wrong}");
     assert!(wrong.contains("did not take that code"), "{wrong}");
-    let (_, peers) = http_get(&mini, "/api/machine/peers");
     assert_eq!(
-        json_body(&peers),
+        peers_on(&mini),
         serde_json::json!([]),
         "a wrong code paired"
     );
@@ -195,7 +272,10 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
     assert_ne!(mini_id, max_id);
     let (_, on_mini) = http_get(&mini, "/api/machine/peers");
     let (_, on_max) = http_get(&max, "/api/machine/peers");
-    let (on_mini_v, on_max_v) = (json_body(&on_mini), json_body(&on_max));
+    let (on_mini_v, on_max_v) = (
+        json_body(&on_mini)["peers"].clone(),
+        json_body(&on_max)["peers"].clone(),
+    );
     assert_eq!(on_mini_v[0]["fleet_id"], max_id.as_str(), "{on_mini}");
     assert_eq!(on_mini_v[0]["name"], "m3-max", "{on_mini}");
     assert_eq!(on_max_v[0]["fleet_id"], mini_id.as_str(), "{on_max}");
@@ -252,47 +332,57 @@ fn http_delete(addr: &str, path: &str) -> (u16, String) {
     send(addr, &format!("DELETE {path}"), raw.as_bytes())
 }
 
-/// **Forgetting a paired machine removes the pairing on this side only: its record and its secret
-/// file go here, and the other machine still lists this one and holds its copy** (SKEIN-1767).
+/// **Forgetting a paired machine tells it when it can be reached, and it forgets this one too; when
+/// this machine has no address for it, it finds out at its next look; and when it cannot be
+/// reached, the pairing is forgotten here all the same** (SKEIN-1767, SKEIN-1777). After each, the
+/// machine port refuses the forgotten machine's certificate, and the side that was forgotten says
+/// so on its page until the person dismisses it.
 ///
-/// What would make each part fail: the route not registered or not removing the record (mini-01
-/// still lists m3-max); the secret file left behind (it still holds 64 characters); the forget
-/// reaching the other machine (m3-max no longer lists mini-01, or its secret is gone); a forget
-/// answer carrying the secret; a second forget of the same machine answered as a success.
+/// What would make each part fail: the notice not sent (mini-01 still lists m3-max after m3-max
+/// forgot it); `machine_forget` not removing the record or the secret (either is still on mini-01);
+/// no note written (`forgotten_by` empty); `told` not reported (the answer's `told` is not `yes`);
+/// the look not treating a refusal from the pinned machine as having been forgotten (m3-max still
+/// lists mini-01 after mini-01 forgot it with no address); `forget` stopping at an unreachable
+/// machine (the third forget answered as an error, or m3-max still listing mini-01); a forgotten
+/// certificate still served (the hello answered 200); a dismiss that leaves the note.
 #[test]
-fn forgetting_a_machine_removes_its_record_and_secret_here_and_leaves_the_other_side() {
+fn forgetting_a_machine_tells_it_and_it_forgets_this_one_too() {
     let (mini_home, max_home) = (token_home("forget-mini"), token_home("forget-max"));
-    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (mini_kid, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
     let (_max, max) = machine(&max_home, "m3-max", None);
     let port = machine_port(&mini_home);
-    let (_, offered) = post_json(
-        &mini,
-        "/api/machine/pair/offer",
-        &serde_json::json!({ "address": port }),
-    );
-    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
-    let (status, joined) = post_json(
-        &max,
-        "/api/machine/pair/join",
-        &serde_json::json!({ "address": port, "code": code }),
-    );
-    assert_eq!(status, 200, "{joined}");
-    let (mini_id, max_id) = (fleet_id(&mini_home), fleet_id(&max_home));
+    let (mini_id, max_id) = {
+        pair_through_the_pages(&mini, &max, &port);
+        (fleet_id(&mini_home), fleet_id(&max_home))
+    };
+    let max_identity = max_home.join("private/machine");
     let secret = pair_secret(&mini_home, &max_id);
     assert_eq!(secret.len(), 64, "mini-01 holds no pair secret for m3-max");
+    assert_eq!(
+        hello_from(&port, &max_identity, &max_id).0,
+        200,
+        "paired, and not answered"
+    );
 
-    let (status, gone) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    // m3-max joined, so it has mini-01's address, and tells it.
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
     assert_eq!(status, 200, "{gone}");
-    assert_eq!(json_body(&gone)["forgotten"]["name"], "m3-max", "{gone}");
+    let gone_v = json_body(&gone);
+    assert_eq!(gone_v["forgotten"]["name"], "mini-01", "{gone}");
+    assert_eq!(gone_v["told"]["told"], "yes", "{gone}");
     assert!(
         !gone.contains(&secret),
         "the forget answer carries the pair secret"
     );
-    let (_, on_mini) = http_get(&mini, "/api/machine/peers");
     assert_eq!(
-        json_body(&on_mini),
+        peers_on(&max),
         serde_json::json!([]),
-        "mini-01 still lists m3-max"
+        "m3-max still lists mini-01"
+    );
+    assert_eq!(
+        peers_on(&mini),
+        serde_json::json!([]),
+        "mini-01 was told and still lists m3-max"
     );
     assert!(
         !mini_home
@@ -301,20 +391,268 @@ fn forgetting_a_machine_removes_its_record_and_secret_here_and_leaves_the_other_
             .exists(),
         "mini-01 kept the pair secret's file"
     );
-
-    let (_, on_max) = http_get(&max, "/api/machine/peers");
-    assert_eq!(
-        json_body(&on_max)[0]["fleet_id"],
-        mini_id.as_str(),
-        "the other side's record went too: {on_max}"
-    );
     assert!(
-        pair_secret(&max_home, &mini_id) == secret,
-        "the other side's secret went too"
+        !max_home
+            .join("private/machine/pair")
+            .join(&mini_id)
+            .exists(),
+        "m3-max kept the pair secret's file"
     );
+    let notes = notes_on(&mini);
+    assert_eq!(
+        notes[0]["name"], "m3-max",
+        "mini-01 does not say m3-max forgot it: {notes}"
+    );
+    assert_eq!(
+        notes_on(&max),
+        serde_json::json!([]),
+        "the side that forgot was noted as forgotten"
+    );
+    let (status, raw) = hello_from(&port, &max_identity, &max_id);
+    assert_eq!(status, 403, "a forgotten certificate was served: {raw}");
 
+    let (status, dismissed) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    assert_eq!(status, 200, "{dismissed}");
+    assert_eq!(
+        json_body(&dismissed)["dismissed"]["name"],
+        "m3-max",
+        "{dismissed}"
+    );
+    assert_eq!(
+        notes_on(&mini),
+        serde_json::json!([]),
+        "the note is still there"
+    );
     let (status, again) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
     assert_eq!(status, 404, "a machine forgotten twice: {again}");
+
+    // mini-01 offered the code, so it has no address for m3-max: m3-max is not told, and finds out
+    // at its next look, when mini-01 refuses its certificate.
+    pair_through_the_pages(&mini, &max, &port);
+    assert_eq!(peers_on(&mini)[0]["address"], serde_json::Value::Null);
+    let (status, gone) = http_delete(&mini, &format!("/api/machine/peers/{max_id}"));
+    assert_eq!(status, 200, "{gone}");
+    assert_eq!(json_body(&gone)["told"]["told"], "no_address", "{gone}");
+    until("m3-max never found out that mini-01 forgot it", || {
+        peers_on(&max) == serde_json::json!([])
+    });
+    assert!(
+        !max_home
+            .join("private/machine/pair")
+            .join(&mini_id)
+            .exists(),
+        "m3-max kept the pair secret's file once it found out"
+    );
+    let notes = notes_on(&max);
+    assert_eq!(
+        notes[0]["name"], "mini-01",
+        "m3-max does not say mini-01 forgot it: {notes}"
+    );
+
+    // mini-01 switched off: forgetting it still forgets it here, and says it was not told.
+    pair_through_the_pages(&mini, &max, &port);
+    assert_eq!(
+        notes_on(&max),
+        serde_json::json!([]),
+        "paired again, and still noted as forgotten"
+    );
+    drop(mini_kid);
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
+    assert_eq!(status, 200, "{gone}");
+    let gone_v = json_body(&gone);
+    assert_eq!(gone_v["told"]["told"], "unreachable", "{gone}");
+    assert!(
+        gone_v["told"]["why"]
+            .as_str()
+            .unwrap_or("")
+            .contains("nothing answered"),
+        "{gone}"
+    );
+    assert_eq!(
+        peers_on(&max),
+        serde_json::json!([]),
+        "an unreachable machine was not forgotten"
+    );
+    assert!(
+        pair_secret(&mini_home, &max_id).len() == 64,
+        "mini-01, switched off, lost its record anyway"
+    );
+}
+
+/// **Each paired machine is heard from with its status and its age, both ways; a machine port
+/// answers paired machines only; and a machine that stops answering keeps its last status and is
+/// "not heard from since", never removed** (SKEIN-1741). m3-max looks at mini-01, whose address it
+/// typed; mini-01 has no address for m3-max and hears it when m3-max asks.
+///
+/// What would make each part fail: the look thread not started (m3-max never hears mini-01); the
+/// hello not carrying the caller's status, or `machine_hello` not recording it (mini-01 never
+/// hears m3-max); `our_hello` sending a constant in place of a switch (the flip of mini-01's Takes
+/// jobs never reaches m3-max); `ago` not worked out (absent); the pinned layer taken off the hello
+/// (a stranger's certificate answered 200); `missed` clearing what was heard (`at` or `status`
+/// gone once mini-01 stops); a machine that stops answering being forgotten (m3-max no longer lists
+/// it).
+#[test]
+fn paired_machines_hear_each_others_status_with_its_age() {
+    let (mini_home, max_home) = (token_home("heard-mini"), token_home("heard-max"));
+    let (mini_kid, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    let (mini_id, max_id) = (fleet_id(&mini_home), fleet_id(&max_home));
+
+    let stranger = Scratch::temp("skein-it-heard-stranger");
+    let (status, raw) = hello_from(&port, stranger.path(), &max_id);
+    assert_eq!(
+        status, 403,
+        "a certificate nobody paired with was answered: {raw}"
+    );
+
+    until("m3-max never heard from mini-01", || {
+        peers_on(&max)[0]["heard"]["status"]["fleet_id"] == mini_id.as_str()
+    });
+    let row = peers_on(&max)[0].clone();
+    let heard = &row["heard"];
+    assert_eq!(heard["status"]["machine"], "mini-01", "{row}");
+    assert_eq!(
+        heard["status"]["protocol"],
+        skein::machine::pair::PROTOCOL,
+        "{row}"
+    );
+    assert_eq!(heard["status"]["arch"], std::env::consts::ARCH, "{row}");
+    assert!(heard["status"]["cores"].as_u64().unwrap_or(0) > 0, "{row}");
+    assert_eq!(heard["status"]["holds_repos"], true, "{row}");
+    assert_eq!(heard["status"]["takes_jobs"], false, "{row}");
+    assert!(heard["ago"].as_u64().is_some_and(|a| a < 10), "{row}");
+    assert_eq!(heard["missed"], serde_json::Value::Null, "{row}");
+
+    until(
+        "mini-01 never heard from m3-max, which it has no address for",
+        || peers_on(&mini)[0]["heard"]["status"]["fleet_id"] == max_id.as_str(),
+    );
+    assert_eq!(peers_on(&mini)[0]["address"], serde_json::Value::Null);
+
+    let (status, saved) = post_json(
+        &mini,
+        "/api/settings",
+        &serde_json::json!({ "takes_jobs": true }),
+    );
+    assert_eq!(status, 200, "{saved}");
+    until("mini-01's Takes jobs never reached m3-max", || {
+        peers_on(&max)[0]["heard"]["status"]["takes_jobs"] == true
+    });
+
+    drop(mini_kid);
+    until("m3-max never noticed mini-01 stop answering", || {
+        peers_on(&max)[0]["heard"]["missed"].is_string()
+    });
+    let row = peers_on(&max)[0].clone();
+    assert_eq!(
+        row["fleet_id"],
+        mini_id.as_str(),
+        "a machine that stopped answering was removed"
+    );
+    assert!(
+        row["heard"]["at"].is_u64(),
+        "when it was last heard from went: {row}"
+    );
+    assert_eq!(
+        row["heard"]["status"]["fleet_id"],
+        mini_id.as_str(),
+        "what it said last went: {row}"
+    );
+}
+
+/// **A flood of connections that never finish their TLS handshake does not tie the machine port
+/// up: past its room the oldest are closed, long before their grace runs out, and a paired machine
+/// is still answered** (SKEIN-1780).
+///
+/// What would make it fail: the machine port's loop not admitting through a doorstep (the oldest
+/// idle connections stay open until the ten-second grace, so none is closed within three); the
+/// doorstep keyed so that an arrival evicts itself (the newest close, not the oldest). The paired
+/// hello at the end could not be made to fail by removing the doorstep, since this test does not
+/// run the process out of descriptors; it is there to show the eviction leaves a paired machine
+/// served, not to prove the cap.
+///
+/// And the flood is seen (SKEIN-1793): mini-01's `/api/machine/doorstep` serves the machine port's
+/// doorstep beside the cockpit's, and its `turned_away` has risen by at least the room once the
+/// oldest are closed, while the cockpit's has not moved. What would make that fail: the endpoint
+/// reading a doorstep other than the one the port admits through (the sabotage that was run: the
+/// port given a fresh `Doorstep::with_room` again, and the count stays at zero).
+#[test]
+fn a_flood_of_unfinished_handshakes_does_not_tie_up_the_machine_port() {
+    let (mini_home, max_home) = (token_home("flood-mini"), token_home("flood-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    pair_through_the_pages(&mini, &max, &port);
+    let max_id = fleet_id(&max_home);
+    let doorstep = || {
+        let (status, raw) = http_get(&mini, "/api/machine/doorstep");
+        assert_eq!(status, 200, "{raw}");
+        json_body(&raw)
+    };
+    let before = doorstep();
+    assert_eq!(before["machine_port"]["room"], 16, "{before}");
+
+    // The server's room is `MACHINE_ROOM`, 16; twice that, held open and silent.
+    const ROOM: usize = 16;
+    let idle: Vec<TcpStream> = (0..2 * ROOM)
+        .map(|_| {
+            let s = TcpStream::connect(&port).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
+            s
+        })
+        .collect();
+    let started = Instant::now();
+    let closed = |s: &TcpStream| {
+        let mut b = [0u8; 1];
+        match (&*s).read(&mut b) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(e) => !matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        }
+    };
+    let mut oldest_closed = [false; ROOM];
+    while started.elapsed() < Duration::from_secs(3) && !oldest_closed.iter().all(|c| *c) {
+        for (i, s) in idle.iter().take(ROOM).enumerate() {
+            if !oldest_closed[i] {
+                oldest_closed[i] = closed(s);
+            }
+        }
+    }
+    let shut = oldest_closed.iter().filter(|c| **c).count();
+    assert_eq!(
+        shut, ROOM,
+        "{shut} of the oldest {ROOM} idle connections were closed within 3 s; the grace is 10 s"
+    );
+    let newest_open = idle.iter().skip(ROOM).filter(|s| !closed(s)).count();
+    assert!(
+        newest_open > ROOM / 2,
+        "the newest arrivals were closed rather than the oldest ({newest_open} of {ROOM} open)"
+    );
+
+    let after = doorstep();
+    let turned = |d: &serde_json::Value| d["machine_port"]["turned_away"].as_u64().unwrap();
+    assert!(
+        turned(&after) >= turned(&before) + ROOM as u64,
+        "the machine port closed {ROOM} connections and its doorstep's count did not say so: \
+         {before} then {after}"
+    );
+    assert_eq!(
+        after["turned_away"], before["turned_away"],
+        "the machine port's flood was counted against the cockpit's doorstep: {after}"
+    );
+
+    let (status, raw) = hello_from(&port, &max_home.join("private/machine"), &max_id);
+    assert_eq!(
+        status, 200,
+        "a paired machine was not answered past a full doorstep: {raw}"
+    );
+    drop(idle);
 }
 
 /// **The machine port speaks TLS and nothing else, each machine pins the certificate the other
@@ -369,30 +707,34 @@ fn paired_machines_pin_each_others_certificate() {
     let (_, on_mini) = http_get(&mini, "/api/machine/peers");
     let (_, on_max) = http_get(&max, "/api/machine/peers");
     assert_eq!(
-        json_body(&on_max)[0]["fingerprint"],
+        json_body(&on_max)["peers"][0]["fingerprint"],
         own_fingerprint(&mini_home).as_str(),
         "m3-max did not pin mini-01's certificate: {on_max}"
     );
     assert_eq!(
-        json_body(&on_mini)[0]["fingerprint"],
+        json_body(&on_mini)["peers"][0]["fingerprint"],
         own_fingerprint(&max_home).as_str(),
         "mini-01 did not pin m3-max's certificate: {on_mini}"
     );
 
-    let hello = skein::machine::pair::hello(max_home.path(), &mini_id)
+    let max_id = fleet_id(&max_home);
+    let ours = a_status(&max_id, "m3-max");
+    let hello = skein::machine::pair::hello(max_home.path(), &mini_id, &ours)
         .expect("m3-max could not reach mini-01 across both pins");
     assert_eq!(hello.fleet_id, mini_id);
     assert_eq!(hello.machine, "mini-01");
 
     // m3-max's records and pair secret, without its key.
     let fake_max = impostor_of(&max_home, "pin-fake-max");
-    let refused = skein::machine::pair::hello(fake_max.path(), &mini_id)
+    let refused = skein::machine::pair::hello(fake_max.path(), &mini_id, &ours)
         .expect_err("mini-01 answered a certificate it never pinned");
     assert!(
-        refused.contains("does not know this machine's certificate"),
-        "{refused}"
+        refused
+            .said()
+            .contains("does not know this machine's certificate"),
+        "{refused:?}"
     );
-    let (status, raw) = machine_get(&port, &fake_max.join("private/machine"), "/machine/hello");
+    let (status, raw) = hello_from(&port, &fake_max.join("private/machine"), &max_id);
     assert_eq!(status, 403, "{raw}");
 
     // mini-01's records and pair secret, at mini-01's address, without its key.
@@ -405,15 +747,388 @@ fn paired_machines_pin_each_others_certificate() {
         "the impostor is not at mini-01's address"
     );
     assert_ne!(own_fingerprint(&fake_mini), own_fingerprint(&mini_home));
-    let refused = skein::machine::pair::hello(max_home.path(), &mini_id)
+    let refused = skein::machine::pair::hello(max_home.path(), &mini_id, &ours)
         .expect_err("m3-max believed a certificate at mini-01's address that it never pinned");
-    assert!(refused.contains("different certificate"), "{refused}");
+    assert!(
+        refused.said().contains("different certificate"),
+        "{refused:?}"
+    );
     drop(impostor);
 
     // The real mini-01, back at the same address with the certificate it paired with.
     let _mini_again = machine(&mini_home, "mini-01", Some(port.as_str()));
     assert_eq!(machine_port(&mini_home), port);
-    let hello = skein::machine::pair::hello(max_home.path(), &mini_id)
+    let hello = skein::machine::pair::hello(max_home.path(), &mini_id, &ours)
         .expect("m3-max refused mini-01 itself after a restart");
     assert_eq!(hello.fleet_id, mini_id);
+}
+
+// ------------------------------------------------------------------------------------------------
+// A machine reached through SSH (SKEIN-1752).
+//
+// No sshd runs unprivileged in this sandbox (`/usr/sbin/sshd` is not installed) and a test never
+// reaches a real host, so `ssh -N -L` is stood in for by what it is on the near side: a listener on
+// this machine's loopback that carries every connection to the other machine's port. What is
+// tested is everything skein does around it: the line it builds, asking the warden, the prompt
+// when there is none, noticing the tunnel come up, and the pinned TLS running through it.
+// ------------------------------------------------------------------------------------------------
+
+/// The stand-in for `ssh -N -L 127.0.0.1:<local>:<to>`: carries each connection on `local` to
+/// `to`, until the flag it returns is set.
+fn forward(local: u16, to: String) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    // A forward just stopped lets go of the port within one turn of its loop.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let listener = loop {
+        match std::net::TcpListener::bind(("127.0.0.1", local)) {
+            Ok(l) => break l,
+            Err(e) if Instant::now() > deadline => {
+                panic!("the stand-in tunnel could not hold 127.0.0.1:{local}: {e}")
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    listener.set_nonblocking(true).unwrap();
+    let flag = stop.clone();
+    std::thread::spawn(move || {
+        while !flag.load(Ordering::SeqCst) {
+            let Ok((near, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            near.set_nonblocking(false).unwrap();
+            let Ok(far) = TcpStream::connect(&to) else {
+                continue;
+            };
+            for (mut from, mut into) in [
+                (near.try_clone().unwrap(), far.try_clone().unwrap()),
+                (far, near),
+            ] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut into);
+                    let _ = into.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        }
+    });
+    stop
+}
+
+/// The near end a tunnel line forwards from, read off the line.
+fn local_port_in(line: &str) -> u16 {
+    line.split(['\'', ' '])
+        .find(|a| a.starts_with("127.0.0.1:") && a.matches(':').count() == 3)
+        .and_then(|f| f.split(':').nth(1))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("no forward in {line}"))
+}
+
+/// **With no warden, a machine reached through SSH is paired by the person running the line skein
+/// fills in; the page's question notices the tunnel come up, and the same pinned TLS runs through
+/// it.** What would make it fail: the join dialling the `ssh://` text instead of the tunnel's near
+/// end, a 409 without the line or a line that is not the forward to the other machine's port,
+/// `tunnel/up` answering up before anything listens, the peer recorded without its route, or the
+/// pin not held through the tunnel (`tunnels` reading up against an unpinned certificate).
+#[test]
+fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
+    let (mini_home, max_home) = (token_home("ssh-mini"), token_home("ssh-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let (_max, max) = machine(&max_home, "m3-max", None);
+    let port = machine_port(&mini_home);
+    let far = port.rsplit(':').next().unwrap().to_string();
+    let typed = format!("ssh://agent@mini-01.example.net/{far}");
+
+    let (_, offered) = post_json(
+        &mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": "mini-01.example.net" }),
+    );
+    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
+    let ask = serde_json::json!({ "address": typed, "code": code });
+
+    let (status, raw) = post_json(&max, "/api/machine/pair/join", &ask);
+    assert_eq!(status, 409, "{raw}");
+    let said = json_body(&raw);
+    let line = said["tunnel"]["command"].as_str().unwrap().to_string();
+    let local = local_port_in(&line);
+    assert!(
+        line.starts_with("ssh ")
+            && line.contains(&format!("'127.0.0.1:{local}:127.0.0.1:{far}'"))
+            && line.ends_with("'--' 'agent@mini-01.example.net'"),
+        "{line}"
+    );
+    assert!(
+        said["tunnel"]["warden_said"]
+            .as_str()
+            .unwrap_or("")
+            .contains("127.0.0.1:1"),
+        "the prompt does not say the warden was asked first: {raw}"
+    );
+    let up = |addr: &str| {
+        let (_, raw) = post_json(
+            addr,
+            "/api/machine/tunnel/up",
+            &serde_json::json!({ "address": typed }),
+        );
+        json_body(&raw)["up"].as_bool().unwrap()
+    };
+    assert!(!up(&max), "the tunnel read up before anything listened");
+
+    // The person runs the line.
+    let tunnel = forward(local, port.clone());
+    assert!(up(&max), "the tunnel did not read up once it was open");
+    let (status, raw) = post_json(&max, "/api/machine/pair/join", &ask);
+    assert_eq!(status, 200, "{raw}");
+
+    let (_, on_max) = http_get(&max, "/api/machine/peers");
+    let peer = &json_body(&on_max)["peers"][0];
+    assert_eq!(peer["address"], typed.as_str(), "{on_max}");
+    assert_eq!(peer["ssh"]["local_port"], local, "{on_max}");
+    assert_eq!(peer["fingerprint"], own_fingerprint(&mini_home).as_str());
+
+    let (_, rows) = http_get(&max, "/api/machine/tunnels");
+    let rows = json_body(&rows);
+    assert_eq!(rows[0]["up"], true, "{rows}");
+    assert_eq!(rows[0]["name"], "mini-01");
+
+    // The tunnel drops: the row says so and offers the same line again.
+    tunnel.store(true, std::sync::atomic::Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let rows = loop {
+        let (_, rows) = http_get(&max, "/api/machine/tunnels");
+        let rows = json_body(&rows);
+        if rows[0]["up"] == false || Instant::now() > deadline {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(rows[0]["up"], false, "{rows}");
+    assert_eq!(rows[0]["tunnel"]["command"], line.as_str());
+
+    // Something else answers at the tunnel's near end: mini-01's records and pair secret, with a
+    // certificate of its own. The pin refuses it through the tunnel as it would at an address.
+    let fake_mini = impostor_of(&mini_home, "ssh-fake-mini");
+    let _fake = machine(&fake_mini, "mini-01", Some("127.0.0.1:0"));
+    let _wrong = forward(local, machine_port(&fake_mini));
+    let (_, rows) = http_get(&max, "/api/machine/tunnels");
+    let rows = json_body(&rows);
+    assert_eq!(
+        rows[0]["up"], false,
+        "a certificate mini-01 never paired with read as its tunnel: {rows}"
+    );
+    assert!(
+        rows[0]["said"]
+            .as_str()
+            .unwrap_or("")
+            .contains("different certificate"),
+        "{rows}"
+    );
+
+    // Forgotten with no warden to ask: the person is given the line that ends their ssh, with why
+    // and what declining costs (SKEIN-1794, `docs/decisions/warden-or-prompt.md`).
+    let mini_id = fleet_id(&mini_home);
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
+    assert_eq!(status, 200, "{gone}");
+    let prompt = &json_body(&gone)["tunnel"]["prompt"];
+    assert_eq!(
+        prompt["command"],
+        format!("pkill -f 'ssh .*-L 127.0.0.1:{local}:127.0.0.1:{far} '").as_str(),
+        "{gone}"
+    );
+    for part in ["why", "if_declined"] {
+        assert!(
+            prompt[part].as_str().unwrap_or("").contains("mini-01"),
+            "the prompt says nothing under {part}: {gone}"
+        );
+    }
+    assert!(
+        prompt["warden_said"]
+            .as_str()
+            .unwrap_or("")
+            .contains("127.0.0.1:1"),
+        "the prompt does not say the warden was asked first: {gone}"
+    );
+}
+
+/// **A warden that keeps the tunnel is asked first, and the pairing then runs through it with
+/// nobody given a line.** The warden here is a stand-in that answers `/v1/tunnel` by opening the
+/// forward the line names, as the real one's `ssh` would. What would make it fail: the warden not
+/// asked (no request reaches it and the join answers 409), the line it is sent not the forward to
+/// the other machine's port, or the join not waiting for the tunnel the warden opened.
+#[test]
+fn a_warden_that_keeps_the_tunnel_is_asked_and_nobody_is_given_a_line() {
+    let (mini_home, max_home) = (token_home("sshw-mini"), token_home("sshw-max"));
+    let (_mini, mini) = machine(&mini_home, "mini-01", Some("127.0.0.1:0"));
+    let port = machine_port(&mini_home);
+    let far = port.rsplit(':').next().unwrap().to_string();
+
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let warden = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let warden_port = warden.local_addr().unwrap().port();
+    {
+        let asked = asked.clone();
+        let to = port.clone();
+        std::thread::spawn(move || {
+            let mut kept = std::collections::HashMap::new();
+            for mut stream in warden.incoming().flatten() {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                // Read until the body the header promises is in.
+                while let Ok(n) = stream.read(&mut buf) {
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let want = text.lines().find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    });
+                    if let (Some(want), Some((_, body))) = (want, text.split_once("\r\n\r\n")) {
+                        if body.len() >= want {
+                            break;
+                        }
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).to_string();
+                let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                asked
+                    .lock()
+                    .unwrap()
+                    .push(text.lines().next().unwrap_or("").to_string() + " " + body);
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+                    let line: Vec<String> = v["args"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(local) = line
+                        .iter()
+                        .position(|a| a == "-L")
+                        .and_then(|at| line.get(at + 1))
+                        .and_then(|f| f.split(':').nth(1))
+                        .and_then(|p| p.parse::<u16>().ok())
+                    {
+                        // `/v1/untunnel` ends the forward, as the real one ends its ssh; the pause
+                        // lets the stand-in's listener let go of the port before the answer goes.
+                        if text.starts_with("POST /v1/untunnel ") {
+                            if let Some(stop) = kept.remove(&local) {
+                                let stop: std::sync::Arc<std::sync::atomic::AtomicBool> = stop;
+                                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                        } else {
+                            kept.insert(local, forward(local, to.clone()));
+                        }
+                    }
+                }
+                let reply = r#"{"state":"ran","ok":true,"said":"kept"}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+    }
+
+    let dot = fleet_root_in(&max_home).join(".skein");
+    std::fs::create_dir_all(&dot).unwrap();
+    std::fs::write(dot.join("machine-name"), "m3-max").unwrap();
+    let mut cmd = skein_server();
+    cmd.env("SKEIN_HOME", max_home.path())
+        .env("SKEIN_FLEET_ROOT", fleet_root_in(&max_home))
+        .env("SKEIN_WARDEN", format!("127.0.0.1:{warden_port}"))
+        .env_remove("SKEIN_SHARED")
+        .env_remove("SKEIN_MACHINE_ADDR")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let (child, max) = serving(&mut cmd);
+    let _max = Kid(child);
+
+    let (_, offered) = post_json(
+        &mini,
+        "/api/machine/pair/offer",
+        &serde_json::json!({ "address": "mini-01.example.net" }),
+    );
+    let code = json_body(&offered)["code"].as_str().unwrap().to_string();
+    let (status, raw) = post_json(
+        &max,
+        "/api/machine/pair/join",
+        &serde_json::json!({ "address": format!("agent@mini-01.example.net/{far}"), "code": code }),
+    );
+    assert_eq!(status, 200, "{raw}");
+    let asked_of_warden = asked.clone();
+    let asked = asked.lock().unwrap().clone();
+    let tunnels: Vec<&String> = asked
+        .iter()
+        .filter(|a| a.starts_with("POST /v1/tunnel "))
+        .collect();
+    assert_eq!(tunnels.len(), 1, "{asked:?}");
+    assert!(
+        tunnels[0].contains(&format!(":127.0.0.1:{far}\""))
+            && tunnels[0].contains("\"agent@mini-01.example.net\""),
+        "{}",
+        tunnels[0]
+    );
+    let kept_line = tunnels[0].clone();
+    let (_, rows) = http_get(&max, "/api/machine/tunnels");
+    assert_eq!(json_body(&rows)[0]["up"], true, "{rows}");
+
+    // Forgetting mini-01 tells it through the tunnel, and then the warden ends the tunnel
+    // (SKEIN-1794). Closed first, the notice would find nothing at the near end and mini-01 would
+    // not be told.
+    let local = peers_on(&max)[0]["ssh"]["local_port"].as_u64().unwrap();
+    let mini_id = fleet_id(&mini_home);
+    let (status, gone) = http_delete(&max, &format!("/api/machine/peers/{mini_id}"));
+    assert_eq!(status, 200, "{gone}");
+    let gone = json_body(&gone);
+    assert_eq!(
+        gone["told"]["told"], "yes",
+        "mini-01 did not hear it was forgotten before its tunnel closed: {gone}"
+    );
+    assert_eq!(
+        peers_on(&mini),
+        serde_json::json!([]),
+        "mini-01 still lists m3-max"
+    );
+    let asked = asked_of_warden.lock().unwrap().clone();
+    let ends: Vec<&String> = asked
+        .iter()
+        .filter(|a| a.starts_with("POST /v1/untunnel "))
+        .collect();
+    assert_eq!(
+        ends.len(),
+        1,
+        "the warden was not asked to end the tunnel: {asked:?}"
+    );
+    let args = |asked: &str| -> serde_json::Value {
+        let body = asked
+            .split_once(" {")
+            .map(|(_, b)| format!("{{{b}"))
+            .unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["args"].clone()
+    };
+    assert!(args(ends[0]).is_array(), "{}", ends[0]);
+    assert_eq!(
+        args(ends[0]),
+        args(&kept_line),
+        "the line the warden was asked to end is not the one it was asked to keep"
+    );
+    assert_eq!(
+        gone["tunnel"]["ended"], true,
+        "the forget did not say the tunnel was ended: {gone}"
+    );
+    assert!(
+        TcpStream::connect(("127.0.0.1", local as u16)).is_err(),
+        "something still listens at the tunnel's near end"
+    );
 }

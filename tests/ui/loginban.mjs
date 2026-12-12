@@ -15,7 +15,8 @@
 //     once, with what the server last said, to read health again;
 //   * Close ends it even when the socket never says it closed.
 //
-// The updateVerdict half at the end is the old page's (index.html) until Settings → Update moves.
+// The old page's update verdict was checked here too; it went with that page (SKEIN-1734), and
+// Settings → Update's is `updVerdict`, held by cockpit/test/update.test.mjs.
 //
 //   node tests/ui/loginban.mjs
 import { grab, harness, nextPage, pure, stubDom } from "./lift.mjs";
@@ -111,28 +112,6 @@ function world({ quiet = false } = {}) {
   t.check("Close takes the terminal down without the socket's word", w.reg.get("loginterm").hidden, true);
   t.check("and the caller is told", told, [""]);
   t.check("and the next press opens again", (w.openLogin("claude", () => {}), w.sockets.length), 2);
-}
-
-// --- and NOT KNOWING is not BEING BEHIND (the old page's Settings → Update) -----------------------
-//
-// The one way this pane could lie, and the cheapest to get wrong: the remote is empty whenever
-// GitHub has not been asked yet, could not be reached, or refused. A verdict that read those as an
-// update would light the button on a fleet that is current, and somebody who pressed it would
-// rebuild for nothing and learn to ignore the light.
-{
-  const updateVerdict = new Function(`${grab("updateVerdict")}; return updateVerdict;`)();
-  const said = u => updateVerdict(u)[1];
-  t.check("an unanswered check says so rather than claiming an update",
-    /could not ask GitHub/.test(said({ running: "abc", source: "abc", remote: "", why: "timed out" })), true);
-  t.check("a fleet with no checkout says THAT, rather than comparing against nothing",
-    /no checkout/.test(said({ running: "abc", source: "", remote: "def" })), true);
-  t.check("current is stated plainly",
-    said({ running: "abc1234", source: "abc1234", remote: "abc1234" }), "this is the newest skein");
-  t.check("and a real difference is an update",
-    /newer skein is on GitHub/.test(said({ running: "abc", source: "abc", remote: "def", behind: true })), true);
-  // The rarer one, and it must not be phrased as the common one: the binary is not the checkout.
-  t.check("a binary that is not its checkout is a DIFFERENT sentence from being behind",
-    /not the checkout/.test(said({ running: "abc", source: "def", remote: "def", unbuilt: true })), true);
 }
 
 t.done();

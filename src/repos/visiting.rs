@@ -29,7 +29,7 @@ use super::*;
 
 /// Every visiting box's name and repo id start with this. A name with it is looked up here first
 /// ([`for_box`]); only a record skein wrote makes it a visiting box.
-pub const PREFIX: &str = "visiting-";
+pub const PREFIX: &str = super::VISITING_PREFIX;
 
 /// One visiting box: whose it is, as the sending machine named it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +62,6 @@ impl Visiting {
             id: self.repo_id.clone(),
             machine_only: true,
             identity: None,
-            review_queue: false,
             ..Repo::default()
         }
     }

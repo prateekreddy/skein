@@ -1,7 +1,5 @@
-/* The visual tokens, as src/web/app/cockpit.css's :root has them (SKEIN-1587). Copied rather than
-   included: each page's folder is built under its own "every file included once" rule, and the old
-   folder is deleted at the swap, at which point this copy is the only one. Change a token in both
-   until then. */
+/* The visual tokens, as the old page's cockpit.css had them (SKEIN-1587). The old page went at the
+   swap (SKEIN-1734), so this is the only copy. */
   :root {
     /* surfaces: darkest → lightest */
     --bg:#0a0c0f; --inset:#06080a; --panel:#13161b; --elevated:#1a1e25; --overlay:#212733;

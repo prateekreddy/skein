@@ -540,19 +540,22 @@ mod tests {
             }))
             .unwrap()
         };
-        let said = remote_warning(&repo("thing", "git@github.com:acme/thing.git")).unwrap();
-        assert!(
-            said.contains(
-                "its boxes push at https://github.com/acme/thing.git, with the repo's token"
-            ) && said.contains("`ssh-add` changes nothing"),
-            "{said}"
+        // Each sentence in full, so a word changed in either is a word somebody chose to change.
+        assert_eq!(
+            remote_warning(&repo("thing", "git@github.com:acme/thing.git")).unwrap(),
+            "origin is an SSH address (git@github.com:acme/thing.git). skein speaks only HTTPS to \
+             git hosts, so this repo is fetched and its boxes push at \
+             https://github.com/acme/thing.git, with the repo's token; there is nothing to set up, \
+             and `ssh-add` changes nothing."
         );
         let said =
             remote_warning(&repo("tools", "ssh://git@gitlab.example.com/acme/tools")).unwrap();
-        assert!(
-            said.contains("skein does not fetch it and sets up no way for a box to push it")
-                && said.contains("skein add <https-url> --id tools"),
-            "{said}"
+        assert_eq!(
+            said,
+            "origin is an SSH address (ssh://git@gitlab.example.com/acme/tools) on a host that is \
+             not GitHub, and skein speaks only HTTPS to git hosts, so skein does not fetch it and \
+             sets up no way for a box to push it. Add the repo again by its https:// address:  \
+             skein add <https-url> --id tools"
         );
         for said in [
             remote_warning(&repo("thing", "git@github.com:acme/thing.git")).unwrap(),

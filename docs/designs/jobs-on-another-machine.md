@@ -134,8 +134,8 @@ cockpit's port, its token and its page must stay out of reach of other machines.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
 - **Reachability [U].** The cockpit's mapping is published to loopback only: the rows the warden's
-  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:779`), and a publish
-  naming an address is refused (`warden/src/doer.rs:357`). The machine port needs a mapping other
+  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:996`), and a publish
+  naming an address is refused (`warden/src/doer.rs:398`). The machine port needs a mapping other
   Macs reach. That is a host act, so it is the warden's to do with the person prompted
   (`docs/decisions/warden-or-prompt.md`), or the person's to type (question 2). Two things are
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound
@@ -157,12 +157,43 @@ notices the tunnel come up and carries on; a dropped tunnel shows the same comma
 holds for publishing the machine port. **[U]**: that the sandbox reaches a loopback port the warden
 opens on the host, checked by build item 1.
 
+**As built (SKEIN-1752).** The address field takes `ssh://user@host`, `user@host`, `:port` for an
+SSH port other than 22 and `/port` for a machine port other than 7879 (`machine::tunnel::parse`).
+The tunnel listens on this Mac at a port from 41000, picked from the destination so the same peer
+gets the same port, and skein dials it at the warden's host (`machine::pair::reach_of`). The warden's
+`tunnel` doer accepts exactly `-N -L 127.0.0.1:LOCAL:127.0.0.1:REMOTE -p PORT`, three fixed
+options, `-- [user@]host`, and runs it with `-o BatchMode=yes` in front, shown in the approval: an
+`ssh` that asked for a passphrase or a new host key would be asking at the terminal the person
+approves at, so it fails instead, and the refusal says to run the line once by hand. The warden keeps
+the tunnel only while it runs; after a restart it is asked, and the person approves, again. The page
+learns a tunnel is up by a TLS handshake at its near end, since `ssh -L` accepts there whether or
+not a machine port answers at the far end. Not built: forgetting a peer does not close its tunnel.
+
 Each machine asks each peer for its status every 10 s (a chosen figure, not a measured one): fleet
 id, protocol version, architecture, cores, cores free, the two switches, and whether it is in
 charge of its fleet. A machine that SKEIN-1624 has stepped back answers "stepped back" and takes
 no jobs, once that item lands. The answer is what Fleet's row and the wait line show, with its age. A peer that does not
 answer is "not heard from since 14:02", never "dead": skein cannot tell a sleeping Mac from a lost
 one, and nothing is done about it (no building for lost machines, DECISIONS.md).
+
+**As built (SKEIN-1741, SKEIN-1777, SKEIN-1780).** The status is `POST /machine/hello`, pinned, and
+it goes both ways: the caller sends its own status and is answered with the other's, so the machine
+that offered the code, which often has no address for the one that joined (`Peer::address`), still
+hears from it whenever it asks (`src/machine/look.rs`). It carries the fleet id, `PROTOCOL`, the
+architecture, the cores, the cores free from the heavy-work queue's last recent tick, and the two
+switches; a status is fresh for 30 s (`FRESH_FOR`), and is kept in the server's memory rather than
+on the volume, so a restart reads "not heard from yet" until its first look. Three things differ
+from the text above. **The pin replaces the pair secret on each request**: every pinned request is
+mutual TLS against the certificate the other side paired with, which proves the key that the
+secret would only have repeated, and a machine holding every record and the secret but not the key
+is refused (`tests/server/pair.rs`). **"Stepped back" is not in the status**: a stepped-back
+server serves only the take-over page and starts no machine port, so its peers read "not heard
+from since". **Forget tells the other machine** (`FORGET_PATH`) when this one has its address, and
+forgets here first whatever the notice meets; when it has no address, the other machine finds out
+at its next look, when its certificate is refused by the machine it pinned, and forgets this one
+then. Either way the side that was forgotten says so on its Fleet page until dismissed. The machine
+port admits connections through a doorstep of its own (`MACHINE_ROOM`, `src/knock.rs`), and a
+connection leaves it by finishing its handshake with a certificate a peer paired with.
 
 ### A job, end to end
 
@@ -192,11 +223,11 @@ one, and nothing is done about it (no building for lost machines, DECISIONS.md).
    queue rests on today (`src/jobs.rs:22`): a crossing enters a box's namespaces and not its
    cgroup. The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1049`) changes but one rule: visiting jobs rank after the machine's own
+   scheduler (`src/jobs.rs:1080`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write
-   (`src/jobs.rs:146`), and the wrapper prints it and exits with the status. A job stopped from
+   (`src/jobs.rs:155`), and the wrapper prints it and exits with the status. A job stopped from
    either cockpit exits 137, as a local stop does (`src/plugin/bin/skein-job:94`).
 
 **The visiting box** is a box with no agent, no store, no tokens and no `~/shared`. Its repo is
