@@ -29,9 +29,8 @@
 //!     <browser>`, run by skein in the fleet sandbox inside a throwaway namespace
 //!     ([`namespace_script`]) that sees `/usr` and `/etc` read-only and nothing of the fleet, then
 //!     checked, made read-only and renamed into the store once that namespace is gone.
-//!   * **The view and the clean**, [`store_view`] and [`clean_unused`]: what the store holds, which
-//!     boxes link each entry, and removing what no box links, offered and confirmed in the cockpit,
-//!     never automatic.
+//!   * **The view**, [`store_view`]: what the store holds and which boxes link each entry. The
+//!     cockpit's clean of what no box links went with the old page (SKEIN-1735).
 //!
 //! **Who runs the fill, and why it cannot run a box's code.** skein does, as the fleet sandbox's
 //! own user, from the server's request pass. Not the warden: the warden is the host's (§8), and

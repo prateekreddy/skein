@@ -271,8 +271,8 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// The call as a caller that falls back on `None` makes it: what `claude_oneshot` was before
-    /// the switch that gated it went with box summaries (SKEIN-1735).
+    /// The call as a caller that falls back on `None` makes it — the one-shot wrapper that went
+    /// with box summaries (SKEIN-1735), without the switch that gated it.
     fn oneshot(prompt: &str) -> Option<String> {
         claude_oneshot_telling(prompt, None, Duration::from_secs(30)).ok()
     }

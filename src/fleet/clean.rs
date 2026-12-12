@@ -233,7 +233,8 @@ fn held_locks(text: &str) -> std::collections::BTreeSet<((u64, u64), u64)> {
         .collect()
 }
 
-/// A `st_dev` as the kernel's (major, minor), decoded the way glibc's `major` and `minor` do.
+/// A device number, as `stat` gives it, as the kernel's (major, minor), decoded the way glibc's
+/// `major` and `minor` do.
 fn dev_pair(dev: u64) -> (u64, u64) {
     (
         ((dev >> 8) & 0xfff) | ((dev >> 32) & 0xffff_f000),

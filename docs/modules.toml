@@ -108,12 +108,12 @@ depends_on = ["state", "operation", "act", "signal", "box", "fleet", "warden-cli
 
 [[cycle]]
 modules = [
-  "ai", "asks", "box_rules", "config", "diff", "digest", "fleet", "gitgate", "jobs", "kit",
-  "mailbox", "place", "probes", "registry", "repos", "runtime", "sbx", "signals", "substrate",
-  "tracking", "transcript",
+  "ai", "asks", "box_rules", "fleet", "gitgate", "jobs", "kit", "mailbox", "probes", "registry",
+  "repos", "runtime", "sbx", "substrate", "tracking", "transcript",
 ]
 why = """
-Twenty modules in one strongly connected component — two thirds of the crate. It is not a
+Sixteen modules in one strongly connected component (twenty-one until SKEIN-1735's cuts took
+`config`, `diff`, `digest`, `place` and `signals` out of it) — over a quarter of the crate. It is not a
 mistake anyone made in one place: it is what a single 7,400-line crate root looked like once it was
 split, and the mutual references were function calls inside one file until then. `kit` calls
 `probes::ensure_probe_in` while `probes` calls `kit::ensure_store`; `registry` reads `repos` to find
@@ -213,7 +213,7 @@ depends_on = ["health", "place", "util"]
 # what the caller resolves and hands this module, and this module sets on the child's environment.
 # Nothing here reads it — the edge exists so the value cannot have been a printable `String` at any
 # point between the two.
-depends_on = ["config", "fleet", "secret", "signals", "util"]
+depends_on = ["config", "fleet", "secret", "util"]
 
 [current.apiauth]
 # `secret` since the fleet's API token became a `Secret`: minting it, reading it and comparing a
@@ -267,7 +267,7 @@ depends_on = ["util"]
 # `agentpath` for `doctor`'s `box agent` line — whether the first file named `claude` on a box's
 # PATH is the agent. The edge is here and not in `health` for the same reason `ai` is: it SPAWNS,
 # twice, and the health report is polled every fifteen seconds by every open board.
-depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "sharedhome", "util", "volume"]
+depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "sharedhome", "util", "volume"]
 
 [current."bin/skein-server"]
 # `dockerd` because this is the process that runs the Docker watchdog. `dockerd` is pid-1-parented
@@ -327,7 +327,7 @@ depends_on = ["agentpath", "ai", "announce", "apiauth", "board", "config", "fenc
 # `memories` itself still does not depend on `repos`.
 # `boxfile` for the Claude limits route (SKEIN-1631): it reads each box's own status-line file,
 # which the box can write, through `boxfile::Dir` so no link the box planted is followed.
-depends_on = ["act", "ai", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diff", "digest", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "queue", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -351,7 +351,7 @@ depends_on = []
 depends_on = []
 
 [current.board]
-depends_on = ["diff", "fleet", "place", "registry", "repos", "runtime", "sbx", "signals", "tracking", "util"]
+depends_on = ["diff", "fleet", "place", "registry", "repos", "runtime", "sbx", "signals", "util"]
 
 [current.boxfile]
 # Nothing: it opens a file a box wrote and reads it, and knowing whose file it is belongs to the
@@ -362,19 +362,16 @@ depends_on = []
 [current.config]
 # `fence` for one name: the machine a switch's refusal names (`holds_refusal`) is the one the
 # take-over page shows. `fence` reaches only `util`, so no cycle forms.
-depends_on = ["fence", "runtime", "util"]
+depends_on = ["fence", "util"]
 
 [current.diff]
-# `source` for one word: the diff is computed inside the box, and the answer says so by naming the
-# reach that produced it. §2.2 requires a signal to carry that; §2.3 is where the word is defined.
-# `repos`, not `config`, for the branch a diff is measured against: it is set per repository now
-# (`Repo::base_branch`, SKEIN-1208), so the base is read off the box's repo record.
-# `boxfile` for the patch and shortstat the box wrote into the store (SKEIN-1257).
-depends_on = ["answer", "boxfile", "place", "registry", "repos", "sbx", "source", "util"]
+# `boxfile` for the shortstat the box wrote into the store (SKEIN-1257). `source`, `answer` and
+# `repos` went with the Diff tab (SKEIN-1735): what is left is the unpushed count and the diffstat.
+depends_on = ["boxfile", "place", "registry", "sbx", "util"]
 
 [current.digest]
 # `boxfile` for the journal and commit list, both written by the box (SKEIN-1257).
-depends_on = ["boxfile", "diff", "registry", "repos", "sbx", "signals", "util"]
+depends_on = ["boxfile", "registry", "sbx", "util"]
 
 [current.diskask]
 # A box's ask for a bigger disk allowance (SKEIN-1425). `substrate` for where it lives, one file in
@@ -576,7 +573,7 @@ depends_on = ["secret", "util"]
 # its session loaded and so is past Claude Code's trust and login prompts (SKEIN-1628). The same
 # reader the board uses, so the check and the row cannot disagree about whether the mod reported.
 # Nothing in `signals` depends on `health`.
-depends_on = ["ai", "board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "registry", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
+depends_on = ["board", "config", "dockerd", "fleet", "gitgate", "github", "kit", "place", "registry", "repos", "resource_signal", "runtime", "sbx", "signals", "util", "warden_client"]
 
 [current.kit]
 # `repos` and `util` went with local-path repos. `kit` reached for `Repo` to read a checkout
@@ -586,10 +583,9 @@ depends_on = ["ai", "board", "config", "dockerd", "fleet", "gitgate", "github", 
 depends_on = ["config", "probes"]
 
 [current.machine]
-# `place` for which sandboxes have ever been placed in — what makes another skein's fleet
-# recognisable as one, and where "which fleet is ours" is read from — and `sbx` for the listing.
-# Nothing else: this answers a question about the MACHINE, and a module that also knew about boxes
-# would drift back into being the foreign-box display that parity.md §7 removes.
+# This answers questions about the MACHINE, and a module that also knew about boxes would drift
+# back into being the foreign-box display that parity.md §7 removes. Its sandbox listing (`place`
+# and `sbx`) went with that display (SKEIN-1735).
 #
 # `config` and `fence` for the machine's status (SKEIN-1739): its two switches, its name and its
 # fleet's id, which is what this machine says about itself, not about a box.
@@ -597,7 +593,7 @@ depends_on = ["config", "probes"]
 # `secret` and `util` for pairing with another machine (SKEIN-1740, `machine::pair`): each pair
 # secret and the open code are `Secret`s written by the one credential writer, and the HMAC that
 # proves a code is built on `util`'s SHA-256 rather than on a crate.
-depends_on = ["config", "fence", "place", "sbx", "secret", "util"]
+depends_on = ["config", "fence", "secret", "util"]
 
 [current.mailbox]
 # `fleet` for one path: `box_state`, which is where a box's own inbox lives. §9.5 R10's whole
@@ -748,10 +744,8 @@ depends_on = ["boxfile", "digest", "registry", "util"]
 # reason it is separate here: the fan-out is a mechanism, and the *policy* — how often, and where a
 # snapshot comes from — belongs to whoever is producing. A stream module that fetched its own would
 # be a second producer, which is the thing it exists to end.
-# `config` for where the "last acknowledged" mark lives and `util` for writing it atomically. That
-# mark is on disk and there is one of it, which is the whole of why "since you were away" is not a
-# client-side delta: a mark in a tab dies on reload, and a mark per tab makes two tabs disagree.
-depends_on = ["board", "config", "util"]
+# `config` and `util` went with the "since you were away" mark (SKEIN-1735).
+depends_on = ["board"]
 
 [current.asks]
 # A box's questions for the fleet's owner (SKEIN-1061), shaped as `gitgate`'s write requests are:

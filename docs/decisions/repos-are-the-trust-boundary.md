@@ -143,8 +143,9 @@ puts it.
   `the_names_a_crossing_takes_for_the_repo_cache_are_the_session_blocks` (`src/place/crossing.rs`).
 - The old cache is made only as a real directory: test
   `a_managed_store_gets_a_repo_cache_and_a_link_there_is_refused` (`src/kit.rs`).
-- Cleaning: tests `a_repo_cache_is_cleaned_only_with_all_its_boxes_stopped` and
-  `no_clean_follows_a_link_into_or_out_of_the_repo_cache` (`src/fleet/clean.rs`).
+- Cleaning: test `no_clean_follows_a_link_into_or_out_of_the_repo_cache` (`src/fleet/clean.rs`)
+  for what is offered; the host's own clean of the cache went with the old page (SKEIN-1735), and a
+  box's clean of it is `tests/plugin_tools.rs`'s to pin.
 - The area's listing and pruning: tests `an_old_version_is_listed_and_a_fresh_one_is_not`,
   `a_file_open_in_a_version_is_seen_in_that_area_only`,
   `each_box_prunes_daily_and_one_box_a_repo_prunes_uv` and
