@@ -497,7 +497,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // What the fleet has spent. Beside the health report rather than under `/api/boxes`
         // because it is one reading of the whole fleet, not a per-box one (SKEIN-835).
         .route("/api/usage", get(api_usage))
-        .route("/api/runtimes", get(api_runtimes))
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
         .route("/api/repos/:id/archive", post(api_archive_repo))
@@ -516,10 +515,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         )
         .route("/api/repos/:id/box-name", get(api_suggest_box_name))
         .route(
-            "/api/repos/:id/cache",
-            get(api_repo_cache).post(api_repo_cache_clean),
-        )
-        .route(
             "/api/repos/:id/ci-builds",
             get(api_repo_ci_builds).post(api_set_repo_ci_builds),
         )
@@ -534,7 +529,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/plan", get(api_fleet_plan))
         .route("/api/fleet/create", post(api_fleet_create))
         .route("/api/fleet/resize", post(api_fleet_resize))
-        .route("/api/fleet/save", post(api_fleet_save))
         .route("/api/fleet/limits", post(api_fleet_limits))
         .route("/api/fleet/resources", get(api_fleet_resources))
         .route("/api/fleet/load", get(api_fleet_load))
@@ -561,7 +555,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/fleet/substrate", get(api_substrate))
         .route("/api/fleet/substrate/:id", post(api_substrate_decide))
         .route("/api/fleet/browsers", get(api_browsers))
-        .route("/api/fleet/browsers/clean", post(api_browsers_clean))
         .route("/api/fleet/versions", get(api_versions))
         .route("/api/fleet/versions/rollout", post(api_versions_rollout))
         .route("/api/fleet/versions/clean", post(api_versions_clean))
@@ -625,7 +618,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/boxes/:name/restart", post(api_restart_box))
         .route("/api/boxes/:name/stop", post(api_stop))
         .route("/api/boxes/:name/destroy", post(api_destroy))
-        .route("/api/boxes/:name/clean", get(api_cleanable).post(api_clean))
         .route(
             "/api/boxes/:name/upload",
             // Attachments (screenshots, PDFs, videos, whole folders) dwarf axum's 2 MB default body
@@ -1764,36 +1756,6 @@ mod cockpit_routes {
                 "/api/login/:runtime/terminal",
                 "GET",
                 "a WebSocket upgrade — `src/web/next/login.js` opens it, no fetch is involved",
-            ),
-            (
-                "/api/runtimes",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: the new box dialog's agent choice)",
-            ),
-            (
-                "/api/fleet/save",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: save, Q5)",
-            ),
-            (
-                "/api/boxes/:name/clean",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: clean, Q6)",
-            ),
-            (
-                "/api/repos/:id/cache",
-                "GET",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: the old download cache, Q6)",
-            ),
-            (
-                "/api/repos/:id/cache",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: the old download cache, Q6)",
-            ),
-            (
-                "/api/fleet/browsers/clean",
-                "POST",
-                "cut with the old page, SKEIN-1735 (step 5 item 23: browsers, Q6)",
             ),
             (
                 "/api/fleet/repo-token",

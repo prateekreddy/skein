@@ -13,18 +13,13 @@ pub(crate) fn default_agent() -> String {
     "claude".into()
 }
 
-/// The runtime a box runs when nobody picked one for it: the fleet's **Default agent** setting.
+/// The runtime a box runs when nobody picked one for it: [`default_agent`].
 ///
-/// **One fleet default plus a per-box pick** (the owner, 2026-09-27). A repo used to carry its own
-/// runtime, copied from this setting when the repo was added and never editable afterwards, and it
-/// outranked the setting — so changing the default changed nothing for any repo already added. A
-/// value this build does not know falls back to [`default_agent`] rather than launching nothing.
+/// **A per-box pick, and one default** (the owner, 2026-09-27). A repo used to carry its own
+/// runtime, and the fleet had a Default agent setting; that setting went with the old page's New
+/// box dialog (SKEIN-1735), so the default is the one runtime this build has.
 pub(crate) fn fleet_default_runtime() -> String {
-    let chosen = crate::config::load_config().default_agent;
-    match valid_runtime(&chosen) {
-        true => chosen,
-        false => default_agent(),
-    }
+    default_agent()
 }
 
 /// Public runtime metadata consumed by the CLI and cockpit. Runtime choices are deliberately

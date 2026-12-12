@@ -1690,14 +1690,15 @@ const labelOf = s =>
 // a variable holds, and which variable (`config::held_by_env`) — so a note that is always there,
 // true or not, cannot come back: nothing held, nothing said.
 //
-// A switch can only be held OFF, because an environment variable may only turn things off
-// (`config::env_holds_off`); the review model is a value, so any value set holds it.
-const SWITCHES = ["ai_enrichment", "review_summaries", "box_plugin"];
+// Every field the environment can hold is a switch, and a switch can only be held OFF, because an
+// environment variable may only turn things off (`config::env_holds_off`). The one left is
+// `box_plugin`: AI enrichment, review summaries and the review model went with the old page
+// (SKEIN-1735).
 
 function heldNote(field, held) {
   const name = held && held[field];
   if (!name || !/^[A-Z0-9_]+$/.test(name)) return "";
-  return `${SWITCHES.includes(field) ? "held off by" : "held by"} <code>$${name}</code>`;
+  return `held off by <code>$${name}</code>`;
 }
 
 // ── identities.mjs ──

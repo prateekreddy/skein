@@ -72,12 +72,8 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
     }
-    let config = skein::config::load_config();
     let repo = skein::repos::repo_for_box(&name);
-    let (git_name, git_email) = match &repo {
-        Some(_) => skein::fleet::box_identity(&name),
-        None => (config.git_name.clone(), config.git_email.clone()),
-    };
+    let (git_name, git_email) = skein::fleet::box_identity(&name);
     let own_identity = skein::fleet::box_identity_override(&name);
     Json(serde_json::json!({
         "name": name,

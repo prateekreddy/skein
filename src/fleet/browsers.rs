@@ -952,74 +952,6 @@ pub fn store_view(sandbox: &str) -> StoreView {
     }
 }
 
-/// What [`clean_unused`] removed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
-pub struct Cleaned {
-    pub removed: Vec<String>,
-    pub freed: u64,
-}
-
-/// Remove the store entries in `names`, each only if no box links it **at the moment of removal**.
-///
-/// The cockpit offers this and the person confirms it; nothing calls it on its own. Every name must
-/// still be an entry no box links, or nothing is removed: the person confirmed a list, and a list
-/// that changed is not the one they confirmed. While any box's links cannot be read, nothing is
-/// removed at all, since that box might link anything. Each entry is renamed out of the store
-/// first, so a box starting now either links it whole or finds it gone (and the kit drops the
-/// dangling link at its next start, and Playwright downloads privately meanwhile).
-pub fn clean_unused(names: &[String]) -> Result<Cleaned, String> {
-    if names.is_empty() {
-        return Err("nothing was chosen to remove".into());
-    }
-    let _one = FILLING.lock().unwrap_or_else(|p| p.into_inner());
-    let store = store_dir();
-    let (links, unknown) = box_links(&store);
-    if !unknown.is_empty() {
-        return Err(format!(
-            "skein cannot read which browsers {} links, so it removed nothing. Their \
-             ~/.cache/ms-playwright must be a plain directory. Fix that, then clean again.",
-            unknown.join(", ")
-        ));
-    }
-    let have = published();
-    let changed: Vec<&String> = names
-        .iter()
-        .filter(|n| !have.contains(n) || links.contains_key(*n))
-        .collect();
-    if !changed.is_empty() {
-        return Err(format!(
-            "The store changed since you looked, so skein removed nothing. Open the view again \
-             to see what can be cleaned now. (No longer unused: {})",
-            changed
-                .iter()
-                .map(|n| n.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    let trash = staging_root().join(format!("clean-{}", std::process::id()));
-    std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
-    let mut done = Cleaned::default();
-    for name in names {
-        let from = Path::new(&store).join(name);
-        let bytes = super::disk::tree_bytes(&from, None);
-        let to = trash.join(name);
-        make_writable(&from);
-        std::fs::rename(&from, &to).map_err(|e| format!("cannot remove {name}: {e}"))?;
-        done.removed.push(name.clone());
-        done.freed += bytes;
-    }
-    remove_tree(&trash)?;
-    crate::util::update_json(
-        &fills_path(),
-        |m: &mut std::collections::BTreeMap<String, Vec<String>>| {
-            m.retain(|_, e| !e.iter().any(|n| names.contains(n)));
-            Ok(())
-        },
-    )?;
-    Ok(done)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1362,57 +1294,6 @@ mod tests {
             "",
             "a second fill replaced a published entry"
         );
-        make_writable(&dir);
-    }
-
-    /// **The clean removes only what no box links, re-checked at the moment of removal.**
-    ///
-    /// What would make it fail: `clean_unused` not re-reading the links (it removes an entry a box
-    /// linked after the view was drawn); `box_links` following a box's link instead of reading it
-    /// (a box whose browsers directory is a link would be read as linking nothing).
-    #[test]
-    fn only_what_no_box_links_is_cleaned() {
-        let _g = env_lock();
-        let dir = tempdir();
-        let mut pins = env_pins();
-        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
-            .set("SKEIN_HOME", dir.join("home"));
-        let store = PathBuf::from(store_dir());
-        std::fs::create_dir_all(&store).unwrap();
-        let out = dir.join("out");
-        fixture_entry(&out, "chromium-1");
-        fixture_entry(&out, "chromium-2");
-        let staged = verify(&out, DEFAULT_FILL_CAP).unwrap();
-        publish(&out, &store, &staged).unwrap();
-        let farm = dir.join("fleet/web-main/home").join(FARM);
-        std::fs::create_dir_all(&farm).unwrap();
-        std::os::unix::fs::symlink(store.join("chromium-1"), farm.join("chromium-1")).unwrap();
-
-        let view = store_view("no-such-sandbox");
-        let by = |n: &str| view.entries.iter().find(|e| e.name == n).unwrap().clone();
-        assert_eq!(by("chromium-1").boxes, ["web-main"]);
-        assert!(by("chromium-2").boxes.is_empty());
-
-        let why = clean_unused(&["chromium-1".into(), "chromium-2".into()])
-            .expect_err("a linked entry was offered");
-        assert!(why.contains("No longer unused: chromium-1"), "{why}");
-        assert!(
-            store.join("chromium-2").is_dir(),
-            "a refused clean removed something"
-        );
-
-        // A box whose browsers directory is a link is not read through, and blocks the clean.
-        let other = dir.join("fleet/api-main/home").join(".cache");
-        std::fs::create_dir_all(&other).unwrap();
-        std::os::unix::fs::symlink(&farm, other.join("ms-playwright")).unwrap();
-        let why = clean_unused(&["chromium-2".into()]).expect_err("an unreadable box");
-        assert!(why.contains("api-main"), "{why}");
-        std::fs::remove_file(other.join("ms-playwright")).unwrap();
-
-        let done = clean_unused(&["chromium-2".into()]).expect("unused is cleaned");
-        assert_eq!(done.removed, ["chromium-2"]);
-        assert!(!store.join("chromium-2").exists());
-        assert!(store.join("chromium-1").is_dir());
         make_writable(&dir);
     }
 }

@@ -123,9 +123,8 @@ fn restore_script(name: &str, archive: &str) -> String {
 
 /// One box's work, and where it went — or why it did not go anywhere.
 ///
-/// **Flat, and every field a `String`, because two front doors read the same value** (SKEIN-680).
-/// `skein save` prints these and `POST /api/fleet/save` serialises them; a `Result` per box would
-/// be one shape in Rust and another on the wire, and the wire shape is the one the cockpit renders.
+/// **Flat, and every field a `String`** (SKEIN-680): `skein save` prints these. (The cockpit's
+/// "save every box" read them too, until it went with the old page, SKEIN-1735.)
 /// An empty `error` is a box that made it out; an empty `archive` is one that did not.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SavedBox {

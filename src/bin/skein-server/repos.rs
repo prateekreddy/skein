@@ -137,12 +137,6 @@ pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
     )
 }
 
-/// Runtime choices come from the core adapter registry so every client stays in sync when a new
-/// provider is added.
-pub(super) async fn api_runtimes() -> Json<Vec<skein::runtime::RuntimeInfo>> {
-    Json(skein::runtime::supported_runtimes())
-}
-
 /// The add of a repo that lives only on this machine (SKEIN-1660): what to call it and what it
 /// starts from.
 #[derive(Deserialize)]
@@ -548,27 +542,6 @@ pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -
     }
 }
 
-/// A repo's tools area and its old download cache, measured, and which of its boxes are running
-/// (SKEIN-1350, SKEIN-1435). Walks both, so it is asked for when the repo's card opens and never on
-/// the board's tick. `"tools"` is the area, its size and its unused tool versions
-/// (`fleet::repo_tools`), `null` when the repo has none yet; `"cache"` is the old cache beside the
-/// store, which nothing uses since SKEIN-1431, `null` for a repo whose store is kept elsewhere.
-pub(super) async fn api_repo_cache(Path(id): Path<String>) -> Response {
-    let r = tokio::task::spawn_blocking(move || {
-        // The old cache first: it refuses an id that is not a registered repo, before the id names
-        // a directory.
-        skein::fleet::repo_cache(&id).map(|cache| (cache, skein::fleet::repo_tools(&id)))
-    })
-    .await;
-    match r {
-        Ok(Ok((cache, tools))) => {
-            Json(serde_json::json!({ "cache": cache, "tools": tools })).into_response()
-        }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
 /// A repo's kinds for its card (SKEIN-1373): `"chosen"`, the owner's choice or `null` for none;
 /// `"detected"`, what the repo's default branch holds, read from its mirror, or `null` with
 /// `"unread"` saying why when the mirror could not be read; and `"known"`, every kind there is.
@@ -590,27 +563,6 @@ pub(super) async fn api_repo_kinds(Path(id): Path<String>) -> Response {
             }))
             .into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct RepoCacheCleanReq {
-    #[serde(default)]
-    paths: Vec<String>,
-}
-
-/// Remove what the person confirmed from a repo's shared download cache: only paths still on the
-/// list, and only while none of the repo's boxes runs (`fleet::clean_repo_cache`).
-pub(super) async fn api_repo_cache_clean(
-    Path(id): Path<String>,
-    Json(r): Json<RepoCacheCleanReq>,
-) -> Response {
-    let done =
-        tokio::task::spawn_blocking(move || skein::fleet::clean_repo_cache(&id, &r.paths)).await;
-    match done {
-        Ok(Ok(d)) => Json(d).into_response(),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

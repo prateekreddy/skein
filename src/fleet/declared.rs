@@ -192,19 +192,18 @@ pub fn set_box_disk_limit(name: &str, limit: Option<&str>) -> Result<(), String>
 }
 
 /// Who a box commits as: its own choice, else its repository's GitHub identity's committer, else
-/// the configured default, else this host's git config.
+/// this host's git config.
 ///
-/// Four sources because each answers a different question. A box set at creation is working on
+/// Three sources because each answers a different question. A box set at creation is working on
 /// someone else's behalf — a shared machine, a different identity per client. A repository's
 /// identity is the account its boxes act as on GitHub, and its commits are that account's too
-/// (SKEIN-1601, `crate::gitgate::identity_committer`). The setting is the answer for everything
-/// else. And falling back to this host's git config means an untouched skein
-/// commits as you without anyone configuring anything.
+/// (SKEIN-1601, `crate::gitgate::identity_committer`). And falling back to this host's git config
+/// means an untouched skein commits as you without anyone configuring anything. (A fleet-wide
+/// default between the last two went with the old page, SKEIN-1735: each identity carries its own.)
 ///
 /// "This host's git config" means its **global** one, and the scope is load-bearing rather than
 /// incidental — see `from_host` below (SKEIN-541).
 pub fn box_identity(name: &str) -> (String, String) {
-    let config = load_config();
     // The host's own git identity. This used to ask an adopted repo's checkout first, for the
     // per-repo identity somebody may have set in its `.git/config` — there is no checkout to ask
     // now, and a URL repo never had one worth asking.
@@ -238,29 +237,16 @@ pub fn box_identity(name: &str) -> (String, String) {
             })
             .unwrap_or_default()
     };
-    let pick = |own: Option<String>, identity: String, configured: &str, key: &str| -> String {
+    let pick = |own: Option<String>, identity: String, key: &str| -> String {
         own.filter(|v| !v.trim().is_empty())
             .or(Some(identity).filter(|v| !v.is_empty()))
-            .unwrap_or_else(|| match configured.trim() {
-                "" => from_host(key),
-                v => v.to_string(),
-            })
+            .unwrap_or_else(|| from_host(key))
     };
     let own = box_identity_override(name);
     let (identity_name, identity_email) = crate::gitgate::identity_committer(name);
     (
-        pick(
-            own.clone().map(|(n, _)| n),
-            identity_name,
-            &config.git_name,
-            "user.name",
-        ),
-        pick(
-            own.map(|(_, e)| e),
-            identity_email,
-            &config.git_email,
-            "user.email",
-        ),
+        pick(own.clone().map(|(n, _)| n), identity_name, "user.name"),
+        pick(own.map(|(_, e)| e), identity_email, "user.email"),
     )
 }
 
@@ -617,18 +603,6 @@ mod tests {
              started in (SKEIN-541)"
         );
 
-        save_config(&Config {
-            git_name: "Fleet".into(),
-            git_email: "fleet@example.com".into(),
-            ..Config::default()
-        })
-        .unwrap();
-        assert_eq!(
-            box_identity("web-main").0,
-            "Fleet",
-            "the setting is the answer for every box that did not choose one"
-        );
-
         set_box_identity("web-main", Some(("Client A", "a@client.example"))).unwrap();
         assert_eq!(
             box_identity("web-main"),
@@ -637,12 +611,12 @@ mod tests {
         );
         assert_eq!(
             box_identity("web-other").0,
-            "Fleet",
+            "Host Default",
             "and only that box — its siblings keep the default"
         );
 
         set_box_identity("web-main", None).unwrap();
-        assert_eq!(box_identity("web-main").0, "Fleet");
+        assert_eq!(box_identity("web-main").0, "Host Default");
 
         // --global, because the checkout is re-cloned by every rebuild, resize and migration; and
         // over whatever the box already has, because its HOME survives restarts and an edit must

@@ -14,7 +14,6 @@
 //! before the split still does, through the `pub use` of each file below, at the visibility it
 //! had. Tests sit in a `mod tests` beside the code they test.
 
-use crate::config::load_config;
 use std::env;
 
 use std::process::Command;
@@ -25,7 +24,6 @@ mod call;
 mod models;
 mod refusal;
 mod site;
-mod switches;
 mod turn;
 mod unread;
 
@@ -34,6 +32,5 @@ pub use call::*;
 pub use models::*;
 pub use refusal::*;
 pub use site::*;
-pub use switches::*;
 pub(crate) use turn::*;
 pub use unread::*;
