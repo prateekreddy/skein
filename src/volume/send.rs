@@ -898,8 +898,9 @@ pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String>
     if migrating_path(&skein_home()).exists() {
         return Err(format!(
             "{} holds a half-finished move, so it is not a whole installation. Nothing was \
-             written.",
-            skein_home().display()
+             written. Delete it and move again, or remove {} if you know the copy completed.",
+            skein_home().display(),
+            migrating_path(&skein_home()).display()
         ));
     }
     let target = check_destination(Path::new(file))?;
