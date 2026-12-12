@@ -475,7 +475,10 @@ fn a_forgotten_tunnel_ends_its_ssh_and_a_killed_wardens_ssh_is_ended_by_the_next
         .expect("open a pty");
     let mut cmd = CommandBuilder::new("sh");
     cmd.arg("-c");
-    cmd.arg(format!("'{}'; true", warden_bin.display()));
+    // The shell outlives the warden, as a person's does: a session leader that exited would hang
+    // up its whole foreground group, the warden's `ssh` with it. `exec sleep`, so ending the shell
+    // at the end ends it.
+    cmd.arg(format!("'{}'; exec sleep 600", warden_bin.display()));
     cmd.env("SKEIN_WARDEN_PORT", ASK_THE_OS);
     cmd.env("SKEIN_WARDEN_HOME", root.join("state").to_str().unwrap());
     cmd.env("SKEIN_WARDEN_LS_CMD", "printf '[]'");
