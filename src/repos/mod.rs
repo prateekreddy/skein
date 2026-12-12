@@ -42,6 +42,7 @@ mod source;
 mod staging;
 #[cfg(test)]
 mod testkit;
+pub mod visiting;
 
 pub use add::*;
 pub use boxes::*;

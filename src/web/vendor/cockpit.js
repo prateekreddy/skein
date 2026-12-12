@@ -1575,21 +1575,95 @@ function fleetPairRefused(status, text) {
   return `Not paired: ${raw || `the server answered ${status}`}`;
 }
 
-// What Forget on a paired machine's line says before it acts, and after (SKEIN-1767). The cost
+// What Forget on a paired machine's line says before it acts (SKEIN-1767, SKEIN-1777). The cost
 // first: this machine's record and pair secret for it go, and working together again is a new
-// pairing at both machines. Then the other side's half, plainly: nothing is sent to it, so it
-// still lists this machine until this one is forgotten there too (`machine::pair::forget` says why
-// nothing is sent).
+// pairing at both machines. Then the other side's half: it is told when it can be reached, and
+// forgets this one too; when it cannot, the pairing goes here all the same.
 function fleetForgetLines(peer) {
   const p = peer || {};
   const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
   return {
     ask: `Forget ${name}?`,
     cost: `This machine deletes its record of ${name} and the secret they share. To work with ${name} again, pair again with a new code, at both machines.`,
-    other: `${name} is not told: it still lists this machine until you forget this one in its own Fleet page.`,
+    other: `${name} is told, and forgets this machine too. If it cannot be reached now, it is forgotten here all the same.`,
     go: `Forget ${name}`,
-    done: `Forgot ${name}. It still lists this machine until you forget this one there.`,
   };
+}
+
+// What is said once `DELETE /api/machine/peers/:fleet_id` forgot a machine, from its answer's
+// `told` (`machine::pair::Told`: `{ told, why }`): whether the other machine was told, and when it
+// was not, what happens to its record of this one.
+function fleetForgetDone(peer, answer) {
+  const p = peer || {};
+  const name = typeof p.name === "string" && p.name ? p.name : "the other machine";
+  const t = (answer && answer.told) || {};
+  const why = typeof t.why === "string" && t.why ? t.why.trim().replace(/\.$/, "") : "";
+  switch (t.told) {
+    case "yes": return `Forgot ${name}, and told it: it no longer lists this machine.`;
+    case "already": return `Forgot ${name}. It had already forgotten this machine.`;
+    case "no_address": return `Forgot ${name}. It was not told, because this machine does not know where it is reached; it finds out the next time it looks for this one, and forgets this one then.`;
+    default: return `Forgot ${name}, but it could not be told${why ? ` (${why})` : ""}. It still lists this machine until it next reaches this one, or until you forget this one in its own Fleet page.`;
+  }
+}
+
+// The peers answer, `GET /api/machine/peers`: `{ peers, forgotten_by, fresh_for, protocol }`.
+// Anything else reads as no peers and no notes.
+function fleetPeersOf(answer) {
+  const a = answer && typeof answer === "object" && !Array.isArray(answer) ? answer : {};
+  return {
+    peers: Array.isArray(a.peers) ? a.peers : [],
+    forgottenBy: Array.isArray(a.forgotten_by) ? a.forgotten_by : [],
+    freshFor: Number.isFinite(a.fresh_for) ? a.fresh_for : 30,
+    protocol: Number.isFinite(a.protocol) ? a.protocol : null,
+  };
+}
+
+// How long ago, in the words the row uses: "12 s", "3 min", "2 h".
+function fleetAgo(secs) {
+  if (secs < 60) return `${secs} s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)} min`;
+  return `${Math.floor(secs / 3600)} h`;
+}
+
+// A paired machine's status with its age (SKEIN-1741), from its row's `heard` (`machine::look::Heard`
+// with `ago` worked out by the server): `{ line, why, fresh }`. Seen within `freshFor` seconds, its
+// status: architecture, cores and those free, and its switches. Heard from before but not since,
+// "not heard from since" the time it last was, never "dead": skein cannot tell a sleeping machine
+// from a lost one. A machine on another protocol is said to run a different skein, and its status
+// is not drawn. `why` is why the last look did not reach it, when one did not.
+function fleetPeerHeard(peer, fmtTime, freshFor = 30, protocol = null) {
+  const p = peer || {};
+  const h = p.heard || {};
+  const s = h.status || null;
+  const name = typeof p.name === "string" && p.name ? p.name : "It";
+  const why = typeof h.missed === "string" ? h.missed : "";
+  const known = typeof p.address === "string" && p.address;
+  if (!Number.isFinite(h.at) || !s) {
+    return {
+      line: known ? "Not heard from yet." : "Not heard from yet: this machine does not know where it is reached, so it is heard from when it asks this one.",
+      why, fresh: false,
+    };
+  }
+  const ago = Number.isFinite(h.ago) ? h.ago : Infinity;
+  if (ago > freshFor || why) {
+    return { line: `Not heard from since ${fmtTime ? fmtTime(h.at) : "its last answer"}.`, why, fresh: false };
+  }
+  if (protocol != null && s.protocol !== protocol) {
+    return { line: `Seen ${fleetAgo(ago)} ago. ${name} runs a different skein from this one, so nothing more is shown of it until both run the same.`, why: "", fresh: true };
+  }
+  const free = Number.isFinite(s.cores_free) ? `, ${s.cores_free} free` : ", free cores not known";
+  const parts = [`Seen ${fleetAgo(ago)} ago`, s.arch || "architecture not said", `${s.cores} cores${free}`,
+    s.takes_jobs ? "takes jobs" : "takes no jobs"];
+  if (s.holds_repos === false) parts.push("holds no repos");
+  return { line: parts.join(" · ") + ".", why: "", fresh: true };
+}
+
+// A machine that forgot this one (SKEIN-1777, `machine::pair::ForgottenBy`), in place of its row.
+function fleetForgottenByLine(note, fmtDay, fmtTime) {
+  const n = note || {};
+  const name = typeof n.name === "string" && n.name ? n.name : "A machine";
+  const when = Number.isFinite(n.at) && fmtDay && fmtTime ? ` on ${fmtDay(n.at)} at ${fmtTime(n.at)}` : "";
+  return `${name} forgot this machine${when}, so this machine forgot it too. To work with it again, pair again with a new code, at both machines.`;
 }
 
 // What a refused forget says, from the status and body `DELETE /api/machine/peers/:fleet_id`
@@ -1601,6 +1675,73 @@ function fleetForgetRefused(status, text) {
     if (v && typeof v.error === "string" && v.error) return `Not forgotten: ${v.error}`;
   } catch { /* said as it came */ }
   return `Not forgotten: ${raw || `the server answered ${status}`}`;
+}
+
+// ---------- A machine reached through SSH (SKEIN-1752) ----------
+//
+// The tunnel's line for the person, from a `tunnel` object a route answered with
+// (`machine::tunnel::prompt_json`: `command`, `why`, `if_declined`, `warden_said`), or null when
+// there is none. The command is shown exactly as it came, so what the person copies and what the
+// warden would have run cannot drift.
+function fleetTunnelPrompt(t) {
+  if (!t || typeof t.command !== "string" || !t.command) return null;
+  const str = v => (typeof v === "string" ? v : "");
+  return {
+    command: t.command,
+    why: str(t.why),
+    ifDeclined: str(t.if_declined),
+    wardenSaid: str(t.warden_said),
+  };
+}
+
+// The tunnel a join asked for first, from the status and body `POST /api/machine/pair/join`
+// answered: a 409 carrying `tunnel` means the other machine is reached through SSH and its tunnel
+// is not open, and the page shows the line and waits for it. Anything else is not that, and null.
+function fleetJoinTunnel(status, text) {
+  if (status !== 409) return null;
+  try {
+    const v = JSON.parse(String(text == null ? "" : text));
+    return fleetTunnelPrompt(v && v.tunnel);
+  } catch { return null; }
+}
+
+// What the page says while it waits for a tunnel it asked the person to open, from
+// `POST /api/machine/tunnel/up` (`{ up, said }`): `done` once it answers.
+function fleetTunnelWaiting(res) {
+  const r = res || {};
+  if (r.up === true) return { done: true, said: "The tunnel is up. Pairing…" };
+  return { done: false, said: "Waiting for the tunnel: run the line above in a terminal on this Mac and leave it running. This page notices when it is up." };
+}
+
+// One SSH peer's tunnel line, from a row of `GET /api/machine/tunnels`
+// (`{ fleet_id, name, address, up, said, tunnel }`): what it says, its tone, and the prompt to
+// offer when it is down.
+function fleetTunnelRow(row) {
+  const r = row || {};
+  const name = typeof r.name === "string" && r.name ? r.name : "a machine";
+  const through = typeof r.address === "string" && r.address ? ` (${r.address})` : "";
+  if (r.up === true) return { text: `${name}: the SSH tunnel${through} is up.`, tone: "ok", prompt: null };
+  return {
+    text: `${name}: the SSH tunnel${through} is not up, so this machine cannot reach ${name}. Open it with the warden, or run the line below in a terminal on this Mac.`,
+    tone: "bad",
+    prompt: fleetTunnelPrompt(r.tunnel),
+  };
+}
+
+// What `POST /api/machine/tunnels/:fleet_id` answered, as the page says it: up, a line for the
+// person (the warden could not or would not), or the server's sentence.
+function fleetTunnelOpened(status, text) {
+  const raw = String(text == null ? "" : text).trim();
+  let v = null;
+  try { v = JSON.parse(raw); } catch { /* said as it came */ }
+  if (status === 200 && v && v.up === true) return { said: "The tunnel is up.", tone: "ok", prompt: null };
+  if (status === 200 && v && v.tunnel) {
+    const prompt = fleetTunnelPrompt(v.tunnel);
+    const warden = prompt && prompt.wardenSaid ? ` The warden said: ${prompt.wardenSaid}` : "";
+    return { said: `The warden did not open it, so it is yours to run.${warden}`, tone: "bad", prompt };
+  }
+  const why = v && typeof v.error === "string" && v.error ? v.error : (raw || `the server answered ${status}`);
+  return { said: `Not opened: ${why}`, tone: "bad", prompt: null };
 }
 
 // ── fleetsize.mjs ──
@@ -3841,6 +3982,112 @@ function andList(words) {
   return `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
 
+// ── movedlg.mjs ──
+// The "Move to another machine" dialog's words (`docs/designs/move-a-repo.md`, screen 13, build
+// item 6): where it can go, what goes with its size, the warning when work is in flight, the five
+// steps and how far they are, and the passphrase a file is sealed with. Leaf functions only, like
+// every module here; the dialog is src/web/next/repo-move.js.
+
+// Each paired machine as the To list draws it, from `GET /api/machine/peers`'s rows (`heard` is
+// what this machine last heard from it). A machine that holds no repos, has not answered, or runs
+// another protocol is listed but cannot be picked, and says why.
+//   -> [{ id, name, ok, says }]
+function moveTargets(peers, protocol) {
+  return (Array.isArray(peers) ? peers : []).map(p => {
+    const name = p.name || p.fleet_id;
+    const heard = p.heard || {};
+    const st = heard.status;
+    const row = { id: p.fleet_id, name, ok: false, says: "" };
+    if (!st) {
+      row.says = heard.missed ? `Not reachable from here: ${heard.missed}` : "Not heard from yet.";
+      return row;
+    }
+    if (protocol != null && st.protocol !== protocol) {
+      row.says = "Runs a different skein. Update both machines to move a repo between them.";
+      return row;
+    }
+    if (!st.holds_repos) {
+      row.says = "Takes jobs only. Turn on Holds repos and boxes there to move a repo to it.";
+      return row;
+    }
+    const seen = heard.ago == null ? "" : ` · seen ${heard.ago} s ago`;
+    row.ok = true;
+    row.says = `${st.cores || 0} cores${st.arch ? ` · ${st.arch}` : ""}${seen}`;
+    return row;
+  });
+}
+
+// The agents of repo `id` mid-turn and its heavy jobs running, from the box list and
+// `GET /api/fleet/jobs`, and the warning they make (owner's answer 3: waiting is the first choice).
+// `says` is "" when nothing is in flight.
+//   -> { agents: [name], jobs: n, says }
+function moveInFlight(boxes, jobs, id, groupOf) {
+  const agents = (Array.isArray(boxes) ? boxes : [])
+    .filter(b => b && b.repo === id && groupOf(b.state) === "working")
+    .map(b => b.name);
+  const list = jobs && Array.isArray(jobs.jobs) ? jobs.jobs : [];
+  const running = list.filter(j => j && j.repo === id && j.state === "granted").length;
+  const parts = [];
+  if (agents.length) parts.push(`${agents.length} agent${agents.length === 1 ? " is" : "s are"} mid-turn`);
+  if (running) parts.push(`${running} heavy job${running === 1 ? " is" : "s are"} running`);
+  const says = parts.length
+    ? `${parts.join(" and ")}. They are stopped at step 1. Wait for them, or move now and lose the turn in progress.`
+    : "";
+  return { agents, jobs: running, says };
+}
+
+// What goes, as ticks with sizes, from `GET /api/repos/<id>/move-plan`; the caches only when
+// ticked. `total` is what will be written.
+//   -> { rows: [{ key, label, size, fixed, on, says }], total, free, tight }
+function moveGoes(plan, caches) {
+  if (!plan) return { rows: [], total: "", free: "", tight: false };
+  const n = plan.boxes.length;
+  const rows = [
+    { key: "boxes", label: n ? `${n} box${n === 1 ? "" : "es"} with their work` : "No boxes", size: plan.boxes_total.size, fixed: true, on: true,
+      says: n ? `${plan.boxes.map(b => `${b.key} (${b.size})`).join(", ")}: checkouts, branches, unpushed commits, uncommitted files, conversations.` : "" },
+    { key: "shared", label: "The shared folder", size: plan.shared.size, fixed: true, on: true, says: "With the repo's mirror and store." },
+    { key: "memories", label: "Memories and rules", size: plan.memories.size, fixed: true, on: true, says: "" },
+    { key: "settings", label: "The repo's settings", size: "", fixed: true, on: true, says: "" },
+    { key: "caches", label: "Download caches", size: plan.caches.size, fixed: false, on: !!caches, says: "They rebuild by themselves; leaving them out is faster." },
+  ];
+  const total = caches ? plan.total_with_caches : plan.total;
+  const free = plan.free ? plan.free.size : "";
+  // A move by file writes the bundle and then its sealed copy beside it.
+  const tight = !!plan.free && plan.free.bytes < total.bytes * 2;
+  return { rows, total: total.size, free, tight };
+}
+
+// The five steps on the right, each ticked as it is done, for a move to `to` (a machine's name,
+// or "" for a file) at `stage` (`GET /api/repos/<id>/move-progress`'s, or "" before it starts).
+// Steps 3 and 4 of a move by file happen on the other machine, after its import, and say so.
+//   -> [{ text, done, now, there }]
+function moveSteps(to, stage, size) {
+  const at = { "": 0, stop: 1, pack: 2, seal: 2, done: 6, failed: 0, cancelled: 0 }[stage || ""] || 0;
+  const file = !to;
+  const steps = [
+    { text: "Stop its boxes here" },
+    { text: file ? `Write the file, sealed with your passphrase${size ? ` (about ${size})` : ""}` : `Copy to ${to}${size ? ` (about ${size})` : ""}` },
+    { text: file ? "Check the copy there: on the other machine, Settings, Import a repo from a file" : `Check the copy on ${to}`, there: file },
+    { text: file ? "Start its boxes there, once this page records the code its import ends with" : `Start its boxes on ${to}`, there: file },
+    { text: "Keep the copy here, switched off" },
+  ];
+  return steps.map((s, i) => {
+    const n = i + 1;
+    // By file, this machine's part ends with the file written: steps 1, 2 and 5.
+    const done = file ? (stage === "done" ? !s.there : n < at) : n < at;
+    return { text: s.text, done, now: !done && n === at && !s.there, there: !!s.there };
+  });
+}
+
+// Why the passphrase typed twice will not do, or "" when it will (owner's answer 2: a file is
+// always sealed, and the same passphrase is typed in the other cockpit).
+function movePassProblem(first, second) {
+  if (!first) return "Type a passphrase. You type it again on the other machine to open the file.";
+  if (first.length < 8) return "Use at least 8 characters: the file holds conversations and .env files.";
+  if (first !== second) return "The two passphrases differ.";
+  return "";
+}
+
 // ── naming.mjs ──
 // A box's name, in the browser, agreeing with the one skein computes in Rust.
 //
@@ -4291,6 +4538,16 @@ function repoRemoveArmed(id, typed) {
 // so it deletes nothing and says so; `running` is how many boxes it would stop.
 function repoArchive(rec, rows) {
   const running = (rows || []).filter(r => r.running).length;
+  // Archived for a move that has not arrived: unarchiving is how the move is called off
+  // (`set_archived`), and the copy on the other machine then never starts.
+  if (rec && rec.archived && rec.moving && !rec.moving.arrived) {
+    const to = rec.moved_to || "the other machine";
+    return {
+      archived: true,
+      button: "Unarchive",
+      says: `Archived for its move to ${to}. Unarchive calls the move off: its boxes may start here again, and the copy on ${to} is never started.`,
+    };
+  }
   if (rec && rec.archived) {
     return {
       archived: true,
@@ -4304,6 +4561,100 @@ function repoArchive(rec, rows) {
     button: "Archive",
     says: `${stops} everything: boxes, branches, conversations, mirror and store. No box starts until it is unarchived.`,
   };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// The day a move began, as "on 11 Dec", from its RFC 3339 `at`; "" when it cannot be read.
+function repoMoveDay(at) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(at || ""));
+  if (!m || +m[2] < 1 || +m[2] > 12) return "";
+  return ` on ${+m[3]} ${MONTHS[+m[2] - 1]}`;
+}
+
+// A repo in a move (`docs/designs/move-a-repo.md` §6, "Never running on both"), from its record as
+// `GET /api/repos` gives it: `moving` on the machine it left, `arrival` on the machine it reached,
+// with `moved_to` and `arrival_code` the server's words for them (`move_to_text`, `arrival_code`).
+// `null` for a repo in no move. Otherwise `{ kind, ... }`:
+//
+//   * `arrival`: moved here and waiting for the machine it left to record that; `code` is what to
+//     give that machine, `command` the line that gives it there, and `starts` the boxes the answer
+//     starts.
+//   * `moving`: leaving for `to`, not yet confirmed there; the code the import there ends with
+//     records it.
+//   * `moved`: confirmed on `to`. The copy here comes back (`back`) or goes (`del`) only by the
+//     repo's name typed again; each says its cost and carries the command that does the same.
+//
+// Taking over is never automatic, so Bring it back here is always the confirm-in-words case:
+// the machine it went to cannot be asked yet (SKEIN-1749).
+function repoMove(rec) {
+  if (!rec || !rec.id) return null;
+  const id = rec.id;
+  if (rec.arrival) {
+    const code = rec.arrival_code || "";
+    const starts = rec.arrival.start || [];
+    return {
+      kind: "arrival",
+      title: "Moved here, waiting to start",
+      code,
+      command: `skein repo-arrived ${id} ${code}`,
+      starts,
+      says: `${id} was moved here and checked. Nothing of it starts until the machine it came from records the move, so that machine can no longer call it off and run it there.`,
+      startsSays: starts.length
+        ? `The answer starts ${starts.join(", ")}, which ${starts.length === 1 ? "was" : "were"} running there when the move began. The rest stay stopped.`
+        : "No box of it was running when the move began, so the answer starts none.",
+      button: "Start it here",
+    };
+  }
+  const m = rec.moving;
+  if (!m) return null;
+  const to = rec.moved_to || "the other machine";
+  const day = repoMoveDay(m.at);
+  if (!m.arrived) {
+    return {
+      kind: "moving",
+      title: `Moving to ${to}`,
+      to,
+      says: `${id} is moving to ${to}${day}. Its boxes here are stopped and none can start. When the import on ${to} ends, it shows a code: type it here, and this machine records the move and answers with the code that starts it there.`,
+      button: "Record the arrival",
+    };
+  }
+  // Where it went, as "skein cannot see …" says it: a file reaches a machine nobody named.
+  const where = m.to && m.to.machine ? m.to.machine : "the machine the file went to";
+  return {
+    kind: "moved",
+    title: `Moved to ${to}${day}`,
+    to,
+    says: `${id} runs on ${to} now. The copy here is switched off, and nothing of it starts.`,
+    again: `Lost the code that starts it on ${to}? Type the import's code again and the same answer is shown.`,
+    back: {
+      button: "Bring it back here",
+      says: `skein cannot see ${where}. If ${id} runs there, both machines will work on it. What was done there since the move${day} is not here.`,
+      safe: "Its boxes here come back stopped. Moving it back from there brings its work with it.",
+      command: `skein bring-back ${id} --confirm ${id}`,
+      go: `Bring ${id} back here`,
+    },
+    del: {
+      button: "Delete the copy here",
+      says: `Deleting the copy of ${id} left here removes, for good:`,
+      kept: `${id} on ${to} is not touched.`,
+      command: `skein delete-copy ${id} --confirm ${id}`,
+      go: `Delete the copy of ${id}`,
+    },
+  };
+}
+
+// What the rail's line of archived repos says after a repo's name (SKEIN-1778): where a moved repo
+// went, from `repoMove`, as the design's "synapse · moved to mac-studio on 11 Dec"; "archived" for one
+// archived by hand.
+function repoRailNote(rec) {
+  const mv = repoMove(rec);
+  if (!mv) return "archived";
+  if (mv.kind === "arrival") return "waiting to start";
+  // A file's path is too long for the rail, and says nothing of where the repo runs.
+  const to = rec.moving.to && rec.moving.to.file ? "by file" : `to ${mv.to}`;
+  if (mv.kind === "moving") return `moving ${to}`;
+  return `moved ${to}${repoMoveDay(rec.moving.at)}`;
 }
 
 // ── sizes.mjs ──

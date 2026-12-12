@@ -1259,3 +1259,170 @@ fn a_finished_job_says_the_status_its_command_exited_with() {
         ]
     );
 }
+
+/// Play the sending half of skein for one job asked onto another machine: wait for the queue to
+/// hold it as `sending` with the box's list of its files beside its request, then leave `outcome`
+/// where the tick reads it. Answers the list the box wrote.
+fn answer_the_send(fleet: &Fleet, outcome: &skein::jobs::remote::Outcome) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let id = loop {
+        if let Some(j) = fleet.queue().jobs.iter().find(|j| j.state == "sending") {
+            break j.id.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no job was held as sending:\n{:#?}",
+            fleet.queue()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let list = fs::read(
+        fleet
+            .places
+            .requests
+            .join(&fleet.name)
+            .join(format!("{id}.files")),
+    )
+    .expect("the wrapper filed its list of files beside its request");
+    let dir = skein::jobs::remote::results_dir(&fleet.places).join(&fleet.name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{id}.json")),
+        serde_json::to_string(outcome).unwrap(),
+    )
+    .unwrap();
+    list
+}
+
+/// **`skein-job run --on <machine>` files its checkout's list with its request and is held for
+/// the send; when the send says it runs here, it says why and runs here in the queue; when the
+/// send says it went, it says what crossed and where, runs nothing here, and exits 75.**
+///
+/// The real wrapper against the real tick, with this test standing in for the send itself
+/// (`remotejob::send`, whose own tests cover its reasons). What would make it fail: a wrapper
+/// that does not file `on` or the list (no job is ever `sending`), one that runs the command after
+/// its job was sent (the marker appears), one that does not say the reason it runs here, or a tick
+/// that grants the job while it is being sent.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_went() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return skip("git is not here, so a checkout's files cannot be listed");
+    }
+    let fleet = Fleet::new(
+        "skein-job-on",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let tree = fleet.dir.path().join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&tree)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    git(&["init", "-q"]);
+    fs::write(tree.join("tracked.rs"), "fn main() {}\n").unwrap();
+    fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+    fs::create_dir_all(tree.join("target")).unwrap();
+    fs::write(tree.join("target/ignored"), "x").unwrap();
+    git(&["add", "tracked.rs", ".gitignore"]);
+    fs::write(tree.join("untracked.rs"), "\n").unwrap();
+    let marker = fleet.dir.path().join("ran-here");
+    let command = format!("touch {}", marker.display());
+
+    // Sent there: nothing runs here.
+    let child = fleet
+        .wrapper()
+        .current_dir(&tree)
+        .args(["run", "--on", "mini-01", "--", "sh", "-c", &command])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let sent = skein::jobs::remote::Sent {
+        machine: "mini-01".into(),
+        files: 3,
+        bytes: 20,
+        changed: 2,
+        visiting_box: "visiting-f1ee7abc-web-main".into(),
+        window: "@7".into(),
+        ..Default::default()
+    };
+    let list = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Sent(sent));
+    let mut listed: Vec<&[u8]> = list.split(|b| *b == 0).filter(|p| !p.is_empty()).collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [&b".gitignore"[..], b"tracked.rs", b"untracked.rs"],
+        "the list is the checkout's tracked and unignored files"
+    );
+    let status = {
+        let mut child = child;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break (s, child);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the wrapper did not end once its job was sent"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let (exit, mut child) = status;
+    let mut err = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert_eq!(exit.code(), Some(75), "{err}");
+    assert!(
+        err.contains("sent 3 files") && err.contains("to mini-01"),
+        "{err}"
+    );
+    assert!(
+        err.contains("visiting-f1ee7abc-web-main, window @7"),
+        "{err}"
+    );
+    assert!(
+        !marker.exists(),
+        "a job sent to another machine also ran here:\n{err}"
+    );
+
+    // Refused there: it says why, then runs here, granted by this machine's queue.
+    let child = fleet
+        .wrapper()
+        .current_dir(&tree)
+        .args(["run", "--on", "mini-01", "--", "sh", "-c", &command])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let why = "mini-01 does not take jobs from other machines now; running here";
+    answer_the_send(&fleet, &skein::jobs::remote::Outcome::Here(why.to_string()));
+    let (_, err) = finish_within(child, Duration::from_secs(20)).unwrap();
+    assert!(
+        err.contains(&format!("not sent to mini-01: {why}")),
+        "{err}"
+    );
+    assert!(
+        marker.exists(),
+        "the job that could not be sent did not run here:\n{err}"
+    );
+    assert!(
+        fleet
+            .queue()
+            .jobs
+            .iter()
+            .any(|j| j.on_said == why && j.granted_cores > 0),
+        "it ran here without this machine's queue granting it:\n{:#?}",
+        fleet.queue()
+    );
+}

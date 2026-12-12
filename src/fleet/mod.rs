@@ -89,6 +89,7 @@ pub mod tidy;
 mod transcript;
 mod unowned;
 pub mod versions;
+mod visiting;
 
 pub use checkout::*;
 pub use cibuild::*;
@@ -119,6 +120,7 @@ pub use stop::*;
 pub use substrate::*;
 pub use transcript::*;
 pub use unowned::*;
+pub use visiting::*;
 
 /// What a sandbox run reports. Re-exported so a caller that only wants to run something in the
 /// fleet names `fleet` alone — the type is `place`'s and reaching for it directly would be a second

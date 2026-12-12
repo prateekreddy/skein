@@ -86,12 +86,7 @@ fn main() {
             _ => Err("usage: skein unarchive <repo-id> [--arrived <code>]".into()),
         },
         "send-repo" => cmd_send_repo(rest),
-        "receive-repo" => match rest {
-            [file] if !file.starts_with("--") => {
-                skein::volume::receive_repo(file).map(|report| println!("{report}"))
-            }
-            _ => Err("usage: skein receive-repo <file>".into()),
-        },
+        "receive-repo" => cmd_receive_repo(rest),
         "repo-arrived" => match rest {
             [id, code] => cmd_repo_arrived(id, code),
             _ => Err("usage: skein repo-arrived <repo-id> <code>".into()),
@@ -255,10 +250,12 @@ skein migrate send <file> [--leave-out-build-output] [--skip-unreadable]\n  \
 skein migrate receive <file> --into <empty-dir>\n  \
                       restore a backup into an empty directory; rerun to resume\n  \
 skein send-repo <repo-id> <file> [--with-caches] [--leave-out-build-output] [--skip-unreadable]\n  \
+                [--seal [--passphrase-fd <n>]]\n  \
                       stop one repo for a move and pack it, with its boxes, rules and\n  \
-                      memories, into one new file\n  \
-skein receive-repo <file>\n  \
-                      import a packed repo into this skein, archived and checked; rerun to resume\n  \
+                      memories, into one new file; --seal seals it with a passphrase\n  \
+skein receive-repo <file> [--passphrase-fd <n>]\n  \
+                      import a packed repo into this skein, archived and checked; rerun to resume.\n  \
+                      A sealed file asks for its passphrase\n  \
 skein repo-arrived <repo-id> <code>\n  \
                       on the machine a repo left: record that it arrived, with the code its\n  \
                       import ended with, and answer the code that starts it there\n  \
@@ -564,10 +561,7 @@ fn cmd_repo_arrived(id: &str, code: &str) -> Result<(), String> {
 /// `skein unarchive <repo> --arrived <code>`: start a repo moved here once the machine it left has
 /// recorded it, and the boxes that were running there.
 fn cmd_finish_arrival(id: &str, code: &str) -> Result<(), String> {
-    let arrived = skein::repos::finish_arrival(id, code, |name| {
-        eprintln!("{DIM}skein:{RESET} starting {name}…");
-        bring_up(name, &[], Bring::Start).map(|_| ())
-    })?;
+    let arrived = skein::sandbox::start_arrived_repo(id, code)?;
     let started = match arrived.started.len() {
         0 => String::new(),
         n => format!(", {n} box{} started", if n == 1 { "" } else { "es" }),
@@ -592,15 +586,7 @@ fn cmd_bring_back(id: &str, confirm: Option<&str>) -> Result<(), String> {
 /// delete it when the repo's name is given again.
 fn cmd_delete_copy(id: &str, confirm: Option<&str>) -> Result<(), String> {
     let boxes = skein::volume::repo_boxes(id);
-    let deleted = skein::repos::delete_copy(id, &boxes, confirm, |name| {
-        // A box never placed here has nothing in the sandbox to tear down; its files go with the
-        // rest of the copy.
-        if skein::place::shared_record(name).is_none() {
-            return Ok(None);
-        }
-        eprintln!("{DIM}skein:{RESET} deleting {name}…");
-        skein::sandbox::destroy_box(name)
-    })?;
+    let deleted = skein::sandbox::delete_copy_left_behind(id, &boxes, confirm)?;
     println!(
         "{BOLD}deleted{RESET} the copy of {CYAN}{id}{RESET} left here: {} path(s)",
         deleted.removed.len()
@@ -653,17 +639,26 @@ fn cmd_migrate_send(args: &[String]) -> Result<(), String> {
 /// pack it (`docs/designs/move-a-repo.md` §2 and §3). Asked again after a failed pack, it goes on.
 fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: skein send-repo <repo-id> <file> [--with-caches] \
-                         [--leave-out-build-output] [--skip-unreadable]";
+                         [--leave-out-build-output] [--skip-unreadable] [--seal \
+                         [--passphrase-fd <n>]]";
     let mut words = Vec::new();
     let mut options = skein::volume::RepoSendOptions::default();
-    for arg in args {
+    let mut seal = false;
+    let mut from = skein::volume::PassphraseFrom::Prompt;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--with-caches" => options.with_caches = true,
             "--leave-out-build-output" => options.leave_out_build_output = true,
             "--skip-unreadable" => options.skip_unreadable = true,
+            "--seal" => seal = true,
+            "--passphrase-fd" => from = passphrase_fd(rest.next(), USAGE)?,
             flag if flag.starts_with("--") => return Err(USAGE.into()),
             word => words.push(word),
         }
+    }
+    if from != skein::volume::PassphraseFrom::Prompt && !seal {
+        return Err(USAGE.into());
     }
     let [id, file] = words[..] else {
         return Err(USAGE.into());
@@ -689,11 +684,42 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
              packed. Stop them, then run this again; `skein unarchive {id}` calls the move off."
         ));
     }
-    skein::volume::send_repo(id, file, &options)
-        .map(|report| println!("{report}"))
+    let sent = if seal {
+        skein::volume::send_repo_sealed(id, std::path::Path::new(file), &options, &from, |stage| {
+            eprintln!("{DIM}skein:{RESET} {stage}…")
+        })
+    } else {
+        skein::volume::send_repo(id, file, &options)
+    };
+    sent.map(|report| println!("{report}"))
         .map_err(|why| {
             format!("{why}\n{id} stays archived for the move: run this again, or `skein unarchive {id}` to call it off.")
         })
+}
+
+/// The passphrase's descriptor, from the word after `--passphrase-fd`.
+fn passphrase_fd(
+    word: Option<&String>,
+    usage: &str,
+) -> Result<skein::volume::PassphraseFrom, String> {
+    word.and_then(|n| n.parse::<i32>().ok())
+        .filter(|n| *n >= 0)
+        .map(skein::volume::PassphraseFrom::Fd)
+        .ok_or_else(|| usage.to_string())
+}
+
+/// `skein receive-repo <file> [--passphrase-fd <n>]`: import a packed repo, opening a sealed file
+/// with its passphrase first (`docs/designs/move-a-repo.md`, "By file").
+fn cmd_receive_repo(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: skein receive-repo <file> [--passphrase-fd <n>]";
+    let from = match args {
+        [file] if !file.starts_with("--") => skein::volume::PassphraseFrom::Prompt,
+        [file, flag, n] if !file.starts_with("--") && flag == "--passphrase-fd" => {
+            passphrase_fd(Some(n), USAGE)?
+        }
+        _ => return Err(USAGE.into()),
+    };
+    skein::volume::receive_repo_file(&args[0], &from).map(|report| println!("{report}"))
 }
 
 fn cmd_migrate_receive(args: &[String]) -> Result<(), String> {

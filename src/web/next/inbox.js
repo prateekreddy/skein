@@ -21,7 +21,13 @@ const ibEl = document.getElementById("inbox");
 const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
+// Reads overlap: an answer sent reads the lists again while the stream's next read is already on
+// its way, and under load the older one can answer last. Each read takes a number as it is sent,
+// and an answer older than one already drawn is dropped, so a stale list never undoes a newer one:
+// a record put back missing took a write request's link away until the next read (SKEIN-1791).
+let ibListsSent = 0, ibListsDrawn = 0;
 async function loadInboxLists() {
+  const ticket = ++ibListsSent;
   const [asks, packages, grants, rules, disks, health] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
@@ -31,6 +37,8 @@ async function loadInboxLists() {
     // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
     readJson("/api/health").catch(() => null),
   ]);
+  if (ticket < ibListsDrawn) return;
+  ibListsDrawn = ticket;
   // The rail counts what the Inbox lists, so a login that died or came back is counted there too.
   if (health && typeof health === "object") { NX.health = health; renderRail(); }
   if (Array.isArray(asks)) IB.lists.asks = asks;
@@ -207,11 +215,25 @@ function renderInboxDetail(item) {
   ibDetail.dataset.item = item.key;
 }
 // Only when it changed, so a redraw that says the same thing leaves the hover and focus alone.
+// An age is not a change: every read of the queue stamps its own arrival into each age (agedSpan),
+// so a redraw compared whole replaced every row on every read, losing focus and a menu, and setting
+// each age back to what that read said. Where only the ages differ, the drawn spans take the new
+// stamps in place and the tick says them.
 const ibDrawn = new WeakMap();
+const IB_AGED = /<span class="[^"]*" data-age-secs="([^"]*)" data-age-at="([^"]*)">[^<]*<\/span>/g;
 function ibPut(el, html) {
-  if (ibDrawn.get(el) === html) return;
+  const key = html.replace(IB_AGED, "<age>");
+  if (ibDrawn.get(el) === key) {
+    const stamps = [...html.matchAll(IB_AGED)];
+    const drawn = el.querySelectorAll("[data-age-at]");
+    if (drawn.length === stamps.length) {
+      drawn.forEach((d, i) => { d.dataset.ageSecs = stamps[i][1]; d.dataset.ageAt = stamps[i][2]; });
+      tickAges();
+      return;
+    }
+  }
   el.innerHTML = html;
-  ibDrawn.set(el, html);
+  ibDrawn.set(el, key);
 }
 const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
 

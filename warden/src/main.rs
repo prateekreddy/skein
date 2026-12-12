@@ -61,6 +61,16 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // **Tunnels a killed warden left behind**, ended now that this one holds its port and before
+    // it serves anything (SKEIN-1794, `skein_warden::tunnel`): a warden that was killed rather
+    // than exited leaves its `ssh` running, and the next one's `ssh` for the same tunnel would
+    // fail to bind the port the orphan still holds. After the bind, so a second warden that cannot
+    // take the port exits without touching the first one's tunnels.
+    #[cfg(any(feature = "tunnel", feature = "untunnel"))]
+    for ended in skein_warden::tunnel::reap_left_behind() {
+        eprintln!("skein-warden: ended {ended}, which a warden before this one left running");
+    }
+
     let addrs = listeners
         .iter()
         .filter_map(|l| l.local_addr().ok())

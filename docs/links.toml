@@ -45,7 +45,6 @@
 "tests/queue_field_readers.rs" = "past tense: deleted with the review queue's server half (SKEIN-1735), which the sentence records."
 "tests/away_digest.rs" = "past tense: deleted with the away digest's server half (SKEIN-1735), which step 5 item 17 lists as the thing to cut."
 "tests/review_queue.rs" = "past tense: step 18's file list, deleted by SKEIN-1735."
-
 ["docs/recovery-survey.md"]
 "src/web/index.html" = "past tense: the old cockpit page §0's two counts and §7's rows were measured in; deleted at the swap (SKEIN-1734), and both places say to read it at `53e4d198`."
 "src/web/v2.html" = "past tense: the `/v2` board §7 surveyed two rows of, deleted at the swap (SKEIN-1734)."
@@ -82,3 +81,4 @@
 "src/owed.rs" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."
 "docs/pr-review.md" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."
 "docs/pr-workflow.md" = "past tense: the record of what the review engine and merge train removal took out, kept so the code can be found again in git."
+

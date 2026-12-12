@@ -822,6 +822,8 @@ inherited_env=(
   # The master copy of a repo that lives only on this machine, for its own boxes (SKEIN-1660).
   SKEIN_BOX_MASTER
   SKEIN_BOX_TELEMETRY SKEIN_BOX_VERSIONS SKEIN_BOX_KINDS
+  # A visiting box, and its tools area by name (SKEIN-1742, `repos::visiting`): see `visiting`.
+  SKEIN_BOX_VISITING SKEIN_BOX_TOOLS
   # Where the agent CLIs' npm prefix is, for the fleet tests, which cannot write the real one.
   # Unset in production, where it is /usr/local/share/npm-global (SKEIN-1372).
   SKEIN_NPM_PREFIX
@@ -912,6 +914,32 @@ shift 6
 # until something reinstalled the launcher. Unset here so it does not follow the agent into the box.
 fleet_limits="${SKEIN_FLEET_LIMITS-}"
 unset SKEIN_FLEET_LIMITS
+
+# --- A visiting box (SKEIN-1742, docs/designs/jobs-on-another-machine.md) --------------------------
+#
+# A box skein made to run another machine's heavy job: code from another machine, so another repo's
+# code, and given nothing of this machine's but its namespace, its cgroup, its own tools area and the
+# sandbox's network (it may fetch crates and packages, as any box can). So no agent login (the seed
+# of `oauthAccount` and the credential loop below skip it), none of the credential proxy's
+# placeholder keys, no MCP gateway, no SSH agent or its gateway, no GitHub secret, no peer network
+# (neither half of it, below) and no Docker socket (an empty file over it, beside the `/run` cover):
+# the owner's answer to question 5, which made "no Docker" an agreed exception to "Docker stays on
+# for every box". Its empty store already leaves it no store, no `~/shared` and no repo cache. It is
+# never the workshop box, whatever else was set. `tests/fleet_launch/visiting.rs` starts one and
+# looks for each of these from inside it.
+visiting=""
+[ "${SKEIN_BOX_VISITING-}" = "1" ] && visiting=1
+unset SKEIN_BOX_VISITING
+if [ -n "${visiting-}" ]; then
+  SKEIN_BOX_PRIVILEGED=0
+  # One name list per line, never continued: `place::crossing` reads these unsets out of this text,
+  # so a crossing into the box takes them from its session (and so carries none of them) too.
+  unset ANTHROPIC_API_KEY OPENAI_API_KEY GOOGLE_API_KEY MISTRAL_API_KEY NEBIUS_API_KEY
+  unset OPENROUTER_API_KEY XAI_API_KEY GH_TOKEN SSH_AUTH_SOCK SSH_AUTH_SOCK_GATEWAY
+  unset SBX_CRED_ANTHROPIC_MODE SBX_CRED_OPENAI_MODE SBX_CRED_GOOGLE_MODE SBX_CRED_MISTRAL_MODE
+  unset SBX_CRED_NEBIUS_MODE SBX_CRED_OPENROUTER_MODE SBX_CRED_XAI_MODE
+  unset MCP_GATEWAY_URL MCP_SENTINEL_TOKEN_NAME
+fi
 [ "$#" -gt 0 ] || { echo "skein: no command to run" >&2; exit 2; }
 
 case "$box" in
@@ -1265,7 +1293,7 @@ pin_dir claude_at "$home_at/.claude"
 # loop: a box that has the file owns it. Everything else in the sandbox's file is the privileged
 # box's: its projects, its device and user ids, its tips and caches. Nothing to copy, or no python3
 # to copy it with, and the box starts with no file, which Claude Code creates for itself.
-if [ ! -e "$home_at/.claude.json" ] && [ -s "$HOME/.claude.json" ] && command -v python3 >/dev/null 2>&1; then
+if [ -z "${visiting-}" ] && [ ! -e "$home_at/.claude.json" ] && [ -s "$HOME/.claude.json" ] && command -v python3 >/dev/null 2>&1; then
   python3 - "$HOME/.claude.json" "$home_at/.claude.json" 2>/dev/null <<'PY' || true
 import json, os, sys, tempfile
 src, dst = sys.argv[1], sys.argv[2]
@@ -1500,7 +1528,10 @@ command -v python3 >/dev/null 2>&1 \
 # What this costs, stated rather than discovered: a token refreshed inside a box no longer improves
 # the fleet's copy, so the canonical login ages until somebody runs `skein login`. That is a
 # recoverable inconvenience, announced below. A poisoned fleet-wide credential is neither.
-for rel in ".claude/.credentials.json"; do
+# None for a visiting box (see `visiting`).
+login_rels=(".claude/.credentials.json")
+[ -n "${visiting-}" ] && login_rels=()
+for rel in "${login_rels[@]}"; do
   canon="$HOME/$rel"
   # The box's copy is reached through its held directory (SKEIN-1287).
   mine="$claude_at/${rel#*/}"
@@ -2632,6 +2663,9 @@ case "${SKEIN_BOX_STORE-}" in
       repo_tools_id="$(basename "${SKEIN_BOX_STORE%/store/*}")"
     ;;
 esac
+# A visiting box has no store to read its repo's id out of, so it is named outright (see `visiting`).
+[ -z "$repo_tools_id" ] && [ -n "${visiting-}" ] && repo_tools_id="${SKEIN_BOX_TOOLS-}"
+unset SKEIN_BOX_TOOLS
 case "$repo_tools_id" in "" | .* | -* | *..* | *[!A-Za-z0-9._-]*) repo_tools_id="" ;; esac
 if [ -n "$repo_tools_id" ] &&
   repo_tools_at="$(cd -P -- "${SKEIN_FLEET_ROOT:-/boxes}" 2>/dev/null && pwd -P)/.repo-tools"; then
@@ -2741,6 +2775,13 @@ if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
   [ -d /run/secrets ] && binds+=(--tmpfs /run/secrets)
   unset run_user
 fi
+# A visiting box reaches no Docker (see `visiting`): an empty read-only file over the socket, as the
+# shell-environment file below is covered, so connecting to it is refused.
+if [ -n "${visiting-}" ] && [ -S /run/docker.sock ]; then
+  exec {docker_fd}</dev/null
+  binds+=(--ro-bind-data "$docker_fd" /run/docker.sock)
+  unset docker_fd
+fi
 
 # --- The peer network: discovery and transport, together, for every box (architecture §9.5 R11) ---
 #
@@ -2791,7 +2832,9 @@ peer_socks="$runtime_dir/cc-socks"
 # Both sources created before either is bound: bwrap resolves a source against the original
 # filesystem and fails the whole namespace on one that is missing, so the first box to start in a
 # fresh sandbox would otherwise get discovery and no transport — the exact half-state.
-if mkdir -p "$HOME/.claude/sessions" 2>/dev/null && mkdir -p "$peer_socks" 2>/dev/null; then
+# Neither half for a visiting box (see `visiting`): another machine's code puts no text in front of
+# this machine's agents.
+if [ -z "${visiting-}" ] && mkdir -p "$HOME/.claude/sessions" 2>/dev/null && mkdir -p "$peer_socks" 2>/dev/null; then
   binds+=(--bind "$HOME/.claude/sessions" "$HOME/.claude/sessions")
   binds+=(--bind "$peer_socks" "$peer_socks")
 fi

@@ -50,6 +50,7 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
          SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
          SKEIN_BOX_TELEMETRY={telemetry_q} \
          SKEIN_FLEET_NAME={fleetname_q} SKEIN_BOX_VERSIONS={versions_q} {kinds_env}\
+         SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} \
          {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
         launcher = sh_quote(&box_session_path()),
         // Where the agent in this box keeps its model scratch, as a path relative to the box's own
@@ -123,6 +124,21 @@ pub fn session_script(name: &str, session: &str, agent_command: &str) -> String 
             &super::versions::wanted_versions(name),
         )),
         kinds_env = kinds_env(name),
+        // A visiting box (SKEIN-1742, `repos::visiting`): `1` tells the launcher to give it no
+        // login, no credential-proxy keys, no gateways, no peer network and no Docker socket, and
+        // its tools area is named outright, since it has no store for the launcher to read the
+        // repo's id out of. Both empty for every other box. In the environment for the reason
+        // everything above is.
+        visiting_q = sh_quote(if crate::repos::visiting::for_box(name).is_some() {
+            "1"
+        } else {
+            ""
+        }),
+        tools_q = sh_quote(
+            &crate::repos::visiting::for_box(name)
+                .map(|v| v.repo_id)
+                .unwrap_or_default()
+        ),
         cmd_q = sh_quote(agent_command),
     )
 }
@@ -988,7 +1004,7 @@ fn what_to_look_at(why: &str) -> &'static str {
 /// without a fleet: the half that refuses, and — the one that keeps this honest — the half that
 /// must NOT refuse, since a guard that turned every restart into a collision would be worse than
 /// the fault it prevents.
-fn refuse_a_repurpose(name: &str, purpose: crate::place::Purpose) -> Result<(), String> {
+pub(super) fn refuse_a_repurpose(name: &str, purpose: crate::place::Purpose) -> Result<(), String> {
     let Some(held) = crate::place::shared_record(name) else {
         return Ok(());
     };
@@ -1480,7 +1496,7 @@ pub fn ensure_box_session(name: &str) -> Result<(), String> {
 /// and reported "shared home unavailable" and a bare "mkdir: Permission denied".
 ///
 /// Asked of the sandbox rather than assumed to be `/home/agent`: the image chooses the user.
-fn sandbox_home(fleet: &Place) -> Result<String, String> {
+pub(super) fn sandbox_home(fleet: &Place) -> Result<String, String> {
     let home = fleet
         .exec("printf %s \"$HOME\"", Duration::from_secs(20))?
         .trim()
@@ -1504,7 +1520,7 @@ fn sandbox_home(fleet: &Place) -> Result<String, String> {
 /// launcher ever starts on that socket, and what they do with a `false` is run the launcher — which
 /// refuses rather than starting a second one. What the name bought was `tmux has-session`, and that
 /// is a tmux client on a socket the box can replace (ISO-6).
-fn box_progress(fleet: &Place, name: &str) -> Result<(bool, bool), String> {
+pub(super) fn box_progress(fleet: &Place, name: &str) -> Result<(bool, bool), String> {
     let out = fleet.exec(&box_progress_script(name), Duration::from_secs(30))?;
     let out = out.trim();
     Ok((out.starts_with('1'), out.ends_with('1')))

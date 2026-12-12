@@ -59,8 +59,9 @@ argument is mangled before the script ever sees it.
 **Mail stops at the repo.** `mailbox.sh send --to <box>` names one box of this repo, and the
 mailbox is a directory in this repo's store, which no other repo's box sees. There is no
 `broadcast`, `all-projects` or `project:<repo-id>` address any more and nothing relays mail
-between repos (SKEIN-1618): `send` refuses them and says what to use. A running box of another
-repo is reached with `SendMessage`; one that is not running cannot be reached from here.
+between repos (SKEIN-1618): `send` refuses them and says what to use, and it refuses a name that is
+not a box of this repo the same way (SKEIN-1682). A running box of another repo is reached with
+`SendMessage`; one that is not running cannot be reached from here.
 
 What you *optionally* add is your own project content:
 

@@ -185,14 +185,24 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
   const before = await age.innerText();
   if (!/^[1-5][0-9]m ago$/.test(before)) throw new Error(`the question's age reads ${JSON.stringify(before)}`);
   if (!/asked [1-5][0-9]m ago/.test(await asked.innerText())) throw new Error(`the detail says ${await asked.innerText()}`);
+  // No read of the queue answers while the tick is watched: a read is an event, and it brings the
+  // server's own age back (10m), which is right and is not what this check is about. Each read is
+  // held at the route and let through afterwards.
+  let letThrough;
+  const held = new Promise(r => { letThrough = r; });
+  const holdQueue = async route => { await held; await route.fallback().catch(() => {}); };
+  await page.route("**/api/queue", holdQueue);
   await page.evaluate(() => {
     const row = document.querySelector("#inboxlist .qrow");
     row.focus();
     window.__agedRow = row;
-    // Each drawn age is moved 50 minutes into the past, rather than the page's clock into the future:
-    // a queue re-read inside this window stamps its arrival with the page's clock, and a shifted
-    // clock made that re-read look like a fresh answer, setting the age back to 10m on a slow run.
-    for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - 50 * 60 * 1000);
+    // The moment each list arrived is moved 50 minutes into the past, rather than the page's clock
+    // into the future: in the page's own record (any re-draw, a git-grants refresh say, stamps its
+    // ages from it again) and in the ages already drawn.
+    const past = 50 * 60 * 1000;
+    NX.queueAt -= past;
+    if (NX.boxesAt) NX.boxesAt -= past;
+    for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - past);
   });
   try {
     if (!(await until(async () => (await age.innerText()) === "1h ago", 5000))) throw new Error(`the age still reads ${await age.innerText()}`);
@@ -201,8 +211,17 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
       && document.activeElement === window.__agedRow);
     if (!kept) throw new Error("the list was re-drawn to move an age, so the focus on its row was lost");
   } finally {
-    // The shifted stamps go with the next draw; nothing on the page keeps them.
+    letThrough();
+    await page.unroute("**/api/queue", holdQueue);
   }
+  // A read that says the same thing but for its ages leaves the row, and the focus on it, alone
+  // (ibPut): each read stamps its own arrival into every age, and a list compared whole was
+  // replaced on every read, which is what the full tier caught as a 10m that came back.
+  await page.evaluate(() => loadQueue());
+  const keptOverRead = await page.evaluate(() => document.querySelector("#inboxlist .qrow") === window.__agedRow
+    && document.activeElement === window.__agedRow);
+  if (!keptOverRead) throw new Error("a read of the queue that changed only the ages re-drew the list, and the focus on its row was lost");
+  if (!(await until(async () => /^[1-5][0-9]m ago$/.test(await age.innerText()), 3000))) throw new Error(`after the read the age reads ${await age.innerText()}, not the server's own`);
 });
 // The fixture's two failed checks (its placement record is unstamped, and it has no hooks) cannot
 // be answered from here, so from now on the page is shown the queue without them: the rest of the
@@ -546,6 +565,42 @@ await check("a write request with no token to serve it links to GitHub identitie
   if (await detail.locator(".opt").count() !== 1) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
   await why.locator("[data-setting-open]").click();
   if (!(await until(async () => page.locator("#identities").isVisible()))) throw new Error("GitHub identities is not on screen");
+});
+// SKEIN-1791. The check above timed out under a loaded full tier: the Deny before it reads the
+// lists and the queue again, and that read, sent before the lists were this item's, answered after
+// the newer one and took the record, and the link with it, away. Here the older read is held at the
+// route until the newer one is drawn. What would make this fail: `loadInboxLists` (inbox.js) or
+// `loadQueue` (boot.js) drawing whichever answer lands last rather than dropping an older one.
+await check("a read that answers after a newer one does not undo it", async () => {
+  await page.evaluate(() => go("inbox"));
+  const key = await page.locator("#inboxlist .qrow").first().getAttribute("data-item");
+  const holdFirst = answer => {
+    let release, n = 0;
+    const gate = new Promise(r => { release = r; });
+    const handler = async route => {
+      if (n++) return route.fallback();
+      await gate;
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer) }).catch(() => {});
+    };
+    return { handler, release };
+  };
+  const lists = holdFirst({ requests: [] });
+  await page.route("**/api/fleet/git-grants", lists.handler);
+  const queue = holdFirst({ waiting: [writeRow(STUCK)] });
+  await page.route("**/api/queue", queue.handler);
+  try {
+    await page.evaluate(() => { window.__older = Promise.all([loadInboxLists(), loadQueue()]); });
+    await page.evaluate(() => Promise.all([loadInboxLists(), loadQueue()]));
+    lists.release();
+    queue.release();
+    await page.evaluate(() => window.__older);
+  } finally {
+    await page.unroute("**/api/fleet/git-grants", lists.handler);
+    await page.unroute("**/api/queue", queue.handler);
+  }
+  const now = await page.locator("#inboxlist .qrow").evaluateAll(els => els.map(e => e.dataset.item));
+  if (JSON.stringify(now) !== JSON.stringify([key])) throw new Error(`the list went from ${key} to ${JSON.stringify(now)}`);
+  if ((await detail.locator(".idblocked [data-setting-open]").count()) !== 1) throw new Error(`detail: ${await detail.innerText()}`);
 });
 await page.unroute("**/api/fleet/git-grants", noTokenGrants);
 await page.evaluate(() => go("inbox"));

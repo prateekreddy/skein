@@ -110,6 +110,7 @@ mod swapped;
 mod telemetry;
 mod trust;
 mod versions;
+mod visiting;
 
 use environment::with_launch_env;
 use fixture::*;

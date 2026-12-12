@@ -166,6 +166,13 @@ pub struct Repo {
     /// and for one added back over the master copy it kept, whose first add is not this one's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub copied_from: String,
+    /// **Heavy jobs may run on other machines** (SKEIN-1743, `docs/designs/jobs-on-another-machine.md`):
+    /// whether a job of this repo's boxes may be sent to a paired machine with `skein-job run
+    /// --on`. Off for every repo until the owner turns it on; off, such a job runs here and says
+    /// why (`remotejob::send`). Read from the next job on. The repo page's switch for it is
+    /// build item 7.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jobs_may_leave: bool,
 }
 
 /// Where a repo's move is taking it ([`Repo::moving`]).

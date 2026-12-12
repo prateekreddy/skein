@@ -63,6 +63,7 @@ pub mod cgroup;
 pub mod history;
 pub mod machine;
 pub mod pulse;
+pub mod remote;
 
 /// How often the queue is looked at: fast enough that freed cores are taken within a couple of
 /// seconds. Its own loop, apart from the resource signal's minute, because a job waiting a minute
@@ -100,6 +101,15 @@ pub const CLASSES: [&str; 5] = ["build", "test", "ci", "webkit", "train"];
 /// The reason of a job whose wrapper waits for its own box's heavy-work lock (SKEIN-1608).
 pub const BEHIND_OWN_BOX: &str = "behind this box's own job";
 
+/// Every visiting repo's id starts with this: the repo skein records for a visiting box, which runs
+/// another machine's job here (`docs/designs/jobs-on-another-machine.md`, "The visiting box"). A
+/// job of one is [`Job::visiting`]. Read from the repo skein looked up for the box, never from
+/// anything the box wrote, so a visiting job cannot rank itself as this machine's own.
+pub const VISITING: &str = crate::repos::VISITING_PREFIX;
+
+/// What a visiting job waiting behind this machine's own says.
+pub const BEHIND_LOCAL: &str = "this machine's own jobs go first";
+
 /// How many jobs one box may have waiting or running at once. A box that writes more files than
 /// this has the rest left unread until earlier ones finish: the queue is shared, and one box must
 /// not be able to fill it (architecture §8.5).
@@ -116,7 +126,7 @@ const SHOW_FINISHED: Duration = Duration::from_secs(600);
 const VIEW_FRESH: Duration = Duration::from_secs(20);
 
 /// A request file larger than this is not read.
-const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 
 // ───────────────────────────── where things live ─────────────────────────────
 
@@ -183,6 +193,10 @@ pub struct Request {
     /// command did, kept by [`merge`] as [`Job::exit`] when it is a shell status, 0 to 255.
     #[serde(default)]
     pub exit: Option<i64>,
+    /// The paired machine the box asks to run it on (`skein-job run --on`, SKEIN-1743): its name
+    /// as it paired, or its fleet id. Empty for a job run here. An ask: `remotejob::send` decides.
+    #[serde(default)]
+    pub on: String,
 }
 
 /// One job, as the queue holds it. Every field but the box's words (`class`, `command`, `cwd`) is
@@ -277,6 +291,15 @@ pub struct Job {
     /// too for a job cancelled or gone, and one whose wrapper predates the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<u8>,
+    /// The machine its box asked it to run on ([`Request::on`]), while it is `sending` and after.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on: String,
+    /// Why it runs here after all, when it was asked to run on [`Job::on`] (`remotejob::send`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on_said: String,
+    /// What crossed and where it runs, once it is `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<remote::Sent>,
 }
 
 /// What a finished job used, from its own cgroup.
@@ -441,8 +464,18 @@ pub fn short_command(argv: &[String]) -> String {
 }
 
 impl Job {
+    /// Whether it is another machine's job, run here in a visiting box: its repo is a visiting
+    /// repo ([`VISITING`]). It ranks after every job of this machine's own (the owner's answer to
+    /// question 3 of `docs/designs/jobs-on-another-machine.md`), so it gets only the cores no
+    /// local job is waiting for.
+    pub fn visiting(&self) -> bool {
+        self.repo.starts_with(VISITING)
+    }
+
+    /// Waiting, running, or on its way to another machine (`sending`, [`remote`]): a job whose
+    /// wrapper is still there to end it.
     fn is_active(&self) -> bool {
-        self.state == "waiting" || self.state == "granted"
+        self.state == "waiting" || self.state == "granted" || self.state == "sending"
     }
 
     /// The seconds a granted job has been idle at `now`, once it counts as idle: read under
@@ -694,6 +727,13 @@ pub struct ViewJob {
     /// be made: it waits on something else, or a job it waits behind has never run before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_secs: Option<i64>,
+    /// [`Job::on`], [`Job::on_said`] and [`Job::sent`], for the wrapper to say (SKEIN-1743).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub on_said: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<remote::Sent>,
 }
 
 // ───────────────────────────── one tick ─────────────────────────────
@@ -744,7 +784,7 @@ fn secs_between(from: &str, to: DateTime<Utc>) -> i64 {
 }
 
 /// A request id: a filename, so the whitelist every other queue's ids keep.
-fn id_is_nameable(id: &str) -> bool {
+pub(crate) fn id_is_nameable(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && !id.starts_with('-')
@@ -917,6 +957,13 @@ pub fn merge(
             // No ask is left at zero, and the tick fills it from the command's history before it
             // is scheduled.
             job.cores = req.cores.unwrap_or(0);
+            // Asked to run on another machine: `sending` until `remotejob::send` says where it
+            // runs. Never granted while it is (the schedule takes only `waiting` jobs).
+            let on = req.on.trim();
+            if !on.is_empty() && on.len() <= 128 {
+                job.on = on.to_string();
+                job.state = "sending".into();
+            }
             queue.jobs.push(job);
         }
     }
@@ -931,15 +978,26 @@ fn cores_by_repo(queue: &Queue) -> BTreeMap<String, u32> {
     per_repo
 }
 
-/// The order waiting jobs go in, as it stands: the job of the repo holding the fewest cores first,
-/// and among equals the one skein saw first. Indices into `queue.jobs`.
+/// The order waiting jobs go in, as it stands: every job of this machine's own before any visiting
+/// one ([`Job::visiting`]); then the job of the repo holding the fewest cores first, and among
+/// equals the one skein saw first. Indices into `queue.jobs`.
 fn waiting_order(queue: &Queue) -> Vec<usize> {
     let per_repo = cores_by_repo(queue);
     let mut order: Vec<usize> = (0..queue.jobs.len())
         .filter(|&i| queue.jobs[i].state == "waiting")
         .collect();
-    order.sort_by_key(|&i| (per_repo.get(&queue.jobs[i].repo).copied().unwrap_or(0), i));
+    order.sort_by_key(|&i| rank(queue, &per_repo, i));
     order
+}
+
+/// Where waiting job `i` goes: [`waiting_order`]'s key, and the one [`schedule`] picks by.
+fn rank(queue: &Queue, per_repo: &BTreeMap<String, u32>, i: usize) -> (bool, u32, usize) {
+    let job = &queue.jobs[i];
+    (
+        job.visiting(),
+        per_repo.get(&job.repo).copied().unwrap_or(0),
+        i,
+    )
 }
 
 fn cores_word(n: u32) -> String {
@@ -982,7 +1040,10 @@ fn gb(mib: u64) -> String {
 ///
 /// **Which job goes next.** The waiting job of the repo that holds the fewest cores, and among
 /// equals the one skein saw first; the counts move as each grant is made. So a repo alone takes
-/// every core, and another repo's job that arrives goes before the busy repo's queued ones.
+/// every core, and another repo's job that arrives goes before the busy repo's queued ones. But a
+/// visiting job ([`Job::visiting`]) goes after every job of this machine's own, however many cores
+/// their repos hold: a local job queued behind it goes first, and since a job that does not fit
+/// holds the cores it waits for, a visiting job gets only the cores no local job is waiting for.
 ///
 /// **Whether it starts.** All three of:
 ///
@@ -1092,7 +1153,7 @@ pub fn schedule(
         let pick = left
             .iter()
             .enumerate()
-            .min_by_key(|&(_, &i)| (per_repo.get(&queue.jobs[i].repo).copied().unwrap_or(0), i))
+            .min_by_key(|&(_, &i)| rank(queue, &per_repo, i))
             .map(|(at, _)| at)
             .unwrap_or(0);
         let job = &mut queue.jobs[left.remove(pick)];
@@ -1109,6 +1170,7 @@ pub fn schedule(
         if let Some(repo) = &held_for {
             job.reason = match *repo == job.repo {
                 true => "an earlier job goes first".into(),
+                false if job.visiting() && !repo.starts_with(VISITING) => BEHIND_LOCAL.into(),
                 false => "another repo's job goes first".into(),
             };
             continue;
@@ -1265,6 +1327,9 @@ pub fn view_for(queue: &Queue, name: &str, pool: Pool, now: DateTime<Utc>) -> Vi
             start_secs: (job.state == "waiting")
                 .then(|| rough_start(queue, &order, i, pool, now))
                 .flatten(),
+            on: job.on.clone(),
+            on_said: job.on_said.clone(),
+            sent: job.sent.clone(),
         });
     }
     View {
@@ -1363,7 +1428,7 @@ pub fn read_view(state: &Path) -> Option<View> {
     serde_json::from_str(&raw).ok()
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("{} has no directory", path.display()))?;
@@ -1404,6 +1469,8 @@ pub fn tick(
     // The owner's stops, read from the host and never from a box's file (SKEIN-1422).
     let stops = read_stops(&stops_dir(places));
     apply_owner_stops(&mut queue, &stops, now);
+    // Where each job sent to another machine went, or why it runs here (SKEIN-1743).
+    remote::apply_results(&mut queue, &remote::results_dir(places), now);
     // What each command used before (SKEIN-1421), read only on a tick that needs it: one with a
     // job that ended or one waiting.
     let mut history: Option<history::History> = None;
@@ -1654,9 +1721,10 @@ pub fn repo_of_box(name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-/// The loop skein-server runs. Never returns. An error is printed once each time it changes, so a
+/// The loop skein-server runs, handing each job asked onto another machine to `send`
+/// (`remotejob::dispatcher`, SKEIN-1743). Never returns. An error is printed once each time it changes, so a
 /// fleet with a broken drop-box does not print a line every two seconds.
-pub async fn watch_jobs() {
+pub async fn watch_jobs(send: impl Fn(Vec<remote::ToSend>) + Send + Sync + 'static) {
     let mut tick_every = tokio::time::interval(LOOK_EVERY);
     tick_every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last = String::new();
@@ -1685,7 +1753,7 @@ pub async fn watch_jobs() {
                 &mut rates,
                 &busy,
             );
-            (rates, machine, r.map(|_| ()))
+            (rates, machine, r.map(|q| remote::to_send(&q)))
         });
         let ran = pulse::timed(&pulse::PULSE, look, &mut say).await;
         let said = match ran {
@@ -1693,7 +1761,10 @@ pub async fn watch_jobs() {
                 rates = kept;
                 machine = read;
                 match r {
-                    Ok(()) => String::new(),
+                    Ok(sending) => {
+                        send(sending);
+                        String::new()
+                    }
                     Err(e) => format!("skein: the heavy-work queue: {e}"),
                 }
             }
@@ -2567,6 +2638,63 @@ mod tests {
 
     fn none_idle(_: &Job) -> bool {
         false
+    }
+
+    /// **A local job queued behind a visiting one is granted first** (SKEIN-1745, the owner's
+    /// answer to question 3). Four cores; `web` holds two, so two are free. A visiting job, seen
+    /// first and of a repo holding nothing, would go first by the repo rule alone; it waits, and
+    /// the local job queued after it takes the two cores. The box's view puts the local job first
+    /// too. Then the local job asks for more than is free: it holds the two free cores it waits
+    /// for, and the visiting job does not get them, saying why.
+    ///
+    /// What would make it fail, each sabotage run: [`rank`] without its first term (the order
+    /// reads `v1` then `l1`); [`schedule`] picking by the repo rule alone while the order keeps
+    /// [`rank`] (`l1` waits and `v1` is granted); the visiting arm of the held reason dropped (`v1`
+    /// says "another repo's job goes first").
+    #[test]
+    fn a_local_job_queued_behind_a_visiting_one_is_granted_first() {
+        let queue = Queue {
+            schema: 1,
+            jobs: vec![
+                job("r1", "web", 2, "granted"),
+                job("v1", "visiting-ab12cd34-synapse", 2, "waiting"),
+                job("l1", "api", 2, "waiting"),
+            ],
+        };
+        assert!(find(&queue, "v1").visiting() && !find(&queue, "l1").visiting());
+        let ids = |q: &Queue| -> Vec<String> {
+            waiting_order(q)
+                .iter()
+                .map(|&i| q.jobs[i].id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&queue), ["l1", "v1"]);
+
+        let mut q = queue.clone();
+        schedule(
+            &mut q,
+            machine(4),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "l1"), "granted", "{q:#?}");
+        assert_eq!(state_of(&q, "v1"), "waiting", "{q:#?}");
+
+        let mut q = queue;
+        q.jobs[2].cores = 4;
+        schedule(
+            &mut q,
+            machine(4),
+            &no_box_asked,
+            &unmeasured,
+            &none_idle,
+            None,
+        );
+        assert_eq!(state_of(&q, "l1"), "waiting", "{q:#?}");
+        assert_eq!(state_of(&q, "v1"), "waiting", "{q:#?}");
+        assert_eq!(find(&q, "v1").reason, BEHIND_LOCAL);
     }
 
     /// **A repo alone fills the whole machine.** Five two-core jobs of one repo on an eight-core

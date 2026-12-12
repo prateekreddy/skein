@@ -47,6 +47,8 @@ mod git;
 mod health;
 mod memories;
 mod pairing;
+mod remotejob;
+mod repomove;
 mod repos;
 mod settings;
 mod terminal;
@@ -64,6 +66,7 @@ use git::*;
 use health::*;
 use memories::*;
 use pairing::*;
+use repomove::*;
 use repos::*;
 use settings::*;
 use terminal::*;
@@ -415,10 +418,13 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // off the resource tick (SKEIN-1477).
     tokio::spawn(skein::fleet::tidy::watch_classes());
     // The fleet's heavy-work queue (SKEIN-1388): every 2 s, apart from the minute above.
-    tokio::spawn(skein::jobs::watch_jobs());
+    tokio::spawn(skein::jobs::watch_jobs(skein::remotejob::dispatcher()));
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
     // machine, on a listener of its own that serves none of the cockpit's routes.
     start_machine_port(skein::config::skein_home());
+    // Each paired machine's status, every ten seconds (SKEIN-1741), with or without a machine port
+    // of this machine's own: a machine that only joined still looks at the ones it joined.
+    start_machine_look(skein::config::skein_home());
     // The fleet's usage once an hour, and each box's own spend from it (SKEIN-1384).
     tokio::spawn(health::warm_usage());
     // The fleet's agent CLI and Rust toolchain versions (SKEIN-1372): new ones fetched and tested
@@ -512,6 +518,28 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
         .route("/api/repos/:id/archive", post(api_archive_repo))
+        // A repo moved to another machine, and one moved here (SKEIN-1774): the two codes, and
+        // the copy left behind brought back or deleted, through the functions the commands use.
+        .route("/api/repos/:id/record-arrival", post(api_record_arrival))
+        .route("/api/repos/:id/finish-arrival", post(api_finish_arrival))
+        .route("/api/repos/:id/copy-left-behind", get(api_copy_left_behind))
+        .route("/api/repos/:id/bring-back", post(api_bring_back))
+        .route("/api/repos/:id/delete-copy", post(api_delete_copy))
+        // Moving a repo from its page (SKEIN-1750): what it carries, the move by file with its
+        // progress and Cancel, the sealed file to download, and its import on the other machine.
+        .route("/api/repos/:id/move-plan", get(api_move_plan))
+        .route("/api/repos/:id/move-to-file", post(api_move_to_file))
+        .route("/api/repos/:id/move-progress", get(api_move_progress))
+        .route("/api/repos/:id/move-cancel", post(api_move_cancel))
+        .route("/api/repos/:id/move-file", get(api_move_file))
+        .route(
+            "/api/repo-imports",
+            post(api_receive_import).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/repo-imports/:ticket",
+            post(api_import_repo).delete(api_forget_import),
+        )
         .route(
             "/api/github/repos",
             get(api_identity_repos).post(api_create_github_repo),
@@ -557,6 +585,11 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/machine/pair/offer", post(api_pair_offer))
         .route("/api/machine/pair/join", post(api_pair_join))
         .route("/api/machine/peers", get(api_machine_peers))
+        // A machine reached through SSH (SKEIN-1752): whether the tunnel to one being paired is
+        // up, each paired one's tunnel, and opening one by the warden or by the person.
+        .route("/api/machine/tunnel/up", post(api_tunnel_up))
+        .route("/api/machine/tunnels", get(api_machine_tunnels))
+        .route("/api/machine/tunnels/:fleet_id", post(api_open_tunnel))
         // Forget one of them, here only (SKEIN-1767).
         .route(
             "/api/machine/peers/:fleet_id",

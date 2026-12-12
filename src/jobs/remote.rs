@@ -1,0 +1,223 @@
+//! A heavy job asked onto a paired machine, as the queue holds it (SKEIN-1743,
+//! `docs/designs/jobs-on-another-machine.md`, "A job, end to end").
+//!
+//! The wrapper files its request with `on` set (`skein-job run --on <machine>`), and the box's own
+//! list of its checkout's files beside it as `<id>.files`. [`super::merge`] takes such a job in as
+//! `sending`, which holds no cores and is never granted; the server's loop hands each one to the
+//! sender (`crate::remotejob`, through [`super::watch_jobs`]'s dispatcher), which sends it on a
+//! thread of its own, since a send takes as long as its files take and the tick must not wait.
+//!
+//! The sender leaves its outcome as a file under [`results_dir`], on the host, and the next tick
+//! applies it ([`apply_results`]): `sent`, or back to `waiting` here with the reason in
+//! [`super::Job::on_said`]. Only the tick writes the queue, as for the owner's stops. The queue
+//! needs nothing else of the send, which is why the sending, the machine port and the files are in
+//! `crate::remotejob` and not here.
+
+use super::*;
+
+/// What crossed, as the job's first line says it.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sent {
+    /// The machine, as it paired.
+    pub machine: String,
+    /// Every file the job has there, and their bytes.
+    pub files: u64,
+    pub bytes: u64,
+    /// The files that crossed this time.
+    pub changed: u64,
+    /// The files deleted there, gone here since the last job.
+    #[serde(default)]
+    pub deleted: u64,
+    /// The listed paths that did not travel, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+    /// The visiting box it runs in there, and its window: what build item 7 follows.
+    pub visiting_box: String,
+    pub window: String,
+}
+
+/// How a send ended: sent, or to run here for the reason given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Sent(Sent),
+    Here(String),
+}
+
+/// Where sends leave their outcome for the tick: beside the queue, on the host, `<box>/<id>.json`.
+pub fn results_dir(places: &Places) -> PathBuf {
+    places.queue.with_file_name("sent")
+}
+
+pub fn write_outcome(
+    dir: &Path,
+    box_name: &str,
+    id: &str,
+    outcome: &Outcome,
+) -> Result<(), String> {
+    let dir = dir.join(box_name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("making {}: {e}", dir.display()))?;
+    write_json(&dir.join(format!("{id}.json")), outcome)
+}
+
+/// Apply every send's outcome to its job, if the job is still being sent, and remove it.
+pub fn apply_results(queue: &mut Queue, dir: &Path, now: DateTime<Utc>) {
+    let Ok(boxes) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for b in boxes.flatten() {
+        let Ok(name) = b.file_name().into_string() else {
+            continue;
+        };
+        let Ok(files) = std::fs::read_dir(b.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let path = f.path();
+            let Some(id) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".json"))
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let outcome = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Outcome>(&t).ok());
+            let _ = std::fs::remove_file(&path);
+            let Some(outcome) = outcome else { continue };
+            let Some(job) = queue
+                .jobs
+                .iter_mut()
+                .find(|j| j.box_name == name && j.id == id && j.state == "sending")
+            else {
+                continue;
+            };
+            match outcome {
+                Outcome::Sent(sent) => {
+                    job.state = "sent".into();
+                    job.ended = stamp(now);
+                    job.reason = format!("running on {}", sent.machine);
+                    job.sent = Some(sent);
+                }
+                Outcome::Here(why) => {
+                    job.state = "waiting".into();
+                    job.on_said = why;
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(b.path());
+    }
+}
+
+/// One job to send, as the queue holds it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ToSend {
+    pub box_name: String,
+    pub id: String,
+    pub on: String,
+}
+
+/// The jobs the queue holds as `sending`.
+pub fn to_send(queue: &Queue) -> Vec<ToSend> {
+    queue
+        .jobs
+        .iter()
+        .filter(|j| j.state == "sending")
+        .map(|j| ToSend {
+            box_name: j.box_name.clone(),
+            id: j.id.clone(),
+            on: j.on.clone(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::testutil::*;
+
+    pub(crate) fn pinned() -> (EnvGuard, EnvPins, TempDir) {
+        let g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        (g, env, home)
+    }
+
+    pub(crate) fn places(home: &Path) -> Places {
+        Places {
+            requests: home.join("fleet/.skein/jobs/requests"),
+            states: home.join("states"),
+            queue: home.join("jobs/queue.json"),
+            cgroups: home.join("cgroups"),
+        }
+    }
+
+    pub(crate) fn file_request(places: &Places, box_name: &str, id: &str) {
+        let drop = places.requests.join(box_name);
+        std::fs::create_dir_all(&drop).unwrap();
+        std::fs::write(
+            drop.join(format!("{id}.json")),
+            serde_json::json!({"id": id, "argv": ["cargo", "test"], "cwd": "/", "pid": 1,
+                               "state": "waiting", "on": "mini-01"})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(drop.join(format!("{id}.files")), b"Cargo.toml\0").unwrap();
+    }
+
+    /// **A job asked onto another machine is never granted cores here while it is being sent,
+    /// and the send's outcome is what moves it on**: back to `waiting` with the reason, or `sent`.
+    /// What would make it fail: `merge` taking it in as `waiting` (it would run here as well as
+    /// there), or `apply_results` touching a job that is no longer being sent.
+    #[test]
+    fn a_job_being_sent_waits_for_its_outcome_and_then_runs_here_or_is_sent() {
+        let (_g, _env, home) = pinned();
+        let places = places(&home);
+        file_request(&places, "demo-one", "j-1");
+        file_request(&places, "demo-one", "j-2");
+        let requests = read_requests(&places.requests);
+        let mut queue = Queue::default();
+        let now = Utc::now();
+        merge(&mut queue, &requests, &|_, _| true, &|b| b.to_string(), now);
+        assert!(queue
+            .jobs
+            .iter()
+            .all(|j| j.state == "sending" && j.on == "mini-01"));
+        assert_eq!(to_send(&queue).len(), 2);
+        let dir = results_dir(&places);
+        write_outcome(
+            &dir,
+            "demo-one",
+            "j-1",
+            &Outcome::Here("no; running here".into()),
+        )
+        .unwrap();
+        let sent = Sent {
+            machine: "mini-01".into(),
+            files: 3,
+            window: "@4".into(),
+            ..Default::default()
+        };
+        write_outcome(&dir, "demo-one", "j-2", &Outcome::Sent(sent.clone())).unwrap();
+        apply_results(&mut queue, &dir, now);
+        let j1 = queue.jobs.iter().find(|j| j.id == "j-1").unwrap();
+        assert_eq!(
+            (j1.state.as_str(), j1.on_said.as_str()),
+            ("waiting", "no; running here")
+        );
+        let j2 = queue.jobs.iter().find(|j| j.id == "j-2").unwrap();
+        assert_eq!((j2.state.as_str(), j2.sent.as_ref()), ("sent", Some(&sent)));
+        assert!(to_send(&queue).is_empty());
+        // A late outcome for a job no longer being sent changes nothing.
+        write_outcome(&dir, "demo-one", "j-1", &Outcome::Sent(sent)).unwrap();
+        apply_results(&mut queue, &dir, now);
+        assert_eq!(
+            queue.jobs.iter().find(|j| j.id == "j-1").unwrap().state,
+            "waiting"
+        );
+    }
+}

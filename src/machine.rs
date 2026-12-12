@@ -5,8 +5,11 @@
 //! sandbox. That question went with the old page's `foreign:` filter (SKEIN-1735): in the fleet
 //! nothing in this process can ask `sbx`, and the warden is what can (`warden/src/sightings.rs`).
 
+pub mod call;
+pub mod look;
 pub mod pair;
 pub mod tls;
+pub mod tunnel;
 
 use serde::Serialize;
 

@@ -118,14 +118,16 @@
   #main { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; }
   #tabs { flex:none; display:flex; flex-wrap:wrap; align-items:stretch; min-height:34px; background:var(--panel);
           border-bottom:1px solid var(--line); }
-  .tab { display:flex; align-items:center; gap:8px; padding:0 6px 0 12px; border:0; border-right:1px solid var(--line);
+  /* A tab is a full row tall even when the strip wraps: the strip's 34px is its least height, which a
+     wrapped strip would otherwise share among its rows (14px tabs at 390px, SKEIN-1789). */
+  .tab { display:flex; align-items:center; gap:8px; min-height:34px; padding:0 6px 0 12px; border:0; border-right:1px solid var(--line);
          background:transparent; color:var(--text-2); cursor:pointer; }
   .tab .tn { font-family:var(--mono); font-size:12px; }
   .tab.on { background:var(--bg); box-shadow:inset 0 2px 0 var(--accent); }
   .tab.on .tn { color:var(--text); font-weight:600; }
   .tab .tx { font-size:12px; color:var(--dim); padding:0 4px; border-radius:4px; }
   .tab .tx:hover { color:var(--text); background:var(--elevated); }
-  .tabadd { display:flex; align-items:center; padding:0 12px; border:0; background:transparent; color:var(--text-2);
+  .tabadd { display:flex; align-items:center; min-height:34px; padding:0 12px; border:0; background:transparent; color:var(--text-2);
             font-size:15px; cursor:pointer; }
   .tabgrow { flex:1 1 0; }
   .tabkeys { display:flex; align-items:center; gap:6px; padding:0 12px; font-size:11px; color:var(--dim); }
@@ -411,7 +413,9 @@
   .bssaid.ok { color:var(--done); }
   .bssaid.bad { color:var(--attn); }
   .bsfoot { padding:10px 16px; font-size:12px; }
-  .bsend { border-top:1px solid var(--line); }
+  /* Stop and Delete stay at the foot of the panel while the settings above them scroll, so a laptop's
+     window shows them without a scroll (SKEIN-1789); opened, Delete scrolls inside its own part. */
+  .bsend { position:sticky; bottom:0; max-height:70%; overflow:auto; flex:none; border-top:1px solid var(--line); background:var(--panel); }
   .bsend .bssaid { padding:0 16px 10px; }
   .btn.danger { border-color:var(--attn); color:var(--attn); }
   .btn.danger:disabled { border-color:var(--border-3); color:var(--dim); }
@@ -570,6 +574,12 @@
   .rplw { flex:1 1 0; min-width:0; display:flex; flex-direction:column; gap:1px; }
   .rptype { display:flex; flex-direction:column; gap:4px; font-size:12px; }
   .rptype input { width:220px; }
+  .rpcmd { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; }
+  .rpcmd .mono { user-select:all; overflow-wrap:anywhere; color:var(--text); }
+  .rpmvanswer { display:block; font-size:12px; color:var(--text); }
+  .rpmvanswer .mono { user-select:all; font-weight:600; }
+  .rpmvbtns { display:flex; gap:8px; flex-wrap:wrap; padding:4px 0; }
+  .rpmvpath { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; color:var(--text); }
   .arbody { display:flex; flex-wrap:wrap; }
   .armain { flex:999 1 480px; min-width:0; box-sizing:border-box; padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
   .arside { flex:1 1 240px; max-width:320px; box-sizing:border-box; padding:14px 16px; border-left:1px solid var(--line);
@@ -613,6 +623,23 @@
     .rpdisk, .rprow.rphead > :nth-child(4) { display:none; }
     .rpside, .arside { border-left:0; border-top:1px solid var(--line); max-width:none; }
   }
+  /* Move to another machine (SKEIN-1750): what goes on the left, the five steps on the right. */
+  .rpcard.mvcard { flex-basis:900px; }
+  .mvbody { flex-direction:row; flex-wrap:wrap; align-items:flex-start; }
+  .mvleft { flex:1 1 420px; min-width:0; display:flex; flex-direction:column; gap:12px; }
+  .mvright { flex:0 1 300px; min-width:0; }
+  .mvsec { display:flex; flex-direction:column; gap:6px; }
+  .mvto, .mvgo { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; font-size:12px; }
+  .mvto.off { opacity:.55; }
+  .mvtn { color:var(--text); font-weight:600; }
+  .mvts, .mvgs { flex-basis:100%; padding-left:22px; font-size:11px; }
+  .mvsz { margin-left:auto; }
+  .mvsteps { margin:6px 0 0; padding-left:0; list-style:none; display:flex; flex-direction:column; gap:8px; font-size:12px; }
+  .mvsteps li { display:flex; gap:8px; color:var(--text-2); }
+  .mvsteps li.done { color:var(--text); }
+  .mvsteps li.now { color:var(--text); font-weight:600; }
+  .mvsteps li.there { color:var(--dim); }
+  .mvtick { flex:0 0 14px; }
   /* Notices: what outlives the view it happened in, above whichever place is showing (SKEIN-1651). */
   #notices { flex:none; display:flex; flex-direction:column; border-bottom:1px solid var(--line); background:var(--panel); }
   .notice { display:flex; align-items:center; gap:12px; padding:6px 8px 6px 16px; font-size:12px; border-left:2px solid var(--border-3); }
@@ -914,6 +941,7 @@ const NX = {
   boxes: [],          // /api/boxes
   repos: [],          // /api/repos ids, so a repo with no box still has its line
   archived: [],       // the archived ones among them, which the rail leaves out (SKEIN-1657)
+  archivedNotes: {},  // what the rail says after each archived one's name: moved, moving, archived (SKEIN-1778)
   queue: [],          // /api/queue's `waiting` rows
   queueAt: 0,         // when they arrived, so their ages keep advancing
   health: null,       // /api/health, for the logins the Inbox lists (inbox.js, cockpit/src/login.mjs)
@@ -1063,6 +1091,7 @@ const SETTING_PAGES = [
   { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
   { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
   { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
+  { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport() },
   { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },
 ];
 const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;
@@ -1190,7 +1219,7 @@ function renderRail() {
       + `<span class="chev">${shut ? "▸" : "▾"}</span><span class="rn">Archived repos</span>`
       + `<span class="rc">${tree.archived.length}</span></button>`;
     if (!shut) html += tree.archived.map(id => `<button type="button" class="rbox" data-arepo="${esc(id)}">`
-      + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">archived</span></button>`).join("");
+      + `<span class="dot stop"></span><span class="bn">${esc(id)}</span><span class="bnote">${esc(NX.archivedNotes[id] || "archived")}</span></button>`).join("");
   }
   if (!html) html = `<div class="rempty">${NX.filter ? "No box matches." : NX.boxesAt ? "No boxes yet." : "Reading the fleet…"}</div>`;
   railBody.innerHTML = html;
@@ -1345,7 +1374,13 @@ const ibEl = document.getElementById("inbox");
 const ibList = document.getElementById("inboxlist");
 const ibDetail = document.getElementById("inboxdetail");
 
+// Reads overlap: an answer sent reads the lists again while the stream's next read is already on
+// its way, and under load the older one can answer last. Each read takes a number as it is sent,
+// and an answer older than one already drawn is dropped, so a stale list never undoes a newer one:
+// a record put back missing took a write request's link away until the next read (SKEIN-1791).
+let ibListsSent = 0, ibListsDrawn = 0;
 async function loadInboxLists() {
+  const ticket = ++ibListsSent;
   const [asks, packages, grants, rules, disks, health] = await Promise.all([
     readJson("/api/fleet/asks").catch(() => null),
     readJson("/api/fleet/substrate").catch(() => null),
@@ -1355,6 +1390,8 @@ async function loadInboxLists() {
     // Whose login is dead, which the queue has no row for (cockpit/src/login.mjs).
     readJson("/api/health").catch(() => null),
   ]);
+  if (ticket < ibListsDrawn) return;
+  ibListsDrawn = ticket;
   // The rail counts what the Inbox lists, so a login that died or came back is counted there too.
   if (health && typeof health === "object") { NX.health = health; renderRail(); }
   if (Array.isArray(asks)) IB.lists.asks = asks;
@@ -1531,11 +1568,25 @@ function renderInboxDetail(item) {
   ibDetail.dataset.item = item.key;
 }
 // Only when it changed, so a redraw that says the same thing leaves the hover and focus alone.
+// An age is not a change: every read of the queue stamps its own arrival into each age (agedSpan),
+// so a redraw compared whole replaced every row on every read, losing focus and a menu, and setting
+// each age back to what that read said. Where only the ages differ, the drawn spans take the new
+// stamps in place and the tick says them.
 const ibDrawn = new WeakMap();
+const IB_AGED = /<span class="[^"]*" data-age-secs="([^"]*)" data-age-at="([^"]*)">[^<]*<\/span>/g;
 function ibPut(el, html) {
-  if (ibDrawn.get(el) === html) return;
+  const key = html.replace(IB_AGED, "<age>");
+  if (ibDrawn.get(el) === key) {
+    const stamps = [...html.matchAll(IB_AGED)];
+    const drawn = el.querySelectorAll("[data-age-at]");
+    if (drawn.length === stamps.length) {
+      drawn.forEach((d, i) => { d.dataset.ageSecs = stamps[i][1]; d.dataset.ageAt = stamps[i][2]; });
+      tickAges();
+      return;
+    }
+  }
   el.innerHTML = html;
-  ibDrawn.set(el, html);
+  ibDrawn.set(el, key);
 }
 const ibFact = (k, v) => v ? `<div class="idfact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>` : "";
 
@@ -2203,8 +2254,12 @@ coEl.addEventListener("click", e => {
 // Under them, the machines this one is paired with and Add a machine (SKEIN-1740): a code opened
 // here for another machine to type, or the other machine's address and code typed here. The code
 // is shown once, on this page, and the pair secret never reaches the page. Each paired machine
-// has Forget (SKEIN-1767), which asks in the page itself, saying what it costs and that the other
-// machine is not told, before `DELETE /api/machine/peers/:fleet_id` removes it here.
+// has Forget (SKEIN-1767), which asks in the page itself, saying what it costs, before
+// `DELETE /api/machine/peers/:fleet_id` removes it here and tells the other machine when it can
+// (SKEIN-1777); the answer says whether it was told. Each paired machine's line carries its status
+// with its age (SKEIN-1741), asked again every ten seconds while the page is on screen, which is
+// the cadence the server looks at its peers on; and a machine that forgot this one is said in
+// place of its row, with Dismiss.
 //
 // Not here, by the owner's answers of 2026-12-11: AI enrichment (Q4), saving every box's work
 // (Q5), the cleaning buttons (Q6) and Diagnostics (Q7).
@@ -2214,9 +2269,11 @@ coEl.addEventListener("click", e => {
 const FS = {
   settings: null, plan: null, res: null, browsers: null, machine: null,
   held: [],          // the repos a refused Holds off named
-  peers: [],         // GET /api/machine/peers
+  peers: [],         // GET /api/machine/peers, its `peers`
+  forgottenBy: [],   // and its `forgotten_by`
+  freshFor: 30, protocol: null,
   pair: { open: "", offered: null, said: "", tone: "", busy: false }, // Add a machine
-  forget: { id: "", busy: false, said: "", tone: "" }, // Forget on a paired machine's line
+  forget: { id: "", busy: false, said: "", tone: "", tunnel: null }, // Forget on a paired machine's line; `tunnel` is fleetForgetTunnel's
   asked: false, error: "",
   said: {},          // by row key, and "apply": { text, tone }
   pending: Promise.resolve(),
@@ -2240,9 +2297,27 @@ async function loadFleetSet() {
   FS.error = settings ? "" : "skein could not read the fleet's settings.";
   if (settings) FS.settings = settings;
   FS.plan = plan; FS.res = res; FS.browsers = browsers; FS.machine = machine;
-  FS.peers = Array.isArray(peers) ? peers : [];
+  fsTakePeers(peers);
   drawFleetSet();
+  fsLoadTunnels();
 }
+
+function fsTakePeers(answer) {
+  const v = fleetPeersOf(answer);
+  FS.peers = v.peers; FS.forgottenBy = v.forgottenBy; FS.freshFor = v.freshFor; FS.protocol = v.protocol;
+}
+
+// The peers' statuses, asked again while Fleet is on screen, and only their block redrawn, so a
+// field being typed in elsewhere on the page keeps its focus and its text.
+setInterval(async () => {
+  if (!fsEl || fsEl.hidden || !FS.settings || FS.forget.busy) return;
+  if (!FS.peers.length && !FS.forgottenBy.length) return;
+  const v = await readJson("/api/machine/peers").catch(() => null);
+  if (!v || fsEl.hidden) return;
+  fsTakePeers(v);
+  const el = document.getElementById("fspeers");
+  if (el) el.innerHTML = fsPeersInner();
+}, 10000);
 
 function fsControl(r) {
   if (r.kind === "switch") {
@@ -2282,8 +2357,11 @@ const fsTime = s => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "2-
 function fsPeerHtml(p) {
   const id = String(p.fleet_id || "");
   const F = FS.forget;
+  const heard = fleetPeerHeard(p, fsTime, FS.freshFor, FS.protocol);
   let html = `<div data-peer="${esc(id)}"><span class="mono">${esc(fleetPeerLine(p, fsDay))}</span> `
-    + (F.id === id ? "" : `<button type="button" class="btn" data-fsforget="${esc(id)}">Forget</button>`);
+    + (F.id === id ? "" : `<button type="button" class="btn" data-fsforget="${esc(id)}">Forget</button>`)
+    + `<div class="bshint${heard.fresh ? "" : " dim"}" data-peerheard="${esc(id)}">${esc(heard.line)}</div>`
+    + (heard.why ? `<div class="bshint dim" data-peerwhy="${esc(id)}">${esc(heard.why)}</div>` : "");
   if (F.id === id) {
     const l = fleetForgetLines(p);
     html += `<div class="bshint" data-fsforgetask="${esc(id)}"><strong>${esc(l.ask)}</strong> ${esc(l.cost)}</div>`
@@ -2298,20 +2376,35 @@ async function fsForget(id) {
   const F = FS.forget;
   if (F.busy) return;
   const peer = FS.peers.find(p => p.fleet_id === id) || {};
-  F.busy = true; F.said = ""; F.tone = "";
+  F.busy = true; F.said = ""; F.tone = ""; F.tunnel = null;
   drawFleetSet();
   try {
     const r = await fetch(`/api/machine/peers/${encodeURIComponent(id)}`, { method: "DELETE" });
     const text = await r.text().catch(() => "");
     if (!r.ok) { F.said = fleetForgetRefused(r.status, text || r.statusText); F.tone = "bad"; }
-    else { F.said = fleetForgetLines(peer).done; F.tone = "ok"; F.id = ""; }
+    else {
+      let answer = {};
+      try { answer = JSON.parse(text); } catch { /* said as a forget without its told */ }
+      if (answer.dismissed) F.said = "";
+      else { F.said = fleetForgetDone(peer, answer); F.tone = answer.told && answer.told.told === "unreachable" ? "bad" : "ok"; F.tunnel = fleetForgetTunnel(answer); }
+      F.id = "";
+    }
   } catch (e) {
     F.said = `Not forgotten: ${e.message}`; F.tone = "bad";
   }
   const v = await readJson("/api/machine/peers").catch(() => null);
-  if (Array.isArray(v)) FS.peers = v;
+  if (v) fsTakePeers(v);
   F.busy = false;
   drawFleetSet();
+}
+
+// The paired machines' lines, and under them each machine that forgot this one, with Dismiss.
+function fsPeersInner() {
+  const notes = FS.forgottenBy.map(n => `<div data-forgottenby="${esc(String(n.fleet_id || ""))}">`
+    + `<span>${esc(fleetForgottenByLine(n, fsDay, fsTime))}</span> `
+    + `<button type="button" class="btn" data-fsdismiss="${esc(String(n.fleet_id || ""))}">Dismiss</button></div>`).join("");
+  if (!FS.peers.length) return notes || `<span class="dim">None yet.</span>`;
+  return FS.peers.map(fsPeerHtml).join("") + notes;
 }
 
 // The paired machines, and Add a machine with its two ways in.
@@ -2319,10 +2412,9 @@ function fsMachinesHtml() {
   const P = FS.pair;
   let html = `<div class="bsrow" data-row="peers"><div class="bsk"><span class="bsl">Paired machines</span>`
     + `<span class="bswhen">Each is its own skein. Pairing is done once, at both machines.</span></div>`
-    + `<div class="bshint" id="fspeers">${FS.peers.length
-      ? FS.peers.map(fsPeerHtml).join("")
-      : `<span class="dim">None yet.</span>`}</div>`
-    + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div></div>`;
+    + `<div class="bshint" id="fspeers">${fsPeersInner()}</div>` + fsTunnelsHtml()
+    + `<div class="bssaid${FS.forget.tone ? ` ${FS.forget.tone}` : ""}" id="fsforgetsaid" aria-live="polite">${esc(FS.forget.said)}</div>`
+    + fsForgetTunnelHtml() + `</div>`;
   html += `<div class="bsrow" data-row="pair"><div class="bsk"><span class="bsl">Add a machine</span>`
     + `<span class="bswhen">Open a code here and type it there, or the other way round.</span></div>`
     + `<div class="bsv"><button type="button" class="btn" data-fspair="offer"${P.open === "offer" ? ` aria-pressed="true"` : ""}>Let another machine pair with this one</button> `
@@ -2340,7 +2432,9 @@ function fsMachinesHtml() {
   if (P.open === "join") {
     html += `<div class="bsv" id="fsjoinform"><input id="fsjoinaddr" placeholder="192.168.1.20" aria-label="The other machine's address" style="width:200px"> `
       + `<input id="fsjoincode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="The code its Fleet page shows" autocomplete="off" style="width:240px"> `
-      + `<button type="button" class="btn" id="fsjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`;
+      + `<button type="button" class="btn" id="fsjoingo"${P.busy ? " disabled" : ""}>Pair</button></div>`
+      + `<div class="bshint dim">An IP address or a name, or ssh://user@host when the other Mac is reached through SSH.</div>`
+      + fsJoinTunnelHtml();
   }
   html += `<div class="bssaid${P.tone ? ` ${P.tone}` : ""}" id="fspairsaid">${esc(P.said)}</div></div>`;
   return html;
@@ -2359,13 +2453,14 @@ async function fsPair(kind) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const text = await r.text().catch(() => "");
-    if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
+    if (kind === "join" && fsJoinNeedsTunnel(r.status, text, body)) { P.said = ""; }
+    else if (!r.ok) { P.said = fleetPairRefused(r.status, text || r.statusText); P.tone = "bad"; }
     else if (kind === "offer") { P.offered = JSON.parse(text); P.said = ""; }
     else {
       const peer = (JSON.parse(text) || {}).peer || {};
       P.said = `Paired with ${peer.name || "the other machine"}.`; P.tone = "ok";
       const v = await readJson("/api/machine/peers").catch(() => null);
-      if (Array.isArray(v)) FS.peers = v;
+      if (v) fsTakePeers(v);
     }
   } catch (e) {
     P.said = `Not paired: ${e.message}`; P.tone = "bad";
@@ -2377,6 +2472,172 @@ async function fsPair(kind) {
     const el = document.getElementById(id);
     if (el) el.value = v;
   }
+}
+
+// ---------- A machine reached through SSH (SKEIN-1752) ----------
+//
+// A paired machine may be reached through an SSH tunnel this Mac keeps (`machine::tunnel`). The
+// warden keeps it when it can; otherwise the person is given the line to run here, with Copy, and
+// the page looks for the tunnel every two seconds and carries on when it answers: a join is sent
+// again by itself, and a paired machine's line turns to up. What each line says is
+// cockpit/src/fleetset.mjs (`fleetTunnel*`); this asks and draws, into `#fstunnels` and
+// `#fsjointunnel` alone, so the fields typed in around them keep their focus and values.
+const FT = {
+  tunnels: [],       // GET /api/machine/tunnels
+  join: null,        // { prompt, address, code, said } while a join waits for its tunnel
+  said: {},          // by fleet id: { said, tone, prompt } after Open the tunnel
+  busy: "",          // the fleet id being opened
+  timer: 0,
+};
+
+async function fsLoadTunnels() {
+  const v = await readJson("/api/machine/tunnels").catch(() => null);
+  FT.tunnels = Array.isArray(v) ? v : [];
+  fsDrawTunnels();
+  fsTunnelWatch();
+}
+
+function fsTunnelPromptHtml(p, key) {
+  if (!p) return "";
+  return `<div class="bshint"><span class="mono" data-fstline="${esc(key)}">${esc(p.command)}</span> `
+    + `<button type="button" class="btn" data-fstcopy="${esc(key)}">Copy</button></div>`
+    + (p.why ? `<div class="bshint dim">${esc(p.why)}</div>` : "")
+    + (p.ifDeclined ? `<div class="bshint dim">If you don't: ${esc(p.ifDeclined)}</div>` : "");
+}
+
+// What became of the tunnel to a machine just forgotten, from the forget answer's `tunnel`
+// (`{ ended, said }` or `{ ended: false, prompt }`, SKEIN-1794): a sentence, and the line for the
+// person when the ssh is still running and nobody ended it. Null for a machine not reached
+// through SSH.
+function fleetForgetTunnel(answer) {
+  const t = answer && answer.tunnel;
+  if (!t || typeof t !== "object") return null;
+  const said = typeof t.said === "string" ? t.said.trim().replace(/\.$/, "") : "";
+  const prompt = fleetTunnelPrompt(t.prompt);
+  if (prompt) return { said: "Its ssh is still running on this Mac. To end it, run this in a terminal here:", prompt, tone: "bad" };
+  if (t.ended === true) return { said: "Its tunnel is closed: the warden ended the ssh.", prompt: null, tone: "ok" };
+  if (t.ended === false) return { said: said ? `Its tunnel stays open: ${said}.` : "Its tunnel stays open.", prompt: null, tone: "ok" };
+  return { said: `Whether its tunnel was closed is not known${said ? `: ${said}` : ""}.`, prompt: null, tone: "bad" };
+}
+
+// What became of a forgotten machine's tunnel, and the line to end its ssh when nobody did.
+function fsForgetTunnelHtml() {
+  const T = FS.forget.tunnel;
+  if (!T) return "";
+  return `<div id="fsforgettunnel"><div class="bssaid ${T.tone}">${esc(T.said)}</div>`
+    + fsTunnelPromptHtml(T.prompt, "forget")
+    + (T.prompt && T.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(T.prompt.wardenSaid)}</div>` : "")
+    + `</div>`;
+}
+
+function fsTunnelsInner() {
+  return FT.tunnels.map(t => {
+    const id = String(t.fleet_id || "");
+    const row = fleetTunnelRow(t);
+    const done = FT.said[id];
+    let html = `<div data-fstunnel="${esc(id)}"><div class="bssaid ${row.tone}">${esc(row.text)}</div>`;
+    if (!t.up) {
+      html += `<div class="bsv"><button type="button" class="btn" data-fstopen="${esc(id)}"${FT.busy === id ? " disabled" : ""}>${FT.busy === id ? "Asking the warden…" : "Open it with the warden"}</button></div>`
+        + fsTunnelPromptHtml((done && done.prompt) || row.prompt, id);
+    }
+    if (done && done.said) html += `<div class="bssaid ${done.tone}">${esc(done.said)}</div>`;
+    return html + `</div>`;
+  }).join("");
+}
+function fsTunnelsHtml() {
+  return `<div class="bshint" id="fstunnels">${fsTunnelsInner()}</div>`;
+}
+
+function fsJoinTunnelInner() {
+  const J = FT.join;
+  if (!J) return "";
+  return `<div class="bssaid bad">The other machine is reached through SSH, and the tunnel to it is not open. Run this in a terminal on this Mac:</div>`
+    + fsTunnelPromptHtml(J.prompt, "join")
+    + (J.prompt.wardenSaid ? `<div class="bshint dim">The warden was asked first: ${esc(J.prompt.wardenSaid)}</div>` : "")
+    + `<div class="bshint" id="fsjoinwait" aria-live="polite">${esc(J.said)}</div>`;
+}
+function fsJoinTunnelHtml() {
+  return `<div id="fsjointunnel">${fsJoinTunnelInner()}</div>`;
+}
+
+function fsDrawTunnels() {
+  const list = document.getElementById("fstunnels");
+  if (list) list.innerHTML = fsTunnelsInner();
+  const join = document.getElementById("fsjointunnel");
+  if (join) join.innerHTML = fsJoinTunnelInner();
+}
+
+// A join answered with a tunnel to open first: keep what was typed, show the line, and watch.
+function fsJoinNeedsTunnel(status, text, body) {
+  const prompt = fleetJoinTunnel(status, text);
+  if (!prompt) { FT.join = null; return false; }
+  FT.join = { prompt, address: body.address, code: body.code, said: fleetTunnelWaiting(null).said };
+  fsTunnelWatch();
+  return true;
+}
+
+function fsTunnelWatch() {
+  if (FT.timer) return;
+  FT.timer = setInterval(fsTunnelTick, 2000);
+}
+async function fsTunnelTick() {
+  // The join form was closed: the wait is over, and nothing is sent by itself.
+  if (FT.join && !document.getElementById("fsjointunnel")) FT.join = null;
+  const down = FT.tunnels.some(t => !t.up);
+  if (!fsEl || fsEl.hidden || (!FT.join && !down)) { clearInterval(FT.timer); FT.timer = 0; return; }
+  if (FT.join) {
+    const J = FT.join;
+    const r = await fetch("/api/machine/tunnel/up", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: J.address }),
+    }).then(x => x.json()).catch(() => null);
+    if (FT.join !== J) return;
+    const w = fleetTunnelWaiting(r);
+    J.said = w.said;
+    fsDrawTunnels();
+    if (w.done) {
+      FT.join = null;
+      for (const [id, v] of Object.entries({ fsjoinaddr: J.address, fsjoincode: J.code })) {
+        const el = document.getElementById(id);
+        if (el) el.value = v;
+      }
+      fsPair("join");
+    }
+  }
+  if (down) {
+    const v = await readJson("/api/machine/tunnels").catch(() => null);
+    if (Array.isArray(v)) { FT.tunnels = v; fsDrawTunnels(); }
+  }
+}
+
+async function fsOpenTunnel(id) {
+  if (FT.busy) return;
+  FT.busy = id; delete FT.said[id];
+  fsDrawTunnels();
+  try {
+    const r = await fetch(`/api/machine/tunnels/${encodeURIComponent(id)}`, { method: "POST" });
+    FT.said[id] = fleetTunnelOpened(r.status, await r.text().catch(() => ""));
+  } catch (e) {
+    FT.said[id] = { said: `Not opened: ${e.message}`, tone: "bad", prompt: null };
+  }
+  FT.busy = "";
+  const v = await readJson("/api/machine/tunnels").catch(() => null);
+  if (Array.isArray(v)) FT.tunnels = v;
+  fsDrawTunnels();
+  fsTunnelWatch();
+}
+
+// The tunnel's buttons; true when the click was one of them.
+function fsTunnelClick(e) {
+  const copy = e.target.closest("button[data-fstcopy]");
+  if (copy) {
+    const line = fsEl.querySelector(`[data-fstline="${CSS.escape(copy.dataset.fstcopy)}"]`);
+    try { navigator.clipboard?.writeText(line ? line.textContent : "").catch(() => {}); } catch { /* a convenience */ }
+    copy.textContent = "Copied";
+    return true;
+  }
+  const open = e.target.closest("button[data-fstopen]");
+  if (open) { fsOpenTunnel(open.dataset.fstopen); return true; }
+  return false;
 }
 
 function drawFleetSet() {
@@ -2491,6 +2752,7 @@ if (fsEl) {
     if (e.key === "Enter" && e.target.dataset && e.target.dataset.fs && e.target.tagName === "INPUT") e.target.blur();
   });
   fsEl.addEventListener("click", e => {
+    if (fsTunnelClick(e)) return;
     const sw = e.target.closest("button[data-fs]");
     if (sw) { fsSave(sw.dataset.fs, sw.getAttribute("aria-checked") !== "true"); return; }
     const way = e.target.closest("button[data-fspair]");
@@ -2507,6 +2769,8 @@ if (fsEl) {
     if (keep) { Object.assign(FS.forget, { id: "", said: "", tone: "" }); drawFleetSet(); return; }
     const go = e.target.closest("button[data-fsforgetgo]");
     if (go) { fsForget(go.dataset.fsforgetgo); return; }
+    const dismiss = e.target.closest("button[data-fsdismiss]");
+    if (dismiss) { fsForget(dismiss.dataset.fsdismiss); return; }
     if (e.target.closest("#fsjoingo")) { fsPair("join"); return; }
     const held = e.target.closest("button[data-fsrepo]");
     if (held) { openRepo(held.dataset.fsrepo); return; }
@@ -3937,6 +4201,16 @@ document.addEventListener("paste", e => {
 // `{"archived": true|false}` (SKEIN-1657), the safe step Remove offers beside itself: it stops the
 // repo's boxes and keeps everything, and no box of it starts until it is unarchived.
 //
+// A repo in a move (SKEIN-1774, `docs/designs/move-a-repo.md` §6 and "Never running on both"),
+// read off the record by `repoMove`: on the machine it left, the code the import there ended with
+// is typed in and recorded (`POST /api/repos/<id>/record-arrival` with `{"code"}`), which answers
+// the code that starts it there; once recorded it reads "moved to", lists what the copy left here
+// holds and its disk (`GET /api/repos/<id>/copy-left-behind`), and offers Bring it back here and
+// Delete the copy here (`POST /api/repos/<id>/bring-back` and `…/delete-copy` with `{"name"}`), each
+// in a dialog that says its cost, takes the name typed again and shows the command that does the
+// same. On the machine it reached, the code to carry back and a field for the answer
+// (`POST /api/repos/<id>/finish-arrival` with `{"code"}`). Each route is the command's own function.
+//
 // Beside each box's Push branch, "Save to this Mac" (SKEIN-1658): the box's branches no remote
 // has, bundled by `POST /api/boxes/<name>/bundle` and saved by the browser (`saveBoxToMac`, in
 // box-settings.js). Each box's save is its own press with its own line, and Remove neither waits
@@ -3946,6 +4220,10 @@ const repoEl = document.getElementById("repopage");
 // (by name; absent while asking), what was last said under each setting, and Remove's own state.
 let RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
 let archiveBusy = false;
+// The move's own state, for the repo on screen: the code typed, the press in flight, what was last
+// said, the copy left here as the server listed it, and which dialog is open ("back" or "del").
+const repoMvFresh = id => ({ id, code: "", busy: false, said: null, copy: null, open: "", typed: "", dsaid: "" });
+let repoMv = repoMvFresh("");
 // Each box's save from the Remove dialog, by name: `{ busy, text, tone }`. Cleared when it closes.
 let repoSaves = {};
 let repoTicket = 0;
@@ -3975,8 +4253,11 @@ async function loadRepoPage(id) {
   if (ticket !== repoTicket || RP.id !== id) return;
   if (wrote === repoWrites || !RP.rec) RP.rec = Array.isArray(repos) ? repos.find(r => r.id === id) || false : false;
   RP.kinds = kinds;
+  if (repoMv.id !== id) repoMv = repoMvFresh(id);
   RP.sync = sync && Array.isArray(sync.connections) ? sync.connections : null;
   renderRepo();
+  const mv = repoMove(RP.rec);
+  if (mv && mv.kind === "moved") askCopyLeftBehind(id);
   // The identities a repo that lives only on this machine can be given, for its identity row.
   if (RP.rec && (RP.rec.machine_only || !RP.rec.identity)) {
     const grants = await readJson("/api/fleet/git-grants").catch(() => null);
@@ -4059,13 +4340,14 @@ function renderRepo() {
   }
   const rows = repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot });
   const slug = rec && rec.slug;
+  const mv = repoMove(rec);
   // A repo that lives only on this machine has no GitHub side: no identity to act as, and none to wait for.
   const local = !!(rec && rec.machine_only);
   const sub = [`${rows.length} box${rows.length === 1 ? "" : "es"}`, local ? "only on this machine" : rec && rec.identity ? `acts as ${rec.identity}` : rec ? "no GitHub identity yet" : ""].filter(Boolean).join(" · ");
   let html = `<div class="phead"><h1>${esc(id)}</h1>${slug ? `<span class="mono dim">${esc(slug)}</span>` : ""}<span class="dim" id="rpsub">${esc(sub)}</span><span class="pgrow"></span>`
     + (slug ? `<a class="btn quiet" href="https://github.com/${esc(slug)}" target="_blank" rel="noopener">Open on GitHub</a>` : "")
     + `<button type="button" class="btn quiet" id="rpmem" title="The files this repo's agents remember by">Memories</button>`
-    + (rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
+    + (mv ? `<span class="dim" id="rparchived">${esc(mv.title)}</span>` : rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
     + (RP.said.new ? `<span class="rpsaid bad" id="rpnewsaid">${esc(RP.said.new.text)}</span>` : "") + `</div>`;
   html += `<div class="rppage"><div class="rpmain">`;
   html += `<div class="rprow rphead">${["Box", "State", "Branch", "Disk"].map((t, i) => `<span class="lab"${i === 3 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
@@ -4093,19 +4375,28 @@ function renderRepo() {
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
     html += repoTrackerRows();
+    // A move just finished here (started, or brought back) says so where its rows were.
+    const moveSaid = repoMv.said ? `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>` : "";
+    if (mv) html += repoMoveRows(mv);
+    // A repo that runs here can be moved (SKEIN-1750, repo-move.js).
+    else html += (rec.archived ? "" : repoMoveOffer()) + moveSaid;
     html += `<div class="rpshead rpsub">Removing</div>`;
     const a = repoArchive(rec, rows);
     const asaid = RP.said.archive;
-    html += `<div class="rpset" data-row="archive"><div class="rpsk"><span class="rpsl">${a.archived ? "Archived" : "Archive"}</span>`
+    // A repo moved away or waiting here is not unarchived by hand (`set_archived` refuses both):
+    // its move's own rows above are how it comes back or starts.
+    if (!mv || mv.kind === "moving") html += `<div class="rpset" data-row="archive"><div class="rpsk"><span class="rpsl">${a.archived ? "Archived" : "Archive"}</span>`
       + `<button type="button" class="btn" id="rparchive"${archiveBusy ? " disabled" : ""}>${esc(archiveBusy ? (a.archived ? "Unarchiving…" : "Archiving…") : a.button)}</button></div>`
       + `<span class="rpwhen" id="rparchivesays">${esc(a.says)}</span>`
       + `<div class="rpsaid${asaid && asaid.tone ? ` ${asaid.tone}` : ""}" data-said="archive" aria-live="polite">${esc((asaid && asaid.text) || "")}</div></div>`;
-    html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
+    // The copy a move left here goes by Delete the copy here, which removes its files too.
+    if (!mv || mv.kind !== "moved") html += `<div class="rpset"><div class="rpsk"><span class="rpsl">Remove from skein</span><button type="button" class="btn danger" id="rprm">Remove…</button></div>`
       + `<span class="rpwhen">First lists the boxes it deletes and the unpushed work they would lose.</span></div>`;
   }
   html += `</aside></div>`;
   repoEl.innerHTML = html;
   renderRepoRemove();
+  renderRepoMoveBox();
 }
 
 // ---------- Remove (screen 11) ----------
@@ -4218,6 +4509,184 @@ document.addEventListener("keydown", e => {
   if (RP.rm.open && e.key === "Enter" && e.target.id === "rptyped") removeRepoNow();
 });
 
+// ---------- a repo in a move (SKEIN-1774) ----------
+// A command the person can run instead, shown whole and copyable: the page never withholds it.
+function repoCommand(id, command) {
+  return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span>`
+    + `<button type="button" class="btn quiet" data-copy="${esc(command)}">Copy</button></span>`;
+}
+function repoMoveRows(mv) {
+  const m = repoMv;
+  const said = m.said;
+  const saidHtml = `<div class="rpsaid${said && said.tone ? ` ${said.tone}` : ""}" data-said="move" aria-live="polite">${esc((said && said.text) || "")}`
+    + (said && said.code ? `<span class="rpmvanswer">Give this code to ${esc(said.where)}: <span class="mono" id="rpmvanswered">${esc(said.code)}</span></span>${repoCommand("rpmvanswercmd", said.command)}` : "")
+    + `</div>`;
+  const field = (label, placeholder, button) => `<label class="rptype">${esc(label)}<input type="text" id="rpmvcode" value="${esc(m.code)}" placeholder="${esc(placeholder)}" spellcheck="false" autocomplete="off"></label>`
+    + `<button type="button" class="btn" id="rpmvgo"${m.busy ? " disabled" : ""}>${esc(m.busy ? "Asking…" : button)}</button>`;
+  let html = `<div class="rpshead rpsub">Move</div><div class="rpset" data-row="move"><div class="rpsk"><span class="rpsl" id="rpmvtitle">${esc(mv.title)}</span></div>`
+    + `<span class="rpwhen" id="rpmvsays">${esc(mv.says)}</span>`;
+  if (mv.kind === "arrival") {
+    html += `<span class="rpmvanswer">Give this code to the machine it came from: <span class="mono" id="rpmvarrival">${esc(mv.code)}</span></span>`
+      + repoCommand("rpmvarrivalcmd", mv.command)
+      + `<span class="rpwhen" id="rpmvstarts">${esc(mv.startsSays)}</span>`
+      + field("The code it answers with", "16 letters and digits", mv.button);
+  } else if (mv.kind === "moving") {
+    html += repoMoveFileRow(RP.rec) + field(`The code the import on ${mv.to} ended with`, "16 letters and digits", mv.button);
+  } else {
+    const c = m.copy;
+    const disk = !c ? "Measuring the copy here…" : c.error ? `Could not list the copy here: ${c.error}` : `The copy here takes ${c.size} of disk, in ${c.paths.length} place${c.paths.length === 1 ? "" : "s"}.`;
+    html += `<span class="rpwhen" id="rpmvdisk">${esc(disk)}</span>`
+      + `<div class="rpmvbtns"><button type="button" class="btn" id="rpmvback">${esc(mv.back.button)}…</button>`
+      + `<button type="button" class="btn danger" id="rpmvdel">${esc(mv.del.button)}…</button></div>`
+      + `<span class="rpwhen">${esc(mv.again)}</span>`
+      + field(`The code the import on ${mv.to} ended with`, "16 letters and digits", "Show the code again");
+  }
+  return html + saidHtml + `</div>`;
+}
+async function askCopyLeftBehind(id) {
+  let copy;
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/copy-left-behind`);
+    copy = r.ok ? await r.json() : { error: ((await r.text()) || r.statusText).trim().split("\n")[0] };
+  } catch (e) { copy = { error: e.message }; }
+  if (repoMv.id !== id) return;
+  repoMv.copy = copy;
+  renderRepo();
+}
+// The code typed into the move's field, sent to the route its state names: the machine it left
+// records the arrival and answers a code; the machine it reached starts it with that answer.
+async function repoMoveCode() {
+  const id = RP.id;
+  const mv = repoMove(RP.rec);
+  const code = repoMv.code.trim();
+  if (!mv || repoMv.busy) return;
+  if (!code) { repoMv.said = { text: "Type the code first.", tone: "bad" }; renderRepo(); return; }
+  repoMv.busy = true; repoMv.said = null;
+  renderRepo();
+  let d;
+  try {
+    // Each route written whole where it is called, so the route gate reads which one is asked.
+    const r = mv.kind === "arrival"
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/finish-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/record-arrival`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    d = await r.json();
+  } catch (e) {
+    repoMv.busy = false;
+    repoMv.said = { text: `${mv.kind === "arrival" ? "Not started" : "Not recorded"}: ${e.message}`, tone: "bad" };
+    renderRepo();
+    return;
+  }
+  if (repoMv.id !== id) return;
+  repoMv.busy = false; repoMv.code = "";
+  if (mv.kind === "arrival") {
+    const started = (d.started || []).length ? ` Started ${d.started.join(", ")}.` : "";
+    const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
+    repoMv.said = { text: `${id} runs here now.${started}${warn}`, tone: warn ? "bad" : "ok" };
+  } else {
+    repoMv.said = {
+      text: `Recorded: ${id} is moved, and the copy here is not started from now on.`, tone: "ok",
+      where: mv.to, code: d.answer, command: `skein unarchive ${id} --arrived ${d.answer}`,
+    };
+  }
+  await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
+}
+// Bring it back here and Delete the copy here (screen 13's after state): each says what it costs
+// before anything is pressed, offers keeping it as it is, and goes only with the name typed again,
+// as the server checks it. The command that does the same is shown, whole.
+function renderRepoMoveBox() {
+  let el = document.getElementById("rpmvbox");
+  const mv = repoMove(RP.rec);
+  if (!repoMv.open || !mv || mv.kind !== "moved") { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "rpmvbox";
+    el.className = "rpover";
+    document.body.appendChild(el);
+  }
+  const id = RP.id;
+  const del = repoMv.open === "del";
+  const a = del ? mv.del : mv.back;
+  const armed = repoRemoveArmed(id, repoMv.typed) && !repoMv.busy;
+  const c = repoMv.copy;
+  let body = `<div id="rpmvboxsays">${esc(a.says)}</div>`;
+  if (del) {
+    body += !c ? `<div class="dim">Listing the copy here…</div>`
+      : c.error ? `<div class="rpsaid bad">Could not list the copy here: ${esc(c.error)}</div>`
+      : `<div class="rplose" id="rpmvpaths">${c.paths.map(p => `<div class="rplrow" data-path="${esc(p.path)}"><span class="mono rpmvpath">${esc(p.path)}</span><span class="mono dim">${esc(p.size)}</span></div>`).join("")}</div>`
+        + `<div id="rpmvtotal">${esc(c.size)} in all. ${esc(a.kept)}</div>`;
+  } else {
+    body += `<div class="dim" id="rpmvsafe">${esc(a.safe)}</div>`;
+  }
+  body += `<div class="dim">Or run it yourself: ${repoCommand("rpmvcmd", a.command)}</div>`
+    + `<label class="rptype">Type <span class="mono">${esc(id)}</span> to confirm<input type="text" id="rpmvtyped" value="${esc(repoMv.typed)}" spellcheck="false" autocomplete="off" aria-label="The repo's name"></label>`
+    + `<div class="rpsaid bad" id="rpmvboxsaid" aria-live="polite">${esc(repoMv.dsaid)}</div>`;
+  el.innerHTML = `<div class="rpcard" role="dialog" aria-label="${esc(a.button)}">`
+    + `<div class="rpchead"><h2>${esc(a.button)}: ${esc(id)}</h2><span class="grow"></span><button type="button" class="btn quiet" data-mv="close" aria-label="Close">×</button></div>`
+    + `<div class="rpcbody">${body}</div>`
+    + `<div class="rpcfoot"><span class="grow"></span><button type="button" class="btn" data-mv="close">Keep it as it is</button>`
+    + `<button type="button" class="btn${del ? " danger" : ""}" id="rpmvboxgo"${armed ? "" : " disabled"}>${esc(repoMv.busy ? (del ? "Deleting…" : "Bringing it back…") : a.go)}</button></div></div>`;
+}
+function closeRepoMoveBox() { repoMv.open = ""; repoMv.typed = ""; repoMv.dsaid = ""; renderRepoMoveBox(); }
+async function repoMoveBoxGo() {
+  const id = RP.id;
+  const del = repoMv.open === "del";
+  if (!repoRemoveArmed(id, repoMv.typed) || repoMv.busy) return;
+  repoMv.busy = true; repoMv.dsaid = "";
+  renderRepoMoveBox();
+  let d;
+  try {
+    const name = repoMv.typed.trim();
+    const r = del
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/delete-copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/bring-back`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    d = await r.json().catch(() => ({}));
+  } catch (e) {
+    repoMv.busy = false; repoMv.dsaid = `${del ? "Not deleted" : "Not brought back"}: ${e.message}`;
+    renderRepoMoveBox();
+    return;
+  }
+  repoMv.busy = false;
+  closeRepoMoveBox();
+  if (del) {
+    RP = { id: "", rec: null, kinds: null, ids: null, losses: {}, said: {}, restart: {}, rm: { open: false, typed: "", busy: false, said: "" } };
+    repoMv = repoMvFresh("");
+    go("fleet");
+    await Promise.all([loadBoxes(), loadRepos()]);
+    const warn = (d.warnings || []).length ? ` But: ${d.warnings.join(" ")}` : "";
+    notice(`The copy of ${id} left here is deleted: ${(d.removed || []).length} place${(d.removed || []).length === 1 ? "" : "s"} removed. ${id} on the machine it went to is not touched.${warn}`, warn ? "warn" : "");
+    return;
+  }
+  repoMv.said = { text: `${id} is back here. Its boxes start again when started.`, tone: "ok" };
+  await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
+}
+document.addEventListener("click", e => {
+  const copy = e.target.closest("[data-copy]");
+  if (copy && (copy.closest("#repopage") || copy.closest("#rpmvbox"))) {
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.copy).catch(() => {});
+    copy.textContent = "Copied";
+    return;
+  }
+  const over = e.target.closest("#rpmvbox");
+  if (!over) return;
+  if (e.target === over || e.target.closest('[data-mv="close"]')) { closeRepoMoveBox(); return; }
+  if (e.target.closest("#rpmvboxgo")) repoMoveBoxGo();
+});
+document.addEventListener("input", e => {
+  if (e.target.id === "rpmvcode") { repoMv.code = e.target.value; return; }
+  if (e.target.id !== "rpmvtyped") return;
+  repoMv.typed = e.target.value;
+  const go = document.getElementById("rpmvboxgo");
+  if (go) go.disabled = !repoRemoveArmed(RP.id, repoMv.typed) || repoMv.busy;
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.id === "rpmvcode") { repoMoveCode(); return; }
+  if (!repoMv.open) return;
+  if (e.key === "Escape") { e.preventDefault(); closeRepoMoveBox(); }
+  else if (e.key === "Enter" && e.target.id === "rpmvtyped") repoMoveBoxGo();
+});
+
 // ---------- Archive (SKEIN-1657) ----------
 // The flag is written and the running boxes stopped by the server; this redraws from its answer
 // and says which boxes stopped, or which would not.
@@ -4233,7 +4702,8 @@ async function archiveRepoNow(on) {
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim().split("\n")[0]);
     const d = await r.json().catch(() => ({}));
     if (RP.id !== id) return;
-    if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived };
+    // A move called off by unarchiving is gone from the record, which leaves the field out.
+    if (d.repo && d.repo.id === id) RP.rec = { ...RP.rec, archived: !!d.repo.archived, moving: d.repo.moving };
     const stopped = (d.stopped || []).length ? ` Stopped ${d.stopped.join(", ")}.` : "";
     const warn = (d.warnings || []).length ? ` ${d.warnings.join(" ")}` : "";
     RP.said.archive = { text: `${on ? "Archived." : "Unarchived."}${stopped}${warn}`, tone: warn ? "bad" : "ok" };
@@ -4294,6 +4764,14 @@ if (repoEl) {
     if (e.target.closest("#rpmem")) { openMemories(RP.id); return; }
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
+    if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
+    const mvOpen = e.target.closest("#rpmvback, #rpmvdel");
+    if (mvOpen) {
+      repoMv.open = mvOpen.id === "rpmvdel" ? "del" : "back"; repoMv.typed = ""; repoMv.dsaid = "";
+      renderRepoMoveBox();
+      document.getElementById("rpmvtyped")?.focus();
+      return;
+    }
     if (e.target.closest("#rprm")) {
       RP.rm = { open: true, typed: "", busy: false, said: "" };
       renderRepoRemove();
@@ -4380,6 +4858,363 @@ if (repoEl) {
     if (e.target.closest("#rptrackopen")) { NX.setting = "tracking"; go("settings"); }
   });
 }
+// ---------- Move to another machine (SKEIN-1750, `docs/designs/move-a-repo.md` screen 13) ----------
+//
+// The dialog a repo page's "Move to another machine…" opens. On the left: To, each paired machine
+// (`GET /api/machine/peers`), one that holds no repos or does not answer greyed with why, and
+// "Save to a file to carry over"; What goes, ticked, with sizes (`GET /api/repos/<id>/move-plan`),
+// the download caches unticked; what never travels, and what is not moved, Docker named; the warning
+// when agents are mid-turn or heavy jobs run, read off the box list and `NX.jobs`. On the right, the
+// five steps, ticked as `GET /api/repos/<id>/move-progress` reports them. The words are
+// cockpit/src/movedlg.mjs's.
+//
+// **By file** (owner's answer 2): always sealed with a passphrase, typed twice here and once on the
+// other machine. `POST /api/repos/<id>/move-to-file` runs `skein send-repo --seal`, which stops the
+// boxes, packs the repo and seals it into skein's moves folder; the dialog then offers the file to
+// download (`GET /api/repos/<id>/move-file`) and says where it is on this machine. Cancel, until the
+// file is whole, stops the command, removes what it wrote and unarchives the repo
+// (`POST /api/repos/<id>/move-cancel`). The other machine imports it from Settings, Import a repo
+// (`POST /api/repo-imports` with the file's bytes, then `POST /api/repo-imports/<ticket>` with
+// `{"passphrase"}`), and its import's code is carried back as the repo page's move rows say.
+//
+// **Waiting** (owner's answer 3): when agents are mid-turn, "Wait for the agents, then move" is the
+// first button and "Move now" the second. The wait is this page's: it starts the move when the box
+// list shows no agent of the repo mid-turn and no heavy job of it running, and closing the dialog
+// calls the wait off with nothing stopped.
+//
+// **To a paired machine** the dialog goes as far as the check: the machine is listed and picked,
+// what goes is sized and the warning said, but the machine port has no route that takes a repo yet
+// (it carries a job's files, SKEIN-1743), so Move stays off and the file route is offered instead.
+const repoMoveEl = () => document.getElementById("rpmovebox");
+const repoMoveFresh = id => ({
+  id, open: false, plan: null, peers: null, protocol: null, to: "", caches: false, pass: "", again: "",
+  phase: "choose", progress: null, said: "", busy: false, poll: 0,
+});
+let MV = repoMoveFresh("");
+
+// The repo page's offer, under Move, for a repo that runs here.
+function repoMoveOffer() {
+  return `<div class="rpshead rpsub">Move</div><div class="rpset" data-row="moveoffer"><div class="rpsk"><span class="rpsl">Another machine</span>`
+    + `<button type="button" class="btn" id="rpmove">Move to another machine…</button></div>`
+    + `<span class="rpwhen">Takes its boxes with their work, its shared folder, memories, rules and settings. Never its tokens or logins. Lists what goes and its size before anything stops.</span></div>`;
+}
+// On a repo moving by file, the file again: to download, or to see how its writing goes.
+function repoMoveFileRow(rec) {
+  const to = rec && rec.moving && rec.moving.to;
+  if (!to || !to.file) return "";
+  return `<div class="rpmvbtns"><a class="btn" id="rpmovefile" href="/api/repos/${encodeURIComponent(rec.id)}/move-file" download>Download the sealed file</a>`
+    + `<button type="button" class="btn quiet" id="rpmoveshow">How the move goes</button></div>`
+    + `<span class="rpwhen">It is at <span class="mono">${esc(to.file)}</span> on this machine.</span>`;
+}
+
+async function openRepoMove(id, showProgress) {
+  if (MV.id !== id) { clearInterval(MV.poll); MV = repoMoveFresh(id); }
+  MV.open = true;
+  if (showProgress && MV.phase === "choose") MV.phase = "running";
+  renderRepoMove();
+  if (MV.phase === "running") { repoMovePoll(); return; }
+  const [plan, peers] = await Promise.all([
+    fetch(`/api/repos/${encodeURIComponent(id)}/move-plan`).then(async r => r.ok ? r.json() : { error: ((await r.text()) || r.statusText).trim() }).catch(e => ({ error: e.message })),
+    readJson("/api/machine/peers").catch(() => null),
+  ]);
+  if (MV.id !== id) return;
+  MV.plan = plan;
+  MV.peers = peers && Array.isArray(peers.peers) ? peers.peers : [];
+  MV.protocol = peers ? peers.protocol : null;
+  renderRepoMove();
+}
+function closeRepoMove() {
+  // A wait is the page's own, so closing calls it off; a move already running goes on, and the
+  // repo page shows it.
+  if (MV.phase === "waiting") MV.phase = "choose";
+  clearInterval(MV.poll); MV.poll = 0;
+  MV.open = false; MV.pass = ""; MV.again = "";
+  renderRepoMove();
+}
+
+function repoMoveTargetHtml() {
+  const rows = moveTargets(MV.peers, MV.protocol);
+  const peers = MV.peers === null ? `<div class="dim">Asking which machines are paired…</div>`
+    : rows.length ? rows.map(t => `<label class="mvto${t.ok ? "" : " off"}" data-to="${esc(t.id)}"><input type="radio" name="mvto" value="${esc(t.id)}"${MV.to === t.id ? " checked" : ""}${t.ok ? "" : " disabled"}>`
+      + `<span class="mvtn">${esc(t.name)}</span><span class="dim mvts">${esc(t.says)}</span></label>`).join("")
+    : `<div class="dim">No machine is paired with this one. Pair one under Settings, Fleet.</div>`;
+  return `<div class="mvsec"><div class="lab">To</div>${peers}`
+    + `<div class="dim">A machine that is not listed, or not reachable from here?</div>`
+    + `<label class="mvto" data-to="file"><input type="radio" name="mvto" value="file"${MV.to === "file" ? " checked" : ""}><span class="mvtn">Save to a file to carry over</span>`
+    + `<span class="dim mvts">Sealed with a passphrase you type here and again on the other machine.</span></label></div>`;
+}
+function repoMoveGoesHtml() {
+  const p = MV.plan;
+  if (!p) return `<div class="mvsec"><div class="lab">What goes</div><div class="dim">Measuring the repo…</div></div>`;
+  const g = moveGoes(p, MV.caches);
+  return `<div class="mvsec" id="mvgoes"><div class="lab">What goes</div>`
+    + g.rows.map(r => `<label class="mvgo" data-go="${r.key}"><input type="checkbox"${r.on ? " checked" : ""}${r.fixed ? " disabled" : ` id="mvcaches"`}>`
+      + `<span>${esc(r.label)}</span><span class="mono dim mvsz">${esc(r.size)}</span>${r.says ? `<span class="dim mvgs">${esc(r.says)}</span>` : ""}</label>`).join("")
+    + `<div id="mvtotal">About ${esc(g.total)} to write${g.free ? `, ${esc(g.free)} free here` : ""}.${g.tight ? " A file is written and then sealed beside it, which needs about twice that free." : ""}</div>`
+    + `<div id="mvnever">${esc(p.never_sent)}</div>`
+    + `<div class="dim" id="mvnotmoved">${esc(p.not_moved)}</div></div>`;
+}
+function repoMoveStepsHtml() {
+  const peer = MV.to && MV.to !== "file" ? moveTargets(MV.peers, MV.protocol).find(t => t.id === MV.to) : null;
+  const stage = MV.progress ? MV.progress.stage : "";
+  const size = MV.plan && !MV.plan.error ? moveGoes(MV.plan, MV.caches).total : "";
+  const steps = moveSteps(peer ? peer.name : "", stage, size);
+  return `<ol class="mvsteps" id="mvsteps">${steps.map((s, i) => `<li data-step="${i + 1}" class="${s.done ? "done" : s.now ? "now" : ""}${s.there ? " there" : ""}">`
+    + `<span class="mvtick">${s.done ? "✓" : s.now ? "…" : ""}</span>${esc(s.text)}</li>`).join("")}</ol>`
+    + (MV.progress && ["pack", "seal"].includes(stage) ? `<div class="dim" id="mvwritten">Written so far: ${esc(MV.progress.written_size)}</div>` : "");
+}
+
+function renderRepoMove() {
+  let el = repoMoveEl();
+  if (!MV.open) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "rpmovebox";
+    el.className = "rpover";
+    document.body.appendChild(el);
+  }
+  const id = MV.id;
+  const p = MV.plan;
+  const flight = moveInFlight(NX.boxes, NX.jobs, id, groupOf);
+  const file = MV.to === "file";
+  const peer = MV.to && !file ? moveTargets(MV.peers, MV.protocol).find(t => t.id === MV.to) : null;
+  const problem = file ? movePassProblem(MV.pass, MV.again) : "";
+  let left = "";
+  let foot = "";
+  if (MV.phase === "choose" || MV.phase === "waiting") {
+    if (p && p.error) left = `<div class="rpsaid bad" id="mvrefused">${esc(p.error)}</div>`;
+    else {
+      left = repoMoveTargetHtml() + repoMoveGoesHtml();
+      if (peer) left += `<div class="rpsaid" id="mvpeer">Sending a repo straight to ${esc(peer.name)} is not built yet. Save to a file to carry over instead; ${esc(peer.name)} imports it from Settings, Import a repo.</div>`;
+      if (file) left += `<div class="mvsec"><label class="rptype">Passphrase<input type="password" id="mvpass" value="${esc(MV.pass)}" autocomplete="new-password"></label>`
+        + `<label class="rptype">The same again<input type="password" id="mvagain" value="${esc(MV.again)}" autocomplete="new-password"></label>`
+        + `<div class="dim" id="mvpasssays">${esc(problem || "It is not kept anywhere. Without it the file cannot be opened.")}</div>`
+        + `<div class="dim">Or run it yourself: ${repoMoveCommand("mvcmd", `skein send-repo ${id} <file> --seal${MV.caches ? " --with-caches" : ""}`)}</div></div>`;
+      if (flight.says) left += `<div class="rpsaid bad" id="mvflight">${esc(flight.says)}</div>`;
+    }
+    const ready = p && !p.error && file && !problem && !MV.busy;
+    if (MV.phase === "waiting") {
+      left += `<div class="rpsaid" id="mvwaiting" aria-live="polite">Waiting for ${esc(flight.agents.length ? flight.agents.join(", ") : "the heavy jobs")} to finish. Nothing has stopped yet. Keep this open: closing it calls the wait off.</div>`;
+      foot = `<button type="button" class="btn" data-mvd="stopwait">Stop waiting</button>`
+        + `<button type="button" class="btn" id="mvnow"${ready ? "" : " disabled"}>Move now</button>`;
+    } else if (flight.says) {
+      foot = `<button type="button" class="btn" data-mvd="close">Cancel</button>`
+        + `<button type="button" class="btn" id="mvnow"${ready ? "" : " disabled"}>Move now</button>`
+        + `<button type="button" class="btn primary" id="mvwait"${ready ? "" : " disabled"}>Wait for the agents, then move</button>`;
+    } else {
+      foot = `<button type="button" class="btn" data-mvd="close">Cancel</button>`
+        + `<button type="button" class="btn primary" id="mvgo"${ready ? "" : " disabled"}>${esc(MV.busy ? "Starting…" : "Save to a file")}</button>`;
+    }
+  } else {
+    const pr = MV.progress || { stage: "stop" };
+    const running = ["stop", "pack", "seal"].includes(pr.stage);
+    left = `<div class="mvsec"><div class="lab">To</div><div>A file, sealed with your passphrase</div></div>`;
+    if (pr.stage === "done") {
+      left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
+        + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="/api/repos/${encodeURIComponent(id)}/move-file" download>Download the sealed file</a></div>`
+        + `<div class="dim">On this machine it is at <span class="mono" id="mvfile">${esc(pr.file)}</span>. It stays there until you remove it.</div>`
+        + `<div id="mvnext">On the other machine: Settings, Import a repo, choose the file and type the passphrase. Its import ends with a code: type it on ${esc(id)}'s page here, under Move.</div>`;
+    } else if (running) {
+      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || "Nothing has left this machine. Cancel brings it back here.")}</div>`;
+    } else {
+      left += `<div class="rpsaid${pr.stage === "failed" ? " bad" : ""}" id="mvended">${esc(pr.said || pr.stage)}</div>`;
+    }
+    foot = running
+      ? `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
+      : `<button type="button" class="btn" data-mvd="close">Close</button>`;
+  }
+  el.innerHTML = `<div class="rpcard mvcard" role="dialog" aria-label="Move ${esc(id)} to another machine">`
+    + `<div class="rpchead"><h2>Move ${esc(id)} to another machine</h2><span class="grow"></span><button type="button" class="btn quiet" data-mvd="close" aria-label="Close">×</button></div>`
+    + `<div class="rpcbody mvbody"><div class="mvleft">${left}</div><div class="mvright"><div class="lab">What happens</div>${repoMoveStepsHtml()}</div></div>`
+    + `<div class="rpcfoot"><span class="rpsaid bad" id="mvsaid" aria-live="polite">${esc(MV.phase === "choose" ? MV.said : "")}</span><span class="grow"></span>${foot}</div></div>`;
+}
+function repoMoveCommand(id, command) {
+  return `<span class="rpcmd"><span class="mono" id="${id}">${esc(command)}</span><button type="button" class="btn quiet" data-mvcopy="${esc(command)}">Copy</button></span>`;
+}
+
+// Start the move by file. Nothing has stopped until the server answers.
+async function repoMoveStart() {
+  const id = MV.id;
+  if (MV.busy || movePassProblem(MV.pass, MV.again)) return;
+  MV.busy = true; MV.said = "";
+  renderRepoMove();
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/move-to-file`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ passphrase: MV.pass, with_caches: MV.caches }),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+  } catch (e) {
+    if (MV.id !== id) return;
+    clearInterval(MV.poll); MV.poll = 0;
+    MV.busy = false; MV.phase = "choose"; MV.said = `Not started: ${e.message}`;
+    renderRepoMove();
+    return;
+  }
+  if (MV.id !== id) return;
+  MV.busy = false; MV.pass = ""; MV.again = "";
+  MV.phase = "running"; MV.progress = { stage: "stop" };
+  renderRepoMove();
+  repoMovePoll();
+}
+function repoMovePoll() {
+  clearInterval(MV.poll);
+  const id = MV.id;
+  const tick = async () => {
+    let pr = null;
+    try { pr = await readJson(`/api/repos/${encodeURIComponent(id)}/move-progress`); } catch { /* asked again */ }
+    if (MV.id !== id) return;
+    if (pr) MV.progress = pr;
+    if (pr && !["stop", "pack", "seal"].includes(pr.stage)) {
+      clearInterval(MV.poll); MV.poll = 0; MV.busy = false;
+      await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
+    }
+    renderRepoMove();
+  };
+  MV.poll = setInterval(tick, 1000);
+  tick();
+}
+// While waiting: the move starts once nothing of the repo is in flight, read off the box list and
+// the jobs, asked again on each tick rather than left to the page's own refreshes (the jobs are
+// asked every 30 s otherwise).
+async function repoMoveWaitTick() {
+  if (MV.phase !== "waiting") return;
+  await Promise.all([loadBoxes(), readJson("/api/fleet/jobs").then(j => { if (j) NX.jobs = j; }).catch(() => {})]);
+  if (MV.phase !== "waiting") return;
+  if (moveInFlight(NX.boxes, NX.jobs, MV.id, groupOf).says) { renderRepoMove(); return; }
+  repoMoveStart();
+}
+async function repoMoveCancel() {
+  const id = MV.id;
+  if (MV.busy) return;
+  MV.busy = true; MV.said = "Stopping the move…";
+  renderRepoMove();
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/move-cancel`, { method: "POST" });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+  } catch (e) {
+    MV.busy = false; MV.said = `Not cancelled: ${e.message}`;
+    renderRepoMove();
+  }
+}
+
+document.addEventListener("click", e => {
+  if (e.target.closest("#rpmove")) { openRepoMove(RP.id); return; }
+  if (e.target.closest("#rpmoveshow")) { openRepoMove(RP.id, true); return; }
+  const over = e.target.closest("#rpmovebox");
+  if (!over) return;
+  const copy = e.target.closest("[data-mvcopy]");
+  if (copy) {
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.mvcopy).catch(() => {});
+    copy.textContent = "Copied";
+    return;
+  }
+  if (e.target.closest('[data-mvd="close"]')) { closeRepoMove(); return; }
+  if (e.target.closest('[data-mvd="stopwait"]')) { MV.phase = "choose"; clearInterval(MV.poll); MV.poll = 0; renderRepoMove(); return; }
+  if (e.target.closest("#mvgo") || e.target.closest("#mvnow")) { repoMoveStart(); return; }
+  if (e.target.closest("#mvwait")) {
+    MV.phase = "waiting";
+    clearInterval(MV.poll);
+    MV.poll = setInterval(repoMoveWaitTick, 2000);
+    renderRepoMove();
+    return;
+  }
+  if (e.target.closest("#mvcancel")) repoMoveCancel();
+});
+document.addEventListener("change", e => {
+  if (!e.target.closest("#rpmovebox")) return;
+  if (e.target.name === "mvto") { MV.to = e.target.value; MV.said = ""; renderRepoMove(); return; }
+  if (e.target.id === "mvcaches") { MV.caches = e.target.checked; renderRepoMove(); }
+});
+document.addEventListener("input", e => {
+  if (e.target.id !== "mvpass" && e.target.id !== "mvagain") return;
+  if (e.target.id === "mvpass") MV.pass = e.target.value; else MV.again = e.target.value;
+  const problem = movePassProblem(MV.pass, MV.again);
+  const says = document.getElementById("mvpasssays");
+  if (says) says.textContent = problem || "It is not kept anywhere. Without it the file cannot be opened.";
+  for (const b of ["mvgo", "mvnow", "mvwait"]) {
+    const btn = document.getElementById(b);
+    if (btn) btn.disabled = !!problem || MV.busy || !MV.plan || !!MV.plan.error;
+  }
+});
+
+// ---------- Settings, Import a repo (the other half of a move by file) ----------
+// The file goes to the server first, whole (`POST /api/repo-imports`), then the passphrase opens and
+// imports it (`POST /api/repo-imports/<ticket>`). A wrong passphrase keeps the file, so it can be
+// typed again; leaving the page forgets it (`DELETE /api/repo-imports/<ticket>`).
+let RI = { ticket: "", name: "", busy: "", pass: "", said: "", tone: "", repo: "" };
+function drawRepoImport() {
+  const el = document.getElementById("repoimport");
+  if (!el) return;
+  const chosen = RI.ticket ? `<div id="risent">${esc(RI.name)} is here, waiting for its passphrase.</div>` : "";
+  el.innerHTML = `<div class="phead"><h1>Import a repo from a file</h1></div>`
+    + `<div class="note">A repo moved from another machine by file: choose the sealed file it saved, then type the passphrase it was sealed with. `
+    + `The repo arrives archived and checked, and nothing of it starts until the machine it left records the code its import ends with.</div>`
+    + `<div class="mvsec"><label class="rptype">The sealed file<input type="file" id="rifile"${RI.busy ? " disabled" : ""}></label>${chosen}`
+    + (RI.ticket ? `<label class="rptype">Passphrase<input type="password" id="ripass" value="${esc(RI.pass)}" autocomplete="off"></label>`
+      + `<div class="rpmvbtns"><button type="button" class="btn primary" id="rigo"${RI.busy ? " disabled" : ""}>${esc(RI.busy === "import" ? "Importing…" : "Import")}</button></div>` : "")
+    + `<div class="rpsaid${RI.tone ? ` ${RI.tone}` : ""}" id="risaid" aria-live="polite">${esc(RI.busy === "send" ? `Sending ${RI.name} to skein…` : RI.said)}</div>`
+    + (RI.repo ? `<div class="rpmvbtns"><button type="button" class="btn" id="riopen" data-repo="${esc(RI.repo)}">Open ${esc(RI.repo)}'s page for its code</button></div>` : "")
+    + `<div class="dim">Or on this machine's command line: ${repoMoveCommand("ricmd", "skein receive-repo <file>")}</div></div>`;
+}
+async function repoImportForget() {
+  if (!RI.ticket) return;
+  const t = RI.ticket;
+  RI.ticket = "";
+  try { await fetch(`/api/repo-imports/${encodeURIComponent(t)}`, { method: "DELETE" }); } catch { /* swept after a day */ }
+}
+async function repoImportSend(file) {
+  await repoImportForget();
+  RI = { ticket: "", name: file.name, busy: "send", pass: "", said: "", tone: "", repo: "" };
+  drawRepoImport();
+  try {
+    const r = await fetch("/api/repo-imports", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    RI.ticket = (await r.json()).ticket;
+    RI.busy = "";
+  } catch (e) {
+    RI.busy = ""; RI.said = `Not sent: ${e.message}`; RI.tone = "bad";
+  }
+  drawRepoImport();
+}
+async function repoImportGo() {
+  if (!RI.ticket || RI.busy) return;
+  if (!RI.pass) { RI.said = "Type the passphrase the file was sealed with."; RI.tone = "bad"; drawRepoImport(); return; }
+  RI.busy = "import"; RI.said = ""; RI.tone = "";
+  drawRepoImport();
+  try {
+    const r = await fetch(`/api/repo-imports/${encodeURIComponent(RI.ticket)}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passphrase: RI.pass }),
+    });
+    const text = await r.text();
+    if (!r.ok) {
+      // Kept for another try only when the passphrase was what failed; the server removed it otherwise.
+      if (!text.includes("That passphrase does not open this file")) RI.ticket = "";
+      throw new Error(text.trim() || r.statusText);
+    }
+    const d = JSON.parse(text);
+    RI = { ticket: "", name: "", busy: "", pass: "", said: d.said || "Imported.", tone: "ok", repo: d.repo || "" };
+    loadRepos();
+  } catch (e) {
+    RI.busy = ""; RI.pass = ""; RI.said = e.message; RI.tone = "bad";
+  }
+  drawRepoImport();
+}
+document.addEventListener("change", e => {
+  if (e.target.id === "rifile" && e.target.files && e.target.files[0]) repoImportSend(e.target.files[0]);
+});
+document.addEventListener("input", e => { if (e.target.id === "ripass") RI.pass = e.target.value; });
+document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "ripass") repoImportGo(); });
+document.addEventListener("click", e => {
+  if (e.target.closest("#rigo")) { repoImportGo(); return; }
+  const open = e.target.closest("#riopen");
+  if (open) { openRepo(open.dataset.repo); return; }
+  const copy = e.target.closest("#repoimport [data-mvcopy]");
+  if (copy) {
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(copy.dataset.mvcopy).catch(() => {});
+    copy.textContent = "Copied";
+  }
+});
 // ---------- adding a repo: a dialog over the app (SKEIN-1603, screen 5) ----------
 //
 // Pick a repo one of your GitHub identities can reach (`GET /api/github/repos?identity=`), or make a
@@ -6677,12 +7512,12 @@ palInput.addEventListener("keydown", e => {
 document.getElementById("palbtn").addEventListener("click", () => openPalette());
 // ---------- the dialog layer: what every /next popup does as a dialog (SKEIN-1773) ----------
 //
-// /next has five popups over the page: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
-// reader (`#mailbox`), a repo's Remove (`#rprmbox`) and the agent's sign-in (`#loginterm`). Each
-// says how it opens, how it draws and how it closes; this file does the rest, once, so a popup added
-// later gets it by being named in `DLG_LIST` rather than by its author remembering five things. The
-// old page learned the same lesson (its panels.js, "the dialog layer"): patched one
-// popup at a time, each patch covered what its author was looking at.
+// /next has six popups over the page: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
+// reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`) and the agent's sign-in
+// (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
+// once, so a popup added later gets it by being named in `DLG_LIST` rather than by its author
+// remembering five things. The old page learned the same lesson (its panels.js, "the dialog
+// layer"): patched one popup at a time, each patch covered what its author was looking at.
 //
 // * **Watched, not called.** Each popup's own open and close end in the DOM changing — `#pal`'s
 //   `open` class, the overlays' `hidden`, `#rprmbox` made and removed — so the layer follows the DOM
@@ -6712,6 +7547,7 @@ const DLG_LIST = [
   ["addrepo", () => closeAddRepo()],
   ["mailbox", () => closeMailboxReader()],
   ["rprmbox", () => closeRepoRemove()],
+  ["rpmovebox", () => closeRepoMove()],
   ["loginterm", null],
 ];
 const DLG_CLOSE = new Map(DLG_LIST);
@@ -6880,10 +7716,15 @@ async function loadBoxes() {
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
+// As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
+// a read sent before an answer and landing after it cannot put the answered item back (SKEIN-1791).
+let nxQueueSent = 0, nxQueueDrawn = 0;
 async function loadQueue() {
+  const ticket = ++nxQueueSent;
   try {
     const body = await readJson("/api/queue");
-    if (!body || !Array.isArray(body.waiting)) return;
+    if (!body || !Array.isArray(body.waiting) || ticket < nxQueueDrawn) return;
+    nxQueueDrawn = ticket;
     NX.queue = body.waiting;
     NX.queueAt = Date.now();
     renderAll();
@@ -6895,6 +7736,7 @@ async function loadRepos() {
     if (Array.isArray(repos)) {
       NX.repos = repos.map(r => r.id).filter(Boolean);
       NX.archived = repos.filter(r => r.archived).map(r => r.id);
+      NX.archivedNotes = Object.fromEntries(repos.filter(r => r.archived).map(r => [r.id, repoRailNote(r)]));
       NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
       renderRail();
       // The walk's repo step reads these, so an add from the dialog ticks it (firstrun.js).

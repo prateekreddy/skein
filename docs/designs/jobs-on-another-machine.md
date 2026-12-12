@@ -102,7 +102,7 @@ Pairing leaves each machine with a record per peer: its fleet id (the identity `
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs:47`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:679`). The peer pairs again.
+carries the warden's pairing secret (`src/volume.rs:685`). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
@@ -134,8 +134,8 @@ cockpit's port, its token and its page must stay out of reach of other machines.
 - **Authentication.** Every request carries the pair secret. A machine with no record for the
   caller, or a wrong secret, answers nothing.
 - **Reachability [U].** The cockpit's mapping is published to loopback only: the rows the warden's
-  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:779`), and a publish
-  naming an address is refused (`warden/src/doer.rs:357`). The machine port needs a mapping other
+  check is written against are `127.0.0.1` and `::1` (`warden/src/doer.rs:996`), and a publish
+  naming an address is refused (`warden/src/doer.rs:398`). The machine port needs a mapping other
   Macs reach. That is a host act, so it is the warden's to do with the person prompted
   (`docs/decisions/warden-or-prompt.md`), or the person's to type (question 2). Two things are
   unverified: whether `sbx ports` can publish beyond loopback, and whether a sandbox's outbound
@@ -157,12 +157,43 @@ notices the tunnel come up and carries on; a dropped tunnel shows the same comma
 holds for publishing the machine port. **[U]**: that the sandbox reaches a loopback port the warden
 opens on the host, checked by build item 1.
 
+**As built (SKEIN-1752).** The address field takes `ssh://user@host`, `user@host`, `:port` for an
+SSH port other than 22 and `/port` for a machine port other than 7879 (`machine::tunnel::parse`).
+The tunnel listens on this Mac at a port from 41000, picked from the destination so the same peer
+gets the same port, and skein dials it at the warden's host (`machine::pair::reach_of`). The warden's
+`tunnel` doer accepts exactly `-N -L 127.0.0.1:LOCAL:127.0.0.1:REMOTE -p PORT`, three fixed
+options, `-- [user@]host`, and runs it with `-o BatchMode=yes` in front, shown in the approval: an
+`ssh` that asked for a passphrase or a new host key would be asking at the terminal the person
+approves at, so it fails instead, and the refusal says to run the line once by hand. The warden keeps
+the tunnel only while it runs; after a restart it is asked, and the person approves, again. The page
+learns a tunnel is up by a TLS handshake at its near end, since `ssh -L` accepts there whether or
+not a machine port answers at the far end. Not built: forgetting a peer does not close its tunnel.
+
 Each machine asks each peer for its status every 10 s (a chosen figure, not a measured one): fleet
 id, protocol version, architecture, cores, cores free, the two switches, and whether it is in
 charge of its fleet. A machine that SKEIN-1624 has stepped back answers "stepped back" and takes
 no jobs, once that item lands. The answer is what Fleet's row and the wait line show, with its age. A peer that does not
 answer is "not heard from since 14:02", never "dead": skein cannot tell a sleeping Mac from a lost
 one, and nothing is done about it (no building for lost machines, DECISIONS.md).
+
+**As built (SKEIN-1741, SKEIN-1777, SKEIN-1780).** The status is `POST /machine/hello`, pinned, and
+it goes both ways: the caller sends its own status and is answered with the other's, so the machine
+that offered the code, which often has no address for the one that joined (`Peer::address`), still
+hears from it whenever it asks (`src/machine/look.rs`). It carries the fleet id, `PROTOCOL`, the
+architecture, the cores, the cores free from the heavy-work queue's last recent tick, and the two
+switches; a status is fresh for 30 s (`FRESH_FOR`), and is kept in the server's memory rather than
+on the volume, so a restart reads "not heard from yet" until its first look. Three things differ
+from the text above. **The pin replaces the pair secret on each request**: every pinned request is
+mutual TLS against the certificate the other side paired with, which proves the key that the
+secret would only have repeated, and a machine holding every record and the secret but not the key
+is refused (`tests/server/pair.rs`). **"Stepped back" is not in the status**: a stepped-back
+server serves only the take-over page and starts no machine port, so its peers read "not heard
+from since". **Forget tells the other machine** (`FORGET_PATH`) when this one has its address, and
+forgets here first whatever the notice meets; when it has no address, the other machine finds out
+at its next look, when its certificate is refused by the machine it pinned, and forgets this one
+then. Either way the side that was forgotten says so on its Fleet page until dismissed. The machine
+port admits connections through a doorstep of its own (`MACHINE_ROOM`, `src/knock.rs`), and a
+connection leaves it by finishing its handshake with a certificate a peer paired with.
 
 ### A job, end to end
 
@@ -192,11 +223,11 @@ one, and nothing is done about it (no building for lost machines, DECISIONS.md).
    queue rests on today (`src/jobs.rs:22`): a crossing enters a box's namespaces and not its
    cgroup. The wrapper files into mini-01's own queue, which grants cores, gives the job its own
    cgroup and measures it (`src/jobs/cgroup.rs:1`), exactly as for a local box. Nothing in the
-   scheduler (`src/jobs.rs:1019`) changes but one rule: visiting jobs rank after the machine's own
+   scheduler (`src/jobs.rs:1080`) changes but one rule: visiting jobs rank after the machine's own
    (question 3).
 6. **Report.** mini-01 streams the output to m3-max by byte offset, so a dropped link loses nothing.
    m3-max writes it beside the box's job view, which the box reads and cannot write
-   (`src/jobs.rs:145`), and the wrapper prints it and exits with the status. A job stopped from
+   (`src/jobs.rs:155`), and the wrapper prints it and exits with the status. A job stopped from
    either cockpit exits 137, as a local stop does (`src/plugin/bin/skein-job:94`).
 
 **The visiting box** is a box with no agent, no store, no tokens and no `~/shared`. Its repo is
@@ -205,6 +236,41 @@ mini-01's own repos: repos are the trust boundary (`docs/decisions/repos-are-the
 and code from another machine is another repo's code. The box isolation is reused whole rather
 than a second one written for jobs. It shows under Heavy jobs, not in the rail, and is removed with
 its pairing.
+
+**Its network is every box's, and no wall is built (SKEIN-1797).** It keeps the sandbox's network
+so it can fetch crates and packages (question 5), and so it reaches what every box reaches. What
+each of those would hand it, measured from a box on 2026-12-12 with nothing a visiting box is
+denied:
+
+- **The cockpit**, on loopback and at `host.docker.internal:7878`: its API answers 401 without the
+  fleet's token (`src/apiauth.rs`); the page it serves to anyone holds no secret. **The machine
+  port** serves job routes only to a certificate a peer paired with
+  (`src/bin/skein-server/pairing.rs`). A visiting box holds neither the token nor the machine's
+  key: it gets the whole mount cover, which keeps the volume's `api-token` and `private/machine`
+  and `.skein/private/` out of its reach.
+  `tests/fleet_launch/visiting.rs` asserts the cover, plants the cockpit's token and the fleet
+  agent's, and looks for both from inside the box.
+- **The credential proxy** injected nothing. With no key, a garbage key and the placeholder every
+  box is handed, Anthropic, OpenAI and Google all refused, and GitHub through the proxy answered
+  401. The proxy goes by destination and placeholder, not by which box asks, and the placeholder is
+  a fixed public string (`proxy-managed`). So leaving the placeholder keys out of a visiting box
+  removes the accidental path, not a deliberate one: a key the host gives the proxy is a key any
+  box can spend.
+- **The MCP gateway**, reached through the proxy, asks for no credential at all. It answered
+  `initialize` and listed its tools, `mcp-add`, `mcp-config-set` and `mcp-exec` among them.
+- **The SSH-agent gateway** on TCP 3129 asks for none either; the agent held no identities.
+
+So the exposure is not nil, but none of it is reached by accident: each needs an address or a
+placeholder the launcher does not give a visiting box, and only a job that sets out to use it
+does. That is the case `docs/decisions/repos-are-the-trust-boundary.md` names and the owner
+accepted for every box: a box that means harm can reach everything in the sandbox, credentials
+included. A visiting job is the person's own code, sent by their own paired machine, with no agent
+in the box to be turned. A wall would be a network namespace of its own (`bwrap --unshare-net`)
+with a forwarder outside it that refuses the sandbox's own addresses, because nothing can run as
+root inside a box to filter it there and the sandbox has neither pasta nor slirp4netns. That is
+structure that stops no accident, and it would break every download not made through an HTTP
+proxy. If the owner wants it anyway, that is its narrowest shape. `docs/threat-model.md` carries
+the measurements as rows, with the commands that repeat them.
 
 ## Which primitives it composes
 

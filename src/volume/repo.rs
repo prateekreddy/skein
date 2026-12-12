@@ -273,7 +273,12 @@ pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<Stri
             plain(&repo.store)
         ));
     }
-    let target = check_destination(Path::new(file))?;
+    // Skein's own folder for moves is inside its home, which a whole-skein send reads and so
+    // refuses; a repo's send reads none of it (`super::carry::moves_dir`).
+    let target = match super::carry::in_moves_dir(Path::new(file))? {
+        Some(target) => target,
+        None => check_destination(Path::new(file))?,
+    };
     let boxes = repo_boxes(id);
     let heads = boxes
         .iter()
@@ -707,7 +712,9 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
     let rewritten = rewrite_remotes(&note, &import)?;
     let checked = check_copy(&note, &import).map_err(|why| {
         format!(
-            "{id} did not check out here: {why}. Its files are in place but it is not registered, so nothing of it can start. On the machine it left, `skein unarchive {id}` calls the move off."
+            "{id} did not check out here: {why}. Its files are in place but it is not registered, \
+             so nothing of it can start. On the machine it left, `skein unarchive {id}` calls the \
+             move off."
         )
     })?;
 

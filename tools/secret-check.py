@@ -100,6 +100,12 @@ WRITERS = {
         "a restored file made private until its recorded mode is applied. A backup carries no "
         "credentials, so this is not a credential writer",
     ),
+    "src/volume/jobfiles.rs::place": (
+        1,
+        "a job's file placed into a visiting box's checkout, made private until the mode it was "
+        "sent with is applied (`set_permissions` a few lines on), as `bundle.rs::extract` does. "
+        "A job's files are a checkout's tracked files, not credentials",
+    ),
     "src/volume/send.rs::write_bundle": (
         1,
         "the backup file itself, a whole skein's or one repo's (SKEIN-1746). It holds conversations and .env files, so it is private, but it "
