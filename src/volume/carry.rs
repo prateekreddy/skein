@@ -376,8 +376,10 @@ mod tests {
         let dir = tempdir();
         let home = dir.join("home");
         fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(dir.join("fleet")).unwrap();
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let row = |id: &str| Repo {
             id: id.into(),
             source: format!("https://example.com/{id}.git"),
