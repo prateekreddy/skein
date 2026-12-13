@@ -880,10 +880,11 @@ await check("a repo moved here is asked its identity and offered the connection 
 // A machine-only repo whose master copy moved a branch backwards (SKEIN-1695), against the real
 // server and real git: `second`, made by the check above. A box's clone pushes two branches, the
 // server fetches them, then the box rewrites one and deletes the other past the master copy's
-// guards, as a box that sets out to can. **What would make these fail:** `repos::backwards` fetching
-// with `+` or `--prune` again (no notice: the mirror followed); repo.js not drawing `moved_back`;
-// Check again not fetching (the notice for the branch put back stays); Accept not sending `now` (the
-// server refuses it) or the server not moving the mirror (it still has the old tip).
+// guards, as a box that sets out to can. Each was broken, the suite run, and the check named went
+// red: `repos::backwards` fetching with `+refs/heads/*` again (the first: the server reports only
+// the deleted branch); `repoMovedBackRows` drawing no branch (all three); repo.js's Check again
+// drawing without asking the server (the second: "gone's notice stayed"); Accept sending `now: null`
+// (the third: the server refuses it and "the notice stayed").
 const genv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" };
 const gitIn = (dir, args) => execFileSync("git", ["-C", dir, ...args], { env: genv, encoding: "utf8" }).trim();
