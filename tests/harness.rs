@@ -574,6 +574,180 @@ fn the_gate_runner_links_browser_packages_only_into_a_worktree_with_none() {
     );
 }
 
+/// A main checkout with one commit and a linked worktree of it, the shape a lane runs in, with
+/// both paths canonical — git answers with real paths, and `/var/tmp` may not be one.
+fn checkout_and_lane(scratch: &Scratch) -> (std::path::PathBuf, std::path::PathBuf) {
+    let root = std::fs::canonicalize(scratch.to_path_buf()).unwrap();
+    let main = root.join("main");
+    let lane = root.join("lane");
+    std::fs::create_dir_all(&main).unwrap();
+    git_in(&main, &["init", "-q"]);
+    std::fs::write(main.join("a"), "one").unwrap();
+    git_in(&main, &["add", "a"]);
+    git_in(&main, &["commit", "-qm", "one"]);
+    git_in(&main, &["worktree", "add", "-q", lane.to_str().unwrap()]);
+    (main, lane)
+}
+
+/// The cargo settings a build in `at` gets, asked the way each caller asks: `gates.sh` by its
+/// own `--build-env`, and the python tools through `tools/buildenv.py`. Nothing is inherited
+/// from this process — a `cargo test` here carries the caller's `$CARGO_TARGET_DIR`, which
+/// would answer for the default this is about — except `explicit`, when given.
+fn build_env_of(
+    via: &str,
+    at: &std::path::Path,
+    explicit: Option<&str>,
+) -> std::collections::BTreeMap<String, String> {
+    let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
+    let mut cmd = match via {
+        "gates.sh" => {
+            let mut c = std::process::Command::new("bash");
+            c.arg(tools.join("gates.sh")).arg("--build-env");
+            c
+        }
+        _ => {
+            let mut c = std::process::Command::new("python3");
+            c.arg(tools.join("buildenv.py"));
+            c
+        }
+    };
+    cmd.arg(at)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_PROFILE_DEV_DEBUG");
+    if let Some(dir) = explicit {
+        cmd.env("CARGO_TARGET_DIR", dir);
+    }
+    let out = cmd.output().expect("the tool runs");
+    assert!(
+        out.status.success(),
+        "{via} could not say where {} builds: {}",
+        at.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// **A lane's gate run builds in the main checkout's `.target`, with the shared debug setting**
+/// (SKEIN-1808). Defaulting to the worktree's own `.target` put a second ~7 GB build in three lanes
+/// in two days; docs/decisions/build-output-stays-in-the-worktree.md's amendment says where it goes.
+///
+/// **What makes it fail:** `build_env` falling back to `$root/.target` in every case fails the
+/// first assertion; dropping its `CARGO_PROFILE_DEV_DEBUG` line fails the second.
+#[test]
+fn the_gate_runner_builds_a_linked_worktree_in_the_main_checkouts_target() {
+    let scratch = Scratch::temp("skein-gates-target-lane");
+    let (main, lane) = checkout_and_lane(&scratch);
+    let got = build_env_of("gates.sh", &lane, None);
+    assert_eq!(
+        got.get("CARGO_TARGET_DIR").map(String::as_str),
+        main.join(".target").to_str(),
+        "a gate run in a linked worktree builds somewhere other than the main checkout's .target"
+    );
+    assert_eq!(
+        got.get("CARGO_PROFILE_DEV_DEBUG").map(String::as_str),
+        Some("line-tables-only"),
+        "a lane builds into the shared folder with another debug setting: a second copy there"
+    );
+}
+
+/// The same default, as the python tools that run cargo get it — `alone-check.py` and
+/// `coverage-check.py` — and every python tool that names `"cargo"` as a command asks for it.
+///
+/// **What makes it fail:** `buildenv.cargo_env` dropping what `gates.sh` printed fails the first
+/// two assertions; a tool that runs cargo without `buildenv.cargo_env` fails the third.
+#[test]
+fn the_python_tools_build_a_linked_worktree_in_the_main_checkouts_target() {
+    let scratch = Scratch::temp("skein-buildenv-lane");
+    let (main, lane) = checkout_and_lane(&scratch);
+    let got = build_env_of("buildenv.py", &lane, None);
+    assert_eq!(
+        got.get("CARGO_TARGET_DIR").map(String::as_str),
+        main.join(".target").to_str(),
+        "a python tool in a linked worktree builds somewhere other than the main checkout's .target"
+    );
+    assert_eq!(
+        got.get("CARGO_PROFILE_DEV_DEBUG").map(String::as_str),
+        Some("line-tables-only"),
+        "a python tool builds into the shared folder with another debug setting"
+    );
+
+    let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
+    let mut runs_cargo = Vec::new();
+    for entry in std::fs::read_dir(&tools).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "py") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            if text.contains("[\"cargo\"") || text.contains("\"cargo\",") {
+                runs_cargo.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                assert!(
+                    text.contains("buildenv.cargo_env("),
+                    "tools/{} runs cargo without asking tools/buildenv.py where to build",
+                    path.file_name().unwrap().to_string_lossy()
+                );
+            }
+        }
+    }
+    runs_cargo.sort();
+    assert_eq!(
+        runs_cargo,
+        ["alone-check.py", "coverage-check.py"],
+        "the python tools that run cargo are not the ones this was written against; the third \
+         assertion's pattern may have stopped seeing them"
+    );
+}
+
+/// The main checkout — and a CI clone, which is one — keeps its own `.target`, and its debug
+/// setting is left to the caller.
+///
+/// **What makes it fail:** `build_env` answering `.target` somewhere else here fails the first
+/// assertion; treating every checkout as a linked worktree (its `$own != $common` test dropped)
+/// names the same folder, since the parent of a main checkout's `.git` is the checkout, but sets
+/// the debug profile, and fails the second.
+#[test]
+fn a_checkout_that_is_not_a_linked_worktree_keeps_its_own_target() {
+    let scratch = Scratch::temp("skein-gates-target-main");
+    let (main, _lane) = checkout_and_lane(&scratch);
+    for via in ["gates.sh", "buildenv.py"] {
+        let got = build_env_of(via, &main, None);
+        assert_eq!(
+            got.get("CARGO_TARGET_DIR").map(String::as_str),
+            main.join(".target").to_str(),
+            "{via}: the main checkout no longer builds in its own .target"
+        );
+        assert_eq!(
+            got.get("CARGO_PROFILE_DEV_DEBUG"),
+            None,
+            "{via}: the main checkout's debug setting was chosen for it"
+        );
+    }
+}
+
+/// An explicit `$CARGO_TARGET_DIR` wins everywhere, unchanged, for both callers.
+///
+/// **What makes it fail:** `build_env` deriving before it checks the caller's value.
+#[test]
+fn an_explicit_cargo_target_dir_always_wins() {
+    let scratch = Scratch::temp("skein-gates-target-explicit");
+    let (main, lane) = checkout_and_lane(&scratch);
+    let explicit = scratch.join("elsewhere");
+    let explicit = explicit.to_str().unwrap();
+    for via in ["gates.sh", "buildenv.py"] {
+        for at in [&main, &lane] {
+            let got = build_env_of(via, at, Some(explicit));
+            assert_eq!(
+                got.get("CARGO_TARGET_DIR").map(String::as_str),
+                Some(explicit),
+                "{via} in {}: an explicit CARGO_TARGET_DIR was overridden",
+                at.display()
+            );
+        }
+    }
+}
+
 /// Every `skein-server` a test starts is told the warden is somewhere nothing listens.
 ///
 /// A server asks the warden at every start now (SKEIN-1130), and one with no `$SKEIN_WARDEN` asks

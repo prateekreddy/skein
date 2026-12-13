@@ -62,6 +62,8 @@ import sys
 import tempfile
 import time
 
+import buildenv  # where cargo builds, asked of tools/gates.sh (SKEIN-1808)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Set, because a binary run directly does not get cargo's `[env]` table — and the guard in
@@ -95,7 +97,7 @@ def build():
     out = subprocess.run(
         ["cargo", "test", "--lib", "--no-run", "--message-format=json"],
         cwd=ROOT,
-        env=child_env(),
+        env=buildenv.cargo_env(ROOT, child_env()),
         stdout=subprocess.PIPE,
         stderr=None,
         text=True,
