@@ -902,6 +902,12 @@ pub struct MintedToken {
     pub agent: String,
 }
 
+/// A connection saved with no gateway, refused where a token would be minted at it (SKEIN-752):
+/// the sentence names the page that takes one, as the missing-token refusal beside it does.
+fn no_gateway_url(label: &str) -> String {
+    format!("the {label} connection has no gateway URL yet — add it in Settings → Work tracking")
+}
+
 /// Mint a gateway token for one box, from the operator's Plane personal token.
 ///
 /// curl rather than an HTTP crate: skein already shells out to `gh` and `sbx`, and a work-tracking
@@ -918,10 +924,7 @@ pub fn sync_mint_token(
     // how a box ends up holding a token for a backlog it is not talking to.
     let base = conn.gateway_url.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
-        return Err(format!(
-            "the {} connection has no gateway URL yet",
-            conn.label
-        ));
+        return Err(no_gateway_url(&conn.label));
     }
     let token = connection_token(&conn.id)
         .ok_or_else(|| format!("no Plane token stored for {}", conn.label))?;
@@ -950,7 +953,11 @@ pub fn sync_mint_token(
     if !out.status.success() {
         let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if detail.is_empty() {
-            format!("the gateway could not be reached ({})", out.status)
+            format!(
+                "the gateway at {base} could not be reached ({}) — check that address in Settings \
+                 → Work tracking, then wire the box up again",
+                out.status
+            )
         } else {
             detail
         });
@@ -1008,10 +1015,7 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
     )?;
     let gateway = conn.gateway_url.clone();
     if gateway.is_empty() {
-        return Err(format!(
-            "the {} connection has no gateway URL yet",
-            conn.label
-        ));
+        return Err(no_gateway_url(&conn.label));
     }
     if connection_token(&conn.id).is_none() {
         return Err(format!(
@@ -1020,7 +1024,10 @@ pub fn sync_provision_box(name: &str) -> Result<String, String> {
         ));
     }
     if box_liveness(name) != Some(Liveness::Running) {
-        return Err(format!("{name} is not running"));
+        return Err(format!(
+            "{name} is not running, and a box is wired up while it runs: start it with `skein \
+             start {name}` or by opening it in the cockpit, then wire it up again"
+        ));
     }
     // A token given the box earlier at this gateway that is still waiting to be revoked goes
     // first: the gateway names a token by its agent, so revoking it after the new one is minted
@@ -1223,7 +1230,10 @@ fn revoke_at(agent: &str, conn: &SyncConnection, recorded: bool) -> Result<(), S
     let out = bounded_output(&mut command, "curl", Duration::from_secs(30))?;
     let body = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
-        return Err(format!("the gateway could not be reached ({})", out.status));
+        return Err(format!(
+            "the gateway at {base} could not be reached ({})",
+            out.status
+        ));
     }
     revocation_outcome(&body)
 }
@@ -1838,7 +1848,26 @@ mod tests {
         // that cannot receive it.
         set_connection_token("shared", "skein-test-plane-x").unwrap();
         let e = sync_provision_box("web-main").unwrap_err();
-        assert!(e.contains("not running"), "{e}");
+        // In full (SKEIN-752): it said "web-main is not running" and stopped.
+        assert_eq!(
+            e,
+            "web-main is not running, and a box is wired up while it runs: start it with `skein \
+             start web-main` or by opening it in the cockpit, then wire it up again"
+        );
+        // A connection with no gateway names where one is added (SKEIN-752).
+        assert_eq!(
+            sync_mint_token(
+                "web-main",
+                None,
+                &SyncConnection {
+                    id: "bare".into(),
+                    label: "bare".into(),
+                    gateway_url: " ".into(),
+                }
+            )
+            .unwrap_err(),
+            "the bare connection has no gateway URL yet — add it in Settings → Work tracking"
+        );
         assert!(
             sync_mint_token(
                 "web-main",
@@ -1880,9 +1909,13 @@ mod tests {
             Some("skein-test-plane-x"),
         )
         .unwrap();
+        let why = sync_revoke_token("web-main")
+            .expect_err("an unreachable gateway must be reported, not silently treated as revoked");
+        // Which gateway, so the person told to revoke it by hand knows where (SKEIN-752).
         assert!(
-            sync_revoke_token("web-main").is_err(),
-            "an unreachable gateway must be reported, not silently treated as revoked"
+            why.starts_with("the gateway at http://127.0.0.1:9 could not be reached (")
+                && why.ends_with(')'),
+            "{why}"
         );
     }
 

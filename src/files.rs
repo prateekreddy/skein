@@ -165,8 +165,17 @@ pub(crate) fn split_guest_fs(raw: &str) -> Result<(String, String), String> {
     match rest.split_once(' ').unwrap_or((rest, "")) {
         ("OK", detail) => Ok((detail.to_string(), body.to_string())),
         ("ESCAPE", _) => Err("path escapes the workspace".into()),
-        ("NOTDIR", _) => Err("not a directory".into()),
-        ("NOTFILE", _) => Err("not a file".into()),
+        // Each is the path changing under a listing the page already drew — the agent deleted or
+        // replaced it — so the step is to read the folder again (SKEIN-752).
+        ("NOTDIR", _) => Err(
+            "not a directory: nothing is there now, or it is a file. Open the folder above it again \
+             to see what is"
+                .into(),
+        ),
+        ("NOTFILE", _) => Err(
+            "not a file: nothing is there now, or it is a folder. Open its folder again to see what is"
+                .into(),
+        ),
         (other, _) => Err(format!("the box could not read that ({other})")),
     }
 }
@@ -519,9 +528,16 @@ mod tests {
         assert!(split_guest_fs("SKEIN_FS ESCAPE\n")
             .unwrap_err()
             .contains("escapes"));
-        assert!(split_guest_fs("SKEIN_FS NOTDIR\n")
-            .unwrap_err()
-            .contains("not a directory"));
+        assert_eq!(
+            split_guest_fs("SKEIN_FS NOTDIR\n").unwrap_err(),
+            "not a directory: nothing is there now, or it is a file. Open the folder above it \
+             again to see what is"
+        );
+        assert_eq!(
+            split_guest_fs("SKEIN_FS NOTFILE\n").unwrap_err(),
+            "not a file: nothing is there now, or it is a folder. Open its folder again to see \
+             what is"
+        );
         assert!(split_guest_fs("bash: sbx: command not found").is_err());
         // the preamble resolves the path and then refuses one that landed outside the root — in
         // that order, which is why nothing in `rel` may act while it is being resolved

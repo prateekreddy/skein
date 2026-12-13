@@ -876,42 +876,42 @@ cited_by = ["docs/recovery-survey.md"]
 line = "(\"ESCAPE\", _) => Err(\"path escapes the workspace\".into()),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:168"]
-line = "(\"NOTDIR\", _) => Err(\"not a directory\".into()),"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/files.rs:169"]
-line = "(\"NOTFILE\", _) => Err(\"not a file\".into()),"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/files.rs:170"]
+line = "(\"NOTDIR\", _) => Err("
+cited_by = ["docs/recovery-survey.md"]
+
+["src/files.rs:175"]
+line = "(\"NOTFILE\", _) => Err("
+cited_by = ["docs/recovery-survey.md"]
+
+["src/files.rs:179"]
 line = "(other, _) => Err(format!(\"the box could not read that ({other})\")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:296"]
+["src/files.rs:305"]
 line = "return Err(\"not a directory\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:336"]
+["src/files.rs:345"]
 line = "return Err(\"not a file\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:383"]
+["src/files.rs:392"]
 line = "return Err(crate::util::box_name_refusal(name));"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:390"]
+["src/files.rs:399"]
 line = "return Err(\"invalid path\".into());"
 window = "if path_leaves_the_workspace(rel) {\u000breturn Err(\"invalid path\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:452"]
+["src/files.rs:461"]
 line = "return Err(crate::util::box_name_refusal(name));"
 window = "if !valid_name(name) {\u000breturn Err(\"invalid box name\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/files.rs:455"]
+["src/files.rs:464"]
 line = "return Err(\"invalid path\".into());"
 window = "if path_leaves_the_workspace(rel) {\u000breturn Err(\"invalid path\".into());\u000b}"
 cited_by = ["docs/recovery-survey.md"]
@@ -1891,33 +1891,30 @@ line = "return Err(format!("
 window = "if !users.is_empty() {\u000breturn Err(format!(\u000b\"{} still {} it — point {} at another connection first\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:921"]
-line = "return Err(format!("
-window = "if base.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
+["src/tracking.rs:908"]
+line = "format!(\"the {label} connection has no gateway URL yet — add it in Settings → Work tracking\")"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1011"]
-line = "return Err(format!("
-window = "if gateway.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
+["src/tracking.rs:957"]
+line = "\"the gateway at {base} could not be reached ({}) — check that address in Settings \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1017"]
+["src/tracking.rs:1021"]
 line = "return Err(format!("
 window = "if connection_token(&conn.id).is_none() {\u000breturn Err(format!(\u000b\"no Plane token stored for {} — add it in Settings → Work tracking\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1023"]
-line = "return Err(format!(\"{name} is not running\"));"
-window = "if box_liveness(name) != Some(Liveness::Running) {\u000breturn Err(format!(\"{name} is not running\"));\u000b}"
+["src/tracking.rs:1028"]
+line = "\"{name} is not running, and a box is wired up while it runs: start it with `skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1112"]
+["src/tracking.rs:1119"]
 line = "Err(format!("
 window = "let last = report.trim().lines().last().unwrap_or(\"\").trim();\u000bErr(format!(\u000b\"token written, but registration did not confirm{} — the box can still be registered by hand against {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1226"]
-line = "return Err(format!(\"the gateway could not be reached ({})\", out.status));"
+["src/tracking.rs:1234"]
+line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/update.rs:488"]
