@@ -28,7 +28,8 @@ function makeFixture() {
   const home = path.join(root, "home");
   const fleet = path.join(root, "fleet");
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");

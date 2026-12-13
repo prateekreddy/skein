@@ -496,7 +496,7 @@ pub fn app_credentials() -> Result<(String, String), String> {
 /// Where the App's private key is kept when the settings name no other path: beside them, 0600.
 /// [`set_up_app`] writes it here.
 pub(super) fn app_key_default() -> std::path::PathBuf {
-    crate::config::skein_home().join("github-app.pem")
+    crate::config::private_dir().join("github-app.pem")
 }
 
 /// Where a write token [`mint_token_from`] gave came from.
@@ -1000,7 +1000,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     let write = |path: &std::path::Path, token: &Secret| -> Result<(), String> {
         let parent = path.parent().unwrap_or(&dir).to_path_buf();
         std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-        crate::secret::write(path, token)
+        crate::secret::write_for_box(path, token)
     };
 
     for slug in &want {
@@ -1365,7 +1365,7 @@ mod tests {
     /// registered under the identity named beside it.
     fn identities_and_repos(identities: &[FakeIdentity], repos: &[(&str, &str)]) {
         let mut file = Identities::default();
-        std::fs::create_dir_all(crate::config::skein_home().join("github-pats")).unwrap();
+        std::fs::create_dir_all(crate::config::private_dir().join("github-pats")).unwrap();
         for (id, name, tokens, owns_app) in identities {
             let mut credentials: Vec<WriteCredential> = tokens
                 .iter()
@@ -1892,7 +1892,7 @@ mod tests {
             &[("a/one", "me"), ("w/two", "work"), ("u/free", "")],
         );
         crate::secret::write(
-            &crate::config::skein_home().join("github-read-token"),
+            &crate::config::private_dir().join("github-read-token"),
             &Secret::new("skein-test-pat-read"),
         )
         .unwrap();

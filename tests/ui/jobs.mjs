@@ -37,7 +37,8 @@ function makeFixture() {
   const home = path.join(root, "home");
   const fleet = path.join(root, "fleet");
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   // One job may ask for every core, so `api-main`'s, asking for all of them, waits behind
   // `web-main`'s single core whatever the machine running this has. The single core is the most a
   // job can be sure of on a shared host: a job is also held back while work outside the queue

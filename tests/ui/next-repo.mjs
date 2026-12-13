@@ -107,7 +107,8 @@ const home = path.join(root, "home");
 const fleet = path.join(root, "fleet");
 fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // The identities the server knows, so a machine-only repo can be given one (SKEIN-1605). The page
 // is shown the same two by the faked `git-grants` below.

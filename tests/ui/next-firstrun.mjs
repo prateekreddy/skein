@@ -47,10 +47,12 @@ fs.mkdirSync(fleet, { recursive: true });
 // An App this machine is set up with: an id and a real key, so the server can sign what it sends
 // the stub. No identity yet: the walk makes the first.
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ github_app_id: "123" }));
-execFileSync("openssl", ["genrsa", "-out", path.join(home, "github-app.pem"), "2048"], { stdio: "ignore" });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+execFileSync("openssl", ["genrsa", "-out", path.join(home, "private", "github-app.pem"), "2048"], { stdio: "ignore" });
 fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: [] }));
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // Owned by this fleet under the sandbox's hostname, as an install leaves it: bootstrap.sh adopts the
 // volume before the cockpit is ever opened, so the name is asked after the first claim. Written in

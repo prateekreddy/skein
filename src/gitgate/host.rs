@@ -201,7 +201,7 @@ pub fn credential_lives(now: chrono::DateTime<chrono::Utc>) -> Vec<CredentialLif
             });
         }
     }
-    // The stored per-repo tokens — `~/.skein/github-pats/<id>`, described by `github-pats.json`.
+    // The stored per-repo tokens — `~/.skein/private/github-pats/<id>`, described by `github-pats.json`.
     // Reached through `credential_for` because that is the accessor `gitgate` publishes and the
     // same one that decides which token a box is handed; deduplicated by the id it answers with, so
     // one token filed against two repositories is one row rather than two.
@@ -387,7 +387,7 @@ mod tests {
     ///
     /// What makes this fail: remembering the first answer, miss included, for the life of the
     /// process — the source then still says `None` with the token sitting in
-    /// `$SKEIN_HOME/github-read-token`. And the other way: dropping the `gh` memo
+    /// `$SKEIN_HOME/private/github-read-token`. And the other way: dropping the `gh` memo
     /// (`gitgate::gh_login`) makes the log three lines instead of one, a subprocess and a possible
     /// keyring prompt per call on a host with no credential.
     #[test]

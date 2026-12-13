@@ -1251,7 +1251,7 @@ mod tests {
     fn todays_files_become_identities_keeping_every_secret_in_place() {
         let (_lock, home, mut env) = fresh_home();
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
-        let pats = home.join("github-pats");
+        let pats = home.join("private/github-pats");
         std::fs::create_dir_all(&pats).unwrap();
         std::fs::write(
             home.join("github-pats.json"),
@@ -1295,7 +1295,7 @@ mod tests {
         // Remove the identities file the read token's note made, so this is today's fleet.
         let _ = std::fs::remove_file(home.join("identities.json"));
 
-        let secrets = ["github-pats.json", "github-read-token"]
+        let secrets = ["github-pats.json", "private/github-read-token"]
             .iter()
             .map(|f| home.join(f))
             .chain(

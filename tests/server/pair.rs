@@ -89,6 +89,7 @@ fn machine_req(
     path: &str,
     body: &str,
 ) -> (u16, String) {
+    std::fs::create_dir_all(identity_dir).unwrap();
     let id = skein::machine::tls::identity_in(identity_dir).unwrap();
     let (conn, _) = skein::machine::tls::client(&id, skein::machine::tls::Pin::Learn).unwrap();
     let sock = TcpStream::connect(port).unwrap();
@@ -316,7 +317,7 @@ fn two_machines_pair_once_and_hold_one_secret_no_answer_carries() {
 
     let stranger = Scratch::temp("skein-it-pair-stranger");
     for path in ["/api/machine/peers", "/api/boxes", "/"] {
-        let (status, raw) = machine_get(&port, stranger.path(), path);
+        let (status, raw) = machine_get(&port, &stranger.path().join("private/machine"), path);
         assert_eq!(
             status, 404,
             "the machine port answered the cockpit's {path}: {raw}"
@@ -501,7 +502,7 @@ fn paired_machines_hear_each_others_status_with_its_age() {
     let (mini_id, max_id) = (fleet_id(&mini_home), fleet_id(&max_home));
 
     let stranger = Scratch::temp("skein-it-heard-stranger");
-    let (status, raw) = hello_from(&port, stranger.path(), &max_id);
+    let (status, raw) = hello_from(&port, &stranger.path().join("private/machine"), &max_id);
     assert_eq!(
         status, 403,
         "a certificate nobody paired with was answered: {raw}"

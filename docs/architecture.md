@@ -1481,8 +1481,8 @@ design stays below as the record of what was weighed; nothing builds it. `docs/d
    back the short list a box needs — which is what the launcher's `--tmpfs "$fleet_root_dir"`
    already does for the fleet root (`grep -n 'tmpfs "\$fleet_root_dir"' src/box-session.sh`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
    list at three names while the root holds fifteen things that matter, among them `substrate.json`
-   (replayed onto a **root** `apt-get`), `api-token`, `config.json`, `repos.json`, `github-pats`,
-   `tokens`.
+   (replayed onto a **root** `apt-get`), `config.json`, `repos.json`, and `private/` with every
+   credential skein keeps (`api-token`, `github-pats`, `tokens`, SKEIN-1152).
 
    **A mount cover, not a file mode**: `0700` means nothing under one fleet-wide uid.
 

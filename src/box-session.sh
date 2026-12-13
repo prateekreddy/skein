@@ -2348,7 +2348,7 @@ if [ "${SKEIN_BOX_PRIVILEGED-}" != "1" ]; then
   # of `~/.skein/boxes/<box>` throws them away, and the box comes up with no state at all. That is
   # why the loop skips ancestors — and skipping is not covering. The fleet skein-server runs inside
   # is mounted at exactly such an ancestor (delivery §3 4c: the volume holding `credentials/`,
-  # `api-token` and `github-pats/`), so from every box on that fleet the fleet's own credentials
+  # `private/api-token` and `private/github-pats/`), so from every box on that fleet the fleet's own credentials
   # were one `cat` away. Measured, not reasoned: `tests/isolation_bwrap/` runs bwrap and reads
   # them back.
   #
@@ -2927,7 +2927,7 @@ unset exposure
 # root and the state parent are spelled from paths skein chose and still apply, so the other BOXES
 # are still gone. What no manifest means is that the *host* mounts stay — every other repo's store
 # and work tree, and, on a fleet whose state sits on a mounted volume, the volume holding
-# `credentials/`, `api-token` and `github-pats/` (SKEIN-219).
+# `credentials/`, `private/api-token` and `private/github-pats/` (SKEIN-219).
 # **Decided here, DELIVERED three ways below** (SKEIN-846). What follows used to be two `echo … >&2`
 # and nothing else, and stderr is the one channel on this path that reaches nobody: both production
 # callers run this script through `Place::exec`, which pipes stderr and reads it only when the

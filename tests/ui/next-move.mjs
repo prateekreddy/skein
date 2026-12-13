@@ -54,7 +54,8 @@ const homes = { from: path.join(root, "from"), to: path.join(root, "to") };
 for (const [which, home] of Object.entries(homes)) {
   fs.mkdirSync(path.join(home, "places"), { recursive: true });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: `skein-next-move-${which}` }));
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 }
 const row = id => ({
   id, source: `https://github.com/acme/${id}.git`, store: path.join(homes.from, "repos", id, "store", "data"),

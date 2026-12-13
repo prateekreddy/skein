@@ -321,7 +321,7 @@ pub fn fleet_mounts() -> Vec<String> {
 ///   * anything *containing* it — `--store ~`, or `/`, which mounts the volume as a side effect of
 ///     mounting its parent, and would not look like a mount of the volume at all;
 ///   * anything inside it that is not under one of the two shared directories — `--store
-///     ~/.skein/github-pats`, which is a mount of exactly the credential files.
+///     ~/.skein/private`, which is a mount of exactly the credential files.
 ///
 /// Refusing costs that repo's boxes their store, loudly, at provisioning. Mounting it costs the
 /// fleet every credential it has, silently.
@@ -1591,10 +1591,7 @@ mod tests {
 
         let hostile = [
             skein_home().to_string_lossy().into_owned(),
-            skein_home()
-                .join("github-pats")
-                .to_string_lossy()
-                .into_owned(),
+            crate::config::private_dir().to_string_lossy().into_owned(),
             skein_home().join("declared").to_string_lossy().into_owned(),
             parent.to_string_lossy().into_owned(),
             "/".to_string(),

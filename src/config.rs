@@ -42,6 +42,25 @@ pub fn skein_home() -> PathBuf {
     home.join(".skein")
 }
 
+/// Where every credential skein keeps for itself on the volume lives: `$SKEIN_HOME/private/`
+/// (SKEIN-1152, the volume half of secrets Rule 1).
+///
+/// One directory rather than a name per file, for the reason [`crate::fleet::fleet_private_dir`]
+/// gives on the sandbox side: a credential put in the right place is covered by having been put
+/// there, and [`crate::secret::write`] refuses a path with no `private` component, so the next
+/// credential cannot be written beside `config.json` by forgetting. Each module still names its own
+/// file under here; `volume::private::MOVED` is the one list of what moved in, for the start-up
+/// move.
+pub fn private_dir() -> PathBuf {
+    private_dir_in(&skein_home())
+}
+
+/// [`private_dir`] for a volume that is not this process's `$SKEIN_HOME` — a restore's target, or
+/// the start-up move handed the home it is moving.
+pub fn private_dir_in(home: &std::path::Path) -> PathBuf {
+    home.join("private")
+}
+
 /// The volume `bootstrap.sh` found, recorded beside the binaries it installed.
 ///
 /// **Inside the sandbox, `$HOME/.skein` is the wrong answer and there is no second guess.** sbx
@@ -99,7 +118,7 @@ pub struct Config {
     /// public, and the key it pairs with is a path (below) precisely so this file stays free of one.
     #[serde(default)]
     pub github_app_id: String,
-    /// Path to the App's private key on the **host**. Empty ⇒ `~/.skein/github-app.pem`.
+    /// Path to the App's private key on the **host**. Empty ⇒ `~/.skein/private/github-app.pem`.
     ///
     /// A path rather than the key: `config.json` is written 0644 and round-trips through the browser
     /// on every settings save. The key is read by `openssl` and never enters skein's memory.

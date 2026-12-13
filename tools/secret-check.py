@@ -26,8 +26,8 @@ WHAT IT FAILS ON, one rule per heading in `main`:
   env        No `std::env::set_var` in shipped code. Environment reaches a child through
              `Command::env` on that child, and never through the whole process.
   placement  A credential file named in shipped code is under a `private/` directory. The
-             exceptions are `PLACEMENT` below, each with its reason, and most of them are debt:
-             `$SKEIN_HOME/private/` does not exist yet (SKEIN-516 Rule 1, home half).
+             exceptions are `PLACEMENT` below, each with its reason. `src/secret.rs` refuses to
+             write anywhere else (SKEIN-1152); this is the same rule read off the text.
   fixture    A credential in test code is visibly not one: it starts `skein-test-`. That is the
              prefix `.gitleaks.toml` allows, so a fixture can never be the reason a real scanner
              is taught to look away — and a string that looks like a live GitHub token and is not
@@ -173,26 +173,22 @@ NOT_CREDENTIALS = {
     "answer a different question",
 }
 
-# `path` + the literal -> why a credential file sits outside `private/`.
-# The reason most of these share: the volume half of Rule 1 is not built.
-HOME_DEBT = (
-    "Rule 1 debt (SKEIN-516): `$SKEIN_HOME/private/` does not exist yet, and moving this into it "
-    "is a migration of every live fleet's volume, with `volume.rs`'s INSTANCE_SCOPED inverted to a "
-    "carried allow-list"
+# The reason the warden's entries share: the volume half of Rule 1 is built (SKEIN-1152) for every
+# credential skein writes, and the warden's secret is not one skein writes.
+WARDEN_HOME = (
+    "Rule 1: everything skein keeps for itself is under `$SKEIN_HOME/private/` (SKEIN-1152), but the "
+    "warden's pairing secret is the warden's, in the warden's own home, and moving it is a change to "
+    "the warden and its client together"
 )
 
 # `(path, literal)` -> why a credential file is named outside `private/`.
 PLACEMENT = {
-    ("src/apiauth.rs", "api-token"): HOME_DEBT + " — the fleet's API token",
-    ("src/tracking.rs", "tokens"): HOME_DEBT + " — sync connection tokens, `tokens/<id>`",
-    ("src/repos/fleetgit.rs", "github-read-token"): HOME_DEBT + " — the owner's read PAT",
-    ("src/gitgate/credentials.rs", "github-read-token"): HOME_DEBT + " — the owner's read PAT",
-    ("src/gitgate/credentials.rs", "github-pats"): HOME_DEBT + " — the owner's per-repo PATs",
-    ("src/repos/fleetgit.rs", "github-pats"): HOME_DEBT + " — the owner's per-repo PATs",
-    ("src/gitgate/mint.rs", "github-app.pem"): HOME_DEBT + " — the GitHub App's private key",
-    ("src/warden_client.rs", "secret"): HOME_DEBT + " — the warden's pairing secret, which skein "
-    "only READS from the warden's home on the volume; moving it is the warden's change too",
-    ("warden/src/secret.rs", "secret"): HOME_DEBT + " — the warden's pairing secret, in the "
+    ("src/volume/private.rs", "github-app.pem"): "the App key's OLD location at the top of "
+    "`$SKEIN_HOME`, named so the start-up move (SKEIN-1152) can clear a setting that still points "
+    "there; the key itself is moved by name from `MOVED`",
+    ("src/warden_client.rs", "secret"): WARDEN_HOME + " — skein only READS it, from the warden's "
+    "home on the volume",
+    ("warden/src/secret.rs", "secret"): WARDEN_HOME + " — the warden's pairing secret, in the "
     "warden's own home; the warden is its only minter and mover",
     ("warden/src/secret.rs", ".skein/warden/secret"): "the warden's OLD location under the host "
     "`$HOME`, named so the warden can adopt what an older install left there",

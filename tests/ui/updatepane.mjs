@@ -33,7 +33,8 @@ const API_TOKEN = "t".repeat(64);
 function makeFixture() {
   const root = freshFixture(fixtureRoot(), "ui-updatepane");
   fs.mkdirSync(path.join(root, "home"), { recursive: true });
-  fs.writeFileSync(path.join(root, "home", "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(root, "home", "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(root, "home", "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(root, "home", "config.json"), JSON.stringify({}));
   fs.writeFileSync(path.join(root, "home", "repos.json"), "[]");
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");

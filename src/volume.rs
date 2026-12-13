@@ -29,6 +29,7 @@ mod bundle;
 mod carry;
 pub mod jobfiles;
 mod plan;
+pub mod private;
 mod receive;
 mod repo;
 mod seal;
@@ -619,8 +620,22 @@ fn carry_the_volume_to(source: &Path, target: &Path) -> Result<String, String> {
     //
     // The port matters as much as the token and for a duller reason: a copied port sends the new
     // installation's agent at whatever is listening on the old one's.
+    let private = crate::config::private_dir_in(target);
+    let not_carried: Vec<String> = fs::read_dir(&private)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| !CARRIED.contains(&name.as_str()))
+                .map(|name| format!("private/{name}"))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut dropped: Vec<&str> = Vec::new();
-    for scoped in INSTANCE_SCOPED {
+    for scoped in INSTANCE_SCOPED
+        .iter()
+        .copied()
+        .chain(not_carried.iter().map(String::as_str))
+    {
         let path = target.join(scoped);
         // `symlink_metadata`, so a link at the path is removed as a link and never followed.
         let gone = match fs::symlink_metadata(&path) {
@@ -678,15 +693,29 @@ fn carry_the_volume_to(source: &Path, target: &Path) -> Result<String, String> {
 /// warden re-mints at the new home when it finds nothing (`warden/src/secret.rs`, `kept_in`),
 /// exactly as the agent token's writers do.
 ///
-/// `private/machine` is this installation's pairings with other machines (SKEIN-1740,
-/// `crate::machine::pair`): each peer's record and pair secret, and any code still open. A pairing
-/// is between two installations, so a moved one pairs again rather than answering as the old one.
-/// It is a directory, which is why the drop below removes either shape.
-pub const INSTANCE_SCOPED: &[&str] = &[
-    "fleet-agent.token",
-    "fleet-agent.port",
-    "warden/secret",
-    "private/machine",
+/// These three are the instance-scoped files still OUTSIDE `private/`: the fleet agent's (gone with
+/// the agent, SKEIN-521, but an older volume can still hold them) and the warden's, which lives in
+/// the warden's own home and moves when the warden does. Under `private/` the rule is the other way
+/// round — see [`CARRIED`].
+pub const INSTANCE_SCOPED: &[&str] = &["fleet-agent.token", "fleet-agent.port", "warden/secret"];
+
+/// **What under `$SKEIN_HOME/private/` travels with a moved installation; nothing else there does**
+/// (SKEIN-1152). An allow-list rather than a list of what to drop, because what lands in `private/`
+/// is a credential by being there: one added later stays behind until somebody decides it should
+/// travel, where a deny-list carried it until somebody remembered to stop it.
+///
+/// What is here is the person's: the cockpit's token (so the address they have keeps working), their
+/// GitHub tokens and App key, their tracker tokens, and the fleet's kept login. What is not is this
+/// installation's own — `private/machine`, its pairings with other machines (SKEIN-1740,
+/// `crate::machine::pair`): a pairing is between two installations, so a moved one pairs again
+/// rather than answering as the old one.
+pub const CARRIED: &[&str] = &[
+    "api-token",
+    "github-pats",
+    "github-read-token",
+    "github-app.pem",
+    "tokens",
+    "fleet-home",
 ];
 
 /// Is `value` at or under `base`, and if so, what is below it?
@@ -858,7 +887,8 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink("../repos/web/mirror", home.join("boxes/web-main/mirror"))
             .unwrap();
-        let token = home.join("api-token");
+        fs::create_dir_all(home.join("private")).unwrap();
+        let token = home.join("private/api-token");
         fs::write(&token, "secret").unwrap();
         #[cfg(unix)]
         {
@@ -890,14 +920,14 @@ mod tests {
             "boxes/web-main/conversation.jsonl",
             "declared/web-main/privileged",
             "repos/web/mirror",
-            "api-token",
+            "private/api-token",
         ] {
             assert!(target.join(rel).exists(), "{rel} did not travel");
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(target.join("api-token"))
+            let mode = fs::metadata(target.join("private/api-token"))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -1098,6 +1128,44 @@ mod tests {
             "the move took the old volume's pairing"
         );
         assert!(report.contains("private/machine"), "{report}");
+    }
+
+    /// **Under `private/`, only what [`CARRIED`] names travels** (SKEIN-1152). A credential added
+    /// there later, under a name nobody put on the list, stays behind with the old installation;
+    /// every carried name arrives with its bytes and its mode.
+    #[test]
+    fn a_moved_volume_carries_only_the_private_files_it_names() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        populate(&home);
+        let private = home.join("private");
+        for name in CARRIED {
+            fs::write(private.join(name), format!("skein-test-{name}")).unwrap();
+        }
+        fs::write(private.join("some-new-secret"), "skein-test-new").unwrap();
+
+        let elsewhere = tempdir();
+        let target = elsewhere.join("volume");
+        let report = carry_to(&target).unwrap();
+
+        for name in CARRIED {
+            assert_eq!(
+                fs::read_to_string(target.join("private").join(name)).ok(),
+                Some(format!("skein-test-{name}")),
+                "{name} did not travel"
+            );
+        }
+        assert!(
+            !target.join("private/some-new-secret").exists(),
+            "a credential nobody listed travelled with the volume"
+        );
+        assert!(report.contains("private/some-new-secret"), "{report}");
+        assert!(
+            private.join("some-new-secret").exists(),
+            "the move took it from the old volume"
+        );
     }
 
     /// Every refusal, and each one names a state somebody can be in for a good reason.

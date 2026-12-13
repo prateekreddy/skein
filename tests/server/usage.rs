@@ -350,7 +350,7 @@ fn add_own_call(home: &Path, site: skein::ai::Site, msg: &str) {
 
 /// [`add_own_call`] on a chosen UTC day.
 fn add_own_call_on(home: &Path, site: skein::ai::Site, msg: &str, day: &str) {
-    let dir = home.join("fleet-home/.claude/projects/-work");
+    let dir = home.join("private/fleet-home/.claude/projects/-work");
     std::fs::create_dir_all(&dir).unwrap();
     let record = serde_json::json!({
         "type": "assistant",

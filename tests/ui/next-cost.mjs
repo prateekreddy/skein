@@ -50,7 +50,8 @@ const fleet = path.join(root, "fleet");
 fs.mkdirSync(home, { recursive: true });
 fs.mkdirSync(fleet, { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({}));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 
@@ -326,7 +327,7 @@ function addTranscript(id) {
 // One of skein's own calls, as the fleet login home keeps it (SKEIN-1074): the session id's last
 // byte is the call site, 01, S1.
 function addOwnCall() {
-  const dir = path.join(home, "fleet-home", ".claude", "projects", "-work");
+  const dir = path.join(home, "private", "fleet-home", ".claude", "projects", "-work");
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "5ce10a11-0001-8000-8000-000000000001.jsonl"), `${JSON.stringify({
     type: "assistant", timestamp: "2026-09-01T11:00:00Z", requestId: "req-own",

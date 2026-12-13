@@ -65,7 +65,8 @@ const home = path.join(root, "home");
 const fleet = path.join(root, "fleet");
 fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
   id: "alpha", source: "https://github.com/acme/alpha.git",
@@ -164,7 +165,7 @@ await check("a connection added with its token is saved by the real route, and t
   const s = await server();
   CONN = s.connections[0].id;
   if (!s.connections[0].token_set || s.connections[0].label !== "Plane") throw new Error(`the server has ${JSON.stringify(s.connections)}`);
-  if (fs.readFileSync(path.join(home, "tokens", CONN), "utf8").trim() !== PLANE_TOKEN) throw new Error("the token stored is not the one typed");
+  if (fs.readFileSync(path.join(home, "private", "tokens", CONN), "utf8").trim() !== PLANE_TOKEN) throw new Error("the token stored is not the one typed");
   if (!(await until(async () => (await page.locator(`${card(CONN)} [data-state]`).count()) && (await text(`${card(CONN)} [data-state]`)) === "ready"))) {
     throw new Error(`the card says ${JSON.stringify(await text("#tracking"))}`);
   }
@@ -184,7 +185,7 @@ await check("the URL changed alone keeps the stored token", async () => {
 });
 
 await check("a token pasted into a saved card replaces the stored one, and is not left in its field", async () => {
-  const stored = () => { try { return fs.readFileSync(path.join(home, "tokens", CONN), "utf8").trim(); } catch { return ""; } };
+  const stored = () => { try { return fs.readFileSync(path.join(home, "private", "tokens", CONN), "utf8").trim(); } catch { return ""; } };
   await page.locator(`${card(CONN)} [data-field="token"]`).fill(`${PLANE_TOKEN}-2`);
   await page.locator(`${card(CONN)} [data-field="token"]`).blur();
   if (!(await until(() => stored() === `${PLANE_TOKEN}-2`))) throw new Error("the new token was not stored");
@@ -236,7 +237,7 @@ await check("Forget asks in its card first, and the real route forgets the token
   if (!(await server()).connections[0].token_set) throw new Error("the token went before it was confirmed");
   await page.locator(`${card(CONN)} [data-trk="forget-go"]`).click();
   if (!(await until(async () => !(await server()).connections[0].token_set))) throw new Error("the server still has the token");
-  if (fs.existsSync(path.join(home, "tokens", CONN))) throw new Error("the token file is still there");
+  if (fs.existsSync(path.join(home, "private", "tokens", CONN))) throw new Error("the token file is still there");
   if (!(await until(async () => (await text(`${card(CONN)} [data-state]`)) === "no token"))) throw new Error(`the card says ${await text(card(CONN))}`);
   if (!(await text("#trknote")).startsWith("Plane is not usable yet")) throw new Error(`the note says ${await text("#trknote")}`);
 });
