@@ -56,9 +56,9 @@ pub(crate) const PROBE_PANE_SH: &str = include_str!("probe/box-pane.sh");
 // to fire a hook (SKEIN-1678).
 pub(crate) const PROBE_LAUNCH_SH: &str = include_str!("probe/box-launch.sh");
 const PROBE_TASK_SH: &str = include_str!("probe/box-task.sh");
-// box-diff.sh: wired from Stop — writes branch-vs-base patch + shortstat JSON + commit list to
-// <store>/diffs/<vmid>.{patch,json,commits} so the host can show them for clone-mode boxes where
-// the git repo lives inside the sandbox and is not visible to the host.
+// box-diff.sh: wired from Stop — writes the branch-vs-base shortstat JSON to
+// <store>/diffs/<vmid>.json so the board can show it for clone-mode boxes, where the git repo
+// lives inside the sandbox and is not visible to the host.
 const PROBE_DIFF_SH: &str = include_str!("probe/box-diff.sh");
 // box-journal.sh: wired from Stop — copies `.skein/journal.md`'s tail to <store>/journals/<vmid>.md,
 // the same "host can't see inside the clone" problem box-diff.sh solves, applied to the journal so
@@ -570,7 +570,7 @@ fn store_era_entries() -> [(&'static str, String, Option<&'static str>); 24] {
             Some("permission_prompt|elicitation_dialog|agent_needs_input"),
         ),
         // box-diff.sh runs alongside box-status.sh on Stop: writes the branch-vs-base
-        // patch + shortstat + commit list so the host can show them for clone-mode boxes.
+        // shortstat so the board can show it for clone-mode boxes.
         ("Stop", PROBE_DIFF_CMD.to_string(), None),
         // box-journal.sh runs alongside box-diff.sh on Stop: copies the journal tail to the store
         // so the Session tab can show it for clone-mode boxes (the host can't read the box's clone).
@@ -2270,8 +2270,8 @@ mod tests {
         );
 
         // The signals whose reader can CHECK the filename rather than believe it say so inside the
-        // file. Not every probe can: a `.patch`, a `.commits` list and a journal `.md` are opaque
-        // bytes with nowhere to put a name, and for those the refusal above is the whole fix.
+        // file. Not every probe can: a journal `.md` is opaque bytes with nowhere to put a name,
+        // and for it the refusal above is the whole fix.
         let claims = |kind: &str, name: &str| -> String {
             let p = store.join(kind).join(format!("{name}.json"));
             let v: serde_json::Value = serde_json::from_str(
@@ -2563,8 +2563,13 @@ mod tests {
             stat["files"], 1,
             "only the box's own file, not develop's two: {stat}"
         );
-        let commits = fs::read_to_string(store.join("diffs").join("b1.commits")).unwrap();
-        assert_eq!(commits.trim(), "mine", "only the box's own commit");
+        // The shortstat is all it writes: the patch and the commit list had no reader (SKEIN-1803).
+        for gone in ["b1.patch", "b1.commits"] {
+            assert!(
+                !store.join("diffs").join(gone).exists(),
+                "box-diff.sh still writes {gone}, which nothing reads"
+            );
+        }
     }
 
     /// **A freshly scaffolded store's `settings.json` carries no skein hook, and a box still
