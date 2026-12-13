@@ -438,7 +438,7 @@ pub const KEEP: &str = "SKEIN_TESTS_KEEP_SCRATCH";
 /// left by `tests/git_write_request.rs`.
 ///
 /// **A `Drop` that always removed would be worse than the leak**: the directory is the only
-/// evidence a failure leaves — the box's tree, its logs, what the fake `sbx` recorded — and a test
+/// evidence a failure leaves — the box's tree, its logs, what a recorder wrote — and a test
 /// that tidies it away is a test nobody can debug. So `Drop` keeps the directory when the thread is
 /// panicking and says where it is; `$SKEIN_TESTS_KEEP_SCRATCH` keeps it always.
 ///

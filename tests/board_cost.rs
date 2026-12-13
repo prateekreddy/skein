@@ -70,10 +70,10 @@ fn counting_path(dir: &Path, real_path: &str) {
     for tool in WRAPPED {
         let found = which(tool, real_path);
         let body = match *tool {
-            // The one program with no real counterpart here. `ls` has to answer plausibly or the
-            // board falls back to the registry and stops exercising the fleet path at all.
-            "sbx" => "case \"$1\" in\n  ls) printf '[{\"name\":\"cost-fleet\"}]' ;;\nesac\nexit 0"
-                .to_string(),
+            // Counted and never run, even where a real `sbx` is installed: only the warden runs
+            // it. It used to answer `ls` with this fleet, and nothing has asked since the listing
+            // lost its `sbx` arm (d7b2d9f8) — a tick that forks one is the regression to count.
+            "sbx" => "exit 0".to_string(),
             _ if found.is_empty() => "exit 0".to_string(),
             _ => format!("exec {found} \"$@\""),
         };

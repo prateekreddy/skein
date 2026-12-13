@@ -1301,6 +1301,8 @@ mod tests {
              and the first judgement below becomes a coin toss about what else is running"
         );
 
+        // Kept (SKEIN-575): `existing_forwards` still spawns `sbx ports` from skein itself, not
+        // through the warden, so this watches a real spawn and not a deleted hop.
         // A working `sbx` first on the PATH that records every call it is given. Nothing below
         // asks it anything — the readings are handed in — so the transcript is how "skein ran the
         // command instead of printing it" is caught: an empty log with a runnable `sbx` beside it
