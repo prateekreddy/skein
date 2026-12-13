@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoRailNote, repoRemoval, repoRemoveArmed,
+  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoMovedBack, repoRailNote, repoRemoval, repoRemoveArmed,
   repoStillOld, repoTracker,
 } from "../src/repopage.mjs";
 
@@ -213,4 +213,32 @@ test("the rail says where a repo in a move went", () => {
   const byFile = { to: { file: "/home/agent/.skein/moves/acme.sealed" }, at: "2026-12-11T10:00:00Z" };
   assert.equal(repoRailNote({ id: "acme", archived: true, moving: byFile, moved_to: "the file /home/agent/.skein/moves/acme.sealed" }), "moving by file");
   assert.equal(repoRailNote({ id: "acme", archived: true, moving: { ...byFile, arrived: true }, moved_to: "the file x" }), "moved by file on 11 Dec");
+});
+
+// SKEIN-1695. Broken by: `repoMovedBack` reading `moved_back` off a repo with a remote (the
+// `other` record is listed); a deleted branch read as rewritten (`now` taken as present); the
+// restore command not passed through ("" drawn).
+test("a master copy that moved a branch backwards is said per branch, with the command and the accept", () => {
+  const kept = "a".repeat(40), now = "b".repeat(40);
+  const rec = {
+    machine_only: true,
+    moved_back: [
+      { branch: "gone", kept, seen: "2026-12-12T09:00:00Z", restore: "git -C m push … '+aaa:refs/heads/gone'" },
+      { branch: "main", kept, now, seen: "2026-12-12T09:00:00Z", restore: "git -C m push … '+aaa:refs/heads/main'" },
+    ],
+  };
+  const [gone, main] = repoMovedBack(rec);
+  assert.equal(gone.title, "gone was deleted from the master copy");
+  assert.equal(gone.now, null);
+  assert.equal(gone.button, "Accept the deletion");
+  assert.match(gone.says, /on 12 Dec\. The mirror still has it at aaaaaaa/);
+  assert.equal(gone.restore, rec.moved_back[0].restore);
+  assert.equal(main.title, "main was rewritten in the master copy");
+  assert.equal(main.now, now);
+  assert.equal(main.button, "Accept the new history");
+  assert.match(main.says, /at bbbbbbb, which does not contain aaaaaaa/);
+  assert.match(main.acceptSays, /moves main to bbbbbbb/);
+  assert.deepEqual(repoMovedBack({ machine_only: false, moved_back: rec.moved_back }), []);
+  assert.deepEqual(repoMovedBack({ machine_only: true }), []);
+  assert.deepEqual(repoMovedBack(null), []);
 });

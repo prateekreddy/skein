@@ -23,6 +23,13 @@
 // same. On the machine it reached, the code to carry back and a field for the answer
 // (`POST /api/repos/<id>/finish-arrival` with `{"code"}`). Each route is the command's own function.
 //
+// A repo that lives only on this machine whose master copy moved a branch backwards (SKEIN-1695),
+// read off the record's `moved_back` by `repoMovedBack`: a notice per branch above its boxes, with
+// the command that puts the old tip back, Check again (`POST /api/repos/<id>/check-master`, which
+// fetches the master copy now and clears the notice once the old tip is back), and Accept
+// (`POST /api/repos/<id>/accept-history` with `{"branch", "now"}`), which moves the mirror to the
+// new history and clears it.
+//
 // Beside each box's Push branch, "Save to this Mac" (SKEIN-1658): the box's branches no remote
 // has, bundled by `POST /api/boxes/<name>/bundle` and saved by the browser (`saveBoxToMac`, in
 // box-settings.js). Each box's save is its own press with its own line, and Remove neither waits
@@ -43,6 +50,9 @@ let repoTicket = 0;
 // save overlapped it: that save's answer is newer than the read's, and the read must not be drawn
 // over it (SKEIN-1779, opening the page already on screen while its identity was being saved).
 let repoWrites = 0;
+// The moved-backwards notice's own state: the press in flight ("check" or a branch) and what was
+// last said under it.
+let repoBack = { id: "", busy: "", said: null };
 
 function openRepo(id) {
   if (!id) return;
@@ -162,6 +172,7 @@ function renderRepo() {
     + (mv ? `<span class="dim" id="rparchived">${esc(mv.title)}</span>` : rec && rec.archived ? `<span class="dim" id="rparchived">Archived</span>` : `<button type="button" class="btn primary" id="rpnew">New box</button>`)
     + (RP.said.new ? `<span class="rpsaid bad" id="rpnewsaid">${esc(RP.said.new.text)}</span>` : "") + `</div>`;
   html += `<div class="rppage"><div class="rpmain">`;
+  html += repoMovedBackRows(rec);
   html += `<div class="rprow rphead">${["Box", "State", "Branch", "Disk"].map((t, i) => `<span class="lab"${i === 3 ? ' style="text-align:right"' : ""}>${t}</span>`).join("")}</div>`;
   html += rows.length ? rows.map(r => {
     const l = repoBoxLoss(RP.losses[r.name]);
@@ -209,6 +220,59 @@ function renderRepo() {
   repoEl.innerHTML = html;
   renderRepoRemove();
   renderRepoMoveBox();
+}
+
+// ---------- a master copy that moved backwards (SKEIN-1695) ----------
+function repoMovedBackRows(rec) {
+  const back = repoMovedBack(rec);
+  const said = repoBack.id === RP.id ? repoBack.said : null;
+  if (!back.length && !said) return "";
+  const busy = repoBack.id === RP.id ? repoBack.busy : "";
+  let html = `<div class="rpback" id="rpback" role="region" aria-label="The master copy moved backwards">`;
+  html += back.map(m => `<div class="rpbackone" data-back="${esc(m.branch)}">`
+    + `<div class="rpbackt">${esc(m.title)}</div>`
+    + `<span class="rpwhen" data-back-says>${esc(m.says)}</span>`
+    + `<span class="rpwhen">${esc(m.restoreSays)}</span>`
+    + repoCommand(`rpbackcmd-${m.branch.replace(/[^A-Za-z0-9_-]/g, "_")}`, m.restore)
+    + `<span class="rpwhen">${esc(m.acceptSays)}</span>`
+    + `<div class="rpbackbtns"><button type="button" class="btn" data-accept="${esc(m.branch)}" data-now="${esc(m.now || "")}"${busy ? " disabled" : ""}>${esc(busy === m.branch ? "Accepting…" : m.button)}</button></div>`
+    + `</div>`).join("");
+  if (back.length) html += `<div class="rpbackbtns"><button type="button" class="btn" id="rpbackcheck"${busy ? " disabled" : ""}>${esc(busy === "check" ? "Checking…" : "Check again")}</button></div>`;
+  html += `<div class="rpsaid${said && said.tone ? ` ${said.tone}` : ""}" id="rpbacksaid" aria-live="polite">${esc((said && said.text) || "")}</div>`;
+  return html + `</div>`;
+}
+// Check again and Accept answer what is still moved backwards; the record on screen takes it, and
+// a notice cleared says so where it was.
+async function repoBackPost(what, route, body) {
+  const id = RP.id;
+  if (!id || (repoBack.id === id && repoBack.busy)) return;
+  const before = repoMovedBack(RP.rec).length;
+  repoBack = { id, busy: what, said: null };
+  renderRepo();
+  try {
+    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/${route}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
+    });
+    if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    const d = await r.json();
+    if (RP.id !== id) return;
+    RP.rec = { ...RP.rec, moved_back: d.moved_back || [] };
+    const left = repoMovedBack(RP.rec).length;
+    const text = what !== "check" ? `Accepted. The mirror now has the master copy's ${what}.`
+      : left < before ? "Checked: the master copy has the old tip back, so the mirror and the master copy agree again."
+      : "Checked: the master copy still has the new history, so the old tip is still kept in the mirror.";
+    repoBack = { id, busy: "", said: { text: left ? text : `${text} Nothing in the master copy has moved backwards now.`, tone: "ok" } };
+  } catch (e) {
+    if (RP.id !== id) return;
+    repoBack = { id, busy: "", said: { text: `${what === "check" ? "Not checked" : "Not accepted"}: ${e.message}`, tone: "bad" } };
+    // A refusal for a master copy that moved again: what it says now is read back.
+    if (what !== "check") {
+      const repos = await readJson("/api/repos").catch(() => null);
+      const fresh = Array.isArray(repos) ? repos.find(r => r.id === id) : null;
+      if (fresh && RP.id === id) RP.rec = { ...RP.rec, moved_back: fresh.moved_back || [] };
+    }
+  }
+  renderRepo();
 }
 
 // ---------- Remove (screen 11) ----------
@@ -577,6 +641,9 @@ if (repoEl) {
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
     if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
+    if (e.target.closest("#rpbackcheck")) { repoBackPost("check", "check-master"); return; }
+    const accept = e.target.closest("[data-accept]");
+    if (accept) { repoBackPost(accept.dataset.accept, "accept-history", { branch: accept.dataset.accept, now: accept.dataset.now || null }); return; }
     const mvOpen = e.target.closest("#rpmvback, #rpmvdel");
     if (mvOpen) {
       repoMv.open = mvOpen.id === "rpmvdel" ? "del" : "back"; repoMv.typed = ""; repoMv.dsaid = "";
