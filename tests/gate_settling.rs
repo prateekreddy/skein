@@ -19,7 +19,7 @@ use skein::config::{load_config, save_config};
 use skein::sbx::fleet_boxes;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
