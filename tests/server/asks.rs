@@ -275,3 +275,164 @@ fn every_disk_ask_is_listed_with_the_owners_answer() {
         "the decision carries no time the Inbox can place it by: {ask}"
     );
 }
+
+/// A gateway that answers `bodies` in turn, one request each, and hands back each request whole:
+/// headers and body, read to the end of `Content-Length`.
+fn gateway_in_turn(bodies: Vec<&'static str>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let seen = std::thread::spawn(move || {
+        let mut asked = Vec::new();
+        for body in bodies {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(20))
+                    }
+                    Err(_) => return asked,
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let text = String::from_utf8_lossy(&got).into_owned();
+                if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                    let want = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|n| n.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if rest.len() >= want {
+                        break;
+                    }
+                }
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            asked.push(String::from_utf8_lossy(&got).into_owned());
+        }
+        asked
+    });
+    (port, seen)
+}
+
+/// **An answer to a question that names a tracker item reaches the box and is posted on the
+/// item**, through the real route (SKEIN-1375): the box's inbox gets its line, the gateway its
+/// comment on the item the page drew, and the route says it was posted.
+///
+/// **What would make it fail**: the route dropping the `item` the page echoed (nothing is
+/// posted); `posted_on_item` not called, or called for the box's file rather than what the page
+/// drew; the route's answer leaving `posted` out, which is how the page learns where the answer
+/// went; the answer not reaching the box because the post came first and failed.
+#[test]
+fn an_answer_naming_a_tracker_item_is_posted_on_it() {
+    let home = token_home("asks-item");
+    let (port, seen) = gateway_in_turn(vec![
+        r#"{"token":"skein-test-answers-fake","agent":"pro/.skein-answers"}"#,
+        r#"{"content":[{"type":"text","text":"{\"id\":\"c-1\"}"}]}"#,
+        r#"{"revoked":"pro/.skein-answers"}"#,
+    ]);
+    std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    std::fs::write(
+        home.join("repos.json"),
+        r#"[{"id":"web","source":"/src/web","sync_connection":"t",
+             "plane_project":"5b00388b-e528-4770-94f5-c0e9dccfcfb5"}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("connections.json"),
+        format!(r#"[{{"id":"t","label":"T","gateway_url":"http://127.0.0.1:{port}"}}]"#),
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join("private/tokens")).unwrap();
+    std::fs::write(home.join("private/tokens/t"), "skein-test-plane-secret").unwrap();
+    std::fs::create_dir_all(home.join("places")).unwrap();
+    std::fs::write(
+        home.join("places/web-main.json"),
+        r#"{"sandbox":"example","ns_pid":0,"home":"","tree":""}"#,
+    )
+    .unwrap();
+    let queue = fleet_root_in(&home).join(".skein/asks/requests/web-main");
+    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::write(
+        queue.join("q-7f3a0004.json"),
+        r#"{"id":"q-7f3a0004","box":"web-main","question":"drop the fixtures table?",
+            "options":["Drop it","Keep it"],"recommended":"Keep it","item":"SKEIN-12",
+            "asked":"2026-09-24T10:12:00Z"}"#,
+    )
+    .unwrap();
+
+    let (child, addr) = serving(
+        skein_server()
+            .env("SKEIN_HOME", home.path())
+            .env("SKEIN_FLEET_ROOT", fleet_root_in(&home))
+            .env("SKEIN_WARDEN", "127.0.0.1:1")
+            .env("SKEIN_REGISTRY", "")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    let _kid = Kid(child);
+    let (code, raw) = http_post(
+        &addr,
+        "/api/fleet/asks/q-7f3a0004",
+        "Content-Type: application/json\r\n",
+        br#"{"box":"web-main","question":"drop the fixtures table?","options":["Drop it","Keep it"],
+             "recommended":"Keep it","item":"SKEIN-12","answer":"Keep it"}"#,
+    );
+    assert_eq!(code, 200, "{raw}");
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let said: serde_json::Value =
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {raw}"));
+    assert_eq!(
+        said["posted"],
+        serde_json::json!({"item": "SKEIN-12", "ok": true, "why": ""}),
+        "{said}"
+    );
+
+    let asked = seen.join().unwrap();
+    assert_eq!(asked.len(), 3, "{asked:#?}");
+    let call: serde_json::Value =
+        serde_json::from_str(asked[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(call["name"], "plane_comments", "{call}");
+    assert_eq!(call["arguments"]["issue_id"], "SKEIN-12", "{call}");
+    let comment = call["arguments"]["comment_html"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        comment.contains("drop the fixtures table?")
+            && comment.contains("<strong>Keep it</strong> (the box's recommendation)"),
+        "{comment}"
+    );
+
+    let inbox: Vec<String> = std::fs::read_dir(home.join("boxes/web-main/inbox"))
+        .unwrap()
+        .flatten()
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert_eq!(inbox.len(), 1, "{inbox:?}");
+    let line: serde_json::Value = serde_json::from_str(&inbox[0]).unwrap();
+    assert_eq!(
+        line["body"],
+        r#"question q-7f3a0004 "drop the fixtures table?", answered "Keep it""#
+    );
+}
