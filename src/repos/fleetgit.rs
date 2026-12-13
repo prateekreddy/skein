@@ -591,6 +591,7 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
         env.set("GH_TOKEN", "skein-test-env");
+        crate::secret::make_dir(read_credential_path().parent().unwrap()).unwrap();
         crate::secret::write(
             &read_credential_path(),
             &crate::secret::Secret::new("skein-test-fleet-wide-read-token"),
@@ -630,6 +631,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
+        crate::secret::make_dir(read_credential_path().parent().unwrap()).unwrap();
         crate::secret::write(
             &read_credential_path(),
             &crate::secret::Secret::new("skein-test-fleet-wide-read-token"),

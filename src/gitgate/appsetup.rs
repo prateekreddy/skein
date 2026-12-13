@@ -473,6 +473,7 @@ mod tests {
         assert_eq!(app_slug(), "", "a name with no App set up");
 
         // The machine as it was set up by hand: the id typed in, a key that is not the App's.
+        std::fs::create_dir_all(home.join("private")).unwrap();
         std::fs::write(
             home.join("private/github-app.pem"),
             std::fs::read(&wrong).unwrap(),

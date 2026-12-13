@@ -321,7 +321,11 @@ mod tests {
     #[test]
     fn an_identity_is_made_once_kept_and_its_key_is_private() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempdir();
+        let root = tempdir();
+        // Where the machine's key is in production, `$SKEIN_HOME/private/machine`: the writer
+        // refuses anywhere that is not under `private/`.
+        let dir = root.join("private/machine");
+        std::fs::create_dir_all(&dir).unwrap();
         let first = identity_in(&dir).unwrap();
         assert_eq!(first.fingerprint.len(), 64);
         assert_eq!(
@@ -411,9 +415,14 @@ mod tests {
     fn a_pinned_client_talks_only_to_the_certificate_it_pinned() {
         let _g = env_lock();
         let (a, b, c) = (tempdir(), tempdir(), tempdir());
-        let server = identity_in(&a).unwrap();
-        let joiner = identity_in(&b).unwrap();
-        let other = identity_in(&c).unwrap();
+        let private = |root: &Path| {
+            let dir = root.join("private/machine");
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let server = identity_in(&private(&a)).unwrap();
+        let joiner = identity_in(&private(&b)).unwrap();
+        let other = identity_in(&private(&c)).unwrap();
         let (port, presented) = serve(&server, 3);
 
         let (read, seen) = call(port, &joiner, Pin::Learn);
