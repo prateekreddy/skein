@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn a_master_copy_refused_says_what_to_do_next() {
         let _g = env_lock();
-        let (home, _env) = home();
+        let (home, mut env) = home();
         let gone = home.join("nowhere");
         assert_eq!(
             add_machine_only_repo("notes", LocalStart::Folder(&gone)).unwrap_err(),
@@ -654,6 +654,47 @@ mod tests {
         assert!(
             why.starts_with(&lead) && why.ends_with(&tail) && why.len() > lead.len() + tail.len(),
             "{why}"
+        );
+        // A folder git reads but will not commit: a `git` ahead on `$PATH` that refuses `commit`
+        // and hands every other command to the real one, the stand-in `no_host_credential` uses.
+        let real = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+        assert!(real.starts_with('/'), "no git on $PATH: {real:?}");
+        let bin = home.join("no-commit");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("git"),
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = commit ] && {{ echo 'fatal: the stand-in \
+                 refuses commits' >&2; exit 128; }}; done\nexec {real} \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        env.set(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        let readable = home.join("readable");
+        std::fs::create_dir_all(&readable).unwrap();
+        std::fs::write(readable.join("notes.txt"), "x").unwrap();
+        assert_eq!(
+            add_machine_only_repo("notes", LocalStart::Folder(&readable)).unwrap_err(),
+            "committing the folder's files: fatal: the stand-in refuses commits. Nothing was \
+             added.\n  git's words say what stopped it; once that is put right, add notes again, \
+             or start it empty."
+        );
+        assert!(load_repos().is_empty(), "a refused commit left a repo");
+        assert!(
+            !master_path("notes").exists(),
+            "a refused commit left a master copy"
         );
     }
 

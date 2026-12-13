@@ -1881,6 +1881,39 @@ mod tests {
             .is_err(),
             "minting must not be attempted against an unreachable gateway in a test"
         );
+        // A curl that fails and says nothing: the refusal is skein's own words, and names the
+        // gateway and where its address is checked (SKEIN-752). A stand-in ahead on `$PATH`, as
+        // `repos::testkit::no_host_credential` puts its `gh`.
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("quiet-curl");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("curl"), "#!/bin/sh\nexit 7\n").unwrap();
+        fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+        env.set(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        let why = sync_mint_token(
+            "web-main",
+            None,
+            &SyncConnection {
+                id: "shared".into(),
+                label: "shared".into(),
+                gateway_url: "http://127.0.0.1:9/".into(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            why.starts_with("the gateway at http://127.0.0.1:9 could not be reached (")
+                && why.ends_with(
+                    ") — check that address in Settings → Work tracking, then wire the box up again"
+                ),
+            "{why}"
+        );
     }
 
     // A destroyed box takes its disk with it, not its credential — the token is a bearer token and
