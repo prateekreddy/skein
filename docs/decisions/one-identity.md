@@ -182,7 +182,7 @@ since 2026-10-15, SKEIN-1241).
 **Enforced at.**
 
 - `src/gitgate/mint.rs:536` — `mint_token_from`, which chooses a box's write token by the
-  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:249`
+  repository's identity, the App first when the identity owns it; `src/gitgate/credentials.rs:259`
   — `credential_for`, which answers only with a token of the repository's own identity;
   `src/gitgate/mint.rs:125` — `token_blocker`, which refuses a grant the same choice could not
   serve; and `src/gitgate/mint.rs:236` — `grant_identity`, which keeps a grant, and the token the
@@ -195,7 +195,7 @@ since 2026-10-15, SKEIN-1241).
   whose own repository has no identity. `src/gitgate/identities.rs:937` — `identity_questions`,
   which puts every GitHub repository with no identity to the owner.
 - `src/box-session.sh:3430` — the launcher's GitHub block, a group every box runs.
-- `src/gitgate/credentials.rs:1860` — `credential_for_repo`, the one per-repository resolver. The
+- `src/gitgate/credentials.rs:1866` — `credential_for_repo`, the one per-repository resolver. The
   read token is reached only for `Need::Read`.
 - `src/gitgate/host.rs` — `host_token_source`, the host's own login, the one credential that
   names no repository. A GitHub App is not in it, because an installation token is not a person.

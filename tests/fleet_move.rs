@@ -1167,7 +1167,7 @@ const TOKEN: &str = "fixture-token";
 const SERVER: &str = r#"#!/usr/bin/env python3
 import http.server, json, os, socket
 BUILD = "@BUILD@"
-TOKEN = open(os.path.join(os.environ["SKEIN_HOME"], "api-token")).read().strip()
+TOKEN = open(os.path.join(os.environ["SKEIN_HOME"], "private", "api-token")).read().strip()
 class Health(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/api/health" or self.headers.get("Authorization") != "Bearer " + TOKEN:
@@ -1215,7 +1215,8 @@ impl Install {
             "the upgrade fixture is not under its scratch root: {}",
             root.display()
         );
-        fs::write(home.join("api-token"), format!("{TOKEN}\n")).unwrap();
+        fs::create_dir_all(home.join("private")).unwrap();
+        fs::write(home.join("private/api-token"), format!("{TOKEN}\n")).unwrap();
         fs::write(root.join("server.py.in"), SERVER).unwrap();
         fs::write(root.join("meminfo"), "MemTotal: 4194304 kB\n").unwrap();
 
@@ -1925,8 +1926,12 @@ fn bootstrap_leaves_a_holder_that_is_not_its_own_and_names_the_command_that_free
     // Another fleet's server, from an older build, holding the port: its own fleet root, its own
     // volume, its own path — nothing about it names this install.
     let elsewhere = root.join("elsewhere");
-    fs::create_dir_all(elsewhere.join("skein")).unwrap();
-    fs::write(elsewhere.join("skein/api-token"), format!("{TOKEN}\n")).unwrap();
+    fs::create_dir_all(elsewhere.join("skein/private")).unwrap();
+    fs::write(
+        elsewhere.join("skein/private/api-token"),
+        format!("{TOKEN}\n"),
+    )
+    .unwrap();
     let stale = elsewhere.join("stale-server");
     fs::write(&stale, SERVER.replace("@BUILD@", "0ld0000")).unwrap();
     let child = Command::new("python3")

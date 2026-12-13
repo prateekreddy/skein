@@ -504,7 +504,7 @@ Two consequences to state rather than discover:
   and refusing the path removes the asymmetry instead of documenting it.
 - **Three host-side features read the working checkout directly** — `diff`, `moduledocs`,
   `codeowners`. They repoint at the mirror. That is a refactor, not a deletion, and it is budgeted
-  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:277`), and one thing had to be
+  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:291`), and one thing had to be
   separated to do it: the files a repo keeps **out of git** are not in any mirror. A list in the
   store, `shared-paths.txt`, once named them and each box's start put them in its checkout; that is
   gone (SKEIN-1619, `docs/decisions/project-files-go-in-shared.md`). Such a file goes in the repo's
@@ -992,7 +992,7 @@ path in it (`src/box-session.sh:2531`) and binds back only the one store this bo
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
   — module notes and a repo pull. Neither exists: the diff reads the mirror through `repos::Tree`
-  (`src/repos/mirror.rs:277`), as the module notes and CODEOWNERS did until they went, and the
+  (`src/repos/mirror.rs:291`), as the module notes and CODEOWNERS did until they went, and the
   repo pull that once fetched the mirror is gone. What has not changed is that skein still runs git **on the
   host** against a tree inside `~/.skein/repos` — the mirror, via `fetch_mirror` — so a box that
   could write that mirror's `config` would still get execution as the host user at the next fetch.
@@ -1480,8 +1480,8 @@ design stays below as the record of what was weighed; nothing builds it. `docs/d
    back the short list a box needs — which is what the launcher's `--tmpfs "$fleet_root_dir"`
    already does for the fleet root (`grep -n 'tmpfs "\$fleet_root_dir"' src/box-session.sh`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
    list at three names while the root holds fifteen things that matter, among them `substrate.json`
-   (replayed onto a **root** `apt-get`), `api-token`, `config.json`, `repos.json`, `github-pats`,
-   `tokens`.
+   (replayed onto a **root** `apt-get`), `config.json`, `repos.json`, and `private/` with every
+   credential skein keeps (`api-token`, `github-pats`, `tokens`, SKEIN-1152).
 
    **A mount cover, not a file mode**: `0700` means nothing under one fleet-wide uid.
 

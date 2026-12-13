@@ -126,7 +126,8 @@ exit 0
   // A real tmux server on that socket. `fleet_liveness` asks tmux whether the box has a session, so
   // without one the box reads as Stopped and its whole tree cannot be read.
   spawnSync("tmux", ["-S", sock, "new-session", "-d", "-s", "skein-agent", "sleep 600"], { stdio: "ignore" });
-  fs.writeFileSync(path.join(root, "home", "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(root, "home", "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(root, "home", "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(root, "home", "repos.json"), JSON.stringify([
     { id: "smoke", source: "/src/smoke", work: ws, store: path.join(root, "store"), agent: "claude",
       check: "", plane_project: "", sync_connection: "" },

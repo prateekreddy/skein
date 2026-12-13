@@ -199,6 +199,22 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         eprintln!("skein-server: {e}");
         std::process::exit(1);
     }
+    // **Every credential into `private/`** (SKEIN-1152), before anything reads or writes one: the
+    // writers refuse any other place, and nothing reads the old one. A no-op after the first start.
+    match skein::volume::private::move_into_private() {
+        Ok(said) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "skein-server: could not move skein's credentials into private/ ({e}); nothing \
+                 reads them where they are, so fix that and start again"
+            );
+            std::process::exit(1);
+        }
+    }
     // Install skein's turn-state probe into the shared store (idempotent), so every box reports
     // working/waiting/needs-input + task without the repo shipping hooks. Best-effort.
     if let Err(e) = skein::probes::ensure_probe_all() {
@@ -525,6 +541,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
         .route("/api/repos/:id/archive", post(api_archive_repo))
+        // A machine-only repo's master copy moved backwards (SKEIN-1695): look at it again, or
+        // accept its new history for one branch.
+        .route("/api/repos/:id/check-master", post(api_check_master))
+        .route("/api/repos/:id/accept-history", post(api_accept_history))
         // A repo moved to another machine, and one moved here (SKEIN-1774): the two codes, and
         // the copy left behind brought back or deleted, through the functions the commands use.
         .route("/api/repos/:id/record-arrival", post(api_record_arrival))

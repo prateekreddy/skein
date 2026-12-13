@@ -300,7 +300,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
         env.set("HOME", dir.join("ambient"));
-        let credential = home.join("fleet-home/.claude/.credentials.json");
+        let credential = home.join("private/fleet-home/.claude/.credentials.json");
         fs::create_dir_all(credential.parent().unwrap()).unwrap();
         forget_refusal();
 

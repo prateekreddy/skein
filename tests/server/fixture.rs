@@ -314,7 +314,8 @@ pub(super) const API_TOKEN: &str =
 /// below and never touches the developer's real `~/.skein`.
 pub(super) fn token_home(tag: &str) -> Scratch {
     let dir = doorway_stopped(Scratch::temp(&format!("skein-it-{tag}")));
-    std::fs::write(dir.join("api-token"), API_TOKEN).unwrap();
+    std::fs::create_dir_all(dir.join("private")).unwrap();
+    std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
     dir
 }
 
