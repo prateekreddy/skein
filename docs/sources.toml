@@ -54,13 +54,11 @@ reaches = {}
 # descriptor is refuse it. Listed because the checker matches the spelling, and a spelling exempted
 # by hand is how the next real reach gets exempted with it.
 #
-# `fleet` spells `TcpStream::connect_timeout` in exactly one place (`cockpit_settled`): after the
-# move's publish it connects to the host side of the cockpit's mapping to learn whether anything
-# holds it, speaks no bytes, and drops the connection. Loopback only, and the answer decides only
-# whether to burn a second candidate port. It was justified here as "sbx has no unpublish, so a
-# mapping published on a wrong guess is permanent" — `sbx ports --help` takes `--unpublish`, so it
-# is recoverable. Asking first is still worth a Source row: it is a TCP connect out of `fleet`, and
-# what it decides is whether to make a host mapping, which is the privileged half.
+# `fleet` spelled `TcpStream::connect_timeout` in one place (`cockpit_settled`) until SKEIN-1811:
+# it connected to the host side of the cockpit's mapping to learn whether anything answered
+# through it. It judged a listing `sbx ports` gave, and in the fleet `sbx` cannot be run, so it
+# was never reached outside a test. It went with the read it depended on, and `fleet`'s count
+# here is the two embedded scripts the SKEIN-1201 paragraph below names.
 #
 # `place` was here for the in-sandbox agent, and left: the agent listens on a unix socket under
 # `.skein/private/` rather than on `0.0.0.0:8317` (ISO-4), so what `place` speaks to it is a
@@ -108,8 +106,8 @@ reaches = {}
 # leaving, not a reach being hidden: the one left is `call_reading_headers`, the client every
 # GitHub request goes through.
 #
-# **`fleet` is 3 from 1, and `tracking` is 2 from nothing, with no new reach among them**
-# (SKEIN-1201). The checker matched `Command::new("curl")` in Rust and nothing else, so curl run
+# **`fleet` was 3 from 1, and `tracking` is 2 from nothing, with no new reach among them**
+# (SKEIN-1201); `fleet` is 2 since SKEIN-1811 took `cockpit_settled`. The checker matched `Command::new("curl")` in Rust and nothing else, so curl run
 # from a `sh -c` string or from a script a unit embeds was invisible. `fleet` embeds the same
 # `box-session.sh` shim as `place` (`fleet/kit.rs`), and `bootstrap.sh` (`fleet/install.rs`),
 # which fetches rustup's installer over https when the sandbox has no Rust toolchain. `tracking`
@@ -125,7 +123,7 @@ reaches = {}
 # of the TLS stream it is wrapped in (`Open::tls`). The status, the forget notice and the pairing
 # all go through that one `open` (SKEIN-1741, SKEIN-1777); after pairing it trusts only the
 # certificate it pinned.
-reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 2, "warden/serve" = 2, warden_client = 3 }
+reaches = { doorway = 1, fleet = 2, github = 1, health = 2, machine = 2, place = 1, repos = 1, tracking = 2, "warden/serve" = 2, warden_client = 3 }
 
 [sbx]
 # The warden's two are the point of the whole component: `warden/doer` is where `sbx create` and
@@ -137,17 +135,16 @@ reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place =
 # with `Command::new` — it goes through `run_capture_for` and friends — so the checker had been
 # reporting `fleet` as reaching nothing while it spawned the fleet create and the resize's destroy.
 #
-# **`fleet` is down to one, and the count is how anyone can tell.** It went 5 → 2 when create and
-# destroy moved behind the warden (delivery step 3), then to 3 without anything being written,
-# because the pattern was widened to see past a line break (SKEIN-104). It is **1** now, and this
-# note claimed 3 until SKEIN-478 made the number checkable. What left: `sbx ports … --publish` is
-# no longer spawned by skein at all — `fleet::publish_cockpit_port` returns it as a recipe a person
-# runs, and where it is performed it is the warden's `publish` doer that runs it, on the host, after
-# the person types the operation id (`warden_client::Act::Publish`, SKEIN-1130) — and the interactive login
-# lost its host arm with the deployment flag (SKEIN-576), so `login_argv` spawns `bash` and `sbx`
-# is not in the sandbox to be run. What is left is the READ: `fleet::existing_forwards` runs
-# `sbx ports <sandbox>` to learn which host ports already forward to one, and answers `None` rather
-# than an empty list when it cannot run at all (§2.4's `unknown`).
+# **`fleet` came off this list with its last read** (SKEIN-1811). It went 5 → 2 when create and
+# destroy moved behind the warden (delivery step 3), then to 3 when the pattern was widened to see
+# past a line break (SKEIN-104), then to 1: `sbx ports … --publish` is no longer spawned by skein
+# at all — `fleet::publish_cockpit_port` returns it as a recipe a person runs, and where it is
+# performed it is the warden's `publish` doer that runs it, on the host, after the person types the
+# operation id (`warden_client::Act::Publish`, SKEIN-1130) — and the interactive login lost its host
+# arm with the deployment flag (SKEIN-576). The one left was a READ, `existing_forwards`, which ran
+# `sbx ports <sandbox>` to learn which host ports forward to the cockpit. `sbx` is not in the
+# sandbox, so it answered `None` on every call, and the check it fed was `unknown` every time; it
+# was deleted and the check says `unknown` without asking.
 #
 # `sbx` — the module — came off this list with its `Command::new("sbx")` arm (SKEIN-1201). It was
 # unreachable: `fleet_boxes` returned before it whenever `$SKEIN_LS_CMD` was unset, because in the
@@ -175,7 +172,7 @@ reaches = { doorway = 1, fleet = 3, github = 1, health = 2, machine = 2, place =
 # from the placement's own argv, which is the `nsenter` alone. A spawner that names the program
 # cannot be told the crossing changed shape — which is how a terminal ends up attached to the wrong
 # machine.
-reaches = { fleet = 1, health = 2, "warden/doer" = 1, "warden/sightings" = 1 }
+reaches = { health = 2, "warden/doer" = 1, "warden/sightings" = 1 }
 
 [ssh]
 # Not a Source: the road an `http` reach to another of the person's machines may take (SKEIN-1752,

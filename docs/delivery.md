@@ -151,6 +151,8 @@ at that point, and they were the two `ports` calls — `existing_forwards` reads
 `publish_forward` makes one — and the interactive login in `login_argv`. **It is two now**
 (SKEIN-576): the making went with host-driven skein, and what is left is the *read* and the login.
 `fleet` no longer contains a call that changes anything on the host.
+**It is none now**: the login lost its host arm (SKEIN-576), and the read, which could not run in
+the fleet, went too (SKEIN-1811).
 
 **This is an operational change and not only an internal one: a host with no warden running cannot
 create or resize a fleet.** Deliberately — an unreachable warden does not fall back to running `sbx`
