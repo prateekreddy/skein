@@ -1664,11 +1664,11 @@ cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 line = "pub fn accept_new_history("
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:359"]
+["src/repos/backwards.rs:361"]
 line = "fn a_rewritten_or_deleted_branch_is_kept_and_reported_and_a_fast_forward_still_moves() {"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
-["src/repos/backwards.rs:446"]
+["src/repos/backwards.rs:454"]
 line = "fn the_old_tip_comes_back_by_the_command_shown_or_the_new_history_is_accepted() {"
 cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 

@@ -63,7 +63,7 @@ Two options were put to the owner:
   fetch sees, or the new history accepted.
 - Running git in the master copy with its own hooks, including in a command skein shows the person.
 
-**Enforced at.** `src/repos/backwards.rs:359`: a rewritten branch and a deleted one are kept and
-recorded, and a fast-forward still moves. `src/repos/backwards.rs:446`: the command shown puts the
+**Enforced at.** `src/repos/backwards.rs:361`: a rewritten branch and a deleted one are kept and
+recorded, and a fast-forward still moves. `src/repos/backwards.rs:454`: the command shown puts the
 old tip back without running a hook the box planted, and accepting moves the mirror and clears the
 record. `tests/ui/next-repo.mjs` drives the notice, Check again and Accept against a real server.
