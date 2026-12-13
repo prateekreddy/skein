@@ -12,7 +12,13 @@
 //!
 //! - `import_refusal`'s room check removed: "a target out of room refuses, and nothing stops here".
 //! - its check for a repo already there removed: "a target that already holds the repo refuses …".
-//! - its Holds check removed, and the send route's: "a target that holds no repos refuses …".
+//! - its Holds check removed: "a target that holds no repos refuses …". The send route's own Holds
+//!   check, removed, leaves it green: the import it runs refuses the stream for the same reason, so
+//!   that early check only spares the bytes, and nothing here tells the two apart.
+//! - `stop_command` signalling the command's pid and not its group, or not killing it after the
+//!   grace: the bin's `cancel_stops_the_whole_command_and_kills_what_will_not_stop`.
+//! - `run_command` waiting for the error stream to close: the bin's
+//!   `a_move_ends_when_its_command_does`.
 //! - `follow_machine_move` not calling `confirm_arrival` (the code not carried back): "a move to a
 //!   paired machine lands …" fails on the source's record.
 //! - `Sending::cancel` answering `true` without changing the state, so the stream goes on: "Cancel

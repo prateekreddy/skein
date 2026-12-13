@@ -1118,8 +1118,21 @@ mod tests {
     #[test]
     fn cancel_stops_the_whole_command_and_kills_what_will_not_stop() {
         let id = "stopped-whole";
-        let child = spawned("trap '' TERM; sleep 60 & trap '' TERM; wait");
+        // It says when its traps are set and its child started, so the signal does not arrive
+        // before them and end it the ordinary way.
+        let ready = std::env::temp_dir().join(format!("skein-stop-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&ready);
+        let child = spawned(&format!(
+            "trap '' TERM; sleep 60 & touch '{}'; wait",
+            ready.display()
+        ));
         let pid = child.id();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < deadline, "the command never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_file(&ready);
         let mut on = FileMove::new(String::new(), String::new(), pid);
         on.stage = "pack";
         moves().insert(id.into(), on);
