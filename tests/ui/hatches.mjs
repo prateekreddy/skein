@@ -310,12 +310,9 @@ try {
   //    like check 3's home. The second is the hatch every suite that asserts on what the agent said
   //    already uses. The third is the refusal.
   //
-  //    **And the fourth arm is the reason, observed rather than named**: `/api/health` starts
-  //    `ai::model_choices`' background `claude --help` on a fresh server, which is the call that
-  //    panicked `onboarding.mjs`'s server. With the pin, the stub is what runs — it leaves
-  //    `<stub>.asked` behind — and the server's log carries no refusal. Without it (the line in
-  //    `startServer` deleted), the stub is never asked and the log carries `agent_command`'s
-  //    "$SKEIN_CLAUDE_BIN is unset in a test process", so this arm fails by name either way.
+  //    A fourth arm used to watch `/api/health` start `ai::model_choices`' background
+  //    `claude --help` reach the stub. That call went with the health report's `ai` check
+  //    (SKEIN-1735), so nothing on a fresh server calls the agent CLI now and the arm went too.
   {
     const saidNothing = await serverWith({});
     const own = path.join(fx.bin, "a-suites-own-agent");
@@ -335,16 +332,8 @@ try {
         whenTheSuiteAsksForNone: emptyRefused },
       { whenTheSuiteSaysNothing: true, whenTheSuiteNamesItsOwn: true, whenTheSuiteAsksForNone: "refused" },
     );
-    await ask(saidNothing.port, "/api/health");
-    const asked = `${stub}.asked`;
-    for (let i = 0; i < 50 && !fs.existsSync(asked) && !saidNothing.log().includes("is unset in a test process"); i++) {
-      await new Promise(r => setTimeout(r, 100));
-    }
-    t.check(
-      "the agent call a health report starts reaches the stub, and the server never refuses it",
-      { theStubWasAsked: fs.existsSync(asked), theServerRefusedTheRealOne: saidNothing.log().includes("is unset in a test process") },
-      { theStubWasAsked: true, theServerRefusedTheRealOne: false },
-    );
+    // Whether skein keeps a model-call path at all is SKEIN-1802; the guard above is what keeps
+    // a suite's server off a real agent CLI if one returns.
   }
 
   // 6. **A bare `tmux` the server runs reaches the fixture's socket and never the runner's**
