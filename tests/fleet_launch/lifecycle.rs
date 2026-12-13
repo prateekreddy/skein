@@ -6,7 +6,7 @@ use super::*;
 /// A home for the fleet sandbox, with an agent CLI in it where the real one lives.
 ///
 /// Two things this replaces, both of which made the launch test depend on the machine it ran on.
-/// `$HOME` was the developer's own — `sbx exec` here means "run it on this machine", so the box was
+/// `$HOME` was the developer's own — a crossing here runs on this machine, so the box was
 /// placed over a real home directory. And `command -v claude` inside the box was read as "the agent
 /// survived the launch" when what it actually asked was "is Claude Code installed here": the suite
 /// failed outright on a machine without it, and passed for the wrong reason on this one, where
@@ -93,10 +93,9 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         );
     }
     let root = scratch_named("box");
-    write_fake_sbx(&root.join("bin"));
     let remote = write_remote(&root);
     // Stand in for the SANDBOX's home, exactly as the sibling test below does and for the same
-    // reason: `sbx exec` here means "run it on this machine", so a box placed over the real `$HOME`
+    // reason: a crossing here runs on this machine, so a box placed over the real `$HOME`
     // is a box driving the developer's own home directory — and this one writes a credential file
     // into `~/.claude` (below) and reads `$HOME` into three `PlaceRecord`s.
     let sandbox_home = sandbox_home_with_agent(&root);
@@ -107,26 +106,18 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // scratch directory is the worst of these to debug: everything after it in the binary reads
     // the developer's home as gone.
     //
-    // **The fixture's `~/.local/bin` is deliberately NOT on this PATH** — only the fake `sbx` is.
-    // It used to be, and that made the `command -v claude` assertion below satisfiable two ways:
+    // **The fixture's `~/.local/bin` is deliberately NOT on `$PATH`**, which is left as the caller's.
+    // It used to be put there, and that made the `command -v claude` assertion below satisfiable two ways:
     // by the box resolving its own home, or by the spawner's PATH riding through `nsenter` into the
     // box. The second is not the property, and while it was available the assertion could not tell
     // a crossing that lands on the box's PATH from one that lands on the caller's (SKEIN-832).
     // With it gone there is exactly one path by which `claude` can answer from the fixture: the
     // PATH `Place::wrap` builds from the box's OWN home.
     let mut pins = env_pins();
-    pins.set(
-        "PATH",
-        format!(
-            "{}:{}",
-            root.join("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        ),
-    )
-    .set("HOME", &sandbox_home)
-    .set("SKEIN_HOME", root.join("skein"))
-    // /boxes needs root to create; the seam exists so this path is testable at all.
-    .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+    pins.set("HOME", &sandbox_home)
+        .set("SKEIN_HOME", root.join("skein"))
+        // /boxes needs root to create; the seam exists so this path is testable at all.
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
     // **Named, because every address below is checked against it.** `Place` refuses an address for
     // a sandbox that is not the one this process is standing in — there is no `sbx` hop left to
     // reach another with (SKEIN-576) — and "the one it is standing in" is the configured fleet. A
@@ -587,10 +578,13 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // The entire safety property of resize_fleet is its ordering: everything comes out first, and a
     // single failure leaves the sandbox standing with every box still in it. A partial snapshot is
     // not a partial resize, it is lost work — and the box that loses it is precisely the one whose
-    // state could not be read. Asserted against the marker the fake sbx writes, not against the
-    // error message, because the failure being guarded is "it destroyed things anyway".
-    let rm_marker = root.join("sbx-rm-happened");
-    pins.set("SBX_RM_MARKER", &rm_marker);
+    // state could not be read. Asserted against what the warden was asked, not against the error
+    // message, because the failure being guarded is "it destroyed things anyway" — and the warden
+    // is the only thing that can destroy a sandbox (`fleet::resize_fleet` asks it for
+    // `Act::Destroy`). This one answers every request "ran", so a destroy that is asked for is a
+    // destroy that happened, and it writes the request line down before answering.
+    let asked_warden = root.join("warden-asked.log");
+    pins.set("SKEIN_WARDEN", recording_warden(asked_warden.clone()));
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..load_config()
@@ -598,8 +592,8 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     .unwrap();
     // This box belongs to no registered repo, so its work has nowhere to be saved.
     //
-    // `drop_docker` so the refusal under test is the one this asserts: the fake sbx has no Docker to
-    // ask, and skein reads silence from Docker as a reason to stop — correctly, but that would make
+    // `drop_docker` so the refusal under test is the one this asserts: the machine running this need
+    // have no Docker to ask, and skein reads silence from Docker as a reason to stop — correctly, but that would make
     // this test pass for the wrong reason and stop covering the ordering it exists for.
     let err = resize_fleet("8g", "4", "", true).expect_err("resize must refuse");
     // **Which refusal answered, and the other one this recognises** (SKEIN-433). `resize_fleet`
@@ -620,9 +614,10 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         )],
         "the resize ordering assertions",
     );
+    let asked = fs::read_to_string(&asked_warden).unwrap_or_default();
     assert!(
-        !rm_marker.exists(),
-        "the sandbox was destroyed despite a box whose work could not be saved"
+        !asked.contains("/v1/destroy"),
+        "the sandbox was destroyed despite a box whose work could not be saved:\n{asked}"
     );
     // The fleet's name is left set from here on. This used to blank it — harmless while an address
     // for another sandbox merely grew an `sbx exec` prefix — and blanking it now names a DIFFERENT
@@ -677,4 +672,37 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
             ])
             .status();
     }
+}
+
+/// A warden on loopback that agrees to everything and writes each request line to `log` first.
+///
+/// Returned as the `$SKEIN_WARDEN` value that reaches it. It agrees so that a request it is sent is
+/// an act that happened: an assertion that nothing was destroyed has to be one a destroy could have
+/// broken.
+fn recording_warden(log: PathBuf) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the warden");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut raw = [0u8; 8192];
+            let read = stream.read(&mut raw).unwrap_or(0);
+            let request = String::from_utf8_lossy(&raw[..read]).to_string();
+            let first = request.lines().next().unwrap_or_default().to_string();
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .map(|mut f| writeln!(f, "{first}"));
+            let body = r#"{"state":"ran","ok":true,"said":"done"}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    format!("127.0.0.1:{port}")
 }
