@@ -98,7 +98,6 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         );
     }
     let root = scratch_named("cover");
-    write_fake_sbx(&root.join("bin"));
     let remote = write_remote(&root);
     let sandbox_home = sandbox_home_with_agent(&root);
 
@@ -110,19 +109,11 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
 
     let mut pins = env_pins();
     pins.set("SKEIN_WARDEN", "127.0.0.1:1");
-    pins.set(
-        "PATH",
-        format!(
-            "{}:{}",
-            root.join("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        ),
-    )
-    .set("SKEIN_HOME", root.join("skein"))
-    .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-    .set("SKEIN_RUNTIME_PACKAGES", "")
-    .set("HOME", &sandbox_home)
-    .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));
+    pins.set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_RUNTIME_PACKAGES", "")
+        .set("HOME", &sandbox_home)
+        .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"));
 
     let store = root.join("store");
     fs::create_dir_all(&store).unwrap();
@@ -231,14 +222,6 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
     anchor_gone(anchor);
     let attach = Command::new(env!("CARGO_BIN_EXE_skein"))
         .args(["attach", adrift])
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                root.join("bin").display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        )
         .env("SKEIN_HOME", root.join("skein"))
         .env("SKEIN_FLEET_ROOT", root.join("boxes"))
         .env("SKEIN_RUNTIME_PACKAGES", "")
