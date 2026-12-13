@@ -86,7 +86,7 @@ pub const CONTAINER_CGROUP: &str = "/skein/containers";
 /// Beside `.skein` in the fleet root rather than under `/var/lib`, for two reasons. It is plainly
 /// skein's doing, next to the other thing skein put there; and the leading dot keeps it out of
 /// `/boxes/*/`, which is how every box is enumerated — a `docker` directory there would read as a
-/// box with no repo, which is a thing `resize_fleet` aborts on.
+/// box, and a box with no repo is one nothing can say where its work came from.
 pub fn docker_data_root() -> String {
     format!("{}/.docker", fleet_root())
 }

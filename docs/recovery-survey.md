@@ -319,10 +319,10 @@ the **X** column. Four shapes of it are in this tree:
 * **A narrowed return.** `fleet::fleet_exists` is `(sandbox == fleet_sandbox()).then_some(true)`,
   which has only `Some(true)` and `None` to give (SKEIN-627, SKEIN-637). `fleet_lifecycle_refusal`
   has one exit and it is `Some`; `create_line` has one and it is `Ok`.
-* **A caller that always gates first.** `resize_fleet_inner`'s whole body is production-dead: both
-  callers of `resize_fleet` — `cmd_resize` and `api_fleet_resize` — consult
-  `fleet_lifecycle_refusal` and return before reaching it, and `tests/resize_rules.rs` asserts the
-  first of those no longer mentions `resize_fleet` at all.
+* **A caller that always gates first.** `resize_fleet_inner`'s whole body was production-dead: both
+  callers of `resize_fleet` — `cmd_resize` and `api_fleet_resize` — consulted
+  `fleet_lifecycle_refusal` and returned before reaching it. SKEIN-1811 deleted the body, and both
+  callers now refuse and do nothing else; `tests/resize_rules.rs` runs `skein resize` for real.
 * **A cite inside `#[cfg(test)]`**, which is a fixture string rather than a message.
 
 **The same question separates the dead from the live, which is why it is the right one rather than
@@ -415,13 +415,15 @@ one of them now says which line of this table it belongs to.
 | the six `no fleet sandbox configured` guards in `src/fleet.rs` | gone before this pass | SKEIN-756 |
 | `save_boxes`'s copy of the same | gone before this pass | SKEIN-756 |
 | `ensure_fleet`'s `!= Some(true)` refusal | `src/fleet/create.rs:823` | kept — a guard with a residual path, and the module's own tests assert on it |
-| the five inside `resize_fleet_inner` | `src/fleet/resize.rs:566` | kept — still production-dead, and SKEIN-575's to remove |
+| the five inside `resize_fleet_inner` | **deleted** | SKEIN-1811, with the body: no caller ever reached it past `fleet_lifecycle_refusal` |
 | `substrate_strays`'s two refusals | `src/fleet/disk.rs:370` onwards | kept — `expect_err` assertions are about exactly these strings |
 
 **Two deletions out of the twelve `N` rows is the honest yield, and the other ten are the more
 interesting half.** Four were already gone, which is what a three-day-old survey looks like, and six
 are **kept**. Across all seventeen `X` rows it is 2 deleted, 4 already gone, 11 kept, and the split
-is derived from the rows rather than counted here:
+is derived from the rows rather than counted here. Five of the eleven kept are the resize's, and
+SKEIN-1811 deleted their code afterwards; the rows still read KEPT, because that is what this pass
+decided, and their `where` cells say **deleted**:
 
 ```sh
 python3 - <<'EOF'
@@ -778,19 +780,17 @@ The largest module, and the one where the two halves are furthest apart: it hold
 recovery messages in the tree and the most-duplicated dead end.
 
 **A correction, because the item that prompted this survey cites it.** SKEIN-679 records
-`src/fleet/resize.rs:187` as telling a person "`skein resize 8g` is safe to re-run — creating the sandbox
-is idempotent, so it retries only the step that failed". **That sentence is gone.**
-`src/fleet/resize.rs:187` is a line inside `save_boxes`, and the only surviving occurrence of the sentence
-is a test doc comment at `src/fleet/resize.rs:1273` explaining why it was deleted — with
-`the_resize_stops_at_the_destroy_and_promises_nothing_beyond_it` (`src/fleet/resize.rs:1281`) asserting it
-stays deleted. The repository now enforces its absence.
+`src/fleet/resize.rs` as telling a person "`skein resize 8g` is safe to re-run — creating the sandbox
+is idempotent, so it retries only the step that failed". **That sentence is gone**, and so, since
+SKEIN-1811, is the function it was written in. The test that asserted its absence,
+`the_resize_stops_at_the_destroy_and_promises_nothing_beyond_it`, went with that function, because
+there is no resize left for the sentence to come back into.
 
-**A second finding worth its own line: a well-written family of refusals is currently unreachable.**
-`resize_fleet` has one caller (`src/bin/skein-server/fleet.rs:393`), gated at `src/bin/skein-server/fleet.rs:390` by
-`fleet_lifecycle_refusal`, which since SKEIN-576 always returns `Some` (`src/fleet/create.rs:126`). So
-every refusal inside `resize_fleet_inner` is dead to a person today. Two of them name no next step,
-and would ship as dead ends the moment that gate changes. They are kept below rather than
-dropped, and every one of their `reach` cells names the gate. The word **gated** used to sit in
+**A second finding worth its own line: a well-written family of refusals was unreachable, and is now
+deleted.** `resize_fleet` had one caller in the server, gated by `fleet_lifecycle_refusal`, which
+since SKEIN-576 always returns `Some` (`src/fleet/create.rs:126`). So every refusal inside
+`resize_fleet_inner` was dead to a person. SKEIN-1811 deleted the body and every refusal in it. The
+rows below are kept as the record of what was there, with each `where` cell reading **deleted**. The word **gated** used to sit in
 their `where` column instead, which is exactly what blinded the misanchor gate to those rows
 (SKEIN-876): unbackticked words in a site cell and `claimed` cannot tell the column from prose.
 
@@ -832,12 +832,12 @@ their `where` column instead, which is exactly what blinded the misanchor gate t
 | `src/fleet/fleetlogin.rs:280`, `src/fleet/fleetlogin.rs:294`, `src/fleet/fleetlogin.rs:366`, `src/fleet/fleetlogin.rs:386` | could not read the {rel} login out of {sandbox} ({why}) — the host's kept copy is left exactly as it was · … left alone. · could not save the {rel} login out of {sandbox} — the copy that was already there is untouched · could not restore the {rel} login into {sandbox}: {e} | **R** — all four: an in-sandbox exec, read or write failing during a login heal | login sync | partly — all four say what was *not* damaged, which is the right instinct; none says what to do | yes — `login_fingerprint` / `login_written_ms` | N |
 | `src/fleet/start.rs:1442` | skein: could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever copy is already there | **R** — `install_launcher`'s write into the sandbox failing | box start | n | yes | N |
 | `src/fleet/start.rs:1402`, `src/fleet/start.rs:1478` | {name} has a session nothing can enter — {why} — so it is being ended and {name} started again · {name} had no live session, so it was restarted (its work is untouched) | **R** — the sandbox's tmux server cycling under a running session — the code names it "the common cause" | box reattach | y — **these narrate a recovery that already happened.** The pattern the rest of the module should copy | already recovered | C |
-| `src/fleet/resize.rs:501` | box {name} belongs to no registered repo, so nothing could say where its work came from or put it back — resize aborted with the sandbox untouched | **X** — inside `resize_fleet_inner`, whose body is production-dead: BOTH callers of `resize_fleet` gate on `fleet_lifecycle_refusal` and return first — `src/bin/skein.rs:1904` (`cmd_resize`, whose `?` always fires) and `src/bin/skein-server/fleet.rs:390` (`api_fleet_resize`, whose `if let Some(why) … return` always fires). `tests/resize_rules.rs:241` asserts `cmd_resize` no longer contains `resize_fleet(` at all. **Dequeued by SKEIN-777 — code KEPT**: re-verified 2026-09-11, the body is still production-dead. Deleting it is SKEIN-575's, not this item's | not reachable today | **n** — names no verb; `skein add` is never mentioned | yes — the box gaining a repo | N |
-| `src/fleet/resize.rs:507` | box {name} has no recorded branch to come back on — resize aborted with the sandbox untouched | **X** — same dead body. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575). **Removed by SKEIN-1649**: the archive carries the box's checkout, so no branch is needed to bring it back, and with no branch read out of a box's name the refusal would have stopped every box still on its base branch | not reachable today | **n** | yes — a branch being recorded | N |
-| `src/fleet/resize.rs:720` | could not tell whether {sandbox} was destroyed: {detail} — every box's work is copied out to its own state directory as {run}.tar, and those copies are the only thing that survives the sandbox either way | **X** — same dead body. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575) | not reachable today | partly, deliberately — the comment at `src/fleet/resize.rs:715` argues "a destroy that may have happened is the one answer no command can be offered for" | yes — `fleet_exists` answering definitively; the uncertainty is exactly a re-askable question | N |
-| `src/fleet/resize.rs:498` | {root} holds N checkout(s) that {dir} has no placement record for, so nothing could carry {them} out: {names} | **R** — **not** dead, and this is why reachability is per call site rather than per function: `census_placed_boxes` has two other live callers, `destroy_costs` (row 146's always-run path) and `save_boxes`. Trigger: an untracked checkout under the fleet root, then `skein save` | gated on the resize path, but `census_placed_boxes` also runs under `destroy_costs` and `save_boxes`, where a person does see it | **n** | yes — a placement record appearing for each named checkout | N |
-| `src/fleet/resize.rs:622` | could not check what Docker is holding ({why}), and a resize destroys /var/lib/docker — resize aborted with the sandbox untouched. | **X** — same dead body as row 174. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575) | not reachable today | y — "Restart the daemon and try again, or pass --drop-docker to resize anyway and lose whatever is in there." | yes — dockerd answering | W |
-| `src/fleet/resize.rs:203` (`docker_refusal`) | a resize destroys /var/lib/docker, and it is holding N thing(s) nothing can put back … | **X** — `docker_refusal`'s only production call site is inside that dead body; its other two are in `mod tests`. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575) | not reachable today | y — a full `docker save` line and a `docker run … tar` line, plus "--drop-docker" | yes — `docker_state_at_risk` emptying | W |
+| `resize_fleet_inner`, **deleted** | box {name} belongs to no registered repo, so nothing could say where its work came from or put it back — resize aborted with the sandbox untouched | **X** — inside `resize_fleet_inner`, whose body was production-dead: BOTH callers of `resize_fleet` gated on `fleet_lifecycle_refusal` and returned first. **Dequeued by SKEIN-777 — code KEPT** then; **deleted by SKEIN-1811** with the body | not reachable today | **n** — names no verb; `skein add` is never mentioned | yes — the box gaining a repo | N |
+| `resize_fleet_inner`, **deleted** | box {name} has no recorded branch to come back on — resize aborted with the sandbox untouched | **X** — same dead body. **Dequeued by SKEIN-777 — code KEPT**; same re-verification, same owner (SKEIN-575). **Removed by SKEIN-1649**: the archive carries the box's checkout, so no branch is needed to bring it back, and with no branch read out of a box's name the refusal would have stopped every box still on its base branch | not reachable today | **n** | yes — a branch being recorded | N |
+| `resize_fleet_inner`, **deleted** | could not tell whether {sandbox} was destroyed: {detail} — every box's work is copied out to its own state directory as {run}.tar, and those copies are the only thing that survives the sandbox either way | **X** — same dead body. **Dequeued by SKEIN-777 — code KEPT** then; **deleted by SKEIN-1811** | not reachable today | partly, deliberately — the comment beside it argued "a destroy that may have happened is the one answer no command can be offered for" | yes — `fleet_exists` answering definitively; the uncertainty is exactly a re-askable question | N |
+| `src/fleet/resize.rs:498` | {root} holds N checkout(s) that {dir} has no placement record for, so nothing could carry {them} out: {names} | **R** — **not** dead, and this is why reachability is per call site rather than per function: `census_placed_boxes` had two other live callers besides the dead resize, `destroy_costs` (row 146's always-run path) and `save_boxes`, and since SKEIN-1811 deleted the resize they are its only callers. Trigger: an untracked checkout under the fleet root, then `skein save` | `census_placed_boxes` runs under `destroy_costs` and `save_boxes`, where a person does see it | **n** | yes — a placement record appearing for each named checkout | N |
+| `resize_fleet_inner`, **deleted** | could not check what Docker is holding ({why}), and a resize destroys /var/lib/docker — resize aborted with the sandbox untouched. | **X** — same dead body as row 174. **Dequeued by SKEIN-777 — code KEPT** then; **deleted by SKEIN-1811** | not reachable today | y — "Restart the daemon and try again, or pass --drop-docker to resize anyway and lose whatever is in there." | yes — dockerd answering | W |
+| `docker_refusal`, **deleted** | a resize destroys /var/lib/docker, and it is holding N thing(s) nothing can put back … | **X** — `docker_refusal`'s only production call site was inside that dead body; its other two were in `mod tests`. **Dequeued by SKEIN-777 — code KEPT** then; **deleted by SKEIN-1811**, with `docker_state_at_risk` and `skein resize --drop-docker`, the flag that answered it | not reachable today | y — a full `docker save` line and a `docker run … tar` line, plus "--drop-docker" | yes — the Docker probe emptying | W |
 | `src/fleet/disk.rs:374`, `src/fleet/disk.rs:382` | skein could not work out which directories under {dir} are its own … · skein can see no boxes at all … | **X** — confirmed against the survey's own note: `substrate_strays`'s one production reader is `src/health/disk.rs:270`, which does `strays().ok()` and drops the `Err` string. Every other caller is in `mod tests`. **Dequeued by SKEIN-777 — code KEPT**: both `Err`s are the subject of `expect_err` assertions in the module's own tests, so deleting them would delete what a test is about. The row was never on the queue anyway — it carries no verdict | **nobody** — `src/health/disk.rs:188` states outright that "an `Err` from `strays` is silence, not a sentence" | n/a | n/a | — |
 
 ## 10. The rest of `src/`
@@ -1006,9 +1006,9 @@ change that added the row. Every one was **N** before it.
 
 ## Two things this survey changed about the premise
 
-1. **SKEIN-679's citation is stale.** `src/fleet/resize.rs:187` does not carry the "safe to re-run"
-   sentence; it was deleted, and `src/fleet/resize.rs:1281` now asserts it stays deleted. Anything
-   planning work from that citation should re-read it first.
+1. **SKEIN-679's citation is stale.** `src/fleet/resize.rs` does not carry the "safe to re-run"
+   sentence; it was deleted, and the function it was in went with SKEIN-1811. Anything planning
+   work from that citation should re-read it first.
 2. **A path with no next step is not always a path with no next step *available*.** Two of the
    worst rows — `src/bin/skein-server/terminal.rs:583`, `src/fleet/start.rs:1305` —
    sit beside machinery that already performs the recovery. The defect in those is not that skein
