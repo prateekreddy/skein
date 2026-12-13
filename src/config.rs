@@ -104,8 +104,10 @@ pub struct Config {
     // No `default_agent`, `ai_enrichment`, `review_summaries`, `review_model`, `git_name` or
     // `git_email` (SKEIN-1735): settings the owner dropped with the old page. A box runs Claude, the
     // one runtime, unless one was picked for it; nothing in skein enriches the board or reads pull
-    // requests with the model; each GitHub identity carries its own committer. A config.json that
-    // still carries them loads and drops them on its next write, for `ssh_key`'s reason below.
+    // requests with the model; each GitHub identity carries its own committer, and the server's
+    // start moves a fleet's old `git_name`/`git_email` onto the identities with none
+    // (`gitgate::migrate_committer`). A config.json that still carries any of them loads and drops
+    // them on its next write, for `ssh_key`'s reason below.
     // No `confirm_destroy` (SKEIN-1596). It let the cockpit skip Destroy's question, and a destroy
     // now takes the box's name typed, which nothing can skip. A config.json that still carries it
     // loads, for `ssh_key`'s reason below.
