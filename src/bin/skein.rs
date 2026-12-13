@@ -1720,7 +1720,7 @@ fn bring_up(name: &str, opts: &[String], bring: Bring) -> Result<String, String>
     let (repo, branch) = skein::sandbox::start_target(name, flag(opts, "--branch").as_deref())?;
     let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
     if !skein::runtime::valid_runtime(&agent) {
-        return Err(format!("unsupported runtime {agent:?}"));
+        return Err(skein::runtime::runtime_refusal(&agent));
     }
     eprintln!("{DIM}skein:{RESET} starting {name} in the shared sandbox…");
     // The box's own persistent shell, not its agent. `skein attach` starts the runtime — with the
@@ -1923,7 +1923,7 @@ fn cmd_resize(memory: &str, cpus: &str, disk: &str, drop_docker: bool) -> Result
 fn cmd_login(runtime: Option<&str>) -> Result<(), String> {
     let runtime = runtime.unwrap_or("claude");
     if !skein::runtime::valid_runtime(runtime) {
-        return Err(format!("unsupported runtime {runtime:?}"));
+        return Err(skein::runtime::runtime_refusal(runtime));
     }
     if runtime == "claude" {
         eprintln!("{DIM}skein:{RESET} type {CYAN}/login{RESET} once it starts, then {CYAN}/exit{RESET} — `setup-token` returns a token to export and leaves no credential to seed boxes with");
@@ -1943,14 +1943,7 @@ fn cmd_attach(name: &str, opts: &[String]) -> Result<(), String> {
     // Reconnect to the box's existing agent session (same command the web cockpit uses).
     let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
     if !skein::runtime::valid_runtime(&agent) {
-        let available = skein::runtime::supported_runtimes()
-            .iter()
-            .map(|runtime| runtime.id)
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "unsupported runtime {agent:?}; available: {available}"
-        ));
+        return Err(skein::runtime::runtime_refusal(&agent));
     }
     // A fleet box loses its tmux server whenever its sandbox cycles; the tree, the private HOME and
     // the cgroup survive. Restart the session before addressing its namespace, or the first thing

@@ -400,9 +400,10 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   childEnv.SKEIN_CLAUDE_BIN = fixtureAgentStub(base);
   // **And the runner's tmux goes** (SKEIN-1091). A suite run from a tmux pane — which is every run
   // in a skein box — carries `$TMUX`, and tmux obeys it over its default socket, so a bare `tmux`
-  // the server runs (`fleet::detached_alive`'s `tmux has-session -t skein-update`, asked by
-  // `update::settle` on every `/api/update`) was a question put to the runner's own tmux server,
-  // and `update::cancel`'s `kill-session` would have been an order to it. `$TMUX_PANE` goes with it
+  // the server ran (`fleet::detached_alive`'s `tmux has-session -t skein-update`, asked by
+  // `update::settle` on every `/api/update`, before SKEIN-952 gave it `-S`) was a question put to
+  // the runner's own tmux server, and `update::cancel`'s `kill-session` would have been an order to
+  // it. `$TMUX_PANE` goes with it
   // because it names a pane there. `$TMUX_TMPDIR` is pinned at the fixture so the default socket a
   // bare `tmux` falls back to is one only this suite's server can have made. Before the spread, as
   // the lines above are: `updatestall.mjs` names a tmux directory of its own and has to win.

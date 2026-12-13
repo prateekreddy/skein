@@ -122,7 +122,7 @@ pub fn set_repo_kinds(id: &str, kinds: Option<&[String]>) -> Result<Repo, String
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+            .ok_or_else(|| no_such_repo(id))?;
         repo.kinds = kinds;
         Ok(repo.clone())
     })

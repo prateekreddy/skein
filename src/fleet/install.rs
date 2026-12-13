@@ -244,21 +244,30 @@ pub fn stop_detached(sandbox: &str, session: &str) -> Result<(), String> {
     if !crate::util::valid_name(session) {
         return Err(format!("invalid session name {session:?}"));
     }
+    own_sandbox(sandbox)
+        .exec(
+            &stop_command_at(&detached_tmux_sock(), session),
+            Duration::from_secs(30),
+        )
+        .map(|_| ())
+}
+
+/// What [`stop_detached`] runs, against the detached runs' socket `sock` — named with `-S` on both
+/// calls, never left to `$TMUX` (see [`detached_tmux_sock`]).
+pub(super) fn stop_command_at(sock: &str, session: &str) -> String {
+    let sock = sh_quote(sock);
     let exact = sh_quote(&format!("={session}"));
     let pane = sh_quote(&format!("={session}:"));
     // `display-message` rather than `list-panes`: it answers for exactly one target and fails,
     // rather than listing nothing, when the target is not there. A pid that is not a number is not
     // signalled, because `kill -- -` of an empty string would be a different command.
-    let script = format!(
-        "pid=$(tmux display-message -p -t {pane} '#{{pane_pid}}' 2>/dev/null) || exit 0\n\
+    format!(
+        "pid=$(tmux -S {sock} display-message -p -t {pane} '#{{pane_pid}}' 2>/dev/null) || exit 0\n\
          case \"$pid\" in '' | *[!0-9]*) exit 0 ;; esac\n\
          kill -TERM -- \"-$pid\" 2>/dev/null\n\
-         tmux kill-session -t {exact} 2>/dev/null\n\
+         tmux -S {sock} kill-session -t {exact} 2>/dev/null\n\
          exit 0\n"
-    );
-    own_sandbox(sandbox)
-        .exec(&script, Duration::from_secs(30))
-        .map(|_| ())
+    )
 }
 
 /// ALL of `bootstrap.sh`, for [`crate::update`] (SKEIN-1031; `update::run_script` says why), with
