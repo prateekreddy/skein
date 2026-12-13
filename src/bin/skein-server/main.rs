@@ -199,6 +199,22 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         eprintln!("skein-server: {e}");
         std::process::exit(1);
     }
+    // **Every credential into `private/`** (SKEIN-1152), before anything reads or writes one: the
+    // writers refuse any other place, and nothing reads the old one. A no-op after the first start.
+    match skein::volume::private::move_into_private() {
+        Ok(said) => {
+            for line in said {
+                eprintln!("skein: {line}");
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "skein-server: could not move skein's credentials into private/ ({e}); nothing \
+                 reads them where they are, so fix that and start again"
+            );
+            std::process::exit(1);
+        }
+    }
     // Install skein's turn-state probe into the shared store (idempotent), so every box reports
     // working/waiting/needs-input + task without the repo shipping hooks. Best-effort.
     if let Err(e) = skein::probes::ensure_probe_all() {
@@ -320,6 +336,13 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             {
                 for what in done {
                     eprintln!("skein: {what}");
+                }
+            }
+            // On the same tick: a sealed file of a move that arrived, or was called off, from a
+            // command run beside this server or a repo removed since (SKEIN-1806).
+            if let Ok(gone) = tokio::task::spawn_blocking(skein::volume::sweep_moves).await {
+                for name in gone {
+                    eprintln!("skein: removed {name} from the moves folder: its move is over");
                 }
             }
             // On the same tick: a folder uploaded for a repo that was never added is removed a
@@ -506,6 +529,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
         .route("/api/repos/:id/archive", post(api_archive_repo))
+        // A machine-only repo's master copy moved backwards (SKEIN-1695): look at it again, or
+        // accept its new history for one branch.
+        .route("/api/repos/:id/check-master", post(api_check_master))
+        .route("/api/repos/:id/accept-history", post(api_accept_history))
         // A repo moved to another machine, and one moved here (SKEIN-1774): the two codes, and
         // the copy left behind brought back or deleted, through the functions the commands use.
         .route("/api/repos/:id/record-arrival", post(api_record_arrival))
@@ -517,6 +544,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // progress and Cancel, the sealed file to download, and its import on the other machine.
         .route("/api/repos/:id/move-plan", get(api_move_plan))
         .route("/api/repos/:id/move-to-file", post(api_move_to_file))
+        .route("/api/repos/:id/move-to-machine", post(api_move_to_machine))
         .route("/api/repos/:id/move-progress", get(api_move_progress))
         .route("/api/repos/:id/move-cancel", post(api_move_cancel))
         .route("/api/repos/:id/move-file", get(api_move_file))

@@ -120,7 +120,8 @@ function makeFixture(root) {
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(path.join(root, "fleet"), { recursive: true });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // The stand-in for sbx. The terminal route asks the fleet for the box's directory on its way
   // past, and without a stub that question reaches whatever `sbx` this machine happens to have.

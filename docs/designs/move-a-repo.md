@@ -68,6 +68,17 @@ since, or Settings → Work tracking, and choosing a connection clears it.
 **By file.** The source writes a sealed file and says where. On the target: Settings, **Import a
 repo from a file**, choose it, type the passphrase. The same steps follow.
 
+**How long the sealed file is kept** (SKEIN-1806; the design was silent, so this is the simplest
+rule that never strands the person). A file in skein's moves folder is kept exactly while the move
+that names it is under way: neither arrived nor called off. Once the machine it left records the
+arrival, the copy there is checked, and the file would only be a second copy of conversations and
+`.env` files, so it is removed; once the move is called off (Unarchive, or Cancel), it is the file of
+a move that did not happen, and it is removed. Nothing is removed by age: a file not yet imported is
+the only way the repo reaches the other machine. A file written anywhere else, by `skein send-repo`
+on the command line, is never touched. As built: `volume::sweep_moves`, run when an arrival is
+recorded, when a repo is unarchived, and on the server's five-minute tick, which also catches a
+move recorded by a command run beside the server.
+
 ## Mechanism
 
 ### 1. Check, before anything stops
@@ -81,9 +92,9 @@ source it lists the repo's boxes, which are running, which are mid-turn, the hea
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:549`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:556`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:584`).
+(`src/repos/list.rs:591`).
 
 A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
@@ -140,10 +151,10 @@ where things land:
 - the repo's row is written **last**, and written archived, so nothing of it can start while it is
   half there;
 - the store's absolute path in that row is rewritten, since the Macs can have different home
-  paths. The local volume move rewrites it this way (`src/volume.rs:727`); the whole-skein receive
+  paths. The local volume move rewrites it this way (`src/volume.rs:756`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
-  chosen as adding a repo chooses one (`src/gitgate/identities.rs:720`), asked only when two
+  chosen as adding a repo chooses one (`src/gitgate/identities.rs:730`), asked only when two
   reach it, and the connection is matched by gateway.
 
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key
@@ -255,7 +266,7 @@ files every current repo already has.
    copy here**. Built on the command line (SKEIN-1749) and on the repo page (SKEIN-1774); asking
    the target waits for the link.
 6. The dialog (screen 13), the preflight, the progress, and the file route with its seal. Built
-   by file (SKEIN-1750); to a paired machine as far as the check. The repo page's **Move to
+   by file (SKEIN-1750) and to a paired machine (SKEIN-1805). The repo page's **Move to
    another machine** opens it: the paired machines (`GET /api/machine/peers`), one with Holds repos
    and boxes off, unheard, or on another protocol greyed with why; What goes, sized by
    `volume::move_plan` (`GET /api/repos/<id>/move-plan`), the caches unticked; what never travels;
@@ -269,8 +280,22 @@ files every current repo already has.
    wrote and unarchives the repo (`POST …/move-cancel`). The other machine imports it from
    Settings, Import a repo (`POST /api/repo-imports`, then `POST /api/repo-imports/<ticket>` with
    the passphrase), which is `skein receive-repo <file>`; a wrong passphrase keeps the file for
-   another try. To a paired machine, picking one says that sending a repo straight to it is not
-   built and offers the file instead. What it waits on: a pinned machine route that takes a repo,
-   sent through `machine::call` as a job's files are (SKEIN-1743), the arrival code carried back,
-   and the check against the target (room, the same repo there) asked over the same port.
+   another try. To a paired machine it is built too (SKEIN-1805): **Move to mac-studio**
+   (`POST …/move-to-machine`) first asks the target over the machine port whether it would take
+   the repo (`/machine/repos/room`: its Holds switch, the repo or a box of it already there, and
+   free room under its home and its fleet root, `volume::import_refusal`), and its refusal is said
+   in the dialog with nothing stopped. Then `skein send-repo <id> <bundle> --for-machine
+   mac-studio` stops and packs it into a hidden plain bundle in the moves folder, the server streams
+   it through `machine::call` (`/machine/repos/send`), the target writes it to disk as it arrives
+   and imports it once whole as `skein receive-repo` does, and answers the import's code; the source
+   records the arrival with it and carries the answer back (`/machine/repos/start`), which starts
+   the repo there. The bundle is removed however the stream ends. Its progress ticks step 2 while it
+   packs and sends (bytes sent of the bundle's size), 3 while the target checks, 4 while it starts.
+   **Cancel** works until the last chunk has gone (one atomic decides between the two): the stream
+   is cut short, which the target discards, and the repo runs here again. A stream that fails before
+   it is whole leaves Cancel to bring it back; a dropped link does not resume yet, it is sent again
+   from a new pack. A repo with no boxes places nothing under the fleet root, so its import no longer
+   asks the two machines to share one. Cancel during a pack signals the command's whole process
+   group, kills it after three seconds, and ends the move when the command ends rather than when
+   the last process holding its output lets go.
 7. Identity and tracker on arrival, asked on the repo's page. Built (SKEIN-1751).

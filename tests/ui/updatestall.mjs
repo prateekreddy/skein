@@ -8,8 +8,8 @@
 // "Updating…" afterwards and say what to do next. Every one of those is a fetch, a timer and a
 // DOM node, which is what this tier exists to see.
 //
-// The run is real enough to be stopped: a tmux session called `skein-update` on a socket of this
-// fixture's own (`TMUX_TMPDIR`), holding a process in the place a hung `git fetch` would be, and
+// The run is real enough to be stopped: a tmux session called `skein-update` on the detached runs'
+// socket under this fixture's fleet root, holding a process in the place a hung `git fetch` would be, and
 // beside it a session whose name merely begins the same, which Cancel must not touch.
 //
 // On /next (SKEIN-1724), each planted alone, the page rebuilt and the suite run: `UPD.quiet` held
@@ -39,7 +39,8 @@ function makeFixture() {
   const root = freshFixture(fixtureRoot(), "ui-updatestall");
   const home = path.join(root, "home");
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({}));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
@@ -64,8 +65,12 @@ const age = secs => { const t = new Date(Date.now() - secs * 1000); fs.utimesSyn
 // `startServer` spreads `process.env` under it and an empty value is still a value.
 delete process.env.TMUX;
 const tmuxEnv = { ...process.env, TMUX_TMPDIR: fx.tmuxDir };
+// The run's sessions go where `fleet::detach_named` puts a real one: the detached runs' own socket,
+// `fleet::detached_tmux_sock`, which every call the server makes names with `-S` (SKEIN-952).
+const detachedSock = path.join(fx.root, "fleet", ".skein", "private", "detached.tmux");
+fs.mkdirSync(path.dirname(detachedSock), { recursive: true, mode: 0o700 });
 const tmux = (...args) => {
-  try { execFileSync("tmux", args, { env: tmuxEnv, stdio: "ignore" }); return true; } catch { return false; }
+  try { execFileSync("tmux", ["-S", detachedSock, ...args], { env: tmuxEnv, stdio: "ignore" }); return true; } catch { return false; }
 };
 const pidIn = name => {
   const at = path.join(fx.root, name);

@@ -274,3 +274,35 @@ export function repoRailNote(rec) {
   if (mv.kind === "moving") return `moving ${to}`;
   return `moved ${to}${repoMoveDay(rec.moving.at)}`;
 }
+
+// A repo that lives only on this machine whose master copy moved a branch backwards (SKEIN-1695):
+// rewritten there, so its tip no longer contains the one the mirror had, or deleted. The mirror
+// keeps the old tip, and `moved_back` is the server's record of each such branch
+// (`repos::moved_back_view`), with `restore`, the command that puts the old tip back. `[]` for a
+// repo with none. Each entry is what the page draws for one branch: what happened, what is kept,
+// the command, and the accept button with what it does.
+export function repoMovedBack(rec) {
+  const list = (rec && rec.machine_only && Array.isArray(rec.moved_back)) ? rec.moved_back : [];
+  const short = sha => String(sha || "").slice(0, 7);
+  return list.filter(m => m && m.branch && m.kept).map(m => {
+    const b = m.branch;
+    const day = repoMoveDay(m.seen);
+    const deleted = !m.now;
+    return {
+      branch: b,
+      now: m.now || null,
+      title: deleted ? `${b} was deleted from the master copy` : `${b} was rewritten in the master copy`,
+      says: deleted
+        ? `skein found ${b} gone from the master copy${day}. The mirror still has it at ${short(m.kept)}, and new boxes are still made from that.`
+        : `skein found ${b} in the master copy${day} at ${short(m.now)}, which does not contain ${short(m.kept)}, the tip skein had before. The mirror keeps ${b} at ${short(m.kept)}, and new boxes are still made from that.`,
+      restoreSays: deleted
+        ? `To put ${b} back in the master copy at its old tip, run this on the fleet, then press Check again:`
+        : `To put ${b} back in the master copy at its old tip, run this on the fleet, then press Check again. It replaces the new history there, which is then only in the boxes that have it:`,
+      restore: m.restore || "",
+      button: deleted ? "Accept the deletion" : "Accept the new history",
+      acceptSays: deleted
+        ? `Or accept it: the mirror drops ${b}, and ${short(m.kept)} is no longer kept.`
+        : `Or accept it: the mirror moves ${b} to ${short(m.now)}, and ${short(m.kept)} is no longer kept.`,
+    };
+  });
+}

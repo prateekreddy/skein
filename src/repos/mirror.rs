@@ -230,6 +230,9 @@ fn clone_mirror(
 /// and `refs/sandboxes/x`, `refs/stash` and `refs/remotes/foo/bar` survive; with
 /// `remote update --prune` the same three are deleted.
 ///
+/// A repo that lives only on this machine is fetched another way, without prune or force: see
+/// `backwards.rs` (SKEIN-1695).
+///
 /// Errors are returned rather than swallowed, and the callers decide. A box created while the
 /// network is down should still be created — from a mirror that is a day old — and says so, with
 /// the reason this returns.
@@ -241,6 +244,14 @@ pub fn fetch_mirror(repo: &Repo) -> Result<(), String> {
         master_copy(repo)?;
     }
     let mirror = ensure_mirror(repo)?;
+    // A master copy its boxes can rewrite is fetched without prune and without force, so the
+    // mirror keeps a branch's old tip when the master copy moves it backwards, and says so
+    // (SKEIN-1695, `backwards.rs`).
+    if repo.machine_only {
+        fetch_machine_only(repo, &mirror)?;
+        pack_after_fetch(&mirror);
+        return Ok(());
+    }
     let mut command = Command::new("git");
     // Never a terminal, and the fleet's own credential if it has one (SKEIN-951).
     let auth = fleet_git(&mut command, repo);
@@ -259,6 +270,12 @@ pub fn fetch_mirror(repo: &Repo) -> Result<(), String> {
             &auth,
         ));
     }
+    pack_after_fetch(&mirror);
+    Ok(())
+}
+
+/// After a fetch, whichever kind.
+fn pack_after_fetch(mirror: &Path) {
     // Keep it packed as it grows (SKEIN-406). `--auto` rather than a plain `gc`: it is a no-op
     // below git's own threshold, so an idle repo pays nothing and a busy one is tidied without
     // skein deciding how often that should be. The one-off cost is at creation, above, where the
@@ -267,11 +284,8 @@ pub fn fetch_mirror(repo: &Repo) -> Result<(), String> {
     // After the fetch and not before, and never in a way that can fail it: what a caller asked for
     // is the new commits, and a repo that could not be packed still has them.
     let mut pack = Command::new("git");
-    pack.arg("-C")
-        .arg(&mirror)
-        .args(["gc", "--auto", "--quiet"]);
+    pack.arg("-C").arg(mirror).args(["gc", "--auto", "--quiet"]);
     let _ = bounded_output(&mut pack, "git gc --auto", Duration::from_secs(120));
-    Ok(())
 }
 
 /// A repo's files, read out of its **mirror** rather than off somebody's disk.

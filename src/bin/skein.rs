@@ -250,9 +250,11 @@ skein migrate send <file> [--leave-out-build-output] [--skip-unreadable]\n  \
 skein migrate receive <file> --into <empty-dir>\n  \
                       restore a backup into an empty directory; rerun to resume\n  \
 skein send-repo <repo-id> <file> [--with-caches] [--leave-out-build-output] [--skip-unreadable]\n  \
-                [--seal [--passphrase-fd <n>]]\n  \
+                [--seal [--passphrase-fd <n>] | --for-machine <name>]\n  \
                       stop one repo for a move and pack it, with its boxes, rules and\n  \
-                      memories, into one new file; --seal seals it with a passphrase\n  \
+                      memories, into one new file; --seal seals it with a passphrase;\n  \
+                      --for-machine records the move as to that paired machine (the cockpit\n  \
+                      streams the file there)\n  \
 skein receive-repo <file> [--passphrase-fd <n>]\n  \
                       import a packed repo into this skein, archived and checked; rerun to resume.\n  \
                       A sealed file asks for its passphrase\n  \
@@ -640,10 +642,13 @@ fn cmd_migrate_send(args: &[String]) -> Result<(), String> {
 fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: skein send-repo <repo-id> <file> [--with-caches] \
                          [--leave-out-build-output] [--skip-unreadable] [--seal \
-                         [--passphrase-fd <n>]]";
+                         [--passphrase-fd <n>] | --for-machine <name>]";
     let mut words = Vec::new();
     let mut options = skein::volume::RepoSendOptions::default();
     let mut seal = false;
+    // The cockpit's, for a move straight to a paired machine (SKEIN-1805): the move is recorded as
+    // going to that machine, and the server streams the bundle there once it is packed.
+    let mut machine = None;
     let mut from = skein::volume::PassphraseFrom::Prompt;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -653,11 +658,12 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
             "--skip-unreadable" => options.skip_unreadable = true,
             "--seal" => seal = true,
             "--passphrase-fd" => from = passphrase_fd(rest.next(), USAGE)?,
+            "--for-machine" => machine = Some(rest.next().ok_or(USAGE)?.clone()),
             flag if flag.starts_with("--") => return Err(USAGE.into()),
             word => words.push(word),
         }
     }
-    if from != skein::volume::PassphraseFrom::Prompt && !seal {
+    if (from != skein::volume::PassphraseFrom::Prompt && !seal) || (seal && machine.is_some()) {
         return Err(USAGE.into());
     }
     let [id, file] = words[..] else {
@@ -670,7 +676,10 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
         .filter(|name| live.get(*name).copied().unwrap_or(false))
         .cloned()
         .collect();
-    let to = skein::repos::MoveTo::File(file.to_string());
+    let to = match machine {
+        Some(name) => skein::repos::MoveTo::Machine(name),
+        None => skein::repos::MoveTo::File(file.to_string()),
+    };
     let archived = skein::repos::archive_for_move(id, to, &boxes, &running, |name| {
         eprintln!("{DIM}skein:{RESET} stopping {name}…");
         skein::sandbox::stop_box(name)
@@ -1720,7 +1729,7 @@ fn bring_up(name: &str, opts: &[String], bring: Bring) -> Result<String, String>
     let (repo, branch) = skein::sandbox::start_target(name, flag(opts, "--branch").as_deref())?;
     let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
     if !skein::runtime::valid_runtime(&agent) {
-        return Err(format!("unsupported runtime {agent:?}"));
+        return Err(skein::runtime::runtime_refusal(&agent));
     }
     eprintln!("{DIM}skein:{RESET} starting {name} in the shared sandbox…");
     // The box's own persistent shell, not its agent. `skein attach` starts the runtime — with the
@@ -1923,7 +1932,7 @@ fn cmd_resize(memory: &str, cpus: &str, disk: &str, drop_docker: bool) -> Result
 fn cmd_login(runtime: Option<&str>) -> Result<(), String> {
     let runtime = runtime.unwrap_or("claude");
     if !skein::runtime::valid_runtime(runtime) {
-        return Err(format!("unsupported runtime {runtime:?}"));
+        return Err(skein::runtime::runtime_refusal(runtime));
     }
     if runtime == "claude" {
         eprintln!("{DIM}skein:{RESET} type {CYAN}/login{RESET} once it starts, then {CYAN}/exit{RESET} — `setup-token` returns a token to export and leaves no credential to seed boxes with");
@@ -1943,14 +1952,7 @@ fn cmd_attach(name: &str, opts: &[String]) -> Result<(), String> {
     // Reconnect to the box's existing agent session (same command the web cockpit uses).
     let agent = flag(opts, "--agent").unwrap_or_else(|| skein::repos::agent_for_box(name));
     if !skein::runtime::valid_runtime(&agent) {
-        let available = skein::runtime::supported_runtimes()
-            .iter()
-            .map(|runtime| runtime.id)
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "unsupported runtime {agent:?}; available: {available}"
-        ));
+        return Err(skein::runtime::runtime_refusal(&agent));
     }
     // A fleet box loses its tmux server whenever its sandbox cycles; the tree, the private HOME and
     // the cgroup survive. Restart the session before addressing its namespace, or the first thing

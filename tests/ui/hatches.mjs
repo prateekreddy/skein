@@ -92,7 +92,8 @@ function fixture() {
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   fs.writeFileSync(path.join(home, "config.json"), "{}");
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
     id: "acme",
     source: "https://github.com/acme/thing.git",
@@ -340,10 +341,10 @@ try {
   //    (SKEIN-1091). This suite starts a tmux of its own, holding a session called `skein-update`,
   //    and points `$TMUX` at it the way a pane in a skein box does. Then it hands a server an
   //    update that is believed to be running and asks `/api/update`: `update::settle` asks
-  //    `tmux has-session -t skein-update` with no `-S`, so the answer is decided by which tmux that
-  //    bare command reaches. The fixture's socket has no such session and the run is settled as
-  //    ended — `running: false`. With `$TMUX` passed through (delete the strip in `startServer`),
-  //    the runner's tmux answers that the session is there and the run stays `running: true`.
+  //    `tmux has-session -t skein-update`. That call now names the detached runs' socket with `-S`
+  //    (SKEIN-952), so it cannot reach the runner's tmux even with `$TMUX` passed through; this
+  //    check stays as the outside view of both fences — the strip in `startServer` and the `-S`.
+  //    The fixture's socket has no such session and the run is settled as ended — `running: false`.
   //
   //    The environment is checked too, from `/proc`, so a failure says which half moved.
   {
@@ -356,7 +357,8 @@ try {
     try {
       const home = path.join(fx.root, "home-updating");
       fs.mkdirSync(home, { recursive: true });
-      fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+      fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
       // A sandbox name, because `settle` asks nothing when there is none; the ask runs on this
       // machine either way (`place::own_sandbox`).
       fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));

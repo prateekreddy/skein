@@ -7,7 +7,9 @@
 // files. The two homes share one fleet root path, as two machines must, and the repo moved has no
 // boxes, so the shared path holds nothing of either. Faked in the BROWSER: the source's paired
 // machines (pairing two servers is tests/server/pair.rs's) and its box list, so a box of the repo
-// reads as mid-turn. What is under test is what the PAGE asks, in what order, and what it shows.
+// reads as mid-turn, and the answers of a move to a paired machine (two servers paired and moving
+// a repo between them is tests/server/movestream.rs's: one fleet root here means one fleet id).
+// What is under test is what the PAGE asks, in what order, and what it shows.
 //
 // # How each check was made to fail
 //
@@ -16,7 +18,9 @@
 // - `moveTargets` offering a machine whose Holds repos and boxes is off: "the To list offers each
 //   paired machine, and one that holds no repos is greyed with why".
 // - `moveGoes` ticking the caches: "What goes lists each part with its size, …".
-// - repo-move.js drawing Move for a paired machine: "a paired machine goes as far as the check, …".
+// - repo-move.js posting a paired machine's move to move-to-file, or not saying the refusal the
+//   server answered: "a paired machine is moved to with Move, its refusal said …".
+// - `moveSteps` reading `check` as not begun: "… and its steps tick as the move to it goes".
 // - repo-move.js's wait starting the move whatever the box list says (`repoMoveWaitTick` without
 //   its `moveInFlight` test): "with an agent mid-turn, Wait for the agents is first …".
 // - `api_move_file` serving any file: not broken here; the download check reads the sealed header.
@@ -50,7 +54,8 @@ const homes = { from: path.join(root, "from"), to: path.join(root, "to") };
 for (const [which, home] of Object.entries(homes)) {
   fs.mkdirSync(path.join(home, "places"), { recursive: true });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: `skein-next-move-${which}` }));
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 }
 const row = id => ({
   id, source: `https://github.com/acme/${id}.git`, store: path.join(homes.from, "repos", id, "store", "data"),
@@ -160,15 +165,41 @@ await check("What goes lists each part with its size, the caches unticked, what 
   if (!(await text("#mvnotmoved")).startsWith("Docker containers and volumes of its boxes stay on this machine.")) throw new Error(`it says ${JSON.stringify(await text("#mvnotmoved"))}`);
   if (await steps() !== "-----" || (await page.locator("#mvsteps li").count()) !== 5) throw new Error(`the steps read ${await steps()}`);
 });
-await check("a paired machine goes as far as the check, and the file is offered instead of a Move", async () => {
+await check("a paired machine is moved to with Move, its refusal said with nothing stopped, and its steps tick as the move to it goes", async () => {
+  const asked = [];
+  let stage = "";
+  await page.route("**/api/repos/web/move-to-machine", async route => {
+    asked.push(JSON.parse(route.request().postData() || "{}"));
+    if (asked.length === 1) return route.fulfill({ status: 409, contentType: "text/plain", body: "mac-studio has 1.0 MB free and web needs about 3.0 MB, so it was not moved. Free room there, then move it again." });
+    stage = "send";
+    route.fulfill(json({ to: "mac-studio" }));
+  });
+  await page.route("**/api/repos/web/move-progress", route => route.fulfill(json(stage ? { stage, to: "mac-studio", file: "", said: stage === "done" ? "web is on mac-studio, checked and running there." : "", bytes: 4000, bytes_size: "4 KB", written: 1000, written_size: "1 KB" } : null)));
   await page.locator('#rpmovebox input[value="aa"]').check();
   if (!(await until(() => visible("#mvpeer")))) throw new Error("nothing is said for mac-studio");
-  if (!(await text("#mvpeer")).includes("Save to a file to carry over instead")) throw new Error(`it says ${JSON.stringify(await text("#mvpeer"))}`);
-  for (const id of ["#mvgo", "#mvnow", "#mvwait"]) {
-    if ((await page.locator(id).count()) && !(await page.locator(id).isDisabled())) throw new Error(`${id} can be pressed for mac-studio`);
-  }
-  if ((await text("#mvsteps")).indexOf("Copy to mac-studio") < 0) throw new Error(`the steps say ${JSON.stringify(await text("#mvsteps"))}`);
-  if (movePosts.length) throw new Error(`a move was asked: ${movePosts}`);
+  // web has an agent mid-turn, so Move now is the second button.
+  await page.locator("#mvnow").click();
+  if (!(await until(async () => (await text("#mvsaid")).includes("mac-studio has 1.0 MB free")))) throw new Error(`the refusal reads ${JSON.stringify(await text("#mvsaid"))}`);
+  if (asked[0].machine !== "aa") throw new Error(`asked ${JSON.stringify(asked)}`);
+  if (movePosts.length) throw new Error(`a move by file was asked: ${movePosts}`);
+  if ((await record("web")).archived) throw new Error("a refused move stopped web");
+  await page.locator("#mvnow").click();
+  if (!(await until(() => visible("#mvwritten")))) throw new Error(`no stream is shown: ${JSON.stringify(await text("#rpmovebox"))}`);
+  if (!(await text("#mvwritten")).includes("Sent so far: 1 KB of 4 KB")) throw new Error(`it reads ${JSON.stringify(await text("#mvwritten"))}`);
+  if (await steps() !== "x>---") throw new Error(`sending, the steps read ${await steps()}`);
+  stage = "check";
+  if (!(await until(async () => await steps() === "xx>--"))) throw new Error(`checking, the steps read ${await steps()}`);
+  if (await page.locator("#mvcancel").count()) throw new Error("Cancel is offered once the whole copy is there");
+  stage = "done";
+  if (!(await until(() => visible("#mvdone")))) throw new Error("the move did not end");
+  if (await steps() !== "xxxxx") throw new Error(`done, the steps read ${await steps()}`);
+  if (!(await text("#mvdone")).startsWith("web is on mac-studio")) throw new Error(`it says ${JSON.stringify(await text("#mvdone"))}`);
+  await page.unroute("**/api/repos/web/move-to-machine");
+  await page.unroute("**/api/repos/web/move-progress");
+  // Back to the dialog as it opens, for the move by file below.
+  await page.locator('#rpmovebox [data-mvd="close"]').first().click();
+  await page.locator("#rpmove").click();
+  if (!(await until(() => visible('#rpmovebox [data-to="file"]')))) throw new Error("the dialog did not open again");
 });
 
 console.log("\nby file");

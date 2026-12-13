@@ -35,4 +35,5 @@ of everything in the same folder.
 
 **Enforced at.** skein reports what it did not make: `src/fleet/disk.rs:226-249` names every entry
 under the fleet root's `.skein` that is neither skein's own nor any box's, and deletes nothing. What
-puts a build directory in the right place is the lane brief.
+puts a build directory in the right place is the lane brief, which `skein_lane` writes with the
+`.target` of the checkout the lane was made from (`tests/plugin_lanes.rs`).

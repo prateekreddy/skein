@@ -531,7 +531,7 @@ fn read_own(name: &str) -> Result<(Vec<Record>, String, bool), String> {
 
 fn known_box(name: &str) -> Result<(), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     if !Path::new(&crate::fleet::box_state(name)).is_dir() {
         return Err(format!("skein keeps no box called {name}"));

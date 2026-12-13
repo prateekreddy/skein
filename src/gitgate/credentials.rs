@@ -188,7 +188,17 @@ impl WriteCredential {
 /// by the settings screen, so a token in it would be handed to every browser tab that opens Settings.
 /// The cockpit only ever learns *whether* one is set.
 pub(super) fn credential_token_path(id: &str) -> std::path::PathBuf {
-    crate::config::skein_home().join("github-pats").join(id)
+    credential_tokens_dir().join(id)
+}
+
+/// `$SKEIN_HOME/private/github-pats/` (SKEIN-1152; `github-pats/` at the top before it).
+pub(super) fn credential_tokens_dir() -> std::path::PathBuf {
+    crate::config::private_dir().join("github-pats")
+}
+
+/// The optional read-only token's file: `$SKEIN_HOME/private/github-read-token` (SKEIN-1152).
+pub(super) fn read_pat_path() -> std::path::PathBuf {
+    crate::config::private_dir().join("github-read-token")
 }
 
 /// An id becomes a filename, so it is checked like one. A token written to a path a caller chose is
@@ -1500,8 +1510,7 @@ pub fn set_credential_token(id: &str, token: &str) -> Result<(), String> {
     if token.is_empty() {
         return crate::secret::forget(&path);
     }
-    let dir = crate::config::skein_home().join("github-pats");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    crate::secret::make_dir(&credential_tokens_dir())?;
     let token = Secret::new(token);
     crate::secret::write(&path, &token)?;
     // What kind of token it is, read off the token and recorded beside its ticks. Only an entry
@@ -1674,22 +1683,19 @@ fn check_token(token: &Secret, slug: &str) -> Result<bool, String> {
 /// specifically wants cross-repo reads of private repos without running an App — never as a step the
 /// setup asks for.
 pub fn read_pat() -> Option<Secret> {
-    crate::secret::read(&crate::config::skein_home().join("github-read-token"))
-        .ok()
-        .flatten()
+    crate::secret::read(&read_pat_path()).ok().flatten()
 }
 
 /// Store (or, empty, forget) the optional read-only PAT.
 pub fn set_read_pat(token: &str) -> Result<(), String> {
     credentials_changed();
-    let home = crate::config::skein_home();
-    let path = home.join("github-read-token");
+    let path = read_pat_path();
     let token = token.trim();
     if token.is_empty() {
         crate::secret::forget(&path)?;
         return note_read_token(false);
     }
-    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    crate::secret::make_dir(&crate::config::private_dir())?;
     crate::secret::write(&path, &Secret::new(token))?;
     note_read_token(true)
 }
@@ -2060,7 +2066,9 @@ mod tests {
         assert_eq!(mode, 0o600, "a placed token was {mode:o}");
 
         // And the same rule for the credential store the host keeps.
-        let stored = crate::config::skein_home().join("github-pats").join("mine");
+        let stored = crate::config::private_dir()
+            .join("github-pats")
+            .join("mine");
         let mode = std::fs::metadata(&stored).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "the stored token was {mode:o}");
         drop(home);
@@ -2196,7 +2204,9 @@ mod tests {
             (
                 listed.len(),
                 listed[0].shared,
-                std::fs::read_dir(home.join("github-pats")).unwrap().count()
+                std::fs::read_dir(home.join("private/github-pats"))
+                    .unwrap()
+                    .count()
             ),
             (1, true, 1),
             "a share must be one entry and one token file, marked as shared — not a copy"
@@ -2227,7 +2237,7 @@ mod tests {
         release_shared_coverage("a/three").unwrap();
         let (c, _) = credential_for("a/one").expect("the last repo on it lost the token");
         assert!(!c.shared, "one repository left is not a share any more");
-        assert!(home.join("github-pats").join(&id).exists());
+        assert!(home.join("private/github-pats").join(&id).exists());
 
         // And a token a repo holds alone is left alone when it is removed, as it always was.
         release_shared_coverage("a/one").unwrap();

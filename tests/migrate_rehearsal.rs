@@ -613,8 +613,8 @@ esac
                 "store\n",
             );
             for rel in [
-                "api-token",
-                "github-pats/acct",
+                "private/api-token",
+                "private/github-pats/acct",
                 "repos/proj/store/agent.pem",
                 "boxes/box-one/claude-projects/.credentials.json",
             ] {
@@ -898,7 +898,7 @@ esac
             let owner = read_owner(&home).unwrap().expect("a restored owner");
             assert_eq!(owner.fleet_id, RESTORED_FLEET, "{}", home.display());
             assert_eq!(owner.epoch, 1, "a restore makes one claim");
-            let token = home.join("api-token");
+            let token = home.join("private/api-token");
             let text = fs::read_to_string(&token).unwrap();
             assert!(
                 text.trim().len() == 64 && text.trim().chars().all(|c| c.is_ascii_hexdigit()),

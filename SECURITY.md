@@ -91,8 +91,8 @@ page lists, is the accepted risk and not a vulnerability; a new route is still w
   daemon behind it, other than through an ordinary box's own crossing — from the cockpit, the
   warden, or the host — and so is using the root container the socket grants to reach past the
   sandbox itself rather than just past the box.
-* **A box driving the cockpit's API.** The API is authenticated by a secret at `~/.skein/api-token`,
-  0600, and the boundary is that a box has `~/.skein/repos` and `~/.skein/boxes` bind-mounted into
+* **A box driving the cockpit's API.** The API is authenticated by a secret at
+  `~/.skein/private/api-token`, 0600, and the boundary is that a box has `~/.skein/repos` and `~/.skein/boxes` bind-mounted into
   it and *not* `~/.skein` itself. Reaching an authenticated route from inside a box without that
   file is in scope; so is anything that lets the file out. The reasoning is in `src/apiauth.rs`,
   including the measurement that made it necessary.

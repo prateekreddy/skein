@@ -318,7 +318,7 @@ Create a GitHub App — no domain, no webhook, no hosting; it is a credential-mi
 the traffic is outbound only. Untick **Webhook → Active**, leave the callback blank, set permissions
 to **Contents: write**, **Pull requests: write**, **Issues: write**, **Checks: read** and
 **Actions: read**, choose *Only on this account*, generate a private key to
-`~/.skein/github-app.pem`, and install it on the repos you want reachable. Put the App ID in
+`~/.skein/private/github-app.pem`, and install it on the repos you want reachable. Put the App ID in
 Settings.
 
 The two reads are required (SKEIN-1344): they are how an agent sees whether CI passed. An App

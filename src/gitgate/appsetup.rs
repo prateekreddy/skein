@@ -124,13 +124,13 @@ pub fn set_up_app(app_id: &str, key: &str, identity: Option<&str>) -> Result<App
     let identity = identity.map(str::trim).filter(|i| !i.is_empty());
     if let Some(id) = identity {
         if !load_identities()?.identities.iter().any(|i| i.id == id) {
-            return Err(format!("there is no identity {id:?} any more"));
+            return Err(super::identities::identity_gone(id));
         }
     }
     let pem = app_key_pem(key)?;
-    let home = crate::config::skein_home();
-    std::fs::create_dir_all(&home).map_err(|e| format!("making {}: {e}", home.display()))?;
-    let checking = home.join(".github-app.pem.checking");
+    let private = crate::config::private_dir();
+    crate::secret::make_dir(&private)?;
+    let checking = private.join(".github-app.pem.checking");
     crate::secret::write_bytes(&checking, pem.as_bytes())?;
     let found = ask_as_app(app_id, &checking);
     let app = match found {
@@ -203,7 +203,8 @@ fn ask_as_app(app_id: &str, key_path: &std::path::Path) -> Result<AppSetUp, Stri
         .map(|n| n.to_string());
     if said.as_deref() != Some(app_id) {
         return Err(format!(
-            "This private key is {}'s, not App {app_id}'s. Nothing was kept.",
+            "This private key is {}'s, not App {app_id}'s. Nothing was kept. Give App {app_id}'s \
+             own key, which its settings page on GitHub makes under Private keys.",
             said.map(|n| format!("App {n}"))
                 .unwrap_or_else(|| "another App".into())
         ));
@@ -384,10 +385,10 @@ mod tests {
         let right_pem = std::fs::read_to_string(&right).unwrap();
         let wrong_pem = std::fs::read_to_string(&wrong).unwrap();
         let body_of = |pem: &str| pem.lines().nth(2).unwrap().to_string();
-        let kept = || home.join("github-app.pem").exists();
+        let kept = || home.join("private/github-app.pem").exists();
         let nothing_left = || {
             assert!(!kept(), "a key was kept");
-            assert!(!home.join(".github-app.pem.checking").exists());
+            assert!(!home.join("private/.github-app.pem.checking").exists());
             assert_eq!(crate::config::load_config().github_app_id, "");
         };
 
@@ -435,12 +436,12 @@ mod tests {
             ),
             ("123", "", "skein-test-app")
         );
-        let file = home.join("github-app.pem");
+        let file = home.join("private/github-app.pem");
         assert_eq!(
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert!(!home.join(".github-app.pem.checking").exists());
+        assert!(!home.join("private/.github-app.pem.checking").exists());
         // The key kept is one openssl signs with, as GitHub accepts: minting reads it from here.
         assert_eq!(app_credentials().unwrap().1, file.to_string_lossy());
         assert_eq!(
@@ -473,7 +474,12 @@ mod tests {
         assert_eq!(app_slug(), "", "a name with no App set up");
 
         // The machine as it was set up by hand: the id typed in, a key that is not the App's.
-        std::fs::write(home.join("github-app.pem"), std::fs::read(&wrong).unwrap()).unwrap();
+        std::fs::create_dir_all(home.join("private")).unwrap();
+        std::fs::write(
+            home.join("private/github-app.pem"),
+            std::fs::read(&wrong).unwrap(),
+        )
+        .unwrap();
         crate::config::update_config(|c| {
             c.github_app_id = "123".into();
             Ok(())
@@ -488,7 +494,11 @@ mod tests {
         assert_eq!(crate::config::load_config().github_app_slug, "");
 
         // The key put right: GitHub would answer now, and is not asked until the wait is over.
-        std::fs::write(home.join("github-app.pem"), std::fs::read(&right).unwrap()).unwrap();
+        std::fs::write(
+            home.join("private/github-app.pem"),
+            std::fs::read(&right).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             app_slug(),
             "",

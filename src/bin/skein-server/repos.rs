@@ -140,6 +140,11 @@ pub(super) async fn api_repos() -> Json<Vec<serde_json::Value>> {
                         let code = skein::repos::arrival_code(&arrival.bundle);
                         fields.insert("arrival_code".into(), serde_json::Value::String(code));
                     }
+                    // Each branch the master copy moved backwards, kept in the mirror at its old tip
+                    // (SKEIN-1695): read from the record the last fetch wrote, never fetched here.
+                    if r.machine_only {
+                        fields.insert("moved_back".into(), skein::repos::moved_back_view(&r.id));
+                    }
                 }
                 value
             })
@@ -480,6 +485,58 @@ pub(super) async fn api_archive_repo(
         Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// `POST /api/repos/:id/check-master`: fetch a machine-only repo's mirror from its master copy now,
+/// so a page can see that an old tip was put back without waiting for a box to start (SKEIN-1695).
+/// Answers `{"moved_back": [...]}` as `GET /api/repos` gives it.
+pub(super) async fn api_check_master(Path(id): Path<String>) -> Response {
+    let r = tokio::task::spawn_blocking(move || {
+        let repo = machine_only_repo(&id)?;
+        skein::repos::fetch_mirror(&repo)?;
+        Ok::<_, String>(skein::repos::moved_back_view(&id))
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => Json(serde_json::json!({ "moved_back": v })).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// What Accept sends: the branch, and the master copy's tip for it as the page showed it, absent
+/// or `null` for a branch the master copy deleted.
+#[derive(Deserialize)]
+pub(super) struct AcceptHistoryReq {
+    branch: String,
+    #[serde(default)]
+    now: Option<String>,
+}
+
+/// `POST /api/repos/:id/accept-history`: move the mirror to the master copy's new history for one
+/// branch (`repos::accept_new_history`), and answer what is still moved backwards.
+pub(super) async fn api_accept_history(
+    Path(id): Path<String>,
+    Json(req): Json<AcceptHistoryReq>,
+) -> Response {
+    let r = tokio::task::spawn_blocking(move || {
+        let repo = machine_only_repo(&id)?;
+        skein::repos::accept_new_history(&repo, &req.branch, req.now.as_deref())?;
+        Ok::<_, String>(skein::repos::moved_back_view(&id))
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => Json(serde_json::json!({ "moved_back": v })).into_response(),
+        Ok(Err(why)) => (StatusCode::BAD_REQUEST, why).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+fn machine_only_repo(id: &str) -> Result<skein::repos::Repo, String> {
+    skein::repos::load_repos()
+        .into_iter()
+        .find(|r| r.id == id && r.machine_only)
+        .ok_or_else(|| format!("skein has no repo called {id} that lives only on this machine."))
 }
 
 #[derive(Deserialize)]

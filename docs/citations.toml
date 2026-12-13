@@ -72,11 +72,6 @@ commit = "48d2f7c12fb8946f0a3fa65f04bc057ad015a49b"
 subject = "docs(architecture): one warden count, everywhere"
 date = "2026-08-20T12:29:17Z"
 
-[citations."509373b"]
-commit = "509373b89fd7bf359e835372275503f3daed4360"
-subject = "fix(place): a placed box is addressed by its record, never by its own name"
-date = "2026-08-03T13:49:44Z"
-
 [citations."53e4d198"]
 commit = "53e4d19869cc69bc75b1ef520f8865317dd29627"
 subject = "docs: citations follow the take-over merge, and the designs' base sha is recorded"
@@ -127,7 +122,7 @@ subject = "feat(warden): a flood cannot buy an approval, or block one"
 date = "2026-08-21T11:39:36Z"
 
 [citations."89cf36b"]
-external = "an illustrative example, not a citation of a specific commit: tests/ui/updatepane.mjs:180 works arithmetic on a 7-char sha plus \"-dirty\" (13 chars) truncated to 12, to show `git describe --always --dirty` losing the dirty marker rather than a sha digit. Could not confirm this is (or is not) a real build's actual describe output, so treated as SKEIN-708's fixture-text class rather than guessed at."
+external = "an illustrative example, not a citation of a specific commit: tests/ui/updatepane.mjs:181 works arithmetic on a 7-char sha plus \"-dirty\" (13 chars) truncated to 12, to show `git describe --always --dirty` losing the dirty marker rather than a sha digit. Could not confirm this is (or is not) a real build's actual describe output, so treated as SKEIN-708's fixture-text class rather than guessed at."
 sites = ["docs/line-cites.toml", "tests/ui/updatepane.mjs"]
 
 [citations."8d7206c"]
@@ -192,11 +187,6 @@ date = "2026-08-21T10:41:44Z"
 [citations."e113f18"]
 external = "the sync plugin's own repository, cited by src/store/sync/UPSTREAM.md:7 — correct as written; not a commit skein's history will ever carry."
 sites = ["docs/line-cites.toml", "src/store/sync/UPSTREAM.md"]
-
-[citations."e688ad7"]
-commit = "e688ad72f665f40d91f51eb93f7b927c4f0484ac"
-subject = "feat(place): the shared-sandbox shape — namespace addressing, verified in a box"
-date = "2026-08-03T09:35:48Z"
 
 [citations."e8ff146"]
 commit = "e8ff1468ac864761f916a82b2f71d6de1ced9aac"

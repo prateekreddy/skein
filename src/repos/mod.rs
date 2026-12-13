@@ -30,6 +30,7 @@ use std::process::Command;
 use std::time::Duration;
 
 mod add;
+mod backwards;
 mod boxes;
 mod fleetgit;
 mod kinds;
@@ -45,6 +46,7 @@ mod testkit;
 pub mod visiting;
 
 pub use add::*;
+pub use backwards::*;
 pub use boxes::*;
 use fleetgit::*;
 pub use kinds::*;

@@ -148,27 +148,44 @@ fn ready() -> bool {
     true
 }
 
-/// **A lane's build output is inside its own worktree**, in its record and in the brief its
-/// subagent is handed, so it goes when the lane goes
-/// (docs/decisions/build-output-stays-in-the-worktree.md).
+/// **Every lane builds into the `.target` of the checkout it was made from**, in its record and
+/// in the brief its subagent is handed — one folder the coordinator owns and prunes, not one per
+/// lane (the owner's 2026-12-10 amendment to docs/decisions/build-output-stays-in-the-worktree.md:
+/// a folder per lane held six copies of the same dependencies).
 ///
-/// What would make it fail: the target placed anywhere else, for example under `$SKEIN_STATE`, the
-/// shared-path leak that decision was written after. Watched: with `"target"` set to
-/// `os.path.join(os.environ["SKEIN_STATE"], "target")`, this failed on the record's target.
+/// Asked a second time, through the tool's `repo` argument, from a subdirectory of the checkout, so
+/// a target derived from the directory it was asked from rather than the checkout's top level
+/// fails too.
+///
+/// What would make it fail: the target placed anywhere else — inside the lane's own worktree, as
+/// it was, or under `$SKEIN_STATE`, the shared-path leak that decision was first written after.
 #[test]
-fn a_lanes_build_output_is_inside_its_worktree() {
+fn every_lane_builds_into_its_checkouts_shared_target() {
     if !ready() {
         return;
     }
     let f = Fixture::new("skein-lanes-it-target");
-    let rec = f.create("a");
+    fs::create_dir_all(f.at("repo/sub")).unwrap();
+    let rules = f.s("rules.md");
+    let repo_sub = f.s("repo/sub");
+    let (code, line) = f.cli(&[
+        "create", "a", "--item", "SKEIN-9", "--base", "master", "--rules", &rules,
+    ]);
+    assert_eq!(code, Some(0), "{line}");
+    let rec = line["result"].clone();
     let worktree = f.s("lanes/a");
     assert_eq!(rec["worktree"], worktree, "{rec}");
     let target = rec["target"].as_str().unwrap();
-    assert!(
-        target.starts_with(&format!("{worktree}/")),
-        "the target {target} is not inside {worktree}"
+    assert_eq!(
+        target,
+        f.s("repo/.target"),
+        "a lane's build folder is not its checkout's shared .target"
     );
+    // The same answer from below the checkout's top level, through the tool's `repo` argument.
+    let (made, said, failed) = f.tool(json!({"action":"create","name":"c","item":"SKEIN-9",
+        "base":"master","rules":rules,"repo":repo_sub}));
+    assert!(!failed, "{said}");
+    assert_eq!(made["target"], f.s("repo/.target"), "{made}");
     let brief = fs::read_to_string(rec["brief"].as_str().unwrap()).unwrap();
     assert!(
         brief.contains(&format!("    export CARGO_TARGET_DIR={target}\n")),
@@ -227,9 +244,9 @@ fn a_record_from_a_newer_skein_is_refused() {
     assert!(path.exists(), "the record was removed");
 }
 
-/// **Drop removes the lane's worktree, its build output and its record, and nothing outside it**:
-/// not another lane, not the lane root, not what a link inside the worktree points at, not the
-/// branch. A worktree with work not committed, or a record naming a worktree outside the lane root,
+/// **Drop removes the lane's worktree, what git ignores in it, and its record, and nothing outside
+/// it**: not another lane, not the lane root, not what a link inside the worktree points at, not
+/// the branch, and not the checkout's shared build folder, which is the coordinator's. A worktree with work not committed, or a record naming a worktree outside the lane root,
 /// is refused and nothing is removed.
 ///
 /// What would make it fail: a removal wider than `<lane root>/<name>`. Watched: with the removal
@@ -243,8 +260,14 @@ fn drop_removes_the_worktree_and_nothing_outside_it() {
     let f = Fixture::new("skein-lanes-it-drop");
     f.create("a");
     f.create("b");
-    fs::create_dir_all(f.at("lanes/a/target/debug")).unwrap();
-    fs::write(f.at("lanes/a/target/debug/big"), "x").unwrap();
+    // What a lane leaves that git ignores, and the checkout's shared build folder, which is the
+    // coordinator's and never goes with a lane.
+    fs::create_dir_all(f.at("repo/.git/info")).unwrap();
+    fs::write(f.at("repo/.git/info/exclude"), "/scratch/\n").unwrap();
+    fs::create_dir_all(f.at("lanes/a/scratch/debug")).unwrap();
+    fs::write(f.at("lanes/a/scratch/debug/big"), "x").unwrap();
+    fs::create_dir_all(f.at("repo/.target/debug")).unwrap();
+    fs::write(f.at("repo/.target/debug/shared"), "x").unwrap();
     fs::write(f.at("lanes/beside"), "not a lane").unwrap();
     fs::create_dir_all(f.at("outside")).unwrap();
     fs::write(f.at("outside/kept"), "kept").unwrap();
@@ -257,15 +280,16 @@ fn drop_removes_the_worktree_and_nothing_outside_it() {
     assert!(f.at("lanes/a/notes.txt").exists());
     fs::remove_file(f.at("lanes/a/notes.txt")).unwrap();
 
-    // A link inside its build output is removed as itself; what it points at stays.
-    std::os::unix::fs::symlink(f.at("outside"), f.at("lanes/a/target/link")).unwrap();
+    // A link inside it is removed as itself; what it points at stays.
+    std::os::unix::fs::symlink(f.at("outside"), f.at("lanes/a/scratch/link")).unwrap();
 
     // Everything that must survive was there before the drop.
     for p in [
         "lanes/b/README",
         "lanes/beside",
         "outside/kept",
-        "lanes/a/target/debug/big",
+        "lanes/a/scratch/debug/big",
+        "repo/.target/debug/shared",
     ] {
         assert!(f.at(p).exists(), "{p} was never there");
     }
@@ -292,6 +316,7 @@ fn drop_removes_the_worktree_and_nothing_outside_it() {
         "lanes/beside",
         "outside/kept",
         "boxhome/.local/state/skein/lanes/b.json",
+        "repo/.target/debug/shared",
     ] {
         assert!(f.at(p).exists(), "{p} was removed");
     }

@@ -202,10 +202,7 @@ pub fn detached_alive(sandbox: &str, session: &str) -> Option<bool> {
     }
     let said = own_sandbox(sandbox)
         .exec(
-            &format!(
-                "tmux has-session -t {} >/dev/null 2>&1; echo $?",
-                sh_quote(session)
-            ),
+            &alive_command_at(&detached_tmux_sock(), session),
             Duration::from_secs(15),
         )
         .ok()?;
@@ -218,13 +215,41 @@ pub fn detached_alive(sandbox: &str, session: &str) -> Option<bool> {
     }
 }
 
+/// What [`detached_alive`] asks, on `sock`. Its own function so the test that holds every detached
+/// call to [`detached_tmux_sock`] can read the bytes without a sandbox to run them in.
+fn alive_command_at(sock: &str, session: &str) -> String {
+    format!(
+        "tmux -S {} has-session -t {} >/dev/null 2>&1; echo $?",
+        sh_quote(sock),
+        sh_quote(session)
+    )
+}
+
+/// **The tmux socket every detached run lives on** — the update's, and anything else
+/// [`detach_named`] starts (SKEIN-952).
+///
+/// A plain `tmux` picks its server from `$TMUX` before anything else, and a process started from
+/// a tmux pane carries one: so a detached run started, asked about or cancelled by a skein that
+/// inherited `$TMUX` went to *that* server instead — a session planted on someone else's socket,
+/// a question answered by the wrong server, a `kill-session` aimed at a stranger. Naming the
+/// socket with `-S` at every call is the only form `$TMUX` cannot steer. Under
+/// [`fleet_private_dir`] for the reason [`server_tmux_sock`] is: a socket every box could reach is
+/// a `run-shell` at fleet scope. [`detach_command_at`] makes the directory before binding there.
+pub fn detached_tmux_sock() -> String {
+    format!("{}/detached.tmux", fleet_private_dir())
+}
+
 /// What [`detach_named`] tells tmux — **and it takes no script, which is the fix.**
 ///
 /// The old version interpolated the whole script here. It cannot now: there is no parameter to put
 /// one in, so the command's length depends on the session name alone and `util::valid_name` bounds
 /// that. See [`detached_script_path`] for what the length used to be and what tmux said about it.
 fn detach_command(session: &str) -> String {
-    detach_command_at(&detached_script_path(session), session)
+    detach_command_at(
+        &detached_script_path(session),
+        &detached_tmux_sock(),
+        session,
+    )
 }
 
 /// [`detach_command`] against a script path the caller names, rather than one read from the
@@ -235,10 +260,15 @@ fn detach_command(session: &str) -> String {
 /// command here and the expected path there read the variable TWICE, and a neighbour setting it in
 /// between made the two disagree — which is an order-dependent failure that says nothing about the
 /// code under test. Production still has exactly one reader of the variable, one line above.
-fn detach_command_at(path: &str, session: &str) -> String {
+fn detach_command_at(path: &str, sock: &str, session: &str) -> String {
+    let dir = sock.rsplit_once('/').map(|(d, _)| d).unwrap_or("/tmp");
     format!(
-        "tmux has-session -t {name} 2>/dev/null && {{ echo \"a {session} session is already \
-         running\" >&2; exit 1; }}; tmux new-session -d -s {name} {run}",
+        "mkdir -p {dir} && chmod 700 {dir} || exit 1; \
+         tmux -S {sock} has-session -t {name} 2>/dev/null && {{ printf 'a %s session is already \
+         running; its socket is %s\\n' {name} {sock} >&2; exit 1; }}; \
+         tmux -S {sock} new-session -d -s {name} {run}",
+        dir = sh_quote(dir),
+        sock = sh_quote(sock),
         name = sh_quote(session),
         run = sh_quote(&format!("sh {}", sh_quote(path))),
     )
@@ -1478,7 +1508,8 @@ mod tests {
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let path = detached_script_path("skein-update");
-        let command = detach_command_at(&path, "skein-update");
+        let sock = detached_tmux_sock();
+        let command = detach_command_at(&path, &sock, "skein-update");
         assert!(
             command.len() < TMUX_COMMAND_CEILING,
             "the command tmux is sent is {} bytes, and tmux refuses one over {TMUX_COMMAND_CEILING}",
@@ -1501,7 +1532,63 @@ mod tests {
         // And it still refuses a second run rather than starting one beside the first — the
         // property this function had before the fix and must not lose to it.
         assert!(command.contains("has-session"));
+        // And the refusal names the socket the running session is on, so the person told "already
+        // running" can find it (SKEIN-952).
+        assert!(
+            command.contains(&format!(
+                "running; its socket is %s\\n' 'skein-update' {}",
+                sh_quote(&sock)
+            )),
+            "the already-running refusal does not name the socket: {command}"
+        );
         std::env::remove_var("SKEIN_FLEET_ROOT");
+    }
+
+    /// **Every tmux call a detached run makes names the run's own socket** (SKEIN-952).
+    ///
+    /// A bare `tmux` takes its server from `$TMUX` first, and a skein started from a tmux pane
+    /// carries one: the update was then started on, asked about and cancelled on whoever's tmux
+    /// that was. `-S` is the only form `$TMUX` cannot steer, so the start, the liveness question
+    /// and the cancel are read here call by call, and the calls are counted, so a sixth added
+    /// without `-S` — or one of the five losing it — fails.
+    ///
+    /// **What would make this fail:** dropping `-S {sock}` from any one of the five calls in
+    /// `detach_command_at`, `alive_command_at` or `install::stop_command_at`, or pointing
+    /// [`detached_tmux_sock`] outside the private directory.
+    #[test]
+    fn every_detached_tmux_call_names_the_runs_own_socket() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let sock = detached_tmux_sock();
+        assert!(
+            sock.starts_with(&format!("{}/", fleet_private_dir())),
+            "the detached runs' socket is outside the private directory, where every box can reach it: {sock}"
+        );
+        let commands = [
+            detach_command_at(&detached_script_path("skein-update"), &sock, "skein-update"),
+            alive_command_at(&sock, "skein-update"),
+            stop_command_at(&sock, "skein-update"),
+        ];
+        let named = format!("tmux -S {} ", sh_quote(&sock));
+        let mut calls = 0;
+        for command in &commands {
+            for (at, _) in command.match_indices("tmux ") {
+                calls += 1;
+                assert!(
+                    command[at..].starts_with(&named),
+                    "a detached tmux call does not name the run's socket, so `$TMUX` decides which \
+                     server it reaches: {:.80}",
+                    &command[at..]
+                );
+            }
+        }
+        assert_eq!(
+            calls, 5,
+            "the detached run's tmux calls are the start's two, the liveness question's one and \
+             Cancel's two: {commands:#?}"
+        );
     }
 
     /// A warden on a port of its own: `/v1/fleet` answers, `/v1/publish` answers with whatever

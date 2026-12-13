@@ -164,12 +164,12 @@ any of it**: skein spawns `sbx` through `run_capture_for`, not `Command::new`, s
 been reporting `fleet` as reaching nothing while it ran the fleet create — fixed in `9f6cf55`. And
 `bin/skein`'s `sbx` spelling does **not** go away with this step, because it is `attach`.
 
-What step 3 does not close, stated where it will be looked for: before the uid split (4b), any
-process at the host uid can reach the warden's file descriptors, so today's approval guarantee is
+What step 3 does not close, stated where it will be looked for: with the uid split (4b) declined,
+any process at the host uid can reach the warden's file descriptors, so the approval guarantee is
 against a *box* rather than against a compromised skein on the same machine (§8.1).
 
-**4 — The mount cover, then the uid split, then move in.** In that order, and the first two are gates
-rather than follow-ups (architecture §9.5).
+**4 — The mount cover, then move in.** The cover is a gate rather than a follow-up (architecture
+§9.5). The uid split that was planned between them was declined (4b).
 
 **4a — the cover. Done** (`029c10b`, `d1c078c`) — SKEIN-3. `tmpfs` the state root and bind back what
 a box needs, *derived per box*: `src/box-session.sh` covers the fleet root and the box-state parent,
@@ -182,33 +182,19 @@ What that closed, and each was reachable read-write until it landed: every other
 other repo's work tree on the host, and this box's own work tree at all. `~/.skein/repos` had been
 mounted into the sandbox uncovered.
 
-**4b — the uid split.** skein on its own uid, boxes on theirs, every crossing through
-`sudo -u <box uid>` — for the launcher and for `nsenter` alike. Do not attempt this as "skein runs as
-root" (no user namespace is created at all) or as "skein runs as another uid" (every `setns` is
-EPERM); architecture §9.5.1 has the derivation.
+**4b — the uid split. Declined** (2026-11-22, SKEIN-1490;
+[`docs/decisions/repos-are-the-trust-boundary.md`](decisions/repos-are-the-trust-boundary.md)).
+It was skein on its own uid, boxes on theirs, every crossing through `sudo -u <box uid>`;
+architecture §9.5.1 keeps the design as the record of what was weighed. The decision settles that a
+box is accident-prone, not hostile, and declines the stronger walls that only a box meaning harm
+would test. What the split alone closes is exactly that: a box signalling or killing skein, and a
+box that defeats its own mount namespace becoming skein's peer. The cover (4a) already closes what
+an accident can reach — skein's credentials, token and state — so 4b waits on nothing and is not
+planned.
 
-~~**Do not start 4b until the anchor moves.**~~ **The anchor has moved** (`509373b`, `e688ad7`) —
-SKEIN-4. It had been read from a file inside the box's own writable root, so a box picked the
-namespace skein landed in; a placed box is addressed by its record now, under the cover, and the
-record names the box's tmux server with the sandbox boot it belongs to. Everything else in 4b was
-downstream of an address it trusts, and now there is one.
-
-**What 4b waits on instead, and it is not a smaller thing: 4c.** The split is skein-on-one-uid and
-boxes-on-another, and today skein's control plane runs on the *host* while crossings go through `sbx
-exec`, which is the sandbox's root. There is no uid to split from until skein is a process inside the
-sandbox. Building the `sudo -u` plumbing before that means writing it for a deployment that does not
-exist and cannot be exercised — so SKEIN-35 stays unclaimed until 4c, and the two gates below are the
-work that gets there.
-
-Budget the sudoers policy as the security-critical
-artifact it is, and one extra `exec` per crossing. Crossings are launch, attach, upload, diff, takeover **and the
-tmux control operations** — the socket is a crossing too, and its sockets are `0700` per box. The
-board stays off that path only because liveness moves from probing each socket to reading the anchor
-pid, which §6 already licenses.
-
-If 4b slips, what remains exposed is a denial of service against the control plane, which the
-supervisor restarts. That is a materially different risk from what 4a closes, which is why they are
-ordered rather than bundled.
+What stays exposed without it is a denial of service against the control plane, which the
+supervisor restarts, and a compromised skein on the warden's uid (§8.1) — both from a box that means
+harm, which the decision accepts.
 
 **4b′ — the rest of §9.5.** Eleven requirements exist and an earlier version of this page sequenced
 two. The other nine are the security backlog, and they are where a decomposition starts rather than
@@ -449,8 +435,9 @@ breaks, and none of it was in the first draft.
 - **Every box's conversation**, keyed by a cwd-derived slug — so *any* change to box root layout
   orphans all of it. There is already one repair in the codebase for exactly this.
 - **Every box's HOME**: `.claude.json`, `.gitconfig`, per-box MCP registration.
-- **Secrets with no second copy**: `tokens/`, `github-pats/`, the read token, the App key, the API
-  token, and `fleet-home/` — the agent logins copied out of the sandbox.
+- **Secrets with no second copy**, all under `private/` (SKEIN-1152): `tokens/`, `github-pats/`, the
+  read token, the App key, the API token, and `fleet-home/` — the agent logins copied out of the
+  sandbox.
 - **Grants and approvals as facts**: git-write grants and the approved-package manifest exist
   *because* the sandbox-side queues die with the VM. Drop them and every box re-asks.
 - **Per-box overrides**: privileged, tracking, disk, identity.
@@ -723,8 +710,8 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    as the doorway does. skein publishes nothing itself (SKEIN-576), and undoing a mapping is a line a
    person runs.
 3. **The volume a serving fleet mounts is covered.** From inside any ordinary box (the workshop box
-   is exempt by design), `cat "$SKEIN_HOME/api-token"`, `ls "$SKEIN_HOME/credentials"` and `ls
-   "$SKEIN_HOME/github-pats"` all fail, while the box's own store, checkout and git token still
+   is exempt by design), `cat "$SKEIN_HOME/private/api-token"`, `ls "$SKEIN_HOME/credentials"` and `ls
+   "$SKEIN_HOME/private/github-pats"` all fail, while the box's own store, checkout and git token still
    read — check one in the same breath, so a pass means "covered" rather than "broke everything".
    *Failure means* the fleet predates the cover or the launcher in the sandbox is stale; a box that
    can read `credentials/` is the fleet. Recreate the fleet, or at least restart every box.

@@ -733,7 +733,8 @@ fn fenced_fixture(tag: &str, with_token: bool) -> (Volume, PathBuf, PathBuf) {
     fs::write(v.home.join("repos.json"), "[]").unwrap();
     fs::write(v.base.join("sandboxes.json"), "{}").unwrap();
     if with_token {
-        fs::write(v.home.join("api-token"), TOKEN).unwrap();
+        fs::create_dir_all(v.home.join("private")).unwrap();
+        fs::write(v.home.join("private/api-token"), TOKEN).unwrap();
     }
     let (a, b) = (v.fleet("fleet-a"), v.fleet("fleet-b"));
     assert!(passes(&v, &a));

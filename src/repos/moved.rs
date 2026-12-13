@@ -100,11 +100,11 @@ pub(super) fn unarchive_refused(repo: &Repo) -> Option<String> {
 /// finished, and a code that is not its bundle's. Asked again with the same code it answers the same,
 /// so a person who lost the answer can ask for it again.
 pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
-    update_repos(|repos| {
+    let answer = update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}. Nothing was changed."))?;
+            .ok_or_else(|| format!("{}. Nothing was changed.", no_such_repo(id)))?;
         let Some(moving) = repo.moving.as_mut() else {
             return Err(format!(
                 "{id} is not being moved from here, so there is no arrival to record. Nothing was \
@@ -127,7 +127,10 @@ pub fn confirm_arrival(id: &str, given: &str) -> Result<String, String> {
         moving.arrived = true;
         repo.archived = true;
         Ok(arrived_code(&moving.bundle))
-    })
+    })?;
+    // The copy is there and checked, so a sealed file of it here is a second copy (SKEIN-1806).
+    sweep_moves();
+    Ok(answer)
 }
 
 /// What starting a repo that arrived did: the record as it now stands, the boxes started, and the
@@ -155,7 +158,7 @@ pub fn finish_arrival(
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}. Nothing was changed."))?;
+            .ok_or_else(|| format!("{}. Nothing was changed.", no_such_repo(id)))?;
         let Some(arrival) = repo.arrival.clone() else {
             return Err(format!(
                 "{id} has no arrival waiting here: it was not moved here, or it has already \
@@ -197,7 +200,7 @@ fn arrived_move(id: &str) -> Result<(Repo, Move), String> {
     let repo = load_repos()
         .into_iter()
         .find(|r| r.id == id)
-        .ok_or_else(|| format!("no repo with id {id:?}. Nothing was changed."))?;
+        .ok_or_else(|| format!("{}. Nothing was changed.", no_such_repo(id)))?;
     match repo.moving.clone() {
         Some(gone) if gone.arrived => Ok((repo, gone)),
         Some(_) => Err(format!(
@@ -205,7 +208,8 @@ fn arrived_move(id: &str) -> Result<(Repo, Move), String> {
              unarchive {id}` calls the move off. Nothing was changed."
         )),
         None => Err(format!(
-            "{id} was not moved from here. Nothing was changed."
+            "{id} was not moved from here, so it runs here already and there is no copy of it to \
+             bring back or delete: `skein repos` lists it. Nothing was changed."
         )),
     }
 }
@@ -231,7 +235,7 @@ pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+            .ok_or_else(|| no_such_repo(id))?;
         repo.moving = None;
         repo.archived = false;
         Ok(repo.clone())
@@ -360,6 +364,82 @@ pub fn delete_copy(
         removed: listed,
         warnings,
     })
+}
+
+/// Where the cockpit writes a repo's sealed file for a move by file, for the person to download:
+/// under skein's own home, where no box reads, and outside every repo's directory.
+pub fn moves_dir() -> PathBuf {
+    crate::config::skein_home().join("moves")
+}
+
+/// The bundle a move to a paired machine packs for repo `id` before it is streamed, in
+/// [`moves_dir`], hidden: plain, so it is removed once the stream ends however it ends, and by
+/// [`sweep_moves`] once no move of `id` to a machine is in flight.
+pub fn outgoing_bundle(id: &str) -> PathBuf {
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    moves_dir().join(format!(".{id}-{stamp}{OUTGOING}"))
+}
+
+const OUTGOING: &str = ".outgoing";
+
+/// **Remove what no move needs from [`moves_dir`] any more** (SKEIN-1806, the design's "By file"):
+/// a file is kept exactly while a move of a repo that names it is still under way, neither arrived
+/// nor called off. Once the machine it went to has recorded the arrival
+/// ([`confirm_arrival`]), the copy is there and checked, so the sealed file is only a
+/// second copy of conversations and `.env` files; once the move is called off
+/// ([`set_archived`]), it is a file of a move that did not happen. Nothing is
+/// removed by age: a file not yet imported is the only way the repo reaches the other machine.
+///
+/// Kept, while their move is under way: the sealed file its record names, the plain bundle and the
+/// partial sealed copy written beside it (`.<name>.unsealed.<pid>`, `.<name>.partial.<pid>.<n>`),
+/// and a move to a machine's bundle ([`outgoing_bundle`]). Answers what it removed, by name.
+pub fn sweep_moves() -> Vec<String> {
+    let dir = moves_dir();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let repos = load_repos();
+    let under_way = |name: &str| {
+        repos.iter().any(|r| {
+            r.moving.as_ref().is_some_and(|m| {
+                !m.arrived
+                    && matches!(&m.to, MoveTo::File(path)
+                        if Path::new(path).parent() == Some(dir.as_path())
+                            && Path::new(path).file_name().is_some_and(|f| f == name))
+            })
+        })
+    };
+    let to_machine = |id: &str| {
+        repos.iter().any(|r| {
+            r.id == id
+                && r.moving
+                    .as_ref()
+                    .is_some_and(|m| !m.arrived && matches!(m.to, MoveTo::Machine(_)))
+        })
+    };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let keep = match name.strip_prefix('.') {
+            // `.<id>-<YYYYmmdd-HHMMSS>.outgoing`: the stamp is sixteen characters with its dash.
+            Some(hidden) if hidden.ends_with(OUTGOING) => {
+                let stem = &hidden[..hidden.len() - OUTGOING.len()];
+                stem.len() > 16 && to_machine(&stem[..stem.len() - 16])
+            }
+            Some(hidden) => {
+                let beside = [".unsealed.", ".partial."]
+                    .iter()
+                    .find_map(|mark| hidden.find(mark).map(|at| &hidden[..at]));
+                beside.is_some_and(under_way)
+            }
+            None => under_way(&name),
+        };
+        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
+        if !keep && is_file && fs::remove_file(entry.path()).is_ok() {
+            removed.push(name);
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -549,6 +629,29 @@ mod tests {
         }
         let back = bring_back("acme", Some("acme")).expect("its name was refused");
         assert!(!back.archived && back.moving.is_none());
+    }
+
+    /// **A refusal of a repo that is not here, or was never moved, names where to look next**
+    /// (SKEIN-752): `skein repos`, which lists both.
+    ///
+    /// What fails it: either sentence stopping at the failure, as both once did.
+    #[test]
+    fn a_repo_not_moved_or_not_here_is_refused_with_where_to_look() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        one(Repo::default());
+        let not_moved = bring_back("acme", Some("acme")).unwrap_err();
+        assert!(
+            not_moved.contains("was not moved from here") && not_moved.contains("`skein repos`"),
+            "{not_moved}"
+        );
+        let absent = bring_back("nope", Some("nope")).unwrap_err();
+        assert!(
+            absent.contains("no repo with id \"nope\"") && absent.contains("`skein repos`"),
+            "{absent}"
+        );
     }
 
     /// **Deleting the copy lists what goes and its size, deletes only with the name given again,

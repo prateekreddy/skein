@@ -505,7 +505,7 @@ Two consequences to state rather than discover:
   and refusing the path removes the asymmetry instead of documenting it.
 - **Three host-side features read the working checkout directly** — `diff`, `moduledocs`,
   `codeowners`. They repoint at the mirror. That is a refactor, not a deletion, and it is budgeted
-  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:277`), and one thing had to be
+  in `docs/delivery.md`. Done, through `repos::Tree` (`src/repos/mirror.rs:291`), and one thing had to be
   separated to do it: the files a repo keeps **out of git** are not in any mirror. A list in the
   store, `shared-paths.txt`, once named them and each box's start put them in its checkout; that is
   gone (SKEIN-1619, `docs/decisions/project-files-go-in-shared.md`). Such a file goes in the repo's
@@ -658,11 +658,11 @@ fields rather than ignoring them — serde's default would make `{"approved": tr
 dropped, which is the same outcome as one that does not exist and a very different message. A
 requester who sends it has misunderstood the boundary and is told so.
 
-**What this does not buy, before the uid split.** Any process running as the same uid can reach the
-warden's file descriptors. Today skein runs as that uid, so today's guarantee is against a *box* —
-not against a compromised skein on the same machine. §9.5.1 is what closes the rest, and it is
-delivery step 4b. This is the strongest form available before it, and it is strictly stronger than a
-flag on a request.
+**What this does not buy, without the uid split.** Any process running as the same uid can reach the
+warden's file descriptors. skein runs as that uid, so the guarantee is against a *box* — not against
+a compromised skein on the same machine. §9.5.1, delivery step 4b, would have closed the rest, and
+it was declined ([`docs/decisions/repos-are-the-trust-boundary.md`](decisions/repos-are-the-trust-boundary.md), 2026-11-22). This is the
+strongest form without it, and it is strictly stronger than a flag on a request.
 
 ### 8.2 Requests are at-most-once
 
@@ -993,7 +993,7 @@ path in it (`src/box-session.sh:2531`) and binds back only the one store this bo
 - **the box → host code-execution path has lost both of its named instances, and its shape
   survives.** The two host-side git calls this section cited ran against a repo's *working checkout*
   — module notes and a repo pull. Neither exists: the diff reads the mirror through `repos::Tree`
-  (`src/repos/mirror.rs:277`), as the module notes and CODEOWNERS did until they went, and the
+  (`src/repos/mirror.rs:291`), as the module notes and CODEOWNERS did until they went, and the
   repo pull that once fetched the mirror is gone. What has not changed is that skein still runs git **on the
   host** against a tree inside `~/.skein/repos` — the mirror, via `fetch_mirror` — so a box that
   could write that mirror's `config` would still get execution as the host user at the next fetch.
@@ -1228,11 +1228,15 @@ indistinguishable from skein by address or uid; and credentials inside the blast
 
 ### 9.5 Requirements
 
-Independent unless stated, and **requirement 2 (the cover) is done before requirement 1 (the split)**
-— see the accounting under R1, and `docs/delivery.md` §3 step 4. An earlier draft ordered them the
-other way and a still earlier one claimed the rest waited on the split; neither was right.
+Independent unless stated. **Requirement 2 (the cover) is done, and requirement 1 (the split) was
+declined** on 2026-11-22 (SKEIN-1490, [`docs/decisions/repos-are-the-trust-boundary.md`](decisions/repos-are-the-trust-boundary.md)): a box is
+accident-prone, not hostile, and what the split alone closes — a box signalling skein, or one that
+defeats its mount namespace becoming skein's peer — is a defence against a box that means harm. R1's
+design stays below as the record of what was weighed; nothing builds it. `docs/delivery.md` §3 step
+4 says the same.
 
-1. **skein runs as its own uid; boxes run as theirs; skein becomes a box to reach it.**
+1. **skein runs as its own uid; boxes run as theirs; skein becomes a box to reach it. Declined**
+   (see above).
 
    ### Why this is hard — two constraints that must hold at once
 
@@ -1446,8 +1450,8 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    | a box reads skein's credentials, token or state | **the cover** |
    | a box impersonates skein to the warden | **the cover** (a secret it cannot read) |
    | a box writes skein's declared state | **the cover** |
-   | a box signals or kills skein | **the uid split** |
-   | a box that defeats its mount namespace is skein's peer | **the uid split** |
+   | a box signals or kills skein | **the uid split** — declined, so open |
+   | a box that defeats its mount namespace is skein's peer | **the uid split** — declined, so open |
    | a box reaches a GitHub repository it was not granted | **the direct route + the token** (SKEIN-548, closed for the git/gh path); §9.6 |
 
    The last row is in the table because leaving it out is what made the earlier drafts read as a
@@ -1460,9 +1464,9 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    not this table. `docs/parity.md` reproduces both the proxy hole and the direct boundary.
 
    So the cover carries most of the value and is cheap; the split is defence in depth and costs a
-   `sudo` hop per crossing plus a sudoers policy. **Do the cover first.** If the split slips, what
-   remains exposed is a denial of service against the control plane — which a supervisor restarts —
-   rather than a disclosure.
+   `sudo` hop per crossing plus a sudoers policy. **The cover is done and the split was declined**
+   (above), so what remains exposed is a denial of service against the control plane — which a
+   supervisor restarts — rather than a disclosure.
 
 
 2. **The cover is an inversion, derived from the fleet's mount set.** Not from one root: a repo's
@@ -1477,8 +1481,8 @@ other way and a still earlier one claimed the rest waited on the split; neither 
    back the short list a box needs — which is what the launcher's `--tmpfs "$fleet_root_dir"`
    already does for the fleet root (`grep -n 'tmpfs "\$fleet_root_dir"' src/box-session.sh`). Enumerating what to *hide* is the wrong direction and an earlier revision froze that
    list at three names while the root holds fifteen things that matter, among them `substrate.json`
-   (replayed onto a **root** `apt-get`), `api-token`, `config.json`, `repos.json`, `github-pats`,
-   `tokens`.
+   (replayed onto a **root** `apt-get`), `config.json`, `repos.json`, and `private/` with every
+   credential skein keeps (`api-token`, `github-pats`, `tokens`, SKEIN-1152).
 
    **A mount cover, not a file mode**: `0700` means nothing under one fleet-wide uid.
 
