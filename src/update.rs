@@ -1244,9 +1244,9 @@ mod tests {
 
     /// **Cancel stops the run it was offered for, all of it, and nothing else** (SKEIN-1037).
     ///
-    /// Run through [`cancel`] itself, against a real tmux on a socket of this test's own — the
-    /// execution seam puts `TMUX_TMPDIR` in front of the exact command production sends, and drops
-    /// the `$TMUX` a developer's shell carries, which would otherwise aim it at their own session.
+    /// Run through [`cancel`] itself, against a real tmux on the detached runs' socket under this
+    /// test's own fleet root — production names it with `-S` (SKEIN-952), and the execution seam
+    /// still drops the `$TMUX` a developer's shell carries, as a second fence.
     ///
     /// Beside the run: a session whose name merely begins `skein-update`, and a process of the same
     /// user outside any session. Both must survive.
@@ -1272,8 +1272,14 @@ mod tests {
         std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
         let sock_dir = home.join("t");
         std::fs::create_dir_all(&sock_dir).unwrap();
+        // The fixture's sessions go where `fleet::detach_named` puts a real run: on the detached
+        // runs' own socket (SKEIN-952), under the fixture's fleet root.
+        let sock = crate::fleet::detached_tmux_sock();
+        std::fs::create_dir_all(std::path::Path::new(&sock).parent().unwrap()).unwrap();
         let tmux = |args: &[&str]| {
             Command::new("tmux")
+                .arg("-S")
+                .arg(&sock)
                 .args(args)
                 .env_remove("TMUX")
                 .env("TMUX_TMPDIR", &sock_dir)
