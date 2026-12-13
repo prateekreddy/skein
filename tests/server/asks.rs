@@ -353,10 +353,14 @@ fn an_answer_naming_a_tracker_item_is_posted_on_it() {
         r#"{"revoked":"pro/.skein-answers"}"#,
     ]);
     std::fs::write(home.join("config.json"), r#"{"fleet_sandbox":"example"}"#).unwrap();
+    // Every field a repo record must have: one that does not parse leaves the box with no repo,
+    // and it would then claim through the only connection, in no project.
     std::fs::write(
         home.join("repos.json"),
-        r#"[{"id":"web","source":"/src/web","sync_connection":"t",
-             "plane_project":"5b00388b-e528-4770-94f5-c0e9dccfcfb5"}]"#,
+        serde_json::json!([{"id": "web", "source": "/src/web",
+            "store": home.join("store/web"), "sync_connection": "t",
+            "plane_project": "5b00388b-e528-4770-94f5-c0e9dccfcfb5"}])
+        .to_string(),
     )
     .unwrap();
     std::fs::write(
