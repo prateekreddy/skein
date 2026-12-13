@@ -40,6 +40,14 @@ cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 line = "**If the sandbox dies**, re-run the install lines. `sbx create` on a name that exists is refused"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 
+["cockpit/src/boxview.mjs:107"]
+line = "detail = \"It is not running. Opening its Agent or Shell tab starts it again, as it was left.\";"
+cited_by = ["docs/recovery-survey.md"]
+
+["cockpit/src/boxview.mjs:111"]
+line = "detail = `It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
+cited_by = ["docs/recovery-survey.md"]
+
 ["docs/architecture.md:626"]
 line = "## 8. The host warden"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
