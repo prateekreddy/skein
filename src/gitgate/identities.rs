@@ -194,8 +194,8 @@ pub(super) fn update_credentials<R>(
 /// so the next step is to read the list again.
 pub(crate) fn identity_gone(id: &str) -> String {
     format!(
-        "there is no GitHub identity {id:?} any more: Settings → GitHub identities lists the ones \
-         skein has"
+        "there is no identity {id:?} any more: Settings → GitHub identities lists the ones skein \
+         has"
     )
 }
 
@@ -1575,7 +1575,7 @@ mod tests {
         assert!(why.contains("`skein repos`"), "{why}");
         let why = edit_identity("nobody", &IdentityEdit::default()).unwrap_err();
         assert!(
-            why.contains("no GitHub identity \"nobody\"")
+            why.contains("no identity \"nobody\"")
                 && why.contains("Settings → GitHub identities lists"),
             "{why}"
         );
