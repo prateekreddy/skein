@@ -1149,11 +1149,18 @@ mod tests {
             "sbx 'ports' 'skein-fleet' '--publish' '{p}:{p}/tcp'",
             p = server_sandbox_port()
         );
-        assert_eq!(op.recipe, vec![line.clone()], "the recipe is not the command sbx takes");
+        assert_eq!(
+            op.recipe,
+            vec![line.clone()],
+            "the recipe is not the command sbx takes"
+        );
         // The recipe is the whole of what skein offers here, so a rendering that hid it would leave
         // a person with nothing.
         let said = op.render();
-        assert!(said.contains(&line), "the recipe was not in what a person reads:\n{said}");
+        assert!(
+            said.contains(&line),
+            "the recipe was not in what a person reads:\n{said}"
+        );
         assert!(
             said.contains("yours to run"),
             "nothing told the person it was theirs to run:\n{said}"

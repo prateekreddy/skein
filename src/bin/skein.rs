@@ -170,11 +170,7 @@ fn main() {
                 ),
                 // Disk alone still needs a memory size to rebuild at, and the configured one is the
                 // right answer — nobody asking for a bigger disk is also asking to be re-sized.
-                (None, false) => cmd_resize(
-                    &skein::config::load_config().fleet_memory,
-                    "",
-                    &disk,
-                ),
+                (None, false) => cmd_resize(&skein::config::load_config().fleet_memory, "", &disk),
                 (None, true) => Err("usage: skein resize <memory> [cpus] [--disk <size>]   \
                      e.g. skein resize 26g   |   skein resize --disk 60g"
                     .into()),
