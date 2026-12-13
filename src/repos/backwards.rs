@@ -352,9 +352,11 @@ mod tests {
     /// (SKEIN-1695).
     ///
     /// Broken to watch it fail: the fetch given `+` refspecs again ("the mirror followed the
-    /// rewrite"); `--no-prune` taken out and `--prune` put back ("the mirror dropped gone"); the
-    /// `contains` check answering false for everything ("ahead is reported"); and the record
-    /// left unwritten ("nothing was recorded").
+    /// rewrite"); `--prune` in place of `--no-prune` ("the mirror dropped gone"); and the record
+    /// left unwritten ("nothing was recorded"). Not proved here: `contains` answering false for
+    /// everything passes, since a branch the fetch moved forward is equal to the master copy's
+    /// tip and never reaches it. It is there for a push that lands between the fetch and the
+    /// listing after it, which this test cannot time.
     #[test]
     fn a_rewritten_or_deleted_branch_is_kept_and_reported_and_a_fast_forward_still_moves() {
         let _g = env_lock();
@@ -394,7 +396,13 @@ mod tests {
             old,
             "the mirror followed the rewrite"
         );
-        assert_eq!(tip(&mirror, "gone"), old, "the mirror dropped gone");
+        // Listed rather than resolved: `rev-parse` of a ref that is gone fails in the helper, and
+        // the failure has to land on this sentence.
+        assert!(
+            git(&mirror, &["branch", "--list", "gone"]).contains("gone"),
+            "the mirror dropped gone"
+        );
+        assert_eq!(tip(&mirror, "gone"), old);
         assert_eq!(
             tip(&mirror, "ahead"),
             forward,
