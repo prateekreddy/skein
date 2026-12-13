@@ -61,7 +61,11 @@ repo` said seven and is thirteen, and `usage: skein` said eight subcommands and 
 2026-12 turned five of its **N** rows into **C** or **W** (two runtime rows in §4, three App rows
 in §10) and added the rows [§12](#12-rows-the-survey-lacked-as-skein-752s-fixes-found-them-2026-12)
 lists, for the families the enumeration's globs never reached: adding, moving and giving a repo an
-identity, and starting a box.
+identity, and starting a box. Their second pass turned twelve more: three in §6 (the server's box
+name, repo and runtime refusals), two in §8 (the older cover and the fleet-scope badge), three in §9
+(the uncapped box, the stale launcher, the missing HOME) and four in §10 (the tracker's gateway,
+the box wired up while stopped, and the unreadable repo and connection lists, which every caller
+already wrapped in a step), and split §10's Files row in two.
 
 Two further rows carry no verdict. The Write token row (§7, SKEIN-812, dropped with the old page) is the one documented
 exception to SKEIN-752, added after the 2026-09-09 measurement; and `src/fleet/disk.rs:374` is a
