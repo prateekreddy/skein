@@ -38,7 +38,7 @@ const SHARED_HOME_INVENTORY: &str = r####"set -o pipefail; command -v jq >/dev/n
 /// repositories, dependencies/build outputs, symlinks, and special files are explicitly ineligible.
 pub fn shared_home_inventory(name: &str) -> Result<Vec<SharedHomeCandidate>, String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     let repo = repo_for_box(name).ok_or_else(|| format!("no registered repo for box {name}"))?;
     ensure_store(Path::new(&repo.store))?;

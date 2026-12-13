@@ -124,7 +124,7 @@ pub fn set_up_app(app_id: &str, key: &str, identity: Option<&str>) -> Result<App
     let identity = identity.map(str::trim).filter(|i| !i.is_empty());
     if let Some(id) = identity {
         if !load_identities()?.identities.iter().any(|i| i.id == id) {
-            return Err(format!("there is no identity {id:?} any more"));
+            return Err(super::identities::identity_gone(id));
         }
     }
     let pem = app_key_pem(key)?;
@@ -203,7 +203,8 @@ fn ask_as_app(app_id: &str, key_path: &std::path::Path) -> Result<AppSetUp, Stri
         .map(|n| n.to_string());
     if said.as_deref() != Some(app_id) {
         return Err(format!(
-            "This private key is {}'s, not App {app_id}'s. Nothing was kept.",
+            "This private key is {}'s, not App {app_id}'s. Nothing was kept. Give App {app_id}'s \
+             own key, which its settings page on GitHub makes under Private keys.",
             said.map(|n| format!("App {n}"))
                 .unwrap_or_else(|| "another App".into())
         ));
