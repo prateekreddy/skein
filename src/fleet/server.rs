@@ -1559,7 +1559,8 @@ mod tests {
     fn every_detached_tmux_call_names_the_runs_own_socket() {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let sock = detached_tmux_sock();
         assert!(
             sock.starts_with(&format!("{}/", fleet_private_dir())),
@@ -1588,7 +1589,6 @@ mod tests {
             "the detached run's tmux calls are the start's two, the liveness question's one and \
              Cancel's two: {commands:#?}"
         );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
     /// A warden on a port of its own: `/v1/fleet` answers, `/v1/publish` answers with whatever
