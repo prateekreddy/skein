@@ -560,7 +560,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\" — the directory is there, but nothing in this namespace is mounted at it. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1723"]
+["src/bin/skein.rs:1732"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -596,7 +596,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(skein::runtime::runtime_refusal(runtime));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1946"]
+["src/bin/skein.rs:1955"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
