@@ -439,6 +439,75 @@ mod tests {
         assert!(plan.never_sent.contains("tokens and logins"));
     }
 
+    /// **The moves folder keeps a file exactly while its move is under way** (SKEIN-1806): the
+    /// sealed file a move by file names and its partial copies beside it, and a move to a machine's
+    /// bundle; removed once the arrival is recorded, once the move is called off, or when no move
+    /// names it. Broken by: keeping a file whose move arrived (the arrived check dropped), keeping
+    /// one no move names, or removing the file of a move still under way.
+    #[test]
+    fn the_moves_folder_keeps_a_file_only_while_its_move_is_under_way() {
+        let _lock = env_lock();
+        let dir = tempdir();
+        let home = dir.join("home");
+        fs::create_dir_all(dir.join("fleet")).unwrap();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        let moves = home.join("moves");
+        let file = |name: &str| moves.join(name).to_string_lossy().into_owned();
+        let moving = |id: &str, to: MoveTo, arrived: bool| Repo {
+            id: id.into(),
+            source: format!("https://example.com/{id}.git"),
+            store: "/s".into(),
+            archived: true,
+            moving: Some(Move {
+                to,
+                at: "2026-12-11T10:00:00Z".into(),
+                running: vec![],
+                bundle: "ab".repeat(32),
+                arrived,
+            }),
+            ..Default::default()
+        };
+        save_repos(&[
+            moving("going", MoveTo::File(file("going-1.sealed")), false),
+            moving("gone", MoveTo::File(file("gone-1.sealed")), true),
+            moving("streaming", MoveTo::Machine("mac-studio".into()), false),
+            moving("landed", MoveTo::Machine("mac-studio".into()), true),
+        ])
+        .unwrap();
+        let kept = [
+            "going-1.sealed",
+            ".going-1.sealed.unsealed.42",
+            ".going-1.sealed.partial.42.0",
+            ".streaming-20261211-100000.outgoing",
+        ];
+        let removed = [
+            "gone-1.sealed",
+            "nobody-1.sealed",
+            ".gone-1.sealed.partial.42.0",
+            ".landed-20261211-100000.outgoing",
+            ".stream-20261211-100000.outgoing",
+        ];
+        for name in kept.iter().chain(removed.iter()) {
+            write(&moves.join(name), 10);
+        }
+        let mut said = sweep_moves();
+        said.sort();
+        let mut expected: Vec<String> = removed.iter().map(|n| n.to_string()).collect();
+        expected.sort();
+        assert_eq!(said, expected);
+        for name in kept {
+            assert!(moves.join(name).is_file(), "{name} was removed");
+        }
+
+        // Called off: unarchiving the repo whose file it was removes it, and its partial copies.
+        crate::repos::set_archived("going", false).unwrap();
+        assert!(!moves.join("going-1.sealed").exists());
+        assert!(!moves.join(".going-1.sealed.partial.42.0").exists());
+        assert!(moves.join(".streaming-20261211-100000.outgoing").is_file());
+    }
+
     /// Broken by: a repo already moving, archived, or moved here offered a second move.
     #[test]
     fn a_repo_not_running_here_is_not_planned() {
