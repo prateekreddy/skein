@@ -242,15 +242,16 @@ function repoMovedBackRows(rec) {
   return html + `</div>`;
 }
 // Check again and Accept answer what is still moved backwards; the record on screen takes it, and
-// a notice cleared says so where it was.
-async function repoBackPost(what, route, body) {
+// a notice cleared says so where it was. `url` is written whole at each call, so the route check
+// (`cockpit_routes` in src/bin/skein-server/main.rs) can see which route the page calls.
+async function repoBackPost(what, url, body) {
   const id = RP.id;
   if (!id || (repoBack.id === id && repoBack.busy)) return;
   const before = repoMovedBack(RP.rec).length;
   repoBack = { id, busy: what, said: null };
   renderRepo();
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/${route}`, {
+    const r = await fetch(url, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
     });
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
@@ -641,9 +642,9 @@ if (repoEl) {
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
     if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
-    if (e.target.closest("#rpbackcheck")) { repoBackPost("check", "check-master"); return; }
+    if (e.target.closest("#rpbackcheck")) { repoBackPost("check", `/api/repos/${encodeURIComponent(RP.id)}/check-master`); return; }
     const accept = e.target.closest("[data-accept]");
-    if (accept) { repoBackPost(accept.dataset.accept, "accept-history", { branch: accept.dataset.accept, now: accept.dataset.now || null }); return; }
+    if (accept) { repoBackPost(accept.dataset.accept, `/api/repos/${encodeURIComponent(RP.id)}/accept-history`, { branch: accept.dataset.accept, now: accept.dataset.now || null }); return; }
     const mvOpen = e.target.closest("#rpmvback, #rpmvdel");
     if (mvOpen) {
       repoMv.open = mvOpen.id === "rpmvdel" ? "del" : "back"; repoMv.typed = ""; repoMv.dsaid = "";
