@@ -1331,47 +1331,45 @@ line = "Err(e) => {"
 window = "Ok(n) => eprintln!(\"skein: pointed {n} transcript file(s) at {name}'s working directory\"),\u000bErr(e) => {\u000beprintln!(\"skein: {name} came up, but its conversation could not be located ({e})\")"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1295"]
-line = "eprintln!("
-window = "if let Some(why) = uncapped_reason(name) {\u000beprintln!(\u000b\"skein: {name} is running WITHOUT a memory ceiling ({why}); a runaway build in it can \\"
+["src/fleet/start.rs:1317"]
+line = "\"skein: {name} is running WITHOUT a memory ceiling ({why}); a runaway build in it can \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1305"]
+["src/fleet/start.rs:1327"]
+line = "\"skein: could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/start.rs:1335"]
 line = "/// A box with no placement used to be assumed legacy — one that owns a sandbox named after itself,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1342"]
+["src/fleet/start.rs:1372"]
 line = "// see, and they no longer see it."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1346"]
+["src/fleet/start.rs:1376"]
 line = "Run `skein start {name}` on the host to try again.\\r\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1402"]
+["src/fleet/start.rs:1432"]
 line = "eprintln!("
 window = "// private HOME and the ceiling survive either way.\u000beprintln!(\u000b\"skein: {name} has a session nothing can enter — {why} — so it is being ended \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1420"]
+["src/fleet/start.rs:1450"]
 line = "return Err(format!("
 window = "if !has_tree {\u000breturn Err(format!(\u000b\"box {name} has no checkout in {} — `skein start {name}` to build one\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1442"]
-line = "if let Err(e) = install_launcher(&record.sandbox) {"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/start.rs:1478"]
+["src/fleet/start.rs:1508"]
 line = "// that never happened. The tree, the private HOME and the ceiling are all intact either way."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1509"]
-line = "return Err(format!("
-window = "if home.is_empty() || !home.starts_with('/') {\u000breturn Err(format!(\u000b\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
+["src/fleet/start.rs:1550"]
+line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2350"]
+["src/fleet/start.rs:2435"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
