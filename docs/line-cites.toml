@@ -269,19 +269,19 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:771"]
+["src/bin/skein-server/main.rs:775"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:781"]
+["src/bin/skein-server/main.rs:785"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:872"]
+["src/bin/skein-server/main.rs:876"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:878"]
+["src/bin/skein-server/main.rs:882"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1648,6 +1648,30 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{source} is a path, and skein registers repos by remote. skein runs inside the fleet \\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/repos/backwards.rs:63"]
+line = "pub fn restore_command(id: &str, m: &MovedBack) -> String {"
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
+["src/repos/backwards.rs:68"]
+line = "\"git -c core.hooksPath=/dev/null -c receive.denyNonFastForwards=false receive-pack\""
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
+["src/repos/backwards.rs:154"]
+line = "\"--no-prune\","
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
+["src/repos/backwards.rs:232"]
+line = "pub fn accept_new_history("
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
+["src/repos/backwards.rs:361"]
+line = "fn a_rewritten_or_deleted_branch_is_kept_and_reported_and_a_fast_forward_still_moves() {"
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
+["src/repos/backwards.rs:454"]
+line = "fn the_old_tip_comes_back_by_the_command_shown_or_the_new_history_is_accepted() {"
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
 ["src/repos/boxes.rs:15"]
 line = "pub fn repo_for_box(name: &str) -> Option<Repo> {"
 cited_by = ["docs/designs/move-a-repo.md"]
@@ -1684,16 +1708,24 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn master_path(id: &str) -> PathBuf {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
+["src/repos/local.rs:84"]
+line = "/// What it does not stop, said plainly: the rest of the master copy is still the box's to"
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
 ["src/repos/mirror.rs:135"]
 line = "}"
 window = "return Err(format!(\"{} has nothing to mirror from\", repo.id));\u000b}\u000b// A half-made mirror from an interrupted clone: git refuses to clone into a non-empty directory,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/mirror.rs:277"]
+["src/repos/mirror.rs:251"]
+line = "fetch_machine_only(repo, &mirror)?;"
+cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
+
+["src/repos/mirror.rs:291"]
 line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
 cited_by = ["docs/architecture.md"]
 
-["src/repos/mirror.rs:328"]
+["src/repos/mirror.rs:342"]
 line = "\"the mirror at {} has no readable HEAD — an empty repository, or a mirror that \\"
 cited_by = ["docs/recovery-survey.md"]
 
