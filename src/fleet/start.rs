@@ -439,7 +439,9 @@ pub fn provision_script(name: &str, store: &str) -> String {
 ///
 /// Through the placement, so it lands in the box's private HOME rather than the sandbox's.
 fn provision_box(name: &str, store: &str) -> Result<(), String> {
-    let boxed = place_of(name).ok_or_else(|| format!("box {name} was not placed"))?;
+    let boxed = place_of(name).ok_or_else(|| {
+        format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
+    })?;
     // **Said before it starts, because this step can take minutes and says nothing while it does.**
     // It installs the kit, the hooks and any approved packages, over a captured `exec` with a
     // five-minute budget — so a start that is working normally prints two lines and then goes
@@ -848,7 +850,7 @@ fn remember_failed_step(name: &str, step: StartStep) {
 /// own teardown, which removes the checkout this cannot reach.
 pub fn forget_failed_start(name: &str) -> Result<bool, String> {
     if !valid_name(name) {
-        return Err(format!("invalid box name {name:?}"));
+        return Err(crate::util::box_name_refusal(name));
     }
     if start_in_progress(name) {
         return Err(format!(
@@ -1030,7 +1032,7 @@ fn start_box_inner(
     starting: &Starting,
 ) -> Result<(), String> {
     if !valid_name(name) {
-        return Err(format!("invalid box name {name:?}"));
+        return Err(crate::util::box_name_refusal(name));
     }
     refuse_a_repurpose(name, purpose)?;
     // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
@@ -1257,7 +1259,9 @@ fn start_box_inner(
     provision_box(name, &repo.store)?;
     starting.reached(name, StartStep::Ready);
     // The rest of this start still needs the placement, for the identity script below.
-    let boxed = place_of(name).ok_or_else(|| format!("box {name} was not placed"))?;
+    let boxed = place_of(name).ok_or_else(|| {
+        format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
+    })?;
 
     // Every start, not just a migration's. `migrate_box` used to be the only caller, and its call
     // sits *after* `start_box` — so a migration that failed here left the conversation under the old

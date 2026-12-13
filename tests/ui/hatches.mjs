@@ -340,10 +340,10 @@ try {
   //    (SKEIN-1091). This suite starts a tmux of its own, holding a session called `skein-update`,
   //    and points `$TMUX` at it the way a pane in a skein box does. Then it hands a server an
   //    update that is believed to be running and asks `/api/update`: `update::settle` asks
-  //    `tmux has-session -t skein-update` with no `-S`, so the answer is decided by which tmux that
-  //    bare command reaches. The fixture's socket has no such session and the run is settled as
-  //    ended — `running: false`. With `$TMUX` passed through (delete the strip in `startServer`),
-  //    the runner's tmux answers that the session is there and the run stays `running: true`.
+  //    `tmux has-session -t skein-update`. That call now names the detached runs' socket with `-S`
+  //    (SKEIN-952), so it cannot reach the runner's tmux even with `$TMUX` passed through; this
+  //    check stays as the outside view of both fences — the strip in `startServer` and the `-S`.
+  //    The fixture's socket has no such session and the run is settled as ended — `running: false`.
   //
   //    The environment is checked too, from `/proc`, so a failure says which half moved.
   {

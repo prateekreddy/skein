@@ -81,9 +81,9 @@ source it lists the repo's boxes, which are running, which are mid-turn, the hea
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:549`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:556`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:584`).
+(`src/repos/list.rs:591`).
 
 A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once
@@ -143,7 +143,7 @@ where things land:
   paths. The local volume move rewrites it this way (`src/volume.rs:727`); the whole-skein receive
   does not, which is one more reason an import is not a receive;
 - the identity id and tracker connection id in the row are this machine's question: the identity is
-  chosen as adding a repo chooses one (`src/gitgate/identities.rs:762`), asked only when two
+  chosen as adding a repo chooses one (`src/gitgate/identities.rs:772`), asked only when two
   reach it, and the connection is matched by gateway.
 
 Box checkouts land at the same path they had, because a box's root is the fleet root and its key

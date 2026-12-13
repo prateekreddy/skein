@@ -102,7 +102,7 @@ pub(crate) fn path_leaves_the_workspace(rel: &str) -> bool {
 /// it either. Returns (workspace_root, resolved_target).
 pub(crate) fn resolve_in_workspace(name: &str, rel: &str) -> Result<(PathBuf, PathBuf), String> {
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     let dir = lookup_dir(name).ok_or_else(|| format!("no workspace known for {name}"))?;
     let root = PathBuf::from(expand_tilde(&dir))
@@ -368,7 +368,7 @@ pub fn list_box_files_in(
 ) -> Result<Answer<FileListing>, String> {
     if scope == Scope::Box {
         if !valid_name(name) {
-            return Err("invalid box name".into());
+            return Err(crate::util::box_name_refusal(name));
         }
         if path_leaves_the_workspace(rel) {
             return Err("invalid path".into());
@@ -380,7 +380,7 @@ pub fn list_box_files_in(
             .map(|listing| Answer::from_box(listing, crate::source::Source::Enter));
     }
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     // Before either reader, so the box path and the host path refuse the same paths in the same
     // words. `resolve_in_workspace` has always checked this for the host clone; the box path
@@ -438,7 +438,7 @@ pub fn read_box_file(name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
 pub fn read_box_file_in(scope: Scope, name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
     if scope == Scope::Box {
         if !valid_name(name) {
-            return Err("invalid box name".into());
+            return Err(crate::util::box_name_refusal(name));
         }
         if path_leaves_the_workspace(rel) {
             return Err("invalid path".into());
@@ -449,7 +449,7 @@ pub fn read_box_file_in(scope: Scope, name: &str, rel: &str) -> Result<(Vec<u8>,
         return read_file_in_box_in(Scope::Box, name, rel);
     }
     if !valid_name(name) {
-        return Err("invalid box name".into());
+        return Err(crate::util::box_name_refusal(name));
     }
     if path_leaves_the_workspace(rel) {
         return Err("invalid path".into());

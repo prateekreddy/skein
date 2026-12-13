@@ -1009,11 +1009,12 @@ impl Act {
                  nothing else can happen before it."
             ),
             Act::Destroy { sandbox } => format!(
-                "a resize is a destroy and a recreate — `warden/src/capability.rs` says so, which \
-                 is why a warden built without `destroy` cannot resize either — and today \
-                 `skein resize` is the only thing that asks for it. It has already copied every box \
-                 out of {sandbox} before this line is offered, so what this destroys is a sandbox \
-                 whose contents are on disk elsewhere."
+                "sbx fixes a sandbox's memory, CPUs and disk at create, so a new size for \
+                 {sandbox} is a destroy and a recreate, and both are run on the host: `skein \
+                 resize` and the cockpit's Rebuild refuse from inside the fleet and hand you this \
+                 line instead. Every box's checkout lives inside {sandbox} and nowhere else, and \
+                 nothing has copied it out — so run `skein save` first if any box's uncommitted or \
+                 unpushed work matters, because this takes it with the sandbox."
             ),
             Act::Publish {
                 host_port,
@@ -1072,9 +1073,9 @@ impl Act {
                  operation rather than a second one."
             ),
             Act::Destroy { sandbox } => format!(
-                "{sandbox} stays exactly as it is, at the size it already has. A resize stops \
-                 here with the sandbox untouched, and every box's copy stays on disk where it \
-                 was written, so nothing is lost by saying no — only the resize does not happen."
+                "{sandbox} stays exactly as it is, at the size it already has, with every box and \
+                 its checkout still in it, so nothing is lost by saying no — only the resize does \
+                 not happen."
             ),
             Act::Publish {
                 host_port,
@@ -1854,6 +1855,31 @@ mod tests {
         match perform_through(&warden, &destroying()) {
             Performed::Prompt(prompt) => assert_eq!(prompt.command, "sbx 'rm' '-f' 'skein-fleet'"),
             other => panic!("a doer compiled out of the warden dead-ended: {other:?}"),
+        }
+    }
+
+    /// **The destroy's prompt never says the boxes are already safe** (SKEIN-679, SKEIN-680).
+    ///
+    /// It used to say `skein resize` "has already copied every box" out before the line was
+    /// offered. Resize refuses from inside the fleet now and copies nothing, so a person reading
+    /// that would destroy every checkout believing it was on disk elsewhere. What is true is that
+    /// nothing has copied them, and `skein save` is the step that would.
+    ///
+    /// **What would make this fail:** the prompt claiming a copy again, or dropping `skein save`.
+    #[test]
+    fn the_destroy_prompt_says_nothing_is_saved_and_names_the_save() {
+        let prompt = destroying().prompt(None);
+        assert!(
+            prompt.why.contains("`skein save`") && prompt.why.contains("nothing has copied it"),
+            "the destroy's prompt does not say the boxes are unsaved, or names no way to save them: \
+             {:?}",
+            prompt.why
+        );
+        for said in [&prompt.why, &prompt.if_declined] {
+            assert!(
+                !said.contains("already copied") && !said.contains("copy stays on disk"),
+                "the destroy's prompt says the boxes are already copied out: {said:?}"
+            );
         }
     }
 
