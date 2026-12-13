@@ -52,6 +52,8 @@ import sys
 import tempfile
 import tomllib
 
+import buildenv  # where cargo builds, asked of tools/gates.sh (SKEIN-1808)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FLOOR_FILE = os.path.join(ROOT, "docs", "coverage-floor.toml")
 
@@ -120,11 +122,11 @@ def rust_measure(out, log=None):
     ]
     if log is None:
         print("coverage-check: " + " ".join(cmd), flush=True)
-        status = subprocess.call(cmd, cwd=ROOT)
+        status = subprocess.call(cmd, cwd=ROOT, env=buildenv.cargo_env(ROOT))
     else:
         said = f"coverage-check: {NO_SKIP_MARK} " + " ".join(cmd)
         print(said, flush=True)
-        env = dict(os.environ, SKEIN_TESTS_NO_SKIP="1")
+        env = buildenv.cargo_env(ROOT, dict(os.environ, SKEIN_TESTS_NO_SKIP="1"))
         try:
             sink = open(log, "w", encoding="utf-8")
         except OSError as e:

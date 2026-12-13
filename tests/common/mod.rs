@@ -277,6 +277,11 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("git_write_request", &[JQ, GIT, CURL]),
     // `git` because the workshop-restart tests commit the checkout they restart from
     // (`startscripts.rs::restart_workshop`, SKEIN-1173) and skip without it (SKEIN-1192).
+    // **`tmux` because `path.rs` starts a real box session** (SKEIN-851): it runs
+    // `box-session.sh`'s own `exec bwrap` block, whose `tmux new-session` is what starts the
+    // session whose PATH is under test. It used to fail rather than skip without tmux, because this
+    // list did not say so; it skips on `have("tmux")` now (SKEIN-866), the same gap SKEIN-765
+    // closed for `server`.
     ("isolation_bwrap", &[BWRAP, GIT, JQ, PYTHON3, TMUX]),
     ("migrate_backup", &[BWRAP, GIT]),
     // `python3` because the take-over tests run the real doorway.

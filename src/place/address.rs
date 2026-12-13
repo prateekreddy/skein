@@ -77,12 +77,12 @@ pub struct Place {
 /// **An enum and not a `bool`.** One bit ("managed or not") is all the board needs today, and a
 /// `bool` would carry it. The bit is not the question, though — about a box skein started, the very
 /// next question is always *managed for what*, and that answer is what decides how it is announced,
-/// what skein may do to it unasked, and when it is finished (a box opened to review a pull request
-/// is done when the verdict is posted; a box a person made is never done). A `bool` widened later
+/// what skein may do to it unasked, and when it is finished (a visiting box is done when its job
+/// is; a box a person made is never done). A `bool` widened later
 /// means a wire break on every surface that reads it, and there are three; a variant added here is
 /// a variant. Callers that only want the bit ask [`Self::managed`].
 ///
-/// The variant name is what lands on disk (`"purpose": "review"`), so an unrecognised one is a
+/// The variant name is what lands on disk (`"purpose": "visiting"`), so an unrecognised one is a
 /// record a *newer* skein wrote — which is why reading it is lenient rather than an error. A
 /// placement record that will not parse is a box skein can no longer reach, and downgrading skein
 /// must not strand the boxes it left running.
@@ -94,12 +94,6 @@ pub enum Purpose {
     /// skein that wrote no purpose was a skein that only made boxes for people.
     #[default]
     Manual,
-    /// skein opened this box itself to read a pull request and post a verdict on it.
-    ///
-    /// Still a box, as the decision was put: *"you aren't creating a new class of sessions but just
-    /// box but managed automatically."* Same placement record, same sandbox, same tmux contract —
-    /// the only difference is who asked for it, which is exactly what this field records.
-    Review,
     /// skein made this box to run another machine's heavy job (SKEIN-1742,
     /// `docs/designs/jobs-on-another-machine.md`, "The visiting box"): no agent, no store, no
     /// token, login, `~/shared` or Docker. [`crate::repos::visiting`] says whose it is.
@@ -113,12 +107,11 @@ impl Purpose {
     /// wire format and must not drift, while what a refusal says is prose and may be improved. The
     /// caller that needs it is `fleet::start_box_inner`'s collision guard, which has to name both
     /// what is already there and what was asked for — "already a manual box, and this would start
-    /// it as a review one" is a sentence somebody can act on; two enum variants printed with
+    /// it as a visiting one" is a sentence somebody can act on; two enum variants printed with
     /// `{:?}` is not.
     pub fn spelled(self) -> &'static str {
         match self {
             Purpose::Manual => "manual",
-            Purpose::Review => "review",
             Purpose::Visiting => "visiting",
         }
     }
