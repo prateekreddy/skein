@@ -1927,7 +1927,11 @@ fn bootstrap_leaves_a_holder_that_is_not_its_own_and_names_the_command_that_free
     // volume, its own path — nothing about it names this install.
     let elsewhere = root.join("elsewhere");
     fs::create_dir_all(elsewhere.join("skein/private")).unwrap();
-    fs::write(elsewhere.join("skein/private/api-token"), format!("{TOKEN}\n")).unwrap();
+    fs::write(
+        elsewhere.join("skein/private/api-token"),
+        format!("{TOKEN}\n"),
+    )
+    .unwrap();
     let stale = elsewhere.join("stale-server");
     fs::write(&stale, SERVER.replace("@BUILD@", "0ld0000")).unwrap();
     let child = Command::new("python3")

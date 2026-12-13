@@ -360,7 +360,11 @@ impl Fleet {
                 "{\"token\":\"live\"}\n",
             )
             .unwrap();
-            fs::write(volume.join("private/github-pats/acme"), "skein-test-live-pat\n").unwrap();
+            fs::write(
+                volume.join("private/github-pats/acme"),
+                "skein-test-live-pat\n",
+            )
+            .unwrap();
             fs::write(volume.join("private/api-token"), "t".repeat(64)).unwrap();
             // The warden's shared secret. `warden/secret.rs` says the bind may only widen because
             // "a file in a place no box's mount view reaches is a thing skein can have and a box

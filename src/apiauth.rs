@@ -189,7 +189,8 @@ pub fn off_switch_refusal() -> &'static str {
 /// the host, so that line is the one every other place gives — this refusal, the off-switch
 /// refusal above, and the end of `bootstrap.sh`.
 /// `the_way_in_is_one_line_everywhere_it_is_given` holds them to it.
-pub const OPEN_FROM_THE_HOST: &str = "open \"http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)\"";
+pub const OPEN_FROM_THE_HOST: &str =
+    "open \"http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)\"";
 
 /// The token already on disk, or `None` — never minting one.
 ///
@@ -402,7 +403,8 @@ mod tests {
         // shape that survives the shell — `\$(cat …)` in the heredoc prints as `$(cat …)`.
         let install = include_str!("../bootstrap.sh");
         assert!(
-            install.contains("open \"http://127.0.0.1:$port/?t=\\$(cat ~/.skein/private/api-token)\""),
+            install
+                .contains("open \"http://127.0.0.1:$port/?t=\\$(cat ~/.skein/private/api-token)\""),
             "the install ends with the line"
         );
         for said in [next, said.as_str(), off_switch_refusal(), install] {
