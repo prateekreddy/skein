@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# skein box-diff.sh — write this box's branch-vs-base diff to the shared store so skein's
-# fleet view and diff panel can show what the agent has changed on its branch.
+# skein box-diff.sh — write this box's branch-vs-base shortstat to the shared store, for the
+# board's diff badge. Only the shortstat: the patch and the commit list it once wrote had no reader
+# left (SKEIN-1803).
 # Wired from the Stop hook (turn-end). Fail-soft; prints nothing to stdout (Stop hook output
 # is injected into the prompt).
 set -uo pipefail
@@ -39,13 +40,8 @@ if [ -n "$base" ]; then
 fi
 [ -n "$range" ] || range="HEAD"
 
-# Patch: diff from merge-base to working tree (matches host-side logic; shows all branch work
-# including uncommitted). Capped at ~2 MB so a huge patch can't wedge the browser.
-{
-  git -C "$root" diff "$range" 2>/dev/null | head -c 2000000
-} >"$dir/$vmid.patch" 2>/dev/null || true
-
-# Shortstat JSON: {"files":N,"ins":N,"del":N} — used for the fleet badge.
+# Shortstat JSON: {"files":N,"ins":N,"del":N}, from merge-base to working tree, so uncommitted
+# branch work counts too — used for the fleet badge.
 stat_out="$(git -C "$root" diff --shortstat "$range" 2>/dev/null || true)"
 files=0; ins=0; del=0
 if [ -n "$stat_out" ]; then
@@ -55,12 +51,5 @@ if [ -n "$stat_out" ]; then
 fi
 printf '{"files":%s,"ins":%s,"del":%s}\n' \
   "${files:-0}" "${ins:-0}" "${del:-0}" >"$dir/$vmid.json" 2>/dev/null || true
-
-# Recent commits: last 20 subjects newest-first, written for the session digest.
-if [ "$range" != "HEAD" ]; then
-  git -C "$root" log --format="%s" -n 20 "$range..HEAD" >"$dir/$vmid.commits" 2>/dev/null || true
-else
-  : >"$dir/$vmid.commits" 2>/dev/null || true
-fi
 
 exit 0

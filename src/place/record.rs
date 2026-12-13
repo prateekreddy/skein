@@ -613,25 +613,25 @@ mod tests {
         assert_eq!(read.purpose, Purpose::Manual);
 
         // And the shape that goes onto disk, which is the half a `default` cannot check: a purpose
-        // that serialised as `"Review"` or as `1` would be a record the NEXT skein cannot read back.
+        // that serialised as `"Visiting"` or as `2` would be a record the NEXT skein cannot read back.
         record_place(
             "review-box",
             &PlaceRecord {
                 sandbox: "skein-fleet".into(),
                 ns_pid: 1,
-                purpose: Purpose::Review,
+                purpose: Purpose::Visiting,
                 ..Default::default()
             },
         )
         .unwrap();
         let json = std::fs::read_to_string(dir.join("places").join("review-box.json")).unwrap();
         assert!(
-            json.contains(r#""purpose": "review""#),
+            json.contains(r#""purpose": "visiting""#),
             "the variant is the wire format and this is what a later skein reads back: {json}"
         );
         assert_eq!(
             shared_record("review-box").unwrap().purpose,
-            Purpose::Review
+            Purpose::Visiting
         );
 
         std::env::remove_var("SKEIN_HOME");

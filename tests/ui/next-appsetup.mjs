@@ -47,7 +47,8 @@ const fleet = path.join(root, "fleet");
 fs.mkdirSync(home, { recursive: true });
 fs.mkdirSync(fleet, { recursive: true });
 fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: [{ id: "personal", name: "personal" }] }));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
 
@@ -156,7 +157,7 @@ await check("a key that is not the App's is refused in GitHub's terms, and nothi
   if (s.status !== 400) throw new Error(`the server answered ${s.status}`);
   if (s.text.includes(inside(WRONG))) throw new Error("the refusal carries the key");
   if (!(await until(async () => (await said()).startsWith("Not set up: GitHub did not accept App ID 123 with this private key")))) throw new Error(`it says ${await said()}`);
-  if (fs.existsSync(path.join(home, "github-app.pem"))) throw new Error("the refused key was kept");
+  if (fs.existsSync(path.join(home, "private", "github-app.pem"))) throw new Error("the refused key was kept");
   if (!asked.includes("/app")) throw new Error(`GitHub was not asked: ${asked.join(", ")}`);
   if (await keyOnPage()) throw new Error("the key is in the page's HTML");
 });
@@ -178,7 +179,7 @@ await check("the key chosen as a file is set up under the open identity, and is 
   if (!(await until(async () => (await said()).startsWith("GitHub knows this as skein test app, App 123 of acme. It is set up and under this identity.")))) throw new Error(`it says ${await said()}`);
   if (!(await until(async () => (await page.locator('#identities [data-open="personal"] .idcred[data-cred="app"]').count()) === 1))) throw new Error("the App is not listed under personal");
   if (await page.locator("#idsappkey").count()) throw new Error("the key's field is still open");
-  const kept = fs.statSync(path.join(home, "github-app.pem"));
+  const kept = fs.statSync(path.join(home, "private", "github-app.pem"));
   if ((kept.mode & 0o777) !== 0o600) throw new Error(`the key is kept at ${(kept.mode & 0o777).toString(8)}`);
   if (await keyOnPage()) throw new Error("the key is in the page's HTML");
 });

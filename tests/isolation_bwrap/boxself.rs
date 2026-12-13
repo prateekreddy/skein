@@ -156,7 +156,7 @@ bash -c "$import" >/dev/null 2>>"$HOME/said"; echo "import $?"
 const PER_BOX: [&str; 11] = [
     "status/web-main.json",
     "sessions/web-main.json",
-    "diffs/web-main.patch",
+    "diffs/web-main.json",
     "journals/web-main.md",
     "tasks/web-main.json",
     "telemetry/web-main.jsonl",

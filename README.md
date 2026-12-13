@@ -152,7 +152,7 @@ Then three things, in this order: open the cockpit, sign an agent in, and add a 
 **Open the cockpit with its token**, not `127.0.0.1:7878` on its own. On the host:
 
 ```sh
-open "http://127.0.0.1:7878/?t=$(cat ~/.skein/api-token)"
+open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"
 ```
 
 (`xdg-open` on Linux.) Your browser keeps the token in a cookie, so this is a one-time step. A page
@@ -311,10 +311,10 @@ a box that can read every other box's credentials should never be one you have t
 
 ### Opening the cockpit
 
-The API needs the fleet's token, which lives at `~/.skein/api-token` (0600). Open the cockpit once
+The API needs the fleet's token, which lives at `~/.skein/private/api-token` (0600). Open the cockpit once
 with the line from [Getting started](#getting-started) — the same one a page without the token
 shows — and the browser keeps a `HttpOnly` cookie; after that plain `http://127.0.0.1:7878` works. A
-script sends `Authorization: Bearer $(cat ~/.skein/api-token)`.
+script sends `Authorization: Bearer $(cat ~/.skein/private/api-token)`.
 
 **Why it exists.** Loopback is not the boundary it looks like. A box in the fleet reaches the host
 at `host.docker.internal:7878` — measured, not assumed — so before this, any agent could approve its

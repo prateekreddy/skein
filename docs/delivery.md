@@ -435,8 +435,9 @@ breaks, and none of it was in the first draft.
 - **Every box's conversation**, keyed by a cwd-derived slug — so *any* change to box root layout
   orphans all of it. There is already one repair in the codebase for exactly this.
 - **Every box's HOME**: `.claude.json`, `.gitconfig`, per-box MCP registration.
-- **Secrets with no second copy**: `tokens/`, `github-pats/`, the read token, the App key, the API
-  token, and `fleet-home/` — the agent logins copied out of the sandbox.
+- **Secrets with no second copy**, all under `private/` (SKEIN-1152): `tokens/`, `github-pats/`, the
+  read token, the App key, the API token, and `fleet-home/` — the agent logins copied out of the
+  sandbox.
 - **Grants and approvals as facts**: git-write grants and the approved-package manifest exist
   *because* the sandbox-side queues die with the VM. Drop them and every box re-asks.
 - **Per-box overrides**: privileged, tracking, disk, identity.
@@ -709,8 +710,8 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    as the doorway does. skein publishes nothing itself (SKEIN-576), and undoing a mapping is a line a
    person runs.
 3. **The volume a serving fleet mounts is covered.** From inside any ordinary box (the workshop box
-   is exempt by design), `cat "$SKEIN_HOME/api-token"`, `ls "$SKEIN_HOME/credentials"` and `ls
-   "$SKEIN_HOME/github-pats"` all fail, while the box's own store, checkout and git token still
+   is exempt by design), `cat "$SKEIN_HOME/private/api-token"`, `ls "$SKEIN_HOME/credentials"` and `ls
+   "$SKEIN_HOME/private/github-pats"` all fail, while the box's own store, checkout and git token still
    read — check one in the same breath, so a pass means "covered" rather than "broke everything".
    *Failure means* the fleet predates the cover or the launcher in the sandbox is stale; a box that
    can read `credentials/` is the fleet. Recreate the fleet, or at least restart every box.

@@ -1883,18 +1883,81 @@ mod tests {
         }
     }
 
+    /// One act of every kind there is, and a new kind cannot compile until it is listed here.
+    ///
+    /// The prompt test below used to walk a list written by hand, `[creating(), destroying(),
+    /// publishing()]`, and three acts arrived after it (`Unpublish`, `Tunnel`, `Untunnel`) without
+    /// any of them joining it (SKEIN-452). A list that a new variant does not have to join is the
+    /// shape `tests/fix_lines.rs` exists to refuse. So `slot` matches with no wildcard, which stops
+    /// the build when a variant is added, and its numbering is checked against what the list holds,
+    /// which fails the test when a variant is numbered but never built.
+    fn one_act_of_every_kind() -> Vec<Act> {
+        let every = vec![
+            creating(),
+            destroying(),
+            publishing(),
+            withdrawing(),
+            Act::Tunnel {
+                sandbox: "skein-fleet".into(),
+                argv: vec![
+                    "-N".into(),
+                    "-L".into(),
+                    "127.0.0.1:7879:127.0.0.1:7879".into(),
+                    "studio".into(),
+                ],
+                peer: "studio".into(),
+                local_port: 7879,
+            },
+            Act::Untunnel {
+                sandbox: "skein-fleet".into(),
+                argv: vec![
+                    "-N".into(),
+                    "-L".into(),
+                    "127.0.0.1:7879:127.0.0.1:7879".into(),
+                    "studio".into(),
+                ],
+                peer: "studio".into(),
+                local_port: 7879,
+                machine_port: 7879,
+            },
+        ];
+        const KINDS: usize = 6;
+        let slot = |act: &Act| match act {
+            Act::Create { .. } => 0,
+            Act::Destroy { .. } => 1,
+            Act::Publish { .. } => 2,
+            Act::Unpublish { .. } => 3,
+            Act::Tunnel { .. } => 4,
+            Act::Untunnel { .. } => 5,
+        };
+        let mut built = [false; KINDS];
+        for act in &every {
+            built[slot(act)] = true;
+        }
+        assert!(
+            built.iter().all(|b| *b),
+            "a kind of act is never built here, so its prompt is never read by the test below: \
+             {built:?}"
+        );
+        every
+    }
+
     /// Every prompt carries three things, and the third is the one that gets skipped.
     ///
     /// The command, why skein wants it, and what happens if the person declines. A prompt without
     /// the third is an instruction with a decoration: somebody who cannot see the cost of "no" has
-    /// not been given a choice. Asserted over all three acts, because the way this rots is one act
-    /// growing a prompt that only says what to type.
+    /// not been given a choice. Asserted over every kind of act there is ([`one_act_of_every_kind`]),
+    /// because the way this rots is one act growing a prompt that only says what to type.
+    ///
+    /// **What would make this fail:** any act's `why` or `if_declined` arm cut to a few words or
+    /// to the command itself, the rendering dropping a part or the "If you don't:" label, or a new
+    /// kind of act that is never built in [`one_act_of_every_kind`].
     #[test]
     fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {
-        for act in [creating(), destroying(), publishing()] {
+        for act in one_act_of_every_kind() {
             let prompt = act.prompt(None);
             assert!(
-                prompt.command.contains("sbx "),
+                !prompt.command.trim().is_empty(),
                 "{act:?} has no command to type: {prompt:?}"
             );
             for (what, said) in [("why", &prompt.why), ("cost of no", &prompt.if_declined)] {

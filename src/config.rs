@@ -42,6 +42,25 @@ pub fn skein_home() -> PathBuf {
     home.join(".skein")
 }
 
+/// Where every credential skein keeps for itself on the volume lives: `$SKEIN_HOME/private/`
+/// (SKEIN-1152, the volume half of secrets Rule 1).
+///
+/// One directory rather than a name per file, for the reason [`crate::fleet::fleet_private_dir`]
+/// gives on the sandbox side: a credential put in the right place is covered by having been put
+/// there, and [`crate::secret::write`] refuses a path with no `private` component, so the next
+/// credential cannot be written beside `config.json` by forgetting. Each module still names its own
+/// file under here; `volume::private::MOVED` is the one list of what moved in, for the start-up
+/// move.
+pub fn private_dir() -> PathBuf {
+    private_dir_in(&skein_home())
+}
+
+/// [`private_dir`] for a volume that is not this process's `$SKEIN_HOME` — a restore's target, or
+/// the start-up move handed the home it is moving.
+pub fn private_dir_in(home: &std::path::Path) -> PathBuf {
+    home.join("private")
+}
+
 /// The volume `bootstrap.sh` found, recorded beside the binaries it installed.
 ///
 /// **Inside the sandbox, `$HOME/.skein` is the wrong answer and there is no second guess.** sbx
@@ -85,8 +104,10 @@ pub struct Config {
     // No `default_agent`, `ai_enrichment`, `review_summaries`, `review_model`, `git_name` or
     // `git_email` (SKEIN-1735): settings the owner dropped with the old page. A box runs Claude, the
     // one runtime, unless one was picked for it; nothing in skein enriches the board or reads pull
-    // requests with the model; each GitHub identity carries its own committer. A config.json that
-    // still carries them loads and drops them on its next write, for `ssh_key`'s reason below.
+    // requests with the model; each GitHub identity carries its own committer, and the server's
+    // start moves a fleet's old `git_name`/`git_email` onto the identities with none
+    // (`gitgate::migrate_committer`). A config.json that still carries any of them loads and drops
+    // them on its next write, for `ssh_key`'s reason below.
     // No `confirm_destroy` (SKEIN-1596). It let the cockpit skip Destroy's question, and a destroy
     // now takes the box's name typed, which nothing can skip. A config.json that still carries it
     // loads, for `ssh_key`'s reason below.
@@ -99,7 +120,7 @@ pub struct Config {
     /// public, and the key it pairs with is a path (below) precisely so this file stays free of one.
     #[serde(default)]
     pub github_app_id: String,
-    /// Path to the App's private key on the **host**. Empty ⇒ `~/.skein/github-app.pem`.
+    /// Path to the App's private key on the **host**. Empty ⇒ `~/.skein/private/github-app.pem`.
     ///
     /// A path rather than the key: `config.json` is written 0644 and round-trips through the browser
     /// on every settings save. The key is read by `openssl` and never enters skein's memory.

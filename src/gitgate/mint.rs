@@ -67,24 +67,37 @@ pub fn jwt_claim(app_id: &str, now: i64) -> String {
 /// `dgst` invocation, and openssl is on every machine skein runs on. The key is read by openssl
 /// directly and never passes through skein's memory or a command line.
 pub(super) fn sign_jwt(claim: &str, key_path: &str) -> Result<Secret, String> {
+    sign_jwt_with("openssl", claim, key_path)
+}
+
+/// [`sign_jwt`], with the program named, so a test can stand a stub in without touching `$PATH`.
+///
+/// **A failed write to openssl's stdin is secondary to openssl's own exit** (SKEIN-1809). openssl
+/// reads the key before it reads its input, so with a key it cannot use it exits at once, and
+/// whether skein's write lands first is a race: lost, it reads "openssl: Broken pipe" and the
+/// person is not told the one thing that helps. So the write's error is held, openssl is waited
+/// for, and a non-zero exit is reported through the refusal that names the next step. The write's
+/// own error is only what is left when openssl then succeeded on input it never got whole.
+fn sign_jwt_with(openssl: &str, claim: &str, key_path: &str) -> Result<Secret, String> {
     use std::io::Write;
-    let mut child = Command::new("openssl")
+    let mut child = Command::new(openssl)
         .args(["dgst", "-sha256", "-sign", key_path, "-binary"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("openssl: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("openssl took no stdin")?
-        .write_all(claim.as_bytes())
-        .map_err(|e| format!("openssl: {e}"))?;
+    // Dropped at the end of this statement, so openssl sees end of input before it is waited for.
+    let wrote = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(claim.as_bytes()).map_err(|e| e.to_string()),
+        None => Err("it took no stdin".to_string()),
+    };
     let out = child
         .wait_with_output()
         .map_err(|e| format!("openssl: {e}"))?;
-    if !out.status.success() {
+    if out.status.success() {
+        wrote.map_err(|e| format!("openssl: {e}"))?;
+    } else {
         return Err(format!(
             "could not sign the App JWT: {}. The App's private key cannot be used: set the App up \
              again on its identity under Settings → GitHub identities, with a key its settings \
@@ -496,7 +509,7 @@ pub fn app_credentials() -> Result<(String, String), String> {
 /// Where the App's private key is kept when the settings name no other path: beside them, 0600.
 /// [`set_up_app`] writes it here.
 pub(super) fn app_key_default() -> std::path::PathBuf {
-    crate::config::skein_home().join("github-app.pem")
+    crate::config::private_dir().join("github-app.pem")
 }
 
 /// Where a write token [`mint_token_from`] gave came from.
@@ -1000,7 +1013,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     let write = |path: &std::path::Path, token: &Secret| -> Result<(), String> {
         let parent = path.parent().unwrap_or(&dir).to_path_buf();
         std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-        crate::secret::write(path, token)
+        crate::secret::write_for_box(path, token)
     };
 
     for slug in &want {
@@ -1365,7 +1378,7 @@ mod tests {
     /// registered under the identity named beside it.
     fn identities_and_repos(identities: &[FakeIdentity], repos: &[(&str, &str)]) {
         let mut file = Identities::default();
-        std::fs::create_dir_all(crate::config::skein_home().join("github-pats")).unwrap();
+        std::fs::create_dir_all(crate::config::private_dir().join("github-pats")).unwrap();
         for (id, name, tokens, owns_app) in identities {
             let mut credentials: Vec<WriteCredential> = tokens
                 .iter()
@@ -1892,7 +1905,7 @@ mod tests {
             &[("a/one", "me"), ("w/two", "work"), ("u/free", "")],
         );
         crate::secret::write(
-            &crate::config::skein_home().join("github-read-token"),
+            &crate::config::private_dir().join("github-read-token"),
             &Secret::new("skein-test-pat-read"),
         )
         .unwrap();
@@ -2272,6 +2285,38 @@ mod tests {
         std::fs::set_permissions(dir.join("read"), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             why.contains("could not withdraw") && why.contains("Delete those files by hand"),
+            "{why}"
+        );
+    }
+
+    /// **openssl giving up on the key before skein has written to it still names the next step**
+    /// (SKEIN-1809). The real order is a race, lost about two runs in five under load, so the stub
+    /// here forces it: it closes its stdin unread, complains about the key and exits 1, and the
+    /// claim is larger than a pipe holds, so the write cannot finish before the stub is gone and
+    /// fails with EPIPE every time.
+    ///
+    /// What fails it: `sign_jwt_with` returning the write's error ("openssl: Broken pipe") ahead of
+    /// openssl's exit, as it did; or dropping openssl's stderr from the refusal.
+    #[test]
+    fn openssl_exiting_before_it_reads_the_claim_still_names_the_next_step() {
+        let dir = crate::testutil::tempdir();
+        let stub = dir.join("openssl");
+        std::fs::write(
+            &stub,
+            "#!/bin/sh\nexec 0<&-\necho 'unable to load key file' >&2\nexit 1\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A pipe holds 64 KiB on Linux and less on macOS; a megabyte cannot be absorbed by it.
+        let claim = "x".repeat(1 << 20);
+        let why = sign_jwt_with(&stub.to_string_lossy(), &claim, "/no/such.pem")
+            .err()
+            .unwrap();
+        assert!(
+            why.contains("could not sign the App JWT")
+                && why.contains("unable to load key file")
+                && why.contains("set the App up again"),
             "{why}"
         );
     }

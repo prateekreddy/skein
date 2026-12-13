@@ -6,7 +6,7 @@
 # (skein's primary mode — a private --clone per box) the host has zero filesystem visibility into
 # that clone at all, so a host-side read of "the box's dir" (which for a repo box is the shared
 # *host* working clone, not the box's private one — see lib.rs's read_journal) silently finds
-# nothing, every time. Same root cause box-diff.sh already solves for the diff/commit list: only an
+# nothing, every time. Same root cause box-diff.sh solves for the diff shortstat: only an
 # in-box hook can see the box's own private state, so it has to copy it OUT to the mount the host can
 # read. Wired from the Stop hook, alongside box-diff.sh. Fail-soft; prints nothing to stdout.
 set -uo pipefail

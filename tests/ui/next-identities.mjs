@@ -98,7 +98,8 @@ fs.mkdirSync(fleet, { recursive: true });
 // An App id and no key: enough for the App to be put under an identity, and nothing can be minted.
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ github_app_id: "123" }));
 fs.writeFileSync(path.join(home, "identities.json"), JSON.stringify({ identities: ["personal", "work", "lab"].map(id => ({ id, name: id })) }));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([
   { id: "alpha", source: "https://github.com/acme/alpha.git" },
@@ -222,9 +223,9 @@ await page.route("**/api/fleet/identities/**", passThrough(w => {
   } else Object.assign(i, w.body);
 }));
 await page.route("**/api/repos/*/settings", passThrough());
-// The read-only token goes to the real route, which keeps it in `github-read-token` and records it
+// The read-only token goes to the real route, which keeps it in `private/github-read-token` and records it
 // in the real `identities.json`; `held` follows what is on disk afterwards.
-const READ_FILE = path.join(home, "github-read-token");
+const READ_FILE = path.join(home, "private", "github-read-token");
 const realIdentities = () => JSON.parse(fs.readFileSync(path.join(home, "identities.json"), "utf8")).identities || [];
 await page.route("**/api/fleet/git-read-token", passThrough(() => {
   held.readSet = fs.existsSync(READ_FILE);
