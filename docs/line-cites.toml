@@ -81,6 +81,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/apiauth.rs:48"]
+line = "fn token_path() -> std::path::PathBuf {"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
 ["src/apiauth.rs:63"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
@@ -1075,6 +1079,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: could not restore the {rel} login into {sandbox}: {e}\");"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/fleet/fleetlogin.rs:438"]
+line = "// **Presence decides the direction; expiry is only ever allowed to guard it** (SKEIN-349)."
+cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
+
 ["src/fleet/fleetlogin.rs:508"]
 line = "code => Err(format!(\"login in {sandbox} exited {code}\")),"
 cited_by = ["docs/recovery-survey.md"]
@@ -1086,6 +1094,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/fleet/fleetlogin.rs:560"]
 line = "\"logged in, but could not hand it to the boxes already running ({why}) — they pick it \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/fleetlogin.rs:880"]
+line = "fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {"
+cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
 ["src/fleet/heal.rs:60"]
 line = "\"skein: the cockpit's door is not open in {sandbox} ({e}); a box in this fleet can \\"
@@ -1376,12 +1388,12 @@ line = "return Err(format!("
 window = "if !valid_credential_id(id) || [APP_CREDENTIAL_ID, READ_CREDENTIAL_ID].contains(&id) {\u000breturn Err(format!(\u000b\"{id:?} is not a credential id (lowercase letters, digits and dashes)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1495"]
+["src/gitgate/credentials.rs:1505"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1536"]
+["src/gitgate/credentials.rs:1545"]
 line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
@@ -1835,9 +1847,9 @@ line = "return Err(format!("
 window = "if gateway.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1017"]
+["src/tracking.rs:1022"]
 line = "return Err(format!("
-window = "if connection_token(&conn.id).is_none() {\u000breturn Err(format!(\u000b\"no Plane token stored for {} — add it in Settings → Work tracking\","
+window = "if connection_token(&conn.id).is_none() {\u000breturn Err(format!(\u000b\"no Plane token stored for {} — add one to that work-tracking connection\","
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/tracking.rs:1028"]
@@ -1926,6 +1938,18 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!("
 window = "if !out.status.success() {\u000breturn Err(format!(\u000b\"copying to {} failed, and the half-copy is left in place with its MIGRATING marker so \\"
 cited_by = ["docs/recovery-survey.md"]
+
+["src/volume.rs:700"]
+line = "pub const INSTANCE_SCOPED: &[&str] = &[\"fleet-agent.token\", \"fleet-agent.port\", \"warden/secret\"];"
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/volume.rs:712"]
+line = "pub const CARRIED: &[&str] = &["
+cited_by = ["docs/designs/jobs-on-another-machine.md"]
+
+["src/volume.rs:756"]
+line = "fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {"
+cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/volume/bundle.rs:1"]
 line = "//! The backup file: its frames, its tar entries, and an extractor that trusts nothing it reads."
@@ -2054,6 +2078,10 @@ cited_by = ["docs/env-lock.toml"]
 ["tests/resize_rules.rs:279"]
 line = "!body.contains(\"resize_fleet(\"),"
 cited_by = ["docs/recovery-survey.md"]
+
+["tests/ui/updatepane.mjs:181"]
+line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
+cited_by = ["docs/citations.toml"]
 
 ["tools/gates.sh:735"]
 line = "--verify)"
