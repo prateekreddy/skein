@@ -960,7 +960,7 @@ mod tests {
 
     /// Every file under `github-pats/`, which is where a token would be if one had been saved.
     fn stored_token_files(home: &Path) -> usize {
-        fs::read_dir(home.join("github-pats"))
+        fs::read_dir(home.join("private/github-pats"))
             .map(|d| d.count())
             .unwrap_or(0)
     }
@@ -1236,14 +1236,14 @@ mod tests {
         no_host_credential(&home, &mut env);
         let source = private_github(&home, &mut env);
         let identities = |which: &[(&str, &str)]| {
-            fs::create_dir_all(home.join("github-pats")).unwrap();
+            fs::create_dir_all(home.join("private/github-pats")).unwrap();
             let file = crate::gitgate::Identities {
                 identities: which
                     .iter()
                     .map(|(id, name)| {
                         let token = format!("{id}-tok");
                         crate::secret::write(
-                            &home.join("github-pats").join(&token),
+                            &home.join("private/github-pats").join(&token),
                             &crate::secret::Secret::new(LET_IN),
                         )
                         .unwrap();

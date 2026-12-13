@@ -483,7 +483,6 @@ impl FileListing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::answer::Vantage;
     #[allow(unused_imports)]
     use crate::testutil::*;
     #[allow(unused_imports)]
@@ -725,7 +724,6 @@ mod tests {
         };
         let bare = annotate(Answer::from_host(empty(""), ""));
         assert_eq!(bare.note, "this workspace has no files in it");
-        assert_eq!(bare.vantage, Vantage::Host, "the fallback still says so");
         // an empty SUBdirectory is just an empty directory — no alarming note
         let sub = annotate(Answer::from_box(
             empty("docs"),
@@ -769,10 +767,10 @@ mod tests {
         env::set_var("SKEIN_LS_CMD", "false"); // no sbx here — registry is the lookup path
 
         let l = list_box_files("bx", "").unwrap();
-        assert_eq!(
-            l.vantage,
-            Vantage::Host,
-            "no sbx here, so this is the host clone and has to say so"
+        assert!(
+            l.note.contains("host clone"),
+            "no sbx here, so this is the host clone and has to say so: {:?}",
+            l.note
         );
         let names: Vec<&str> = l.value.entries.iter().map(|e| e.name.as_str()).collect();
         assert!(!names.contains(&".git"), ".git must be omitted");

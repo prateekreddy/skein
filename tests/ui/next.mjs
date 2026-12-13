@@ -76,7 +76,8 @@ const home = path.join(root, "home");
 const fleet = path.join(root, "fleet");
 fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // `gamma` has no box at all, and still gets its line.
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha", "beta", "gamma"].map(id => ({
@@ -383,7 +384,10 @@ await check("a list that names boxes and leaves one out closes its tab, moves of
   const saved = await savedTabs();
   if (saved.includes("beta-docs") || !saved.length) throw new Error(`the saved tabs are ${JSON.stringify(saved)}`);
 });
-await page.unroute("**/api/boxes");
+// `ignoreErrors`: the page polls the list on its own, so a poll can be inside the handler above,
+// waiting on `r.fetch()`, when the route goes. Playwright then continues that request itself, and
+// the handler's `fulfill` would throw "Route is already handled" into nothing that catches it.
+await page.unroute("**/api/boxes", { behavior: "ignoreErrors" });
 if (process.env.SKEIN_NEXT_SHOT) {
   await page.locator('#railbody .rbox[data-box="alpha-main"]').click();
   await page.waitForTimeout(600);
@@ -402,7 +406,7 @@ await check("a visitor with no token is told how to open the cockpit, not shown 
   await visitor.waitForSelector("#noauth", { state: "visible", timeout: 8000 });
   const said = await visitor.locator("#noauth").innerText();
   // `apiauth::OPEN_FROM_THE_HOST`, as the API's own refusal gives it.
-  const line = 'open "http://127.0.0.1:7878/?t=$(cat ~/.skein/api-token)"';
+  const line = 'open "http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)"';
   for (const want of ["token", line, "skein doctor"]) {
     if (!said.includes(want)) throw new Error(`the wall never says ${JSON.stringify(want)}: ${said}`);
   }

@@ -189,6 +189,12 @@ pub fn mint(path: &Path, bytes: usize) -> Result<Secret, String> {
 
 /// Write `value` to `path`, owner-readable from the moment it exists.
 ///
+/// **Refused unless `path` is under a `private/` directory** (SKEIN-1152, secrets Rule 1). The
+/// directory is what covers a credential — every box runs as one uid, so the 0600 below keeps out
+/// other users of the host and nothing else — and a check here is what stops the next credential
+/// being written beside `config.json` by somebody who did not know. A credential placed in a box for
+/// the box to read goes through [`write_for_box`] instead.
+///
 /// The parent directory is **not** created. Every caller already knows where its own state goes,
 /// and some of them want the directory at a mode of their own — `tracking`'s `tokens/` is 0700 —
 /// so a directory created quietly here would be one created at the wrong mode there.
@@ -198,26 +204,72 @@ pub fn write(path: &Path, value: &Secret) -> Result<(), String> {
 
 /// [`write`], for a credential whose bytes are not a text token.
 ///
-/// One caller: the fleet's kept copy of an agent login, which is a JSON document that has to land
-/// byte-for-byte as it came out of the sandbox. Passing it through [`Secret`] would trim it, and a
-/// credential file that differs from its source by a newline is a difference something downstream
-/// will eventually compare.
+/// Refused outside `private/`, as [`write`] is. For the fleet's kept copy of an agent login, a JSON
+/// document that has to land byte-for-byte as it came out of the sandbox, and for the PEM keys (the
+/// App's, a machine's). Passing those through [`Secret`] would trim them, and a credential file
+/// that differs from its source by a newline is a difference something downstream will eventually
+/// compare.
 ///
 /// Not a hole in the type, and worth saying why: what [`Secret`] protects is the value in memory —
 /// printing, serialising, scrubbing — and none of that is what this function does. What it shares
 /// with [`write`] is the *file* discipline, which is the part that must not be written twice.
 pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    // TODO(SKEIN-518, secrets Rule 1): refuse a `path` with no `private` component, as a
-    // debug-time assertion plus a test. Rule 1 puts every skein-only credential under
-    // `$SKEIN_HOME/private/` and `/boxes/.skein/private/`, and the directory is then the cover that
-    // makes the mode redundant — an assertion here is what stops the next credential being written
-    // outside it.
-    //
-    // It cannot go in yet, and not for a tidiness reason: **nothing is under `private/` today.**
-    // Every call site this function has — `api-token`, `fleet-agent.token`, `github-pats/<id>`,
-    // `github-read-token`, `tokens/<id>`, `git-tokens/<repo>`, the fleet's kept login — writes to
-    // the path it has always written to, and the assertion would refuse all of them. Moving them is
-    // a change to the on-disk layout of a live fleet and needs a migration, which is its own wave.
+    if !under(path, PRIVATE) {
+        return Err(outside(path, "a `private/` directory"));
+    }
+    place(path, bytes)
+}
+
+/// The one directory name every credential skein keeps for itself is under: `$SKEIN_HOME/private/`
+/// on the volume ([`crate::config::private_dir`]) and `.skein/private/` in the sandbox
+/// ([`crate::fleet::fleet_private_dir`]). Secrets Rule 1: the directory is the cover.
+pub const PRIVATE: &str = "private";
+
+/// The one directory name a credential skein hands **to a box** is under: `<box state>/git-tokens/`
+/// ([`crate::state::access::tokens_dir`]), bound read-only into that box alone. Rule 1 keeps it out
+/// of `private/` on purpose — a box has to read it, and `private/` is the half no box reads.
+pub const FOR_A_BOX: &str = "git-tokens";
+
+/// [`write`], for a credential placed in a box's own `git-tokens/` for that box to read.
+///
+/// A second door rather than a second name `write` accepts, so a call site says which of the two
+/// it is: one that meant `private/` and got `git-tokens/` by a wrong join is refused by `write`, and
+/// one that meant a box's token and landed anywhere else is refused here.
+pub fn write_for_box(path: &Path, value: &Secret) -> Result<(), String> {
+    if !under(path, FOR_A_BOX) {
+        return Err(outside(path, "a box's `git-tokens/` directory"));
+    }
+    place(path, value.expose().as_bytes())
+}
+
+/// Has `path` a directory component named `name`? A component, not a substring: `private-notes/`
+/// and `/srv/privately` are not covered by anything.
+fn under(path: &Path, name: &str) -> bool {
+    path.parent()
+        .is_some_and(|dir| dir.components().any(|c| c.as_os_str() == name))
+}
+
+fn outside(path: &Path, want: &str) -> String {
+    format!(
+        "refusing to write a credential to {}: it is not under {want}, which is where skein keeps \
+         every credential (SKEIN-1152)",
+        path.display()
+    )
+}
+
+/// Make `dir` and any parent it lacks, each new one 0700. One that already exists keeps its mode:
+/// an owner who chose another is not overruled by a write.
+pub fn make_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("making {}: {e}", dir.display()))
+}
+
+/// The file discipline [`write_bytes`] and [`write_for_box`] share, once their path is allowed.
+fn place(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("{} has no directory to write into", path.display()))?;
@@ -449,7 +501,9 @@ mod tests {
         drop(file);
 
         // And the finished article, through the public door.
-        let placed = dir.join("api-token");
+        let private = dir.join(PRIVATE);
+        make_dir(&private).unwrap();
+        let placed = private.join("api-token");
         write(&placed, &Secret::new("skein-test-written")).unwrap();
         assert_eq!(mode_of(&placed), 0o600);
         assert_eq!(
@@ -458,7 +512,7 @@ mod tests {
             "the bytes did not survive the temp and the rename"
         );
         // Nothing left behind: a temp nobody renames is a live credential nobody will clean up.
-        let strays: Vec<_> = std::fs::read_dir(&dir)
+        let strays: Vec<_> = std::fs::read_dir(&private)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -480,7 +534,8 @@ mod tests {
         let outside_dir = crate::testutil::tempdir();
         let outside = outside_dir.join("somebody-elses-file");
         std::fs::write(&outside, "not a credential").unwrap();
-        let path = dir.join("api-token");
+        make_dir(&dir.join(PRIVATE)).unwrap();
+        let path = dir.join(PRIVATE).join("api-token");
         std::os::unix::fs::symlink(&outside, &path).unwrap();
 
         write(&path, &Secret::new("skein-test-written")).unwrap();
@@ -557,7 +612,8 @@ mod tests {
         assert!(read(&notafile).is_err());
 
         assert!(forget(&dir.join("nothing-here")).is_ok(), "absent is fine");
-        let placed = dir.join("placed");
+        make_dir(&dir.join(PRIVATE)).unwrap();
+        let placed = dir.join(PRIVATE).join("placed");
         write(&placed, &Secret::new("skein-test-x")).unwrap();
         forget(&placed).unwrap();
         assert!(!placed.exists());
@@ -566,7 +622,9 @@ mod tests {
     /// Minted from the kernel, hex, at the width asked for, and on disk before it is returned.
     #[test]
     fn a_minted_secret_is_random_hex_of_the_width_asked_for() {
-        let dir = crate::testutil::tempdir();
+        let home = crate::testutil::tempdir();
+        let dir = home.join(PRIVATE);
+        make_dir(&dir).unwrap();
         let a = mint(&dir.join("one"), 32).unwrap();
         let b = mint(&dir.join("two"), 32).unwrap();
         assert_eq!(a.expose().len(), 64, "32 bytes is 64 hex characters");
@@ -657,7 +715,8 @@ mod tests {
     #[test]
     fn raw_bytes_are_written_without_being_trimmed() {
         let dir = crate::testutil::tempdir();
-        let path = dir.join(".credentials.json");
+        make_dir(&dir.join(PRIVATE)).unwrap();
+        let path = dir.join(PRIVATE).join(".credentials.json");
         write_bytes(&path, b"{\"claudeAiOauth\":{}}\n").unwrap();
         assert_eq!(
             std::fs::read(&path).unwrap(),
@@ -665,5 +724,78 @@ mod tests {
             "the login blob was altered on the way to disk"
         );
         assert_eq!(mode_of(&path), 0o600);
+    }
+
+    /// **A credential is written under `private/` or not at all** (SKEIN-1152). The refusal is a
+    /// component match: a sibling that merely starts with the word is outside, and nothing is left
+    /// on disk by a refused write — not the file, not a temp.
+    #[test]
+    fn a_credential_outside_private_is_refused_and_nothing_is_written() {
+        let home = crate::testutil::tempdir();
+        for outside in [
+            home.join("api-token"),
+            home.join("private-notes").join("api-token"),
+            home.join("privately").join("token"),
+            // `private` as the FILE's own name covers nothing: it is not a directory around it.
+            home.join("private"),
+        ] {
+            if let Some(dir) = outside.parent() {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let refused = write(&outside, &Secret::new("skein-test-stray"))
+                .expect_err("a credential was written outside private/");
+            assert!(refused.contains("private/"), "{refused}");
+            assert!(!outside.exists(), "{} was written", outside.display());
+            assert!(write_bytes(&outside, b"stray").is_err());
+            assert!(mint(&outside, 16).is_err());
+        }
+        let strays: Vec<_> = walk(&home).into_iter().filter(|p| p.is_file()).collect();
+        assert!(strays.is_empty(), "a refused write left {strays:?}");
+
+        // Presence before absence: the same names one level down ARE written.
+        let private = home.join(PRIVATE);
+        make_dir(&private).unwrap();
+        write(
+            &private.join("api-token"),
+            &Secret::new("skein-test-placed"),
+        )
+        .unwrap();
+        make_dir(&private.join("github-pats")).unwrap();
+        write_bytes(&private.join("github-pats").join("x"), b"skein-test-x").unwrap();
+        assert_eq!(mode_of(&private.join("api-token")), 0o600);
+        assert_eq!(mode_of(&private), 0o700, "private/ was made open");
+    }
+
+    /// A box's token goes through its own door, and each door refuses the other's directory.
+    #[test]
+    fn a_boxs_token_is_written_under_git_tokens_and_nowhere_else() {
+        let home = crate::testutil::tempdir();
+        let tokens = crate::state::access::tokens_dir(&home.join("boxes/web"));
+        std::fs::create_dir_all(&tokens).unwrap();
+        write_for_box(&tokens.join("acme--thing"), &Secret::new("skein-test-box")).unwrap();
+        assert_eq!(mode_of(&tokens.join("acme--thing")), 0o600);
+
+        let private = home.join(PRIVATE);
+        make_dir(&private).unwrap();
+        assert!(
+            write_for_box(&private.join("api-token"), &Secret::new("skein-test-x")).is_err(),
+            "a box's writer placed a credential in private/"
+        );
+        assert!(
+            write(&tokens.join("other"), &Secret::new("skein-test-x")).is_err(),
+            "the private writer placed a credential in a box's token directory"
+        );
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            }
+            out.push(p);
+        }
+        out
     }
 }

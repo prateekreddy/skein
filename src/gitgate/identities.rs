@@ -271,7 +271,8 @@ fn home_for(ids: &mut Identities, c: &WriteCredential) -> usize {
 }
 
 /// An identity for `login`, or the one for credentials whose login skein could not ask, with an
-/// id none of `taken` has, and the fleet's committer.
+/// id none of `taken` has, and no committer yet: a box falls back to this host's git config
+/// (`fleet::box_identity`) until one is set.
 fn new_identity(taken: &[Identity], login: Option<&str>) -> Identity {
     let (base, name) = match login.map(str::trim).filter(|l| !l.is_empty()) {
         Some(login) => match repo_credential_id(login) {
@@ -288,23 +289,10 @@ fn new_identity(taken: &[Identity], login: Option<&str>) -> Identity {
         id,
         name,
         login: login.map(str::trim).unwrap_or_default().to_string(),
-        commit_name: legacy_committer("git_name"),
-        commit_email: legacy_committer("git_email"),
+        commit_name: String::new(),
+        commit_email: String::new(),
         credentials: Vec::new(),
     }
-}
-
-/// The fleet-wide committer a `config.json` written before SKEIN-1735 still carries under `key`,
-/// read off the file because `Config` no longer has the field: the setting went with the old page,
-/// and each identity carries its own committer now. Read so that an identity made from that
-/// fleet's credentials commits as the fleet did; empty once a settings save has dropped the key,
-/// and then a box falls back to this host's git config (`fleet::box_identity`).
-fn legacy_committer(key: &str) -> String {
-    std::fs::read_to_string(crate::config::config_json())
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| v.get(key)?.as_str().map(|s| s.trim().to_string()))
-        .unwrap_or_default()
 }
 
 /// Identities made from what skein kept before they existed: `github-pats.json` and the tokens it
@@ -315,8 +303,8 @@ fn legacy_committer(key: &str) -> String {
 /// token, `app_owner` for the App — and those it could not ask about go together into one named
 /// "GitHub". So a fleet with a personal and a work token gets two identities, and one whose
 /// GitHub could not be reached gets one. A token that was shared keeps every repository it was
-/// shared with as a tick. The fleet's committer becomes each identity's committer, which is what
-/// every box committed as before.
+/// shared with as a tick. The fleet's committer is not read here: [`migrate_committer`], run at
+/// the next step of the same start, gives it to every identity that has none.
 pub(super) fn from_legacy(
     login_of: &mut dyn FnMut(&Secret) -> Option<String>,
     app_owner: Option<String>,
@@ -463,6 +451,60 @@ pub(super) fn migrate_identities_with(
             false => format!("; repositories: {}", assigned.join(", ")),
         }
     )))
+}
+
+/// **The one-time move of the fleet's committer onto the identities, run at server start** — after
+/// [`migrate_identities`], and a no-op answering `Ok(None)` once `config.json` no longer names one.
+///
+/// A `config.json` written before SKEIN-1735 carries `git_name` and `git_email`, the committer
+/// every box used to commit as; `Config` has no field for them any more, because each identity
+/// carries its own. So they are copied, trimmed, onto every identity whose committer is wholly
+/// unset — one a person already set is theirs and is left alone — and then dropped from the
+/// file, which is what says the move is done.
+///
+/// Waits while `identities.json` does not exist: dropping the keys then would lose the committer
+/// with nothing to carry it, and the identities move is retried at every start until it lands.
+pub fn migrate_committer() -> Result<Option<String>, String> {
+    let raw: Option<serde_json::Value> =
+        crate::util::read_json_or_why(&crate::config::config_json())?;
+    let Some(raw) = raw else { return Ok(None) };
+    let named = |key: &str| {
+        raw.get(key)
+            .map(|v| v.as_str().unwrap_or("").trim().to_string())
+    };
+    let (name, email) = (named("git_name"), named("git_email"));
+    if name.is_none() && email.is_none() {
+        return Ok(None);
+    }
+    if !identities_path().exists() {
+        return Ok(None);
+    }
+    let (name, email) = (name.unwrap_or_default(), email.unwrap_or_default());
+    let given = match name.is_empty() && email.is_empty() {
+        true => Vec::new(),
+        false => update_identities(|ids| {
+            let mut given = Vec::new();
+            for i in ids.identities.iter_mut() {
+                if i.commit_name.trim().is_empty() && i.commit_email.trim().is_empty() {
+                    i.commit_name = name.clone();
+                    i.commit_email = email.clone();
+                    given.push(i.name.clone());
+                }
+            }
+            Ok(given)
+        })?,
+    };
+    // A write through `Config`, which has neither field, is what drops them.
+    crate::config::update_config(|_| Ok(()))?;
+    Ok(Some(match given.is_empty() {
+        true => "the fleet-wide committer in config.json was retired; every identity already \
+                 had its own"
+            .to_string(),
+        false => format!(
+            "the fleet-wide committer in config.json is now the committer of: {}",
+            given.join(", ")
+        ),
+    }))
 }
 
 /// The login a token answers as, or `None` when GitHub could not be asked or would not say.
@@ -1235,7 +1277,8 @@ mod tests {
     ///
     /// `github-pats.json` holds a token shared between two repositories, one token for a work
     /// repository, and one whose GitHub cannot be asked; the read token and an App are set; the
-    /// fleet has a committer; three repositories are registered. What each assertion would catch:
+    /// fleet has a committer, carried by [`migrate_committer`] as the server's start does; three
+    /// repositories are registered. What each assertion would catch:
     ///
     /// * the grouping — two logins must make two identities, and the token GitHub could not be
     ///   asked about its own: filing every credential under one identity fails "personal and work
@@ -1251,7 +1294,7 @@ mod tests {
     fn todays_files_become_identities_keeping_every_secret_in_place() {
         let (_lock, home, mut env) = fresh_home();
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
-        let pats = home.join("github-pats");
+        let pats = home.join("private/github-pats");
         std::fs::create_dir_all(&pats).unwrap();
         std::fs::write(
             home.join("github-pats.json"),
@@ -1295,7 +1338,7 @@ mod tests {
         // Remove the identities file the read token's note made, so this is today's fleet.
         let _ = std::fs::remove_file(home.join("identities.json"));
 
-        let secrets = ["github-pats.json", "github-read-token"]
+        let secrets = ["github-pats.json", "private/github-read-token"]
             .iter()
             .map(|f| home.join(f))
             .chain(
@@ -1318,6 +1361,10 @@ mod tests {
             !said.contains("skein-test"),
             "the log line carries a token: {said}"
         );
+        // And the next step of the same start, which is what carries the committer.
+        migrate_committer()
+            .unwrap()
+            .expect("the committer was not moved");
 
         let ids = load_identities().unwrap();
         let shape: Vec<(String, Vec<String>)> = ids
@@ -1424,6 +1471,92 @@ mod tests {
         assert!(
             write_credentials().iter().all(is_write_token),
             "the App or the read token is listed as a write token"
+        );
+    }
+
+    /// **The fleet's committer moves onto the identities once, and leaves `config.json`.**
+    ///
+    /// What each assertion would catch: running before `identities.json` exists and dropping the
+    /// keys anyway fails "dropped with nothing to carry it"; giving the committer to an identity a
+    /// person already set fails "overwrote a committer somebody set"; skipping one with none fails
+    /// "an identity with no committer"; leaving the keys in the file fails "still in config.json";
+    /// and a second run that did anything fails "the second run".
+    #[test]
+    fn the_fleets_committer_moves_onto_identities_with_none_and_leaves_the_config() {
+        let (_lock, home, mut env) = fresh_home();
+        env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
+        let mut config = crate::config::load_config();
+        config.github_app_id = "12345".into();
+        crate::config::save_config(&config).unwrap();
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(crate::config::config_json()).unwrap())
+                .unwrap();
+        raw["git_name"] = " Pat Person ".into();
+        raw["git_email"] = "pat@example.invalid".into();
+        std::fs::write(crate::config::config_json(), raw.to_string()).unwrap();
+        let _ = std::fs::remove_file(identities_path());
+
+        assert_eq!(migrate_committer().unwrap(), None);
+        assert!(
+            std::fs::read_to_string(crate::config::config_json())
+                .unwrap()
+                .contains("git_name"),
+            "dropped with nothing to carry it"
+        );
+
+        let person = |id: &str, name: &str, email: &str| Identity {
+            id: id.into(),
+            name: id.into(),
+            commit_name: name.into(),
+            commit_email: email.into(),
+            ..Default::default()
+        };
+        crate::util::update_json(&identities_path(), |ids: &mut Identities| {
+            ids.identities = vec![
+                person("bare", "", ""),
+                person("set", "Someone Else", "else@example.invalid"),
+            ];
+            Ok(())
+        })
+        .unwrap();
+
+        let said = migrate_committer().unwrap().expect("the move did nothing");
+        assert!(said.contains("bare") && !said.contains("set"), "{said}");
+        let ids = load_identities().unwrap();
+        let committer = |id: &str| {
+            let i = ids.identities.iter().find(|i| i.id == id).unwrap();
+            (i.commit_name.clone(), i.commit_email.clone())
+        };
+        assert_eq!(
+            committer("bare"),
+            ("Pat Person".to_string(), "pat@example.invalid".to_string()),
+            "an identity with no committer did not get the fleet's"
+        );
+        assert_eq!(
+            committer("set"),
+            (
+                "Someone Else".to_string(),
+                "else@example.invalid".to_string()
+            ),
+            "overwrote a committer somebody set"
+        );
+        let text = std::fs::read_to_string(crate::config::config_json()).unwrap();
+        assert!(
+            !text.contains("git_name") && !text.contains("git_email"),
+            "still in config.json: {text}"
+        );
+        assert_eq!(
+            crate::config::load_config().github_app_id,
+            "12345",
+            "the config's other settings were lost"
+        );
+
+        let written = std::fs::read(identities_path()).unwrap();
+        assert_eq!(migrate_committer().unwrap(), None, "the second run");
+        assert_eq!(
+            std::fs::read(identities_path()).unwrap(),
+            written,
+            "the second run"
         );
     }
 

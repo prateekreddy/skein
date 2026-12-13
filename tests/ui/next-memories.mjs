@@ -50,7 +50,8 @@ const fleet = path.join(root, "fleet");
 fs.mkdirSync(home, { recursive: true });
 fs.mkdirSync(fleet, { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 const storeOf = id => path.join(root, "store", id);
 fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify(["alpha", "beta"].map(id => ({

@@ -30,7 +30,7 @@ const FLEET_CREDENTIAL_HELPER: &str = concat!(
     "printf 'username=x-access-token\\npassword=%s\\n' \"$SKEIN_FLEET_GIT_TOKEN\"; }; f"
 );
 
-/// The file one stored credential's token lives in — `~/.skein/github-pats/<id>`.
+/// The file one stored credential's token lives in — `~/.skein/private/github-pats/<id>`.
 ///
 /// The same path `gitgate::credential_token_path` writes and reads, spelled again here because that
 /// one is private to its module. The duplication is deliberate and is covered rather than assumed:
@@ -40,7 +40,7 @@ const FLEET_CREDENTIAL_HELPER: &str = concat!(
 /// and reads back through [`crate::gitgate::credential_for`], so the two cannot drift apart in
 /// silence.
 fn stored_credential_path(id: &str) -> PathBuf {
-    skein_home().join("github-pats").join(id)
+    crate::config::private_dir().join("github-pats").join(id)
 }
 
 /// The file that says which repositories each stored credential is ticked for —
@@ -49,10 +49,10 @@ fn stored_credentials_path() -> PathBuf {
     skein_home().join("identities.json")
 }
 
-/// The fleet's optional read-only PAT — `~/.skein/github-read-token`, as [`crate::gitgate::read_pat`]
-/// reads it.
+/// The fleet's optional read-only PAT — `~/.skein/private/github-read-token`, as
+/// [`crate::gitgate::read_pat`] reads it.
 fn read_credential_path() -> PathBuf {
-    skein_home().join("github-read-token")
+    crate::config::private_dir().join("github-read-token")
 }
 
 /// What skein found to authenticate one **fleet-side** git run with, and where it looked.
@@ -450,7 +450,7 @@ mod tests {
         for wanted in [
             "acme/thing",
             &home.join("identities.json").display().to_string(),
-            &home.join("github-read-token").display().to_string(),
+            &home.join("private/github-read-token").display().to_string(),
         ] {
             assert!(
                 why.contains(wanted),
@@ -504,7 +504,7 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
 
-        fs::create_dir_all(home.join("github-pats")).unwrap();
+        fs::create_dir_all(home.join("private/github-pats")).unwrap();
         fs::write(
             home.join("github-pats.json"),
             serde_json::json!([
@@ -591,6 +591,7 @@ mod tests {
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
         env.set("GH_TOKEN", "skein-test-env");
+        crate::secret::make_dir(read_credential_path().parent().unwrap()).unwrap();
         crate::secret::write(
             &read_credential_path(),
             &crate::secret::Secret::new("skein-test-fleet-wide-read-token"),
@@ -630,6 +631,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.set("SKEIN_FLEET_ROOT", home.join("boxes"));
         no_host_credential(&home, &mut env);
+        crate::secret::make_dir(read_credential_path().parent().unwrap()).unwrap();
         crate::secret::write(
             &read_credential_path(),
             &crate::secret::Secret::new("skein-test-fleet-wide-read-token"),

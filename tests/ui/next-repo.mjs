@@ -107,7 +107,8 @@ const home = path.join(root, "home");
 const fleet = path.join(root, "fleet");
 fs.mkdirSync(path.join(home, "places"), { recursive: true });
 fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: FLEET }));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 // The identities the server knows, so a machine-only repo can be given one (SKEIN-1605). The page
 // is shown the same two by the faked `git-grants` below.
@@ -875,6 +876,61 @@ await check("a repo moved here is asked its identity and offered the connection 
   await page.locator('#repopage [data-tracker-use="ours"]').click();
   if (!(await until(async () => { const r = await rec(); return r.sync_connection === "ours" && !r.tracker_gateway; }))) throw new Error(`the server has ${JSON.stringify(await rec())}`);
   if (!(await until(async () => !(await page.locator("#rptrackoffer").count())))) throw new Error("the page still offers a connection once one is chosen");
+});
+
+// A machine-only repo whose master copy moved a branch backwards (SKEIN-1695), against the real
+// server and real git: `second`, made by the check above. A box's clone pushes two branches, the
+// server fetches them, then the box rewrites one and deletes the other past the master copy's
+// guards, as a box that sets out to can. Each was broken, the suite run, and the check named went
+// red: `repos::backwards` fetching with `+refs/heads/*` again (the first: the server reports only
+// the deleted branch); `repoMovedBackRows` drawing no branch (all three); repo.js's Check again
+// drawing without asking the server (the second: "gone's notice stayed"); Accept sending `now: null`
+// (the third: the server refuses it and "the notice stayed").
+const genv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" };
+const gitIn = (dir, args) => execFileSync("git", ["-C", dir, ...args], { env: genv, encoding: "utf8" }).trim();
+const backMaster = path.join(home, "repos", "second", "master");
+const backMirror = path.join(home, "repos", "second", "mirror");
+const backWork = path.join(root, "second-box");
+const checkMaster = () => page.evaluate(async () => { const r = await fetch("/api/repos/second/check-master", { method: "POST" }); return { status: r.status, body: await r.text() }; });
+const PAST_GUARDS = "--receive-pack=git -c receive.denyNonFastForwards=false -c receive.denyDeletes=false receive-pack";
+let backOld = "", backNew = "";
+await check("a branch the master copy rewrote and one it deleted are each said on the repo's page, with the command that puts the old tip back", async () => {
+  execFileSync("git", ["clone", "-q", backMaster, backWork], { env: genv });
+  gitIn(backWork, ["push", "-q", "origin", "main:keep", "main:gone"]);
+  const first = await checkMaster();
+  if (first.status !== 200 || JSON.parse(first.body).moved_back.length) throw new Error(`the first fetch answered ${first.status} ${first.body}`);
+  backOld = gitIn(backMirror, ["rev-parse", "refs/heads/keep"]);
+  gitIn(backWork, ["checkout", "-q", "-b", "keep", "origin/keep"]);
+  gitIn(backWork, ["commit", "-q", "--amend", "--allow-empty", "-m", "rewritten"]);
+  gitIn(backWork, ["push", "-q", PAST_GUARDS, "origin", "+keep:keep", ":gone"]);
+  backNew = gitIn(backMaster, ["rev-parse", "refs/heads/keep"]);
+  const second = await checkMaster();
+  if (second.status !== 200 || JSON.parse(second.body).moved_back.length !== 2) throw new Error(`the second fetch answered ${second.status} ${second.body}`);
+  if (gitIn(backMirror, ["rev-parse", "refs/heads/keep"]) !== backOld) throw new Error("the mirror followed the rewrite");
+  await page.locator('#railbody .rrepo[data-repo="second"] .rn').click();
+  if (!(await until(() => visible("#rpback")))) throw new Error(`no notice on its page: ${await text("#repopage").catch(() => "")}`);
+  const keep = await text('#rpback [data-back="keep"]');
+  const gone = await text('#rpback [data-back="gone"]');
+  if (!keep.startsWith("keep was rewritten in the master copy") || !keep.includes(`does not contain ${backOld.slice(0, 7)}`)) throw new Error(`keep's notice reads ${JSON.stringify(keep)}`);
+  if (!gone.startsWith("gone was deleted from the master copy") || !gone.includes(`still has it at ${backOld.slice(0, 7)}`)) throw new Error(`gone's notice reads ${JSON.stringify(gone)}`);
+  if (!(await text("#rpbackcmd-gone")).endsWith(`'+${backOld}:refs/heads/gone'`)) throw new Error(`the command reads ${await text("#rpbackcmd-gone")}`);
+});
+await check("the command shown puts the old tip back, and Check again sees it and clears that branch's notice", async () => {
+  execFileSync("sh", ["-c", await text("#rpbackcmd-gone")], { env: genv, stdio: "pipe" });
+  if (gitIn(backMaster, ["rev-parse", "refs/heads/gone"]) !== backOld) throw new Error("the command did not put gone back");
+  await page.locator("#rpbackcheck").click();
+  if (!(await until(async () => (await page.locator('#rpback [data-back="gone"]').count()) === 0))) throw new Error("gone's notice stayed");
+  if (!(await text("#rpbacksaid")).startsWith("Checked: the master copy has the old tip back")) throw new Error(`it says ${JSON.stringify(await text("#rpbacksaid"))}`);
+  if (!(await visible('#rpback [data-back="keep"]'))) throw new Error("keep's notice went too");
+});
+await check("accepting the new history moves the mirror to it and clears the notice", async () => {
+  await page.locator('#rpback [data-accept="keep"]').click();
+  if (!(await until(async () => (await page.locator("#rpback [data-back]").count()) === 0))) throw new Error(`the notice stayed: ${await text("#rpback").catch(() => "")}`);
+  if (!(await text("#rpbacksaid")).includes("Nothing in the master copy has moved backwards now.")) throw new Error(`it says ${JSON.stringify(await text("#rpbacksaid"))}`);
+  if (gitIn(backMirror, ["rev-parse", "refs/heads/keep"]) !== backNew) throw new Error("the mirror did not move to the new history");
+  const rec = await serverRepo("second");
+  if (!rec || (rec.moved_back || []).length) throw new Error(`the server still has ${JSON.stringify(rec && rec.moved_back)}`);
 });
 
 console.log("\na repo in a move");

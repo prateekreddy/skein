@@ -165,7 +165,8 @@ exit 0
   // The API token, written rather than read back: the server mints one at first use, and racing
   // that would make this flaky for a reason unrelated to onboarding. The auth path is still walked
   // end to end — the browser trades `?t=` for a cookie exactly as a person does.
-  fs.writeFileSync(path.join(root, "home", "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(root, "home", "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(root, "home", "private", "api-token"), API_TOKEN, { mode: 0o600 });
   return { root, src, bare, bin, sbx, state };
 }
 

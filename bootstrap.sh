@@ -453,12 +453,12 @@ fi
 
 # ---- the volume, which is NOT the sandbox's $HOME -------------------------------------------------
 
-# `$SKEIN_HOME` is where skein keeps `api-token`, `repos.json`, `config.json` and the box state. It
+# `$SKEIN_HOME` is where skein keeps `private/api-token`, `repos.json`, `config.json` and the box state. It
 # used to default to `$HOME/.skein`, which is right on a host and wrong in here, and wrong in the
 # way that costs the most: it works. The server starts, generates a token, and writes every piece of
 # state into the container's own `/home/<user>/.skein` — a directory that is not the mounted volume
 # and does not survive the sandbox. What a person sees is a cockpit that says it needs the fleet's
-# token while `~/.skein/api-token` on the host holds a different one, or none.
+# token while `~/.skein/private/api-token` on the host holds a different one, or none.
 #
 # The two are different because sbx bind-mounts a workspace at its HOST absolute path while giving
 # the sandbox a home of its own:
@@ -1249,7 +1249,7 @@ fi
 # send a question about 127.0.0.1 to the proxy and report what the proxy said.
 expected=$(git -C "$src" describe --always --dirty 2>/dev/null || true)
 answering_build() {
-  SKEIN_ASK_PORT="$port" SKEIN_ASK_TOKEN="$skein_home/api-token" python3 - 2>/dev/null <<'ASK' || true
+  SKEIN_ASK_PORT="$port" SKEIN_ASK_TOKEN="$skein_home/private/api-token" python3 - 2>/dev/null <<'ASK' || true
 import json, os, urllib.request
 req = urllib.request.Request("http://127.0.0.1:%s/api/health" % os.environ["SKEIN_ASK_PORT"])
 try:
@@ -1462,7 +1462,7 @@ only for as long as that terminal stays open.
 
 Then open the cockpit from the host with its token:
 
-    open "http://127.0.0.1:$port/?t=\$(cat ~/.skein/api-token)"
+    open "http://127.0.0.1:$port/?t=\$(cat ~/.skein/private/api-token)"
 
 (xdg-open on Linux.) Your browser keeps the token in a cookie, so this is a one-time step.
 

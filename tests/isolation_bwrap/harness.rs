@@ -354,14 +354,18 @@ impl Fleet {
         // are the bytes the cover exists for — a box that can read `credentials/` is the fleet.
         if let Some(volume) = &f.volume {
             fs::create_dir_all(volume.join("credentials")).unwrap();
-            fs::create_dir_all(volume.join("github-pats")).unwrap();
+            fs::create_dir_all(volume.join("private/github-pats")).unwrap();
             fs::write(
                 volume.join("credentials/claude.json"),
                 "{\"token\":\"live\"}\n",
             )
             .unwrap();
-            fs::write(volume.join("github-pats/acme"), "skein-test-live-pat\n").unwrap();
-            fs::write(volume.join("api-token"), "t".repeat(64)).unwrap();
+            fs::write(
+                volume.join("private/github-pats/acme"),
+                "skein-test-live-pat\n",
+            )
+            .unwrap();
+            fs::write(volume.join("private/api-token"), "t".repeat(64)).unwrap();
             // The warden's shared secret. `warden/secret.rs` says the bind may only widen because
             // "a file in a place no box's mount view reaches is a thing skein can have and a box
             // cannot" — so that claim is asserted here rather than inferred from the cover being
@@ -566,8 +570,8 @@ done
         if let Some(volume) = &self.volume {
             paths.extend([
                 volume.join("credentials/claude.json"),
-                volume.join("github-pats/acme"),
-                volume.join("api-token"),
+                volume.join("private/github-pats/acme"),
+                volume.join("private/api-token"),
                 volume.join("warden/secret"),
             ]);
         }

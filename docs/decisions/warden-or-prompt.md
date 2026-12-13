@@ -13,7 +13,7 @@ Which route is taken is detected, never configured.
 **Why.** Some people will not install anything on their own machine. `sbx` is already required, so
 asking them to run the commands skein wants costs them nothing more, and people who do run a warden
 get those prompts done for them. The middle case is already real, not hypothetical: a warden can be
-built with some doers compiled out (`docs/architecture.md:696`, §8.3), and a create-only warden
+built with some doers compiled out (`docs/architecture.md:695`, §8.3), and a create-only warden
 means create is done and destroy is prompted. Two global modes cannot say that, and they would put
 the prompt behind an opt-in — which is how a fallback rots, because the people who need it on the
 day are the ones who never turned it on (`src/warden_client.rs:1208-1215`).
@@ -34,6 +34,6 @@ day are the ones who never turned it on (`src/warden_client.rs:1208-1215`).
 - `src/warden_client.rs:1239` — `perform`, the rule, which every privileged caller goes through:
   `src/fleet/create.rs:467` and `src/fleet/resize.rs:700`.
 - `src/warden_client.rs:1162` — `Prompt`, whose three fields are the three parts.
-- `src/warden_client.rs:1893` — the test that every act's prompt carries all three, and renders the
+- `src/warden_client.rs:1956` — the test that every act's prompt carries all three, and renders the
   cost of declining where it can be seen.
-- `docs/architecture.md:626` — §8, the warden's design.
+- `docs/architecture.md:625` — §8, the warden's design.

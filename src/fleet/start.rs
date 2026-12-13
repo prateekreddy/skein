@@ -1679,7 +1679,7 @@ mod tests {
         // Nothing placed under this name yet: neither purpose is a collision, because there is no
         // record to disagree with. A guard that refused here would refuse every first start.
         assert!(refuse_a_repurpose("acme-feat-x", crate::place::Purpose::Manual).is_ok());
-        assert!(refuse_a_repurpose("acme-feat-x", crate::place::Purpose::Review).is_ok());
+        assert!(refuse_a_repurpose("acme-feat-x", crate::place::Purpose::Visiting).is_ok());
 
         crate::place::record_place(
             "acme-feat-x",
@@ -1699,10 +1699,10 @@ mod tests {
         );
 
         // The collision. Somebody's box, started as skein's own.
-        let said = refuse_a_repurpose("acme-feat-x", crate::place::Purpose::Review)
-            .expect_err("starting a manual box as a review box is a collision");
+        let said = refuse_a_repurpose("acme-feat-x", crate::place::Purpose::Visiting)
+            .expect_err("starting a manual box as a visiting box is a collision");
         assert!(
-            said.contains("already a manual box") && said.contains("as a review one"),
+            said.contains("already a manual box") && said.contains("as a visiting one"),
             "the refusal has to name both purposes or it cannot be acted on: {said}"
         );
         assert!(
