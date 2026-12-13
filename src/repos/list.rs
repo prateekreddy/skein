@@ -703,7 +703,7 @@ fn stop_and_disarm(
 /// recorded, which that machine could still call off and run, and which starts only through
 /// [`finish_arrival`].
 pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
-    update_repos(|repos| {
+    let repo = update_repos(|repos| {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
@@ -718,7 +718,13 @@ pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
             repo.moving = None;
         }
         Ok(repo.clone())
-    })
+    })?;
+    // A move called off leaves its file in the moves folder naming a move that did not happen
+    // (SKEIN-1806).
+    if !on {
+        super::sweep_moves();
+    }
+    Ok(repo)
 }
 
 #[cfg(test)]
