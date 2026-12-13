@@ -76,7 +76,7 @@ pub fn add_repo_with_token(
         .map(|s| s.to_string())
         .unwrap_or_else(|| repo_id_from_source(source));
     if id.is_empty() {
-        return Err("could not derive a repo id — pass one explicitly".into());
+        return Err(no_id_in_source(source));
     }
     // **This is the one place a repo id is ever minted**, so it is the one place the id has to be
     // checked — and everything that later joins an id onto a path (`mirror_path` here) reads it
@@ -236,10 +236,11 @@ pub fn add_repo_with_token(
             .args(["remote", "set-url", "origin", source.trim()]);
         let out = bounded_output(&mut set, "git remote set-url", Duration::from_secs(10))?;
         if !out.status.success() {
-            return Err(format!(
-                "{source} could not be set as where {id}'s mirror fetches from ({}), so the repo \
-                 was not added again. Nothing else was changed.",
-                String::from_utf8_lossy(&out.stderr).trim()
+            return Err(set_url_refusal(
+                source,
+                &id,
+                &mirror,
+                String::from_utf8_lossy(&out.stderr).trim(),
             ));
         }
     }
@@ -320,6 +321,35 @@ pub fn add_repo_with_token(
 /// Re-adding the same repository stays allowed, however its URL is spelled. So does replacing an
 /// entry registered from a path whose remote cannot be read: adding it again by URL is the way
 /// forward the repo card gives it (SKEIN-812).
+/// Why a repo was refused for want of an id, and the two ways to give one (SKEIN-752). The add
+/// dialog sends no id, so the address is the one it can fix; `skein add` takes `--id` as well.
+fn no_id_in_source(source: &str) -> String {
+    let source = source.trim();
+    let shown = match source.is_empty() {
+        true => "<git-url>",
+        false => source,
+    };
+    format!(
+        "skein names a repo after the last part of its address, and {source:?} has none to name \
+         it by, so nothing was added.\n  Give the repository's own address, which ends in its \
+         name (https://github.com/<owner>/<repo>.git), or name it yourself: `skein add {shown} \
+         --id <name>`."
+    )
+}
+
+/// A kept mirror that would not be pointed at the address typed (SKEIN-752). The command is the
+/// one that failed, so running it shows git's reason in full and says when it is put right; the
+/// add is then the same add again, which finds the mirror pointed where it should be.
+fn set_url_refusal(source: &str, id: &str, mirror: &Path, git: &str) -> String {
+    let source = source.trim();
+    format!(
+        "{source} could not be set as where {id}'s mirror fetches from ({git}), so the repo was \
+         not added again. Nothing else was changed.\n  `git -C {} remote set-url origin {source}` \
+         on the fleet is what failed; once it succeeds, add {id} again.",
+        mirror.display()
+    )
+}
+
 fn id_collision(repos: &[Repo], id: &str, source: &str) -> Option<String> {
     let held = repos.iter().find(|r| r.id == id)?;
     // A repo that lives only on this machine has no remote to compare, and its master copy is the
@@ -489,6 +519,43 @@ mod tests {
             );
         }
         assert!(load_repos().is_empty(), "the registry changed");
+    }
+
+    /// **A repo refused for want of an id, or for a kept mirror git would not repoint, says what to
+    /// do next, in full** (SKEIN-752). The add dialog sends no id, so the address is the fix it can
+    /// make; `skein add` takes `--id` too; and the repoint is the command that failed, run by hand.
+    /// What would make it fail: either sentence going back to "could not derive a repo id — pass
+    /// one explicitly" or to no step at all, or `add_repo` refusing an address with no last part
+    /// with any other words, or after writing anything.
+    #[test]
+    fn a_repo_with_no_id_or_an_unpointable_mirror_says_what_to_do_next() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        let source = "https://127.0.0.1:1/owner/.git";
+        assert_eq!(
+            add_repo(source, None).unwrap_err(),
+            "skein names a repo after the last part of its address, and \
+             \"https://127.0.0.1:1/owner/.git\" has none to name it by, so nothing was added.\n  \
+             Give the repository's own address, which ends in its name \
+             (https://github.com/<owner>/<repo>.git), or name it yourself: `skein add \
+             https://127.0.0.1:1/owner/.git --id <name>`."
+        );
+        assert!(load_repos().is_empty(), "the registry changed");
+        assert_eq!(
+            set_url_refusal(
+                " https://github.com/acme/tools.git ",
+                "tools",
+                Path::new("/m/tools/mirror"),
+                "error: could not lock config file"
+            ),
+            "https://github.com/acme/tools.git could not be set as where tools's mirror fetches \
+             from (error: could not lock config file), so the repo was not added again. Nothing \
+             else was changed.\n  `git -C /m/tools/mirror remote set-url origin \
+             https://github.com/acme/tools.git` on the fleet is what failed; once it succeeds, \
+             add tools again."
+        );
     }
 
     /// **Only a different repository collides.** Fails if `same_remote` compares the strings as

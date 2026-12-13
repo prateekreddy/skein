@@ -289,6 +289,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "(StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/bin/skein-server/repos.rs:336"]
+line = "\"no folder was uploaded for {name}: choose the folder again\""
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/bin/skein-server/repos.rs:386"]
 line = "return Err(skein::repos::no_such_repo(&id));"
 cited_by = ["docs/recovery-survey.md"]
@@ -1297,6 +1301,10 @@ line = "return Err(format!("
 window = "});\u000breturn Err(format!(\u000b\"the fleet sandbox cannot see {store}, so box {name} would come up with no store.\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/fleet/start.rs:1132"]
+line = "crate::repos::guard_master_copy(&crate::repos::master_copy(repo)?)?;"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/fleet/start.rs:1134"]
 line = "if let Err(why) = crate::repos::fetch_mirror(repo) {"
 cited_by = ["docs/recovery-survey.md"]
@@ -1656,9 +1664,21 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"{source} is a path, and skein registers repos by remote. skein runs inside the fleet \\"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/repos/add.rs:333"]
+line = "\"skein names a repo after the last part of its address, and {source:?} has none to name \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/add.rs:346"]
+line = "\"{source} could not be set as where {id}'s mirror fetches from ({git}), so the repo was \\"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/repos/boxes.rs:15"]
 line = "pub fn repo_for_box(name: &str) -> Option<Repo> {"
 cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/repos/kinds.rs:104"]
+line = "return Err(format!("
+cited_by = ["docs/recovery-survey.md"]
 
 ["src/repos/list.rs:24"]
 line = "format!(\"no repo with id {id:?}: `skein repos` lists the ones this machine holds\")"
@@ -1692,6 +1712,26 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn master_path(id: &str) -> PathBuf {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
+["src/repos/local.rs:122"]
+line = "\"setting {key} in {config}: {git}. skein will not leave a master copy that takes \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/local.rs:461"]
+line = "\"{} is not a folder skein holds, so there is nothing to start {id} from. Nothing \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/local.rs:499"]
+line = "\"reading the folder's files: {}. Nothing was added.\\n git names the file it could \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/local.rs:527"]
+line = "\"committing the folder's files: {}. Nothing was added.\\n git's words say what \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/mirror.rs:134"]
+line = "return Err(format!(\"{} has nothing to mirror from\", repo.id));"
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/repos/mirror.rs:135"]
 line = "}"
 window = "return Err(format!(\"{} has nothing to mirror from\", repo.id));\u000b}\u000b// A half-made mirror from an interrupted clone: git refuses to clone into a non-empty directory,"
@@ -1712,6 +1752,14 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/repos/record.rs:116"]
 line = "pub archived: bool,"
 cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/repos/staging.rs:83"]
+line = "\"{rel:?} is not a path inside the folder: skein takes a file whose every part is a \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/repos/staging.rs:166"]
+line = "\"could not be written on this machine: {e}. Nothing of this file was kept, and the files \\"
+cited_by = ["docs/recovery-survey.md"]
 
 ["src/runtime.rs:54"]
 line = "pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &["
