@@ -27,6 +27,9 @@
 #                                 there — the step a full run takes first; see SKEIN-885 below
 #   tools/gates.sh --exit-codes  the codes below as `code|kind|summary`, for anything that has
 #                                 to tell a refusal from a red — see SKEIN-945 below
+#   tools/gates.sh --build-env [<worktree>]
+#                                 the cargo settings a run there builds with, as `NAME=value`
+#                                 lines — what the python tools that run cargo ask; SKEIN-1808
 #
 # Exit codes. There are more than two on purpose, and the list below is where a new refusal
 # gets written down — a run that did not happen must never read as one that failed:
@@ -139,8 +142,9 @@
 # **No path from any particular box is written here.** A contributor cloning this repository has no
 # `/boxes/.skein/toolchain`, and `$SKEIN_UI_FIXTURE_ROOT` already defaults to `/var/tmp/skein-uifix`
 # in `tests/ui/lift.mjs:118`. `$CARGO_HOME`, `$RUSTUP_HOME` and `$PATH` are inherited untouched;
-# `$CARGO_TARGET_DIR` defaults to `.target` inside the worktree, which `.gitignore:2` covers so it
-# cannot make the tree look dirty, and any of them may be set by the caller.
+# `$CARGO_TARGET_DIR` defaults to `.target` in the main checkout — inside a linked worktree, the
+# main checkout's, as `build_env` below says — which `.gitignore:2` covers so it cannot make the
+# tree look dirty, and any of them may be set by the caller.
 
 # **Everything below is one compound command, and that brace is load-bearing.**
 #
@@ -241,6 +245,31 @@ resolve_root() {
     exit 2
   fi
   cd "$root" || exit 2
+}
+
+# **Where cargo builds, when the caller did not say (SKEIN-1808).** Derived here once; the python
+# tools that run cargo ask `--build-env` for it rather than deriving it again.
+#
+#   * `$CARGO_TARGET_DIR` set: used unchanged, and nothing else is touched.
+#   * a linked worktree — git's own directory is not its common one: the MAIN checkout's `.target`,
+#     found as the parent of the common `.git`, and `$CARGO_PROFILE_DEV_DEBUG=line-tables-only`
+#     unless the caller set it. docs/decisions/build-output-stays-in-the-worktree.md's amendment is
+#     why: lanes share the coordinator's build folder, and the profile with it, because a different
+#     debug setting builds a second copy of everything in the same folder. Defaulting to the
+#     worktree's own `.target` instead put a second ~7 GB build in three lanes in two days.
+#   * anything else — the main checkout, a CI clone, a common directory that is not a checkout's
+#     `.git`: `$root/.target`, as before.
+build_env() {
+  [ -n "${CARGO_TARGET_DIR:-}" ] && return 0
+  local own common
+  own=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  if [ -n "$common" ] && [ "$own" != "$common" ] && [ "${common##*/}" = .git ]; then
+    export CARGO_TARGET_DIR="${common%/.git}/.target"
+    export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
+  else
+    export CARGO_TARGET_DIR="$root/.target"
+  fi
 }
 
 # Everything the working tree holds that `HEAD` does not, as one short digest: the porcelain status,
@@ -586,9 +615,11 @@ do_check() {
   #    that produced it". So the tree itself is the fourth opinion. Every `tools/*.py` is a gate
   #    unless it is named below with its reason.
   #
-  #    `rustcut.py` is the only one: it is the shared Rust reader that four gates import rather
+  #    `rustcut.py` is one: it is the shared Rust reader that four gates import rather
   #    than a gate of its own (`grep -l '^import rustcut' tools/*.py` names them), and it has no
   #    verdict to give — its self-check runs inside every one of those four instead.
+  #    `buildenv.py` is the other: it hands the tools that run cargo this file's `build_env`
+  #    (`grep -l '^import buildenv' tools/*.py` names them), and has no verdict either.
   #
   #    A tool that a workflow step runs DIRECTLY counts as run too — read out of ci.yml's own
   #    `- run: python3 tools/<name>.py` lines, not listed. `coverage-check.py` is the one today: it
@@ -596,7 +627,7 @@ do_check() {
   #    (an instrumented build is a second full compile, and this list is every local run's bill).
   #    That is still a gate something runs, which is all this clause asks; delete its step and the
   #    tool is reported here like any other orphan (SKEIN-508).
-  local not_a_gate="rustcut"
+  local not_a_gate=$'rustcut\nbuildenv'  # one per line: grep -F reads each as a pattern
   local on_disk in_list
   on_disk=$(ls tools/*.py 2>/dev/null | sed 's|^tools/||; s|\.py$||' | grep -vxF "$not_a_gate" | sort)
   in_list=$({ gates | grep -o 'tools/[a-z0-9-]*\.py'
@@ -732,6 +763,13 @@ case "${1:-}" in
     provision
     exit 0
     ;;
+  --build-env)
+    resolve_root "${2:-}"
+    build_env
+    echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
+    [ -n "${CARGO_PROFILE_DEV_DEBUG:-}" ] && echo "CARGO_PROFILE_DEV_DEBUG=$CARGO_PROFILE_DEV_DEBUG"
+    exit 0
+    ;;
   --verify)
     # No worktree needed and none resolved: a stream and a receipt are the whole subject, and the
     # tree the run was about may be a worktree that has since gone away.
@@ -747,7 +785,7 @@ case "${1:-}" in
     want="$2"
     while IFS= read -r line; do
       if [ "$(field "$line" 1)" = "$want" ]; then
-        export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/.target}"
+        build_env
         exec bash -c "$(gate_cmd "$line")"
       fi
     done < <(gates)
@@ -777,7 +815,7 @@ esac
 
 resolve_root "${1:-}"
 
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/.target}"
+build_env
 
 # ---------------------------------------------------------------------------------------------
 # Can these gates be carried out at all? (SKEIN-938)
