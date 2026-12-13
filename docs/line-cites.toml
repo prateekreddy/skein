@@ -81,11 +81,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let first = announce_disk(&unknown, &policy, demand).expect(\"a quiet tick cannot fail\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/apiauth.rs:47"]
-line = "fn token_path() -> std::path::PathBuf {"
-cited_by = ["docs/designs/jobs-on-another-machine.md"]
-
-["src/apiauth.rs:57"]
+["src/apiauth.rs:63"]
 line = "std::env::var(\"SKEIN_NO_API_AUTH\").ok().as_deref(),"
 cited_by = ["docs/threat-model.md"]
 
@@ -241,47 +237,47 @@ line = "eprintln!(\"skein-server: {e}\");"
 window = "if let Err(e) = skein::volume::ensure_volume() {\u000beprintln!(\"skein-server: {e}\");\u000bstd::process::exit(1);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:205"]
+["src/bin/skein-server/main.rs:221"]
 line = "eprintln!(\"skein: turn-state probe not installed ({e}); boxes will show live/stale only\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:211"]
+["src/bin/skein-server/main.rs:227"]
 line = "eprintln!(\"skein: ensure_fleet_kit: {e}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:214"]
+["src/bin/skein-server/main.rs:230"]
 line = "eprintln!(\"skein: kit not installed ({e}); boxes will fail to provision\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:257"]
+["src/bin/skein-server/main.rs:273"]
 line = "eprintln!(\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or stale ceilings\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:265"]
+["src/bin/skein-server/main.rs:281"]
 line = "// to be the agent's, on exactly that reasoning, and moved here rather than being deleted with"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:278"]
+["src/bin/skein-server/main.rs:294"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:382"]
+["src/bin/skein-server/main.rs:398"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:747"]
+["src/bin/skein-server/main.rs:763"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:757"]
+["src/bin/skein-server/main.rs:773"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:848"]
+["src/bin/skein-server/main.rs:864"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:854"]
+["src/bin/skein-server/main.rs:870"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -814,11 +810,11 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/config.rs:511"]
+["src/config.rs:530"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:583"]
+["src/config.rs:602"]
 line = "let mut current = read_config()"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1063,41 +1059,33 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"unusable box name {name:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:277"]
+["src/fleet/fleetlogin.rs:280"]
 line = "\"skein: could not read the {rel} login out of {sandbox} ({why}) — the host's kept copy \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:291"]
+["src/fleet/fleetlogin.rs:294"]
 line = "eprintln!(\"skein: could not read the {rel} login out of {sandbox} ({why}) — left alone.\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:363"]
+["src/fleet/fleetlogin.rs:366"]
 line = "\"skein: could not save the {rel} login out of {sandbox} — the copy \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:383"]
+["src/fleet/fleetlogin.rs:386"]
 line = "eprintln!(\"skein: could not restore the {rel} login into {sandbox}: {e}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:435"]
-line = "// **Presence decides the direction; expiry is only ever allowed to guard it** (SKEIN-349)."
-cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
-
-["src/fleet/fleetlogin.rs:505"]
+["src/fleet/fleetlogin.rs:508"]
 line = "code => Err(format!(\"login in {sandbox} exited {code}\")),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:521"]
+["src/fleet/fleetlogin.rs:524"]
 line = "pub fn login_spawn_argv(runtime: &str) -> (&'static str, Vec<String>) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:557"]
+["src/fleet/fleetlogin.rs:560"]
 line = "\"logged in, but could not hand it to the boxes already running ({why}) — they pick it \\"
 cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/fleetlogin.rs:877"]
-line = "fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {"
-cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
 ["src/fleet/heal.rs:60"]
 line = "\"skein: the cockpit's door is not open in {sandbox} ({e}); a box in this fleet can \\"
@@ -1379,11 +1367,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"This private key is {}'s, not App {app_id}'s. Nothing was kept. Give App {app_id}'s \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:249"]
+["src/gitgate/credentials.rs:259"]
 line = "pub fn credential_for(slug: &str) -> Option<(WriteCredential, Secret)> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/credentials.rs:323"]
+["src/gitgate/credentials.rs:333"]
 line = "return Err(format!("
 window = "if !valid_credential_id(id) || [APP_CREDENTIAL_ID, READ_CREDENTIAL_ID].contains(&id) {\u000breturn Err(format!(\u000b\"{id:?} is not a credential id (lowercase letters, digits and dashes)\""
 cited_by = ["docs/recovery-survey.md"]
@@ -1398,7 +1386,7 @@ line = "return Err(format!(\"not a credential id: {id:?}\"));"
 window = "if !valid_credential_id(id) {\u000breturn Err(format!(\"not a credential id: {id:?}\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/credentials.rs:1860"]
+["src/gitgate/credentials.rs:1866"]
 line = "pub fn credential_for_repo(slug: &str, need: Need) -> (GhToken, Option<Secret>) {"
 cited_by = ["docs/decisions/one-identity.md"]
 
@@ -1828,21 +1816,21 @@ line = "fn drop(&mut self) {"
 window = "impl Drop for EnvPins {\u000bfn drop(&mut self) {\u000b// Reverse, so the FIRST pin of a name is the last one undone and therefore the one that"
 cited_by = ["docs/env-lock.toml"]
 
-["src/tracking.rs:145"]
+["src/tracking.rs:150"]
 line = "Err(e) => return Err(format!(\"reading {}: {e}\", path.display())),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:322"]
+["src/tracking.rs:327"]
 line = "return Err(format!("
 window = "if !users.is_empty() {\u000breturn Err(format!(\u000b\"{} still {} it — point {} at another connection first\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:921"]
+["src/tracking.rs:926"]
 line = "return Err(format!("
 window = "if base.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1011"]
+["src/tracking.rs:1016"]
 line = "return Err(format!("
 window = "if gateway.is_empty() {\u000breturn Err(format!(\u000b\"the {} connection has no gateway URL yet\","
 cited_by = ["docs/recovery-survey.md"]
@@ -1852,17 +1840,17 @@ line = "return Err(format!("
 window = "if connection_token(&conn.id).is_none() {\u000breturn Err(format!(\u000b\"no Plane token stored for {} — add it in Settings → Work tracking\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1023"]
+["src/tracking.rs:1028"]
 line = "return Err(format!(\"{name} is not running\"));"
 window = "if box_liveness(name) != Some(Liveness::Running) {\u000breturn Err(format!(\"{name} is not running\"));\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1112"]
+["src/tracking.rs:1117"]
 line = "Err(format!("
 window = "let last = report.trim().lines().last().unwrap_or(\"\").trim();\u000bErr(format!(\u000b\"token written, but registration did not confirm{} — the box can still be registered by hand against {}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/tracking.rs:1226"]
+["src/tracking.rs:1231"]
 line = "return Err(format!(\"the gateway could not be reached ({})\", out.status));"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1886,66 +1874,58 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:155"]
+["src/volume.rs:156"]
 line = "if let Some(target) = moved_to() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:156"]
+["src/volume.rs:157"]
 line = "return Err(format!("
 window = "if let Some(target) = moved_to() {\u000breturn Err(format!(\u000b\"this installation was moved to {target}, and $SKEIN_HOME still points at {}.\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:165"]
+["src/volume.rs:166"]
 line = "return Err(format!("
 window = "if migrating_path(home).exists() {\u000breturn Err(format!(\u000b\"{} holds a half-finished move: something copied into it and did not finish, so what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:174"]
+["src/volume.rs:175"]
 line = "Some(found) if found > SCHEMA => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:182"]
+["src/volume.rs:183"]
 line = "Some(found) if found < SCHEMA => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:225"]
+["src/volume.rs:226"]
 line = "Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:462"]
+["src/volume.rs:463"]
 line = "// on the commonest refusal (the fleet is up, which is now always) it left one on every attempt."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:491"]
+["src/volume.rs:492"]
 line = "\"{} already holds a skein installation ({marker} is there). Move onto an empty \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:511"]
+["src/volume.rs:512"]
 line = "return Err(format!("
 window = "// they are told to type cannot drift from what the warden would run.\u000breturn Err(format!(\u000b\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:512"]
+["src/volume.rs:513"]
 line = "\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:579"]
+["src/volume.rs:580"]
 line = "return Err(format!("
 window = "if have < want {\u000breturn Err(format!(\u000b\"{} has {} free and this needs about {} ({} plus a tenth). Free some room or choose \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:607"]
+["src/volume.rs:608"]
 line = "return Err(format!("
 window = "if !out.status.success() {\u000breturn Err(format!(\u000b\"copying to {} failed, and the half-copy is left in place with its MIGRATING marker so \\"
 cited_by = ["docs/recovery-survey.md"]
-
-["src/volume.rs:685"]
-line = "pub const INSTANCE_SCOPED: &[&str] = &["
-cited_by = ["docs/designs/jobs-on-another-machine.md"]
-
-["src/volume.rs:727"]
-line = "fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {"
-cited_by = ["docs/designs/move-a-repo.md"]
 
 ["src/volume/bundle.rs:1"]
 line = "//! The backup file: its frames, its tar entries, and an extractor that trusts nothing it reads."
@@ -2074,10 +2054,6 @@ cited_by = ["docs/env-lock.toml"]
 ["tests/resize_rules.rs:279"]
 line = "!body.contains(\"resize_fleet(\"),"
 cited_by = ["docs/recovery-survey.md"]
-
-["tests/ui/updatepane.mjs:180"]
-line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
-cited_by = ["docs/citations.toml"]
 
 ["tools/gates.sh:735"]
 line = "--verify)"
