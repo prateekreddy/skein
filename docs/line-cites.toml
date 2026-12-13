@@ -40,18 +40,6 @@ cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 line = "**If the sandbox dies**, re-run the install lines. `sbx create` on a name that exists is refused"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 
-["docs/architecture.md:626"]
-line = "## 8. The host warden"
-cited_by = ["docs/decisions/warden-or-prompt.md"]
-
-["docs/architecture.md:696"]
-line = "### 8.3 Capabilities are compiled"
-cited_by = ["docs/decisions/warden-or-prompt.md"]
-
-["docs/architecture.md:1832"]
-line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
-cited_by = ["docs/threat-model.md"]
-
 ["docs/delivery.md:153"]
 line = "`fleet` no longer contains a call that changes anything on the host."
 cited_by = ["docs/prose-symbols.toml"]
@@ -245,35 +233,35 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: kit not installed ({e}); boxes will fail to provision\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:273"]
+["src/bin/skein-server/main.rs:285"]
 line = "eprintln!(\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or stale ceilings\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:281"]
+["src/bin/skein-server/main.rs:293"]
 line = "// to be the agent's, on exactly that reasoning, and moved here rather than being deleted with"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:294"]
+["src/bin/skein-server/main.rs:306"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:405"]
+["src/bin/skein-server/main.rs:417"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:775"]
+["src/bin/skein-server/main.rs:787"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:785"]
+["src/bin/skein-server/main.rs:797"]
 line = "eprintln!(\"skein-server: {why}\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:876"]
+["src/bin/skein-server/main.rs:888"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:882"]
+["src/bin/skein-server/main.rs:894"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -803,11 +791,11 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "pub fn skein_home() -> PathBuf {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/config.rs:530"]
+["src/config.rs:532"]
 line = "if cfg.fleet_sandbox.trim().is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/config.rs:602"]
+["src/config.rs:604"]
 line = "let mut current = read_config()"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1353,51 +1341,27 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "\"there is no identity {id:?} any more: Settings → GitHub identities lists the ones skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/identities.rs:597"]
-line = "pub fn box_reads(box_name: &str) -> BoxReads {"
-cited_by = ["docs/decisions/one-identity.md"]
-
-["src/gitgate/identities.rs:730"]
-line = "pub fn choose_identity(slug: &str) -> IdentityChoice {"
-cited_by = ["docs/decisions/one-identity.md", "docs/designs/move-a-repo.md"]
-
-["src/gitgate/identities.rs:895"]
-line = "pub fn identity_questions() -> Vec<String> {"
-cited_by = ["docs/decisions/one-identity.md"]
-
-["src/gitgate/identities.rs:972"]
+["src/gitgate/identities.rs:1014"]
 line = "\"{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:89"]
+["src/gitgate/mint.rs:102"]
 line = "\"could not sign the App JWT: {}. The App's private key cannot be used: set the App up \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:125"]
-line = "pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {"
-cited_by = ["docs/decisions/one-identity.md"]
-
-["src/gitgate/mint.rs:236"]
-line = "pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {"
-cited_by = ["docs/decisions/one-identity.md"]
-
-["src/gitgate/mint.rs:472"]
+["src/gitgate/mint.rs:485"]
 line = "\"no GitHub App configured: set one up on an identity under Settings → GitHub identities\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:483"]
+["src/gitgate/mint.rs:496"]
 line = "\"the GitHub App ID must be the numeric id, not {id:?} — set the App up again on its identity \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:489"]
+["src/gitgate/mint.rs:502"]
 line = "\"the GitHub App key is not at {key}: set the App up again on its identity under \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:536"]
-line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
-cited_by = ["docs/decisions/one-identity.md"]
-
-["src/gitgate/mint.rs:815"]
+["src/gitgate/mint.rs:828"]
 line = "\"could not withdraw {}. Delete those files by hand: until they go, the box can still \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2050,30 +2014,21 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["tests/common/mod.rs:939"]
+["tests/common/mod.rs:944"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:977"]
+["tests/common/mod.rs:982"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:991"]
+["tests/common/mod.rs:996"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
 ["tests/ui/updatepane.mjs:181"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
-
-["tools/gates.sh:735"]
-line = "--verify)"
-cited_by = ["docs/decisions/commit-before-the-gates.md"]
-
-["tools/gates.sh:1254"]
-line = "exit 3"
-window = "echo \" Run it again on a tree nobody else is writing to.\"\u000bexit 3\u000bfi"
-cited_by = ["docs/decisions/commit-before-the-gates.md"]
 
 ["tools/prose-check.py:1865"]
 line = "\"Written long ago. Citations in this document name lines as they stood at `abc1234`.\\n\""
