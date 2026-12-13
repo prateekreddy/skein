@@ -113,6 +113,16 @@ pub struct Operation {
     /// Who may perform it, or `None` when nothing may — see [`Doer`]. Optional in §2.4 and optional
     /// here, and the `None` is load-bearing rather than a gap.
     pub doer: Option<Doer>,
+    /// What skein wants it for, in terms of what the person is trying to do.
+    ///
+    /// The second of the three parts every prompt carries (`warden_client::Prompt`), and required
+    /// here for the same reason (SKEIN-452): an operation with no doer is read by a person as the
+    /// one thing they have to run, so it is a prompt whatever its type is called. Where an act
+    /// stands behind the operation this is that act's `why`, so the two cannot say different
+    /// things about one command.
+    pub why: String,
+    /// What happens if they decline, said plainly — the third part, and the one that gets skipped.
+    pub if_declined: String,
 }
 
 impl Operation {
@@ -151,6 +161,10 @@ impl Operation {
         for line in &self.recipe {
             out.push_str(&format!("    {line}\n"));
         }
+        out.push_str(&format!(
+            "  why: {}\n  if you don't: {}\n",
+            self.why, self.if_declined
+        ));
         out
     }
 }
@@ -171,7 +185,34 @@ mod tests {
             recipe: vec!["mv /old /new".into()],
             class,
             doer,
+            why: "the new disk has the room the fleet needs".into(),
+            if_declined: "the volume stays at /old and the fleet runs as it is".into(),
         }
+    }
+
+    /// **What a person reads says why the command is wanted and what saying no costs** (SKEIN-452).
+    ///
+    /// The same three parts as `warden_client::Prompt`: the command, why, and the cost of
+    /// declining. An operation with no doer is the one place a person meets a command that is
+    /// theirs alone to run, and it used to print the command with neither of the other two.
+    ///
+    /// **What makes this fail**: `render` dropping either line, or either label.
+    #[test]
+    fn what_a_person_reads_says_why_and_what_declining_costs() {
+        let o = with_doer(
+            Check::Unsatisfied("it is at /old".into()),
+            Class::Idempotent,
+            None,
+        );
+        let said = o.render();
+        assert!(
+            said.contains(&format!("  why: {}\n", o.why)),
+            "the rendering does not say why the command is wanted: {said}"
+        );
+        assert!(
+            said.contains(&format!("  if you don't: {}\n", o.if_declined)),
+            "the rendering does not say what declining costs: {said}"
+        );
     }
 
     /// **`unknown` may never drive a doer**, and neither may a destructive operation.
