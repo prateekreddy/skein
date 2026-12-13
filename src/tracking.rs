@@ -1261,7 +1261,12 @@ pub const ANSWERS_AGENT: &str = ".skein-answers";
 /// for those two calls, in this process and in curl's environment, and is never written down. The
 /// gateway attributes the comment to the Plane token's owner: the person who answered
 /// (docs/decisions/one-identity.md).
+///
+/// One at a time: every post mints the same name, and a second mint rotates the first token while
+/// its call is still on the way, which the gateway would then refuse.
 pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), String> {
+    static POSTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = POSTING.lock().unwrap_or_else(|e| e.into_inner());
     let conn = connection_for_box(box_name)
         .ok_or_else(|| format!("{box_name} is not connected to a tracker"))?;
     let project = repo_for_box(box_name)
