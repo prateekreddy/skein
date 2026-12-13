@@ -9,7 +9,7 @@ use super::*;
 /// The 4a cover skipped any mount that was an ancestor of what the box owns, because a tmpfs over
 /// `~/.skein` written after the binds of `~/.skein/boxes/<box>` would throw them away. The volume
 /// skein-server-in-fleet is given is exactly that ancestor, so from every box on such a fleet
-/// `credentials/`, `api-token` and `github-pats/` were a `cat` away. Ordering, not enumeration, is
+/// `credentials/`, `private/api-token` and `private/github-pats/` were a `cat` away. Ordering, not enumeration, is
 /// the fix: the ancestor is covered BEFORE the entitlements are bound back.
 #[test]
 fn a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials() {
@@ -26,8 +26,8 @@ fn a_box_on_a_mounted_volume_cannot_read_the_fleets_credentials() {
 
     for secret in [
         volume.join("credentials/claude.json"),
-        volume.join("github-pats/acme"),
-        volume.join("api-token"),
+        volume.join("private/github-pats/acme"),
+        volume.join("private/api-token"),
         // The warden's shared secret, which is what will authenticate skein once the bind widens.
         volume.join("warden/secret"),
     ] {
@@ -276,8 +276,8 @@ fn a_box_with_no_mount_manifest_is_uncovered_and_a_matched_box_is_not() {
     // the second assertion is what makes the first a statement about the cover.
     for secret in [
         volume.join("credentials/claude.json"),
-        volume.join("github-pats/acme"),
-        volume.join("api-token"),
+        volume.join("private/github-pats/acme"),
+        volume.join("private/api-token"),
         volume.join("warden/secret"),
     ] {
         assert_ne!(

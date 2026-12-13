@@ -150,7 +150,7 @@ fn fixture(tag: &str) -> Fixture {
     write(&home.join("VERSION"), "1\n");
     write(&home.join("config.json"), "{}\n");
     // Not a secret: which credential serves which repository, named by id from repos.json
-    // (SKEIN-1635). The token it names, `github-pats/acct`, is planted by `plant_credentials`.
+    // (SKEIN-1635). The token it names, `private/github-pats/acct`, is planted by `plant_credentials`.
     write(
         &home.join("identities.json"),
         "{\"identities\":[{\"id\":\"work\",\"credentials\":[{\"id\":\"acct\"}]}]}\n",
@@ -198,14 +198,15 @@ fn plant_credentials(fx: &Fixture) {
         write(&boxed.join(rel), SENTINEL);
     }
     for rel in [
-        "api-token",
+        "private/api-token",
         "fleet-agent.token",
         "fleet-agent.port",
         "warden/secret",
-        "github-pats/acct",
+        "private/github-pats/acct",
+        "private/github-read-token",
         "git-tokens/acct",
-        "tokens/acct",
-        "fleet-home/.claude/.credentials.json",
+        "private/tokens/acct",
+        "private/fleet-home/.claude/.credentials.json",
         "repos/proj/store/.skein/private/key",
         "repos/proj/store/agent.pem",
         "boxes/box-one/claude-projects/.credentials.json",
@@ -1222,10 +1223,10 @@ fn a_restored_volume_waits_for_a_take_over() {
             .output()
             .unwrap()
     };
-    let token = fs::read(home.join("api-token")).unwrap();
+    let token = fs::read(home.join("private/api-token")).unwrap();
     assert_eq!(token.len(), 64, "a restored volume has no cockpit token");
     assert_eq!(
-        fs::metadata(home.join("api-token")).unwrap().mode() & 0o777,
+        fs::metadata(home.join("private/api-token")).unwrap().mode() & 0o777,
         0o600
     );
     let fenced = owner(&["check"]);
@@ -1236,7 +1237,7 @@ fn a_restored_volume_waits_for_a_take_over() {
     );
     // Run again over the finished restore: the owner and the token must both survive it.
     fx.receive();
-    assert_eq!(fs::read(home.join("api-token")).unwrap(), token);
+    assert_eq!(fs::read(home.join("private/api-token")).unwrap(), token);
     assert_eq!(
         owner(&["check"]).status.code(),
         Some(3),
@@ -1247,7 +1248,7 @@ fn a_restored_volume_waits_for_a_take_over() {
     assert!(taken.status.success(), "{taken:?}");
     let after = owner(&["check"]);
     assert!(after.status.success(), "still fenced: {after:?}");
-    assert_eq!(fs::read(home.join("api-token")).unwrap(), token);
+    assert_eq!(fs::read(home.join("private/api-token")).unwrap(), token);
 }
 
 /// Fails if an unreadable file is skipped without being asked and without being named.

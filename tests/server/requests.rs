@@ -195,7 +195,7 @@ fn a_printed_cockpit_url_carries_a_token_that_opens_the_api() {
         .unwrap_or_else(|| panic!("no `?t=` in what the server printed: {printed}"))
         .trim()
         .to_string();
-    let on_disk = std::fs::read_to_string(home.to_path_buf().join("api-token"))
+    let on_disk = std::fs::read_to_string(home.to_path_buf().join("private/api-token"))
         .expect("the server minted no token file");
     assert_eq!(
         carried,

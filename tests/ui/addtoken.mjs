@@ -64,7 +64,8 @@ function makeFixture() {
   const fleet = path.join(root, "fleet");
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(fleet, { recursive: true });
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));
   fs.writeFileSync(path.join(home, "repos.json"), "[]");
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
@@ -75,8 +76,8 @@ function makeFixture() {
       { id: "acme-first", label: "acme/first", kind: "fine_grained", repos: ["acme/first"] },
     ] }],
   }));
-  fs.mkdirSync(path.join(home, "github-pats"), { mode: 0o700 });
-  fs.writeFileSync(path.join(home, "github-pats", "acme-first"), LET_IN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private", "github-pats"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "github-pats", "acme-first"), LET_IN, { mode: 0o600 });
   // One upstream, served as every `acme/<name>.git`.
   const work = path.join(root, "upstream-work");
   fs.mkdirSync(work);
@@ -185,7 +186,7 @@ const repoIds = async () => (await getJson("/api/repos")).map(r => r.id).sort();
 // Every stored token, by identity, as the server serves them.
 const creds = async () => ((await getJson("/api/fleet/git-grants")).identities || [])
   .flatMap(i => (i.credentials || []).map(c => ({ id: c.id, repos: c.repos })));
-const tokenFile = id => fs.readFileSync(path.join(fx.home, "github-pats", id), "utf8").trim();
+const tokenFile = id => fs.readFileSync(path.join(fx.home, "private", "github-pats", id), "utf8").trim();
 
 const { value: check, report } = ledger();
 const browser = await chromium.launch();
@@ -262,7 +263,7 @@ try {
     { open: await dialogOpen(), repos: await repoIds(), cloned: host.served.has("second"), boxes: boxCreates },
     { open: false, repos: ["second"], cloned: true, boxes: ["second-quiet-lynx"] });
   check("the one stored token is ticked for it too, not copied",
-    { first: (await creds()).find(c => c.id === "acme-first").repos, files: fs.readdirSync(path.join(fx.home, "github-pats")).sort() },
+    { first: (await creds()).find(c => c.id === "acme-first").repos, files: fs.readdirSync(path.join(fx.home, "private", "github-pats")).sort() },
     { first: ["acme/first", "acme/second"], files: ["acme-first"] });
 
   // --- a pasted URL that no stored token reaches -------------------------------------------------

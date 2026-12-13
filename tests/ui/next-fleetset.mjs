@@ -76,7 +76,8 @@ fs.mkdirSync(fleet, { recursive: true });
 // A field this page does not draw, which no save from it may touch, and a day count of 0.
 const CONFIG = path.join(home, "config.json");
 fs.writeFileSync(CONFIG, JSON.stringify({ github_app_id: "123", stale_build_days: 0 }));
-fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
 fs.writeFileSync(path.join(home, "repos.json"), "[]");
 fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
 const stored = () => JSON.parse(fs.readFileSync(CONFIG, "utf8"));

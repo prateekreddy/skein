@@ -92,7 +92,8 @@ function fixture() {
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   fs.writeFileSync(path.join(home, "config.json"), "{}");
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(home, "repos.json"), JSON.stringify([{
     id: "acme",
     source: "https://github.com/acme/thing.git",
@@ -367,7 +368,8 @@ try {
     try {
       const home = path.join(fx.root, "home-updating");
       fs.mkdirSync(home, { recursive: true });
-      fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+      fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
       // A sandbox name, because `settle` asks nothing when there is none; the ask runs on this
       // machine either way (`place::own_sandbox`).
       fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ fleet_sandbox: "example" }));

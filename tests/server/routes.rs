@@ -348,7 +348,8 @@ fn saving_settings_leaves_untouched_fields_alone() {
         r#"{"fleet_sandbox":"skein-fleet","fleet_memory":"26g","git_name":"Example Person"}"#,
     )
     .unwrap();
-    std::fs::write(dir.join("api-token"), API_TOKEN).unwrap();
+    std::fs::create_dir_all(dir.join("private")).unwrap();
+    std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
 
     let (child, addr) = serving(
         skein_server()
@@ -400,7 +401,8 @@ fn saving_settings_leaves_untouched_fields_alone() {
 #[test]
 fn the_repo_list_names_the_repository_the_host_will_mint_for() {
     let dir = doorway_stopped(Scratch::temp("skein-repos-it"));
-    std::fs::write(dir.join("api-token"), API_TOKEN).unwrap();
+    std::fs::create_dir_all(dir.join("private")).unwrap();
+    std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
 
     // `source` is a path, and only the MIRROR knows it is a GitHub repo.
     let adopted = dir.join("code/adopted");
@@ -762,7 +764,7 @@ fn a_tokens_expiry_is_served_as_github_said_it_and_an_sso_refusal_names_githubs_
             {"id":"work","label":"work","repos":["a/one"],"kind":"fine_grained"}]}]}"#,
     )
     .unwrap();
-    let pats = home.join("github-pats");
+    let pats = home.join("private/github-pats");
     std::fs::create_dir_all(&pats).unwrap();
     let token = pats.join("work");
     std::fs::write(&token, "skein-test-work-token").unwrap();
@@ -944,7 +946,7 @@ fn a_refused_token_authorised_on_github_is_served_cleared_after_the_tick() {
              "sso_url":"https://github.com/orgs/acme/sso?authorization_request=skein-test-request","sso_asked":"2026-12-01T00:00:00Z"}]}]}"#,
     )
     .unwrap();
-    let pats = home.join("github-pats");
+    let pats = home.join("private/github-pats");
     std::fs::create_dir_all(&pats).unwrap();
     let token = pats.join("work");
     std::fs::write(&token, "skein-test-work-token").unwrap();
@@ -1051,7 +1053,7 @@ fn serving_with_a_token_github_refuses_for_sso(tag: &str) -> (Kid, String, Scrat
             {"id":"work","label":"work","repos":["a/one"],"kind":"fine_grained"}]}]}"#,
     )
     .unwrap();
-    let pats = home.join("github-pats");
+    let pats = home.join("private/github-pats");
     std::fs::create_dir_all(&pats).unwrap();
     let token = pats.join("work");
     std::fs::write(&token, "skein-test-work-token").unwrap();
@@ -1289,7 +1291,7 @@ fn the_app_is_set_up_through_its_route_only_when_github_accepts_the_key() {
         "the refusal quotes the key"
     );
     assert!(
-        !home.join("github-app.pem").exists(),
+        !home.join("private/github-app.pem").exists(),
         "a refused key was kept"
     );
 
@@ -1305,7 +1307,7 @@ fn the_app_is_set_up_through_its_route_only_when_github_accepts_the_key() {
         made["install_url"],
         "https://github.com/apps/skein-test-app/installations/new"
     );
-    assert!(home.join("github-app.pem").exists());
+    assert!(home.join("private/github-app.pem").exists());
 
     let (st, raw) = http_get(&addr, "/api/fleet/git-grants");
     assert_eq!(st, 200, "{raw}");

@@ -48,7 +48,8 @@ function makeFixture() {
   fs.mkdirSync(path.join(home, "places"), { recursive: true });
   fs.mkdirSync(path.join(root, "fleet"), { recursive: true });
   fs.writeFileSync(path.join(home, "config.json"), "{}");
-  fs.writeFileSync(path.join(home, "api-token"), API_TOKEN, { mode: 0o600 });
+  fs.mkdirSync(path.join(home, "private"), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(home, "private", "api-token"), API_TOKEN, { mode: 0o600 });
   fs.writeFileSync(path.join(root, "sandboxes.json"), "{}");
   // A placement record is what makes this a fleet box whose record skein reads off the host.
   fs.writeFileSync(path.join(home, "places", `${BOX}.json`), JSON.stringify({
