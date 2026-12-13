@@ -1546,6 +1546,16 @@ pub fn ago(secs: i64) -> String {
 /// Both of those filters used to carry a comment saying no box name may begin with a dot, citing
 /// this function. That was false when written and stayed false for two releases; measuring it is
 /// what produced this rule. The comments now cite the rule below, and the rule is now real.
+/// The refusal of a name [`valid_name`] rejects: the grammar, and where the names there are can be
+/// read (SKEIN-752). It used to be "invalid box name" and nothing else, while the warden answered
+/// the same input with its grammar spelled out.
+pub fn box_name_refusal(name: &str) -> String {
+    format!(
+        "invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \
+         and may not begin with `-` or `.` or hold `..`. `skein ls` lists the boxes there are"
+    )
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128

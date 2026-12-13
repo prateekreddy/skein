@@ -68,7 +68,7 @@ pub struct Listing {
 pub fn identity_repos(id: &str) -> Result<Listing, String> {
     let ids = load_identities()?;
     let Some(identity) = ids.identities.iter().find(|i| i.id == id) else {
-        return Err(format!("there is no GitHub identity called {id:?}"));
+        return Err(super::identities::identity_gone(id));
     };
     let mut listing = Listing::default();
     let mut found: Vec<Reachable> = Vec::new();
@@ -225,7 +225,7 @@ const MOST_PAGES: usize = 100;
 pub fn credential_repos(id: &str, credential: &str, page: usize) -> Result<Listing, String> {
     let ids = load_identities()?;
     let Some(identity) = ids.identities.iter().find(|i| i.id == id) else {
-        return Err(format!("there is no GitHub identity called {id:?}"));
+        return Err(super::identities::identity_gone(id));
     };
     let Some(c) = identity
         .credentials
@@ -342,7 +342,7 @@ pub fn create_repo(id: &str, owner: &str, name: &str, private: bool) -> Result<C
     }
     let ids = load_identities()?;
     let Some(identity) = ids.identities.iter().find(|i| i.id == id) else {
-        return Err(format!("there is no GitHub identity called {id:?}"));
+        return Err(super::identities::identity_gone(id));
     };
     let mine = owner.is_empty() || owner.eq_ignore_ascii_case(&identity.login);
     let path = match mine {

@@ -42,10 +42,15 @@ worktrees and running processes — and writes the rules for them into every age
   tree is the one that decides a push. A lane runs the gates its change can affect, and the combined
   tree is gated at integration.
 - **Each other's processes.** `pkill -f` on a pattern kills every lane's matching process:
-  `pkill -f tools/gates.sh` once took out two other lanes' runs. Record the PID you start and kill
-  only that PID and its descendants, walking `ps -eo pid,ppid` first and killing deepest-first, with
-  any `while` loop that respawns a fixture server killed before the server. Killing only the test
-  binary orphans its fixture crew: one kill left 33 processes. And killing an agent's background run
+  `pkill -f tools/gates.sh` once took out two other lanes' runs. Kill only processes you started,
+  by pid, deepest-first, with any `while` loop that respawns a fixture server killed before the
+  server. Killing only the test binary orphans its fixture crew: one kill left 33 processes. And a
+  recorded pid does not find what you started: a child reparented to pid 1 is no longer anyone's
+  descendant, and recording a load generator's pid and killing it left 14 spin loops running
+  (SKEIN-834). So start a load generator under `setsid` (one session to end) or `timeout` (it ends
+  itself), and check cleanup by scanning `/proc/*/cmdline` for the generator's command line rather
+  than by asking after the pid; `tests/fleet_launch/fixture.rs` finds its fixture's processes the same way
+  (commit 731fc3ca). And killing an agent's background run
   wakes the agent, which starts another: send the stand-down message first, saying the kill is
   deliberate, and let it drain.
 - **Test fixtures in shared temp space.** Fixture directory names carry no lane id. While any lane is
