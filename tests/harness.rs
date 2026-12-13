@@ -577,7 +577,7 @@ fn the_gate_runner_links_browser_packages_only_into_a_worktree_with_none() {
 /// A main checkout with one commit and a linked worktree of it, the shape a lane runs in, with
 /// both paths canonical — git answers with real paths, and `/var/tmp` may not be one.
 fn checkout_and_lane(scratch: &Scratch) -> (std::path::PathBuf, std::path::PathBuf) {
-    let root = std::fs::canonicalize(scratch.to_path_buf()).unwrap();
+    let root = std::fs::canonicalize(scratch).unwrap();
     let main = root.join("main");
     let lane = root.join("lane");
     std::fs::create_dir_all(&main).unwrap();
