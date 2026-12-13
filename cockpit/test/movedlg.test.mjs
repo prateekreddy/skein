@@ -72,6 +72,18 @@ test("the five steps tick as the move goes, and a file's steps 3 and 4 wait for 
   assert.equal(moveSteps("mac-studio", "", "").map(s => s.text)[1], "Copy to mac-studio");
 });
 
+// Broken by: a move to a machine's send, check or start stage read as not begun, or its done read
+// as only this machine's part (steps 3 and 4 are this move's own, not the other machine's to do).
+test("a move to a machine ticks the copy, the check and the start there as each is done", () => {
+  const ticks = stage => moveSteps("mac-studio", stage, "4 KB").map(s => s.done ? "x" : s.now ? ">" : "-").join("");
+  assert.equal(ticks("pack"), "x>---");
+  assert.equal(ticks("send"), "x>---");
+  assert.equal(ticks("check"), "xx>--");
+  assert.equal(ticks("start"), "xxx>-");
+  assert.equal(ticks("done"), "xxxxx");
+  assert.equal(moveSteps("mac-studio", "", "").some(s => s.there), false);
+});
+
 // Broken by: an empty, short, or mistyped passphrase accepted.
 test("a file's passphrase is typed twice, the same, and long enough", () => {
   assert.match(movePassProblem("", ""), /^Type a passphrase/);
