@@ -972,40 +972,44 @@ cited_by = ["docs/recovery-survey.md"]
 line = "cpus,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:708"]
+["src/fleet/create.rs:711"]
 line = "\"skein cannot create {sandbox} from here and will not guess.\\n{}\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:736"]
+["src/fleet/create.rs:739"]
 line = "\"the fleet sandbox {sandbox} is already being created — that started {} ago and takes \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:799"]
+["src/fleet/create.rs:802"]
 line = "// **The sandbox exists because this process is inside it**, so the check below is an identity"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:822"]
+["src/fleet/create.rs:823"]
+line = "if fleet_exists(sandbox) != Some(true) {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/create.rs:825"]
 line = "\"{sandbox} is not the fleet sandbox this skein is running inside, and from in here \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:824"]
+["src/fleet/create.rs:827"]
 line = "act and not something starting a box does for you — ask for it from the cockpit's \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:846"]
+["src/fleet/create.rs:849"]
 line = "server_sandbox_port()"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:861"]
+["src/fleet/create.rs:864"]
 line = ");"
 window = "stay outside the ceiling\"\u000b);\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:910"]
+["src/fleet/create.rs:913"]
 line = "use crate::fleet::testkit::*;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:1404"]
+["src/fleet/create.rs:1411"]
 line = "assert!(!under(\"/Users/y/dev/skein-shared/.claude\", &workspace));"
 cited_by = ["docs/residue.toml"]
 
@@ -1912,38 +1916,38 @@ cited_by = ["docs/recovery-survey.md"]
 line = "Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:462"]
+["src/volume.rs:474"]
 line = "// on the commonest refusal (the fleet is up, which is now always) it left one on every attempt."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:491"]
+["src/volume.rs:503"]
 line = "\"{} already holds a skein installation ({marker} is there). Move onto an empty \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:511"]
+["src/volume.rs:523"]
 line = "return Err(format!("
 window = "// they are told to type cannot drift from what the warden would run.\u000breturn Err(format!(\u000b\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:512"]
+["src/volume.rs:524"]
 line = "\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:579"]
+["src/volume.rs:591"]
 line = "return Err(format!("
 window = "if have < want {\u000breturn Err(format!(\u000b\"{} has {} free and this needs about {} ({} plus a tenth). Free some room or choose \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:607"]
+["src/volume.rs:619"]
 line = "return Err(format!("
 window = "if !out.status.success() {\u000breturn Err(format!(\u000b\"copying to {} failed, and the half-copy is left in place with its MIGRATING marker so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:685"]
+["src/volume.rs:697"]
 line = "pub const INSTANCE_SCOPED: &[&str] = &["
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume.rs:727"]
+["src/volume.rs:739"]
 line = "fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -2055,7 +2059,7 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 line = "&[(\"DOCKER_SANDBOXES_ROOT_SIZE\".into(), \"200g\".into())]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/warden_client.rs:1893"]
+["src/warden_client.rs:1956"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
