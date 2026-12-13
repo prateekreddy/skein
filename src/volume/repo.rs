@@ -450,6 +450,75 @@ impl Landing for Import {
     }
 }
 
+/// **Why this machine would refuse to import repo `id` with `boxes`, before a byte of it is sent**
+/// (`docs/designs/move-a-repo.md` §1): its Holds repos and boxes switch is off, it already has the
+/// repo or files of it or its boxes, or the disk either half lands on has less free than that half
+/// needs. The same checks [`receive_repo`] makes once the bundle is here, asked by the machine it
+/// leaves so that a refusal stops nothing there. `None` when it would go ahead.
+pub fn import_refusal(
+    id: &str,
+    boxes: &[String],
+    home_bytes: u64,
+    fleet_bytes: u64,
+) -> Option<String> {
+    if let Some(why) = crate::config::holds_refusal() {
+        return Some(format!("{why}, then move {id} again."));
+    }
+    let machine = crate::fence::machine_name();
+    if !valid_name(id) || boxes.iter().any(|key| !valid_name(key)) {
+        return Some(format!(
+            "{machine} was asked to take a repo whose name it cannot use."
+        ));
+    }
+    if load_repos().iter().any(|r| r.id == id) {
+        return Some(format!(
+            "{machine} already has a repo called {id}, so it was not moved: importing it under a \
+             second name would rename every box. Remove it there first, then move it again."
+        ));
+    }
+    let import = Import {
+        home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
+        fleet: PathBuf::from(fleet_root()),
+        id: id.to_string(),
+        boxes: boxes.to_vec(),
+    };
+    if fs::symlink_metadata(import.receipt()).is_ok() {
+        return Some(format!(
+            "{machine} holds part of an earlier import of {id} ({}), so it was not moved. Remove \
+             that there first, then move it again.",
+            import.work_home().display()
+        ));
+    }
+    let found = already_here(&import);
+    if !found.is_empty() {
+        return Some(format!(
+            "{machine} already has files of {id} or of its boxes, so it was not moved: {}. \
+             Remove them there first, then move it again.",
+            super::send::listed(&found)
+        ));
+    }
+    for (dir, bytes) in [(&import.home, home_bytes), (&import.fleet, fleet_bytes)] {
+        let need = bytes.div_ceil(1024);
+        match available_kb(dir) {
+            Some(free) if free >= need => {}
+            Some(free) => {
+                return Some(format!(
+                    "{machine} has {} free and {id} needs about {}, so it was not moved. Free \
+                     room there, then move it again.",
+                    human(free),
+                    human(need)
+                ))
+            }
+            None => {
+                return Some(format!(
+                    "{machine} could not read how much room it has, so {id} was not moved."
+                ))
+            }
+        }
+    }
+    None
+}
+
 /// What of repo `id` or its boxes is already on this machine, said as the refusal says it.
 fn already_here(import: &Import) -> Vec<String> {
     let id = &import.id;
@@ -596,7 +665,9 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
         ));
     }
     let fleet = fleet_root();
-    if resolved(&fleet) != resolved(&note.fleet_root) {
+    // A repo with no boxes places nothing under the fleet root, so where the two machines keep
+    // their boxes does not matter to it.
+    if !note.boxes.is_empty() && resolved(&fleet) != resolved(&note.fleet_root) {
         return Err(format!(
             "{id}'s boxes ran under {} and this machine's boxes run under {fleet}. A box's checkout \
              must land at the path it had, or its git worktrees point at nothing, so nothing was \
