@@ -112,23 +112,6 @@ pub(super) async fn api_browsers() -> Json<skein::fleet::browsers::StoreView> {
     )
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct BrowsersCleanReq {
-    /// The entries the person confirmed, exactly as the view showed them.
-    #[serde(default)]
-    names: Vec<String>,
-}
-
-/// Remove the browsers the person confirmed, each only if no box links it at that moment.
-pub(super) async fn api_browsers_clean(Json(r): Json<BrowsersCleanReq>) -> Response {
-    match tokio::task::spawn_blocking(move || skein::fleet::browsers::clean_unused(&r.names)).await
-    {
-        Ok(Ok(done)) => Json(done).into_response(),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
 /// Per-box CPU, memory and process count.
 ///
 /// Its own endpoint rather than a field on `/api/fleet/resources`, because the two are asked for at
@@ -211,12 +194,6 @@ pub(super) async fn api_fleet_job_stop(Path((name, id)): Path<(String, String)>)
     }
 }
 
-/// Every sandbox on this machine — asked, not pushed.
-///
-/// It is the one thing that costs a subprocess and nothing waits on it, so it left the two-second
-/// tick and became a question. A failure is a 503 with the reason rather than an empty list:
-/// "nothing else is here" and "sbx could not be asked" are different answers, and a machine with
-/// three fleets on it reporting as empty is the one that matters.
 /// This machine's name, fleet, architecture and two switches (`skein::machine::status`).
 pub(super) async fn api_machine_status() -> Json<skein::machine::Status> {
     Json(
@@ -224,22 +201,6 @@ pub(super) async fn api_machine_status() -> Json<skein::machine::Status> {
             .await
             .unwrap_or_else(|_| skein::machine::status()),
     )
-}
-
-pub(super) async fn api_machine_sandboxes() -> Response {
-    match tokio::task::spawn_blocking(skein::machine::sandboxes).await {
-        Ok(Ok(rows)) => Json(rows).into_response(),
-        Ok(Err(why)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": why })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-    }
 }
 
 /// How hard the front door is being leaned on — `signal::Signal::MachineDoorstep`.
@@ -432,31 +393,6 @@ pub(super) async fn api_fleet_resize(Json(r): Json<ResizeReq>) -> Response {
     match skein::fleet::resize_fleet(&r.memory, &r.cpus, &r.disk, r.drop_docker) {
         Ok(()) => StatusCode::OK.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
-}
-
-/// Copy every box's work out of the sandbox and onto the host, and say where each one went.
-///
-/// **The one route on this pane that does something rather than refusing it** (SKEIN-680). Its
-/// neighbours — create and resize — are lifecycle, which §7.5 puts outside the fleet permanently. A
-/// save is not lifecycle: it reads the boxes and writes the host, destroys nothing, stops nothing,
-/// and needs no box to be idle, so it is exactly the act this deployment *can* offer, and the
-/// button for it is what makes the refusal beside it something other than a dead end.
-///
-/// **A partial save answers 200, and that is deliberate.** The body carries one entry per box with
-/// its own error, because the box that failed is the one whose work is still only inside the
-/// sandbox — a 500 would throw away the report naming it, along with the paths of every box that
-/// did make it out. What a 500 means here is the whole act refusing before it wrote anything: no
-/// census, no room on the host, a name that is not a box.
-///
-/// Blocking rather than an Act (§2.5), like the resize it replaces the first third of. A save is
-/// minutes of `tar` and its transcript is four lines, not a build log; what a person waits for is
-/// the report, which is the response.
-pub(super) async fn api_fleet_save() -> Response {
-    match tokio::task::spawn_blocking(|| skein::fleet::save_boxes(&[])).await {
-        Ok(Ok(boxes)) => Json(serde_json::json!({ "boxes": boxes })).into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
 

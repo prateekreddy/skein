@@ -4,7 +4,7 @@
 //! a box does not: that is `crate::place::located(name)?.exec(..)` (or `.write`, `.bytes`), so what
 //! backs a box is a change to `place` rather than to every feature that touches one.
 
-use crate::fleet::{box_root, box_state};
+use crate::fleet::box_root;
 use crate::kit::{ensure_kit, ensure_store};
 use crate::place::{forget_place, own_sandbox, place_of, shared_record};
 use crate::registry::{parse_registry, store_for_box};
@@ -314,167 +314,6 @@ pub fn box_write_argv(name: &str, dir: &str, path: &str) -> Result<Vec<String>, 
 /// The script both write paths run, so the two cannot drift into writing different files.
 fn box_write_script(dir: &str, path: &str) -> String {
     format!("mkdir -p {} && cat > {}", sh_quote(dir), sh_quote(path))
-}
-
-/// Where the log of a resume skein performed is kept: with skein's own state, never in the box's
-/// store.
-///
-/// **The store is a directory the box writes.** It is bound read-write into the box it belongs to
-/// (`box-session.sh`'s `--bind "$SKEIN_BOX_STORE"`), and every sibling box of the same repo shares
-/// it — so this log used to be a `File::create` by a privileged process, at a name the subject of
-/// the log could predict, on a path the subject could replace with a symlink. Architecture §9.5 R8
-/// states the rule it broke: *no privileged actor reads, writes, chowns or follows a path a box can
-/// influence*. A link planted at `status/<box>.resume.log` pointing at `config.json`,
-/// `git-grants.json` or a decision artifact had skein truncate and then write over it on the next
-/// Continue click.
-///
-/// The store is for what a box produces. This is skein saying what it did, which belongs beside the
-/// rest of the box's host-side state — the same directory `tracking` already uses, and one the
-/// launcher binds into the box READ-ONLY (bind table row 13).
-fn resume_log_path(name: &str) -> Result<PathBuf, String> {
-    let dir = PathBuf::from(box_state(name));
-    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
-    Ok(dir.join("resume.log"))
-}
-
-/// Open a log skein writes, refusing to follow a symlink standing where the file should be.
-///
-/// `create_new` is `O_CREAT|O_EXCL`, and the reason it is here rather than `File::create` is that
-/// `O_EXCL` is the one open flag the kernel refuses to resolve a final symlink for — a dangling one
-/// included. Unlinking first is what makes that usable for a log that is rewritten on every resume:
-/// `remove_file` removes the *link* and never the thing it points at, so the two lines together
-/// mean this call can only ever create a fresh regular file at exactly this name.
-///
-/// Someone who wins the gap between the two lines gets `EEXIST` and an error, not a followed link:
-/// the failure is closed, and it is reported rather than silently written through.
-///
-/// Portable, and deliberately so rather than passing the kernel's no-follow open flag by hand:
-/// that constant is a different number on Linux and on macOS and skein runs on both, so spelling
-/// it here would be two magic numbers where `create_new` is one guarantee.
-fn open_log(path: &Path) -> Result<fs::File, String> {
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("clear {}: {e}", path.display())),
-    }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| format!("create {}: {e}", path.display()))
-}
-
-/// Resume a paused box headlessly — the one-click "continue" primitive (step 6). Sends `prompt` as
-/// the box's next turn via a headless `claude --continue --print`, fire-and-forget: the agent runs
-/// inside its box and reports progress back through its own hooks (working → waiting/done), so the
-/// inbox updates over SSE without skein waiting on the (possibly minutes-long) run. Override the
-/// command with $SKEIN_RESUME_CMD (`{name}`/`{prompt}` substituted; both shell-quoted).
-///
-/// This is NOT silent auto-continue: it only ever runs from an explicit human act on one named box
-/// (the cockpit's voice verbs). The agent keeps its own "ask when in doubt" instinct, so if a
-/// resumed turn hits genuine uncertainty it pauses again and returns to the inbox.
-pub fn resume_box(name: &str, prompt: &str) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err("invalid box name".into());
-    }
-    // `box_liveness`, not `sbx ls` directly: a box in the fleet is not a sandbox, so it never
-    // appears there and every one of them answered "box does not exist" — the cockpit's Continue
-    // button, dead for the entire fleet.
-    match box_liveness(name) {
-        Some(Liveness::Running) => {}
-        Some(_) => {
-            return Err(format!(
-                "box {name:?} is not running; attach/start it before resuming"
-            ))
-        }
-        None => {
-            return Err(format!(
-                "cannot tell whether box {name:?} is running; attach/start it before resuming"
-            ))
-        }
-    }
-    let p = if prompt.trim().is_empty() {
-        "Yes, please proceed."
-    } else {
-        prompt
-    };
-    let agent = agent_for_box(name);
-    let runtime =
-        runtime_adapter(&agent).ok_or_else(|| format!("box uses unsupported runtime {agent:?}"))?;
-    let inner = match env::var("SKEIN_RESUME_CMD") {
-        Ok(c) if !c.is_empty() => c
-            .replace("{name}", &sh_quote(name))
-            .replace("{prompt}", &sh_quote(p))
-            .replace("{runtime}", &sh_quote(runtime.info.id)),
-        _ => {
-            let guest = crate::runtime::headless(runtime, name, &sh_quote(p));
-            // Through the box's placement, never `sbx exec <box>`: that names a sandbox, and for a
-            // fleet box there is none — or worse, an unrelated one wearing the same name.
-            //
-            // And through `spawning`, because this argv is *spawned* twenty lines below, as text
-            // inside a larger `sh -c`. Being text rather than an argv is why it cannot go through
-            // `Place::command`, and was why it reached a real box in a test process with neither
-            // half of the seam applied (SKEIN-764).
-            let place = crate::place::located(name)?;
-            place
-                .spawning(place.exec_argv(&guest))
-                .iter()
-                .map(|arg| sh_quote(arg))
-                .collect::<Vec<_>>()
-                .join(" ")
-        }
-    };
-
-    // Keep a durable log and observe the child briefly. The old `nohup … &` only proved that a
-    // shell forked, so a missing CLI or rejected resume was reported as success. Here an immediate
-    // non-zero exit is surfaced; a healthy long-running agent is reaped by a tiny waiter thread.
-    let log_path = resume_log_path(name)?;
-    let mut stdout = open_log(&log_path)?;
-    {
-        use std::io::Write as _;
-        let _ = writeln!(
-            stdout,
-            "skein resume: ts={} runtime={}",
-            Utc::now().to_rfc3339(),
-            runtime.info.id
-        );
-    }
-    let stderr = stdout
-        .try_clone()
-        .map_err(|e| format!("clone {}: {e}", log_path.display()))?;
-    let mut child = Command::new("sh")
-        .arg("-c")
-        .arg(&inner)
-        .stdin(std::process::Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
-        .spawn()
-        .map_err(|e| format!("resume launch: {e}"))?;
-    let started = std::time::Instant::now();
-    while started.elapsed() < Duration::from_millis(500) {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => {
-                let detail = fs::read_to_string(&log_path).unwrap_or_default();
-                return Err(format!(
-                    "resume exited {}{}; see {}",
-                    status.code().unwrap_or(-1),
-                    if detail.trim().is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {}", detail.trim())
-                    },
-                    log_path.display()
-                ));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("resume status: {e}")),
-        }
-    }
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
 }
 
 /// Stop a box: end every process in it. The box stays listed (it goes stale until resumed) — this
@@ -1421,10 +1260,10 @@ pub fn delete_copy_left_behind(
 ///    ([`agent_session_shell`]) with the runtime's `interactive_resume`, `claude --continue`,
 ///    which reopens the conversation and waits at its prompt.
 ///
-/// **Never [`resume_box`].** That runs the runtime's `headless_resume`, `--print` with a prompt
-/// ("Yes, please proceed." when none is given): it SENDS a turn. The offer this backs says
-/// "nothing is sent to it", and a restart that started a turn would make it false on a box the
-/// person was told is waiting for them.
+/// **Never a headless `--print` with a prompt.** That SENDS a turn (the old page's Continue did,
+/// "Yes, please proceed.", until it went, SKEIN-1735). The offer this backs says "nothing is sent
+/// to it", and a restart that started a turn would make it false on a box the person was told is
+/// waiting for them.
 ///
 /// **What the first step stops**, measured with tmux 3.6 on 2026-09-24: `kill-session` hangs up
 /// the pane, so the agent and whatever it runs in the foreground or as an ordinary background job
@@ -3080,31 +2919,31 @@ mod tests {
         env::remove_var("SKEIN_HOME");
     }
 
-    /// Resume and restart-the-agent-session build their argv here and spawn it themselves, so they
-    /// go through the seam too (SKEIN-764).
+    /// Restart-the-agent-session builds its argv here and spawns it itself, so it goes through the
+    /// seam too (SKEIN-764).
     ///
-    /// Neither can use `Place::command`: [`resume_box`] needs the argv as *text*, shell-quoted
-    /// inside a larger `sh -c`, and [`restart_agent_session`] wants stdout, stderr and the exit
-    /// code kept apart, which `Place::exec` folds together. So both took the argv from
+    /// It cannot use `Place::command`: [`restart_agent_session`] wants stdout, stderr and the exit
+    /// code kept apart, which `Place::exec` folds together. So it took the argv from
     /// [`crate::place::Place::exec_argv`] and spawned it past both halves of the seam — no
-    /// substitution and no refusal — which in a test process is a `kill-session` and a headless
-    /// agent launch on the owner's live fleet.
+    /// substitution and no refusal — which in a test process is a `kill-session` on the owner's
+    /// live fleet. (The headless resume did the same, until it went with the old page's Continue,
+    /// SKEIN-1735.)
     ///
-    /// **Both directions for each.** With a stand-in the crossing is answered by it and the call
-    /// succeeds; with none it is refused. A test that only checked the refusal would still pass
-    /// with `spawning` wired in *instead of* the builder rather than around it.
+    /// **Both directions.** With a stand-in the crossing is answered by it and the call succeeds;
+    /// with none it is refused. A test that only checked the refusal would still pass with
+    /// `spawning` wired in *instead of* the builder rather than around it.
     ///
-    /// **What makes it fail:** taking `place.spawning(..)` back off either call site. The matching
+    /// **What makes it fail:** taking `place.spawning(..)` back off the call site. The
     /// `catch_unwind` then comes back `Ok` — having run the real command.
     #[test]
-    fn resuming_and_restarting_a_box_go_through_the_seam() {
+    fn restarting_a_box_goes_through_the_seam() {
         let _g = env_lock();
         let home = tempdir();
         env::set_var("SKEIN_HOME", &home);
         let root = home.join("fleet");
         env::set_var("SKEIN_FLEET_ROOT", &root);
-        // `fleet_liveness` answers nothing at all when no fleet sandbox is configured, and both
-        // calls below refuse a box they cannot call running — before they ever build a crossing.
+        // `fleet_liveness` answers nothing at all when no fleet sandbox is configured, and the
+        // call below refuses a box it cannot call running — before it ever builds a crossing.
         save_config(&Config {
             fleet_sandbox: "skein-fleet".into(),
             ..Config::default()
@@ -3119,50 +2958,43 @@ mod tests {
             std::os::unix::net::UnixListener::bind(root.join("thing-x").join("session.sock"))
                 .unwrap();
         placed("thing-x");
-        // Or `resume_box` takes the override branch and never builds a crossing at all, which is
-        // how `resume_box_guards_name_and_launches` below stays clear of this.
-        env::remove_var("SKEIN_RESUME_CMD");
         assert_eq!(
             box_liveness("thing-x"),
             Some(Liveness::Running),
-            "the fixture box does not read as running, so neither call below reaches a crossing"
+            "the fixture box does not read as running, so the call below reaches no crossing"
         );
 
-        // Answered by the stand-in, both of them.
+        // Answered by the stand-in.
         {
             let _stood_in =
                 crate::place::seam::install(Box::new(|_: &[String]| Some(vec!["true".into()])));
-            resume_box("thing-x", "go").expect("the stand-in answered the resume");
             restart_agent_session("thing-x", None).expect("the stand-in answered the restart");
         }
 
         // And refused with none installed.
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
-        let resumed = std::panic::catch_unwind(|| resume_box("thing-x", "go"));
         let restarted = std::panic::catch_unwind(|| restart_agent_session("thing-x", None));
         std::panic::set_hook(hook);
         forget_place("thing-x");
         env::remove_var("SKEIN_HOME");
         env::remove_var("SKEIN_FLEET_ROOT");
 
-        for (what, answered) in [("resume", resumed), ("restart", restarted)] {
-            let said = match answered {
-                Ok(outcome) => panic!(
-                    "{what} with no stand-in installed ran the real crossing instead of being \
-                     refused: {outcome:?}"
-                ),
-                Err(e) => e
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .unwrap_or_else(|| "<not a string>".into()),
-            };
-            assert!(
-                said.contains("no stand-in is installed"),
-                "{what}'s refusal has to say what is missing, or it tells a contributor nothing: \
-                 {said}"
-            );
-        }
+        let said = match restarted {
+            Ok(outcome) => panic!(
+                "restart with no stand-in installed ran the real crossing instead of being \
+                 refused: {outcome:?}"
+            ),
+            Err(e) => e
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_else(|| "<not a string>".into()),
+        };
+        assert!(
+            said.contains("no stand-in is installed"),
+            "restart's refusal has to say what is missing, or it tells a contributor nothing: \
+             {said}"
+        );
     }
 
     /// **The Update pane's restart reopens the conversation and sends it nothing** (SKEIN-1071).
@@ -3170,9 +3002,8 @@ mod tests {
     /// Every crossing [`reopen_agent_session`] makes is recorded through the seam, which is the one
     /// place a fleet-scope command becomes a process, so nothing it runs can go unseen here.
     ///
-    /// **What makes it fail:** restarting through [`resume_box`] — the path the design first named —
-    /// which runs the runtime's `headless_resume`, `--print` with "Yes, please proceed.": the
-    /// `--print` assertion fails. Dropping the second step, so the session is only killed, fails the
+    /// **What makes it fail:** restarting through a headless resume — the path the design first
+    /// named — which runs `--print` with "Yes, please proceed.": the `--print` assertion fails. Dropping the second step, so the session is only killed, fails the
     /// `new-session` one; creating it with `interactive_start` instead of `interactive_resume`
     /// fails the `--continue` one; and ordering the kill after the create fails the order check.
     #[test]
@@ -3251,74 +3082,6 @@ mod tests {
             create.contains("--continue"),
             "the conversation is not reopened — the create does not carry the resume command: \
              {create}"
-        );
-    }
-
-    #[test]
-    fn resume_box_guards_name_and_launches() {
-        let _g = env_lock();
-        assert!(resume_box("../escape", "go").is_err()); // name guard
-        let dir = tempdir();
-        let registry = dir.join("sandboxes.json");
-        fs::write(
-            &registry,
-            r#"{"thing-x":{"branch":"x","dir":"/d","lastSeen":"","status":"waiting"}}"#,
-        )
-        .unwrap();
-        env::set_var("SKEIN_REGISTRY", &registry);
-        env::set_var(
-            "SKEIN_LS_CMD",
-            r#"printf '%s\n' '[{"name":"thing-x","agent":"claude","status":"running"}]'"#,
-        );
-        // A stub stands in for the runtime. Resume now verifies liveness and records a durable log
-        // before reporting success, rather than merely proving that a detached shell forked.
-        env::set_var("SKEIN_RESUME_CMD", "true {name} {prompt}");
-        env::remove_var("SKEIN_REPO");
-        // Where skein's own state is, and therefore where the log goes. Named here rather than
-        // inherited, or the test writes the log into whoever's real `~/.skein` ran it.
-        env::set_var("SKEIN_HOME", &dir);
-        let result = resume_box("thing-x", "");
-        assert!(result.is_ok(), "{result:?}");
-        assert!(dir.join("boxes/thing-x/resume.log").is_file());
-        // Not in the store, which is the half of the move that matters: the store is bound
-        // read-write into the box this log is about (ISO-8).
-        assert!(!dir.join("status/thing-x.resume.log").exists());
-        env::remove_var("SKEIN_HOME");
-        env::remove_var("SKEIN_RESUME_CMD");
-        env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
-    }
-
-    /// A symlink standing where skein's log goes is not written through (ISO-8, architecture
-    /// §9.5 R8).
-    ///
-    /// The log has moved out of the box-writable store, so this is the second lock rather than the
-    /// first — and it is the one that keeps holding if some later change puts a skein-written file
-    /// back somewhere a box can reach. `File::create` follows a link; [`open_log`] cannot.
-    ///
-    /// **What would make it fail**: replacing `open_log`'s `remove_file` + `create_new` pair with
-    /// `fs::File::create`. The canary then comes back empty and the assertion below names it.
-    #[test]
-    fn a_link_planted_where_skein_logs_is_not_written_through() {
-        let dir = tempdir();
-        let canary = dir.join("git-grants.json");
-        fs::write(&canary, "{\"grants\":[]}").unwrap();
-        let log = dir.join("resume.log");
-        std::os::unix::fs::symlink(&canary, &log).unwrap();
-
-        // Before the absence: the link really is a link to the canary, so a follow WOULD reach it.
-        assert_eq!(fs::read_link(&log).unwrap(), canary);
-
-        let opened = open_log(&log).expect("a fresh regular file in place of the link");
-        drop(opened);
-        assert_eq!(
-            fs::read_to_string(&canary).unwrap(),
-            "{\"grants\":[]}",
-            "skein truncated the file the planted link pointed at"
-        );
-        assert!(
-            fs::symlink_metadata(&log).unwrap().file_type().is_file(),
-            "the log is still a link, so the next writer follows it"
         );
     }
 

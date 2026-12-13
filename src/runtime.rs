@@ -13,18 +13,13 @@ pub(crate) fn default_agent() -> String {
     "claude".into()
 }
 
-/// The runtime a box runs when nobody picked one for it: the fleet's **Default agent** setting.
+/// The runtime a box runs when nobody picked one for it: [`default_agent`].
 ///
-/// **One fleet default plus a per-box pick** (the owner, 2026-09-27). A repo used to carry its own
-/// runtime, copied from this setting when the repo was added and never editable afterwards, and it
-/// outranked the setting — so changing the default changed nothing for any repo already added. A
-/// value this build does not know falls back to [`default_agent`] rather than launching nothing.
+/// **A per-box pick, and one default** (the owner, 2026-09-27). A repo used to carry its own
+/// runtime, and the fleet had a Default agent setting; that setting went with the old page's New
+/// box dialog (SKEIN-1735), so the default is the one runtime this build has.
 pub(crate) fn fleet_default_runtime() -> String {
-    let chosen = crate::config::load_config().default_agent;
-    match valid_runtime(&chosen) {
-        true => chosen,
-        false => default_agent(),
-    }
+    default_agent()
 }
 
 /// Public runtime metadata consumed by the CLI and cockpit. Runtime choices are deliberately
@@ -51,8 +46,6 @@ pub(crate) struct RuntimeAdapter {
     pub(crate) interactive_start: &'static str,
     /// Shell command used when creating a provider-specific persistent tmux session.
     pub(crate) interactive_resume: &'static str,
-    /// Headless command run inside an existing box; `{prompt}` is replaced with a shell-quoted value.
-    pub(crate) headless_resume: &'static str,
     /// The first interactive start of a new box given a first task (SKEIN-1675): a fresh
     /// conversation that opens on that task. `{prompt}` is replaced with a shell-quoted value.
     pub(crate) interactive_first_task: &'static str,
@@ -76,19 +69,13 @@ pub(crate) static RUNTIME_ADAPTERS: &[RuntimeAdapter] = &[
         // `--plugin-dir {plugin}` on every `claude` here, both halves of each `||`: skein's own
         // plugin, loaded from the read-only build for this session only (box-plugin §2.1, SKEIN-1056).
         // Passed by the launcher's argv rather than installed into settings, so a box cannot unload
-        // it and no box can remove it from another. `{plugin}` is resolved by [`for_box`].
+        // it and no box can remove it from another. `{plugin}` is resolved by [`for_box_with`].
         interactive_start: "claude --name '{box}' --plugin-dir {plugin}",
         // `|| claude` is not belt-and-braces: a box can legitimately have nothing to continue — a
         // box whose transcript was cleared, a session killed before its first turn. There `claude --continue` exits with
         // "No conversation found", the tmux session dies with it, and every reconnect replayed that
         // same failure. Fall back to a fresh conversation.
         interactive_resume: "claude --name '{box}' --plugin-dir {plugin} --continue || claude --name '{box}' --plugin-dir {plugin}",
-        // `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` on both halves, so a headless run loads skein's
-        // hooks module where the build asks for the switch (SKEIN-1359). Measured on a throwaway
-        // home with no network: 2.1.272 left the module out under `--print` unless it was set,
-        // its flag "off, from the default"; 2.1.314 loads it either way. Here rather than in the
-        // launcher's exports, because this runs through a crossing that does not inherit them.
-        headless_resume: "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude --plugin-dir {plugin} --continue --print {prompt} || CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude --plugin-dir {plugin} --print {prompt}",
         // Claude Code's one positional argument is the prompt its interactive session opens on.
         // After `--`, so a task that begins with `-` is the prompt and not an option: measured on
         // 2.1.332, `claude --bogus` is refused as an unknown option and `claude -- --bogus` is not.
@@ -249,12 +236,8 @@ pub(crate) fn agent_instruction_setup(
 /// path under the fleet root, which the host knows and a fresh crossing into the box need not.
 ///
 /// **And `{plugin}` names the narrower of the plugin's two variants when the fleet's switch is
-/// off** ([`box_plugin_on`]): the one with the turn-state hooks and nothing else.
-pub(crate) fn for_box(command: &str, name: &str) -> String {
-    for_box_with(command, name, &box_plugin())
-}
-
-/// [`for_box`] with the plugin already chosen, for a caller that hands the same choice to
+/// off** ([`box_plugin_on`]): the one with the turn-state hooks and nothing else. The plugin is
+/// passed in, chosen by [`box_plugin`], because the caller hands the same choice to
 /// [`agent_instruction_setup`]: two reads of the switch could straddle a change to it.
 pub(crate) fn for_box_with(command: &str, name: &str, plugin: &str) -> String {
     command
@@ -281,11 +264,6 @@ pub(crate) fn box_plugin() -> String {
 /// the host.
 pub(crate) fn box_plugin_on() -> bool {
     crate::config::load_config().box_plugin && !crate::config::env_holds_off("SKEIN_BOX_PLUGIN")
-}
-
-/// A runtime's headless command for one box, with `prompt` (already shell-quoted) in place.
-pub(crate) fn headless(runtime: &RuntimeAdapter, name: &str, prompt: &str) -> String {
-    for_box(runtime.headless_resume, name).replace("{prompt}", prompt)
 }
 
 /// Where skein's own box plugin is installed: under the fleet root's `.skein`, which every box
@@ -450,28 +428,17 @@ mod tests {
     ///
     /// What would make it fail: dropping `--plugin-dir {plugin}` from any of the three strings, or
     /// from the fallback half of one (a box whose `--continue` finds nothing would then start
-    /// without the plugin); or `for_box` leaving `{plugin}` unresolved. And a headless half
-    /// without `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` in front of its `claude` (SKEIN-1359): a
-    /// build that asks for the switch would then run the headless turn without skein's hooks
-    /// module.
+    /// without the plugin); or `for_box_with` leaving `{plugin}` unresolved.
     #[test]
     fn every_claude_the_adapter_starts_loads_skeins_plugin() {
-        const MODS: &str = "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 ";
         let claude = runtime_adapter("claude").unwrap();
         for (what, command) in [
             ("interactive_start", claude.interactive_start),
             ("interactive_resume", claude.interactive_resume),
-            ("headless_resume", claude.headless_resume),
             ("interactive_first_task", claude.interactive_first_task),
         ] {
             let starts: Vec<&str> = command.split("||").map(str::trim).collect();
             for start in starts {
-                let start = match what {
-                    "headless_resume" => start.strip_prefix(MODS).unwrap_or_else(|| {
-                        panic!("{what} starts a claude without the hooks-module switch: {start:?}")
-                    }),
-                    _ => start,
-                };
                 assert!(
                     start.starts_with("claude ") && start.contains(" --plugin-dir {plugin}"),
                     "{what} starts a claude without skein's plugin: {start:?}"
@@ -485,7 +452,7 @@ mod tests {
         env.set("SKEIN_HOME", "/skein-home-example");
         // The switch at its default: no `config.json` there, and no override.
         env.unset("SKEIN_BOX_PLUGIN");
-        let resolved = for_box(claude.interactive_resume, "web-main");
+        let resolved = for_box_with(claude.interactive_resume, "web-main", &box_plugin());
         assert!(!resolved.contains("{plugin}"), "{resolved}");
         assert_eq!(
             resolved
@@ -498,14 +465,14 @@ mod tests {
         );
     }
 
-    /// **The fleet's switch decides which variant of the plugin a session's argv names**, for all
-    /// three starts, and `$SKEIN_BOX_PLUGIN=off` holds it off (SKEIN-1058) — but `=on` never beats
+    /// **The fleet's switch decides which variant of the plugin a session's argv names**, for both
+    /// starts that resume, and `$SKEIN_BOX_PLUGIN=off` holds it off (SKEIN-1058) — but `=on` never beats
     /// a switch the person turned off (`config::env_holds_off`).
     /// On names the full plugin; off names the turn-state one (SKEIN-1062). Every `claude` carries
     /// exactly one `--plugin-dir` either way.
     ///
     /// Written through the real `config.json` in a pinned `$SKEIN_HOME`, the file the Settings
-    /// route writes. What would make it fail: `for_box` not reading the value (every "off" case
+    /// route writes. What would make it fail: `for_box_with`'s caller not reading the value (every "off" case
     /// still names the full plugin); the value's default flipped to off (the file with no key would
     /// lose it); the env's off not consulted, or its on allowed to beat the file's off; off dropping
     /// the flag, as it did before the turn-state hooks moved into the plugin; or half a flag left
@@ -519,17 +486,13 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         env.unset("SKEIN_BOX_PLUGIN");
         let claude = runtime_adapter("claude").unwrap();
-        let starts = [
-            claude.interactive_start,
-            claude.interactive_resume,
-            claude.headless_resume,
-        ];
+        let starts = [claude.interactive_start, claude.interactive_resume];
         let config = |body: &str| {
             std::fs::write(home.join("config.json"), body).unwrap();
         };
         // (full, turn-state-only) flags in one resolved command.
         let carries = |command: &str| {
-            let resolved = for_box(command, "web-main");
+            let resolved = for_box_with(command, "web-main", &box_plugin());
             let flags = resolved.matches("--plugin-dir").count();
             let full = resolved
                 .matches("--plugin-dir '/fleet-root-example/.skein/plugin'")
@@ -559,7 +522,7 @@ mod tests {
                     carries(command),
                     if on { (halves, 0) } else { (0, halves) },
                     "config {body}, $SKEIN_BOX_PLUGIN {env_value:?}: {}",
-                    for_box(command, "web-main")
+                    for_box_with(command, "web-main", &box_plugin())
                 );
             }
         }
@@ -567,7 +530,7 @@ mod tests {
         config(r#"{"box_plugin": false}"#);
         env.unset("SKEIN_BOX_PLUGIN");
         assert_eq!(
-            for_box(claude.interactive_resume, "web-main"),
+            for_box_with(claude.interactive_resume, "web-main", &box_plugin()),
             "claude --name 'web-main' --plugin-dir '/fleet-root-example/.skein/plugin-turn-state' \
              --continue || claude --name 'web-main' --plugin-dir \
              '/fleet-root-example/.skein/plugin-turn-state'"

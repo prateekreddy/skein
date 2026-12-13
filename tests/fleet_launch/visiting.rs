@@ -98,6 +98,14 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
     config.holds_repos = false;
     save_config(&config).expect("turn the fleet on");
 
+    // The two tokens a visiting box must never hold (SKEIN-1797): the cockpit's, which is all its
+    // API asks of a caller on `host.docker.internal:7878` or loopback, and the fleet agent's, which
+    // runs commands as the sandbox. Each is planted where skein keeps it, with a value to look for.
+    let agent_token = root.join("boxes/.skein/private/fleet-agent.token");
+    fs::create_dir_all(agent_token.parent().unwrap()).unwrap();
+    fs::write(&agent_token, "skein-test-agent-token-canary").unwrap();
+    fs::create_dir_all(root.join("skein")).unwrap();
+    fs::write(root.join("skein/api-token"), "skein-test-api-token-canary").unwrap();
     let v = skein::repos::visiting::ensure(
         &root.join("skein"),
         "f1ee7abc-0000",
@@ -110,6 +118,15 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
     let name = v.box_name.as_str();
     let placed = shared_record(name).expect("the visiting box is placed");
     assert_eq!(placed.purpose, skein::place::Purpose::Visiting);
+    // The whole mount cover, the one every box of a person's repo gets: the volume's `api-token`,
+    // `credentials/` and `github-pats/`, and `.skein/private/`, are out of its reach. An uncovered
+    // box reads the first three, and the workshop box all four (`tests/isolation_bwrap/cover.rs`),
+    // so "covered" is what keeps both tokens out of a visiting box.
+    assert_eq!(
+        placed.exposure.as_deref(),
+        Some("covered"),
+        "a visiting box did not get the full mount cover"
+    );
     let anchor = placed.ns_pid;
 
     // Its own session and nothing else: no agent's.
@@ -137,9 +154,12 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
            if [ -e /run/docker.sock ]; then \
              python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(\"/run/docker.sock\")' \
                2>/dev/null && echo 'leaked docker'; fi; \
+           cat {agent_token} 2>/dev/null | grep -q canary && echo 'leaked agent token'; \
+           env | grep -q -e api-token-canary -e agent-token-canary && echo 'leaked token in env'; \
            echo visiting-tools > \"$HOME/.repo-tools/marker\" || echo 'no tools'; \
            echo end; \
-         }} > $r.tmp; mv $r.tmp $r; sleep 60"
+         }} > $r.tmp; mv $r.tmp $r; sleep 60",
+        agent_token = agent_token.display()
     );
     let window = skein::fleet::open_window(
         name,

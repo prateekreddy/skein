@@ -310,7 +310,6 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        crate::testutil::switch_on(|c| c.default_agent = "claude".into());
 
         assert_eq!(
             load_repos()
@@ -357,7 +356,6 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
-        crate::testutil::switch_on(|c| c.default_agent = "claude".into());
         let repo = &load_repos()[0];
 
         write_launch_spec_for_agent("thing-picked", "picked", repo, "claude").unwrap();

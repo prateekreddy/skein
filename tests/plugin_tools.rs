@@ -2071,8 +2071,8 @@ fn a_lock_with_the_targets_inode_on_another_device_does_not_refuse_it() {
 
 /// **The repo's shared cache is refused while another box of the repo runs, while skein cannot
 /// tell, and when skein's word that none runs is stale or missing; and removed when it is fresh**
-/// (SKEIN-1356). The host's rule for its own clean (`fleet::clean_repo_cache`), applied by a box
-/// that cannot see its siblings.
+/// (SKEIN-1356). The rule the host's own clean of the cache had until it went with the old page
+/// (SKEIN-1735), applied by a box that cannot see its siblings.
 ///
 /// What would make it fail: ignoring `others_running` or `others_unknown`, or dropping the
 /// freshness check on `none_running_at` (the cache is then removed on a word ten minutes old).

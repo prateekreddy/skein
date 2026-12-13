@@ -366,9 +366,8 @@ fn said_path() -> PathBuf {
 }
 
 /// What skein last said. **An unreadable record reads as "never said"**, and that is the safe
-/// direction here for the same reason it is in [`crate::stream::last_seen`]: the failure it causes
-/// is one warning somebody has already read arriving a second time, and the failure of erring the
-/// other way is the silence this module exists to end.
+/// direction here: the failure it causes is one warning somebody has already read arriving a second
+/// time, and the failure of erring the other way is the silence this module exists to end.
 fn said() -> Said {
     std::fs::read_to_string(said_path())
         .ok()

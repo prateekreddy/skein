@@ -72,12 +72,8 @@ pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
         return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
     }
-    let config = skein::config::load_config();
     let repo = skein::repos::repo_for_box(&name);
-    let (git_name, git_email) = match &repo {
-        Some(_) => skein::fleet::box_identity(&name),
-        None => (config.git_name.clone(), config.git_email.clone()),
-    };
+    let (git_name, git_email) = skein::fleet::box_identity(&name);
     let own_identity = skein::fleet::box_identity_override(&name);
     Json(serde_json::json!({
         "name": name,
@@ -292,27 +288,6 @@ pub(super) async fn api_sync_provision(Path(name): Path<String>) -> Response {
 /// A provisioned box's answer: what happened, and that its agent must restart to see it.
 fn provisioned(note: String) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "ok": true, "note": note, "restart_agent": true }))
-}
-
-/// Re-apply the work-tracking documents to a box that already has them.
-///
-/// `?replace=1` covers boxes installed before skein recorded what it wrote, where stale and edited
-/// cannot be told apart. Even then it refuses documents it can see were edited, so this is never the
-/// blunt instrument its name suggests.
-pub(super) async fn api_sync_refresh(
-    Path(name): Path<String>,
-    Query(q): Query<std::collections::HashMap<String, String>>,
-) -> Response {
-    if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
-    }
-    let force = q.get("replace").is_some_and(|v| v == "1" || v == "true");
-    match tokio::task::spawn_blocking(move || skein::tracking::sync_refresh_box(&name, force)).await
-    {
-        Ok(Ok(note)) => Json(serde_json::json!({ "ok": true, "note": note })).into_response(),
-        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error).into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
-    }
 }
 
 /// Read skein's app settings (the cockpit's toggles).

@@ -544,16 +544,15 @@ impl Place {
     /// itself. [`Self::exec_argv`], [`Self::raw_argv`] and [`Self::interactive_argv`] *return* an
     /// argv the caller spawns, so a caller that took one of those and spawned it was outside both
     /// halves of the seam: no substitution, and no refusal. Three such callers were in this crate,
-    /// and they now call this before they spawn (SKEIN-764):
+    /// and they call this before they spawn (SKEIN-764). One is left — per-box resume, which
+    /// quoted its argv into a bigger shell string, went with the old page (SKEIN-1735):
     ///
     /// | caller | builder | how it spawns |
     /// |---|---|---|
-    /// | `sandbox::resume_box` | `exec_argv` | quoted into a bigger shell string, run as `sh -c` |
     /// | `sandbox::restart_agent_session` | `exec_argv` | `util::run_capture` |
     ///
-    /// None of the three can use [`Self::command`] instead — one redirects stdout to a file, one
-    /// needs the argv as *text* inside another command, one wants the capture helper — which is
-    /// why the seam is a checkpoint they call rather than a wrapper they go through.
+    /// It cannot use [`Self::command`] instead — it wants the capture helper — which is why the
+    /// seam is a checkpoint a caller calls rather than a wrapper it goes through.
     ///
     /// **The remaining callers are in `src/bin/`, and a checkpoint cannot help them.** `shell_argv`,
     /// `attach_argv_as`, `initial_attach_argv_as` and `box_write_argv` hand their argv across the

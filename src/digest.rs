@@ -1,56 +1,12 @@
-//! What a box has been doing, assembled from sources that cost nothing.
+//! What a box says it has been doing, in its own words: the journal it keeps.
 //!
-//! The inbox detail view answers "what happened here" without a model call: the registry state, the
-//! diff and commits the box reported, the agent's own journal, its last reported message, and why
-//! the turn ended. Every one of those is a file somebody already wrote, so the answer is free and stays
-//! accurate — a summary a model produced would be neither.
-//!
-//! Each ingredient is also readable on its own, because they have separate callers: `read_journal`
-//! feeds turn state, `recent_commits` feeds the board, and `session_digest` is the assembly.
+//! The journal is a file the box already wrote, so reading it costs nothing and stays accurate — a
+//! summary a model produced would be neither. Turn state reads it (`signals`).
 
-use crate::diff::{in_box_commits, read_diffstat_file, DiffStat};
-use crate::registry::Sandbox;
-use crate::registry::{registry_entry_for_box, store_for_box};
-use crate::repos::agent_for_box;
-use crate::repos::branch_of;
-use crate::sbx::box_liveness;
+use crate::registry::store_for_box;
 use crate::sbx::lookup_dir;
-use crate::signals::{classify_message, session_signal, turn_state, Pause};
 use crate::util::keep_tail;
-use crate::util::valid_name;
-use serde::Serialize;
 use std::path::Path;
-
-/// Recent commit subjects on the box's branch (newest first) — the agent's own changelog,
-/// a free, accurate "what was done" with no model call. Reads the file box-diff.sh wrote, else asks
-/// the box while it runs. Empty when neither is available.
-pub fn recent_commits(name: &str) -> Vec<String> {
-    // Prefer box-diff.sh's commit file: the box is on the feature branch and knows its own
-    // commits. Host-side git would run against whatever `dir` resolves to on the host — for
-    // clone-mode boxes that's the HOST's checkout (main), which lists the wrong commits.
-    if let Some(path) = store_for_box(name)
-        .map(|s| s.join("diffs").join(format!("{name}.commits")))
-        .filter(|p| p.exists())
-    {
-        if let Ok(s) = crate::boxfile::read_text(&path, crate::boxfile::SIGNAL_CAP) {
-            let v: Vec<String> = s
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-            if !v.is_empty() {
-                return v;
-            }
-        }
-    }
-    // Else ask the box itself, which is on the branch (box-diff.sh may not have run yet on a fresh
-    // box). Never `git` against its tree from here: that runs the box's own git config with the
-    // server's reach — `diff::in_box_lines` says how.
-    if let Some(commits) = in_box_commits(name) {
-        return commits;
-    }
-    vec![]
-}
 
 /// The agent's own turn-end journal (`.skein/journal.md`), if it keeps one — the best "what was
 /// done" source because it's written with full context (see the CLAUDE.md ritual). Returns the tail
@@ -82,104 +38,6 @@ pub fn read_journal(name: &str) -> Option<String> {
     const CAP: usize = 4000;
     let s = keep_tail(&s, CAP);
     Some(s).filter(|s| !s.trim().is_empty())
-}
-
-/// A glanceable "what happened here" for one box — the inbox detail view (steps 1–5), assembled
-/// entirely from free sources: the registry state, the box's reported diff/commits, the agent's own
-/// journal, and its last reported message. No model tokens spent.
-#[derive(Debug, Default, Serialize)]
-pub struct SessionDigest {
-    pub name: String,
-    pub branch: String,
-    pub state: String,
-    pub tier: u8,
-    pub age: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diff: Option<DiffStat>,
-    /// the agent's own changelog (recent commit subjects, newest first)
-    pub commits: Vec<String>,
-    /// the agent's turn-end journal, if it keeps `.skein/journal.md`
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub journal: Option<String>,
-    /// the last assistant message (Stop) — the turn's own sign-off
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_message: Option<String>,
-    /// the prompt the agent is blocked on (Notification), if any
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked_on: Option<String>,
-    /// when the box last reported a narrative signal (RFC3339)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub signal_ts: Option<String>,
-    /// why the turn ended — drives the inbox ranking and CTA
-    pub pause: Pause,
-}
-
-/// Assemble the free session digest for a box. Pure reads, plus one question to the box itself when
-/// it has not reported its commits; never a model call. Returns None for an unknown box name.
-pub fn session_digest(name: &str) -> Option<SessionDigest> {
-    if !valid_name(name) {
-        return None;
-    }
-    // Registry-independent: dir/branch from sbx + host git, state from sbx liveness + skein's probe,
-    // the registry only a fallback. The box must be known to sbx or the registry (else nothing to show).
-    let reg = registry_entry_for_box(name);
-    let live = box_liveness(name);
-    let dir = lookup_dir(name).unwrap_or_default();
-    if reg.is_none() && live.is_none() && dir.is_empty() {
-        return None;
-    }
-    let branch = branch_of(name).unwrap_or_default();
-    let sb = Sandbox {
-        branch: branch.clone(),
-        dir: dir.clone(),
-        last_seen: reg
-            .as_ref()
-            .map(|r| r.last_seen.clone())
-            .unwrap_or_default(),
-        // The board's own reader (the engine, or the edge fused with the screen without one), so
-        // this digest — and the session API and handoff brief built from it — says what the
-        // board's row for this box says.
-        status: turn_state(name, &agent_for_box(name))
-            .status
-            .unwrap_or_default(),
-    };
-    let (state, tier) = sb.state_with(live);
-    let blocked = state == "needs-input";
-
-    let sig = session_signal(name);
-    let last_message = sig
-        .as_ref()
-        .map(|s| s.last_message.clone())
-        .filter(|m| !m.trim().is_empty());
-    let blocked_on = sig
-        .as_ref()
-        .filter(|s| s.kind == "notification")
-        .map(|s| s.prompt.clone())
-        .filter(|p| !p.trim().is_empty());
-    // classify over whichever text we have (the prompt when blocked, else the last message)
-    let class_text = blocked_on
-        .clone()
-        .or_else(|| last_message.clone())
-        .unwrap_or_default();
-    let pause = match tier {
-        3 => Pause::None, // still working — nothing owed
-        _ => classify_message(&class_text, blocked),
-    };
-
-    Some(SessionDigest {
-        name: name.to_string(),
-        branch,
-        state,
-        tier,
-        age: sb.age(),
-        diff: read_diffstat_file(name),
-        commits: recent_commits(name),
-        journal: read_journal(name),
-        last_message,
-        blocked_on,
-        signal_ts: sig.map(|s| s.ts).filter(|t| !t.is_empty()),
-        pause,
-    })
 }
 
 #[cfg(test)]

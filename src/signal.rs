@@ -271,8 +271,6 @@ pub enum Signal {
     BoxTask,
     /// The diffstat of the box's branch.
     BoxDiff,
-    /// Whether the repo's tracker docs are behind the store's copies.
-    BoxDocsUpdate,
     /// The box's branch, read from `HEAD` — the fallback when the registry, the launch spec and
     /// the repo all fail to say.
     BoxBranchFromHead,
@@ -316,7 +314,7 @@ impl Signal {
     ///
     /// [`Signal::FleetListing`] is deliberately **not** here. It is a real signal with a real cost;
     /// it is simply not one a board tick observes any more.
-    pub const ON_THE_BOARD: [Signal; 12] = [
+    pub const ON_THE_BOARD: [Signal; 11] = [
         Signal::FleetDisk,
         Signal::FleetLiveness,
         Signal::Registry,
@@ -327,7 +325,6 @@ impl Signal {
         Signal::BoxNarrative,
         Signal::BoxTask,
         Signal::BoxDiff,
-        Signal::BoxDocsUpdate,
         Signal::BoxBranchFromHead,
     ];
 
@@ -344,7 +341,6 @@ impl Signal {
             Signal::BoxNarrative => "box-narrative",
             Signal::BoxTask => "box-task",
             Signal::BoxDiff => "box-diff",
-            Signal::BoxDocsUpdate => "box-docs-update",
             Signal::BoxBranchFromHead => "box-branch-from-head",
             Signal::MachineDoorstep => "machine-doorstep",
             Signal::MachinePressure => "machine-pressure",
@@ -387,7 +383,6 @@ impl Signal {
             | Signal::BoxNarrative
             | Signal::BoxTask
             | Signal::BoxDiff
-            | Signal::BoxDocsUpdate
             | Signal::BoxBranchFromHead => &[File],
             // Nothing. It reaches nothing — the counters are this process's own, and inventing a
             // Source for reading a variable would put a lie in the one place the design is
@@ -411,7 +406,6 @@ impl Signal {
             | Signal::BoxNarrative
             | Signal::BoxTask
             | Signal::BoxDiff
-            | Signal::BoxDocsUpdate
             | Signal::BoxBranchFromHead => Subject::Box,
             Signal::MachineDoorstep | Signal::MachinePressure => Subject::Machine,
         }
@@ -433,7 +427,6 @@ impl Signal {
             | Signal::BoxNarrative
             | Signal::BoxTask
             | Signal::BoxDiff
-            | Signal::BoxDocsUpdate
             | Signal::BoxBranchFromHead => Scale::PerBox,
             // One answer for the whole front door, however many boxes there are.
             Signal::MachineDoorstep | Signal::MachinePressure => Scale::PerPass,
@@ -462,7 +455,6 @@ impl Signal {
             | Signal::BoxNarrative
             | Signal::BoxTask
             | Signal::BoxDiff
-            | Signal::BoxDocsUpdate
             | Signal::BoxBranchFromHead => None,
             // Ungated on purpose, which is safe only because it forks nothing: a gate exists to
             // stop two askers becoming two subprocesses, and there is no subprocess here.
@@ -481,9 +473,8 @@ impl Signal {
         match self {
             Signal::FleetListing => Cost::forks(
                 1,
-                "`$SKEIN_LS_CMD` through `sh -c`, src/sbx.rs `fleet_boxes` — asked by \
-                 `machine::sandboxes` when somebody wants it, and by nothing on a tick. Unset, as in \
-                 the fleet, nothing is spawned",
+                "`$SKEIN_LS_CMD` through `sh -c`, src/sbx.rs `fleet_boxes` — asked by nothing on \
+                 a tick. Unset, as in the fleet, nothing is spawned",
             ),
             // **Neither forks, and the reason is that neither reaches through a process.** Both
             // used to branch on the deployment, because the fork was the *transport* rather than
@@ -513,9 +504,6 @@ impl Signal {
             }
             Signal::BoxTask => Cost::free("the task file, src/signals.rs `current_task`"),
             Signal::BoxDiff => Cost::free("the diffstat file, src/diff.rs `read_diffstat_file`"),
-            Signal::BoxDocsUpdate => {
-                Cost::free("two files in the store, src/tracking.rs `sync_docs_available`")
-            }
             Signal::BoxBranchFromHead => Cost::free(
                 "`.git/HEAD` as a file, src/sbx.rs `git_branch_for` — it forked a `git rev-parse` \
                  per box per tick until the count in `tests/board_cost.rs` made that visible",

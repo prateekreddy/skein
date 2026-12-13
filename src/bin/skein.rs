@@ -947,50 +947,6 @@ fn cmd_doctor() -> Result<(), String> {
     }
 
     {
-        // Can skein reach the model, and does anything actually want it?
-        //
-        // Both questions, because they came apart on a live fleet: `review_summaries` defaults ON
-        // and `ai_enrichment` defaults off, so the health line — which reports only the second —
-        // said "ai off" while every review summary was failing. Reported as "all summarization
-        // fails", with no way anywhere to ask why.
-        //
-        // Here rather than in the health report because this SPAWNS something. `doctor` is a command
-        // a person runs; the health endpoint is polled every fifteen seconds by every open board.
-        let wanted = skein::ai::model_wanted();
-        if wanted.is_empty() {
-            println!(
-                "{DIM}·{RESET} model         {DIM}nothing asks for it — box summaries and review \
-                 summaries are both off{RESET}"
-            );
-        } else {
-            match skein::ai::model_reachable() {
-                Ok(()) => println!(
-                    "{OK} model         {DIM}{} — a test call answered here{RESET}",
-                    wanted.join(" and ")
-                ),
-                Err(unread) => {
-                    println!(
-                        "{BAD} model         {} on, and {}",
-                        wanted.join(" and "),
-                        unread.say()
-                    );
-                    // **This is where the search path lives now** (SKEIN-384). The line above is
-                    // the sentence a queue row can carry; the transport's own words — which carry
-                    // the entire PATH skein had, ~300 characters of it — are printed here, where
-                    // there is room, and `Unread::say` sends the reader to `skein doctor` for
-                    // exactly this. `detail` answers only where something WAS left out, so it
-                    // cannot contradict the line above it the way a fixed hint did: a sandbox that
-                    // could not be reached used to be followed by advice about the model binary's
-                    // PATH, which is the confusion `Unreachable` exists to end.
-                    if let Some(detail) = unread.detail() {
-                        println!("{DIM}              {detail}{RESET}");
-                    }
-                }
-            }
-        }
-    }
-
-    {
         // Has anything taken the temp directory the model CLI derives for itself?
         //
         // Beside the model line and after it, because it is the same failure asked one layer down:
