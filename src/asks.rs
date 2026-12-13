@@ -102,8 +102,8 @@ impl Ask {
 }
 
 /// A tracker item's readable id — a project's key, a dash and a number, such as `SKEIN-12` — or
-/// `None` for anything else. The shape the tool refuses others with (`TRACKER_ITEM` in
-/// `src/plugin/bin/skein-mcp`); checked again here because a box can write its file by hand.
+/// `None` for anything else. The shape `skein_ask_person` refuses others with
+/// (`src/plugin/bin/skein-mcp`); checked again here because a box can write its file by hand.
 pub fn tracker_item(item: &str) -> Option<&str> {
     let (key, number) = item.split_once('-')?;
     let key_ok = (1..=12).contains(&key.len())

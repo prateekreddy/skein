@@ -997,98 +997,6 @@ pub(crate) fn gateway_said(body: &str) -> String {
     }
 }
 
-/// The agent the cockpit posts as, at a box's gateway. The gateway keys a token on its agent's
-/// name and minting one rotates it, so this is a name no box can have: a box name never starts
-/// with a dot (`util::valid_name`), and the gateway keeps the dot (its `agentName`).
-pub const ANSWERS_AGENT: &str = ".skein-answers";
-
-/// Post `html` as a comment on tracker item `item` (such as `SKEIN-12`), through the gateway box
-/// `box_name` claims work through, in its repo's project (SKEIN-1375).
-///
-/// The server holds no gateway token of its own, only each connection's Plane token, and the
-/// gateway serves Plane's tools to agent tokens alone. So it does what wiring a box does — mint a
-/// token with the connection's Plane token ([`sync_mint_token`]) — calls `plane_comments` once
-/// through the gateway's `/v1/tools/call`, and revokes the token ([`revoke_at`]). The token lives
-/// for those two calls, in this process and in curl's environment, and is never written down. The
-/// gateway attributes the comment to the Plane token's owner: the person who answered
-/// (docs/decisions/one-identity.md).
-pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), String> {
-    let conn = connection_for_box(box_name)
-        .ok_or_else(|| format!("{box_name} is not connected to a tracker"))?;
-    let project = repo_for_box(box_name)
-        .map(|r| r.plane_project)
-        .and_then(|p| plane_project_id(&p))
-        .ok_or_else(|| format!("{box_name}'s repo names no tracker project"))?;
-    let minted = sync_mint_token(ANSWERS_AGENT, Some(&project), &conn)?;
-    let posted = call_tool(
-        &conn,
-        &minted.token,
-        "plane_comments",
-        serde_json::json!({
-            "action": "add",
-            "project_id": project,
-            "issue_id": item,
-            "comment_html": html,
-        }),
-    );
-    if let Err(why) = revoke_at(ANSWERS_AGENT, &conn, true) {
-        // Minting the same name again rotates it, so a token left here lasts until the next answer.
-        eprintln!("skein: the token minted to post on {item} was not revoked: {why}");
-    }
-    posted
-}
-
-/// Call one gateway tool as the agent `token` names, through `/v1/tools/call`. The token and the
-/// body travel in curl's environment, not its argv. A tool's refusal comes back as a result with
-/// `isError` set, not as a failed transfer, so that is read too.
-fn call_tool(
-    conn: &SyncConnection,
-    token: &str,
-    name: &str,
-    arguments: serde_json::Value,
-) -> Result<(), String> {
-    let base = conn.gateway_url.trim().trim_end_matches('/').to_string();
-    let body = serde_json::json!({ "name": name, "arguments": arguments }).to_string();
-    let script = format!(
-        "curl -sS -m 30 -X POST {}/v1/tools/call \
-         -H \"Authorization: Bearer $SKEIN_AGENT_TOKEN\" \
-         -H 'Content-Type: application/json' --data-binary \"$SKEIN_TOOL_BODY\"",
-        sh_quote(&base)
-    );
-    let mut command = Command::new("sh");
-    command
-        .arg("-c")
-        .arg(&script)
-        .env("SKEIN_AGENT_TOKEN", token)
-        .env("SKEIN_TOOL_BODY", &body);
-    let out = bounded_output(&mut command, "curl", Duration::from_secs(45))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.status.success() {
-        return Err(format!("the gateway could not be reached ({})", out.status));
-    }
-    tool_outcome(&stdout)
-}
-
-/// Did the gateway's tool do what it was asked? A result whose `isError` is not set; anything else
-/// — a refusal, a gateway error, an HTML page from a proxy — is the gateway's words, trimmed.
-pub(crate) fn tool_outcome(body: &str) -> Result<(), String> {
-    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| gateway_said(body))?;
-    if v.get("content").is_none() {
-        return Err(gateway_said(body));
-    }
-    if v.get("isError").and_then(|e| e.as_bool()) != Some(true) {
-        return Ok(());
-    }
-    let text = v["content"]
-        .as_array()
-        .and_then(|c| {
-            c.iter()
-                .find_map(|p| p.get("text").and_then(|t| t.as_str()))
-        })
-        .unwrap_or("");
-    Err(gateway_said(text))
-}
-
 /// Wire one box to the work tracker: mint its token, write it into the box, and register the MCP
 /// server there.
 ///
@@ -1336,6 +1244,99 @@ pub(crate) fn revocation_outcome(body: &str) -> Result<(), String> {
         Ok(v) if v.get("revoked").is_some() => Ok(()),
         _ => Err(gateway_said(body)),
     }
+}
+
+/// The agent the cockpit posts as, at a box's gateway. The gateway keys a token on its agent's
+/// name and minting one rotates it, so this is a name no box can have: a box name never starts
+/// with a dot (`util::valid_name`), and the gateway keeps the dot (its `agentName`).
+pub const ANSWERS_AGENT: &str = ".skein-answers";
+
+/// Post `html` as a comment on tracker item `item` (such as `SKEIN-12`), through the gateway box
+/// `box_name` claims work through, in its repo's project (SKEIN-1375).
+///
+/// The server holds no gateway token of its own, only each connection's Plane token, and the
+/// gateway serves Plane's tools to agent tokens alone. So it does what wiring a box does — mint a
+/// token with the connection's Plane token ([`sync_mint_token`]) — calls `plane_comments` once
+/// through the gateway's `/v1/tools/call`, and revokes the token ([`revoke_at`]). The token lives
+/// for those two calls, in this process and in curl's environment, and is never written down. The
+/// gateway attributes the comment to the Plane token's owner: the person who answered
+/// (docs/decisions/one-identity.md).
+pub fn comment_on_item(box_name: &str, item: &str, html: &str) -> Result<(), String> {
+    let conn = connection_for_box(box_name)
+        .ok_or_else(|| format!("{box_name} is not connected to a tracker"))?;
+    let project = repo_for_box(box_name)
+        .map(|r| r.plane_project)
+        .and_then(|p| plane_project_id(&p))
+        .ok_or_else(|| format!("{box_name}'s repo names no tracker project"))?;
+    let minted = sync_mint_token(ANSWERS_AGENT, Some(&project), &conn)?;
+    let token = crate::secret::Secret::new(minted.token);
+    let posted = call_tool(
+        &conn,
+        &token,
+        "plane_comments",
+        serde_json::json!({
+            "action": "add",
+            "project_id": project,
+            "issue_id": item,
+            "comment_html": html,
+        }),
+    );
+    if let Err(why) = revoke_at(ANSWERS_AGENT, &conn, true) {
+        // Minting the same name again rotates it, so a token left here lasts until the next answer.
+        eprintln!("skein: the token minted to post on {item} was not revoked: {why}");
+    }
+    posted
+}
+
+/// Call one gateway tool as the agent `token` names, through `/v1/tools/call`. The token and the
+/// body travel in curl's environment, not its argv. A tool's refusal comes back as a result with
+/// `isError` set, not as a failed transfer, so that is read too.
+fn call_tool(
+    conn: &SyncConnection,
+    token: &crate::secret::Secret,
+    name: &str,
+    arguments: serde_json::Value,
+) -> Result<(), String> {
+    let base = conn.gateway_url.trim().trim_end_matches('/').to_string();
+    let body = serde_json::json!({ "name": name, "arguments": arguments }).to_string();
+    let script = format!(
+        "curl -sS -m 30 -X POST {}/v1/tools/call \
+         -H \"Authorization: Bearer $SKEIN_AGENT_TOKEN\" \
+         -H 'Content-Type: application/json' --data-binary \"$SKEIN_TOOL_BODY\"",
+        sh_quote(&base)
+    );
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(&script)
+        .env("SKEIN_AGENT_TOKEN", token.expose())
+        .env("SKEIN_TOOL_BODY", &body);
+    let out = bounded_output(&mut command, "curl", Duration::from_secs(45))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        return Err(format!("the gateway could not be reached ({})", out.status));
+    }
+    tool_outcome(&stdout)
+}
+
+/// Did the gateway's tool do what it was asked? A result whose `isError` is not set; anything else
+/// — a refusal, a gateway error, an HTML page from a proxy — is the gateway's words, trimmed.
+pub(crate) fn tool_outcome(body: &str) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| gateway_said(body))?;
+    if v.get("content").is_none() {
+        return Err(gateway_said(body));
+    }
+    if v.get("isError").and_then(|e| e.as_bool()) != Some(true) {
+        return Ok(());
+    }
+    let text = v["content"]
+        .as_array()
+        .and_then(|c| {
+            c.iter()
+                .find_map(|p| p.get("text").and_then(|t| t.as_str()))
+        })
+        .unwrap_or("");
+    Err(gateway_said(text))
 }
 
 #[cfg(test)]
