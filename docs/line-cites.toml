@@ -166,29 +166,29 @@ line = "//"
 window = "// says \"nothing needs you\" over a list of things that do.\u000b//\u000b// `waiting` rather than `rows`, because `Standing::NeedsYou` serialises its own `rows` count and"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:39"]
-line = "return (StatusCode::BAD_REQUEST, \"invalid box name\").into_response();"
-window = "if !skein::util::valid_name(&name) {\u000breturn (StatusCode::BAD_REQUEST, \"invalid box name\").into_response();\u000b}"
+["src/bin/skein-server/boxes.rs:41"]
+line = "skein::util::box_name_refusal(&name),"
+window = "StatusCode::BAD_REQUEST,\u000bskein::util::box_name_refusal(&name),\u000b)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:122"]
+["src/bin/skein-server/boxes.rs:126"]
 line = "// is a conflict rather than a bad request, and the message says which act to watch."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:124"]
+["src/bin/skein-server/boxes.rs:128"]
 line = "StatusCode::CONFLICT,"
 window = "Err(why) => (\u000bStatusCode::CONFLICT,\u000bJson(serde_json::json!({ \"error\": why })),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:215"]
+["src/bin/skein-server/boxes.rs:219"]
 line = "Err(e) => ("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:231"]
+["src/bin/skein-server/boxes.rs:235"]
 line = "\"error\": \"no such act — it may have finished longer ago than the warden keeps them\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/boxes.rs:248"]
+["src/bin/skein-server/boxes.rs:252"]
 line = "return (StatusCode::FORBIDDEN, \"cross-origin stream blocked\").into_response();"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -286,10 +286,18 @@ line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one 
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/memories.rs:51"]
-line = "(StatusCode::NOT_FOUND, \"no such repo\").into_response()"
+line = "(StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/settings.rs:316"]
+["src/bin/skein-server/repos.rs:386"]
+line = "return Err(skein::repos::no_such_repo(&id));"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/repos.rs:651"]
+line = "return (StatusCode::NOT_FOUND, skein::repos::no_such_repo(&id)).into_response();"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein-server/settings.rs:328"]
 line = "///"
 window = "/// Update skein's app settings — MERGED onto what is stored, never replacing it.\u000b///\u000b/// Every field of `Config` has a serde default, so deserializing a partial body into one silently"
 cited_by = ["docs/recovery-survey.md"]
@@ -303,74 +311,74 @@ line = "return (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_r
 window = "if !origin_ok(&headers) {\u000breturn (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:79"]
+["src/bin/skein-server/terminal.rs:83"]
 line = "let _permit = match PTY_LIMIT.try_acquire() {"
 window = "// without being clicked.\u000blet _permit = match PTY_LIMIT.try_acquire() {\u000bOk(p) => PtySlot(Some(p)),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:82"]
+["src/bin/skein-server/terminal.rs:86"]
 line = "refuse(&mut socket, pty_limit_reached(), AFTER_WAIT_PTY).await;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:112"]
+["src/bin/skein-server/terminal.rs:116"]
 line = "format!(\"skein: {why}{}\", watching_for_box(&name)),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:122"]
+["src/bin/skein-server/terminal.rs:126"]
 line = "let _ = socket.send(Message::Text(format!(\"skein: {e}\\r\\n\"))).await;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:201"]
+["src/bin/skein-server/terminal.rs:205"]
 line = ".send(Message::Text(format!(\"\\r\\nskein: {why}\\r\\n\")))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:249"]
+["src/bin/skein-server/terminal.rs:253"]
 line = "\"skein: too many terminals open — {PTY_MAX} at once is the limit. Close another terminal \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:255"]
+["src/bin/skein-server/terminal.rs:259"]
 line = "fn watching_for_box(name: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:283"]
+["src/bin/skein-server/terminal.rs:287"]
 line = "terminal by itself: use Try again below.\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:384"]
+["src/bin/skein-server/terminal.rs:388"]
 line = "const AFTER_NO_WATCH: &str = \"no-watch\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:389"]
+["src/bin/skein-server/terminal.rs:393"]
 line = "const AFTER_RETRY: &str = \"retry\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:583"]
+["src/bin/skein-server/terminal.rs:587"]
 line = "}"
 window = "let _ = in_tx.send(b);\u000b}\u000bSome(Ok(Message::Text(t))) => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:623"]
+["src/bin/skein-server/terminal.rs:627"]
 line = "return (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();"
 window = "if !origin_ok(&headers) {\u000breturn (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:626"]
-line = "return (StatusCode::BAD_REQUEST, \"unsupported runtime\").into_response();"
+["src/bin/skein-server/terminal.rs:632"]
+line = "skein::runtime::runtime_refusal(&runtime),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:646"]
+["src/bin/skein-server/terminal.rs:654"]
 line = "// the login surface is a modal that closes with its socket, and one that reopened itself over"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:656"]
+["src/bin/skein-server/terminal.rs:664"]
 line = "terminal and press log in again.\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:695"]
+["src/bin/skein-server/terminal.rs:703"]
 line = "vec![format!(\"logged in, but the post-login share failed: {e}\")]"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:706"]
+["src/bin/skein-server/terminal.rs:714"]
 line = "\"skein: login exited {code} — nothing changed\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 

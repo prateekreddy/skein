@@ -383,7 +383,7 @@ fn record_picked_identity(repo: skein::repos::Repo, picked: &str) -> skein::repo
     let id = repo.id.clone();
     let wrote = skein::repos::update_repos(|repos| {
         let Some(r) = repos.iter_mut().find(|r| r.id == id) else {
-            return Err(format!("{id} is not registered any more"));
+            return Err(skein::repos::no_such_repo(&id));
         };
         if r.identity.is_none() {
             r.identity = Some(picked.to_string());
@@ -648,7 +648,7 @@ pub(super) async fn api_create_github_repo(Json(r): Json<CreateGithubRepoReq>) -
 /// Asked for when the card opens, since reading the mirror is a `git` call.
 pub(super) async fn api_repo_kinds(Path(id): Path<String>) -> Response {
     let Some(repo) = skein::repos::load_repos().into_iter().find(|r| r.id == id) else {
-        return (StatusCode::NOT_FOUND, format!("no repo with id {id:?}")).into_response();
+        return (StatusCode::NOT_FOUND, skein::repos::no_such_repo(&id)).into_response();
     };
     let chosen = repo.kinds.clone();
     match tokio::task::spawn_blocking(move || skein::repos::kinds_in_mirror(&repo)).await {

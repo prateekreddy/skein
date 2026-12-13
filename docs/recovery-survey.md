@@ -218,16 +218,16 @@ Three, noted for a decision rather than fixed here:
 
 - **Fixed (SKEIN-752, 2026-12).** `src/bin/skein.rs:1723` and `src/bin/skein.rs:1926` said
   *"unsupported runtime {x}"* while a third site in the same file printed the list. All of them, and
-  the library's others, now say `runtime_refusal` (`src/runtime.rs:116`), list included. The
-  server's bare `unsupported runtime` (`src/bin/skein-server/terminal.rs:626`) is left: that file
-  was another lane's when this was done.
+  the library's others, now say `runtime_refusal` (`src/runtime.rs:116`), list included, and so
+  does the server's login websocket (`src/bin/skein-server/terminal.rs:632`), which said
+  *"unsupported runtime"* and nothing else.
 - `src/bin/skein.rs:916` prints *"{prog} not on PATH — {why} unavailable"* and stops, while
   `src/health/report.rs:573` answers the identical condition with *"install {name}, or start the server
   from a shell whose PATH has it"*. The fix exists; this line does not reach for it.
-- `src/bin/skein-server/boxes.rs:39` and twelve sibling sites return *"invalid box name"* with no
+- `src/bin/skein-server/boxes.rs:41` and sixteen sibling sites returned *"invalid box name"* with no
   grammar. `warden/src/serve.rs:665` answers the same class of input with the grammar spelled out.
-  **Half fixed (SKEIN-752, 2026-12):** the library's twenty-one sites now say `box_name_refusal`
-  (`src/util.rs:1554`), the grammar and `skein ls`; the server's own bodies are still bare.
+  **Fixed (SKEIN-752, 2026-12):** the library's twenty-one sites and the server's seventeen now say
+  `box_name_refusal` (`src/util.rs:1554`), the grammar and `skein ls`.
 
 ---
 
@@ -631,24 +631,24 @@ which is reached solely when `pump_pty` returned a child's exit code.
 >   now resolves to `ensure_box_session`'s row — a verdict this bullet was not talking about. So each
 >   row is named here by what it IS, re-read against the tree on 2026-09-12:
 >   * **The box terminal's PTY cap — W → C.** `pty_limit_reached` quotes the limit and promises the
->     pane comes back (`src/bin/skein-server/terminal.rs:249`); the refusal closes with `AFTER_WAIT_PTY`
->     (`src/bin/skein-server/terminal.rs:82`); releasing a permit publishes `Tick::PtyFreed`
+>     pane comes back (`src/bin/skein-server/terminal.rs:253`); the refusal closes with `AFTER_WAIT_PTY`
+>     (`src/bin/skein-server/terminal.rs:86`); releasing a permit publishes `Tick::PtyFreed`
 >     (`src/stream.rs:215`); the server forwards that as `pty-freed` (`src/bin/skein-server/events.rs:62`);
 >     and the page reconnects every pane waiting on it (the old page's `boot.js`), offering no
 >     control, because a control beside a promise to come back is an invitation to press something
 >     that was not needed (the old page's `board.js`). Watched, and it recovers unasked.
 >   * **The absent box — W → C.** The same shape one token along: the refusal adds
->     `watching_for_box` (`src/bin/skein-server/terminal.rs:255`) and the board's own ticks drive the
+>     `watching_for_box` (`src/bin/skein-server/terminal.rs:259`) and the board's own ticks drive the
 >     reconnect (the old page's `boot.js`).
 >   * **The login modal's copy of the PTY cap — W → C on the other arm of C**: it is not watched,
 >     deliberately, because that surface is a modal that closes with its socket and one that reopened
 >     itself over whatever somebody had moved on to would be worse than the walk back
->     (`src/bin/skein-server/terminal.rs:646`), so it names the control still on screen behind it
->     (`src/bin/skein-server/terminal.rs:656`).
+>     (`src/bin/skein-server/terminal.rs:654`), so it names the control still on screen behind it
+>     (`src/bin/skein-server/terminal.rs:664`).
 >   * **`pump_pty`'s own four — N → W, and NOT to C** (SKEIN-883, which is the poll). Requirement 2
 >     is met: `skeins_own_fault` says whose failure it is, that nothing will reopen the pane by
->     itself, and which control to use (`src/bin/skein-server/terminal.rs:283`), and `AFTER_NO_WATCH`
->     (`src/bin/skein-server/terminal.rs:384`) is what puts that button on the page instead of a spinner
+>     itself, and which control to use (`src/bin/skein-server/terminal.rs:287`), and `AFTER_NO_WATCH`
+>     (`src/bin/skein-server/terminal.rs:388`) is what puts that button on the page instead of a spinner
 >     (the old page's `board.js`). Requirement 3 is open, and that is what W is for: three of the four
 >     rows below already NAME the condition in their `watchable?` cell — a pty slot freeing, the
 >     program appearing on PATH, fd pressure easing — and the fourth is that same fd pressure one
@@ -658,7 +658,7 @@ which is reached solely when `pump_pty` returned a child's exit code.
 >     a poll is neither, and reading it as C is what would hide requirement 3 on four more surfaces.
 >   * **And then W → C for a box terminal, by a bounded poll** (SKEIN-883). None of the four
 >     conditions announces the moment it clears, so the poll is the retry itself: a box terminal's
->     pump failures now close with `retry` (`src/bin/skein-server/terminal.rs:389`), and the pane
+>     pump failures now close with `retry` (`src/bin/skein-server/terminal.rs:393`), and the pane
 >     tries again at 3s, 10s, 30s, 60s and 120s through `retryWaiting`, saying when the next try is
 >     and offering no button, then hands over to the button after the fifth
 >     (the old page's `board.js`). `openpty` failing spawns nothing, so a try risks nothing. The
@@ -691,18 +691,18 @@ which is reached solely when `pump_pty` returned a child's exit code.
 
 | where | what a person sees | reach | reachable how | to do? | watchable? | v |
 |---|---|---|---|---|---|---|
-| `src/bin/skein-server.rs:4253` | skein: too many terminals open — close one and retry | **R** — hold 24 PTY permits (`PTY_LIMIT`, `src/bin/skein-server/terminal.rs:15`), then open a 25th terminal | opening a box terminal with every `PTY_LIMIT` permit held | partly — "close one and retry" is manual · **reworded by SKEIN-702 — `pty_limit_reached` says what to do, so y now; §5's note re-reads this row's letter as C** | **yes, the cleanest in the tree** — a permit freeing. `try_acquire` is deliberate (`src/bin/skein-server/terminal.rs:79`); a bounded wait would recover with nobody involved | W |
-| `src/bin/skein-server/terminal.rs:112` | skein: box {name} does not exist … Run `skein start {name} --branch <branch>` on the host to try again. Do not run `sbx create` … | **R** — open `/terminal/<name>` for a box with no placement record — a stale bookmark, or one just destroyed | opening a terminal for a box with no placement | y — the best recovery sentence in the tree, and it names an anti-command too | yes — `shared_record` becoming `Some`; the browser already reconnects | W |
-| `src/bin/skein-server/terminal.rs:122` | skein: {e} from `ensure_box_session` | **R** — reattach to a placed box whose tmux/session in the sandbox is erroring | reattaching to a box whose tmux server died with its sandbox | n — a bare error, and the attach then usually fails again | yes — the box's session existing | N |
-| `src/bin/skein-server/terminal.rs:201` | skein: {why} from `remember_launch_never_ran` | **R** — create a box in a sandbox with no working `skein` on PATH — the launch shell exits 127 or 126 | a create-a-box launch whose command never ran | inherits — this one *is* followed by the close code | yes | W |
+| `src/bin/skein-server.rs:4253` | skein: too many terminals open — close one and retry | **R** — hold 24 PTY permits (`PTY_LIMIT`, `src/bin/skein-server/terminal.rs:15`), then open a 25th terminal | opening a box terminal with every `PTY_LIMIT` permit held | partly — "close one and retry" is manual · **reworded by SKEIN-702 — `pty_limit_reached` says what to do, so y now; §5's note re-reads this row's letter as C** | **yes, the cleanest in the tree** — a permit freeing. `try_acquire` is deliberate (`src/bin/skein-server/terminal.rs:83`); a bounded wait would recover with nobody involved | W |
+| `src/bin/skein-server/terminal.rs:116` | skein: box {name} does not exist … Run `skein start {name} --branch <branch>` on the host to try again. Do not run `sbx create` … | **R** — open `/terminal/<name>` for a box with no placement record — a stale bookmark, or one just destroyed | opening a terminal for a box with no placement | y — the best recovery sentence in the tree, and it names an anti-command too | yes — `shared_record` becoming `Some`; the browser already reconnects | W |
+| `src/bin/skein-server/terminal.rs:126` | skein: {e} from `ensure_box_session` | **R** — reattach to a placed box whose tmux/session in the sandbox is erroring | reattaching to a box whose tmux server died with its sandbox | n — a bare error, and the attach then usually fails again | yes — the box's session existing | N |
+| `src/bin/skein-server/terminal.rs:205` | skein: {why} from `remember_launch_never_ran` | **R** — create a box in a sandbox with no working `skein` on PATH — the launch shell exits 127 or 126 | a create-a-box launch whose command never ran | inherits — this one *is* followed by the close code | yes | W |
 | `src/bin/skein-server.rs:4622` | skein: pty error: {e} | **R** — exhaust the host's pty/fd limit, then open a terminal | any terminal when `openpty` fails — host out of ptys | **n** · **reworded by SKEIN-702 — `skeins_own_fault` says what to do, so y now; §5's note re-reads this row's letter as W** | yes — a pty slot freeing; nothing was spawned, so a backoff retry is safe | N |
 | `src/bin/skein-server.rs:4632` | skein: spawn failed: {e} | **R** — `$SKEIN_ATTACH_CMD` naming a program that is not there | `sbx` absent, or `$SKEIN_ATTACH_CMD` naming a missing program | **n** · **reworded by SKEIN-702 — `skeins_own_fault` says what to do, so y now; §5's note re-reads this row's letter as W** | yes — the named program appearing on PATH | N |
 | `src/bin/skein-server.rs:4643` | skein: pty reader: {e} | **R** — fd exhaustion right after the child spawns | `try_clone_reader` failing after the child spawned | **n** · **reworded by SKEIN-702 — `skeins_own_fault` says what to do, so y now; §5's note re-reads this row's letter as W** | yes — fd pressure easing | N |
 | `src/bin/skein-server.rs:4652` | skein: pty writer: {e} | **R** — the same, one call later | `take_writer` failing | **n** · **reworded by SKEIN-702 — `skeins_own_fault` says what to do, so y now; §5's note re-reads this row's letter as W** | yes | N |
 | `src/bin/skein-server.rs:4889` | skein: too many terminals open — close one and retry | **R** — hold 24 PTY permits, then open the login pane | clicking "log in" with every permit held | partly · **reworded by SKEIN-702 — the `{PTY_MAX}` wording names the control, so y now; §5's note re-reads this row's letter as C** | yes — a permit freeing | W |
 | `src/bin/skein-server.rs:4899` | skein: no fleet sandbox configured | **X** — the only `Err` `login_spawn_argv` could return was `fleet_sandbox().is_empty()`, foreclosed by `src/config.rs:511-513` and deleted by SKEIN-756 — so this arm is now dead by inhabitedness. SKEIN-774 is narrowing the signature. **Dequeued by SKEIN-777 — code already gone**, re-verified 2026-09-11: SKEIN-774 landed, and `login_spawn_argv` (`src/fleet/fleetlogin.rs:521`) returns a tuple, so there is no `Err` for a caller to render | clicking "log in" on a fleet with no sandbox | **n** — four words, no variable, no page, no command. It was written in `login_spawn_argv` itself, which SKEIN-756 emptied of it and SKEIN-774 narrowed, so no line in the tree writes it now — this `n` is the 2026-09-09 reading | yes — `fleet_sandbox()` becoming non-empty | N |
-| `src/bin/skein-server/terminal.rs:695` | logged in, but the post-login share failed: {e} | **?** — the text says the post-login share failed, but the branch is a `JoinError` from `spawn_blocking(after_login)`; a REAL share failure is caught earlier and rendered as a different, softer sentence (`share_outcome`). Settled by finding a panic in `after_login`'s call tree | finishing a cockpit login when `share_login_with_boxes` fails | n — the person cannot tell whether running boxes have the credential | **yes, and it is already fixed silently**: `heal_logins` (`src/bin/skein-server/main.rs:265`) runs a 60s ticker that repairs exactly this. The message does not say so | N |
-| `src/bin/skein-server/terminal.rs:706` | skein: login exited {code} — nothing changed | **R** — abort the login TUI — `pump_pty` returns a non-zero code | aborting the runtime's login TUI | partly — "nothing changed" closes the loop | no — a person's own decision | U |
+| `src/bin/skein-server/terminal.rs:703` | logged in, but the post-login share failed: {e} | **?** — the text says the post-login share failed, but the branch is a `JoinError` from `spawn_blocking(after_login)`; a REAL share failure is caught earlier and rendered as a different, softer sentence (`share_outcome`). Settled by finding a panic in `after_login`'s call tree | finishing a cockpit login when `share_login_with_boxes` fails | n — the person cannot tell whether running boxes have the credential | **yes, and it is already fixed silently**: `heal_logins` (`src/bin/skein-server/main.rs:265`) runs a 60s ticker that repairs exactly this. The message does not say so | N |
+| `src/bin/skein-server/terminal.rs:714` | skein: login exited {code} — nothing changed | **R** — abort the login TUI — `pump_pty` returns a non-zero code | aborting the runtime's login TUI | partly — "nothing changed" closes the loop | no — a person's own decision | U |
 
 ## 6. The server — startup stderr and HTTP bodies
 
@@ -728,15 +728,15 @@ does it by reaching for
 | `src/bin/skein-server/main.rs:848` | skein-server: cannot accept connections ({e}) — N in a row. The usual cause is running out of file descriptors; the cockpit keeps trying. | **R** — fd exhaustion (EMFILE) in the accept loop | a server under fd exhaustion | y — names the cause, and says it keeps trying | yes, and it *does*: this is a retry loop that narrates itself | C |
 | `src/bin/skein-server/main.rs:854` | skein-server: N consecutive accept failures ({e}) and not one connection ever served … Exiting rather than sitting up and quiet, which is indistinguishable from working. | **R** — the same, before a single connection has been served | the same, never having served | y — both branches named | n/a — it exits deliberately | C |
 | `src/bin/skein-server.rs:3245` | skein: ssh key not loaded ({e}) | **R** — Settings → Save with an ssh key skein cannot load | pressing Save in cockpit settings | **cannot tell** — a person causes it and a person will not see it: it goes to the server's stderr while the Save returns 200 | yes | N |
-| `src/bin/skein-server/boxes.rs:39` | invalid box name | **R** — any API call carrying a box name with `/`, a space, a leading `-`/`.`, or `..`; eighteen sites, derived rather than listed: `cat src/bin/skein-server/*.rs | grep -c '"invalid box name"'` | any cockpit action on a name with a disallowed character | **n** — never states the grammar; `warden/src/serve.rs:665` does, for the same class | no — a keystroke, but not one the person can make blind | N |
-| `src/bin/skein-server/memories.rs:51` | no such repo | **R** — remove a repo in Settings while a stale tab still names its id; derived rather than listed: `grep -n '"no such repo"' src/bin/skein-server/*.rs` prints every return | a cockpit action against a repo that was removed | n | yes — the repo record appearing | N |
-| `src/bin/skein-server/terminal.rs:48`, `src/bin/skein-server/terminal.rs:623`, `src/bin/skein-server/boxes.rs:248` | cross-origin terminal blocked · cross-origin stream blocked | **R** — open the cockpit from a LAN host outside the allowed set with `$SKEIN_ALLOWED_ORIGINS` unset | opening the cockpit on an origin not in `$SKEIN_ALLOWED_ORIGINS` | **n** — the variable that governs it is never named | yes — the origin being added | N |
-| `src/bin/skein-server/boxes.rs:231` | no such act — it may have finished longer ago than the warden keeps them | **R** — poll an act more than `RETENTION` (30 min) after it ended — a sleeping laptop | polling an act that has aged out | partly — names the cause | no — the act is gone | U |
+| `src/bin/skein-server/boxes.rs:41` | invalid box name {name}: a box name is at most 128 letters, digits, `.`, `_` and `-` … `skein ls` lists the boxes there are — `box_name_refusal` (`src/util.rs:1554`), which every server site now returns (SKEIN-752, 2026-12) | **R** — any API call carrying a box name with `/`, a space, a leading `-`/`.`, or `..`; seventeen sites, derived rather than listed: `cat src/bin/skein-server/*.rs | grep -c 'box_name_refusal'` | any cockpit action on a name with a disallowed character | y — the grammar, as `warden/src/serve.rs:665` gives it for the same class, and where the names are | no — a keystroke | C |
+| `src/bin/skein-server/memories.rs:51`, `src/bin/skein-server/repos.rs:651`, `src/bin/skein-server/repos.rs:386` | no repo with id {id}: `skein repos` lists the ones this machine holds — `no_such_repo` (`src/repos/list.rs:24`), for the memory pages, a repo's kinds and an identity picked for a repo removed meanwhile (SKEIN-752, 2026-12); derived rather than listed: `grep -n 'no_such_repo' src/bin/skein-server/*.rs` prints every return | **R** — remove a repo in Settings while a stale tab still names its id | a cockpit action against a repo that was removed | y — where the repos are listed | no — reading the list again is the recovery | C |
+| `src/bin/skein-server/terminal.rs:48`, `src/bin/skein-server/terminal.rs:627`, `src/bin/skein-server/boxes.rs:252` | cross-origin terminal blocked · cross-origin stream blocked | **R** — open the cockpit from a LAN host outside the allowed set with `$SKEIN_ALLOWED_ORIGINS` unset | opening the cockpit on an origin not in `$SKEIN_ALLOWED_ORIGINS` | **n** — the variable that governs it is never named | yes — the origin being added | N |
+| `src/bin/skein-server/boxes.rs:235` | no such act — it may have finished longer ago than the warden keeps them | **R** — poll an act more than `RETENTION` (30 min) after it ended — a sleeping laptop | polling an act that has aged out | partly — names the cause | no — the act is gone | U |
 | `src/bin/skein-server/events.rs:25` | too many live boards open — close one and retry | **R** — open 64 board event streams, then a 65th | opening more boards than `EVENT_LIMIT` | partly — manual | yes — a permit freeing, exactly as §5's two PTY rows | W |
-| `src/bin/skein-server/terminal.rs:626` | unsupported runtime | **R** — open the login websocket with a runtime id skein does not support | opening a login socket for an unknown runtime | n — no list, the omission `src/bin/skein.rs:1723` had until SKEIN-752 gave every library site `runtime_refusal` | no | N |
-| `src/bin/skein-server/boxes.rs:215`, `src/bin/skein-server/fleet.rs:251`, `src/bin/skein-server/fleet.rs:251` | {tokio JoinError}, at 500 | **?** — three `spawn_blocking` sites (a fourth, the module notes', went in SKEIN-1607); `stream::acknowledge` was read and has no panic path, and `machine::sandboxes` and `fleet::pressure` were not traced. Settled by auditing those two | a panicking blocking task | **cannot tell** how the cockpit renders it; either way it is not a sentence | yes | N |
+| `src/bin/skein-server/terminal.rs:632` | unsupported runtime {runtime}; available: {list} — `runtime_refusal`, as every library site says it (SKEIN-752, 2026-12) | **R** — open the login websocket with a runtime id skein does not support | opening a login socket for an unknown runtime | y — the list is the step | no — a keystroke | C |
+| `src/bin/skein-server/boxes.rs:219`, `src/bin/skein-server/fleet.rs:251`, `src/bin/skein-server/fleet.rs:251` | {tokio JoinError}, at 500 | **?** — three `spawn_blocking` sites (a fourth, the module notes', went in SKEIN-1607); `stream::acknowledge` was read and has no panic path, and `machine::sandboxes` and `fleet::pressure` were not traced. Settled by auditing those two | a panicking blocking task | **cannot tell** how the cockpit renders it; either way it is not a sentence | yes | N |
 | `src/bin/skein-server/fleet.rs:232` | {why}, at 503, forwarded from below | **R** — `sbx` wedged while the cockpit polls machine sandboxes | the cockpit polling sandboxes while `sbx` is wedged | inherits (the change view's shape route, the other site here, went in SKEIN-1607) | yes — and it is polled, so recovery is automatic | C |
-| `src/bin/skein-server/boxes.rs:124` | {why}, at 409, from `act::begin` | **R** — double-submit a box create for the same name before the first act ends | starting an act while one is running | y — the comment at `src/bin/skein-server/boxes.rs:122` says the message names which act to watch | yes — the other act finishing | C |
+| `src/bin/skein-server/boxes.rs:128` | {why}, at 409, from `act::begin` | **R** — double-submit a box create for the same name before the first act ends | starting an act while one is running | y — the comment at `src/bin/skein-server/boxes.rs:126` says the message names which act to watch | yes — the other act finishing | C |
 
 ## 7. The cockpit
 
@@ -917,7 +917,7 @@ person.
 | `warden/src/serve.rs:179` | this warden has no secret to check against ({path}), so it refuses everything — it mints one at start when that path is writable | **R** — make the warden's secret path unwritable before it starts, then send any request | every request, on a warden whose secret path is unwritable | y — names the path and the restart | yes — the path becoming writable; nothing retries the mint after start | W |
 | `warden/src/serve.rs:189` | this warden does not know who is asking — skein presents the secret from under the mount cover, and nothing else can read it (architecture §9.5 R5) | **R** — point skein at a different volume from the one the warden started with | skein and the warden pointed at different volumes; every warden-backed button fails | **n** — explains the mechanism, names no action. The actionable sentence exists only at `warden/src/main.rs:123`, printed at boot, where the person hitting the 401 is not looking | yes — the two volumes agreeing, comparable at request time | N |
 | `warden/src/serve.rs:275` | this warden was built without `{cap}`. Nothing can turn it on: the doer is not in the binary (architecture §8.3). | **R** — a warden built without the capability the button needs | pressing Launch or Destroy against a reduced-capability warden | **n** — and this is exactly the case the standard at the top warns about. "Nothing can turn it on" is true of *this binary*; installing one built with the capability is the step, and it is not said | no — a compile-time fact | N |
-| `warden/src/serve.rs:665` | {name} is not a sandbox name — letters, digits, `.`, `_` and `-`, up to 128 of them, and not beginning with `-` | **R** — `POST /v1/create` with a sandbox name carrying an illegal character or a leading `-` | a malformed sandbox name | y — the grammar, which `src/bin/skein-server/boxes.rs:39` and its twelve siblings omit | no — a keystroke | C |
+| `warden/src/serve.rs:665` | {name} is not a sandbox name — letters, digits, `.`, `_` and `-`, up to 128 of them, and not beginning with `-` | **R** — `POST /v1/create` with a sandbox name carrying an illegal character or a leading `-` | a malformed sandbox name | y — the grammar, which `src/bin/skein-server/boxes.rs:41` and its sixteen siblings omitted until SKEIN-752 | no — a keystroke | C |
 | `warden/src/serve.rs:672` | the {cap} for {name} carries N arguments, and more than {MOST_ARGS} is more than an approval can put in front of a person | **R** — the same with `args` longer than `MOST_ARGS` | an over-long argv | partly | no | C |
 | `warden/src/serve.rs:681`, `warden/src/serve.rs:713` | an argument of the {cap} for {name} cannot be shown as what it is, so it cannot be approved: {arg} · the value of `{key}` cannot be shown as what it is … | **R** — an `args` or `env` value over `LONGEST_VALUE`, or with unreadable bytes | an unrenderable argument | partly — names the offending argument | no | C |
 | `warden/src/serve.rs:696` | `{key}` is given twice, and `sbx` would take the last one — so what ran would not be the first thing on the line that was approved | **R** — an `env` array repeating a key | a duplicated flag | y | no | C |
@@ -976,7 +976,7 @@ change that added the row. Every one was **N** before it.
 | `src/volume/repo.rs:252`, `src/volume/send.rs:900` | {home} holds a half-finished move … Delete it and move again, or remove {marker} if you know the copy completed | **R** — a pack or send on a volume an interrupted move wrote into | the same | y — as `src/volume.rs` already said | yes — the marker going | W |
 | `src/volume/repo.rs:580`, `src/volume/repo.rs:592`, `src/volume/repo.rs:712` | names the repo … not a usable id · names the box … not a box of {id} · refused: {why} — each now: Pack it again on the machine it left, with `skein send-repo`, and import that file | **?** — a file damaged or edited between machines; settled by importing a hand-edited bundle | `skein receive-repo` | y | no — the act is on the other machine | U |
 | `src/volume/repo.rs:681` | the free space at {dir} could not be read … Check that it exists and its disk is mounted, then import again | **?** — `df` failing on the target; settled by an import onto an unmounted path | `skein receive-repo` | y | yes — the reading succeeding | W |
-| `src/util.rs:1554` | invalid box name {name}: a box name is at most 128 letters, digits, `.`, `_` and `-`, and may not begin with `-` or `.` or hold `..`. `skein ls` lists the boxes there are — the library's twenty-one sites | **R** — `skein start`, `restart`, `stop` or a file or transcript read with a name that cannot be one | the CLI with a typo | y | no — a keystroke | C |
+| `src/util.rs:1554` | invalid box name {name}: a box name is at most 128 letters, digits, `.`, `_` and `-`, and may not begin with `-` or `.` or hold `..`. `skein ls` lists the boxes there are — the library's twenty-one sites, and the server's seventeen (§6) | **R** — `skein start`, `restart`, `stop` or a file or transcript read with a name that cannot be one | the CLI with a typo | y | no — a keystroke | C |
 | `src/place/record.rs:361` | skein has not placed a box called {name} … `skein ls` lists the boxes there are | **R** — any box command on a name never started | the same | y | no — a keystroke | C |
 | `src/fleet/start.rs:443`, `src/fleet/start.rs:1263` | box {name} was not placed, so this start stopped: run `skein start {name}` again | **?** — the placement record going between a start's two reads of it | a start | y | yes — the record reappearing | W |
 | `src/sandbox.rs:311`, `src/sandbox.rs:1094`, `src/sandbox.rs:881` | no box named {name}: `skein ls` lists the boxes there are · box {name} is not running: start it with `skein start {name}`, then try again · the first task has a NUL character in it … Take it out and make the box again | **R** — a file write to a box never placed; a restart of a stopped box; a first task pasted with a NUL | the cockpit's file upload, restart and new-box dialog | y | the second: yes — the box running | C |
@@ -989,7 +989,7 @@ change that added the row. Every one was **N** before it.
 - **`src/board.rs:461`** — the board's principal "why" field. Its text originates in the box's own
   probe and in `signals`, not in `board`, so whether it says what to do is a property of a surface
   this survey did not reach. It is the single largest unexamined text source in the product.
-- **`src/bin/skein-server/settings.rs:316`** — a person presses Save, the ssh key does not load, and the
+- **`src/bin/skein-server/settings.rs:328`** — a person presses Save, the ssh key does not load, and the
   message goes to the server's stderr while the request returns 200. Whether that counts as a
   person seeing it depends on where they are standing.
 - **`src/bin/skein-server/boxes.rs:18`** and three siblings — a tokio `JoinError` rendered into a 500
@@ -1010,6 +1010,6 @@ change that added the row. Every one was **N** before it.
    sentence; it was deleted, and `src/fleet/resize.rs:1281` now asserts it stays deleted. Anything
    planning work from that citation should re-read it first.
 2. **A path with no next step is not always a path with no next step *available*.** Two of the
-   worst rows — `src/bin/skein-server/terminal.rs:583`, `src/fleet/start.rs:1305` —
+   worst rows — `src/bin/skein-server/terminal.rs:587`, `src/fleet/start.rs:1305` —
    sit beside machinery that already performs the recovery. The defect in those is not that skein
    cannot recover; it is that it recovers silently and tells the person they are stuck.

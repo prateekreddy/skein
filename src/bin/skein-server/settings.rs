@@ -24,7 +24,11 @@ pub(super) async fn api_set_box_tracking(
     // line stays because the two answer different questions: the library's is 500-shaped ("skein
     // could not do that"), and a name a client sent is a 400.
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     // The same split for the choice: the library refuses it too, and a value a client sent is a 400.
     if let Some(Err(why)) = r
@@ -70,7 +74,11 @@ pub(super) async fn api_set_box_identity(
 /// field carries the override (possibly empty) and the value in force.
 pub(super) async fn api_box_settings(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     let repo = skein::repos::repo_for_box(&name);
     let (git_name, git_email) = skein::fleet::box_identity(&name);
@@ -276,7 +284,11 @@ pub(super) async fn api_forget_connection_token(Path(id): Path<String>) -> Respo
 /// agent at its next start, and the page offers `POST /api/boxes/:name/restart-agent` (SKEIN-1616).
 pub(super) async fn api_sync_provision(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     match tokio::task::spawn_blocking(move || skein::tracking::sync_provision_box(&name)).await {
         Ok(Ok(note)) => provisioned(note).into_response(),

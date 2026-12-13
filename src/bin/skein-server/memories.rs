@@ -47,8 +47,8 @@ pub(super) async fn watch_memories() {
     }
 }
 
-fn no_repo() -> Response {
-    (StatusCode::NOT_FOUND, "no such repo").into_response()
+fn no_repo(id: &str) -> Response {
+    (StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()
 }
 
 fn refused(r: Refused) -> Response {
@@ -75,7 +75,7 @@ async fn answered<T: serde::Serialize + Send + 'static>(
 pub(super) async fn api_memory(Path(id): Path<String>) -> Response {
     match memory_of(&id) {
         Some(m) => answered(move || m.list()).await,
-        None => no_repo(),
+        None => no_repo(&id),
     }
 }
 
@@ -89,7 +89,7 @@ pub(super) async fn api_memory_file(
     let at = q.get("at").cloned().unwrap_or_default();
     match memory_of(&id) {
         Some(m) => answered(move || m.read(&name, &at)).await,
-        None => no_repo(),
+        None => no_repo(&id),
     }
 }
 
@@ -111,7 +111,7 @@ pub(super) async fn api_write_memory(
 ) -> Response {
     match memory_of(&id) {
         Some(m) => answered(move || m.write(&c.name, &c.text, &c.base)).await,
-        None => no_repo(),
+        None => no_repo(&id),
     }
 }
 
@@ -122,6 +122,6 @@ pub(super) async fn api_delete_memory(
 ) -> Response {
     match memory_of(&id) {
         Some(m) => answered(move || m.delete(&c.name, &c.base)).await,
-        None => no_repo(),
+        None => no_repo(&id),
     }
 }

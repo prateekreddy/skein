@@ -48,7 +48,11 @@ pub(super) async fn terminal(
         return (StatusCode::FORBIDDEN, "cross-origin terminal blocked").into_response();
     }
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     let launch = q.get("launch").filter(|s| !s.is_empty()).cloned();
     let shell = q
@@ -623,7 +627,11 @@ pub(super) async fn login_terminal(
         return (StatusCode::FORBIDDEN, "cross-origin terminal blocked").into_response();
     }
     if !skein::runtime::valid_runtime(&runtime) {
-        return (StatusCode::BAD_REQUEST, "unsupported runtime").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::runtime::runtime_refusal(&runtime),
+        )
+            .into_response();
     }
     ws.on_upgrade(move |socket| login_session(socket, runtime))
 }
