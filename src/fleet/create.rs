@@ -673,6 +673,9 @@ pub fn create_fleet_operation(sandbox: &str, mounts: &[String]) -> crate::operat
         // idempotent, and it is asked every time.
         class: Class::Idempotent,
         doer: Some(Doer::Warden),
+        // The act's own words, as the warden's prompt for the same create gives them (SKEIN-452).
+        why: act.why(),
+        if_declined: act.if_declined(),
     }
 }
 
@@ -932,6 +935,8 @@ mod tests {
             recipe: vec!["sbx 'ports' 'skein-fleet' '--publish' '7878:7878/tcp'".into()],
             class: Class::Idempotent,
             doer: None,
+            why: "the cockpit is unreachable from a browser until the port is forwarded".into(),
+            if_declined: "no mapping is made, and the cockpit opens only inside the sandbox".into(),
         };
 
         assert_eq!(
@@ -950,7 +955,9 @@ mod tests {
              \x20 wanted: a browser on this machine reaches the cockpit inside skein-fleet on :7878\n\
              \x20 now:    unknown — cannot ask this machine which ports skein-fleet forwards\n\
              \x20 nothing can do this for you — it is yours to run\n\
-             \x20   sbx 'ports' 'skein-fleet' '--publish' '7878:7878/tcp'\n"
+             \x20   sbx 'ports' 'skein-fleet' '--publish' '7878:7878/tcp'\n\
+             \x20 why: the cockpit is unreachable from a browser until the port is forwarded\n\
+             \x20 if you don't: no mapping is made, and the cockpit opens only inside the sandbox\n"
         );
     }
 

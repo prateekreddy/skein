@@ -770,6 +770,10 @@ fn cockpit_port_operation(
         // `publish_cockpit_port`'s doc: a publish is a repair, asked of the warden once per server
         // start rather than through this operation (SKEIN-1140).
         doer: None,
+        // The act's own words, so the operation and the warden's prompt for the same mapping
+        // cannot give a person two reasons (SKEIN-452).
+        why: act.why(),
+        if_declined: act.if_declined(),
     }
 }
 
