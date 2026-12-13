@@ -304,7 +304,8 @@ try {
   await replace(WRONG);
   await until(async () => (await said()).includes("not saved") || (await said()).includes("Not saved"));
   // **What would make this fail:** the credentials route storing without asking GitHub
-  // (`api_git_credential_alone` on `store_repo_token`), or `idsReplace` not drawing the refusal.
+  // (`api_git_credential` replacing without `replace_token_checked`), or `idsReplace` not drawing
+  // the refusal.
   check("a token GitHub turns down is refused on the page, naming each repo and what GitHub said",
     (await said()).startsWith("This token was not saved: GitHub rejected it for acme/first (401: Bad credentials); GitHub rejected it for acme/second (401: Bad credentials)."),
     true);

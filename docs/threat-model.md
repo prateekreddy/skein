@@ -95,11 +95,13 @@ says, and the rows below are mostly about files for that reason.
 | a binary planted in `~/.local/bin`, run by skein at fleet scope | **no**, fleet-scope scripts and crossings do not resolve through it | tests `a_planted_binary_is_not_what_a_fleet_scope_script_runs`, `a_planted_nsenter_is_not_what_a_crossing_runs` |
 | the file the sandbox has every bash source, `/etc/sandbox-persistent.sh`: `BASH_ENV` names it for every non-interactive bash, and `/etc/profile.d` sources it in every login shell | **no: it cannot write it and does not run what is in it** (SKEIN-1491). The file is owned by the uid every box runs as and nothing covered it, so a line one box appended ran in every later bash of every box of every repo, and in the shells skein starts outside them. A box now has an empty read-only file at that path, its session does not inherit `BASH_ENV` or `ENV`, and every shell skein starts at fleet scope has both names removed first. Not the workshop box. Two limits: a box started before this keeps the writable file until it restarts, and what was written before is still in the sandbox's own file, which a login shell outside the boxes that skein did not start still sources | test `a_box_can_neither_write_nor_run_the_sandboxs_shell_environment_file` (`tests/fleet_launch/shellenv.rs`), which starts a real box, writes to a stand-in for the file from inside it, and asks a fleet-scope shell too; test `the_shell_environment_cover_still_defaults_to_the_sandboxs_own_file` (`src/cockpit.rs`) |
 | the pid skein records as its address, its anchor: where every crossing into the box lands, and what stopping the box kills | **it cannot make it another box's process, or one of skein's own** (SKEIN-1492). The launcher reports the pid on stdout from a shell inside the box, and boxes share one PID namespace. That shell was a login shell, so the box's own `~/.bash_profile` could print a sibling's tmux server pid there under the launcher's marker; it sources no profile now. skein does not rest on that: before it records the pid, `stamp_anchor` checks from outside every box that the process is in a mount namespace other than skein's own and that `/tmp` there is this box's own `tmp` directory, and records nothing otherwise. **A box can still name another process of its own**, by writing to that shell's stdout through `/proc`; the crossing then lands in the same box. A record written before this is not checked again until the box restarts. The ceiling a box reports as, `SKEIN_LIMITS`, is read from the launcher's first such line, printed before the box exists | test `a_box_cannot_choose_the_pid_skein_records_as_its_address` (`tests/fleet_launch/anchor.rs`), two real boxes, one with a profile that prints the other's pid; bwrap test `the_agent_session_a_box_starts_runs_on_the_boxs_own_path`, whose second run plants a profile and shows the launcher's shell not reading it |
-| **the sandbox's Docker daemon, `/run/docker.sock`** | **yes, deliberately, for every box** (checkpoint decision 2). It gives a root container in the sandbox with any bind mount, which reaches every box's files, the fleet root, the volume and the host directories the fleet mounts. **Every "no" in this table holds only for a box that does not use it that way.** | code: `grep -n 'docker.sock' src/box-session.sh` finds only the comment saying it is left open, and `the_launcher_covers_what_run_shares_and_names_what_it_does_not` keeps that comment there; the decision is architecture §9.5 R11 (`docs/architecture.md:1827`) |
+| **the sandbox's Docker daemon, `/run/docker.sock`** | **yes, deliberately, for every box** (checkpoint decision 2). It gives a root container in the sandbox with any bind mount, which reaches every box's files, the fleet root, the volume and the host directories the fleet mounts. **Every "no" in this table holds only for a box that does not use it that way.** | code: `grep -n 'docker.sock' src/box-session.sh` finds only the comment saying it is left open, and `the_launcher_covers_what_run_shares_and_names_what_it_does_not` keeps that comment there; the decision is architecture §9.5 R11 (`docs/architecture.md:1828`) |
 | every TCP port in the sandbox, including the cockpit's API | **yes, it can connect**. The API needs the token, which is in the "no" rows above — and the switch that would remove that requirement is refused rather than honoured for a cockpit under the fleet's doorway (SKEIN-962), and for a `skein-server` a box starts (SKEIN-1086) | code: no `--unshare-net`; `src/apiauth.rs:57` is the one off-switch; test `the_auth_off_switch_is_refused_under_the_fleets_doorway_and_honoured_outside_it` (`tests/server/door.rs`), test `the_switch_is_refused_inside_a_box_and_honoured_where_neither_marker_is_set` (`src/apiauth.rs`) |
 | the cockpit, through a link carrying `?t=` that it has been shown — pasted into its terminal, left in a log it can read | **yes, the whole cockpit, until `api-token` is changed.** A known risk the owner chose to keep (SKEIN-516): the link carries the long-lived `api-token` itself, and the cookie it is swapped for is that same token for a year, so seeing the link is holding the token. Changing it means minting a new `api-token`, which signs out every browser that holds the old one | code: `src/bin/skein-server/door.rs:123-163` |
 | the host's `ssh-agent` through `$SSH_AUTH_SOCK` | **no**, a regular file is bound over the socket, in every box: there is no scope that skips it since SKEIN-1643 | code: `src/box-session.sh:3617`, under `src/box-session.sh:3420`; bwrap test `no_box_can_reach_the_forwarded_ssh_agent` |
 | the host's `ssh-agent` through the gateway on TCP 3129 | **yes**, left reachable by owner decision (SKEIN-929); usable if the host agent holds a key | architecture §9.6 |
+| the sandbox's MCP gateway, `mcp-gateway.docker.internal`, through the proxy | **yes, with no credential at all** (SKEIN-1797). Measured 2026-12-12: an `initialize` carrying no token was answered, and `tools/list` named `mcp-add`, `mcp-config-set`, `mcp-exec`, `mcp-find` and `code-mode`, so a box can change what the gateway serves every box. `MCP_GATEWAY_URL` is only how a box is told the address: a visiting box is not told it, which stops an accident and nothing else | measured; the command is under [Checking this page](#checking-this-page) |
+| the model providers' keys, through the credential proxy | **whatever the host has given the proxy, to any box that asks** (SKEIN-1797). The placeholder the proxy swaps for a real key is `proxy-managed`, the same fixed string in every box, so a box that is not handed it, a visiting box, can write it. Measured 2026-12-12: with no key, a garbage key and the placeholder, Anthropic, OpenAI and Google all refused, so the proxy held no key to swap | measured; the command is under [Checking this page](#checking-this-page) |
 | GitHub, from a box's `git` and `gh` | only with the box's own token: the GitHub hosts go into `NO_PROXY`, so those two tools never reach the proxy and are bounded by the token they present. **This routes the normal path around the proxy; it does not contain anything** — `NO_PROXY` is a variable anything in the box can set again, which the launcher says of itself — so what the proxy would do to a request that *is* on it is the row below | test `every_box_routes_github_direct_whatever_scope_an_old_host_passes` (`tests/git_write_request.rs`); live test `tests/github_reach_live.rs`, ignored unless `SKEIN_LIVE_FLEET=1` |
 | **GitHub through the sandbox proxy** instead of around it | **whatever the proxy decides, and skein cannot bound it — so skein measures it and says so.** Measured *not* injecting on 2026-09-21: an invalid credential sent through the proxy is refused, and an accepted request carries the anonymous hourly ceiling. It **was** injecting on 2026-09-06 and again on 2026-09-15, when the same probe came back authenticated as the account. Nothing in this tree changed between those dates; the substrate did, which is why this is a check and not a sentence | the `proxy_injection` health check — `proxy_injection_line` and `probe_proxy_injection_at` in `src/health/reach.rs` — red on the cockpit's banner when the answer is yes (SKEIN-927); tests `only_an_authenticated_acceptance_through_the_proxy_is_injection` and `the_probe_puts_nothing_but_a_marked_non_credential_on_the_wire`. The command is under [Checking this page](#checking-this-page) |
 | the rest of the internet | **yes — every host tried, and not bounded by skein** (SKEIN-926). **Open by decision rather than by oversight**: a box installs from npm, PyPI, crates.io, GitHub and the model APIs, so an allowlist that misses one produces a failure that reads as a broken build rather than as a policy. skein therefore sets no egress policy at all, and a box reaches whatever the host's `sbx` policy allows | measured 2026-09-21 from inside a scoped box with the proxy out of the path — the command is under [Checking this page](#checking-this-page), and all six hosts answered `200`. `grep -rn 'sbx policy' src` finds 9 hits, every one of them advice printed for a person to run on their own host; none sets a policy |
@@ -118,6 +120,16 @@ says, and the rows below are mostly about files for that reason.
   Other boxes' checkouts and state, and `.skein/private/`, are still covered. bwrap test
   `a_box_with_no_mount_manifest_is_uncovered_and_a_matched_box_is_not`; the start-up banner is
   asserted by `an_unmatched_box_announces_that_it_is_uncovered_and_a_covered_box_says_nothing`.
+
+**A visiting box gets more of it** (SKEIN-1742): the box another machine's heavy job runs in has
+the whole cover (`SKEIN_EXPOSURE covered`), so neither the volume's `api-token` nor
+`.skein/private/` is in its reach, and none of the placeholder keys, gateway addresses, GitHub
+secret, SSH agent, login, peer network or Docker. Its network is every box's, by decision rather
+than by oversight (SKEIN-1797): the rows above that say **yes** with no credential (the MCP gateway,
+the SSH-agent gateway, the credential proxy's placeholder) are as true of it as of any box, and a
+job reaches them only if it sets out to. `docs/designs/jobs-on-another-machine.md` says why no wall
+is built. Test `a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup`, which
+plants the cockpit's token and the fleet agent's and looks for both from inside the box.
 
 ## What a box inherits
 
@@ -307,9 +319,10 @@ python3 tools/line-cite-check.py         # every file:line above still says what
 python3 tools/prose-check.py             # every test and function named above still exists
 ```
 
-**The two substrate rows are measured, not tested**, because what they are about is not in this
-repository. Run them from inside a box. Neither sends a credential: the first sends none at all,
-and the second sends a string that is marked as not being one.
+**The substrate rows are measured, not tested**, because what they are about is not in this
+repository. Run them from inside a box. None sends a credential: the egress and MCP probes send
+none at all, the GitHub probe sends a string marked as not being one, and the model probes send
+the placeholder every box is handed.
 
 ```sh
 # egress (SKEIN-926) — the proxy deliberately out of the path, so this is the direct reach
@@ -322,10 +335,24 @@ done
 curl -sS -x "$HTTPS_PROXY" --noproxy '' -o /dev/null -D - \
   -H 'Authorization: Bearer skein-test-not-a-credential' \
   https://api.github.com/rate_limit
+
+# the model keys (SKEIN-1797) — 401 (400 from Google) is the proxy holding no key for that
+# provider; a 200 is a key any box can spend by sending the placeholder
+curl -sS -o /dev/null -w "anthropic %{http_code}\n" -H 'x-api-key: proxy-managed' \
+  -H 'anthropic-version: 2023-06-01' https://api.anthropic.com/v1/models
+curl -sS -o /dev/null -w "openai %{http_code}\n" -H 'Authorization: Bearer proxy-managed' \
+  https://api.openai.com/v1/models
+curl -sS -o /dev/null -w "google %{http_code}\n" -H 'x-goog-api-key: proxy-managed' \
+  https://generativelanguage.googleapis.com/v1beta/models
+
+# the MCP gateway (SKEIN-1797) — any `result` is the gateway answering a caller with no token
+curl -sS -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}' \
+  http://mcp-gateway.docker.internal/mcp
 ```
 
-Both were last run on **2026-09-21**, and every date in the two rows above is a date somebody ran
-one of them. That is the point of writing the commands here and not the results alone: the
+The egress and GitHub probes were last run on **2026-09-21**, the model and MCP probes on
+**2026-12-12**, and every date in the rows above is a date somebody ran one of them. That is the point of writing the commands here and not the results alone: the
 substrate under this page belongs to somebody else, the proxy row already records it answering one
 way on 2026-09-15 and the other way six days later with nothing in this tree changing between, and
 a reader who needs today's answer rather than that day's can have it in two commands.

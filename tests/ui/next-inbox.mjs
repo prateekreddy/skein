@@ -200,13 +200,25 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
     // The moment each list arrived is moved 50 minutes into the past, rather than the page's clock
     // into the future: in the page's own record (any re-draw, a git-grants refresh say, stamps its
     // ages from it again) and in the ages already drawn.
-    const past = 50 * 60 * 1000;
-    NX.queueAt -= past;
-    if (NX.boxesAt) NX.boxesAt -= past;
-    for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - past);
+    window.__agePast = () => {
+      const past = 50 * 60 * 1000;
+      NX.queueAt -= past;
+      if (NX.boxesAt) NX.boxesAt -= past;
+      for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - past);
+      window.__agedAt = NX.queueAt;
+    };
+    window.__agePast();
   });
+  // A read of the queue sent before the hold was in place is not held, and can land after the
+  // move: it stamps the queue's arrival as now, which is an event and the server's own 10m again
+  // (CI, ci/2692e4f4). Such a landing is seen by NX.queueAt no longer being the moved value, and the
+  // move is made again over what it drew; a read sent after the hold never lands until the end.
+  const settled = async () => {
+    await page.evaluate(() => { if (NX.queueAt !== window.__agedAt) window.__agePast(); });
+    return (await age.innerText()) === "1h ago";
+  };
   try {
-    if (!(await until(async () => (await age.innerText()) === "1h ago", 5000))) throw new Error(`the age still reads ${await age.innerText()}`);
+    if (!(await until(settled, 5000))) throw new Error(`the age still reads ${await age.innerText()}`);
     if (!/asked 1h ago/.test(await asked.innerText())) throw new Error(`the detail still says ${await asked.innerText()}`);
     const kept = await page.evaluate(() => document.querySelector("#inboxlist .qrow") === window.__agedRow
       && document.activeElement === window.__agedRow);

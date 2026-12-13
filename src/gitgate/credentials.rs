@@ -584,53 +584,6 @@ pub fn release_shared_coverage(slug: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Point existing repository `slug` at stored credential `id`'s token — a repo card's "use the
-/// token another repo has" (SKEIN-1241, the owner's amendment of 2026-10-15 to "only when adding").
-/// The card says before it is pressed which repositories gain access. Checked first, by
-/// [`shareable_token`]: GitHub must say the token can push to `slug`, or nothing changes. Then, in
-/// one write, `slug` comes off whatever it pushed with before and joins `id`'s entry, marked shared:
-/// a token of its own is forgotten, and a share it was in keeps its token for the repos still on it.
-///
-/// Forgetting its own token is the point rather than a side effect: [`credential_for`] answers with
-/// the first entry that covers a repo, so a token of its own left in place could go on answering
-/// for `slug`, and the share would never be used.
-pub fn join_share(id: &str, slug: &str) -> Result<(), Refusal> {
-    if !slug_is_nameable(slug) {
-        return Err(format!("{slug:?} is not a repository").into());
-    }
-    let on_it = |c: &WriteCredential| c.id == id && c.repos.iter().any(|r| same_repo(r, slug));
-    if write_credentials().iter().any(on_it) {
-        return Err(format!("{slug} already uses that token").into());
-    }
-    drop(shareable_token(id, slug)?);
-    let mut emptied = Vec::new();
-    update_credentials(|all: &mut Vec<WriteCredential>| {
-        if !all.iter().any(|c| c.id == id) {
-            return Err(format!("there is no stored token called {id:?} any more"));
-        }
-        if all.iter().any(on_it) {
-            return Err(format!("{slug} already uses that token"));
-        }
-        let own: Vec<String> = all
-            .iter()
-            .filter(|c| c.id != id && c.repos.len() == 1 && same_repo(&c.repos[0], slug))
-            .map(|c| c.id.clone())
-            .collect();
-        all.retain(|c| !own.contains(&c.id));
-        emptied = leave_shares(all, slug);
-        emptied.extend(own);
-        if let Some(c) = all.iter_mut().find(|c| c.id == id) {
-            c.repos.push(slug.to_string());
-            c.shared = c.repos.len() > 1;
-            c.reaches_more.retain(|r| !same_repo(r, slug));
-        }
-        Ok(())
-    })?;
-    forget_tokens(&emptied);
-    record_repo_identity(slug, id);
-    Ok(())
-}
-
 // ───────────────────────────── a token is asked about before it is saved ─────────────────────────────
 
 /// What GitHub said about a token for one repository, asked before the token is saved.
@@ -1182,8 +1135,10 @@ pub fn mark_ticks_checked(id: &str, checked: &Checked) -> Result<(), String> {
 }
 
 /// Store `token` as `slug`'s own, as [`store_repo_token`] does, once GitHub has said it can push
-/// there — a repo card's "Store" and "Use for … alone", and the GitHub & keys pane (SKEIN-1239).
-/// Answers as [`check_new_token`] does: the refusal, or why it was saved unchecked ("" when it was
+/// there (SKEIN-1239). No route calls it since the old page's repo card went (SKEIN-1795): the
+/// identities page stores through `POST /api/fleet/git-credentials`, which calls
+/// [`check_new_token`] itself. It stays as the tests' way to store a checked token and read back
+/// what the check marked. Answers as [`check_new_token`] does: the refusal, or why it was saved unchecked ("" when it was
 /// checked). Turned down, nothing is written, and whatever `slug` pushed with before still works.
 pub fn store_repo_token_checked(slug: &str, token: &str) -> Result<String, Refusal> {
     if !slug_is_nameable(slug) {
@@ -2932,62 +2887,6 @@ mod tests {
             ("", ""),
             "a token that checks out keeps a mark"
         );
-    }
-
-    /// **An existing repo joins another repo's token from its card only when GitHub says it can
-    /// push there, and then pushes with nothing else** (SKEIN-1241). What fails it: `join_share`
-    /// without `shareable_token` — the push-false join then succeeds; or leaving the repo's own
-    /// entry in place — two entries then cover a/two and its own token file stays.
-    #[test]
-    fn an_existing_repo_joins_another_repos_token_only_when_github_says_it_can_push_there() {
-        let (_lock, home, mut env) = fresh_home();
-        let _hold = crate::github::HoldClear::new();
-        let shared = store_repo_token("a/one", "skein-test-shared").unwrap();
-        let own = store_repo_token("a/two", "skein-test-two-alone").unwrap();
-
-        env.set(
-            "SKEIN_GITHUB_API",
-            stub_github(200, r#"{"permissions":{"push":false}}"#),
-        );
-        let why = join_share(&shared, "a/two")
-            .expect_err("joined a token that cannot push")
-            .why;
-        assert!(
-            why.contains("the token a/one uses cannot push to a/two")
-                && why.contains("Nothing was saved"),
-            "{why}"
-        );
-        assert_eq!(
-            credential_for("a/two").unwrap().1.expose(),
-            "skein-test-two-alone"
-        );
-
-        env.set(
-            "SKEIN_GITHUB_API",
-            stub_github(200, r#"{"permissions":{"push":true}}"#),
-        );
-        join_share(&shared, "a/two").unwrap();
-        let listed = write_credentials();
-        assert_eq!(
-            listed
-                .iter()
-                .map(|c| (c.id.as_str(), c.repos.join(","), c.shared))
-                .collect::<Vec<_>>(),
-            vec![(shared.as_str(), "a/one,a/two".to_string(), true)],
-            "a/two must push with the shared token and nothing else"
-        );
-        assert!(
-            !home.join("private/github-pats").join(&own).exists(),
-            "a/two's own token outlived the entry that named it"
-        );
-        assert_eq!(
-            credential_for("a/two").unwrap().1.expose(),
-            "skein-test-shared"
-        );
-        assert!(join_share(&shared, "a/two")
-            .unwrap_err()
-            .why
-            .contains("already uses that token"));
     }
 
     // ───────────────────────── what else a stored token can push to ─────────────────────────

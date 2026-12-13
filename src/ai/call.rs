@@ -35,43 +35,6 @@ pub fn model_reachable() -> Result<(), Unread> {
     out.map(|_| ())
 }
 
-/// One-shot headless Haiku over the subscription: `claude -p --model <haiku>`. Returns trimmed
-/// stdout, or None when AI is disabled / `claude` is absent / the call fails or times out — every
-/// caller treats None as "fall back to the free deterministic path". `$SKEIN_CLAUDE_BIN` and
-/// `$SKEIN_AI_MODEL` override the binary and model (and let tests stub the call).
-pub(crate) fn claude_oneshot(prompt: &str) -> Option<String> {
-    if !ai_enabled() {
-        return None;
-    }
-    claude_oneshot_with(prompt, None, Duration::from_secs(30))
-}
-
-/// [`claude_oneshot`] with the model and time budget named at the call site.
-///
-/// Two tiers exist because two jobs do. Classifying a diff is cheap work a small model does well;
-/// explaining what a change means at product level is not, and giving both the same 30s is how the
-/// expensive one silently starts failing — which, under the rule that AI may only add scrutiny,
-/// degrades to "read it yourself" rather than to a wrong answer, but degrades all the same.
-///
-/// **This function does not check whether AI is switched on — its caller must.** There are two
-/// switches and they default opposite ways: [`ai_enabled`] gates the background enrichment that
-/// runs whether or not you asked for it, while [`summaries_enabled`] gated a module note you
-/// pressed for (module notes were removed in SKEIN-1607). A single gate in here would force one
-/// policy on both.
-///
-/// `None` on every failure path: absent binary, non-zero exit, timeout, or empty output. Callers
-/// must treat `None` as "fall back", never as an answer.
-pub(crate) fn claude_oneshot_with(
-    prompt: &str,
-    model: Option<&str>,
-    timeout: Duration,
-) -> Option<String> {
-    // The model and the machine are both decided in `claude_oneshot_telling` now, so this is the
-    // Option-shaped door onto the same call: every caller that treats `None` as "fall back to the
-    // free deterministic path" keeps working, and the ones that show a person why use the other.
-    claude_oneshot_telling(prompt, model, timeout).ok()
-}
-
 /// The most prompt skein will hand a model call, in bytes.
 ///
 /// **Skein's own number, because the operating system no longer supplies one.** The prompt travels
@@ -366,6 +329,12 @@ pub(crate) fn claude_in_turn(
 mod tests {
     use super::*;
     use std::{env, fs};
+
+    /// The call as a caller that falls back on `None` makes it — the one-shot wrapper that went
+    /// with box summaries (SKEIN-1735), without the switch that gated it.
+    fn oneshot(prompt: &str) -> Option<String> {
+        claude_oneshot_telling(prompt, None, Duration::from_secs(30)).ok()
+    }
 
     /// The credential every stub GitHub below is called with.
     ///
@@ -708,7 +677,6 @@ mod tests {
         let home = home.as_ref() as &std::path::Path;
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home);
-        crate::testutil::switch_on(|c| c.ai_enrichment = true);
 
         // A stub `claude` that answers with the HOME it was given.
         let bin = home.join("claude");
@@ -724,7 +692,7 @@ mod tests {
         // Nothing anywhere yet: the call is left alone, so a host that works another way is not
         // moved off whatever it was doing.
         assert_eq!(
-            claude_oneshot("hi").as_deref(),
+            oneshot("hi").as_deref(),
             Some(bare.to_string_lossy().as_ref()),
             "skein redirected a call while it had no login of its own to redirect it to"
         );
@@ -739,7 +707,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_oneshot("hi").as_deref(),
+            oneshot("hi").as_deref(),
             Some(home.join("private/fleet-home").to_string_lossy().as_ref()),
             "the call still read a HOME with no credential while skein was holding one"
         );
@@ -758,7 +726,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_oneshot("hi").as_deref(),
+            oneshot("hi").as_deref(),
             Some(home.join("private/fleet-home").to_string_lossy().as_ref()),
             "the call read the ambient credential while skein held the one every box uses"
         );
@@ -771,7 +739,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_oneshot("hi").as_deref(),
+            oneshot("hi").as_deref(),
             Some(home.join("private/fleet-home").to_string_lossy().as_ref()),
             "a dead refresh token was treated as a login"
         );
@@ -790,7 +758,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_oneshot("hi").as_deref(),
+            oneshot("hi").as_deref(),
             Some(bare.to_string_lossy().as_ref()),
             "skein preferred its own dead credential over the live one in front of it"
         );
@@ -823,7 +791,6 @@ mod tests {
         let home = home.as_ref() as &std::path::Path;
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home);
-        crate::testutil::switch_on(|c| c.ai_enrichment = true);
 
         // A stub that answers with the auth source it was handed.
         let bin = home.join("claude");
@@ -846,7 +813,7 @@ mod tests {
         .unwrap();
         env.set("HOME", &mine);
         assert_eq!(
-            claude_oneshot("hi").as_deref(),
+            oneshot("hi").as_deref(),
             Some("none"),
             "an inherited API key outranked the login skein manages"
         );
@@ -858,7 +825,7 @@ mod tests {
         env.set("HOME", &bare);
         forget_refusal();
         assert_eq!(
-            claude_oneshot("hi").as_deref(),
+            oneshot("hi").as_deref(),
             Some("skein-test-sk-ant-stale"),
             "skein took away the only credential the call had"
         );
@@ -892,7 +859,6 @@ mod tests {
         let home = home.as_ref() as &std::path::Path;
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", home);
-        crate::testutil::switch_on(|c| c.ai_enrichment = true);
 
         // A stub `claude` that answers with the scratch directory it was handed.
         let bin = home.join("claude");
@@ -912,7 +878,7 @@ mod tests {
         fs::write(mine.join(".claude/.credentials.json"), live).unwrap();
         env.set("HOME", &mine);
         assert_eq!(
-            claude_oneshot("hi"),
+            oneshot("hi"),
             Some(crate::fleet::model_scratch_dir(&mine).display().to_string()),
             "the call wrote its scratch into a directory skein does not own"
         );
@@ -926,7 +892,7 @@ mod tests {
         fs::create_dir_all(fleet_home.join(".claude")).unwrap();
         fs::write(fleet_home.join(".claude/.credentials.json"), live).unwrap();
         assert_eq!(
-            claude_oneshot("hi"),
+            oneshot("hi"),
             Some(
                 crate::fleet::model_scratch_dir(&fleet_home)
                     .display()

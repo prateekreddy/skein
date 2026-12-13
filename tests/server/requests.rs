@@ -17,9 +17,10 @@ use super::*;
 /// separator to the router, and `Path<String>` then percent-decodes it into `../../`. That is the
 /// step this exercises and a call to the library function cannot.
 ///
-/// Three routes, and they were not all wrong the same way. (The review queue's `archive` and
-/// `snooze` were two more until they went, SKEIN-1735.) `tracking` and `mailbox` reach library
-/// functions that build a path out of a box name that no caller had validated. `POST /api/repos` minted a repo id straight into a directory name.
+/// Two routes, and they were not wrong the same way. (The review queue's `archive` and `snooze`,
+/// and sending to the mailbox, were three more until they went, SKEIN-1735; the mailbox's reader
+/// keeps its own sender tests in `src/mailbox.rs`.) `tracking` reaches a library function that
+/// builds a path out of a box name that no caller had validated. `POST /api/repos` minted a repo id straight into a directory name.
 #[test]
 fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
     let home = token_home("traversal");
@@ -85,34 +86,6 @@ fn a_request_string_that_becomes_a_path_cannot_climb_out_of_skein_home() {
         st, 400,
         "a traversing box name was not refused as one: {why}"
     );
-
-    // ── the mailbox, where the name is a body field and needs no encoding at all ─────────────
-    let (st, _) = http_post(
-        &addr,
-        "/api/mailbox",
-        json,
-        br#"{"to":"probe-a","kind":"note","body":"hello"}"#,
-    );
-    assert_eq!(st, 200, "an ordinary box could not be sent a message");
-    assert!(
-        home.to_path_buf().join("boxes/probe-a/inbox").exists(),
-        "the ordinary send left no inbox"
-    );
-    // SKEIN-1502: the route serves who skein can say a message is from, not only the `from` in it.
-    // Fails if `api_mailbox` goes back to `load_mailbox`.
-    let (st, listed) = http_get(&addr, "/api/mailbox");
-    assert_eq!(st, 200);
-    assert!(
-        listed.contains(r#""sender":"you""#),
-        "the mailbox route did not say who the message is from: {listed}"
-    );
-    let (st, why) = http_post(
-        &addr,
-        "/api/mailbox",
-        json,
-        format!(r#"{{"to":"{raw_climb}","kind":"note","body":"hello"}}"#).as_bytes(),
-    );
-    assert_ne!(st, 200, "a traversing recipient was delivered to: {why}");
 
     // ── registering a repo, the one place an id is minted ────────────────────────────────────
     // The clone fails (there is no such repository, and no network here), so this asserts on WHICH

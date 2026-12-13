@@ -52,7 +52,7 @@ pub fn refreshable_login_at(home: &std::path::Path) -> bool {
 /// The HOME skein should run its own `claude` calls with, when the ambient one will not do.
 ///
 /// Skein keeps the fleet's login under `fleet-home` precisely so it always has one — it is what
-/// `signed_in_runtimes` reports and what seeds every box. And then `ai::claude_oneshot` spawned
+/// `signed_in_runtimes` reports and what seeds every box. And then the model call (`ai::call`) spawned
 /// `claude` with no environment at all, so the call read whatever HOME the SERVER happened to be
 /// started with. On a host where those differ the result is `Not logged in · Please run /login`
 /// from a skein whose own health report says `logins: ["claude"]` in the same breath.

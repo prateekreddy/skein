@@ -3,7 +3,6 @@
 //! Deliberately free of credentials: `config.json` is written 0644 and is the exact object the
 //! settings screen GETs and POSTs, so anything secret lives elsewhere (see [`crate::tracking`]).
 
-use crate::runtime::{default_agent, valid_runtime};
 use crate::util::*;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -102,10 +101,11 @@ pub struct Config {
     // the account, with the token an unscoped box kept; the second was the switch that let a box be
     // unscoped. Every box is scoped now, and a config.json that still carries either loads, for
     // `ssh_key`'s reason below.
-    /// The runtime a box runs unless one was picked for it in the New box dialog
-    /// ([`crate::runtime::fleet_default_runtime`]). The only default: a repo has no runtime of its own.
-    #[serde(default = "default_agent")]
-    pub default_agent: String,
+    // No `default_agent`, `ai_enrichment`, `review_summaries`, `review_model`, `git_name` or
+    // `git_email` (SKEIN-1735): settings the owner dropped with the old page. A box runs Claude, the
+    // one runtime, unless one was picked for it; nothing in skein enriches the board or reads pull
+    // requests with the model; each GitHub identity carries its own committer. A config.json that
+    // still carries them loads and drops them on its next write, for `ssh_key`'s reason below.
     // No `confirm_destroy` (SKEIN-1596). It let the cockpit skip Destroy's question, and a destroy
     // now takes the box's name typed, which nothing can skip. A config.json that still carries it
     // loads, for `ssh_key`'s reason below.
@@ -130,38 +130,11 @@ pub struct Config {
     /// hand gets it when `gitgate::app_slug` asks GitHub for it (SKEIN-1709).
     #[serde(default)]
     pub github_app_slug: String,
-    /// Spend *rationed* Haiku calls on the Claude subscription to enrich the board: a one-line
-    /// summary for a box with no journal.
-    ///
-    /// Off by default because skein runs inside a box where `claude` is logged in, so these calls
-    /// share the fleet's rate-limit window. `$SKEIN_AI=off` holds it off, and nothing in the
-    /// environment can switch it on ([`env_holds_off`]). Lazy and cached per turn-end when on — never a per-tick sweep. See [`crate::ai`].
-    #[serde(default)]
-    pub ai_enrichment: bool,
-    /// Read pull requests in the review queue, and answer questions about them.
-    ///
-    /// **On by default**, unlike [`Config::ai_enrichment`], because the two spend on opposite terms.
-    /// Enrichment is a background sweetener over a board that already tells you what you need, and
-    /// it runs whether or not you asked — so it defaults off. A summary is only ever produced for a
-    /// PR that is already in your queue, at most once per head commit, and without it the review
-    /// queue does not do the job it exists for: reading thirty PRs a day yourself is the thing being
-    /// replaced.
-    ///
-    /// `$SKEIN_REVIEW_AI=off` holds it off ([`env_holds_off`]). Off is not a broken state — every PR simply reads
-    /// "not summarised" and stays at full attention.
-    #[serde(default = "default_true")]
-    pub review_summaries: bool,
-    /// Which model reads and reviews pull requests — summaries, questions, drafted comments, and
-    /// the actual review. Empty means each call's own default (summaries stay on the cheap model,
-    /// the writing calls on the stronger one). `$SKEIN_REVIEW_MODEL` overrides, and
-    /// `$SKEIN_AI_MODEL` — the everything-override — still trumps both, as it always has.
-    #[serde(default)]
-    pub review_model: String,
     /// Load skein's own plugin into every agent's session: the resource holds and the `skein_*`
     /// tools (box-plugin §2.1, SKEIN-1058). **On by default**, and fleet-wide on purpose: there is
     /// no per-box setting (owner's answer 4).
     ///
-    /// Read on the host by [`crate::runtime::for_box`], which is what decides whether a start or
+    /// Read on the host by [`crate::runtime::box_plugin`], which is what decides whether a start or
     /// resume passes `--plugin-dir`; a box cannot write this file, so a box cannot change it. It
     /// takes effect at a box's next session, because a running agent keeps the argv it started
     /// with. `$SKEIN_BOX_PLUGIN=off` holds it off ([`env_holds_off`]).
@@ -309,20 +282,6 @@ pub struct Config {
     /// since one chromium with its headless shell is about 1 GB, and never more than the budget.
     #[serde(default = "default_browser_fill_cap")]
     pub browser_fill_cap: String,
-    /// The `user.name` every box commits as. Empty ⇒ read from this host's **global** git config.
-    ///
-    /// A box's checkout is a fresh clone into a private HOME, so it inherits neither the host's
-    /// global gitconfig nor anything a previous box set — and the first commit fails with `Author
-    /// identity unknown`, at the moment the work is finished rather than when the box was built.
-    ///
-    /// "The repo's host clone" is what this said, and there is no host clone to read: a repo is a
-    /// remote, and `crate::fleet::box_identity` asks git's global config. The scope in that
-    /// sentence is the whole of SKEIN-541.
-    #[serde(default)]
-    pub git_name: String,
-    /// The `user.email` every box commits as. Empty ⇒ read from this host's global git config.
-    #[serde(default)]
-    pub git_email: String,
     /// The hard memory cap for ONE box (cgroup `memory.max`). Empty ⇒ derived from
     /// [`Config::fleet_memory`].
     ///
@@ -531,11 +490,7 @@ pub fn env_holds_off(name: &str) -> bool {
 }
 
 /// The switches an environment variable can hold off, by the `Config` field each one holds.
-pub const ENV_SWITCHES: [(&str, &str); 3] = [
-    ("ai_enrichment", "SKEIN_AI"),
-    ("review_summaries", "SKEIN_REVIEW_AI"),
-    ("box_plugin", "SKEIN_BOX_PLUGIN"),
-];
+pub const ENV_SWITCHES: [(&str, &str); 1] = [("box_plugin", "SKEIN_BOX_PLUGIN")];
 
 /// Which settings the environment is holding right now: `Config` field → the variable holding it.
 ///
@@ -544,20 +499,11 @@ pub const ENV_SWITCHES: [(&str, &str); 3] = [
 /// there reads as boilerplate and is right only when the variable happens to be set (SKEIN-1141
 /// put one on each field; this makes it true).
 pub fn held_by_env() -> std::collections::BTreeMap<&'static str, &'static str> {
-    let mut held: std::collections::BTreeMap<&'static str, &'static str> = ENV_SWITCHES
+    ENV_SWITCHES
         .iter()
         .filter(|(_, var)| env_holds_off(var))
         .map(|&(field, var)| (field, var))
-        .collect();
-    // The review model is a value, not a switch, so any value set holds it. `$SKEIN_AI_MODEL` wins
-    // over `$SKEIN_REVIEW_MODEL` (`ai::binary_and_model`), so it is the one named when both are.
-    let set = |var: &str| env::var(var).is_ok_and(|v| !v.trim().is_empty());
-    if set("SKEIN_AI_MODEL") {
-        held.insert("review_model", "SKEIN_AI_MODEL");
-    } else if set("SKEIN_REVIEW_MODEL") {
-        held.insert("review_model", "SKEIN_REVIEW_MODEL");
-    }
-    held
+        .collect()
 }
 
 /// May Claude Code's built-in `telemetry` plugin run in a box ([`Config::anthropic_telemetry`])?
@@ -583,12 +529,6 @@ pub fn load_config() -> Config {
     // board from `placed_boxes("")`, which matches nothing, and show an empty fleet as a fact.
     if cfg.fleet_sandbox.trim().is_empty() {
         cfg.fleet_sandbox = default_fleet_sandbox();
-    }
-    // **A default runtime this build no longer has is nobody's choice any more** (SKEIN-1511: Codex
-    // was removed, and a fleet may have it saved here). Repaired on read, because `update_config`
-    // refuses to write an unknown runtime, so leaving it would make every Settings change fail.
-    if !valid_runtime(&cfg.default_agent) {
-        cfg.default_agent = default_agent();
     }
     cfg
 }
@@ -616,9 +556,6 @@ fn read_or_default() -> Config {
 
 /// Persist skein's app settings to `~/.skein/config.json`.
 pub fn save_config(c: &Config) -> Result<(), String> {
-    if !valid_runtime(&c.default_agent) {
-        return Err(format!("unsupported default runtime {:?}", c.default_agent));
-    }
     // Refuse rather than overwrite, because this is the moment the settings are lost for good:
     // `load_config` has just handed the caller defaults for a file it could not parse, so writing
     // that struct back replaces every setting in the file with a default nobody chose — and the
@@ -686,12 +623,6 @@ pub fn update_config<T>(f: impl FnOnce(&mut Config) -> Result<T, String>) -> Res
         if current.fleet_sandbox.trim().is_empty() {
             current.fleet_sandbox = default_fleet_sandbox();
         }
-        // A saved default this build no longer has (SKEIN-1511) is repaired before `f`, as in
-        // `load_config`, so it cannot fail a save about something else. A closure that SETS an
-        // unknown runtime is still refused below.
-        if !valid_runtime(&current.default_agent) {
-            current.default_agent = default_agent();
-        }
         let out = f(&mut current)?;
         // **This one is for a closure that CLEARS the name**, which the repair above cannot help
         // with: it has already run by the time `f` writes. `api_set_settings` merges the posted body
@@ -706,12 +637,6 @@ pub fn update_config<T>(f: impl FnOnce(&mut Config) -> Result<T, String>) -> Res
         // an empty fleet name, and it is that nobody chose it.
         if current.fleet_sandbox.trim().is_empty() {
             current.fleet_sandbox = default_fleet_sandbox();
-        }
-        if !valid_runtime(&current.default_agent) {
-            return Err(format!(
-                "unsupported default runtime {:?}",
-                current.default_agent
-            ));
         }
         write_config(&current)?;
         Ok(out)
@@ -734,13 +659,9 @@ impl Config {}
 impl Default for Config {
     fn default() -> Self {
         Config {
-            review_model: String::new(),
-            default_agent: default_agent(),
             github_app_id: String::new(),
             github_app_key: String::new(),
             github_app_slug: String::new(),
-            ai_enrichment: false,
-            review_summaries: default_true(),
             box_plugin: default_true(),
             anthropic_telemetry: false,
             fleet_sandbox: default_fleet_sandbox(),
@@ -753,8 +674,6 @@ impl Default for Config {
             unused_tool_days: default_unused_tool_days(),
             browser_store_budget: default_browser_store_budget(),
             browser_fill_cap: default_browser_fill_cap(),
-            git_name: String::new(),
-            git_email: String::new(),
             box_memory_max: String::new(),
             box_memory_high: String::new(),
             jobs_fleet_slots: 0,
@@ -1062,7 +981,7 @@ mod tests {
     /// and one *other* field serde cannot deserialise.
     const ONE_BAD_FIELD: &str = r#"{
         "box_plugin": false,
-        "review_summaries": "12",
+        "anthropic_telemetry": "12",
         "ssh_key": "~/.ssh/id_ed25519"
     }"#;
 
@@ -1240,7 +1159,7 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         fs::write(
             config_json(),
-            r#"{"box_plugin": false, "confirm_destroy": true, "scope_git_to_repo": false, "seed_gh_secret": true, "sync_gateway_url": "https://old.example", "base_branch": "develop"}"#,
+            r#"{"box_plugin": false, "confirm_destroy": true, "scope_git_to_repo": false, "seed_gh_secret": true, "sync_gateway_url": "https://old.example", "base_branch": "develop", "default_agent": "claude", "ai_enrichment": true, "review_summaries": false, "review_model": "opus", "git_name": "Pat Person", "git_email": "pat@example.invalid"}"#,
         )
         .unwrap();
         fs::write(
@@ -1264,7 +1183,17 @@ mod tests {
                     && !text.contains("develop")
                     && !text.contains("confirm_destroy")
                     && !text.contains("scope_git_to_repo")
-                    && !text.contains("seed_gh_secret"),
+                    && !text.contains("seed_gh_secret")
+                    && ![
+                        "default_agent",
+                        "ai_enrichment",
+                        "review_summaries",
+                        "review_model"
+                    ]
+                    .iter()
+                    .any(|k| text.contains(k))
+                    && !text.contains("git_name")
+                    && !text.contains("git_email"),
                 "a retired key was written back to {}: {text}",
                 file.display()
             );

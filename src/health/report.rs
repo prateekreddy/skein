@@ -30,12 +30,6 @@ pub enum OnBanner {
     NotCounted(&'static str),
 }
 
-/// Why `ai` is [`OnBanner::NotCounted`], as a named constant so that the reason is a sentence
-/// rather than whatever fits on the line of the array entry.
-const AI_IS_A_STATE_NOT_A_VERDICT: &str = "the enrichment toggle's own state, which the settings \
-     pane prints beside the checkbox: `HealthCheck::satisfied` on every branch, so there is no \
-     fault here to count";
-
 /// Why `warden` is [`OnBanner::NotCounted`]: the warden is optional
 /// (`docs/decisions/warden-or-prompt.md`), and a fleet without one is a supported state rather
 /// than a broken one — every privileged host act it would perform is shown to the person as the
@@ -99,7 +93,6 @@ pub const CHECK_LABELS: [CheckLabel; HealthReport::CHECK_COUNT] = [
     // than off the screen.
     CheckLabel::named("agent_trust", "folder trust"),
     CheckLabel::named("agent_login", "agent login"),
-    CheckLabel::named("ai", "ai enrichment"),
 ];
 
 /// The label for the check serde writes as `key`, from [`CHECK_LABELS`] — for a surface that
@@ -120,7 +113,7 @@ impl HealthReport {
     /// How many checks [`HealthReport::checks`] returns — the length of its array, named rather
     /// than written into the signature so that a test can read it without building a report
     /// (`every_health_check_field_is_named_in_the_list`).
-    pub const CHECK_COUNT: usize = 17;
+    pub const CHECK_COUNT: usize = 16;
 
     /// Every check in the report, by its name on the wire, each with whether it turns the banner
     /// red ([`OnBanner`]). One list, so a check added to the struct and forgotten here shows up as
@@ -162,7 +155,6 @@ impl HealthReport {
             gh,
             probes,
             mailbox,
-            ai,
             memory,
             disk,
             gitgate,
@@ -181,7 +173,6 @@ impl HealthReport {
             labels: _,
             logins: _,
             expired_logins: _,
-            models: _,
             dark_boxes: _,
             stale_boxes: _,
             uncovered_boxes: _,
@@ -243,14 +234,6 @@ impl HealthReport {
             // (SKEIN-1628). Only boxes in the fleet whose mod has not reported since are named.
             ("agent_trust", agent_trust, Counted),
             ("agent_login", agent_login, Counted),
-            // The one check that is a *state readout* rather than a verdict: it is the enrichment
-            // toggle's own state, which the settings pane prints beside the checkbox, and it is
-            // built with `HealthCheck::satisfied` on every branch of `health_report` — "off" is a
-            // correct state, not a fault. Counting a value that cannot be a fault would be
-            // decoration; naming it here is what makes anyone who gives it a fault arm come back
-            // and decide, instead of inheriting a silence. Last, as the diagnostics pane has
-            // always listed it: it is about a switch, not about the fleet.
-            ("ai", ai, NotCounted(AI_IS_A_STATE_NOT_A_VERDICT)),
         ]
     }
 
@@ -336,9 +319,6 @@ pub struct HealthReport {
     pub gh: HealthCheck,
     pub probes: HealthCheck,
     pub mailbox: HealthCheck,
-    /// Whether AI enrichment is on and can actually run. Never `ok: false` — it is opt-in, so
-    /// "off" is a correct state, not a fault; the detail says what turning it on would buy.
-    pub ai: HealthCheck,
     /// How the fleet sandbox's memory is divided between the boxes, its inner Docker daemon, and
     /// the reserve that keeps the sandbox itself answering. Worth a line of its own because when
     /// this is wrong the symptom is not a message — it is a sandbox that stops responding.
@@ -424,16 +404,6 @@ pub struct HealthReport {
     /// same dead token". The dead token still seeds and heals boxes (reported here, never removed:
     /// a box with nothing is worse off than a box with a token a heal can replace).
     pub expired_logins: Vec<crate::fleet::ExpiredLogin>,
-    /// **Which models this `claude` will accept** (SKEIN-451) — for the review-model setting's
-    /// dropdown, so the choices offered are the ones that exist rather than a list written down in
-    /// skein that goes stale the week a model ships. Parsed out of `claude --help`; see
-    /// [`crate::ai::parse_model_aliases`].
-    ///
-    /// Empty means skein could not ask, and the setting stays the free-text box it has always been
-    /// — which is also why the control is a `datalist` rather than a `select`: an exact build name
-    /// must still be typeable when the list is short, wrong, or missing.
-    #[serde(default)]
-    pub models: Vec<String>,
     pub dark_boxes: Vec<String>,
     pub stale_boxes: Vec<String>,
     /// Running boxes whose mount namespace was built by an older `box-session.sh`.
@@ -497,22 +467,6 @@ fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> Healt
 }
 
 pub fn health_report() -> HealthReport {
-    // **This field is the toggle's own state**, and deliberately stays that way. The page builds
-    // `#set-ainote` from it and the settings pane reads "off — …" beside the checkbox, so widening
-    // it to mean "anything that wants the model" broke the sentence next to the control it
-    // describes. It must also never go unsatisfied: opting out is not a fault, and a polled endpoint
-    // is the wrong place to spawn a process to find out whether a binary runs.
-    //
-    // Where the other half went: `skein doctor` has a `model` line that asks about BOTH switches and
-    // actually tries the binary. That is a command a person runs, so it can afford the subprocess
-    // and the answer arrives when somebody is asking the question.
-    let ai = HealthCheck::satisfied(if !crate::ai::ai_enabled() {
-        "off — a one-line summary for boxes with no journal".to_string()
-    } else if !program_on_path("claude") {
-        "on, but `claude` is not on PATH — every call falls back to the free signals".to_string()
-    } else {
-        "on — rationed Haiku over your subscription, on demand and cached per turn-end".to_string()
-    });
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
     let gib = |mib: u64| format!("{:.1}G", mib as f64 / 1024.0);
@@ -938,7 +892,6 @@ pub fn health_report() -> HealthReport {
         gh,
         probes,
         mailbox,
-        ai,
         memory,
         disk,
         gitgate,
@@ -951,7 +904,6 @@ pub fn health_report() -> HealthReport {
         agent_login: login_health(&login_asking, logins.iter().any(|r| r == "claude")),
         logins,
         expired_logins: crate::fleet::expired_logins(),
-        models: crate::ai::model_choices(),
         dark_boxes,
         stale_boxes,
         uncovered_boxes,
@@ -1577,7 +1529,6 @@ mod tests {
             gh: satisfied(),
             probes: satisfied(),
             mailbox: satisfied(),
-            ai: satisfied(),
             memory: satisfied(),
             disk: satisfied(),
             gitgate: satisfied(),
@@ -1590,7 +1541,6 @@ mod tests {
             agent_login: satisfied(),
             logins: Vec::new(),
             expired_logins: Vec::new(),
-            models: Vec::new(),
             dark_boxes: Vec::new(),
             stale_boxes: Vec::new(),
             uncovered_boxes: Vec::new(),
@@ -1608,7 +1558,7 @@ mod tests {
     /// `health_report`'s own fixture, which is false already.
     ///
     /// **The concrete changes that make it fail, named before it was written:** marking `gh`
-    /// `NotCounted` fails `a counted check decides it`; marking `ai` `Counted` fails `a check the
+    /// `NotCounted` fails `a counted check decides it`; marking `warden` `Counted` fails `a check the
     /// banner does not count cannot raise it`.
     #[test]
     fn only_a_counted_check_turns_the_banner_red() {
@@ -1621,11 +1571,11 @@ mod tests {
             "the fixture starts with every check satisfied, so nothing can be a fault in it yet"
         );
 
-        report.ai = HealthCheck::unsatisfied("the toggle is off", "turn it on");
+        report.warden = HealthCheck::unsatisfied("no warden answers", "start one");
         assert_eq!(
             report.first_counted_fault(),
             None,
-            "a check the banner does not count cannot raise it — `ai` is `NotCounted`, and a \
+            "a check the banner does not count cannot raise it — `warden` is `NotCounted`, and a \
              banner that goes red for a reason its owner knows is fine is a banner people learn \
              to read past (SKEIN-913)"
         );
@@ -1659,8 +1609,8 @@ mod tests {
     /// `counted_on_the_wire` to the first column (the label) instead of the second fails
     /// `every name counted sends is a check the report carries`, on "token life", "proxy
     /// credential" and "isolation"; leaving `disk` out of `counted_on_the_wire` fails `the checks
-    /// the report does not offer are exactly the NotCounted ones`; marking `ai` `Counted` empties
-    /// both sides of that comparison, so it is the last assertion that fails — `ai` is
+    /// the report does not offer are exactly the NotCounted ones`; marking `warden` `Counted`
+    /// leaves the last assertion to fail when it is the only `NotCounted` check — `warden` is
     /// `NotCounted` today — which is what that assertion is there for. All three planted.
     #[test]
     fn the_report_tells_the_page_which_checks_count() {
@@ -1715,8 +1665,8 @@ mod tests {
              hands the headline to a check whose fault is not why the banner is up"
         );
         assert!(
-            !not_counted.is_empty() && !counted.contains("ai"),
-            "`ai` is `NotCounted` today, so this fixture has something to leave out — if that \
+            !not_counted.is_empty() && !counted.contains("warden"),
+            "`warden` is `NotCounted` today, so this fixture has something to leave out — if that \
              changed, the assertion above compares two empty sets and says nothing"
         );
     }

@@ -15,7 +15,7 @@ use crate::sbx::{box_liveness, Liveness};
 use crate::util::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -1143,33 +1143,6 @@ pub(crate) fn placed_env_file(gateway: &str, token: &str) -> String {
     )
 }
 
-/// Does this repo's store hold work-tracking documents newer than the ones installed from it?
-///
-/// Free, and host-side on purpose: the skill and the memory live in the store, so answering costs
-/// two file reads and never touches a box. That matters because this runs on every fleet snapshot,
-/// and a signal that woke every box to ask it a question would cost more than the correction it is
-/// advertising.
-///
-/// It cannot see the CLAUDE.md block, which lives inside each box's own clone. So this is "a newer
-/// version exists", not "this box is stale" — the box-level truth comes back from the refresh
-/// itself, which is the only thing that can read it.
-pub fn sync_docs_available(store: &Path) -> bool {
-    let newer =
-        |installed: PathBuf, reference: PathBuf| match (fs::read(&installed), fs::read(&reference))
-        {
-            // Absent means never installed here, which is Track work's job rather than a refresh's.
-            (Ok(a), Ok(b)) => a != b,
-            _ => false,
-        };
-    newer(
-        store.join("skills/work-tracking/SKILL.md"),
-        store.join("skein/sync/work-tracking.skill.md"),
-    ) || newer(
-        store.join("memory/work-tracking.md"),
-        store.join("skein/sync/work-tracking.memory.md"),
-    )
-}
-
 /// The shell that runs the tracker's installer inside a box: skein's read-only copy under the fleet
 /// root's `.skein` (SKEIN-1149), not the store's, which every box of the repo can write. The script
 /// finds the store itself, through the box's own `.claude`, because that is the store however it
@@ -1190,65 +1163,6 @@ pub(crate) fn sync_refresh_in_box(force: bool) -> String {
          else echo 'skein: no refresh script in this box'\\''s store' >&2; fi",
         if force { " --force" } else { "" }
     )
-}
-
-/// Re-apply the work-tracking documents to a box that already has them.
-///
-/// `sync_provision_box` installs once and hands off, which is what lets a box own its config — but
-/// it left corrections undeliverable. This is the delivery, under one rule the box can rely on:
-/// **skein never overwrites an edit it can see.** Only documents still byte-identical to what skein
-/// installed are rewritten; anything the box changed is reported and kept.
-///
-/// `force` covers boxes wired up before skein recorded what it installed. For those, "stale" and
-/// "edited" are genuinely indistinguishable, so the human pressing the button is the missing
-/// evidence. It still refuses documents known to be edited.
-pub fn sync_refresh_box(name: &str, force: bool) -> Result<String, String> {
-    if box_liveness(name) != Some(Liveness::Running) {
-        return Err(format!("{name} is not running"));
-    }
-    let script = sync_refresh_in_box(force);
-    // stderr deliberately not merged: stdout is the machine-readable report and stderr is the prose.
-    let report = located(name)?.exec(&script, Duration::from_secs(60))?;
-    Ok(describe_refresh(&report, force))
-}
-
-/// Turn the script's `name<TAB>state` lines into one sentence for the cockpit.
-///
-/// Its own function so the wording is testable without a box. The states are the ones found *before
-/// the run acted*, so what counts as refreshed depends on what this run was willing to write —
-/// hence `force` here rather than a second pass in the script.
-///
-/// The `yours` count is never folded into the total. "3 refreshed" when one was declined would be a
-/// lie in the direction that costs most, since the whole promise is that skein left the box's edits
-/// alone.
-pub(crate) fn describe_refresh(report: &str, force: bool) -> String {
-    let (mut done, mut kept, mut unknown) = (0, 0, 0);
-    for line in report.lines() {
-        match line.trim().rsplit_once('\t').map(|(_, s)| s.trim()) {
-            Some("stale") => done += 1,
-            Some("yours") => kept += 1,
-            Some("unknown") if force => done += 1,
-            Some("unknown") => unknown += 1,
-            _ => {}
-        }
-    }
-    let mut parts = Vec::new();
-    if done > 0 {
-        parts.push(format!("refreshed {done}"));
-    }
-    if unknown > 0 {
-        parts.push(format!(
-            "{unknown} predates skein recording what it installed — use Replace to take those"
-        ));
-    }
-    if kept > 0 {
-        parts.push(format!("kept {kept} the box had edited"));
-    }
-    if parts.is_empty() {
-        "already up to date".into()
-    } else {
-        parts.join("; ")
-    }
 }
 
 /// Retire a box's tracker token at the gateway.
@@ -1340,6 +1254,7 @@ mod tests {
     use crate::repos::set_repo_settings;
     use crate::sandbox::destroy_box;
     use crate::testutil::*;
+    use std::path::Path;
 
     /// A box chooses at creation; the repo's setting is the default it starts from.
     ///
@@ -1899,13 +1814,8 @@ mod tests {
             "PRE-MANIFEST\n",
             "an unknown document was rewritten without being asked"
         );
-        let said = describe_refresh(&report, false);
-        assert!(
-            said.contains("Replace"),
-            "the report has to name the way out, or an unknown document is a dead end: {said}"
-        );
 
-        // The human pressing Replace is the evidence that was missing.
+        // `--force` is the evidence that was missing.
         let (forced, _) = refresh_run(&store, &project, &boxhome, &["--force"]);
         assert!(forced.contains("skill\tunknown"), "{forced}");
         assert_eq!(
@@ -1913,34 +1823,6 @@ mod tests {
             fs::read_to_string(store.join("skein/sync/work-tracking.skill.md")).unwrap(),
             "Replace did not take it"
         );
-    }
-
-    /// The button only appears when there is something to deliver, so the signal behind it has to be
-    /// quiet by default — an indicator that is always lit is one nobody reads.
-    #[test]
-    fn the_cockpit_only_offers_an_update_when_the_store_has_a_newer_one() {
-        let _g = env_lock();
-        let home = tempdir();
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", &home);
-        let store = home.join("store").join(".claude");
-        ensure_store(&store).unwrap();
-        assert!(
-            !sync_docs_available(&store),
-            "nothing installed yet is Track work's job, not an update"
-        );
-        fs::create_dir_all(store.join("skills/work-tracking")).unwrap();
-        fs::copy(
-            store.join("skein/sync/work-tracking.skill.md"),
-            store.join("skills/work-tracking/SKILL.md"),
-        )
-        .unwrap();
-        assert!(
-            !sync_docs_available(&store),
-            "an up-to-date box must stay quiet"
-        );
-        fs::write(store.join("skills/work-tracking/SKILL.md"), "older\n").unwrap();
-        assert!(sync_docs_available(&store));
     }
 
     #[test]
