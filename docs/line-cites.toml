@@ -48,7 +48,7 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 line = "### 8.3 Capabilities are compiled"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["docs/architecture.md:1828"]
+["docs/architecture.md:1832"]
 line = "everything above it.** `fleet::install_docker_config` points the sandbox's dockerd at the workload"
 cited_by = ["docs/threat-model.md"]
 
@@ -1242,15 +1242,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(format!(\"invalid session name {session:?}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/server.rs:251"]
+["src/fleet/server.rs:281"]
 line = "/// session; the same call with a short one created it. `MAX_IMSGSIZE` is 16384 and the header eats"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/server.rs:391"]
+["src/fleet/server.rs:421"]
 line = "fn door_settles(sandbox: &str, port: u16) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/server.rs:631"]
+["src/fleet/server.rs:661"]
 line = "\"the cockpit's port :{port} in {sandbox} is not held by the doorway, so do not publish \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1949,27 +1949,27 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "pub fn migrate_send(file: &str, options: &SendOptions) -> Result<String, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/warden_client.rs:1161"]
+["src/warden_client.rs:1162"]
 line = "pub struct Prompt {"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md", "docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1207"]
+["src/warden_client.rs:1208"]
 line = "/// **The rule**: for each privileged act, a warden that has that capability performs it; otherwise"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1216"]
+["src/warden_client.rs:1217"]
 line = "/// **Selection is detection, not configuration.** There is no setting and no first-run question: a"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1238"]
+["src/warden_client.rs:1239"]
 line = "pub fn perform(act: &Act) -> Performed {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1320"]
+["src/warden_client.rs:1321"]
 line = "&[(\"DOCKER_SANDBOXES_ROOT_SIZE\".into(), \"200g\".into())]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/warden_client.rs:1867"]
+["src/warden_client.rs:1893"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
