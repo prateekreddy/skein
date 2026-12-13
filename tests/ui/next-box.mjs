@@ -110,11 +110,11 @@ const asked = [];   // every box-view request, "<path>?<query>"
 const seen = route => { const u = new URL(route.request().url()); asked.push(`${u.pathname}${u.search}`); return u; };
 const LIST = {
   "": { path: "", entries: [{ name: "home", dir: true, size: 0 }, { name: "work", dir: true, size: 0 }, { name: "etc", dir: true, size: 0 }],
-    places: { home: "home/agent", checkout: "work/alpha" }, vantage: "box", reach: "enter", note: "" },
+    places: { home: "home/agent", checkout: "work/alpha" }, reach: "enter", note: "" },
   "work/alpha": { path: "work/alpha", entries: [{ name: "docs", dir: true, size: 0 }, { name: "README.md", dir: false, size: 40 }],
-    places: { home: "home/agent", checkout: "work/alpha" }, vantage: "box", reach: "enter", note: "" },
+    places: { home: "home/agent", checkout: "work/alpha" }, reach: "enter", note: "" },
   "home/agent": { path: "home/agent", entries: [{ name: ".bashrc", dir: false, size: 12 }],
-    places: { home: "home/agent", checkout: "work/alpha" }, vantage: "box", reach: "enter", note: "" },
+    places: { home: "home/agent", checkout: "work/alpha" }, reach: "enter", note: "" },
 };
 await page.route(`**/api/boxes/${BOX}/files?*`, route => {
   const u = seen(route);

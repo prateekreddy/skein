@@ -305,7 +305,7 @@ Items 17 to 23 do not share files except `main.rs`'s two lists.
 Items 17 and 19 to 23 were done in SKEIN-1735, and the token routes the old repo card used
 (`/api/fleet/repo-token`, `/api/fleet/repo-share`) in SKEIN-1795. What stayed, because something
 else reads it: the stream's keepalive tick (the SSE connection's only traffic on a calm fleet),
-`answer`'s `vantage` (§2 of the architecture names it), `foreign` on a box row (`/next`'s first
+`answer`'s `vantage` (§2 of the architecture named it; cut in SKEIN-1804, when nothing in `/next` was found reading it), `foreign` on a box row (`/next`'s first
 run reads it), the clean *listing* (a box's `skein_clean` reads it), `fleet::save_boxes` (the CLI's
 `skein save`), and the model-call machinery in `src/ai/` (its last production caller, the doctor's
 model line, went; the module is a follow-up). Item 22's box half was already done: `mailbox.sh`

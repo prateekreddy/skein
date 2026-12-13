@@ -129,12 +129,11 @@ a module's standing note and a diff's contract signals are signals *about a modu
 request is a signal *about a pull request*. Assuming the subject was always a box is what made those
 look like separate machinery.
 
-**`source` and "which copy" are two axes, and one word for both was a bug waiting to happen.** A
-signal reached by `enter` and one reached by `socket` are both *the box*; a value read from the store
-and one read from the host's clone are both reached by `file`. Neither determines the other, so
-`Answer` carries both — `reach` for §2.3's Source and `vantage` for which copy of the fact it is.
-They were both called `source` until they weren't, and a reader who knew this section read the wrong
-one.
+**`source` is how a fact was reached, not which copy of it was read.** A signal reached by `enter`
+and one reached by `socket` are both *the box*; a value read from the host's clone is reached by
+`file` like any store file. `Answer` carries `reach` for §2.3's Source, and a fallback to another
+copy says so in its `note` ("read from the host clone — this box isn't running"). It once carried a
+`vantage` enum for which copy as well; nothing in `/next` read it, and it was cut (SKEIN-1804).
 
 **`sbx exec` is not a Source, and §2.3 is not short one.** The question was real: three of the
 board's signals were reached by `sbx exec <sandbox>`, which reaches the *sandbox* and not a box, and
