@@ -529,6 +529,10 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .route("/api/repos", get(api_repos).post(api_add_repo))
         .route("/api/repos/:id", axum::routing::delete(api_remove_repo))
         .route("/api/repos/:id/archive", post(api_archive_repo))
+        // A machine-only repo's master copy moved backwards (SKEIN-1695): look at it again, or
+        // accept its new history for one branch.
+        .route("/api/repos/:id/check-master", post(api_check_master))
+        .route("/api/repos/:id/accept-history", post(api_accept_history))
         // A repo moved to another machine, and one moved here (SKEIN-1774): the two codes, and
         // the copy left behind brought back or deleted, through the functions the commands use.
         .route("/api/repos/:id/record-arrival", post(api_record_arrival))
