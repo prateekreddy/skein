@@ -243,20 +243,22 @@ fn plan_repo_units(
 pub fn send_repo(id: &str, file: &str, options: &RepoSendOptions) -> Result<String, String> {
     if let Some(moved) = moved_to() {
         return Err(format!(
-            "this installation was moved to {moved}, so what is here is the old copy. Nothing \
-             was written."
+            "this installation was moved to {moved}, so what is here is the old copy. Set \
+             SKEIN_HOME to it and run this again. Nothing was written."
         ));
     }
     if migrating_path(&skein_home()).exists() {
         return Err(format!(
-            "{} holds a half-finished move of the whole skein. Nothing was written.",
-            skein_home().display()
+            "{} holds a half-finished move of the whole skein. Nothing was written. Delete it \
+             and move again, or remove {} if you know the copy completed.",
+            skein_home().display(),
+            migrating_path(&skein_home()).display()
         ));
     }
     let repo = load_repos()
         .into_iter()
         .find(|r| r.id == id)
-        .ok_or_else(|| format!("no repo with id {id:?}. Nothing was written."))?;
+        .ok_or_else(|| format!("{}. Nothing was written.", crate::repos::no_such_repo(id)))?;
     if !repo.archived || !repo.moving.as_ref().is_some_and(|m| !m.arrived) {
         return Err(format!(
             "{id} is not stopped for a move, so it was not packed: a box of it could be running \
@@ -644,7 +646,9 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
     let id = note.row.id.clone();
     if !valid_name(&id) {
         return Err(format!(
-            "{file} names the repo {:?}, which is not a usable id. Nothing was imported.",
+            "{file} names the repo {:?}, which is not a usable id. Nothing was imported. Pack \
+             the repo again on the machine it left, with `skein send-repo <id> <file>`, and \
+             import that file.",
             plain(&id)
         ));
     }
@@ -654,7 +658,9 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
         .find(|key| !valid_name(key) || !key.starts_with(&format!("{id}-")))
     {
         return Err(format!(
-            "{file} names the box {:?}, which is not a box of {id}. Nothing was imported.",
+            "{file} names the box {:?}, which is not a box of {id}. Nothing was imported. Pack \
+             {id} again on the machine it left, with `skein send-repo {id} <file>`, and import \
+             that file.",
             plain(key)
         ));
     }
@@ -743,7 +749,8 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
                     }
                     None => {
                         return Err(format!(
-                            "the free space at {} could not be read. Nothing was imported.",
+                            "the free space at {} could not be read. Nothing was imported. \
+                             Check that it exists and its disk is mounted, then import again.",
                             dir.display()
                         ))
                     }
@@ -773,7 +780,9 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
         Err(Stop::Bad(why)) => {
             return Err(format!(
                 "refused: {why}. {finished} of {total} unit(s) before it are checked and in \
-                 place; the refused unit was discarded. {id} is not registered here."
+                 place; the refused unit was discarded. {id} is not registered here. Pack it \
+                 again on the machine it left, with `skein send-repo {id} <file>`, and import \
+                 that file."
             ))
         }
     };
@@ -1052,6 +1061,33 @@ mod tests {
         fs::remove_dir_all(stage.join("home/boxes")).unwrap();
         std::os::unix::fs::symlink("/elsewhere", stage.join("home/declared")).unwrap();
         assert!(confined(&stage, Path::new(""), &allowed).is_err());
+    }
+
+    /// **A pack refused for the state of the whole installation names what to do about it**
+    /// (SKEIN-752): set `SKEIN_HOME` to where it moved, or clear the half-finished move.
+    ///
+    /// What fails it: either refusal stopping at "Nothing was written", as both once did.
+    #[test]
+    fn a_pack_refused_for_the_installation_names_the_next_step() {
+        let _g = crate::testutil::env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let options = RepoSendOptions::default();
+        fs::write(home.join("MIGRATING"), "").unwrap();
+        let half = send_repo("acme", "/nowhere/acme.skein", &options).unwrap_err();
+        assert!(
+            half.contains("Delete it and move again")
+                && half.contains(&home.join("MIGRATING").display().to_string()),
+            "{half}"
+        );
+        fs::remove_file(home.join("MIGRATING")).unwrap();
+        fs::write(home.join("moved-to"), "/elsewhere/skein").unwrap();
+        let moved = send_repo("acme", "/nowhere/acme.skein", &options).unwrap_err();
+        assert!(
+            moved.contains("Set SKEIN_HOME to it and run this again"),
+            "{moved}"
+        );
     }
 
     /// **A switch turned off while an import ran refuses its row with the switch's sentence, and

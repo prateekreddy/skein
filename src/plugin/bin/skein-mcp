@@ -1852,15 +1852,18 @@ def ask_person(args):
 # ------------------------------------------------------------------------------------------------
 #
 # A lane is a worktree of this box's repository where a subagent does one tracker item's work, on a
-# branch of its own, with its build output inside it (SKEIN-1374). skein records each one in
+# branch of its own (SKEIN-1374). skein records each one in
 # `~/.local/state/skein/lanes/<name>.json` (`lanes_dir`), carrying `"schema": 1`, and this is the
 # one implementation of making, listing and removing them: the `skein_lane` tool and `skein-mcp lane create|drop|list` on
 # the command line both call it. skein never merges a lane and drives no merge.
 #
 # Every lane's worktree is `<lane root>/<name>`. The lane root is `/var/tmp/skein-lanes`, because
 # `/var/tmp` is private to each box (the launcher's `vartmp` bind), so no other box sees it;
-# `SKEIN_LANE_ROOT` moves it, for tests. Build output goes to `<worktree>/target`, so it goes when
-# the lane goes (docs/decisions/build-output-stays-in-the-worktree.md). `drop` removes
+# `SKEIN_LANE_ROOT` moves it, for tests. Every lane builds into ONE folder, the `.target` of the
+# checkout the lane was made from — the coordinator's — as the owner's 2026-12-10 amendment to
+# docs/decisions/build-output-stays-in-the-worktree.md has it: a folder per lane held six copies of
+# the same dependencies and stopped lanes for disk. It is derived from that checkout's top level,
+# never spelled, and it is the coordinator's to prune: `drop` never touches it. `drop` removes
 # `<lane root>/<name>` and nothing else: a record naming any other worktree is refused, and the
 # removal is `remove_listed`'s, never through a link and never off the lane root's filesystem.
 #
@@ -1921,14 +1924,15 @@ def write_lane(d, rec):
 
 
 def lane_brief(rec, rules_text):
-    """The lane's brief: where it works and where its build output goes, then the rules file."""
+    """The lane's brief: where it works and the shared folder it builds into, then the rules file."""
     head = [
         "# Lane %s" % rec["name"],
         "",
         "Tracker item: %s." % rec["item"],
         "Work only in %s, on branch %s, made from %s (%s)."
         % (rec["worktree"], rec["branch"], rec["base"], rec["base_sha"]),
-        "Build output stays inside the worktree:",
+        "Build into the coordinator checkout's shared build folder, which every lane shares, and",
+        "never make one in this worktree or clean that one:",
         "",
         "    export CARGO_TARGET_DIR=%s" % rec["target"],
         "",
@@ -2013,6 +2017,10 @@ def lane_create(args):
     if rc:
         return reply({"error": "not-a-repository", "repo": repo},
                      "skein: made no lane. %s is not in a git repository." % repo)
+    rc, checkout, _ = git(["rev-parse", "--show-toplevel"], cwd=repo)
+    if rc or not checkout:
+        return reply({"error": "not-a-repository", "repo": repo},
+                     "skein: made no lane. %s is not in a git checkout with a working tree." % repo)
     rc, base_sha, _ = git(["rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}"], cwd=repo)
     if rc:
         return reply({"error": "bad-base", "base": base},
@@ -2035,7 +2043,7 @@ def lane_create(args):
         "branch": branch,
         "base": base,
         "base_sha": base_sha,
-        "target": os.path.join(worktree, "target"),
+        "target": os.path.join(checkout, ".target"),
         "rules": rules,
         "brief": os.path.join(d, name + ".brief.md"),
         "git_dir": git_dir,
@@ -2090,8 +2098,9 @@ def lane_drop(args):
     if os.path.lexists(worktree):
         if not os.path.islink(worktree):
             rc, out, _ = git(["status", "--porcelain", "--untracked-files=normal"], cwd=worktree)
-            # Build output is the lane's own and goes with it; anything else is somebody's work.
-            changed = [ln for ln in out.splitlines() if ln.strip() and ln != "?? target/"]
+            # A lane has no build output of its own to excuse (it builds into the shared folder), so
+            # anything not committed is somebody's work.
+            changed = [ln for ln in out.splitlines() if ln.strip()]
             if rc == 0 and changed:
                 return reply({"error": "uncommitted", "name": name, "changes": len(changed)},
                              "skein: removed nothing. Lane %s has changes not committed: commit or "
@@ -2281,10 +2290,11 @@ TOOLS = [
     {
         "name": "skein_lane",
         "description": "This box's lanes: worktrees where a subagent does one tracker item's work on "
-        "a branch of its own, with its build output inside the worktree. create makes the worktree "
-        "under /var/tmp/skein-lanes, its branch from base, and a brief from the rules file to hand "
-        "the subagent; list shows every lane and its phase; drop removes a lane's worktree and "
-        "build output and keeps its branch. skein never merges a lane.",
+        "a branch of its own, building into the shared .target of the checkout it was made from. "
+        "create makes the worktree under /var/tmp/skein-lanes, its branch from base, and a brief "
+        "from the rules file to hand the subagent; list shows every lane and its phase; drop "
+        "removes a lane's worktree and keeps its branch and the shared build folder. skein never "
+        "merges a lane.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -17,6 +17,13 @@ use super::*;
 pub(crate) static REPOS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<Repo>)>> =
     std::sync::Mutex::new(None);
 
+/// The refusal of a repo id this machine holds no repo by, and where the ids it does hold are
+/// listed. Every lookup of a repo by id says this one sentence, so none of them stops at the
+/// failure (SKEIN-752).
+pub fn no_such_repo(id: &str) -> String {
+    format!("no repo with id {id:?}: `skein repos` lists the ones this machine holds")
+}
+
 /// Every repo skein manages (empty if none added yet / file absent or malformed). Micro-cached —
 /// see REPOS_CACHE.
 pub fn load_repos() -> Vec<Repo> {
@@ -234,7 +241,7 @@ pub fn follow_rename(id: &str, was: &str, now: &str) -> Result<(), String> {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+            .ok_or_else(|| no_such_repo(id))?;
         if repo.source.contains(was) {
             repo.source = repo.source.replace(was, now);
         }
@@ -252,7 +259,7 @@ pub fn follow_rename(id: &str, was: &str, now: &str) -> Result<(), String> {
 /// just rewritten, so this reads it back rather than being told the name twice.
 fn repoint_mirror(id: &str) -> Result<(), String> {
     let Some(repo) = load_repos().into_iter().find(|r| r.id == id) else {
-        return Err(format!("no repo with id {id:?}"));
+        return Err(no_such_repo(id));
     };
     let mirror = mirror_path(id);
     // A master copy has no origin to point anywhere (`Repo::machine_only`).
@@ -308,7 +315,7 @@ pub fn set_repo_settings(
         let before = load_repos()
             .into_iter()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?
+            .ok_or_else(|| no_such_repo(id))?
             .sync_connection;
         if before.trim() != conn {
             retired = crate::tracking::retire_tokens_for_repo_change(id, conn)?;
@@ -318,7 +325,7 @@ pub fn set_repo_settings(
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+            .ok_or_else(|| no_such_repo(id))?;
         if let Some(v) = plane_project {
             repo.plane_project = v.trim().to_string();
         }
@@ -351,7 +358,7 @@ pub fn set_base_branch(id: &str, branch: &str) -> Result<Repo, String> {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+            .ok_or_else(|| no_such_repo(id))?;
         repo.base_branch = branch.to_string();
         Ok(repo.clone())
     })
@@ -386,7 +393,7 @@ pub fn remove_repo(id: &str) -> Result<Repo, String> {
         let pos = repos
             .iter()
             .position(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+            .ok_or_else(|| no_such_repo(id))?;
         let removed = repos.remove(pos);
         let still: Vec<String> = repos.iter().filter_map(crate::gitgate::repo_slug).collect();
         Ok((removed, still))
@@ -507,7 +514,7 @@ pub fn remove_repo_and_boxes(
     mut destroy: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<RemovedRepo, RemoveRefused> {
     if !load_repos().iter().any(|r| r.id == id) {
-        return Err(RemoveRefused::NotFound(format!("no repo with id {id:?}")));
+        return Err(RemoveRefused::NotFound(no_such_repo(id)));
     }
     if let Some(why) = removal_refused(id, boxes, typed, how) {
         return Err(RemoveRefused::Unconfirmed(why));
@@ -610,17 +617,19 @@ pub fn archive_for_move(
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+            .ok_or_else(|| no_such_repo(id))?;
         match &repo.moving {
             Some(was) if was.arrived => {
                 return Err(format!(
-                    "{id} was already moved to {}, so it is not moved again from here.",
+                    "{id} was already moved to {}, so it is not moved again from here: move it \
+                     from there, or run `skein bring-back {id}` to run it here again first.",
                     move_to_text(&was.to)
                 ))
             }
             Some(was) if was.to != to => {
                 return Err(format!(
-                    "{id} is already moving to {}. Unarchive it to call that move off first.",
+                    "{id} is already moving to {}. `skein unarchive {id}` calls that move off; \
+                     then move it again.",
                     move_to_text(&was.to)
                 ))
             }
@@ -698,7 +707,7 @@ pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
         let repo = repos
             .iter_mut()
             .find(|r| r.id == id)
-            .ok_or_else(|| format!("no repo with id {id:?}"))?;
+            .ok_or_else(|| no_such_repo(id))?;
         if !on {
             if let Some(why) = unarchive_refused(repo) {
                 return Err(why);
@@ -966,7 +975,11 @@ mod tests {
         .unwrap();
         let moved = archive_for_move("acme", to, &[], &[], |_| Ok(()))
             .expect_err("a moved repo was moved again");
-        assert!(moved.contains("already moved to mac-studio"), "{moved}");
+        assert!(
+            moved.contains("already moved to mac-studio")
+                && moved.contains("`skein bring-back acme`"),
+            "{moved}"
+        );
         assert!(
             set_archived("acme", false).is_err(),
             "a moved repo was unarchived"
