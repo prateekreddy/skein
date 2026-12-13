@@ -7,8 +7,10 @@
 //!     branch is merged into the default branch's remote head or into the box's own checkout of
 //!     the default branch, whose pull request is merged or closed, or whose upstream git marks
 //!     gone; build output under a checkout's `.worktrees/<name>`
-//!     when that worktree is no longer there; the scratchpads of ended sessions; and a download
-//!     cache the box no longer uses because its repo's tools area holds that cache now.
+//!     when that worktree is no longer there; the scratchpads of ended sessions; a download
+//!     cache the box no longer uses because its repo's tools area holds that cache now; and a
+//!     build folder's old copies of the workspace's own crates (`OLD_BUILD_COPIES_KIND`), since
+//!     one version of each build is kept (owner, 2026-12-10, SKEIN-749).
 //!   * **warm**: everything else. It speeds up the next run, so it is kept until the disk is short.
 //!
 //! **Never merged by age.** A squash merge leaves no ancestry, so a branch that is not an ancestor
@@ -446,6 +448,10 @@ pub fn classify(
         let p = Path::new(path);
         let class = match *kind {
             "scratchpad" => Classed::dead("its session has ended"),
+            // One version of each build is kept (owner, 2026-12-10): a copy of a workspace crate
+            // more than a build older than its newest is a build nothing will link again. While a
+            // build runs in its folder the item is live, and nothing live is offered.
+            super::OLD_BUILD_COPIES_KIND => Classed::dead("older builds of the same crates"),
             "download cache"
                 if moved
                     && MOVED_TO_REPO_TOOLS
@@ -1163,6 +1169,25 @@ mod tests {
         assert_eq!(moved[&browsers].class, WARM);
         let own = b.classify(&items, false, &mut GhCache::default(), 0);
         assert_eq!(own[&registry].class, WARM);
+    }
+
+    /// **A build folder's old copies are dead, and say why** (SKEIN-749; owner, 2026-12-10: one
+    /// version of each build is kept).
+    ///
+    /// What would make it fail: no arm for `OLD_BUILD_COPIES_KIND` in [`classify`] (warm, as every
+    /// kind it does not name). Watched: with that arm removed, this failed reading warm.
+    #[test]
+    fn a_build_folders_old_copies_are_dead() {
+        let b = Box_::new();
+        let debug = b.tree.join("target/debug").display().to_string();
+        let got = b.classify(
+            &[(&debug, super::super::OLD_BUILD_COPIES_KIND)],
+            false,
+            &mut GhCache::default(),
+            0,
+        );
+        assert_eq!(got[&debug].class, DEAD);
+        assert_eq!(got[&debug].because, "older builds of the same crates");
     }
 
     /// **The output of a worktree removed around it is dead**: `.worktrees/<n>/target` with no
