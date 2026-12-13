@@ -1,4 +1,4 @@
-//! A whole-skein move, rehearsed with the real `skein` binary and a fake `sbx`, and killed.
+//! A whole-skein move, rehearsed with the real `skein` binary, and killed.
 //!
 //! There is no move command yet, so this runs the sequence the existing verbs make: `migrate plan`,
 //! `send`, `seal`, `unseal`, `receive`, then `fleet-owner claim` on the new fleet, and the old fleet
@@ -130,8 +130,8 @@ mod linux {
         (owned, pointers)
     }
 
-    /// Run `argv` under trace. Counting starts when the process has become `skein`, so the fake
-    /// `sbx` in front of it is not a kill point.
+    /// Run `argv` under trace. Counting starts when the process has become `skein`, so nothing the
+    /// tracer's own child does before that exec is a kill point.
     fn trace(
         argv: &[String],
         env: &[String],
@@ -425,29 +425,11 @@ mod linux {
         let _ = fs::remove_dir_all(dir);
     }
 
-    /// A stand-in for `sbx`: each sandbox is a fleet root on the one volume, and a stopped sandbox
-    /// runs nothing.
-    const FAKE_SBX: &str = r#"#!/bin/sh
-printf '%s\n' "$*" >> "$SBX_STATE/log"
-verb=$1; shift
-case "$verb" in
-  stop) : > "$SBX_STATE/$1.stopped"; exit 0 ;;
-  start) rm -f "$SBX_STATE/$1.stopped"; exit 0 ;;
-  exec)
-    name=$1; shift
-    if [ -e "$SBX_STATE/$name.stopped" ]; then
-      echo "fake sbx: $name is stopped" >&2
-      exit 125
-    fi
-    IFS= read -r root < "$SBX_STATE/$name.root" || exit 125
-    volume=$SBX_VOLUME
-    if [ -e "$SBX_STATE/$name.volume" ]; then
-      IFS= read -r volume < "$SBX_STATE/$name.volume" || exit 125
-    fi
-    SKEIN_FLEET_ROOT=$root SKEIN_HOME=$volume exec "$@" ;;
-  *) echo "fake sbx: unsupported verb $verb" >&2; exit 2 ;;
-esac
-"#;
+    /// Where each sandbox's skein stands: `<name>.root` holds its fleet root, and `<name>.volume`,
+    /// when present, a volume other than the shared one. A sandbox here is only those two paths —
+    /// skein runs inside the sandbox, so "run it in sandbox X" is "run it with X's
+    /// `$SKEIN_FLEET_ROOT` and `$SKEIN_HOME`", and nothing is put on `$PATH` to do it.
+    const SANDBOXES: &str = "sandboxes";
 
     struct Rig {
         scratch: Scratch,
@@ -501,7 +483,7 @@ esac
             old: base.join("old-fleet"),
             new: base.join("arrived/fleet"),
             bin: base.join("bin"),
-            state: base.join("sbx-state"),
+            state: base.join(SANDBOXES),
             phrase: base.join("keys/phrase"),
             scratch,
         };
@@ -516,7 +498,6 @@ esac
             fs::create_dir_all(dir).unwrap();
         }
         write(&rig.phrase, &format!("{PASSPHRASE}\n"));
-        executable(&rig.bin.join("sbx"), FAKE_SBX);
         executable(
             &rig.bin.join("docker"),
             &format!(
@@ -622,20 +603,22 @@ esac
             }
         }
 
-        /// `sbx exec <sandbox> skein ...`, in an environment holding nothing of the caller's, so a
-        /// `SKEIN_BOX` set around the suite cannot change what is tested.
-        fn command(&self, program: &str, args: &[&str]) -> Command {
-            let mut command = Command::new(program);
-            command
-                .args(args)
-                .current_dir(&self.base)
-                .env_clear()
-                .envs(self.environment());
-            command
-        }
-
-        fn environment(&self) -> Vec<(String, String)> {
+        /// What `sandbox`'s skein runs with: the shared environment and that sandbox's two roots.
+        ///
+        /// Nothing of the caller's, so a `SKEIN_BOX` set around the suite cannot change what is
+        /// tested. A sandbox with no `.root` is a rig mistake, not a skein failure, so it panics.
+        fn environment(&self, sandbox: &str) -> Vec<(String, String)> {
+            let line = |path: PathBuf| {
+                fs::read_to_string(&path)
+                    .map(|text| text.lines().next().unwrap_or_default().to_string())
+            };
+            let root = line(self.state.join(format!("{sandbox}.root")))
+                .unwrap_or_else(|e| panic!("the rig has no sandbox {sandbox}: {e}"));
+            let volume = line(self.state.join(format!("{sandbox}.volume")))
+                .unwrap_or_else(|_| self.volume.display().to_string());
             vec![
+                ("SKEIN_FLEET_ROOT".to_string(), root),
+                ("SKEIN_HOME".to_string(), volume),
                 (
                     "PATH".to_string(),
                     format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()),
@@ -644,8 +627,6 @@ esac
                     "HOME".to_string(),
                     self.base.join("user-home").display().to_string(),
                 ),
-                ("SBX_STATE".to_string(), self.state.display().to_string()),
-                ("SBX_VOLUME".to_string(), self.volume.display().to_string()),
                 // The disk send's 10 GB floor and receive's room are weighed against, pinned
                 // rather than this machine's (SKEIN-1632). The marker with it, because the pin is
                 // honoured only by a skein that knows it is under test, and this environment
@@ -655,16 +636,15 @@ esac
             ]
         }
 
-        fn sbx(&self, args: &[&str]) -> Output {
-            self.command(self.bin.join("sbx").to_str().unwrap(), args)
+        /// `skein ...` as `sandbox`'s skein runs it.
+        fn skein(&self, sandbox: &str, args: &[&str]) -> Output {
+            Command::new(env!("CARGO_BIN_EXE_skein"))
+                .args(args)
+                .current_dir(&self.base)
+                .env_clear()
+                .envs(self.environment(sandbox))
                 .output()
                 .unwrap()
-        }
-
-        fn skein(&self, sandbox: &str, args: &[&str]) -> Output {
-            let mut full = vec!["exec", sandbox, env!("CARGO_BIN_EXE_skein")];
-            full.extend_from_slice(args);
-            self.sbx(&full)
         }
 
         /// [`Rig::attempt`], which must have died at the change named.
@@ -684,16 +664,10 @@ esac
 
         /// The same crossing, under the tracer, killed at the `kill_at`th change if it gets there.
         fn attempt(&self, sandbox: &str, args: &[&str], kill_at: Option<u64>) -> Traced {
-            let sbx = self.bin.join("sbx").display().to_string();
-            let mut argv = vec![
-                sbx,
-                "exec".to_string(),
-                sandbox.to_string(),
-                env!("CARGO_BIN_EXE_skein").to_string(),
-            ];
+            let mut argv = vec![env!("CARGO_BIN_EXE_skein").to_string()];
             argv.extend(args.iter().map(|a| a.to_string()));
             let env: Vec<String> = self
-                .environment()
+                .environment(sandbox)
                 .into_iter()
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect();
@@ -1355,7 +1329,7 @@ esac
     }
 
     /// Fails if the old fleet cannot take the volume back, its work moved, the new fleet still
-    /// passes afterwards, or a stopped-then-restarted old sandbox runs before it has claimed.
+    /// passes afterwards, or the old sandbox, asked again, runs before it has claimed.
     #[test]
     fn a_rollback_gives_the_old_fleet_its_work_and_refuses_the_new_one() {
         let Some(rig) = rig("rollback") else { return };
@@ -1368,11 +1342,10 @@ esac
         let activated = rig.owner();
         assert_eq!(activated.fleet_id, new_id);
 
-        assert!(rig.sbx(&["stop", OLD]).status.success());
-        let stopped = rig.skein(OLD, &["fleet-owner", "check"]);
-        assert_eq!(stopped.status.code(), Some(125), "{}", said(&stopped));
-        assert!(rig.sbx(&["start", OLD]).status.success());
-        assert_eq!(rig.one_fleet("old sandbox restarted"), NEW);
+        // The old sandbox, asked again after the claim, is still the one refused. This used to stop
+        // and start a fake `sbx`'s idea of it first, which asserted only the fake's own exit code:
+        // a sandbox restart is not something skein sees, and what it starts with is this check.
+        assert_eq!(rig.one_fleet("old sandbox asked again"), NEW);
 
         // Work done on the new fleet stays on the new fleet's disk, and is no part of the source.
         write(

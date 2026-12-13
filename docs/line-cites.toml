@@ -1009,7 +1009,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "use crate::fleet::testkit::*;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:1411"]
+["src/fleet/create.rs:1412"]
 line = "assert!(!under(\"/Users/y/dev/skein-shared/.claude\", &workspace));"
 cited_by = ["docs/residue.toml"]
 
@@ -2115,7 +2115,7 @@ cited_by = ["docs/env-lock.toml"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/resize_rules.rs:279"]
+["tests/resize_rules.rs:241"]
 line = "!body.contains(\"resize_fleet(\"),"
 cited_by = ["docs/recovery-survey.md"]
 
