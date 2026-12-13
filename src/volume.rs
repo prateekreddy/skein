@@ -414,6 +414,18 @@ pub fn move_to(target: &str) -> crate::operation::Operation {
         // `None` says the same thing from the other side, so a later change to the class cannot
         // quietly hand this to a doer that was never written.
         doer: None,
+        // No act stands behind this one, so its two parts are said here (SKEIN-452). Both follow
+        // from the recipe: there is nothing to run, so declining changes nothing.
+        why: format!(
+            "the volume is bound into {sandbox} when that sandbox is created, and skein runs \
+             inside it, so a move means replacing {sandbox} from the host — which nothing can \
+             yet do without losing every box's checkout"
+        ),
+        if_declined: format!(
+            "the volume stays at {} and the fleet keeps running as it is; nothing is lost by \
+             leaving it there",
+            source.display()
+        ),
     }
 }
 

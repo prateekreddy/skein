@@ -56,25 +56,16 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
         return skip("this machine cannot make a bwrap namespace, or lacks tmux/python3");
     }
     let root = scratch_named("visiting");
-    write_fake_sbx(&root.join("bin"));
     let mut pins = env_pins();
     pins.set("SKEIN_WARDEN", "127.0.0.1:1");
-    pins.set(
-        "PATH",
-        format!(
-            "{}:{}",
-            root.join("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        ),
-    )
-    .set("SKEIN_HOME", root.join("skein"))
-    .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-    .set("SKEIN_RUNTIME_PACKAGES", "")
-    // What the sandbox hands every other box, each of which a visiting box must not inherit.
-    .set("ANTHROPIC_API_KEY", "skein-test-proxy-placeholder")
-    .set("MCP_GATEWAY_URL", "http://127.0.0.1:1/skein-test-gateway")
-    .set("SSH_AUTH_SOCK_GATEWAY", "/nonexistent/skein-test-agent")
-    .set("GH_TOKEN", "skein-test-gh");
+    pins.set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_RUNTIME_PACKAGES", "")
+        // What the sandbox hands every other box, each of which a visiting box must not inherit.
+        .set("ANTHROPIC_API_KEY", "skein-test-proxy-placeholder")
+        .set("MCP_GATEWAY_URL", "http://127.0.0.1:1/skein-test-gateway")
+        .set("SSH_AUTH_SOCK_GATEWAY", "/nonexistent/skein-test-agent")
+        .set("GH_TOKEN", "skein-test-gh");
     let sandbox_home = root.join("sandbox-home");
     fs::create_dir_all(sandbox_home.join(".claude")).unwrap();
     fs::write(

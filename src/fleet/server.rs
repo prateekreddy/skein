@@ -770,6 +770,10 @@ fn cockpit_port_operation(
         // `publish_cockpit_port`'s doc: a publish is a repair, asked of the warden once per server
         // start rather than through this operation (SKEIN-1140).
         doer: None,
+        // The act's own words, so the operation and the warden's prompt for the same mapping
+        // cannot give a person two reasons (SKEIN-452).
+        why: act.why(),
+        if_declined: act.if_declined(),
     }
 }
 
@@ -1301,6 +1305,8 @@ mod tests {
              and the first judgement below becomes a coin toss about what else is running"
         );
 
+        // Kept (SKEIN-575): `existing_forwards` still spawns `sbx ports` from skein itself, not
+        // through the warden, so this watches a real spawn and not a deleted hop.
         // A working `sbx` first on the PATH that records every call it is given. Nothing below
         // asks it anything — the readings are handed in — so the transcript is how "skein ran the
         // command instead of printing it" is caught: an empty log with a runnable `sbx` beside it

@@ -1,12 +1,13 @@
-//! The move (delivery §3 4c), end to end against a fake `sbx`: skein-server is installed into the
-//! fleet sandbox over stdin, started behind a socket that was opened first, and published — with
-//! the host path untouched, one unset variable away.
+//! The cockpit inside the fleet sandbox (delivery §3 4c), on this machine: skein-server started
+//! behind a socket that was opened first, reloaded across it, stopped without letting it go, and
+//! installed by the real `bootstrap.sh`.
 //!
-//! Same shape as `tests/fleet_launch/` and for the same reason: no `sbx` exists here, but a
-//! sandbox is a Linux machine with `tmux` and `python3` — and so is this one — so `sbx exec` can
-//! mean "run it here" and everything except sbx's own behaviour is genuinely exercised: a real
-//! byte-for-byte install through the stdin pipe, a real doorway process holding a real listening
-//! socket, a real fork-and-exec handover checked from the inheriting side.
+//! Same shape as `tests/fleet_launch/` and for the same reason: skein runs inside the sandbox, a
+//! sandbox is a Linux machine with `tmux` and `python3`, and so is this one. Nothing here runs `sbx`
+//! — a fleet-scope command is the `nsenter` alone, and installing the cockpit is `bootstrap.sh`'s
+//! job since `skein fleet-serve` was deleted (7b390149) — so everything is genuinely exercised: a
+//! real doorway process holding a real listening socket, a real fork-and-exec handover checked from
+//! the inheriting side, and `bootstrap.sh` fed on stdin the way `sbx exec -i` feeds it.
 //!
 //! What no test here can claim, said plainly: the sandbox lifecycle itself. `sbx create` with the
 //! volume mounted, the published mapping reaching the sandbox's address, and a real skein-server
@@ -15,21 +16,21 @@
 //! Four more that need a live fleet, added with SKEIN-105 (the door at create, and the doorway
 //! surviving its own restart). Each is a line to run on a real one, not a claim made here:
 //!
-//!   1. **Create, then look before serving.** Destroy the fleet through the warden, start a box,
-//!      and inside the sandbox check `ss -ltnp | grep :7878` names `python3 …/server-doorway.py` —
-//!      the door is held on a fleet nobody has run `skein fleet-serve` against yet.
+//!   1. **Look at who holds the port.** Create the fleet through the warden, start a box, and
+//!      inside the sandbox check `ss -ltnp | grep :7878` names `python3 …/server-doorway.py` — the
+//!      doorway holds the cockpit's port, and no box does.
 //!   2. **Upgrade with the door open.** With the cockpit serving and a browser tab on it, run
-//!      `skein fleet-serve` again; note the doorway's pid before and after
+//!      `bootstrap.sh` again; note the doorway's pid before and after
 //!      (`pgrep -f server-doorway.py`) and `readlink /proc/<pid>/fd/3` — both unchanged, and the
 //!      tab reconnects without the URL changing.
 //!   3. **The port survives a killed doorway.** `kill -9` the doorway inside the sandbox and,
 //!      from the host, connect to the published port in a loop: it should refuse for well under a
 //!      second. `PR_SET_PDEATHSIG` is a Linux syscall the sandbox image has to honour, and the
 //!      symptom if it does not is an orphaned `skein-server` still on :7878 that nothing replaces.
-//!   4. **The squat refusal on a real image.** Bind :7878 inside the sandbox from a box, then run
-//!      `skein fleet-serve` from the host: it must refuse naming §9.4 and publish nothing —
-//!      `sbx ports <fleet>` unchanged, because skein never calls `--unpublish` (the argument is
-//!      carried once, at `fleet::stop_serving`).
+//!   4. **The squat refusal on a real image.** Bind :7878 inside the sandbox from a box, then ask
+//!      for the line that publishes the cockpit's port (`fleet::cockpit_port_advice`, which a
+//!      create ends with): it must refuse naming §9.4 and offer no line — `sbx ports <fleet>` unchanged, because skein never calls `--unpublish` (the argument
+//!      is carried once, at `fleet::stop_serving`).
 
 mod common;
 
@@ -45,35 +46,6 @@ use std::process::Command;
 use std::time::Duration;
 
 const FLEET: &str = "test-fleet";
-
-/// A stand-in for `sbx` that runs the guest command locally and RECORDS every invocation, so the
-/// start sequence can be asserted as an ordering rather than trusted as a comment.
-fn write_fake_sbx(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::create_dir_all(dir).unwrap();
-    let p = dir.join("sbx");
-    fs::write(
-        &p,
-        r#"#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$SBX_LOG"
-verb="$1"; shift
-case "$verb" in
-  create) exit 0 ;;
-  rm) exit 0 ;;
-  # `ports <sandbox>` lists nothing (a fresh fleet has no mappings); a `--publish` succeeds and is
-  # already on the log line above, which is how the test sees it happened and in what order.
-  ports) exit 0 ;;
-  exec)
-    while [ $# -gt 0 ]; do case "$1" in -*) shift ;; *) break ;; esac; done
-    shift          # the sandbox name
-    exec "$@" ;;
-  *) echo "fake sbx: unsupported verb $verb" >&2; exit 2 ;;
-esac
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-}
 
 /// **What skein ran at fleet scope, recorded — through the execution seam, not a fake on `$PATH`.**
 ///
@@ -413,24 +385,16 @@ impl Drop for Staged {
     }
 }
 
-/// Stage a fake fleet: a recording `sbx` on PATH, a scratch volume, and a free cockpit port.
+/// Stage a fleet on this machine: an empty transcript for [`record_fleet_scope`], a scratch
+/// volume, and a free cockpit port.
+///
+/// No `sbx` is put on `$PATH`. It used to be a recording fake here, and nothing in this file's
+/// paths runs `sbx` any more: a fleet-scope command is the `nsenter` alone (9545e959), the
+/// listing is `$SKEIN_LS_CMD` (d7b2d9f8), and the cockpit's port is a line a person runs
+/// (7b390149) — so what it recorded was nothing.
 fn stage(root: &Path) -> (u16, EnvPins) {
-    write_fake_sbx(&root.join("bin"));
-    fs::write(root.join("sbx.log"), "").unwrap();
+    fs::write(root.join("fleet-scope.log"), "").unwrap();
     let mut pins = env_pins();
-    pins.set("SBX_LOG", root.join("sbx.log"));
-    // **`$PATH` is prepended to, which is why it has to be RESTORED and not removed.** `unstage`
-    // never touched it, so before this every test in the binary added another fake-`sbx` directory
-    // to the front of the same `$PATH` and left it there — nine of them by the end of a run, all
-    // naming scratch directories that had been deleted.
-    pins.set(
-        "PATH",
-        format!(
-            "{}:{}",
-            root.join("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        ),
-    );
     let home = root.join("skein");
     fs::create_dir_all(&home).unwrap();
     pins.set("SKEIN_HOME", &home);
@@ -460,7 +424,6 @@ fn unstage() {
     for var in [
         "SKEIN_SERVER_BINARY",
         "SKEIN_SERVER_PORT",
-        "SBX_LOG",
         "SKEIN_LS_CMD",
         "SKEIN_RUNTIME_PACKAGES",
     ] {
@@ -482,7 +445,7 @@ fn observer(tag: &str, out: &Path) -> String {
 }
 
 /// The door is open with nothing behind it — which is what makes opening it at fleet **create**
-/// possible at all, since the binary does not arrive until somebody runs `skein fleet-serve`.
+/// possible at all, since the binary does not arrive until `bootstrap.sh` has built it.
 #[test]
 fn the_door_opens_before_there_is_a_server_to_put_behind_it() {
     let _env = env_lock();
@@ -576,7 +539,7 @@ fn a_door_that_lost_its_stamp_is_re_stamped_without_closing() {
 /// makes a box in this sandbox possible at all, so that ordering is the whole item: there is no
 /// interval in which a box and a free cockpit port coexist.
 ///
-/// Driven with an `sbx` that records and does nothing, because what is under test is an order of
+/// Driven with a crossing that records and runs nothing, because what is under test is an order of
 /// operations and not their effects — `ensure_fleet` otherwise runs apt and writes `/etc/docker`.
 #[test]
 fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
@@ -585,7 +548,7 @@ fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
     let (port, pins) = stage(&root);
     let mut teardown = Staged(pins, skein::place::seam::real_crossings());
     // Recording only: every fleet-scope command is logged and nothing is run.
-    let _recorder = record_fleet_scope(root.join("sbx.log"), false);
+    let _recorder = record_fleet_scope(root.join("fleet-scope.log"), false);
     // The fleet already exists, so nothing is created and the warden is never asked. Pinned through
     // the staging rather than beside it, so `unstage` still removes this name with `stop_server`
     // behind it before the prior value comes back.
@@ -597,7 +560,7 @@ fn the_door_is_open_before_the_launcher_that_makes_boxes_possible() {
 
     let _ = ensure_fleet(FLEET);
 
-    let seq = fs::read_to_string(root.join("sbx.log")).unwrap();
+    let seq = fs::read_to_string(root.join("fleet-scope.log")).unwrap();
     let door = seq
         .lines()
         .position(|l| l.contains("server-doorway.py"))
@@ -722,14 +685,16 @@ fn an_upgrade_reloads_the_running_doorway_rather_than_restarting_it() {
     let socket = door_socket(pid);
 
     // Logged AND run: this test's doorway is a real process and the reload has to reach it.
-    let _recorder = record_fleet_scope(root.join("sbx.log"), true);
-    let before = fs::read_to_string(root.join("sbx.log")).unwrap().len();
+    let _recorder = record_fleet_scope(root.join("fleet-scope.log"), true);
+    let before = fs::read_to_string(root.join("fleet-scope.log"))
+        .unwrap()
+        .len();
     write_server(&observer("upgraded", &ran));
     assert!(
         reload_server(FLEET),
         "there was no doorway to reload, so an upgrade would have to start one from nothing"
     );
-    let log = fs::read_to_string(root.join("sbx.log")).unwrap();
+    let log = fs::read_to_string(root.join("fleet-scope.log")).unwrap();
     let serve = &log[before..];
     assert!(
         serve.contains("-USR1"),
@@ -979,7 +944,6 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
     for var in [
         "SKEIN_SERVER_BINARY",
         "SKEIN_SERVER_PORT",
-        "SBX_LOG",
         "SKEIN_LS_CMD",
         "SKEIN_RUNTIME_PACKAGES",
     ] {
@@ -987,7 +951,7 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
     }
 }
 
-/// `skein fleet-serve --stop`: the server goes and **the door stays open**.
+/// `skein cockpit-stop` (`fleet::stop_serving`): the server goes and **the door stays open**.
 ///
 /// The door is the whole assertion. Ending the tmux session would be the obvious stop and it is the
 /// wrong one: skein never withdraws the host mapping (`fleet::stop_serving` carries the argument),
@@ -1111,13 +1075,10 @@ fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
         None,
         "a squatter's port was recorded as a doorway skein had stamped"
     );
-    // And skein ran no `sbx` at all — the mapping is a person's act now, and one made to a
-    // squatter outlives the mistake, since skein withdraws nothing.
-    let seq = fs::read_to_string(root.join("sbx.log")).unwrap();
-    assert!(
-        !seq.contains("--publish"),
-        "a permanent host mapping was made to whatever holds :{port}:\n{seq}"
-    );
+    // The mapping is a person's act now, and the refusal above is the whole of what stops one being
+    // made to a squatter: no line to run means nothing for anyone to paste. This used to also read
+    // a fake `sbx`'s log for a `--publish`, but nothing here can run one — `cockpit_port_advice`
+    // returns before it reaches `publish_cockpit_port`, whose only spawn is a read-only `sbx ports`.
 
     drop(squatter);
 }

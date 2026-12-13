@@ -384,7 +384,10 @@ await check("a list that names boxes and leaves one out closes its tab, moves of
   const saved = await savedTabs();
   if (saved.includes("beta-docs") || !saved.length) throw new Error(`the saved tabs are ${JSON.stringify(saved)}`);
 });
-await page.unroute("**/api/boxes");
+// `ignoreErrors`: the page polls the list on its own, so a poll can be inside the handler above,
+// waiting on `r.fetch()`, when the route goes. Playwright then continues that request itself, and
+// the handler's `fulfill` would throw "Route is already handled" into nothing that catches it.
+await page.unroute("**/api/boxes", { behavior: "ignoreErrors" });
 if (process.env.SKEIN_NEXT_SHOT) {
   await page.locator('#railbody .rbox[data-box="alpha-main"]').click();
   await page.waitForTimeout(600);

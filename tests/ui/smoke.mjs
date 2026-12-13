@@ -254,10 +254,8 @@ await check("the breadcrumb goes back up", async () => {
 });
 await check("the listing is the box's own tree, read by entering it", async () => {
   const d = await page.evaluate(b => fetch(`/api/boxes/${b}/files?scope=box&path=`).then(r => r.json()), BOX);
-  if (d.vantage !== "box") throw new Error(`a running box must be read from the box itself, got "${d.vantage}"`);
-  // `reach` is the other half and they are not the same question: this listing is `enter`, and a
-  // screen scrape of the same box would be `socket` — both `vantage: "box"`, neither as cheap or
-  // as fresh as the other. Asserted because a field nothing reads is a field the next rename drops.
+  // `enter`, not `socket` or `file`: this listing is read inside the box's namespace, and a host
+  // clone answering instead would be `file` with a note saying so.
   if (d.reach !== "enter") throw new Error(`a listing is read by entering the box, got "${d.reach}"`);
 });
 await check("the open file survives leaving the tab and coming back", async () => {

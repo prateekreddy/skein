@@ -43,7 +43,6 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         );
     }
     let root = scratch_named("start");
-    write_fake_sbx(&root.join("bin"));
     let remote = write_remote(&root);
     let name = "demo-smoke";
 
@@ -55,20 +54,12 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
     // into the host audit log, and `warden_client` refuses a test process that has not said
     // which warden to ask rather than letting it reach the owner's (SKEIN-762).
     pins.set("SKEIN_WARDEN", "127.0.0.1:1");
-    pins.set(
-        "PATH",
-        format!(
-            "{}:{}",
-            root.join("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        ),
-    )
-    .set("SKEIN_HOME", root.join("skein"))
-    .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-    // No runtime installs: this harness's `sbx exec` runs on THIS machine, so the substrate step
-    // would npm-install an agent runtime onto the developer's box. It did exactly that once.
-    .set("SKEIN_RUNTIME_PACKAGES", "");
-    // Stand in for the SANDBOX's home. Without this the fake `sbx` reports this machine's real
+    pins.set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        // No runtime installs: a crossing in this harness runs on THIS machine, so the substrate step
+        // would npm-install an agent runtime onto the developer's box. It did exactly that once.
+        .set("SKEIN_RUNTIME_PACKAGES", "");
+    // Stand in for the SANDBOX's home. Without this the crossing carries this machine's real
     // $HOME, and the launcher would seed a box from — and reconcile credentials back into — the
     // developer's own ~/.claude. A test must not be able to touch that; the first run of this test
     // read a real credential file, which is exactly how it was caught.
@@ -706,19 +697,10 @@ fn a_server_restart_repairs_a_fleet_that_predates_it() {
     // pin at their own scratch tree.
     let _real = skein::place::seam::real_crossings();
     let root = scratch_named("box");
-    write_fake_sbx(&root.join("bin"));
     // Bound after `root`, so every name stops pointing into the scratch tree before it is removed.
     let mut pins = env_pins();
-    pins.set(
-        "PATH",
-        format!(
-            "{}:{}",
-            root.join("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        ),
-    )
-    .set("SKEIN_HOME", root.join("skein"))
-    .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+    pins.set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         fleet_memory: "26g".into(),

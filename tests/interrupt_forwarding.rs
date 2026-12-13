@@ -7,18 +7,22 @@
 //! installs a `SIGINT` handler that forwards; this is the proof that it does, through the real
 //! binary, on the production call the decision was taken for.
 //!
-//! **The command under the interrupt is a real one.** `skein doctor` asks whether review summaries
-//! work, which runs the model binary from PATH through `src/ai/call.rs:261` ->
-//! `util::output_with_timeout_fed` -> `run_bounded` with a 30s budget. So the fixture is a `claude`
-//! of this test's own on PATH, and it is a shell that backgrounds its work and waits — the shape
-//! every wrapper skein runs has, and the shape that makes the difference visible: POSIX has a
-//! non-interactive shell set `SIGINT` to ignored in any job it backgrounds, so forwarding the
-//! signal alone would kill the wrapper and leave the work. The wrapper's whole GROUP has to end.
+//! **The command under the interrupt is a real one.** `skein add <url>` mirrors the repository a
+//! person names, while they wait at the terminal: `repos::add_repo` -> `repos::mirror` ->
+//! `util::bounded_output("git clone --mirror", 300s)` -> `run_bounded`. So the fixture is a `git` of
+//! this test's own first on PATH: every other git call passes through to the real one, and the
+//! clone is a shell that backgrounds its work and waits — the shape every wrapper skein runs has,
+//! and the shape that makes the difference visible: POSIX has a non-interactive shell set `SIGINT`
+//! to ignored in any job it backgrounds, so forwarding the signal alone would kill the wrapper and
+//! leave the work. The wrapper's whole GROUP has to end.
 //!
-//! **Why 30s matters to the reading.** The deadline would end the group too. An assertion that
-//! waited for it would pass against a skein that forwards nothing, so everything below is timed:
-//! the interrupt lands about a second in, and what it claims has to have happened seconds before
-//! the budget could have.
+//! It used to be `skein doctor`'s model call (30s budget); that call went with SKEIN-1735's cuts,
+//! and the clone is the bounded child a person waits on longest.
+//!
+//! **Why the deadline matters to the reading.** The deadline would end the group too. An assertion
+//! that waited for it would pass against a skein that forwards nothing, so everything below is
+//! timed: the interrupt lands about a second in, and what it claims has to have happened long
+//! before the clone's 300s budget could have.
 
 mod common;
 
@@ -27,27 +31,28 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The model call this test interrupts, as it appears in a process table.
-const WRAPPER: &str = "claude";
+/// The clone this test interrupts, as it appears in a process table: the fixture's own `git`,
+/// with the scratch path in its argv.
+const WRAPPER: &str = "bin/git clone";
 
 /// What the wrapper starts and abandons — the process a forwarded `SIGINT` does not reach by itself.
 const WORK: &str = "sleep";
 
 #[test]
-fn a_ctrl_c_ends_the_model_call_and_the_work_it_started() {
+fn a_ctrl_c_ends_the_clone_and_the_work_it_started() {
     let scratch = Scratch::temp("skein-sigint-it").quiesce_with(end_everything_under);
-    let mut skein = start_skein_doctor(scratch.path());
+    let mut skein = start_skein_add(scratch.path());
 
     // ---- PRESENT first (SKEIN-833) ----
     // An absence that was never a presence proves nothing, and here it would prove nothing twice
-    // over: `doctor` reaching the model at all is what puts a bounded child in flight, and if it
+    // over: `add` reaching the clone at all is what puts a bounded child in flight, and if it
     // stopped doing so this test would be interrupting a skein with nothing to forward to and
     // reading the empty table afterwards as success.
     let began = Instant::now();
     let running = wait_for(scratch.path(), &[WRAPPER, WORK], Duration::from_secs(20));
     assert!(
         running.len() >= 2,
-        "`skein doctor` never reached the model call this test interrupts — the process table under \
+        "`skein add` never reached the clone this test interrupts — the process table under \
          {} held {running:#?}, and nothing below was observed",
         scratch.path().display()
     );
@@ -70,7 +75,7 @@ fn a_ctrl_c_ends_the_model_call_and_the_work_it_started() {
     );
     assert!(
         ended.elapsed() < Duration::from_secs(5),
-        "skein took {:?} to leave after the interrupt — long enough that the 30s model budget, \
+        "skein took {:?} to leave after the interrupt — long enough that the clone's deadline, \
          rather than the Ctrl-C, could be what ended anything below",
         ended.elapsed()
     );
@@ -79,14 +84,14 @@ fn a_ctrl_c_ends_the_model_call_and_the_work_it_started() {
     let left = settle(scratch.path(), &[WRAPPER, WORK], Duration::from_secs(5));
     assert!(
         left.is_empty(),
-        "the interrupt ended skein and left its model call running: {left:#?}. Before a456c41 the \
+        "the interrupt ended skein and left its clone running: {left:#?}. Before a456c41 the \
          terminal delivered Ctrl-C to both, because the child shared skein's foreground group; \
          after it, the child has a group of its own and only skein's own handler can reach it."
     );
     assert!(
         began.elapsed() < Duration::from_secs(25),
-        "the whole run took {:?}, which is inside the model call's own 30s deadline — a pass here \
-         would not distinguish the interrupt from the timeout",
+        "the whole run took {:?}; anything near the clone's own 300s deadline would \
+         not distinguish the interrupt from the timeout",
         began.elapsed()
     );
 }
@@ -94,11 +99,11 @@ fn a_ctrl_c_ends_the_model_call_and_the_work_it_started() {
 #[test]
 fn a_second_ctrl_c_leaves_at_once_and_still_takes_the_work_with_it() {
     let scratch = Scratch::temp("skein-sigint-twice").quiesce_with(end_everything_under);
-    let mut skein = start_skein_doctor(scratch.path());
+    let mut skein = start_skein_add(scratch.path());
     let running = wait_for(scratch.path(), &[WRAPPER, WORK], Duration::from_secs(20));
     assert!(
         running.len() >= 2,
-        "`skein doctor` never reached the model call, so nothing below was observed: {running:#?}"
+        "`skein add` never reached the clone, so nothing below was observed: {running:#?}"
     );
 
     // The first interrupt buys the command a grace to end itself in; the second says the person has
@@ -127,39 +132,50 @@ fn a_second_ctrl_c_leaves_at_once_and_still_takes_the_work_with_it() {
     let left = settle(scratch.path(), &[WRAPPER, WORK], Duration::from_secs(5));
     assert!(
         left.is_empty(),
-        "two Ctrl-Cs left skein's model call running: {left:#?}"
+        "two Ctrl-Cs left skein's clone running: {left:#?}"
     );
 }
 
-/// A real `skein doctor`, in a process group of its own, with a model binary this test wrote.
+/// A real `skein add`, in a process group of its own, with a `git` this test wrote first on PATH.
 ///
 /// Everything it can be told to look at is inside `scratch`, so `processes_under` can recognise
 /// what it started: the wrapper carries the path in its ARGV and the `sleep` it abandons carries it
 /// only in its ENVIRONMENT, which is the surface SKEIN-687 was about.
-fn start_skein_doctor(scratch: &Path) -> Child {
+fn start_skein_add(scratch: &Path) -> Child {
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::CommandExt as _;
 
     for dir in ["skein", "boxes", "home", "bin"] {
         std::fs::create_dir_all(scratch.join(dir)).expect("make the fixture");
     }
-    let model = scratch.join("bin").join(WRAPPER);
+    // The real git, for every call but the clone: `add` makes its store with git before it
+    // mirrors, and those calls are not what this test is about.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let real_git = std::env::split_paths(&path)
+        .map(|d| d.join("git"))
+        .find(|g| g.is_file())
+        .expect("git on PATH");
+    let git = scratch.join("bin").join("git");
     std::fs::write(
-        &model,
-        // Backgrounds its work and waits, which is what makes the group the thing that has to end.
-        format!("#!/bin/sh\n{WORK} 300 &\nwait\n"),
+        &git,
+        // The clone backgrounds its work and waits, which is what makes the group the thing that
+        // has to end.
+        format!(
+            "#!/bin/sh\ncase \" $* \" in\n  *\" clone \"*) {WORK} 300 &\n    wait ;;\n  *) exec {} \"$@\" ;;\nesac\n",
+            real_git.display()
+        ),
     )
-    .expect("write the model binary");
-    std::fs::set_permissions(&model, std::fs::Permissions::from_mode(0o755))
+    .expect("write the git wrapper");
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755))
         .expect("make it runnable");
+    let mut on_path = std::ffi::OsString::from(scratch.join("bin"));
+    on_path.push(":");
+    on_path.push(&path);
 
     Command::new(env!("CARGO_BIN_EXE_skein"))
-        .arg("doctor")
-        // The seam skein already has for exactly this: a test process that would spawn the real
-        // agent CLI off `$PATH` is refused outright, because the real one bills the owner's real
-        // login and a test that reached it would look like one that had not. So the model binary is
-        // named rather than found.
-        .env("SKEIN_CLAUDE_BIN", &model)
+        // A remote that is never reached: the clone is this test's own `git`.
+        .args(["add", "https://example.invalid/acme/interrupted.git"])
+        .env("PATH", on_path)
         .env("SKEIN_HOME", scratch.join("skein"))
         .env("SKEIN_FLEET_ROOT", scratch.join("boxes"))
         .env("HOME", scratch.join("home"))

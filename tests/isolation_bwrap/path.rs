@@ -443,7 +443,11 @@ struct Started {
 const PROBE_BIN: &str = "skein-test-probe";
 
 impl Started {
-    fn make() -> Started {
+    /// `None` on a machine without tmux: the session block starts the box's session with it.
+    fn make() -> Option<Started> {
+        if !common::have("tmux") {
+            return None;
+        }
         // `Scratch::boxes`, not `Scratch::temp`: the session block binds `$tmp` over `/tmp` and the
         // box's home over `$HOME`, so a fixture under either is unreadable from outside it — the
         // launcher refuses such a root outright, and the report this test reads back would vanish.
@@ -489,26 +493,14 @@ impl Started {
 
         // Resolved the way the launcher resolves it — by running the launcher's own `tmux_bin=`
         // line — so it is the same file a real box start would pick.
-        //
-        // **This REQUIRES tmux rather than skipping without it, and that is the lesser of two
-        // wrongs rather than a preference.** A skip is what this file does everywhere else, and a
-        // skip here would be one `common::REQUIREMENTS` does not declare: that list names what each
-        // test binary needs and says only `bwrap` and `python3` for this one, and it lives in
-        // `tests/common/mod.rs`, which the lane that added this test did not hold.
-        // `tests/platform_gates.rs` catches exactly that and fails the build, which is how this was
-        // found — so the choice was an undeclared silent skip or a loud failure, and a loud failure
-        // is the one a person can act on. SKEIN-866 moves it back to a declared skip.
-        //
-        // It costs little in practice: `box-session.sh` itself exits 3 when tmux is missing, so a
-        // machine that cannot run this cannot run a box either.
         let probe = format!("{}\nprintf %s \"$tmux_bin\"\n", launcher_path_statements());
         let out = box_runner("bash").arg("-c").arg(&probe).output().unwrap();
         let tmux_bin = String::from_utf8_lossy(&out.stdout).trim().to_string();
         assert!(
             !tmux_bin.is_empty(),
             "tmux is not on the fixed PATH box-session.sh resolves against, so no box can be \
-             started and the PATH a box's own agent session runs on cannot be checked. Install \
-             tmux; `common::REQUIREMENTS` does not yet list it for this binary (SKEIN-866)"
+             started and the PATH a box's own agent session runs on cannot be checked, though \
+             this machine's own PATH has one"
         );
 
         let sock = root.join("session.sock");
@@ -526,14 +518,14 @@ impl Started {
                 .status();
         });
         let _ = sock;
-        Started {
+        Some(Started {
             dir,
             box_home,
             fixture_home,
             substrate_decoy,
             profile_decoy,
             tmux_bin,
-        }
+        })
     }
 
     /// Start one box and ask its agent session what `skein-test-probe` resolves to.
@@ -758,7 +750,12 @@ fn the_agent_session_a_box_starts_runs_on_the_boxs_own_path() {
              runs on was NOT checked",
         );
     }
-    let started = Started::make();
+    let Some(started) = Started::make() else {
+        return skip(
+            "no tmux here, and the session block starts a box's agent session with it, so the \
+             PATH that session runs on was NOT checked",
+        );
+    };
     let block = session_block();
     let stripped: String = block
         .lines()

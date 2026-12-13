@@ -673,6 +673,9 @@ pub fn create_fleet_operation(sandbox: &str, mounts: &[String]) -> crate::operat
         // idempotent, and it is asked every time.
         class: Class::Idempotent,
         doer: Some(Doer::Warden),
+        // The act's own words, as the warden's prompt for the same create gives them (SKEIN-452).
+        why: act.why(),
+        if_declined: act.if_declined(),
     }
 }
 
@@ -932,6 +935,8 @@ mod tests {
             recipe: vec!["sbx 'ports' 'skein-fleet' '--publish' '7878:7878/tcp'".into()],
             class: Class::Idempotent,
             doer: None,
+            why: "the cockpit is unreachable from a browser until the port is forwarded".into(),
+            if_declined: "no mapping is made, and the cockpit opens only inside the sandbox".into(),
         };
 
         assert_eq!(
@@ -950,7 +955,9 @@ mod tests {
              \x20 wanted: a browser on this machine reaches the cockpit inside skein-fleet on :7878\n\
              \x20 now:    unknown — cannot ask this machine which ports skein-fleet forwards\n\
              \x20 nothing can do this for you — it is yours to run\n\
-             \x20   sbx 'ports' 'skein-fleet' '--publish' '7878:7878/tcp'\n"
+             \x20   sbx 'ports' 'skein-fleet' '--publish' '7878:7878/tcp'\n\
+             \x20 why: the cockpit is unreachable from a browser until the port is forwarded\n\
+             \x20 if you don't: no mapping is made, and the cockpit opens only inside the sandbox\n"
         );
     }
 
@@ -1241,7 +1248,8 @@ mod tests {
         .unwrap();
 
         // An `sbx` that records every call and succeeds at everything. If any code on this path
-        // decides to "just run it", the log says so.
+        // decides to "just run it", the log says so. Kept (SKEIN-575) because the WARDEN runs
+        // `sbx create` here, and this is the tripwire that says skein did not run it itself.
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let log = home.join("sbx.log");
@@ -1782,16 +1790,9 @@ mod tests {
         // Pinned because this reaches a `Place`: unset, `$SKEIN_FLEET_ROOT` defaults to
         // `/boxes`, which on a developer's machine is a live fleet (SKEIN-530).
         std::env::set_var("SKEIN_FLEET_ROOT", &home);
-        use std::os::unix::fs::PermissionsExt;
-        let bin = home.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let fake = bin.join("sbx");
-        // `sbx ls` still answers, because that is how skein decides the sandbox is absent — which is
-        // also what a caller sees while another one is midway through creating it.
-        std::fs::write(&fake, "#!/bin/sh\necho '[]'\nexit 0\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var("PATH", format!("{}:{path}", bin.display()));
+        // No `sbx` on `$PATH`: one used to answer `sbx ls` with `[]` here, and nothing asks it since
+        // the listing lost its `sbx` arm (d7b2d9f8). Whether the sandbox is absent is the warden's
+        // sighting, which the stub below answers with no sandboxes in it.
 
         // A warden that counts and takes its time, and does nothing else. See the note above.
         let creates = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1827,7 +1828,6 @@ mod tests {
             .collect();
         let outcomes: Vec<Result<String, String>> =
             started.into_iter().map(|t| t.join().unwrap()).collect();
-        std::env::set_var("PATH", path);
         std::env::remove_var("SKEIN_WARDEN");
         // **And the fleet root, which this test used to leave set.** The env lock serialises the
         // tests that take it; it does not put back what one of them changed. A `$SKEIN_FLEET_ROOT`
