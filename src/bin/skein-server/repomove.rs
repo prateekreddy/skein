@@ -9,7 +9,7 @@
 //! its partial file, which in this process would take those signals from the server; and because a
 //! child is what Cancel can stop partway.
 //!
-//! **To a paired machine** (SKEIN-1805, `skein::volume::tomachine`): the target is asked for room
+//! **To a paired machine** (SKEIN-1805, `skein::machine::repo`): the target is asked for room
 //! first, then `skein send-repo <id> <bundle> --for-machine <name>` stops and packs the repo as a
 //! move by file does, into a hidden plain bundle in the moves folder, and this server streams it
 //! through `machine::call`, carries the import's code back as the two codes a file has the person
@@ -21,7 +21,7 @@
 //! move ends when the command does, not when the last process holding its error stream lets go.
 
 use super::*;
-use skein::volume::tomachine::{self, Sending};
+use skein::machine::repo::Sending;
 use std::collections::HashMap as Map;
 use std::io::BufRead;
 use std::os::unix::process::CommandExt;
@@ -395,7 +395,7 @@ pub(super) async fn api_move_progress(Path(id): Path<String>) -> Json<serde_json
     let whole = on
         .sending
         .as_ref()
-        .is_some_and(|s| s.state() == tomachine::WHOLE);
+        .is_some_and(|s| s.state() == skein::machine::repo::WHOLE);
     let mut body = serde_json::to_value(&on).unwrap_or_default();
     if on.stage == "send" && whole {
         body["stage"] = serde_json::json!("check");
@@ -782,13 +782,13 @@ pub(super) async fn api_move_to_machine(
         let caches = if with_caches { plan.caches.bytes } else { 0 };
         // The bundle lands whole under the machine's home before it is imported, then the repo's
         // directory and rules beside it; the boxes land under its fleet root.
-        let room = tomachine::RoomAsk {
+        let room = skein::machine::repo::RoomAsk {
             id: id_.clone(),
             boxes: plan.boxes.iter().map(|b| b.key.clone()).collect(),
             home_bytes: plan.total.bytes + caches + plan.shared.bytes + plan.memories.bytes,
             fleet_bytes: plan.boxes_total.bytes + caches,
         };
-        tomachine::ask_room(&home, &peer_, &room)
+        skein::machine::repo::ask_room(&home, &peer_, &room)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -878,15 +878,15 @@ fn follow_machine_move(
         on.bytes = std::fs::metadata(&outgoing).map(|m| m.len()).unwrap_or(0);
         on.sending = Some(sending.clone());
     }
-    let landed = skein::volume::tomachine::send_bundle(&home, &peer, &outgoing, &sending);
+    let landed = skein::machine::repo::send_bundle(&home, &peer, &outgoing, &sending);
     remove();
     let landed = match landed {
         Ok(landed) => landed,
-        Err(_) if sending.state() == tomachine::CANCELLED => {
+        Err(_) if sending.state() == skein::machine::repo::CANCELLED => {
             let (stage, said) = called_off(&id, || {}, runs_here_again(&id, &to));
             return set_stage(&id, stage, said, false);
         }
-        Err(why) if sending.state() == tomachine::WHOLE => {
+        Err(why) if sending.state() == skein::machine::repo::WHOLE => {
             return set_stage(
                 &id,
                 "failed",
@@ -927,11 +927,11 @@ fn follow_machine_move(
             )
         }
     };
-    let ask = tomachine::StartAsk {
+    let ask = skein::machine::repo::StartAsk {
         id: id.clone(),
         answer: answer.clone(),
     };
-    let said = match tomachine::ask_start(&home, &peer, &ask) {
+    let said = match skein::machine::repo::ask_start(&home, &peer, &ask) {
         Ok(started) => {
             let boxes = match started.started.len() {
                 0 => "None of its boxes was running here, so none was started there.".to_string(),
@@ -965,7 +965,7 @@ fn machine_refused(status: StatusCode, said: String) -> Response {
 /// **Would this machine take the repo?** Asked by the machine it leaves before anything stops
 /// there (`skein::volume::import_refusal`): the Holds repos and boxes switch, the repo or its
 /// boxes already here, and the room. Answers `{"machine"}`, or 409 with the reason.
-pub(super) async fn machine_repo_room(Json(ask): Json<tomachine::RoomAsk>) -> Response {
+pub(super) async fn machine_repo_room(Json(ask): Json<skein::machine::repo::RoomAsk>) -> Response {
     let refused = tokio::task::spawn_blocking(move || {
         skein::repos::reread_repos();
         skein::volume::import_refusal(&ask.id, &ask.boxes, ask.home_bytes, ask.fleet_bytes)
@@ -982,7 +982,7 @@ pub(super) async fn machine_repo_room(Json(ask): Json<tomachine::RoomAsk>) -> Re
 
 /// **A repo's bundle, streamed from the machine it leaves**: written under skein's home as it
 /// arrives, and imported once it is whole, as `skein receive-repo` does. A stream cut short, which
-/// is what Cancel there makes, is discarded with nothing imported. Answers `tomachine::Landed`.
+/// is what Cancel there makes, is discarded with nothing imported. Answers `skein::machine::repo::Landed`.
 pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
     if let Some(why) = tokio::task::spawn_blocking(skein::config::holds_refusal)
         .await
@@ -1042,7 +1042,7 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
             .as_ref()
             .map(|a| a.bundle.clone())
             .unwrap_or_default();
-        Ok::<_, String>(tomachine::Landed {
+        Ok::<_, String>(skein::machine::repo::Landed {
             repo: row.id,
             code: skein::repos::arrival_code(&bundle),
             said,
@@ -1058,15 +1058,17 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
 
 /// **Start a repo moved here**, given the answer of the machine it left, carried back by it:
 /// `skein::sandbox::start_arrived_repo`, as the repo page's field and `skein unarchive --arrived`
-/// do. Answers `tomachine::Started`.
-pub(super) async fn machine_repo_start(Json(ask): Json<tomachine::StartAsk>) -> Response {
+/// do. Answers `skein::machine::repo::Started`.
+pub(super) async fn machine_repo_start(
+    Json(ask): Json<skein::machine::repo::StartAsk>,
+) -> Response {
     let started = tokio::task::spawn_blocking(move || {
         skein::sandbox::start_arrived_repo(&ask.id, &ask.answer)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     match started {
-        Ok(arrived) => Json(tomachine::Started {
+        Ok(arrived) => Json(skein::machine::repo::Started {
             started: arrived.started,
             warnings: arrived.warnings,
         })
@@ -1129,7 +1131,10 @@ mod tests {
         let pid = child.id();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !ready.exists() {
-            assert!(std::time::Instant::now() < deadline, "the command never started");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the command never started"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = std::fs::remove_file(&ready);

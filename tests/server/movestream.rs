@@ -332,8 +332,8 @@ fn a_target_that_holds_no_repos_refuses() {
     let peer = skein_peer(&home, "mac-studio");
     let bundle = p.from_home.join("not-a-bundle");
     std::fs::write(&bundle, b"anything").unwrap();
-    let sending = skein::volume::tomachine::Sending::default();
-    let sent = skein::volume::tomachine::send_bundle(&home, &peer, &bundle, &sending);
+    let sending = skein::machine::repo::Sending::default();
+    let sent = skein::machine::repo::send_bundle(&home, &peer, &bundle, &sending);
     let why = sent.expect_err("a stream was taken by a machine that holds no repos");
     assert!(why.contains("set to hold no repos"), "{why}");
     assert!(names_in(&p.to_home.join(".skein-import-files")).is_empty());

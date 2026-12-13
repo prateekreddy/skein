@@ -713,7 +713,7 @@ pub fn set_archived(id: &str, on: bool) -> Result<Repo, String> {
     // A move called off leaves its file in the moves folder naming a move that did not happen
     // (SKEIN-1806).
     if !on {
-        crate::volume::sweep_moves();
+        super::sweep_moves();
     }
     Ok(repo)
 }

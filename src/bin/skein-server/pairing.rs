@@ -441,16 +441,16 @@ fn machine_routes(seen: skein::machine::pair::Fingerprints) -> Router {
         // A repo moved here from a paired machine (SKEIN-1805): the room, then its bundle of
         // any size, written to disk as it arrives, then the answer that starts it.
         .route(
-            skein::volume::tomachine::ROOM_PATH,
+            skein::machine::repo::ROOM_PATH,
             post(super::repomove::machine_repo_room),
         )
         .route(
-            skein::volume::tomachine::SEND_PATH,
+            skein::machine::repo::SEND_PATH,
             post(super::repomove::machine_repo_send)
                 .layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(
-            skein::volume::tomachine::START_PATH,
+            skein::machine::repo::START_PATH,
             post(super::repomove::machine_repo_start),
         )
         .route_layer(axum::middleware::from_fn(pinned))

@@ -4,11 +4,11 @@
 //!
 //! 1. **Room** ([`ROOM_PATH`]). Before anything stops here, the target is asked whether it would
 //!    take the repo: its Holds repos and boxes switch, the repo or its boxes already there, and its
-//!    free room ([`super::repo::import_refusal`]). A refusal is said in the dialog and nothing is
+//!    free room ([`crate::volume::import_refusal`]). A refusal is said in the dialog and nothing is
 //!    touched.
 //! 2. **Send** ([`SEND_PATH`]). The bundle, packed here as a move by file packs it, streamed as it
 //!    is read. The target writes it to its own disk as it arrives and, once it is whole, imports it
-//!    as `skein receive-repo` does ([`super::receive_repo`]): archived, checked, and answering the
+//!    as `skein receive-repo` does ([`crate::volume::receive_repo`]): archived, checked, and answering the
 //!    code its import ends with ([`crate::repos::arrival_code`]). Until the last chunk is written,
 //!    [`Sending`] may be cancelled, and the stream stops short, which the target discards.
 //! 3. **Start** ([`START_PATH`]). The source records the arrival with that code

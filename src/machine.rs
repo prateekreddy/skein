@@ -8,6 +8,7 @@
 pub mod call;
 pub mod look;
 pub mod pair;
+pub mod repo;
 pub mod tls;
 pub mod tunnel;
 
