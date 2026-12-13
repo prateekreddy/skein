@@ -24,7 +24,9 @@ own build directory, the `.target` of its checkout, instead of one each. Six lan
 the same dependencies held about 15 GB of a 25 GB allowance, and lanes kept stopping for disk. The
 reason above still holds and is why the shared directory is this one: it is inside a checkout, so it
 has an owner and a lifetime, and the coordinator prunes it after every task. What stays ruled out is
-a build directory nothing owns.
+a build directory nothing owns. Lanes share its debug setting too,
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`, because a lane that leaves it out builds a second copy
+of everything in the same folder.
 
 **Rules out.**
 
