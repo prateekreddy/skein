@@ -10,17 +10,11 @@ vars = ["SKEIN_HOME"]
 [leaks."src/ai/call::the_prompt_travels_on_stdin_and_is_nowhere_in_the_process_list"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/ai/narrate::narrate_uses_stubbed_claude_and_respects_kill_switch"]
-vars = ["SKEIN_AI", "SKEIN_CLAUDE_BIN", "SKEIN_HOME", "SKEIN_REGISTRY"]
-
 [leaks."src/ai/unread::a_model_call_that_fails_says_which_failure_it_was"]
 vars = ["SKEIN_HOME"]
 
 [leaks."src/bin/skein-server/door::origin_guard_honours_allowlist"]
 vars = ["SKEIN_ALLOWED_ORIGINS"]
-
-[leaks."src/board::a_box_skein_started_itself_is_marked_as_skeins_and_not_hidden"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY"]
 
 [leaks."src/board::a_box_started_under_an_older_launcher_says_so_on_its_row"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY"]
@@ -42,9 +36,6 @@ vars = ["SKEIN_HOME"]
 
 [leaks."src/config::saving_never_overwrites_settings_skein_could_not_read"]
 vars = ["SKEIN_HOME"]
-
-[leaks."src/diff::a_boxs_changed_files_are_read_from_the_patch_it_reported"]
-vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
 
 [leaks."src/digest::read_journal_prefers_store_over_host_dir"]
 vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
@@ -340,9 +331,6 @@ vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
 [leaks."src/sandbox::repo_launch_command_uses_skein_kit_and_persistent_session"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/sandbox::resume_box_guards_name_and_launches"]
-vars = ["SKEIN_HOME", "SKEIN_LS_CMD", "SKEIN_REGISTRY", "SKEIN_RESUME_CMD"]
-
 [leaks."src/sandbox::stopping_or_destroying_an_unplaced_box_refuses_instead_of_running_sbx"]
 vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
 
@@ -369,9 +357,6 @@ vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
 
 [leaks."src/signals::session_signal_reads_store_file"]
 vars = ["SKEIN_HOME", "SKEIN_REGISTRY"]
-
-[leaks."src/stream::an_unreadable_mark_is_superseded_by_the_next_acknowledgement_not_destroyed_by_it"]
-vars = ["SKEIN_HOME"]
 
 [leaks."src/substrate::a_decision_file_skein_cannot_read_does_not_let_a_request_be_approved_a_second_time"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]

@@ -102,7 +102,7 @@ Pairing leaves each machine with a record per peer: its fleet id (the identity `
 already gives a fleet), the name you gave it, its address, its certificate's fingerprint, and a
 pair secret. The record is declared state on the volume under the mount cover, as `api-token` is
 (`src/apiauth.rs:47`), and never in a box. A whole-skein move must not carry it, any more than it
-carries the warden's pairing secret (`src/volume.rs:680`). The peer pairs again.
+carries the warden's pairing secret (`src/volume.rs:685`). The peer pairs again.
 
 Each machine that takes jobs answers on a second port, the **machine port**, which serves only the
 machine routes and never the cockpit's. Its own port, because every box shares the sandbox's
@@ -236,6 +236,41 @@ mini-01's own repos: repos are the trust boundary (`docs/decisions/repos-are-the
 and code from another machine is another repo's code. The box isolation is reused whole rather
 than a second one written for jobs. It shows under Heavy jobs, not in the rail, and is removed with
 its pairing.
+
+**Its network is every box's, and no wall is built (SKEIN-1797).** It keeps the sandbox's network
+so it can fetch crates and packages (question 5), and so it reaches what every box reaches. What
+each of those would hand it, measured from a box on 2026-12-12 with nothing a visiting box is
+denied:
+
+- **The cockpit**, on loopback and at `host.docker.internal:7878`: its API answers 401 without the
+  fleet's token (`src/apiauth.rs`); the page it serves to anyone holds no secret. **The machine
+  port** serves job routes only to a certificate a peer paired with
+  (`src/bin/skein-server/pairing.rs`). A visiting box holds neither the token nor the machine's
+  key: it gets the whole mount cover, which keeps the volume's `api-token` and `private/machine`
+  and `.skein/private/` out of its reach.
+  `tests/fleet_launch/visiting.rs` asserts the cover, plants the cockpit's token and the fleet
+  agent's, and looks for both from inside the box.
+- **The credential proxy** injected nothing. With no key, a garbage key and the placeholder every
+  box is handed, Anthropic, OpenAI and Google all refused, and GitHub through the proxy answered
+  401. The proxy goes by destination and placeholder, not by which box asks, and the placeholder is
+  a fixed public string (`proxy-managed`). So leaving the placeholder keys out of a visiting box
+  removes the accidental path, not a deliberate one: a key the host gives the proxy is a key any
+  box can spend.
+- **The MCP gateway**, reached through the proxy, asks for no credential at all. It answered
+  `initialize` and listed its tools, `mcp-add`, `mcp-config-set` and `mcp-exec` among them.
+- **The SSH-agent gateway** on TCP 3129 asks for none either; the agent held no identities.
+
+So the exposure is not nil, but none of it is reached by accident: each needs an address or a
+placeholder the launcher does not give a visiting box, and only a job that sets out to use it
+does. That is the case `docs/decisions/repos-are-the-trust-boundary.md` names and the owner
+accepted for every box: a box that means harm can reach everything in the sandbox, credentials
+included. A visiting job is the person's own code, sent by their own paired machine, with no agent
+in the box to be turned. A wall would be a network namespace of its own (`bwrap --unshare-net`)
+with a forwarder outside it that refuses the sandbox's own addresses, because nothing can run as
+root inside a box to filter it there and the sandbox has neither pasta nor slirp4netns. That is
+structure that stops no accident, and it would break every download not made through an HTTP
+proxy. If the owner wants it anyway, that is its narrowest shape. `docs/threat-model.md` carries
+the measurements as rows, with the commands that repeat them.
 
 ## Which primitives it composes
 

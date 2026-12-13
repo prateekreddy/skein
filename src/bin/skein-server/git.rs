@@ -229,8 +229,7 @@ pub(super) async fn api_git_credential(Json(r): Json<CredentialReq>) -> Response
 }
 
 /// The response header a refused token names GitHub's single sign-on address in, on
-/// `POST /api/fleet/git-credentials`, `/api/fleet/repo-token` and `/api/fleet/repo-share`
-/// (SKEIN-1669, SKEIN-1700). Lowercase, as HTTP/2 spells every header name.
+/// `POST /api/fleet/git-credentials` (SKEIN-1669, SKEIN-1700). Lowercase, as HTTP/2 spells every header name.
 pub(super) const SSO_HEADER: &str = "x-skein-sso-url";
 
 /// A token GitHub turned down, as every route that stores or shares one answers it: 400 with the
@@ -366,56 +365,6 @@ async fn withdrawn_from_every_box() -> Response {
         .await
         .unwrap_or_else(|e| vec![format!("taking the token back from the boxes stopped: {e}")]);
     Json(serde_json::json!({ "problems": problems })).into_response()
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct AloneReq {
-    /// `owner/name`.
-    repo: String,
-    token: String,
-}
-
-/// Store a token for one repository alone, taking it out of any token it was sharing — the "use a
-/// token for this repo alone" of a repo card whose token is shared (SKEIN-1231). The other repos
-/// keep the shared token; see [`skein::gitgate::store_repo_token`]. Asked about first, as
-/// [`api_git_credential`] says (SKEIN-1239), and refused as it is, with GitHub's single sign-on
-/// address beside the reason ([`refused`], SKEIN-1700).
-pub(super) async fn api_git_credential_alone(Json(r): Json<AloneReq>) -> Response {
-    let saved = tokio::task::spawn_blocking(move || {
-        skein::gitgate::store_repo_token_checked(r.repo.trim(), &r.token)
-    })
-    .await
-    .unwrap_or_else(|e| Err(e.to_string().into()));
-    if let Err(e) = saved {
-        return refused(e);
-    }
-    refresh_every_box_behind();
-    StatusCode::NO_CONTENT.into_response()
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct JoinShareReq {
-    /// `owner/name` — the existing repository whose card asked.
-    repo: String,
-    /// The stored credential whose token it is to use.
-    share: String,
-}
-
-/// Point an existing repository at the token another repo already has — a repo card's "use the
-/// token … uses" (SKEIN-1241). The card names every repository that gains access before this is
-/// sent; GitHub must say the token can push here first ([`skein::gitgate::join_share`]), and a
-/// refusal is answered as [`api_git_credential`]'s is ([`refused`], SKEIN-1700).
-pub(super) async fn api_git_join_share(Json(r): Json<JoinShareReq>) -> Response {
-    let joined = tokio::task::spawn_blocking(move || {
-        skein::gitgate::join_share(r.share.trim(), r.repo.trim())
-    })
-    .await
-    .unwrap_or_else(|e| Err(e.to_string().into()));
-    if let Err(e) = joined {
-        return refused(e);
-    }
-    refresh_every_box_behind();
-    StatusCode::NO_CONTENT.into_response()
 }
 
 #[derive(serde::Deserialize)]

@@ -53,7 +53,9 @@ pub enum Site {
     /// S8: a module note. Nothing asks it any more (module notes were removed, SKEIN-1607); it
     /// stays so a ledger line written before then still reads as S8, and the number is never reused.
     ModuleNote = 8,
-    /// S9: a one-line narration of what a box did.
+    /// S9: a one-line narration of what a box did. Nothing asks it any more (the Session tab's
+    /// narration went with the old page, SKEIN-1735); it stays so a ledger line written before
+    /// then still reads as S9, and the number is never reused.
     Narrate = 9,
     /// S10: the hold-or-continue gate that stood in front of batch resume. Nothing asks it any
     /// more (Continue N was removed, SKEIN-1582); it stays so a transcript or ledger line written

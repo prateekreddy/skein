@@ -30,12 +30,10 @@ use crate::signals::{
     launch_line, read_pane, screen_health, session_signal, title_activity, title_is_fresh,
     turn_state, EngineRead, Pause, Screen, StatusFrom, TurnState,
 };
-use crate::tracking::sync_docs_available;
 use crate::util::{first_line, shorten};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::env;
-use std::path::Path;
 
 /// The fleet, enriched and sorted "who needs me first" (tier asc, then name).
 ///
@@ -353,21 +351,11 @@ pub fn load_views() -> Vec<BoxView> {
                 engine_seen,
                 failure,
                 start,
-                // Two file reads against the repo's store — no box is woken to answer this, which is
-                // what makes it affordable on a signal computed for every row on every snapshot.
-                docs_update: repo
-                    .as_ref()
-                    .is_some_and(|rp| sync_docs_available(Path::new(&rp.store))),
                 // The placement record is the whole test: writing one is what makes a sandbox a box
                 // skein owns. This used to be conditional on a fleet being configured, because an
                 // unconfigured host gave every box its own VM and labelling all of them would have
                 // marked the normal case as the odd one. There is no such host now.
                 foreign: record.is_none(),
-                // The same record again, and the same shape of question as `foreign` — who this box
-                // belongs to — read off the placement record because that is where the intention was
-                // written down. No record ⇒ not managed: a sandbox skein never placed is nobody's
-                // job of skein's, whatever else it is.
-                managed: record.as_ref().is_some_and(|rec| rec.purpose.managed()),
                 // Same record, same tick. `uncapped …` is the launcher's own word for it and the
                 // rest of the line is the reason; empty means no launcher answered, which is not
                 // the same as capped and must not read as it.
@@ -524,12 +512,6 @@ pub struct BoxView {
     /// falling back to hook-only turn state looks exactly like everything working.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub screen_health: String,
-    /// this repo's store holds work-tracking documents newer than the ones installed from it, so a
-    /// re-apply has something to deliver. Repo-scoped and host-side, because that half of the answer
-    /// is free; whether *this box's* CLAUDE.md is stale can only be read inside the box, and is not
-    /// worth waking one on every snapshot to find out. See [`sync_docs_available`].
-    #[serde(default)]
-    pub docs_update: bool,
     /// This sandbox is not a box skein placed — so skein can see it, and can do nothing with it.
     ///
     /// Two kinds land here and they need no telling apart: a sandbox someone created with `sbx`
@@ -542,23 +524,6 @@ pub struct BoxView {
     /// on a machine with other sandboxes look like a fleet full of broken boxes.
     #[serde(default)]
     pub foreign: bool,
-    /// skein started this box itself, to do a job of its own — see [`crate::place::Purpose`].
-    ///
-    /// **Grouped apart, and deliberately NOT hidden**, which is where this parts company with
-    /// [`Self::foreign`] even though it is carried the same way. Foreign rows are hidden because
-    /// they are on the list only as an artefact of how the list is built and nothing on the row
-    /// works: no checkout, no store, no session to attach to. A managed box is the opposite of
-    /// that on every count — it is skein's own box, in skein's own sandbox, spending skein's model
-    /// calls, and it can get stuck or ask a question exactly like any other. Hiding it by default
-    /// would mean a box burning tokens where nobody can see it, and the first sight of it would be
-    /// the bill.
-    ///
-    /// So the board draws these in a section of their own and `managed:` *narrows* to them rather
-    /// than revealing them. The grouping is the whole point: the owner asked for these "grouped
-    /// separately from manual boxes", because a board where a person cannot tell at a glance which
-    /// rows are their own work is a board that has stopped answering "what needs me".
-    #[serde(default)]
-    pub managed: bool,
     /// `"older"` when this box was started by a launcher that is not the one skein installs now,
     /// and empty when it was started by the current one.
     ///
@@ -789,83 +754,6 @@ mod tests {
         *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// A box skein started for itself says so on its row — and is on the row at all.
-    ///
-    /// The walk this asserts is placement record → `Purpose` → `BoxView::managed` → the page, and
-    /// every one of those joins is a place the flag can be dropped without anything going red. The
-    /// end-to-end half fails if `load_views` stops consulting `record.purpose` (returning a constant
-    /// `false`, or filtering managed rows out the way foreign ones are); the string half fails if
-    /// the page stops reading the field or stops offering the term, which is how a tag silently
-    /// stops appearing.
-    ///
-    /// Both boxes are placed, because a flag that is true for everything is the same as no flag: the
-    /// manual box is here so the assertion is a distinction rather than a constant.
-    #[test]
-    fn a_box_skein_started_itself_is_marked_as_skeins_and_not_hidden() {
-        let _g = env_lock();
-        let home = tempdir();
-        env::set_var("SKEIN_HOME", &home);
-        env::set_var("SKEIN_REGISTRY", home.join("sandboxes.json"));
-        fs::write(home.join("sandboxes.json"), "{}").unwrap();
-        env::set_var("SKEIN_LS_CMD", "echo '[{\"name\":\"skein-fleet\"}]'");
-        // A fleet root of this test's own, for the reason given in
-        // `the_board_shows_boxes_in_the_shared_sandbox_and_not_the_sandbox_itself`: the board's
-        // per-box disk figure is a walk of whatever root it resolves.
-        env::set_var("SKEIN_FLEET_ROOT", home.join("boxes"));
-        let mut config = load_config();
-        config.fleet_sandbox = "skein-fleet".into();
-        save_config(&config).unwrap();
-        for (name, purpose) in [
-            ("demo-task", crate::place::Purpose::Manual),
-            ("pr-review-7", crate::place::Purpose::Review),
-        ] {
-            record_place(
-                name,
-                &PlaceRecord {
-                    sandbox: "skein-fleet".into(),
-                    ns_pid: 1,
-                    home: format!("/boxes/{name}/home"),
-                    tree: format!("/boxes/{name}/tree"),
-                    sock: format!("/boxes/{name}/session.sock"),
-                    generation: "test-boot".into(),
-                    ns_start: 1,
-                    purpose,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        }
-
-        let rows: Vec<(String, bool, bool)> = load_views()
-            .into_iter()
-            .map(|v| (v.name, v.managed, v.foreign))
-            .collect();
-        assert!(
-            rows.contains(&("pr-review-7".into(), true, false)),
-            "the purpose in the record did not reach the row: {rows:?}"
-        );
-        assert!(
-            rows.contains(&("demo-task".into(), false, false)),
-            "a box a person made is the ordinary case and carries no tag: {rows:?}"
-        );
-        // The half that separates this from `foreign`. A managed box is skein's own, in skein's own
-        // sandbox, spending skein's model calls — it arrives on the ordinary tick and is grouped,
-        // never withheld. Were it hidden like a foreign row, the first sight of it would be the bill.
-        assert_eq!(
-            rows.len(),
-            2,
-            "a box skein started for itself was dropped from the board instead of grouped: {rows:?}"
-        );
-
-        forget_place("demo-task");
-        forget_place("pr-review-7");
-        env::remove_var("SKEIN_FLEET_ROOT");
-        env::remove_var("SKEIN_LS_CMD");
-        env::remove_var("SKEIN_REGISTRY");
-        env::remove_var("SKEIN_HOME");
-        *REPOS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
     // The board has to say which boxes still cost a whole VM, because nothing else on the row does:
     // a legacy box and a fleet box look and behave identically right up until the host runs out of
     // memory to reserve. It marks the exception, not the norm — the shared sandbox is the default.
@@ -918,22 +806,6 @@ mod tests {
         assert!(
             rows.contains(&("demo-task".into(), false)),
             "a box skein placed is the ordinary case and carries no tag: {rows:?}"
-        );
-        // Asked for, they are there — as *sandboxes*. `docs/parity.md` §7 removes the foreign-box
-        // display; what survives is "what is on this machine", which `machine::sandboxes` answers
-        // and which says of each one whether it is a skein fleet rather than pretending it is a box.
-        let seen = crate::machine::sandboxes().expect("sbx answers here");
-        // In `sbx ls` order, which is the machine's — this is a listing rather than a ranking, and
-        // sorting it would be inventing an opinion about somebody else's sandboxes.
-        let mut names: Vec<&str> = seen.iter().map(|s| s.name.as_str()).collect();
-        names.sort();
-        assert_eq!(names, vec!["old-box", "skein-fleet"]);
-        let ours = seen.iter().find(|s| s.name == "skein-fleet").unwrap();
-        assert!(ours.ours && ours.skein_fleet);
-        let stranger = seen.iter().find(|s| s.name == "old-box").unwrap();
-        assert!(
-            !stranger.ours && !stranger.skein_fleet,
-            "a sandbox skein never placed a box in was called a skein fleet"
         );
 
         forget_place("demo-task");

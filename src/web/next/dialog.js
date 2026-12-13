@@ -1,11 +1,11 @@
 // ---------- the dialog layer: what every /next popup does as a dialog (SKEIN-1773) ----------
 //
-// /next has five popups over the page: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
-// reader (`#mailbox`), a repo's Remove (`#rprmbox`) and the agent's sign-in (`#loginterm`). Each
-// says how it opens, how it draws and how it closes; this file does the rest, once, so a popup added
-// later gets it by being named in `DLG_LIST` rather than by its author remembering five things. The
-// old page learned the same lesson (its panels.js, "the dialog layer"): patched one
-// popup at a time, each patch covered what its author was looking at.
+// /next has six popups over the page: the palette (`#pal`), Add a repo (`#addrepo`), the mailbox
+// reader (`#mailbox`), a repo's Remove (`#rprmbox`), its Move (`#rpmovebox`) and the agent's sign-in
+// (`#loginterm`). Each says how it opens, how it draws and how it closes; this file does the rest,
+// once, so a popup added later gets it by being named in `DLG_LIST` rather than by its author
+// remembering five things. The old page learned the same lesson (its panels.js, "the dialog
+// layer"): patched one popup at a time, each patch covered what its author was looking at.
 //
 // * **Watched, not called.** Each popup's own open and close end in the DOM changing — `#pal`'s
 //   `open` class, the overlays' `hidden`, `#rprmbox` made and removed — so the layer follows the DOM
@@ -35,6 +35,7 @@ const DLG_LIST = [
   ["addrepo", () => closeAddRepo()],
   ["mailbox", () => closeMailboxReader()],
   ["rprmbox", () => closeRepoRemove()],
+  ["rpmovebox", () => closeRepoMove()],
   ["loginterm", null],
 ];
 const DLG_CLOSE = new Map(DLG_LIST);

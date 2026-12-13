@@ -43,6 +43,7 @@
 "docs/parity.md" = "past tense: the design's owner's answer 8 is the decision to delete it, and step 4 did (SKEIN-1734). The document's citations name lines at `53e4d198`."
 "tests/parity_numbers.rs" = "past tense: deleted with docs/parity.md at the swap (SKEIN-1734), as the design's answer 8 says."
 "tests/queue_field_readers.rs" = "past tense: deleted with the review queue's server half (SKEIN-1735), which the sentence records."
+"tests/away_digest.rs" = "past tense: deleted with the away digest's server half (SKEIN-1735), which step 5 item 17 lists as the thing to cut."
 "tests/review_queue.rs" = "past tense: step 18's file list, deleted by SKEIN-1735."
 ["docs/recovery-survey.md"]
 "src/web/index.html" = "past tense: the old cockpit page §0's two counts and §7's rows were measured in; deleted at the swap (SKEIN-1734), and both places say to read it at `53e4d198`."

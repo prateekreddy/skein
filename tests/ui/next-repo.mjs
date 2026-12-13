@@ -83,6 +83,8 @@
 //   name is typed …" (armed by "ep").
 // - `api_delete_copy` (src/bin/skein-server/repos.rs) passing no boxes: "Delete the copy here lists
 //   each path …" (the box's checkout stayed).
+// - rail.js drawing "archived" after every archived repo's name: "the rail says where each repo in a
+//   move went, and archived only for one archived by hand" (SKEIN-1778).
 //
 //   node tests/ui/next-repo.mjs
 import { chromium } from "playwright";
@@ -901,6 +903,16 @@ const openArchived = async id => {
   }
 };
 const moveSaid = () => text('#repopage [data-said="move"]');
+// Broken by: the rail's archived line drawing "archived" for every repo, or reading where a repo
+// went from anything but its record's move (SKEIN-1778).
+await check("the rail says where each repo in a move went, and archived only for one archived by hand", async () => {
+  if (!(await railHas('[data-arepo="gamma"]'))) await page.locator("#railbody [data-archived]").click();
+  const note = id => text(`#railbody [data-arepo="${id}"] .bnote`);
+  const want = { gamma: "moving to mac-studio", delta: "waiting to start", eps: "moved to mac-studio on 11 Dec" };
+  if (!(await until(async () => { for (const [id, says] of Object.entries(want)) if (await note(id).catch(() => "") !== says) return false; return true; }))) {
+    throw new Error(`the rail says ${JSON.stringify(await page.locator("#railbody [data-arepo]").allInnerTexts())}`);
+  }
+});
 let carried = "";
 await check("a repo moved here shows the code to carry to the machine it left, and is not started by hand or by the wrong answer", async () => {
   await openArchived("delta");

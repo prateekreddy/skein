@@ -841,7 +841,8 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
 /// each of which is scoped since SKEIN-1643, and a crossing takes from the box's session only the
 /// names `place::session_exports` and `place::session_decides` list. Exported outside the session block, the two never reached a
 /// crossing: the credential helper exits with nothing when `SKEIN_GIT_TOKENS` is unset, so git run
-/// through a crossing (`sandbox::resume_box` runs the agent headless that way) had no token, and
+/// through a crossing (per-box resume ran the agent headless that way until SKEIN-1735) had no
+/// token, and
 /// with skein-server's `NO_PROXY` it would have gone through the sandbox proxy, which never sees
 /// this box's token, even if it had one. Driven for real: a real box, and `git credential fill`,
 /// which runs the helper the launcher wired into the box's gitconfig without reaching GitHub. Only
@@ -1112,7 +1113,8 @@ fn session_and_crossing_report_state_and_scratch(
 /// outside the session block, and a crossing takes from the session only the names
 /// `place::session_exports` and `place::session_decides` list. So a crossing had none:
 /// `skein-job` run through one answered "SKEIN_STATE is not set", and the hooks, the mailbox and
-/// the status line of an agent run through one (`sandbox::resume_box`) found no inbox and no
+/// the status line of an agent run through one (per-box resume's, until SKEIN-1735) found no inbox
+/// and no
 /// signals. Driven for real: a real box, whose agent and a `Place::exec` crossing each report it.
 ///
 /// What would make each assertion fail:
@@ -1156,7 +1158,8 @@ fn a_crossing_into_a_box_has_its_sessions_state_directory() {
 ///
 /// The launcher exports `CLAUDE_CODE_TMPDIR` as the box's home joined to the scratch path skein
 /// passes it, outside the session block, so a crossing had none and an agent run through one
-/// (`sandbox::resume_box` runs it headless that way) put its scratch at the `/tmp` path the CLI
+/// (per-box resume ran it headless that way until SKEIN-1735) put its scratch at the `/tmp` path
+/// the CLI
 /// derives, the path the launcher moved the session off. Driven as the test above is.
 ///
 /// What would make each assertion fail:

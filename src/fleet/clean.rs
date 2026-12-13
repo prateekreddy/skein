@@ -1,15 +1,9 @@
 //! What in one box can be made again — build output, download caches, the scratchpads of ended
-//! sessions — how big it is, and the one place skein removes it, when the person asks (SKEIN-1341).
+//! sessions — and how big it is (SKEIN-1341): the list a box's agent is told it may clean, and
+//! removes from inside the box with `skein_clean`. skein itself removes none of it: the cockpit's
+//! clean went with the old page (owner Q6, SKEIN-1735), and a box over its share is told and
+//! decides. So the rules here are about what may never be on that list:
 //!
-//! `disk.rs` beside this reports and offers and never deletes, and that stays true. This is the
-//! other half the owner asked for on 2026-10-26: a per-box clean behind a confirmation that names
-//! every path and its size. So the rules here are about what may never be on that list:
-//!
-//!   * **Build output and scratchpads only from a stopped box.** A running box may be using them —
-//!     a build in its target directory, the scratchpad of a session that is still going.
-//!     [`clean_box`] refuses them unless the board's own liveness sweep says the box is stopped,
-//!     and "cannot tell" is a refusal too. Download caches may be cleaned from a running box (the
-//!     owner's answer, 2026-10-26): the tool downloads again what it needs.
 //!   * **Nothing a symlink leads to.** The walks read `symlink_metadata` and never descend through
 //!     a link, so `~/shared` (a link into the repo's store) and anything else a box linked in is
 //!     neither measured nor offered. Every candidate is also checked to be on the box directory's
@@ -18,8 +12,6 @@
 //!     says the path is ignored, which is false for a tracked path and for untracked work.
 //!   * **No conversation.** Scratchpads are offered, transcripts never; and the scratchpad of the
 //!     conversation a restart would continue is kept.
-//!   * **What is removed is what was shown.** The clean takes the paths the person confirmed and
-//!     removes only those that are still on a list worked out again at that moment.
 
 use super::*;
 use std::path::Path;
@@ -86,10 +78,9 @@ const BUILD_DEPTH: usize = 5;
 /// build's output, and removing it broke the box's local CI with exit 127.
 const INSTALLED_TOOLS: &str = "opt";
 
-/// Everything in box `name` that [`clean_box`] would remove, biggest first.
+/// Everything in box `name` that can be removed and made again, biggest first.
 ///
-/// Reading only; a running box is measured like any other, so the person can see what a clean
-/// would free before deciding to stop it.
+/// Reading only; a running box is measured like any other.
 pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
     if !crate::util::valid_name(name) {
         return Err(format!("{name:?} is not a box name"));
@@ -242,7 +233,8 @@ fn held_locks(text: &str) -> std::collections::BTreeSet<((u64, u64), u64)> {
         .collect()
 }
 
-/// A `st_dev` as the kernel's (major, minor), decoded the way glibc's `major` and `minor` do.
+/// A device number, as `stat` gives it, as the kernel's (major, minor), decoded the way glibc's
+/// `major` and `minor` do.
 fn dev_pair(dev: u64) -> (u64, u64) {
     (
         ((dev >> 8) & 0xfff) | ((dev >> 32) & 0xffff_f000),
@@ -533,185 +525,6 @@ impl BoxProcesses {
     }
 }
 
-/// What [`clean_box`] did: what it removed and freed, and what it could not remove and why.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
-pub struct Cleaned {
-    pub removed: Vec<String>,
-    /// What the clean freed, measured (SKEIN-1609): the filesystem's free space after the removals
-    /// less before, by `statvfs`, and never more than the removed items held. Not the sizes the
-    /// list gave them, which a box saw as "0.1G" for a `node_modules` whose removal freed 1M. Other
-    /// work writing to the same disk meanwhile makes it read low, never high. 0 when free space
-    /// could not be read.
-    pub freed: u64,
-    /// What the list said the removed items would free, the figure `freed` used to be.
-    pub listed: u64,
-    pub failed: Vec<(String, String)>,
-}
-
-/// The free bytes on the filesystem holding `dir`, read after `syncfs` so that a filesystem which
-/// frees a removed file's blocks in the background (XFS, btrfs) has counted them.
-pub(crate) fn free_bytes_at(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    // SAFETY: a NUL-terminated path and flags; the descriptor is closed below.
-    let fd = unsafe {
-        libc::open(
-            c.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if fd >= 0 {
-        // SAFETY: a live descriptor this function opened, closed once.
-        unsafe {
-            libc::syncfs(fd);
-            libc::close(fd);
-        }
-    }
-    // SAFETY: an all-zero `statvfs` is a valid value to be overwritten.
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: a NUL-terminated path and a buffer of the right type.
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    Some((st.f_bfree as u64).saturating_mul(st.f_frsize as u64))
-}
-
-/// What a clean freed, from the free space `before` and `after` it and the most it could have
-/// freed (`held`, every removed item's allocated bytes before it went): see [`Cleaned::freed`].
-fn measured(before: Option<u64>, after: Option<u64>, held: u64) -> u64 {
-    match (before, after) {
-        (Some(b), Some(a)) => a.saturating_sub(b).min(held),
-        _ => 0,
-    }
-}
-
-/// Remove `paths` from box `name`, when the box is stopped and every one of them is still on
-/// [`box_cleanables_with_parts`]' list.
-pub fn clean_box(name: &str, paths: &[String]) -> Result<Cleaned, String> {
-    let running = crate::fleet::fleet_liveness().get(name).copied();
-    clean_box_given(name, paths, running)
-}
-
-/// [`clean_box`] with the liveness answer passed in, so each refusal can be tested on a machine
-/// with no fleet.
-pub(crate) fn clean_box_given(
-    name: &str,
-    paths: &[String],
-    running: Option<bool>,
-) -> Result<Cleaned, String> {
-    let box_dir = Path::new(&fleet_root()).join(name);
-    clean_box_between(name, paths, running, &|| {}, &|| free_bytes_at(&box_dir))
-}
-
-/// [`clean_box_given`] with `between` run after the last check and before each removal: the
-/// window a running box could use to swap a directory in the path for a link. Tests put a swap
-/// there; production passes nothing.
-///
-/// `free` reads the free space on the box's filesystem, before the first removal and after the
-/// last, which is what [`Cleaned::freed`] is measured from; tests pass their own.
-fn clean_box_between(
-    name: &str,
-    paths: &[String],
-    running: Option<bool>,
-    between: &dyn Fn(),
-    free: &dyn Fn() -> Option<u64>,
-) -> Result<Cleaned, String> {
-    if paths.is_empty() {
-        return Err("nothing was chosen to remove".to_string());
-    }
-    let now = box_cleanables_with_parts(name)?;
-    let stale: Vec<&String> = paths
-        .iter()
-        .filter(|p| !now.iter().any(|c| &c.path == *p))
-        .collect();
-    if !stale.is_empty() {
-        return Err(format!(
-            "{name} changed since you looked, so skein removed nothing. Open its settings again \
-             to see what can be cleaned now. (No longer on the list: {})",
-            stale
-                .iter()
-                .map(|p| p.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-    // The owner's answer (2026-10-26): a download cache may be cleaned while the box runs, since
-    // the tool downloads it again; build output and scratchpads need the box stopped, since a
-    // build or a session may be using them right now.
-    let needs_stop = now
-        .iter()
-        .any(|c| paths.contains(&c.path) && c.kind != "download cache");
-    if needs_stop {
-        match running {
-            Some(false) => {}
-            Some(true) => {
-                return Err(format!(
-                    "{name} is running, so skein removed nothing. Its download caches can be \
-                     cleaned now; build output and scratchpads need it stopped. Stop it, then \
-                     clean again."
-                ))
-            }
-            None => {
-                return Err(format!(
-                    "skein cannot tell whether {name} is running, so it removed nothing. Its \
-                     download caches can be cleaned anyway; for build output and scratchpads, try \
-                     again in a moment."
-                ))
-            }
-        }
-    }
-    let box_dir = Path::new(&fleet_root()).join(name);
-    let dev = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::symlink_metadata(&box_dir)
-            .map(|m| m.dev())
-            .map_err(|e| format!("{name} has no directory in this fleet ({e})"))?
-    };
-    let mut done = Cleaned::default();
-    let mut held = 0u64;
-    let before = free();
-    for c in now.iter().filter(|c| paths.contains(&c.path)) {
-        // Part of a build directory chosen whole as well: the whole one, bigger, went first.
-        if done
-            .removed
-            .iter()
-            .any(|r| Path::new(&c.path).starts_with(r))
-        {
-            continue;
-        }
-        // Again, at the moment of removal: a link put into the chain since the list was made
-        // must not lead the removal out of this box.
-        if !real_all_the_way(&box_dir, Path::new(&c.path), dev) {
-            done.failed.push((
-                c.path.clone(),
-                "part of this path is now a link, so skein left it alone".to_string(),
-            ));
-            continue;
-        }
-        between();
-        let removed = match c.kind {
-            OLD_BUILD_COPIES_KIND => c.parts.iter().try_for_each(|part| {
-                let part = Path::new(part);
-                held += tree_bytes(part, Some(dev));
-                remove_part_without_following(&box_dir, part, dev)
-            }),
-            _ => {
-                held += tree_bytes(Path::new(&c.path), Some(dev));
-                remove_without_following(&box_dir, Path::new(&c.path), dev)
-            }
-        };
-        match removed {
-            Ok(()) => {
-                done.removed.push(c.path.clone());
-                done.listed += c.bytes;
-            }
-            Err(e) => done.failed.push((c.path.clone(), e.to_string())),
-        }
-    }
-    done.freed = measured(before, free(), held);
-    Ok(done)
-}
-
 /// What a repo's shared download cache holds that a clean may remove, relative to it (SKEIN-1350).
 ///
 /// Named one by one, as [`DOWNLOAD_CACHES`] is, and not "everything under the cache": cargo's part
@@ -742,15 +555,7 @@ pub struct RepoCache {
 }
 
 /// Repo `id`'s shared download cache, measured, or `None` when it has none: its store is kept
-/// elsewhere, so its boxes keep their own caches.
-///
-/// Reading only. Its size is counted toward the repo and toward no box, because it is on the
-/// store's disk and outside every box's directory, which is all a box's allowance measures.
-pub fn repo_cache(id: &str) -> Result<Option<RepoCache>, String> {
-    repo_cache_given(id, &crate::fleet::fleet_liveness())
-}
-
-/// [`repo_cache`] with the liveness answer passed in.
+/// elsewhere, so its boxes keep their own caches. Reading only.
 fn repo_cache_given(
     id: &str,
     liveness: &std::collections::HashMap<String, bool>,
@@ -819,92 +624,7 @@ pub(super) fn boxes_of_repo(id: &str) -> Vec<String> {
     out
 }
 
-/// Remove `paths` from repo `id`'s shared download cache, when none of its boxes is running and
-/// every one of them is still on [`repo_cache`]'s list.
-///
-/// **Only with every box of the repo stopped**, which is the stricter of the two rules the item
-/// allowed. A box's own download cache may go while it runs, since only that box reads it; this
-/// one is read by every box of the repo, a removal does not take cargo's lock, and a build in a
-/// sibling may be compiling out of `cargo/registry/src` at that moment.
-pub fn clean_repo_cache(id: &str, paths: &[String]) -> Result<Cleaned, String> {
-    clean_repo_cache_given(id, paths, &crate::fleet::fleet_liveness())
-}
-
-/// [`clean_repo_cache`] with the liveness answer passed in, so each refusal can be tested on a
-/// machine with no fleet.
-pub(crate) fn clean_repo_cache_given(
-    id: &str,
-    paths: &[String],
-    liveness: &std::collections::HashMap<String, bool>,
-) -> Result<Cleaned, String> {
-    if paths.is_empty() {
-        return Err("nothing was chosen to remove".to_string());
-    }
-    let Some(now) = repo_cache_given(id, liveness)? else {
-        return Err(format!(
-            "{id} has no shared download cache: its store is kept elsewhere, so its boxes keep \
-             their own. Clean them in each box's settings."
-        ));
-    };
-    let stale: Vec<&String> = paths
-        .iter()
-        .filter(|p| !now.items.iter().any(|c| &c.path == *p))
-        .collect();
-    if !stale.is_empty() {
-        return Err(format!(
-            "{id}'s download cache changed since you looked, so skein removed nothing. Open the \
-             repo again to see what can be cleaned now."
-        ));
-    }
-    if !now.running.is_empty() {
-        return Err(format!(
-            "skein removed nothing: {} {} running, and every box of {id} shares this cache. \
-             Stop {}, then clean again.",
-            now.running.join(", "),
-            if now.running.len() == 1 { "is" } else { "are" },
-            if now.running.len() == 1 { "it" } else { "them" },
-        ));
-    }
-    if !now.unknown.is_empty() {
-        return Err(format!(
-            "skein cannot tell whether {} {} running, so it removed nothing. Try again in a \
-             moment.",
-            now.unknown.join(", "),
-            if now.unknown.len() == 1 { "is" } else { "are" },
-        ));
-    }
-    let dir = Path::new(&now.path);
-    let dev = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::symlink_metadata(dir)
-            .map(|m| m.dev())
-            .map_err(|e| format!("{id}'s download cache is gone ({e})"))?
-    };
-    let mut done = Cleaned::default();
-    let mut held = 0u64;
-    let before = free_bytes_at(dir);
-    for c in now.items.iter().filter(|c| paths.contains(&c.path)) {
-        if !real_all_the_way(dir, Path::new(&c.path), dev) {
-            done.failed.push((
-                c.path.clone(),
-                "part of this path is now a link, so skein left it alone".to_string(),
-            ));
-            continue;
-        }
-        held += tree_bytes(Path::new(&c.path), Some(dev));
-        match remove_without_following(dir, Path::new(&c.path), dev) {
-            Ok(()) => {
-                done.removed.push(c.path.clone());
-                done.listed += c.bytes;
-            }
-            Err(e) => done.failed.push((c.path.clone(), e.to_string())),
-        }
-    }
-    done.freed = measured(before, free_bytes_at(dir), held);
-    Ok(done)
-}
-
-/// The shared download cache of box `name`'s repo, as [`repo_cache`] measures it, for the box's own
+/// The shared download cache of box `name`'s repo, as [`repo_cache_given`] measures it, for the box's own
 /// `skein_clean` (SKEIN-1356). `None` when the box has no repo or the repo's store is kept
 /// elsewhere. `running` and `unknown` name the repo's OTHER boxes only, so a box is never held back
 /// by itself: its agent knows what it is running.
@@ -936,7 +656,7 @@ pub fn repo_cache_for_box(
 }
 
 /// The other boxes of box `name`'s repo that are running, and those skein cannot tell about, by
-/// the rule [`clean_repo_cache`] uses. Cheap: a directory listing and a liveness map, no walk.
+/// the rule a clean of the repo's cache uses: every box of the repo shares it. Cheap: a directory listing and a liveness map, no walk.
 pub fn others_of_box(
     name: &str,
     liveness: &std::collections::HashMap<String, bool>,
@@ -956,195 +676,6 @@ pub fn others_of_box(
         }
     }
     (running, unknown)
-}
-
-/// Remove the directory `path` under `box_dir` in a way that cannot follow a link anywhere in it.
-///
-/// Checking the path and then removing it by name is not enough once a running box may be cleaned:
-/// the box can swap `~/.cache` for a link between the check and the removal, and a removal by path
-/// resolves every component again and follows the link into another box. So each component is
-/// opened from the one before it with `O_NOFOLLOW`, checked to be on the box's device, and the
-/// leaf is removed through the held parent descriptor by [`remove_tree_at`], which never follows a
-/// link either.
-fn remove_without_following(box_dir: &Path, path: &Path, dev: u64) -> std::io::Result<()> {
-    remove_leaf_without_following(box_dir, path, dev, false)
-}
-
-/// [`remove_without_following`] for one part of an [`OLD_BUILD_COPIES_KIND`] item, which may be a
-/// plain file (`deps/libx-<hash>.rlib`) as well as a directory. Never a link, and already gone is
-/// done.
-fn remove_part_without_following(box_dir: &Path, path: &Path, dev: u64) -> std::io::Result<()> {
-    match remove_leaf_without_following(box_dir, path, dev, true) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
-}
-
-fn remove_leaf_without_following(
-    box_dir: &Path,
-    path: &Path,
-    dev: u64,
-    files_too: bool,
-) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let refused = |why: &str| std::io::Error::other(why.to_string());
-    let rel = path
-        .strip_prefix(box_dir)
-        .map_err(|_| refused("not inside this box"))?;
-    let parts: Vec<std::ffi::CString> = rel
-        .components()
-        .map(|c| match c {
-            std::path::Component::Normal(p) => std::ffi::CString::new(p.as_bytes())
-                .map_err(|_| refused("a path component holds a NUL")),
-            _ => Err(refused("not a plain path")),
-        })
-        .collect::<Result<_, _>>()?;
-    let Some((leaf, chain)) = parts.split_last() else {
-        return Err(refused("refusing to remove the box directory itself"));
-    };
-    let top = std::ffi::CString::new(box_dir.as_os_str().as_bytes())
-        .map_err(|_| refused("the box path holds a NUL"))?;
-    // SAFETY: a NUL-terminated path and flags; the result is checked before it is owned.
-    let mut at = owned(unsafe {
-        libc::open(
-            top.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    })?;
-    on_device(&at, dev)?;
-    for part in chain {
-        at = open_dir_at(&at, part)
-            .map_err(|_| refused("part of this path is now a link, so skein left it alone"))?;
-        on_device(&at, dev)?;
-    }
-    let st = stat_at(&at, leaf)?;
-    let file = files_too && st.st_mode & libc::S_IFMT == libc::S_IFREG;
-    if st.st_mode & libc::S_IFMT != libc::S_IFDIR && !file {
-        return Err(refused("this is now a link, so skein left it alone"));
-    }
-    remove_tree_at(&at, leaf, dev)
-}
-
-fn owned(fd: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
-    use std::os::fd::FromRawFd;
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `fd` is a descriptor this process just opened and nothing else owns.
-    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
-}
-
-fn open_dir_at(
-    parent: &std::os::fd::OwnedFd,
-    name: &std::ffi::CStr,
-) -> std::io::Result<std::os::fd::OwnedFd> {
-    use std::os::fd::AsRawFd;
-    // SAFETY: a live descriptor, a NUL-terminated name, and flags.
-    owned(unsafe {
-        libc::openat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    })
-}
-
-fn stat_at(parent: &std::os::fd::OwnedFd, name: &std::ffi::CStr) -> std::io::Result<libc::stat> {
-    use std::os::fd::AsRawFd;
-    // SAFETY: an all-zero `stat` is a valid value to be overwritten.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a live descriptor, a NUL-terminated name, and a buffer of the right type.
-    let rc = unsafe {
-        libc::fstatat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            &mut st,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(st)
-}
-
-fn on_device(fd: &std::os::fd::OwnedFd, dev: u64) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-    // SAFETY: as in `stat_at`.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: a live descriptor and a buffer of the right type.
-    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if st.st_dev as u64 != dev {
-        return Err(std::io::Error::other(
-            "part of this path is on another filesystem, so skein left it alone",
-        ));
-    }
-    Ok(())
-}
-
-/// Remove `name` under the directory `parent`, recursively, never following a link: a link is
-/// unlinked as itself, a directory is opened with `O_NOFOLLOW` from its parent's descriptor, and
-/// a directory on another device (a mount point) is left alone.
-fn remove_tree_at(
-    parent: &std::os::fd::OwnedFd,
-    name: &std::ffi::CStr,
-    dev: u64,
-) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let st = stat_at(parent, name)?;
-    if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-        let dir = open_dir_at(parent, name)?;
-        on_device(&dir, dev)?;
-        for kid in entries(&dir)? {
-            remove_tree_at(&dir, &kid, dev)?;
-        }
-        // SAFETY: a live descriptor and a NUL-terminated name.
-        if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    } else {
-        // SAFETY: as above; without AT_REMOVEDIR a link is removed as itself.
-        if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
-/// The names in the directory `dir`, without `.` and `..`.
-fn entries(dir: &std::os::fd::OwnedFd) -> std::io::Result<Vec<std::ffi::CString>> {
-    use std::os::fd::AsRawFd;
-    // SAFETY: `dup` of a live descriptor; `fdopendir` takes ownership of the copy.
-    let copy = unsafe { libc::dup(dir.as_raw_fd()) };
-    if copy < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `copy` is a directory descriptor this process owns.
-    let stream = unsafe { libc::fdopendir(copy) };
-    if stream.is_null() {
-        let e = std::io::Error::last_os_error();
-        // SAFETY: `fdopendir` failed, so `copy` is still ours to close.
-        unsafe { libc::close(copy) };
-        return Err(e);
-    }
-    let mut out = Vec::new();
-    loop {
-        // SAFETY: `stream` is open until the `closedir` below.
-        let ent = unsafe { libc::readdir(stream) };
-        if ent.is_null() {
-            break;
-        }
-        // SAFETY: `d_name` is NUL-terminated within the entry `readdir` returned.
-        let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
-        if name.to_bytes() != b"." && name.to_bytes() != b".." {
-            out.push(name.to_owned());
-        }
-    }
-    // SAFETY: closes the stream and the copy it owns.
-    unsafe { libc::closedir(stream) };
-    Ok(out)
 }
 
 /// Whether every component from `box_dir` down to `path` is a real directory on `dev`, never a
@@ -1327,8 +858,7 @@ fn is_node_install(dir: &Path, dev: u64) -> bool {
 }
 
 /// Box `name`'s [`box_cleanables`] and, for each cargo build directory on it, its
-/// [`OLD_BUILD_COPIES_KIND`] items: what a box is told it may clean, and what [`clean_box`] checks a
-/// chosen path against. The box's settings list only [`box_cleanables`], so a person choosing
+/// [`OLD_BUILD_COPIES_KIND`] items: what a box is told it may clean. The box's settings list only [`box_cleanables`], so a person choosing
 /// everything is not shown one build directory twice.
 pub fn box_cleanables_with_parts(name: &str) -> Result<Vec<Cleanable>, String> {
     let mut out = box_cleanables(name)?;
@@ -1873,7 +1403,7 @@ mod tests {
         (root, b, pins)
     }
 
-    /// **A clean offers only what can be made again, and removes only that** (SKEIN-1341).
+    /// **A clean offers only what can be made again** (SKEIN-1341).
     ///
     /// What would make it fail: dropping the git check (the tracked `vendor-build` and the
     /// untracked `node_modules` are then offered), following links (the store's `target` is then
@@ -1884,7 +1414,7 @@ mod tests {
     fn a_stopped_box_offers_only_what_can_be_made_again() {
         let _lock = env_lock();
         let dir = tempdir();
-        let (_root, b, _pins) = planted(&dir);
+        let (_root, _b, _pins) = planted(&dir);
         let offered = box_cleanables("web-main").expect("a box with a directory is answerable");
         let mut shown: Vec<(&str, &str)> =
             offered.iter().map(|c| (c.kind, c.shown.as_str())).collect();
@@ -1903,25 +1433,6 @@ mod tests {
             "the clean offered the wrong set: {offered:?}"
         );
         assert!(offered.iter().all(|c| c.bytes >= 16 * 1024), "{offered:?}");
-
-        let paths: Vec<String> = offered.iter().map(|c| c.path.clone()).collect();
-        let done = clean_box_given("web-main", &paths, Some(false)).expect("a stopped box cleans");
-        assert_eq!(done.removed.len(), 4, "{done:?}");
-        assert!(done.failed.is_empty(), "{done:?}");
-        for gone in &paths {
-            assert!(!Path::new(gone).exists(), "{gone} is still there");
-        }
-        let home = b.join("home");
-        for kept in [
-            home.join(".cache/agent-notes.log"),
-            home.join(".cache/skein/claude/claude-1000/-proj/live-session/scratchpad/lane-rules"),
-            home.join(".claude/projects/-proj/old-session.jsonl"),
-            b.join("tree/vendor-build/.rustc_info.json"),
-            b.join("tree/web/node_modules/left-pad/index.js"),
-            home.join("shared/target/.rustc_info.json"),
-        ] {
-            assert!(kept.exists(), "the clean removed {}", kept.display());
-        }
     }
 
     /// **A tool the box installed and skein's browser links are never offered**, though one is
@@ -2057,7 +1568,7 @@ mod tests {
         );
     }
 
-    /// **Nothing reached through a link anywhere in its path is offered or removed.**
+    /// **Nothing reached through a link anywhere in its path is offered.**
     ///
     /// A box owns its home, so it can make `~/.cache` a link to another box's home, or
     /// `~/.cache/skein` a link to somewhere else. Both targets are on the same device.
@@ -2065,9 +1576,9 @@ mod tests {
     /// What would make it fail: checking only the last component of a candidate, which is what
     /// `symlink_metadata` alone does — it follows every component before the last. Watched: with
     /// `real_all_the_way` reduced to `is_real_dir(path, dev)`, the other box's `pip` and its
-    /// scratchpad were offered, and the clean removed them.
+    /// scratchpad were offered.
     #[test]
-    fn nothing_behind_a_link_in_the_path_is_offered_or_removed() {
+    fn nothing_behind_a_link_in_the_path_is_offered() {
         let _lock = env_lock();
         let dir = tempdir();
         let base: &Path = dir.as_ref();
@@ -2102,123 +1613,6 @@ mod tests {
                 "{name} offered what a link in its path leads to: {offered:?}"
             );
         }
-        for (name, path) in [
-            ("whole-main", whole.join(".cache/pip")),
-            ("whole-main", whole.join(".cache/ms-playwright")),
-            (
-                "part-main",
-                part.join("skein/claude/claude-1000/-proj/older"),
-            ),
-        ] {
-            let asked = vec![path.display().to_string()];
-            let refused = clean_box_given(name, &asked, Some(false));
-            assert!(
-                refused.is_err(),
-                "{name}: a clean of {path:?} went ahead: {refused:?}"
-            );
-        }
-        for kept in [
-            victim.join("pip/wheel"),
-            victim.join("ms-playwright/chromium-1/chrome"),
-            victim.join("skein/claude/claude-1000/-proj/older/scratchpad/notes"),
-        ] {
-            assert!(
-                kept.exists(),
-                "a clean through a link removed {}",
-                kept.display()
-            );
-        }
-    }
-
-    /// **A link swapped into the path after the last check does not lead the removal out of
-    /// the box.**
-    ///
-    /// A running box may have its download caches cleaned, and it can swap `~/.cache` for a link
-    /// to another box's between the check and the removal. The hook does that swap in exactly
-    /// that window.
-    ///
-    /// What would make it fail: removing by path (`std::fs::remove_dir_all(&c.path)`), which
-    /// resolves `~/.cache` again and follows the new link. Watched: with that in place of
-    /// `remove_without_following`, the other box's `pip/wheel` was removed and this failed.
-    #[test]
-    fn a_link_swapped_in_before_the_removal_is_not_followed() {
-        let _lock = env_lock();
-        let dir = tempdir();
-        let (root, b, _pins) = planted(&dir);
-        let home = b.join("home");
-        put(&home.join(".cache/pip/mine"));
-        let other = root.join("other-main").join("home").join(".cache");
-        put(&other.join("pip/wheel"));
-        let target = home.join(".cache/pip");
-        let asked = vec![target.display().to_string()];
-        let swap = || {
-            std::fs::rename(home.join(".cache"), home.join(".cache-moved")).unwrap();
-            std::os::unix::fs::symlink(&other, home.join(".cache")).unwrap();
-        };
-        let done = clean_box_between("web-main", &asked, Some(true), &swap, &|| None)
-            .expect("a download cache may be cleaned from a running box");
-        assert!(
-            other.join("pip/wheel").exists(),
-            "the removal followed the link into another box: {done:?}"
-        );
-        assert!(done.removed.is_empty(), "{done:?}");
-        assert_eq!(
-            done.failed
-                .iter()
-                .map(|(p, _)| p.clone())
-                .collect::<Vec<_>>(),
-            asked,
-            "the path is not reported under Could not remove: {done:?}"
-        );
-    }
-
-    /// **Build output and scratchpads are refused from a running box, or one skein cannot see;
-    /// download caches are not; and a list that moved removes nothing.**
-    ///
-    /// What would make it fail: a clean that removes build output or a scratchpad when the box is
-    /// running or its state is unknown, one that refuses a download cache from a running box, or
-    /// one that removes the paths still on the list when one asked for is not. Watched: with
-    /// `needs_stop` forced false, the running box's build output was removed and this failed.
-    #[test]
-    fn a_clean_refuses_rather_than_removing_what_might_be_in_use() {
-        let _lock = env_lock();
-        let dir = tempdir();
-        let (_root, b, _pins) = planted(&dir);
-        let paths: Vec<String> = box_cleanables("web-main")
-            .unwrap()
-            .into_iter()
-            .map(|c| c.path)
-            .collect();
-        let running = clean_box_given("web-main", &paths, Some(true)).unwrap_err();
-        assert!(running.contains("Stop it, then clean again"), "{running}");
-        let unknown = clean_box_given("web-main", &paths, None).unwrap_err();
-        assert!(unknown.contains("removed nothing"), "{unknown}");
-        for alone in [
-            b.join("tree/target"),
-            b.join("home/.cache/skein/claude/claude-1000/-proj/old-session"),
-        ] {
-            let one = vec![alone.display().to_string()];
-            for state in [Some(true), None] {
-                assert!(
-                    clean_box_given("web-main", &one, state).is_err(),
-                    "{} was removed from a box that is running or unknown ({state:?})",
-                    alone.display()
-                );
-            }
-        }
-        let mut moved = paths.clone();
-        moved.push(b.join("tree/vendor-build").display().to_string());
-        let changed = clean_box_given("web-main", &moved, Some(false)).unwrap_err();
-        assert!(changed.contains("changed since you looked"), "{changed}");
-        for p in &paths {
-            assert!(Path::new(p).exists(), "a refused clean removed {p}");
-        }
-        let cache = b.join("home/.cache/pip").display().to_string();
-        let done = clean_box_given("web-main", std::slice::from_ref(&cache), Some(true))
-            .expect("a download cache is cleaned from a running box");
-        assert_eq!(done.removed, vec![cache.clone()], "{done:?}");
-        assert!(!Path::new(&cache).exists());
-        assert!(b.join("tree/target/debug/big").exists());
     }
 
     /// A fleet with two repos, `web` and `webapp`, each with a managed store and a shared download
@@ -2267,93 +1661,16 @@ mod tests {
         pairs.iter().map(|(n, b)| (n.to_string(), *b)).collect()
     }
 
-    /// **A repo's shared download cache is cleaned only with every box of that repo stopped, and
-    /// only of what a tool downloads again** (SKEIN-1350).
-    ///
-    /// What would make it fail: letting a running box through (the first refusal is then `Ok`),
-    /// treating "cannot tell" as stopped (the second), counting a box of `webapp` as one of `web`'s
-    /// (`starts_with("web")` without the dash; the stopped-`web` clean is then refused for
-    /// `webapp-main`), or listing all of `cargo/` (its `credentials.toml` is then removed).
-    /// Watched: with the running check removed, the first `expect_err` panicked on `Ok`.
-    #[test]
-    fn a_repo_cache_is_cleaned_only_with_all_its_boxes_stopped() {
-        let _lock = env_lock();
-        let dir = tempdir();
-        let (_home, cache, _pins) = repo_caches(&dir);
-        let all = live(&[
-            ("web-main", false),
-            ("web-two", false),
-            ("webapp-main", true),
-        ]);
-        let seen = repo_cache_given("web", &all)
-            .unwrap()
-            .expect("web has a repo cache");
-        let mut shown: Vec<&str> = seen.items.iter().map(|c| c.shown.as_str()).collect();
-        shown.sort();
-        assert_eq!(
-            shown,
-            vec![
-                "cargo/git",
-                "cargo/registry",
-                "npm/_cacache",
-                "npm/_npx",
-                "pip",
-                "pnpm",
-                "uv"
-            ]
-        );
-        assert!(
-            seen.running.is_empty() && seen.unknown.is_empty(),
-            "{seen:?}"
-        );
-        let paths: Vec<String> = seen.items.iter().map(|c| c.path.clone()).collect();
-
-        let one_running = live(&[("web-main", false), ("web-two", true)]);
-        let err = clean_repo_cache_given("web", &paths, &one_running).expect_err("a box runs");
-        assert!(
-            err.contains("web-two is running") && err.contains("Stop it"),
-            "{err}"
-        );
-        let untold = live(&[("web-main", false)]);
-        let err = clean_repo_cache_given("web", &paths, &untold).expect_err("cannot tell");
-        assert!(
-            err.contains("cannot tell whether web-two is running"),
-            "{err}"
-        );
-        assert!(cache.join("npm/_npx/0123/node_modules/x/cli.js").exists());
-
-        let done = clean_repo_cache_given("web", &paths, &all).expect("all of web's boxes stopped");
-        assert_eq!(done.removed.len(), 7, "{done:?}");
-        assert!(done.failed.is_empty(), "{done:?}");
-        for gone in &paths {
-            assert!(!Path::new(gone).exists(), "{gone} is still there");
-        }
-        assert!(cache.join("cargo/credentials.toml").exists());
-        assert!(cache.join("cargo/config.toml").exists());
-        let other = cache
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("webapp/store/cache");
-        assert!(
-            other.join("npm/_npx/0123/node_modules/x/cli.js").exists(),
-            "cleaning web's cache touched webapp's"
-        );
-    }
-
-    /// **Nothing reached through a link is offered or removed, from a box or from the repo
-    /// cache** (SKEIN-1350). A box of the repo can write the repo's cache, so it can put a link
+    /// **Nothing reached through a link is offered, from a box or from the repo cache**
+    /// (SKEIN-1350). A box of the repo can write the repo's cache, so it can put a link
     /// there; and a box owns its home, so it can make `~/.npm` or `~/.cargo/registry` a link into
     /// the repo cache. Neither may lead a clean out of the place it was asked to clean: a box's
     /// clean must never remove the cache every box of the repo reads, and the repo's clean must
     /// never remove what a link in the cache points at.
     ///
     /// What would make it fail: `real_all_the_way` checking only the last component (the box's
-    /// `~/.cargo/registry` link is then offered as its own and removed into the repo cache), or
-    /// the repo listing skipping that check (the `pip` link's target is then removed). Watched:
+    /// `~/.cargo/registry` link is then offered as its own), or the repo listing skipping that
+    /// check (the `pip` link is then offered). Watched:
     /// with `real_all_the_way` returning true, the box's clean offered both links into the repo
     /// cache and the first `assert` failed.
     #[test]
@@ -2372,14 +1689,6 @@ mod tests {
             offered.is_empty(),
             "a box's clean offered a path through a link into the repo cache: {offered:?}"
         );
-        let through = vec![
-            home.join(".npm/_cacache").display().to_string(),
-            home.join(".cargo/registry").display().to_string(),
-        ];
-        let err = clean_box_given("web-main", &through, Some(false)).expect_err("not on the list");
-        assert!(err.contains("removed nothing"), "{err}");
-        assert!(cache.join("npm/_cacache/index-v5/x").exists());
-        assert!(cache.join("cargo/registry/cache/x.crate").exists());
 
         // A link inside the repo cache, to something that is nobody's cache.
         let elsewhere = base.join("elsewhere");
@@ -2392,10 +1701,6 @@ mod tests {
             seen.items.iter().all(|c| c.shown != "pip"),
             "the repo cache offered a link: {seen:?}"
         );
-        let err = clean_repo_cache_given("web", &[cache.join("pip").display().to_string()], &all)
-            .expect_err("not on the list");
-        assert!(err.contains("removed nothing"), "{err}");
-        assert!(elsewhere.join("keep").exists());
     }
 
     /// A process that takes an exclusive `flock` on the file it is given and holds it itself, as cargo
@@ -2619,18 +1924,19 @@ mod tests {
     /// built another way and never deletes the old one, so `deps/` and `incremental/` grow with
     /// every build. The item is `target/debug`, kind `old build copies`, its `parts` the old
     /// hash's files, the old incremental directory and the older session of the newer one with its
-    /// lock; the clean removes those and nothing else. A registry crate's older copy stays (its
+    /// lock. A registry crate's older copy stays (its
     /// copies differ by features, each still used), as do the newest session, the session being
     /// written and the newest build. The box's settings are not shown it.
     ///
     /// What would make it fail: old copies of every crate (serde's goes); the newest session not
-    /// kept, or a working one listed; the clean removing `path` whole (the new build goes); the
-    /// item on the settings' list too. Watched: with the workspace filter dropped, the newest session not kept, the `-working` filter dropped or the parts' arm skipped (the whole directory removed), each in turn, this failed.
+    /// kept, or a working one listed; the item on the settings' list too. Watched: with the
+    /// workspace filter dropped, the newest session not kept, or the `-working` filter dropped,
+    /// each in turn, this failed.
     #[test]
-    fn a_builds_old_copies_are_offered_and_cleaned_without_its_newest_build() {
+    fn a_builds_old_copies_are_offered_without_its_newest_build() {
         let _lock = env_lock();
         let dir = tempdir();
-        let (b, debug, gone, kept, _pins) = two_builds(&dir);
+        let (_b, debug, gone, _kept, _pins) = two_builds(&dir);
         let offered = box_cleanables_with_parts("web-main").unwrap();
         let part = offered
             .iter()
@@ -2648,109 +1954,6 @@ mod tests {
                 .all(|c| c.kind != OLD_BUILD_COPIES_KIND),
             "the box's settings list old build copies beside the whole directory"
         );
-
-        let done = clean_box_given("web-main", std::slice::from_ref(&part.path), Some(false))
-            .expect("a stopped box cleans");
-        assert_eq!(done.removed, vec![part.path.clone()], "{done:?}");
-        assert!(done.failed.is_empty(), "{done:?}");
-        for p in &gone {
-            assert!(
-                std::fs::symlink_metadata(p).is_err(),
-                "{} is still there",
-                p.display()
-            );
-        }
-        for p in &kept {
-            assert!(p.exists(), "the clean removed {}", p.display());
-        }
-        assert!(b.join("tree/target/.rustc_info.json").exists());
-    }
-
-    /// **A clean reports what it measured freeing, not what the list said** (SKEIN-1609): a box
-    /// was told "0.1G" for a `node_modules` whose removal freed 1M. `freed` is the free space
-    /// after less before; it is never more than the removed items held, since other work on the
-    /// disk can free space meanwhile; and it is 0 when free space cannot be read. `listed` keeps
-    /// the list's figure.
-    ///
-    /// What would make it fail: `freed` summed from the list (the first assertion reads 16K, not
-    /// 4K); no cap (the second reads 10G). Watched: with `freed` set to `listed`, the first assertion read 24576; with the cap dropped, the second read 10G.
-    #[test]
-    fn a_clean_reports_what_it_measured_freeing() {
-        let _lock = env_lock();
-        let dir = tempdir();
-        let (_root, b, _pins) = planted(&dir);
-        let pip = b.join("home/.cache/pip").display().to_string();
-        let free_after = |after: Option<u64>| {
-            let reads = std::cell::Cell::new(0);
-            move || {
-                reads.set(reads.get() + 1);
-                match reads.get() {
-                    1 => Some(1 << 30),
-                    _ => after,
-                }
-            }
-        };
-        let listed = box_cleanables("web-main")
-            .unwrap()
-            .into_iter()
-            .find(|c| c.path == pip)
-            .unwrap()
-            .bytes;
-        assert!(listed >= 16 * 1024, "{listed}");
-        let done = clean_box_between(
-            "web-main",
-            std::slice::from_ref(&pip),
-            Some(true),
-            &|| {},
-            &free_after(Some((1 << 30) + 4096)),
-        )
-        .unwrap();
-        assert_eq!((done.freed, done.listed), (4096, listed), "{done:?}");
-
-        let wheels = b.join("home/.cache/pip/wheels/w.whl");
-        put(&wheels);
-        let held = tree_bytes(&b.join("home/.cache/pip"), None);
-        let done = clean_box_between(
-            "web-main",
-            std::slice::from_ref(&pip),
-            Some(true),
-            &|| {},
-            &free_after(Some((1 << 30) + (10 << 30))),
-        )
-        .unwrap();
-        assert_eq!(done.freed, held, "more than the item held: {done:?}");
-
-        put(&wheels);
-        let done = clean_box_between(
-            "web-main",
-            std::slice::from_ref(&pip),
-            Some(true),
-            &|| {},
-            &|| None,
-        )
-        .unwrap();
-        assert_eq!(done.freed, 0, "{done:?}");
-        assert_eq!(done.removed, vec![pip.clone()]);
-    }
-
-    /// **The real reading moves with a removal**: the free space `free_bytes_at` reads on a
-    /// fixture's own filesystem goes up after a 64 MiB file is removed, and the measured figure is
-    /// within reach of it. Loose on purpose: other work writes to this disk too.
-    #[test]
-    fn free_space_is_read_from_the_filesystem() {
-        let dir = tempdir();
-        let base: &Path = dir.as_ref();
-        let f = base.join("big");
-        std::fs::write(&f, vec![1u8; 64 << 20]).unwrap();
-        let before = free_bytes_at(base).expect("statvfs reads a real directory");
-        std::fs::remove_file(&f).unwrap();
-        let after = free_bytes_at(base).unwrap();
-        let got = measured(Some(before), Some(after), 64 << 20);
-        assert!(
-            got > 0,
-            "removing 64 MiB freed nothing: {before} -> {after}"
-        );
-        assert_eq!(free_bytes_at(&base.join("missing")), None);
     }
 
     /// **No Node install is offered, wherever it is, and no browsers, even the box's own**
