@@ -21,6 +21,7 @@ const SETTING_PAGES = [
   { key: "update", label: "Update", find: "Update skein", body: "update", show: () => showUpdate() },
   { key: "fleet", label: "Fleet", find: "Fleet settings", body: "fleetset", show: () => { drawFleetSet(); loadFleetSet(); } },
   { key: "tracking", label: "Work tracking", body: "tracking", show: () => showTracking() },
+  { key: "import", label: "Import a repo", find: "Import a repo from a file", body: "repoimport", show: () => drawRepoImport() },
   { key: "keys", label: "Keyboard shortcuts", hint: "?", body: "keysheet", show: () => drawKeySheet() },
 ];
 const settingPage = key => SETTING_PAGES.find(p => p.key === key) || null;

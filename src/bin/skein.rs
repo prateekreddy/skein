@@ -86,12 +86,7 @@ fn main() {
             _ => Err("usage: skein unarchive <repo-id> [--arrived <code>]".into()),
         },
         "send-repo" => cmd_send_repo(rest),
-        "receive-repo" => match rest {
-            [file] if !file.starts_with("--") => {
-                skein::volume::receive_repo(file).map(|report| println!("{report}"))
-            }
-            _ => Err("usage: skein receive-repo <file>".into()),
-        },
+        "receive-repo" => cmd_receive_repo(rest),
         "repo-arrived" => match rest {
             [id, code] => cmd_repo_arrived(id, code),
             _ => Err("usage: skein repo-arrived <repo-id> <code>".into()),
@@ -255,10 +250,12 @@ skein migrate send <file> [--leave-out-build-output] [--skip-unreadable]\n  \
 skein migrate receive <file> --into <empty-dir>\n  \
                       restore a backup into an empty directory; rerun to resume\n  \
 skein send-repo <repo-id> <file> [--with-caches] [--leave-out-build-output] [--skip-unreadable]\n  \
+                [--seal [--passphrase-fd <n>]]\n  \
                       stop one repo for a move and pack it, with its boxes, rules and\n  \
-                      memories, into one new file\n  \
-skein receive-repo <file>\n  \
-                      import a packed repo into this skein, archived and checked; rerun to resume\n  \
+                      memories, into one new file; --seal seals it with a passphrase\n  \
+skein receive-repo <file> [--passphrase-fd <n>]\n  \
+                      import a packed repo into this skein, archived and checked; rerun to resume.\n  \
+                      A sealed file asks for its passphrase\n  \
 skein repo-arrived <repo-id> <code>\n  \
                       on the machine a repo left: record that it arrived, with the code its\n  \
                       import ended with, and answer the code that starts it there\n  \
@@ -642,17 +639,26 @@ fn cmd_migrate_send(args: &[String]) -> Result<(), String> {
 /// pack it (`docs/designs/move-a-repo.md` §2 and §3). Asked again after a failed pack, it goes on.
 fn cmd_send_repo(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: skein send-repo <repo-id> <file> [--with-caches] \
-                         [--leave-out-build-output] [--skip-unreadable]";
+                         [--leave-out-build-output] [--skip-unreadable] [--seal \
+                         [--passphrase-fd <n>]]";
     let mut words = Vec::new();
     let mut options = skein::volume::RepoSendOptions::default();
-    for arg in args {
+    let mut seal = false;
+    let mut from = skein::volume::PassphraseFrom::Prompt;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--with-caches" => options.with_caches = true,
             "--leave-out-build-output" => options.leave_out_build_output = true,
             "--skip-unreadable" => options.skip_unreadable = true,
+            "--seal" => seal = true,
+            "--passphrase-fd" => from = passphrase_fd(rest.next(), USAGE)?,
             flag if flag.starts_with("--") => return Err(USAGE.into()),
             word => words.push(word),
         }
+    }
+    if from != skein::volume::PassphraseFrom::Prompt && !seal {
+        return Err(USAGE.into());
     }
     let [id, file] = words[..] else {
         return Err(USAGE.into());
@@ -678,11 +684,42 @@ fn cmd_send_repo(args: &[String]) -> Result<(), String> {
              packed. Stop them, then run this again; `skein unarchive {id}` calls the move off."
         ));
     }
-    skein::volume::send_repo(id, file, &options)
-        .map(|report| println!("{report}"))
+    let sent = if seal {
+        skein::volume::send_repo_sealed(id, std::path::Path::new(file), &options, &from, |stage| {
+            eprintln!("{DIM}skein:{RESET} {stage}…")
+        })
+    } else {
+        skein::volume::send_repo(id, file, &options)
+    };
+    sent.map(|report| println!("{report}"))
         .map_err(|why| {
             format!("{why}\n{id} stays archived for the move: run this again, or `skein unarchive {id}` to call it off.")
         })
+}
+
+/// The passphrase's descriptor, from the word after `--passphrase-fd`.
+fn passphrase_fd(
+    word: Option<&String>,
+    usage: &str,
+) -> Result<skein::volume::PassphraseFrom, String> {
+    word.and_then(|n| n.parse::<i32>().ok())
+        .filter(|n| *n >= 0)
+        .map(skein::volume::PassphraseFrom::Fd)
+        .ok_or_else(|| usage.to_string())
+}
+
+/// `skein receive-repo <file> [--passphrase-fd <n>]`: import a packed repo, opening a sealed file
+/// with its passphrase first (`docs/designs/move-a-repo.md`, "By file").
+fn cmd_receive_repo(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: skein receive-repo <file> [--passphrase-fd <n>]";
+    let from = match args {
+        [file] if !file.starts_with("--") => skein::volume::PassphraseFrom::Prompt,
+        [file, flag, n] if !file.starts_with("--") && flag == "--passphrase-fd" => {
+            passphrase_fd(Some(n), USAGE)?
+        }
+        _ => return Err(USAGE.into()),
+    };
+    skein::volume::receive_repo_file(&args[0], &from).map(|report| println!("{report}"))
 }
 
 fn cmd_migrate_receive(args: &[String]) -> Result<(), String> {
@@ -897,50 +934,6 @@ fn cmd_doctor() -> Result<(), String> {
         );
         if !w.fix.is_empty() {
             println!("{DIM}              {}{RESET}", w.fix);
-        }
-    }
-
-    {
-        // Can skein reach the model, and does anything actually want it?
-        //
-        // Both questions, because they came apart on a live fleet: `review_summaries` defaults ON
-        // and `ai_enrichment` defaults off, so the health line — which reports only the second —
-        // said "ai off" while every review summary was failing. Reported as "all summarization
-        // fails", with no way anywhere to ask why.
-        //
-        // Here rather than in the health report because this SPAWNS something. `doctor` is a command
-        // a person runs; the health endpoint is polled every fifteen seconds by every open board.
-        let wanted = skein::ai::model_wanted();
-        if wanted.is_empty() {
-            println!(
-                "{DIM}·{RESET} model         {DIM}nothing asks for it — box summaries and review \
-                 summaries are both off{RESET}"
-            );
-        } else {
-            match skein::ai::model_reachable() {
-                Ok(()) => println!(
-                    "{OK} model         {DIM}{} — a test call answered here{RESET}",
-                    wanted.join(" and ")
-                ),
-                Err(unread) => {
-                    println!(
-                        "{BAD} model         {} on, and {}",
-                        wanted.join(" and "),
-                        unread.say()
-                    );
-                    // **This is where the search path lives now** (SKEIN-384). The line above is
-                    // the sentence a queue row can carry; the transport's own words — which carry
-                    // the entire PATH skein had, ~300 characters of it — are printed here, where
-                    // there is room, and `Unread::say` sends the reader to `skein doctor` for
-                    // exactly this. `detail` answers only where something WAS left out, so it
-                    // cannot contradict the line above it the way a fixed hint did: a sandbox that
-                    // could not be reached used to be followed by advice about the model binary's
-                    // PATH, which is the confusion `Unreachable` exists to end.
-                    if let Some(detail) = unread.detail() {
-                        println!("{DIM}              {detail}{RESET}");
-                    }
-                }
-            }
         }
     }
 

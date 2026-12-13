@@ -273,7 +273,6 @@ fn home_for(ids: &mut Identities, c: &WriteCredential) -> usize {
 /// An identity for `login`, or the one for credentials whose login skein could not ask, with an
 /// id none of `taken` has, and the fleet's committer.
 fn new_identity(taken: &[Identity], login: Option<&str>) -> Identity {
-    let config = crate::config::load_config();
     let (base, name) = match login.map(str::trim).filter(|l| !l.is_empty()) {
         Some(login) => match repo_credential_id(login) {
             id if id.is_empty() => ("github".to_string(), login.to_string()),
@@ -289,10 +288,23 @@ fn new_identity(taken: &[Identity], login: Option<&str>) -> Identity {
         id,
         name,
         login: login.map(str::trim).unwrap_or_default().to_string(),
-        commit_name: config.git_name.trim().to_string(),
-        commit_email: config.git_email.trim().to_string(),
+        commit_name: legacy_committer("git_name"),
+        commit_email: legacy_committer("git_email"),
         credentials: Vec::new(),
     }
+}
+
+/// The fleet-wide committer a `config.json` written before SKEIN-1735 still carries under `key`,
+/// read off the file because `Config` no longer has the field: the setting went with the old page,
+/// and each identity carries its own committer now. Read so that an identity made from that
+/// fleet's credentials commits as the fleet did; empty once a settings save has dropped the key,
+/// and then a box falls back to this host's git config (`fleet::box_identity`).
+fn legacy_committer(key: &str) -> String {
+    std::fs::read_to_string(crate::config::config_json())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|v| v.get(key)?.as_str().map(|s| s.trim().to_string()))
+        .unwrap_or_default()
 }
 
 /// Identities made from what skein kept before they existed: `github-pats.json` and the tokens it
@@ -1260,9 +1272,15 @@ mod tests {
         set_read_pat("skein-test-read").unwrap();
         let mut config = crate::config::load_config();
         config.github_app_id = "12345".into();
-        config.git_name = "Pat Person".into();
-        config.git_email = "pat@example.invalid".into();
         crate::config::save_config(&config).unwrap();
+        // The committer a config.json written before SKEIN-1735 carries, which `Config` no longer
+        // has a field for.
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(crate::config::config_json()).unwrap())
+                .unwrap();
+        raw["git_name"] = "Pat Person".into();
+        raw["git_email"] = "pat@example.invalid".into();
+        std::fs::write(crate::config::config_json(), raw.to_string()).unwrap();
         let repo = |id: &str, slug: &str| crate::repos::Repo {
             id: id.into(),
             source: format!("https://github.com/{slug}.git"),

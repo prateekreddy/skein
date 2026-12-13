@@ -26,10 +26,15 @@ async function loadBoxes() {
     termsWaiting("wait-box");   // a terminal refused for a box that was not there (box.js)
   } catch { /* the last list stays up, which is truer than clearing it */ }
 }
+// As with the Inbox's lists (loadInboxLists): an answer older than one already drawn is dropped, so
+// a read sent before an answer and landing after it cannot put the answered item back (SKEIN-1791).
+let nxQueueSent = 0, nxQueueDrawn = 0;
 async function loadQueue() {
+  const ticket = ++nxQueueSent;
   try {
     const body = await readJson("/api/queue");
-    if (!body || !Array.isArray(body.waiting)) return;
+    if (!body || !Array.isArray(body.waiting) || ticket < nxQueueDrawn) return;
+    nxQueueDrawn = ticket;
     NX.queue = body.waiting;
     NX.queueAt = Date.now();
     renderAll();
@@ -41,6 +46,7 @@ async function loadRepos() {
     if (Array.isArray(repos)) {
       NX.repos = repos.map(r => r.id).filter(Boolean);
       NX.archived = repos.filter(r => r.archived).map(r => r.id);
+      NX.archivedNotes = Object.fromEntries(repos.filter(r => r.archived).map(r => [r.id, repoRailNote(r)]));
       NX.repoSlugs = repos.map(r => r.slug).filter(Boolean);
       renderRail();
       // The walk's repo step reads these, so an add from the dialog ticks it (firstrun.js).

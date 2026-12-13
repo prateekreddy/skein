@@ -86,6 +86,10 @@ const GATED: &[(&str, &str)] = &[
         "holds the mailbox lock with util-linux `flock` and reads the lock file's inode",
     ),
     (
+        "mail_to_a_name_outside_the_repo_is_refused_at_send",
+        "runs mailbox.sh's send against a box registry, as the mailbox scripts skein installs into a box do",
+    ),
+    (
         "mailbox_unread_counts_without_marking",
         "runs the mailbox scripts skein installs into a box",
     ),

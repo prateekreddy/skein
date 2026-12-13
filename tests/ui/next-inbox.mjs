@@ -199,13 +199,25 @@ await check("an age moves on its own with no event, and nothing else is re-drawn
     // The moment each list arrived is moved 50 minutes into the past, rather than the page's clock
     // into the future: in the page's own record (any re-draw, a git-grants refresh say, stamps its
     // ages from it again) and in the ages already drawn.
-    const past = 50 * 60 * 1000;
-    NX.queueAt -= past;
-    if (NX.boxesAt) NX.boxesAt -= past;
-    for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - past);
+    window.__agePast = () => {
+      const past = 50 * 60 * 1000;
+      NX.queueAt -= past;
+      if (NX.boxesAt) NX.boxesAt -= past;
+      for (const el of document.querySelectorAll("[data-age-at]")) el.dataset.ageAt = String(Number(el.dataset.ageAt) - past);
+      window.__agedAt = NX.queueAt;
+    };
+    window.__agePast();
   });
+  // A read of the queue sent before the hold was in place is not held, and can land after the
+  // move: it stamps the queue's arrival as now, which is an event and the server's own 10m again
+  // (CI, ci/2692e4f4). Such a landing is seen by NX.queueAt no longer being the moved value, and the
+  // move is made again over what it drew; a read sent after the hold never lands until the end.
+  const settled = async () => {
+    await page.evaluate(() => { if (NX.queueAt !== window.__agedAt) window.__agePast(); });
+    return (await age.innerText()) === "1h ago";
+  };
   try {
-    if (!(await until(async () => (await age.innerText()) === "1h ago", 5000))) throw new Error(`the age still reads ${await age.innerText()}`);
+    if (!(await until(settled, 5000))) throw new Error(`the age still reads ${await age.innerText()}`);
     if (!/asked 1h ago/.test(await asked.innerText())) throw new Error(`the detail still says ${await asked.innerText()}`);
     const kept = await page.evaluate(() => document.querySelector("#inboxlist .qrow") === window.__agedRow
       && document.activeElement === window.__agedRow);
@@ -565,6 +577,42 @@ await check("a write request with no token to serve it links to GitHub identitie
   if (await detail.locator(".opt").count() !== 1) throw new Error(`answers: ${await detail.locator(".opt").count()}`);
   await why.locator("[data-setting-open]").click();
   if (!(await until(async () => page.locator("#identities").isVisible()))) throw new Error("GitHub identities is not on screen");
+});
+// SKEIN-1791. The check above timed out under a loaded full tier: the Deny before it reads the
+// lists and the queue again, and that read, sent before the lists were this item's, answered after
+// the newer one and took the record, and the link with it, away. Here the older read is held at the
+// route until the newer one is drawn. What would make this fail: `loadInboxLists` (inbox.js) or
+// `loadQueue` (boot.js) drawing whichever answer lands last rather than dropping an older one.
+await check("a read that answers after a newer one does not undo it", async () => {
+  await page.evaluate(() => go("inbox"));
+  const key = await page.locator("#inboxlist .qrow").first().getAttribute("data-item");
+  const holdFirst = answer => {
+    let release, n = 0;
+    const gate = new Promise(r => { release = r; });
+    const handler = async route => {
+      if (n++) return route.fallback();
+      await gate;
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answer) }).catch(() => {});
+    };
+    return { handler, release };
+  };
+  const lists = holdFirst({ requests: [] });
+  await page.route("**/api/fleet/git-grants", lists.handler);
+  const queue = holdFirst({ waiting: [writeRow(STUCK)] });
+  await page.route("**/api/queue", queue.handler);
+  try {
+    await page.evaluate(() => { window.__older = Promise.all([loadInboxLists(), loadQueue()]); });
+    await page.evaluate(() => Promise.all([loadInboxLists(), loadQueue()]));
+    lists.release();
+    queue.release();
+    await page.evaluate(() => window.__older);
+  } finally {
+    await page.unroute("**/api/fleet/git-grants", lists.handler);
+    await page.unroute("**/api/queue", queue.handler);
+  }
+  const now = await page.locator("#inboxlist .qrow").evaluateAll(els => els.map(e => e.dataset.item));
+  if (JSON.stringify(now) !== JSON.stringify([key])) throw new Error(`the list went from ${key} to ${JSON.stringify(now)}`);
+  if ((await detail.locator(".idblocked [data-setting-open]").count()) !== 1) throw new Error(`detail: ${await detail.innerText()}`);
 });
 await page.unroute("**/api/fleet/git-grants", noTokenGrants);
 await page.evaluate(() => go("inbox"));

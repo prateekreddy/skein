@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { groupOf, labelOf } from "../src/groups.mjs";
 import { railDot } from "../src/rail.mjs";
 import {
-  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoRemoval, repoRemoveArmed,
+  REPO_SETTING_WHEN, repoArchive, repoBoxLoss, repoBoxRows, repoLocalIdentity, repoMove, repoMoveDay, repoRailNote, repoRemoval, repoRemoveArmed,
   repoStillOld, repoTracker,
 } from "../src/repopage.mjs";
 
@@ -200,4 +200,17 @@ test("Unarchive on a repo moving away says it calls the move off", () => {
   const a = repoArchive({ id: "acme", archived: true, moving: { to: { machine: "m" }, arrived: false }, moved_to: "m" }, []);
   assert.equal(a.button, "Unarchive");
   assert.match(a.says, /calls the move off/);
+});
+
+// Broken by: every archived repo said as "archived"; a move not confirmed said as moved; the day left
+// off a move that arrived.
+test("the rail says where a repo in a move went", () => {
+  const moving = { to: { machine: "mac-studio" }, at: "2026-12-11T10:00:00Z" };
+  assert.equal(repoRailNote({ id: "acme", archived: true }), "archived");
+  assert.equal(repoRailNote({ id: "acme", archived: true, moving, moved_to: "mac-studio" }), "moving to mac-studio");
+  assert.equal(repoRailNote({ id: "acme", archived: true, moving: { ...moving, arrived: true }, moved_to: "mac-studio" }), "moved to mac-studio on 11 Dec");
+  assert.equal(repoRailNote({ id: "acme", archived: true, arrival: { bundle: "ab" }, arrival_code: "ab" }), "waiting to start");
+  const byFile = { to: { file: "/home/agent/.skein/moves/acme.sealed" }, at: "2026-12-11T10:00:00Z" };
+  assert.equal(repoRailNote({ id: "acme", archived: true, moving: byFile, moved_to: "the file /home/agent/.skein/moves/acme.sealed" }), "moving by file");
+  assert.equal(repoRailNote({ id: "acme", archived: true, moving: { ...byFile, arrived: true }, moved_to: "the file x" }), "moved by file on 11 Dec");
 });

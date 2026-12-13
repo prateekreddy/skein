@@ -1914,10 +1914,14 @@ mod tests {
             .unwrap()
         };
         write_file(&file);
-        let mut config = crate::config::load_config();
-        config.git_name = "Fleet".into();
-        config.git_email = "fleet@example.com".into();
-        crate::config::save_config(&config).unwrap();
+        // This host's git config, which a box whose identity has no committer falls back to.
+        let gitconfig = crate::config::skein_home().join("gitconfig");
+        std::fs::write(
+            &gitconfig,
+            "[user]\n\tname = Host\n\temail = host@example.com\n",
+        )
+        .unwrap();
+        env.set("GIT_CONFIG_GLOBAL", &gitconfig);
 
         let read = |box_name: &str, which: &str| {
             let dir = box_tokens_dir(box_name).join("read");
@@ -1982,7 +1986,7 @@ mod tests {
         );
         assert_eq!(read("w-two-main", "a"), None);
 
-        // The committer: the identity's, under the box's own choice, over the fleet's default.
+        // The committer: the identity's, under the box's own choice, over this host's git config.
         assert_eq!(
             crate::fleet::box_identity("a-one-main"),
             ("Pat Personal".into(), "pat@personal.example".into()),
@@ -1990,8 +1994,8 @@ mod tests {
         );
         assert_eq!(
             crate::fleet::box_identity("w-two-main"),
-            ("Fleet".into(), "fleet@example.com".into()),
-            "an identity with no committer of its own is the fleet's default"
+            ("Host".into(), "host@example.com".into()),
+            "an identity with no committer of its own is this host's git config"
         );
         crate::fleet::set_box_identity("a-one-main", Some(("Client A", "a@client.example")))
             .unwrap();

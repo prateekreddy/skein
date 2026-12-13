@@ -106,7 +106,7 @@ const NODE_SUITES: [&str; 11] = [
 ];
 
 /// Needs Playwright's chromium as well.
-const BROWSER_SUITES: [&str; 30] = [
+const BROWSER_SUITES: [&str; 32] = [
     // Adding a private repository from /next's add dialog with the token an identity holds, reused
     // by id after GitHub's push check and cloned through it from a private host; the identities
     // page asking GitHub before it stores a token; and no response, page or log carrying a token
@@ -160,6 +160,12 @@ const BROWSER_SUITES: [&str; 30] = [
     // the box's inbox, a key that denies, the item as a panel over the list in a narrow window, and
     // the calm page with what was answered today (SKEIN-1589).
     "next-inbox",
+    // The cockpit at a phone's, a laptop's and a desktop's width (390, 1280, 1600px), measured as
+    // rectangles and hit tests: the rail and the tab strip at 390 with no sideways scroll and every
+    // tab a full row tall, a box's header with Restart and its settings with Stop and Delete on
+    // screen, and an Inbox item as a panel over the list on a phone, beside it on a laptop
+    // (SKEIN-1789, SKEIN-1597).
+    "next-layout",
     // A repo at /next: its page with only its own boxes and what each has not pushed, its settings
     // saved alone with when each applies and a restart for the boxes still on old caches, Remove
     // armed only by the typed name and refused by the real route without it, and the add dialog
@@ -169,6 +175,11 @@ const BROWSER_SUITES: [&str; 30] = [
     // words, a one-time copy the server records, and two adds in a row each sent once (SKEIN-1674,
     // SKEIN-1696).
     "next-repo",
+    // Move to another machine at /next, between two real servers: the To list with Holds-off
+    // greyed, what goes with sizes, a paired machine as far as the check, the wait for an agent
+    // mid-turn before the move by file, the sealed file downloaded, Cancel bringing a repo back,
+    // and the import on the other machine refusing a wrong passphrase (SKEIN-1750).
+    "next-move",
     // Settings → GitHub identities at /next: one identity open at a time with a filter, a token's
     // repos searched and paged, a tick sent without a token and the last one refused, Replace
     // keeping the ticks with nothing typed left on the page, an organisation's refusal named,

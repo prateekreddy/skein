@@ -917,3 +917,106 @@ fn a_machine_only_repos_boxes_push_to_the_master_copy_in_the_new_home() {
     );
     git_in(&tree, &["fetch", "-q", "local"]);
 }
+
+/// `skein` with `phrase` and a newline on its standard input, which `--passphrase-fd 0` reads.
+fn skein_fed(fx: &Fixture, home: &Path, fleet: &Path, args: &[&str], phrase: &str) -> Output {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_skein"))
+        .args(args)
+        .current_dir(&fx.base)
+        .env("SKEIN_HOME", home)
+        .env("SKEIN_FLEET_ROOT", fleet)
+        .env(roomy_disk().0, roomy_disk().1)
+        .env("SKEIN_WARDEN", "127.0.0.1:1")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{phrase}").unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// **A move by file is sealed with a passphrase, and only that passphrase imports it**
+/// (`docs/designs/move-a-repo.md`, "By file", owner's answer 2).
+///
+/// What fails it: `--seal` leaving the plain bundle beside the sealed file, or writing the bundle
+/// unsealed; a wrong passphrase importing anything, or said in other words than the design's; the
+/// opened bundle left under the target's home.
+#[test]
+fn a_repo_moved_by_file_is_sealed_and_opens_only_with_its_passphrase() {
+    let Some(fx) = fixture("sealed") else { return };
+    let sealed = fx.base.join("out/web.sealed");
+    let out = skein_fed(
+        &fx,
+        &fx.from,
+        &fx.fleet,
+        &[
+            "send-repo",
+            "web",
+            sealed.to_str().unwrap(),
+            "--seal",
+            "--passphrase-fd",
+            "0",
+        ],
+        "correct horse",
+    );
+    assert!(out.status.success(), "send-repo --seal failed: {out:?}");
+    let raw = fs::read(&sealed).unwrap();
+    assert!(raw.starts_with(b"age-encryption.org/v1\n"), "not sealed");
+    assert!(!contains(&raw, SECRET.as_bytes()) && !contains(&raw, b"web-one"));
+    let beside: Vec<_> = fs::read_dir(fx.base.join("out"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(beside, ["web.sealed"], "something else was left beside it");
+    let web = fx
+        .rows(&fx.from)
+        .into_iter()
+        .find(|r| r["id"] == "web")
+        .unwrap();
+    assert_eq!(web["moving"]["to"]["file"], sealed.to_str().unwrap());
+
+    fx.become_the_other_machine();
+    let receive = |phrase: &str| {
+        skein_fed(
+            &fx,
+            &fx.to,
+            &fx.fleet,
+            &[
+                "receive-repo",
+                sealed.to_str().unwrap(),
+                "--passphrase-fd",
+                "0",
+            ],
+            phrase,
+        )
+    };
+    let wrong = receive("wrong horse");
+    assert!(!wrong.status.success());
+    assert!(
+        said(&wrong).contains("That passphrase does not open this file. Nothing was imported."),
+        "{}",
+        said(&wrong)
+    );
+    assert!(!fx.to.join("repos/web").exists() && !fx.fleet.join("web-one").exists());
+    assert!(fx.rows(&fx.to).iter().all(|r| r["id"] != "web"));
+
+    let right = receive("correct horse");
+    assert!(right.status.success(), "{right:?}");
+    let web = fx
+        .rows(&fx.to)
+        .into_iter()
+        .find(|r| r["id"] == "web")
+        .unwrap();
+    assert_eq!(web["archived"], true);
+    assert!(web["arrival"].is_object(), "{web}");
+    assert!(fx.fleet.join("web-one/tree").is_dir());
+    let left = fs::read_dir(fx.to.join(".skein-unsealed"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0, "the opened bundle was left under the home");
+}
