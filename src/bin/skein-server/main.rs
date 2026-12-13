@@ -322,6 +322,13 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                     eprintln!("skein: {what}");
                 }
             }
+            // On the same tick: a sealed file of a move that arrived, or was called off, from a
+            // command run beside this server or a repo removed since (SKEIN-1806).
+            if let Ok(gone) = tokio::task::spawn_blocking(skein::volume::sweep_moves).await {
+                for name in gone {
+                    eprintln!("skein: removed {name} from the moves folder: its move is over");
+                }
+            }
             // On the same tick: a folder uploaded for a repo that was never added is removed a
             // day after its last file (SKEIN-1673). It says what it removed.
             if let Ok(gone) = tokio::task::spawn_blocking(skein::repos::sweep_folder_uploads).await
@@ -521,6 +528,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         // progress and Cancel, the sealed file to download, and its import on the other machine.
         .route("/api/repos/:id/move-plan", get(api_move_plan))
         .route("/api/repos/:id/move-to-file", post(api_move_to_file))
+        .route("/api/repos/:id/move-to-machine", post(api_move_to_machine))
         .route("/api/repos/:id/move-progress", get(api_move_progress))
         .route("/api/repos/:id/move-cancel", post(api_move_cancel))
         .route("/api/repos/:id/move-file", get(api_move_file))

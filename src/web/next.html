@@ -4958,9 +4958,11 @@ if (repoEl) {
 // list shows no agent of the repo mid-turn and no heavy job of it running, and closing the dialog
 // calls the wait off with nothing stopped.
 //
-// **To a paired machine** the dialog goes as far as the check: the machine is listed and picked,
-// what goes is sized and the warning said, but the machine port has no route that takes a repo yet
-// (it carries a job's files, SKEIN-1743), so Move stays off and the file route is offered instead.
+// **To a paired machine** (SKEIN-1805): `POST /api/repos/<id>/move-to-machine` asks that machine
+// for room first, and its refusal (out of room, the repo already there, Holds repos and boxes off)
+// is said here with nothing stopped. Then the server stops and packs the repo, streams it over the
+// machine port, and carries the import's code back, which starts it there; the steps tick `send`,
+// `check` and `start` as the progress reports them. Cancel works until the whole stream has gone.
 const repoMoveEl = () => document.getElementById("rpmovebox");
 const repoMoveFresh = id => ({
   id, open: false, plan: null, peers: null, protocol: null, to: "", caches: false, pass: "", again: "",
@@ -4977,14 +4979,17 @@ function repoMoveOffer() {
 // On a repo moving by file, the file again: to download, or to see how its writing goes.
 function repoMoveFileRow(rec) {
   const to = rec && rec.moving && rec.moving.to;
-  if (!to || !to.file) return "";
+  // Once the move arrived the file is removed from the moves folder (SKEIN-1806).
+  if (!to || !to.file || rec.moving.arrived) return "";
   return `<div class="rpmvbtns"><a class="btn" id="rpmovefile" href="/api/repos/${encodeURIComponent(rec.id)}/move-file" download>Download the sealed file</a>`
     + `<button type="button" class="btn quiet" id="rpmoveshow">How the move goes</button></div>`
     + `<span class="rpwhen">It is at <span class="mono">${esc(to.file)}</span> on this machine.</span>`;
 }
 
 async function openRepoMove(id, showProgress) {
-  if (MV.id !== id) { clearInterval(MV.poll); MV = repoMoveFresh(id); }
+  // A move that has ended is not what Move to another machine opens on again: it starts afresh.
+  const ended = MV.progress && ["done", "failed", "cancelled"].includes(MV.progress.stage);
+  if (MV.id !== id || (!showProgress && MV.phase === "running" && ended)) { clearInterval(MV.poll); MV = repoMoveFresh(id); }
   MV.open = true;
   if (showProgress && MV.phase === "choose") MV.phase = "running";
   renderRepoMove();
@@ -5033,11 +5038,14 @@ function repoMoveGoesHtml() {
 function repoMoveStepsHtml() {
   const peer = MV.to && MV.to !== "file" ? moveTargets(MV.peers, MV.protocol).find(t => t.id === MV.to) : null;
   const stage = MV.progress ? MV.progress.stage : "";
+  // A move under way names its machine itself, so the steps read right when the page reopens it.
+  const toName = MV.progress && MV.progress.to ? MV.progress.to : peer ? peer.name : "";
   const size = MV.plan && !MV.plan.error ? moveGoes(MV.plan, MV.caches).total : "";
-  const steps = moveSteps(peer ? peer.name : "", stage, size);
+  const steps = moveSteps(toName, stage, size);
   return `<ol class="mvsteps" id="mvsteps">${steps.map((s, i) => `<li data-step="${i + 1}" class="${s.done ? "done" : s.now ? "now" : ""}${s.there ? " there" : ""}">`
     + `<span class="mvtick">${s.done ? "✓" : s.now ? "…" : ""}</span>${esc(s.text)}</li>`).join("")}</ol>`
-    + (MV.progress && ["pack", "seal"].includes(stage) ? `<div class="dim" id="mvwritten">Written so far: ${esc(MV.progress.written_size)}</div>` : "");
+    + (MV.progress && ["pack", "seal"].includes(stage) ? `<div class="dim" id="mvwritten">Written so far: ${esc(MV.progress.written_size)}</div>` : "")
+    + (MV.progress && stage === "send" ? `<div class="dim" id="mvwritten">Sent so far: ${esc(MV.progress.written_size)} of ${esc(MV.progress.bytes_size)}</div>` : "");
 }
 
 function renderRepoMove() {
@@ -5061,14 +5069,14 @@ function renderRepoMove() {
     if (p && p.error) left = `<div class="rpsaid bad" id="mvrefused">${esc(p.error)}</div>`;
     else {
       left = repoMoveTargetHtml() + repoMoveGoesHtml();
-      if (peer) left += `<div class="rpsaid" id="mvpeer">Sending a repo straight to ${esc(peer.name)} is not built yet. Save to a file to carry over instead; ${esc(peer.name)} imports it from Settings, Import a repo.</div>`;
+      if (peer) left += `<div class="dim" id="mvpeer">${esc(peer.name)} is asked first whether it has room and does not hold ${esc(id)} already; nothing stops here until it says yes. The copy goes over the link between the two machines, and ${esc(id)} starts there once it is checked.</div>`;
       if (file) left += `<div class="mvsec"><label class="rptype">Passphrase<input type="password" id="mvpass" value="${esc(MV.pass)}" autocomplete="new-password"></label>`
         + `<label class="rptype">The same again<input type="password" id="mvagain" value="${esc(MV.again)}" autocomplete="new-password"></label>`
         + `<div class="dim" id="mvpasssays">${esc(problem || "It is not kept anywhere. Without it the file cannot be opened.")}</div>`
         + `<div class="dim">Or run it yourself: ${repoMoveCommand("mvcmd", `skein send-repo ${id} <file> --seal${MV.caches ? " --with-caches" : ""}`)}</div></div>`;
       if (flight.says) left += `<div class="rpsaid bad" id="mvflight">${esc(flight.says)}</div>`;
     }
-    const ready = p && !p.error && file && !problem && !MV.busy;
+    const ready = p && !p.error && (file ? !problem : !!peer) && !MV.busy;
     if (MV.phase === "waiting") {
       left += `<div class="rpsaid" id="mvwaiting" aria-live="polite">Waiting for ${esc(flight.agents.length ? flight.agents.join(", ") : "the heavy jobs")} to finish. Nothing has stopped yet. Keep this open: closing it calls the wait off.</div>`;
       foot = `<button type="button" class="btn" data-mvd="stopwait">Stop waiting</button>`
@@ -5079,25 +5087,34 @@ function renderRepoMove() {
         + `<button type="button" class="btn primary" id="mvwait"${ready ? "" : " disabled"}>Wait for the agents, then move</button>`;
     } else {
       foot = `<button type="button" class="btn" data-mvd="close">Cancel</button>`
-        + `<button type="button" class="btn primary" id="mvgo"${ready ? "" : " disabled"}>${esc(MV.busy ? "Starting…" : "Save to a file")}</button>`;
+        + `<button type="button" class="btn primary" id="mvgo"${ready ? "" : " disabled"}>${esc(MV.busy ? "Starting…" : peer ? `Move to ${peer.name}` : "Save to a file")}</button>`;
     }
   } else {
     const pr = MV.progress || { stage: "stop" };
-    const running = ["stop", "pack", "seal"].includes(pr.stage);
-    left = `<div class="mvsec"><div class="lab">To</div><div>A file, sealed with your passphrase</div></div>`;
-    if (pr.stage === "done") {
+    const machine = pr.to || "";
+    const running = ["stop", "pack", "seal", "send"].includes(pr.stage);
+    const there = ["check", "start"].includes(pr.stage);
+    left = `<div class="mvsec"><div class="lab">To</div><div>${machine ? esc(machine) : "A file, sealed with your passphrase"}</div></div>`;
+    if (machine && pr.stage === "done") {
+      left += `<div class="rpsaid ok" id="mvdone">${esc(pr.said)}</div>`;
+    } else if (there) {
+      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(pr.stage === "check" ? `The whole copy is on ${machine}, which is checking it. It is no longer called off from here.` : `${machine} has checked the copy; starting it there.`)}</div>`;
+    } else if (pr.stage === "done") {
       left += `<div class="rpsaid ok" id="mvdone">${esc(id)} is packed and sealed, and stays here archived.</div>`
         + `<div class="rpmvbtns"><a class="btn primary" id="mvdownload" href="/api/repos/${encodeURIComponent(id)}/move-file" download>Download the sealed file</a></div>`
         + `<div class="dim">On this machine it is at <span class="mono" id="mvfile">${esc(pr.file)}</span>. It stays there until you remove it.</div>`
         + `<div id="mvnext">On the other machine: Settings, Import a repo, choose the file and type the passphrase. Its import ends with a code: type it on ${esc(id)}'s page here, under Move.</div>`;
     } else if (running) {
-      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || "Nothing has left this machine. Cancel brings it back here.")}</div>`;
+      left += `<div class="dim" id="mvrunning" aria-live="polite">${esc(MV.said || (machine ? `Nothing has started on ${machine}. Cancel brings it back here.` : "Nothing has left this machine. Cancel brings it back here."))}</div>`;
     } else {
       left += `<div class="rpsaid${pr.stage === "failed" ? " bad" : ""}" id="mvended">${esc(pr.said || pr.stage)}</div>`;
     }
-    foot = running
-      ? `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
-      : `<button type="button" class="btn" data-mvd="close">Close</button>`;
+    // A move to a machine that failed before the machine had it whole is still called off here.
+    const cancellable = running || (machine && pr.stage === "failed" && /Cancel brings it back here/.test(pr.said || ""));
+    foot = cancellable
+      ? (running ? "" : `<button type="button" class="btn" data-mvd="close">Close</button>`)
+        + `<button type="button" class="btn" id="mvcancel"${MV.busy ? " disabled" : ""}>${MV.busy ? "Stopping…" : "Cancel"}</button>`
+      : `<button type="button" class="btn" data-mvd="close"${there ? " disabled" : ""}>Close</button>`;
   }
   el.innerHTML = `<div class="rpcard mvcard" role="dialog" aria-label="Move ${esc(id)} to another machine">`
     + `<div class="rpchead"><h2>Move ${esc(id)} to another machine</h2><span class="grow"></span><button type="button" class="btn quiet" data-mvd="close" aria-label="Close">×</button></div>`
@@ -5111,14 +5128,20 @@ function repoMoveCommand(id, command) {
 // Start the move by file. Nothing has stopped until the server answers.
 async function repoMoveStart() {
   const id = MV.id;
-  if (MV.busy || movePassProblem(MV.pass, MV.again)) return;
+  const toFile = MV.to === "file";
+  if (MV.busy || (toFile && movePassProblem(MV.pass, MV.again))) return;
   MV.busy = true; MV.said = "";
   renderRepoMove();
   try {
-    const r = await fetch(`/api/repos/${encodeURIComponent(id)}/move-to-file`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ passphrase: MV.pass, with_caches: MV.caches }),
-    });
+    const r = toFile
+      ? await fetch(`/api/repos/${encodeURIComponent(id)}/move-to-file`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passphrase: MV.pass, with_caches: MV.caches }),
+      })
+      : await fetch(`/api/repos/${encodeURIComponent(id)}/move-to-machine`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ machine: MV.to, with_caches: MV.caches }),
+      });
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
   } catch (e) {
     if (MV.id !== id) return;
@@ -5129,7 +5152,8 @@ async function repoMoveStart() {
   }
   if (MV.id !== id) return;
   MV.busy = false; MV.pass = ""; MV.again = "";
-  MV.phase = "running"; MV.progress = { stage: "stop" };
+  const peerName = toFile ? "" : ((moveTargets(MV.peers, MV.protocol).find(t => t.id === MV.to) || {}).name || "");
+  MV.phase = "running"; MV.progress = { stage: "stop", to: peerName };
   renderRepoMove();
   repoMovePoll();
 }
@@ -5141,7 +5165,7 @@ function repoMovePoll() {
     try { pr = await readJson(`/api/repos/${encodeURIComponent(id)}/move-progress`); } catch { /* asked again */ }
     if (MV.id !== id) return;
     if (pr) MV.progress = pr;
-    if (pr && !["stop", "pack", "seal"].includes(pr.stage)) {
+    if (pr && !["stop", "pack", "seal", "send", "check", "start"].includes(pr.stage)) {
       clearInterval(MV.poll); MV.poll = 0; MV.busy = false;
       await Promise.all([loadRepoPage(id), loadBoxes(), loadRepos()]);
     }
@@ -5168,6 +5192,8 @@ async function repoMoveCancel() {
   try {
     const r = await fetch(`/api/repos/${encodeURIComponent(id)}/move-cancel`, { method: "POST" });
     if (!r.ok) throw new Error(((await r.text()) || r.statusText).trim());
+    // A failed move called off has stopped polling; ask again until it reads cancelled.
+    if (!MV.poll) repoMovePoll();
   } catch (e) {
     MV.busy = false; MV.said = `Not cancelled: ${e.message}`;
     renderRepoMove();

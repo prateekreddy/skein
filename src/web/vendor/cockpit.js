@@ -4059,10 +4059,12 @@ function moveGoes(plan, caches) {
 
 // The five steps on the right, each ticked as it is done, for a move to `to` (a machine's name,
 // or "" for a file) at `stage` (`GET /api/repos/<id>/move-progress`'s, or "" before it starts).
-// Steps 3 and 4 of a move by file happen on the other machine, after its import, and say so.
+// Steps 3 and 4 of a move by file happen on the other machine, after its import, and say so. A
+// move to a machine packs and sends at step 2, is checked there at 3 (`check`, once the whole
+// stream has gone) and started there at 4 (`start`, once its code is back here).
 //   -> [{ text, done, now, there }]
 function moveSteps(to, stage, size) {
-  const at = { "": 0, stop: 1, pack: 2, seal: 2, done: 6, failed: 0, cancelled: 0 }[stage || ""] || 0;
+  const at = { "": 0, stop: 1, pack: 2, seal: 2, send: 2, check: 3, start: 4, done: 6, failed: 0, cancelled: 0 }[stage || ""] || 0;
   const file = !to;
   const steps = [
     { text: "Stop its boxes here" },
