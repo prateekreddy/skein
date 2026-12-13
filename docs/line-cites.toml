@@ -1426,35 +1426,35 @@ cited_by = ["docs/decisions/one-identity.md"]
 line = "\"{identity:?} is not one of your GitHub identities, so {repo_id} keeps the one it had. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:89"]
+["src/gitgate/mint.rs:102"]
 line = "\"could not sign the App JWT: {}. The App's private key cannot be used: set the App up \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:125"]
+["src/gitgate/mint.rs:138"]
 line = "pub fn token_blocker(box_name: &str, slug: &str) -> Option<String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:236"]
+["src/gitgate/mint.rs:249"]
 line = "pub fn grant_identity(box_name: &str, slug: &str) -> Result<RepoIdentity, String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:472"]
+["src/gitgate/mint.rs:485"]
 line = "\"no GitHub App configured: set one up on an identity under Settings → GitHub identities\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:483"]
+["src/gitgate/mint.rs:496"]
 line = "\"the GitHub App ID must be the numeric id, not {id:?} — set the App up again on its identity \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:489"]
+["src/gitgate/mint.rs:502"]
 line = "\"the GitHub App key is not at {key}: set the App up again on its identity under \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/gitgate/mint.rs:536"]
+["src/gitgate/mint.rs:549"]
 line = "pub fn mint_token_from(slug: &str) -> Result<(Secret, Minted), String> {"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/gitgate/mint.rs:815"]
+["src/gitgate/mint.rs:828"]
 line = "\"could not withdraw {}. Delete those files by hand: until they go, the box can still \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2103,15 +2103,15 @@ cited_by = ["docs/prose-symbols.toml"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["tests/common/mod.rs:1003"]
+["tests/common/mod.rs:1008"]
 line = "pub fn env_pins() -> EnvPins {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1041"]
+["tests/common/mod.rs:1046"]
 line = "/// Set `name` to `value`, or remove it when there is no value."
 cited_by = ["docs/env-lock.toml"]
 
-["tests/common/mod.rs:1055"]
+["tests/common/mod.rs:1060"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
