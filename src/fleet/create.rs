@@ -321,7 +321,7 @@ pub fn fleet_mounts() -> Vec<String> {
 ///   * anything *containing* it — `--store ~`, or `/`, which mounts the volume as a side effect of
 ///     mounting its parent, and would not look like a mount of the volume at all;
 ///   * anything inside it that is not under one of the two shared directories — `--store
-///     ~/.skein/github-pats`, which is a mount of exactly the credential files.
+///     ~/.skein/private`, which is a mount of exactly the credential files.
 ///
 /// Refusing costs that repo's boxes their store, loudly, at provisioning. Mounting it costs the
 /// fleet every credential it has, silently.

@@ -30,7 +30,7 @@ const FLEET_CREDENTIAL_HELPER: &str = concat!(
     "printf 'username=x-access-token\\npassword=%s\\n' \"$SKEIN_FLEET_GIT_TOKEN\"; }; f"
 );
 
-/// The file one stored credential's token lives in — `~/.skein/github-pats/<id>`.
+/// The file one stored credential's token lives in — `~/.skein/private/github-pats/<id>`.
 ///
 /// The same path `gitgate::credential_token_path` writes and reads, spelled again here because that
 /// one is private to its module. The duplication is deliberate and is covered rather than assumed:

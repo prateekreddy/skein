@@ -118,7 +118,7 @@ pub struct Config {
     /// public, and the key it pairs with is a path (below) precisely so this file stays free of one.
     #[serde(default)]
     pub github_app_id: String,
-    /// Path to the App's private key on the **host**. Empty ⇒ `~/.skein/github-app.pem`.
+    /// Path to the App's private key on the **host**. Empty ⇒ `~/.skein/private/github-app.pem`.
     ///
     /// A path rather than the key: `config.json` is written 0644 and round-trips through the browser
     /// on every settings save. The key is read by `openssl` and never enters skein's memory.

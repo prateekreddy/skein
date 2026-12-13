@@ -22,7 +22,7 @@
 //! (`POST /api/boxes/<name>/git-scope` un-scoped a box's GitHub credential the same way, until that
 //! scope was removed, SKEIN-1643.)
 //!
-//! **The shape of the fix, and why this one.** The secret lives at `~/.skein/api-token`, 0600. That
+//! **The shape of the fix, and why this one.** The secret lives at `~/.skein/private/api-token`, 0600. That
 //! path is the point: a box has `~/.skein/repos` and `~/.skein/boxes` bind-mounted into it, and
 //! *not* `~/.skein` itself — checked, not assumed — so the file is out of reach of exactly the
 //! party this is about, while staying trivially available to the host that wrote it.
@@ -177,7 +177,7 @@ pub fn off_switch_refusal() -> &'static str {
      API token is the only thing standing between a box and /api/fleet/git-grants.\n\
      Nothing but this message is served, on any path. Unset $SKEIN_NO_API_AUTH wherever this server \
      is started and restart it, then open the cockpit from the host with:\n    \
-     open \"http://127.0.0.1:7878/?t=$(cat ~/.skein/api-token)\"\n"
+     open \"http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)\"\n"
 }
 
 /// **The one way to open the cockpit with its token**, from the host (SKEIN-1185).
@@ -189,7 +189,7 @@ pub fn off_switch_refusal() -> &'static str {
 /// the host, so that line is the one every other place gives — this refusal, the off-switch
 /// refusal above, and the end of `bootstrap.sh`.
 /// `the_way_in_is_one_line_everywhere_it_is_given` holds them to it.
-pub const OPEN_FROM_THE_HOST: &str = "open \"http://127.0.0.1:7878/?t=$(cat ~/.skein/api-token)\"";
+pub const OPEN_FROM_THE_HOST: &str = "open \"http://127.0.0.1:7878/?t=$(cat ~/.skein/private/api-token)\"";
 
 /// The token already on disk, or `None` — never minting one.
 ///
@@ -402,7 +402,7 @@ mod tests {
         // shape that survives the shell — `\$(cat …)` in the heredoc prints as `$(cat …)`.
         let install = include_str!("../bootstrap.sh");
         assert!(
-            install.contains("open \"http://127.0.0.1:$port/?t=\\$(cat ~/.skein/api-token)\""),
+            install.contains("open \"http://127.0.0.1:$port/?t=\\$(cat ~/.skein/private/api-token)\""),
             "the install ends with the line"
         );
         for said in [next, said.as_str(), off_switch_refusal(), install] {

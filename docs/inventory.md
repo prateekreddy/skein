@@ -478,9 +478,12 @@ ignore alarms.
 `skein_home().join(...)` across the codebase:
 
 ```
-api-token  boxes  fleet-home  gh-secret-seeded  github-pats  github-read-token
-kit  places  repos  review  starts  tokens
+boxes  gh-secret-seeded  kit  places  private  repos  review  starts
 ```
+
+where `private/` (`config::private_dir`, SKEIN-1152) holds every credential skein keeps for itself:
+`api-token`, `github-pats/`, `github-read-token`, `github-app.pem`, `tokens/`, `fleet-home/` and
+`machine/`. `secret::write` refuses to write a credential anywhere else.
 
 plus `config.json`, `repos.json`, `connections.json`, `git-grants.json`, `substrate.json`,
 `github-pats.json`, and the instance-scoped `fleet-agent.token` / `fleet-agent.port`. **This list is
