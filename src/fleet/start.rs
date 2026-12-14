@@ -2233,7 +2233,8 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
-        env.set("SKEIN_FLEET_ROOT", "/boxes");
+        // A fixture, not `/boxes`, which a test may not pin (SKEIN-676); nothing here asserts the root.
+        env.set("SKEIN_FLEET_ROOT", &home.join("fleet"));
         let script = provision_script("web-main", "/repos/web/store/.claude");
         assert!(
             script.contains(&format!("SKEIN_STATE='{}' ", box_state("web-main"))),
@@ -2248,17 +2249,20 @@ mod tests {
         // and fail on an assertion about a string it never built. Latent for a long time; it only
         // started firing once there were more env-setting tests to race with.
         let _g = env_lock();
-        std::env::set_var("SKEIN_HOME", tempdir());
-        // The root is pinned at the shipped default rather than at a fixture, because the three
-        // assertions below quote `/boxes` paths literally — the launcher's own argv, spelled the
-        // way the sandbox receives it. A fixture root would move the subject and they would all
-        // have to be rewritten against `fleet_root()`, comparing the script with the function that
-        // built it. `util::fleet_root` refuses an unpinned test (SKEIN-690); nothing here opens a
-        // path.
-        std::env::set_var("SKEIN_FLEET_ROOT", "/boxes");
+        let home = tempdir();
+        let fixture = tempdir();
+        let root = fixture.to_str().unwrap();
+        let mut env = env_pins();
+        env.set("SKEIN_HOME", &home);
+        // The root is pinned at a fixture, and the launcher's argv is asserted with that root
+        // spelled in. It used to be pinned at `/boxes` so the assertions could quote the shipped
+        // paths literally, with a comment promising nothing here opens a path — the shape a test
+        // may no longer take, because `util::fleet_root` refuses it (SKEIN-676). What the
+        // assertions are about is how the root reaches the argv, and any root shows that.
+        env.set("SKEIN_FLEET_ROOT", root);
         let script = session_script("web-main", "skein-agent", "claude --continue");
         assert!(
-            script.contains("'/boxes/.skein/box-session.sh' 'web-main'"),
+            script.contains(&format!("'{root}/.skein/box-session.sh' 'web-main'")),
             "{script}"
         );
         // The shared ceilings lead, in the environment: an already-installed launcher that knows
@@ -2268,7 +2272,9 @@ mod tests {
             script.starts_with("SKEIN_FLEET_LIMITS="),
             "the ceilings must not be positional: {script}"
         );
-        assert!(script.contains("'/boxes/web-main' '/boxes/web-main/anchor.pid' 'skein-agent'"));
+        assert!(script.contains(&format!(
+            "'{root}/web-main' '{root}/web-main/anchor.pid' 'skein-agent'"
+        )));
         // The host-side state dir the box binds its conversation from — a HOST path, not a /boxes
         // one, because the point of it is to outlive the sandbox that /boxes lives in.
         assert!(
@@ -2276,15 +2282,13 @@ mod tests {
             "the box must be told where its durable state lives: {script}"
         );
         assert!(
-            !box_state("web-main").starts_with("/boxes"),
+            !box_state("web-main").starts_with(&format!("{root}/")),
             "box state on VM-local disk would defeat the entire point"
         );
         assert!(
             script.ends_with("bash -lc 'claude --continue'"),
             "the agent command stays one argument: {script}"
         );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-        std::env::remove_var("SKEIN_HOME");
     }
 
     /// What a settings panel is told about a box's cover is what its launcher will actually do.

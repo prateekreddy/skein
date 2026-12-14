@@ -29,15 +29,43 @@ to export nothing. `cfg!(test)` was rejected: it is false inside the library whe
 linked into a `tests/*.rs` binary, which is where the integration suites that drive the most
 machinery run.
 
+**Pinning the default is refused too** (SKEIN-676, SKEIN-789, 2026-12-14). Eleven unit tests
+satisfied the guard by setting `$SKEIN_FLEET_ROOT` to `/boxes`, so they could assert the strings
+production builds on a real fleet. None of them opened a path, and what kept it so was a comment —
+so the next test copied from them could stat or write the live fleet and nothing would object, the
+same absence that matches no grep. Two rules were weighed:
+
+- a marker that the path-opening calls refuse — only as good as the list of calls that check it,
+  and a call left off that list is invisible, which is the defect this record exists to stop;
+- refusing the default at its one source — chosen. Every fleet path skein opens is derived from
+  `util::fleet_root`, so a test that pins `/boxes` (or `/boxes/`, or a symlink to it) is refused
+  before any path-opening call can be reached, in the test process and in any `skein` or
+  `skein-server` it spawns, which inherit the marker.
+
+A test that asserts the default's literal — `.skein/private`, which box-session.sh's `--tmpfs`
+covers; the `-boxes-…` transcript slug; the root bootstrap.sh's kit heredoc carries — compares
+against `util::DEFAULT_FLEET_ROOT`, a constant it never puts in the environment. Everything else
+points at a temp-dir fixture. It is a refusal rather than a convention because a refusal cannot be
+copied wrongly.
+
+What it does not reach: a test that writes a literal `/boxes/…` path itself, bypassing
+`fleet_root`; and a shell or Python script a test runs with `$SKEIN_FLEET_ROOT` empty, which those
+scripts default to `/boxes` on their own (`src/plugin/bin/skein-mcp`, `src/plugin/bin/skein-job`).
+
 **Rules out.**
 
 - A fallback to a real path from any test process.
 - Trusting a green parallel run as evidence of isolation.
+- A test pinning `$SKEIN_FLEET_ROOT` at the live default to assert a string, however harmless the
+  test that does it today.
 
 **Enforced at.**
 
 - `src/util.rs:66-78` — `fleet_root` refuses an unset `$SKEIN_FLEET_ROOT` in a test.
 - `src/config.rs:24-29` — `skein_home` refuses an unset `$SKEIN_HOME` in a test.
 - `src/util.rs:39` — `in_test`, the predicate both guards read.
+- `src/util.rs:104-115` — `fleet_root` refuses a test that pins the default, by
+  `names_the_fleet_root`.
+- `src/util.rs:52` — `DEFAULT_FLEET_ROOT`, the literal a test compares against instead.
 - `.cargo/config.toml:13-14` — the marker every `cargo test` carries.
 - `tools/alone-check.py` — the gate that runs every lib test alone.

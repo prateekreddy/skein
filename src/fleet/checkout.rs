@@ -289,13 +289,17 @@ mod tests {
     // previous box of the same name would hand the new one someone else's uncommitted work.
     #[test]
     fn preparing_a_checkout_starts_from_the_remote_base_and_never_reuses_a_tree() {
-        // **Pinned, because `/boxes` below is `fleet_root()`'s DEFAULT, not a constant.** Without
-        // this the test asserts on whatever `$SKEIN_FLEET_ROOT` happens to be when it runs: it
-        // passed alone and failed under the full suite, on a clean tree, because a neighbour that
-        // legitimately sets the variable was still holding it. A test whose answer depends on what
-        // ran before it will one day pass for the wrong reason instead of failing (SKEIN-471).
+        // **Pinned, because the root below is `fleet_root()`'s, not a constant.** Without this the
+        // test asserts on whatever `$SKEIN_FLEET_ROOT` happens to be when it runs: it passed alone
+        // and failed under the full suite, on a clean tree, because a neighbour that legitimately
+        // sets the variable was still holding it (SKEIN-471). Pinned at a fixture rather than at
+        // `/boxes`, which a test may not pin (SKEIN-676): what is asserted is where the root lands
+        // in the script, and any root shows that.
         let _g = crate::testutil::env_lock();
-        std::env::set_var("SKEIN_FLEET_ROOT", "/boxes");
+        let fixture = crate::testutil::tempdir();
+        let root = fixture.to_str().unwrap();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", root);
         let script = clone_script(
             "web-main",
             "git@github.com:o/r.git",
@@ -304,7 +308,7 @@ mod tests {
             "",
         );
         // The quoting closes before `/.git`, which the shell concatenates back into one word.
-        assert!(script.contains("if [ -e '/boxes/web-main/tree'/.git ]"));
+        assert!(script.contains(&format!("if [ -e '{root}/web-main/tree'/.git ]")));
         assert!(script.contains("exit 1"));
         assert!(
             script.contains("git clone --single-branch --branch 'main' 'git@github.com:o/r.git'"),
@@ -337,7 +341,6 @@ mod tests {
             "no base means let git use the remote's default — still one branch, just not a named \
              one: {blind}"
         );
-        std::env::remove_var("SKEIN_FLEET_ROOT");
     }
 
     /// **Two boxes of one repo, made with no branch, both stand on the base — and a box with a
