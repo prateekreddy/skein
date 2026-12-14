@@ -57,7 +57,10 @@ fn main() {
                 )
                 .collect::<Vec<_>>()
                 .join(", ");
-            eprintln!("skein-warden: could not listen on port {port} at {wanted}: {e}");
+            eprintln!(
+                "skein-warden: {}",
+                skein_warden::serve::could_not_listen(port, &wanted, &e.to_string())
+            );
             std::process::exit(1);
         }
     };

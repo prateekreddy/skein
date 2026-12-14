@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
+  inboxAnswerSaid, inboxAnswers, inboxAnsweredToday, inboxDecided, inboxIdentityQuestion, inboxItems, inboxKeyFor, inboxPermission, inboxRecord, inboxRule,
   inboxReply, inboxSentence, inboxStep, inboxSteps, inboxWriteBlocked,
 } from "../src/inbox.mjs";
 
@@ -50,6 +50,28 @@ test("a failed check reads as a sentence, and its fix is left as written", () =>
   assert.equal(inboxSentence("Is it?"), "Is it?");
 });
 
+// What would make it fail: a CI row drawn as a box (an "Open box" for a repository), red drawn as
+// anything but a failure, CI skein cannot read drawn as red, or a link that is not GitHub's kept.
+test("a red default branch is a failure about its repository, and unreadable CI is not", () => {
+  const items = inboxItems([
+    row("ci", { name: "acme/web", state: "red", headline: "clippy failed on master at a1b2c3d",
+      fix: "A later commit on master whose checks pass.", url: "https://github.com/acme/web/actions/runs/1/job/2" }),
+    row("ci", { name: "acme/api", need: "your-attention", state: "unreadable",
+      headline: "skein cannot read CI for acme/api: Bad credentials", url: "javascript:alert(1)" }),
+  ]);
+  assert.deepEqual(items.map(i => [i.tag, i.bad, i.box, i.check, i.text]), [
+    ["CI failed", true, "", "acme/web", "clippy failed on master at a1b2c3d."],
+    ["CI unreadable", false, "", "acme/api", "skein cannot read CI for acme/api: Bad credentials."],
+  ]);
+  assert.equal(items[0].link, "https://github.com/acme/web/actions/runs/1/job/2");
+  assert.equal(items[1].link, "");
+  assert.equal(items[0].fix, "A later commit on master whose checks pass.");
+  assert.deepEqual(inboxAnswers(items[0], null).choices, []);
+  // One repository red and unreadable at once is two items, not one selection for both.
+  const both = inboxItems([row("ci", { name: "acme/web", state: "red" }), row("ci", { name: "acme/web", state: "unreadable" })]);
+  assert.notEqual(both[0].key, both[1].key);
+});
+
 // What would make it fail: a record matched by id alone, which another box can file too.
 test("a request's record is matched by box and id together", () => {
   const [item] = inboxItems([row("question", { id: "q-1" })]);
@@ -67,7 +89,7 @@ test("a question's answers send back the question as the page showed it", () => 
   const [item] = inboxItems([row("question", { id: "q 1" })]);
   const record = { id: "q 1", box: "web-main", question: "Staging or <b>stub</b>?", options: ["Staging", "Local stub"] };
   const a = inboxAnswers(item, record);
-  const shown = { box: "web-main", question: "Staging or <b>stub</b>?", options: ["Staging", "Local stub"] };
+  const shown = { box: "web-main", question: "Staging or <b>stub</b>?", options: ["Staging", "Local stub"], recommended: "", item: "" };
   assert.deepEqual(a.choices.map(c => c.send), [
     { url: "/api/fleet/asks/q%201", method: "POST", body: { ...shown, answer: "Staging" } },
     { url: "/api/fleet/asks/q%201", method: "POST", body: { ...shown, answer: "Local stub" } },
@@ -77,6 +99,39 @@ test("a question's answers send back the question as the page showed it", () => 
     url: "/api/fleet/asks/q%201", method: "POST", body: { ...shown, answer: "staging, but only once" },
   });
   assert.equal(inboxReply(a, "   "), null);
+});
+
+// SKEIN-1375. What would make it fail: the recommendation not put first, or not marked; the
+// options sent back in the order drawn rather than the box's (the route echoes what the box
+// wrote); a recommendation that is not one of the options marked anyway, or an item that is not
+// a tracker id sent to be posted on.
+test("a question's recommendation is first and marked, and its item goes with the answer", () => {
+  const [item] = inboxItems([row("question", { id: "q-1" })]);
+  const record = { id: "q-1", box: "web-main", question: "Which?", options: ["Staging", "Local stub", "Both"],
+    recommended: "Local stub", item: "SKEIN-12" };
+  const a = inboxAnswers(item, record);
+  assert.deepEqual(a.choices.map(c => [c.label, c.note, c.recommended]),
+    [["Local stub", "Recommended", true], ["Staging", "", false], ["Both", "", false]]);
+  assert.deepEqual(a.choices[0].send.body, { box: "web-main", question: "Which?", options: ["Staging", "Local stub", "Both"],
+    recommended: "Local stub", item: "SKEIN-12", answer: "Local stub" });
+
+  const odd = inboxAnswers(item, { ...record, recommended: "Neither", item: "SKEIN-12; rm" });
+  assert.deepEqual(odd.choices.map(c => c.label), ["Staging", "Local stub", "Both"]);
+  assert.ok(odd.choices.every(c => !c.recommended && !c.note));
+  assert.equal(odd.choices[0].send.body.item, "");
+  assert.equal(odd.choices[0].send.body.recommended, "");
+});
+
+// What would make it fail: a failed post said as posted, the gateway's reason dropped, or a word
+// said for an answer that named no item.
+test("what the page says once an answer is sent says whether it reached its item", () => {
+  assert.deepEqual(inboxAnswerSaid("web-main", { item: "SKEIN-12", ok: true, why: "" }),
+    { ok: true, text: "Sent to web-main, and posted on SKEIN-12." });
+  assert.deepEqual(inboxAnswerSaid("web-main", { item: "SKEIN-12", ok: false, why: "NOT_FOUND: no item SKEIN-12" }),
+    { ok: false, text: "Sent to web-main, but not posted on SKEIN-12: NOT_FOUND: no item SKEIN-12." });
+  assert.equal(inboxAnswerSaid("web-main", { item: "SKEIN-12", ok: false, why: "the gateway returned nothing." }).text,
+    "Sent to web-main, but not posted on SKEIN-12: the gateway returned nothing.");
+  assert.equal(inboxAnswerSaid("web-main", undefined), null);
 });
 
 test("a request whose record has not been read has nothing to press", () => {

@@ -1045,6 +1045,59 @@ fn a_question_over_two_kilobytes_is_refused() {
     );
 }
 
+/// **A question carries the box's recommendation and the tracker item it is about** (SKEIN-1375),
+/// and the tool refuses a recommendation that is not one of the options, or an item that is not a
+/// tracker id, filing nothing.
+///
+/// What would make it fail: either field left out of the file the cockpit reads; a recommendation
+/// filed that the owner cannot press; an item filed that the server would post on blindly.
+#[test]
+fn a_question_carries_its_recommendation_and_item() {
+    let b = Box_::new("skein-tools-it-askrec");
+    let dir = b.at("fleet/.skein/asks/requests/example");
+    fs::create_dir_all(&dir).unwrap();
+    let opts = json!(["Drop it", "Keep it"]);
+    let (got, said) = b.call_said(
+        "example",
+        "skein_ask_person",
+        json!({"question": "keep it?", "options": opts, "recommended": "keep it"}),
+    );
+    assert_eq!(got["error"], "recommended-must-be-an-option", "{got}");
+    assert_eq!(
+        said,
+        "skein: recommended has to be one of the options, word for word."
+    );
+    let (got, said) = b.call_said(
+        "example",
+        "skein_ask_person",
+        json!({"question": "keep it?", "options": opts, "item": "skein-12"}),
+    );
+    assert_eq!(got["error"], "item-must-be-a-tracker-id", "{got}");
+    assert_eq!(
+        said,
+        "skein: item is a tracker item's id, such as SKEIN-12."
+    );
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        0,
+        "a refused ask left a file"
+    );
+
+    let (got, _) = b.call_said(
+        "example",
+        "skein_ask_person",
+        json!({"question": "keep it?", "options": opts, "recommended": "Keep it", "item": "SKEIN-12"}),
+    );
+    let id = got["id"].as_str().unwrap_or_else(|| panic!("{got}"));
+    let filed: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join(format!("{id}.json"))).unwrap()).unwrap();
+    assert_eq!(
+        (&filed["recommended"], &filed["item"]),
+        (&json!("Keep it"), &json!("SKEIN-12")),
+        "{filed}"
+    );
+}
+
 /// **`skein_requests` lists a question with the owner's answer, from the inbox only**: answered
 /// with the chosen label, dismissed, or waiting whatever the file says.
 ///

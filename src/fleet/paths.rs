@@ -152,7 +152,7 @@ mod tests {
         assert!(
             root.rsplit('/').next().is_some_and(|n| n.starts_with('.')),
             "every box is enumerated with `{}/*/`, which a non-dot directory would match — and a \
-             box with no repo is a thing `resize_fleet` refuses to proceed past: {root}",
+             directory read as a box is one nothing can say where its work came from: {root}",
             fleet_root()
         );
         assert!(

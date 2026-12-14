@@ -163,14 +163,8 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 [leaks."src/fleet/resize::the_copy_runs_as_root_at_both_ends_because_a_box_is_not_all_readable_by_one_user"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/fleet/resize::the_refusal_names_what_would_go_and_how_to_proceed_anyway"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/fleet/server::a_detached_run_hands_tmux_a_filename_rather_than_a_script"]
 vars = ["SKEIN_FLEET_ROOT"]
-
-[leaks."src/fleet/server::the_cockpits_port_is_a_recipe_a_person_runs_and_never_a_command_skein_runs"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
 [leaks."src/fleet/server::the_create_publishes_the_cockpits_port_and_the_readme_agrees"]
 vars = ["SKEIN_HOME"]

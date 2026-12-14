@@ -2454,6 +2454,8 @@ const INBOX_KINDS = {
   "setup": "Failed check",
   "permission": "Permission",
   "rule": "Standing rule",
+  // CI on a repository's default branch (`crate::ci`): red at a commit, or unreadable.
+  "ci": "CI failed",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -2485,19 +2487,25 @@ function inboxItems(rows) {
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
+    // A CI row is about a repository, not a box: its name is the repository's `owner/name`, and
+    // CI skein cannot read is said as that, never drawn as a failure.
+    const ci = r.source === "ci";
+    const unread = ci && r.state === "unreadable";
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
-      tag: identity ? "Choose an identity" : tag,
+      tag: identity ? "Choose an identity" : unread ? "CI unreadable" : tag,
       // A question is not a fault, so it is not drawn as one.
-      bad: r.source === "setup" && !identity,
-      box: r.source === "setup" ? "" : r.name,
-      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : "",
+      bad: (r.source === "setup" && !identity) || (ci && !unread),
+      box: r.source === "setup" || ci ? "" : r.name,
+      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci ? r.name : "",
+      // Where the failing job is on GitHub, when GitHub said.
+      link: ci && /^https:\/\/github\.com\//.test(r.url || "") ? r.url : "",
       repo: r.repo || "",
       // A failed check's headline is its diagnosis, which the report writes as a clause under the
       // check's label; here it stands on its own, so it is closed as a sentence. Its fix is not
       // touched: it is often a command, and a command with a full stop after it is not one.
-      text: r.source === "setup" ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
+      text: r.source === "setup" || ci ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
       why: r.why || "",
       fix: r.fix || "",
       blocked: r.blocked || "",
@@ -2577,7 +2585,9 @@ function inboxSentence(text) {
 // row that is no request, what it is about.
 function inboxKeyOf(r) {
   const id = r.id || (r.disk && r.disk.id) || "";
-  return `${r.source}/${r.name || ""}/${id || r.blocked || ""}`;
+  // A repository can have a red commit and CI skein cannot read at once: two items, two keys.
+  const ci = r.source === "ci" ? r.state || "" : "";
+  return `${r.source}/${r.name || ""}/${id || r.blocked || ci}`;
 }
 
 // The record a request row was drawn from, out of the lists the panels read, or null.
@@ -2590,6 +2600,27 @@ function inboxRecord(item, lists) {
   const list = { "question": lists.asks, "package": lists.packages, "git-write": lists.writes }[item.source];
   if (!Array.isArray(list)) return null;
   return list.find(x => x && x.id === item.id && x.box === item.box) || null;
+}
+
+// A question's recommendation and tracker item, as the page may use them: the recommendation
+// only when it is one of the options word for word, and the item only in a tracker id's shape
+// (`asks::tracker_item`), so the page never marks or names what the server would not act on.
+const INBOX_ITEM = /^[A-Z][A-Z0-9]{0,11}-[0-9]{1,9}$/;
+function inboxQuestion(record) {
+  const options = (record && Array.isArray(record.options)) ? record.options : [];
+  const rec = record && typeof record.recommended === "string" ? record.recommended : "";
+  const item = record && typeof record.item === "string" ? record.item : "";
+  return { recommended: rec && options.includes(rec) ? rec : "", item: INBOX_ITEM.test(item) ? item : "" };
+}
+
+// What the page says once a question's answer is sent: where it went, and whether it reached its
+// tracker item (`posted`, from the answer route). `null` for an answer the server said nothing
+// about, a dismissal or one with no item.
+function inboxAnswerSaid(box, posted) {
+  if (!posted || !posted.item) return null;
+  return posted.ok
+    ? { ok: true, text: `Sent to ${box}, and posted on ${posted.item}.` }
+    : { ok: false, text: `Sent to ${box}, but not posted on ${posted.item}: ${String(posted.why || "the tracker did not say why").replace(/[.\s]+$/, "")}.` };
 }
 
 // What follows each grant of write access: hours to the route, where 0 means no expiry, and
@@ -2662,10 +2693,16 @@ function inboxAnswers(item, record) {
   }
   if (!record) return none;
   if (item.source === "question") {
-    const shown = { box: record.box, question: record.question || "", options: record.options || [] };
+    const q = inboxQuestion(record);
+    const shown = { box: record.box, question: record.question || "", options: record.options || [],
+      recommended: q.recommended, item: q.item };
     const send = body => ({ url: `/api/fleet/asks/${enc(record.id)}`, method: "POST", body: { ...shown, ...body } });
+    // The box's recommendation first and marked; the rest in the box's order. Only the order
+    // drawn changes: what is sent is the options as the box wrote them.
+    const order = q.recommended ? [q.recommended, ...shown.options.filter(o => o !== q.recommended)] : shown.options;
     return {
-      choices: shown.options.map(o => ({ label: o, note: "", send: send({ answer: o }) })),
+      choices: order.map(o => ({ label: o, note: o === q.recommended ? "Recommended" : "", recommended: o === q.recommended,
+        send: send({ answer: o }) })),
       reply: true,
       dismiss: { label: "Dismiss", send: send({ dismiss: true }) },
       // The typed line's answer, built the same way (`inboxReply`).

@@ -213,9 +213,9 @@ fn creating_the_sandbox_settles_the_listing_that_said_it_was_absent() {
 /// An act that **fails** settles what it disturbed, which is the path a call at the end would miss.
 ///
 /// This is the wrapper itself, against a real gate and a real change in the world — not a
-/// particular act, because the acts are the thing that keeps changing. `resize_fleet` is wrapped and
-/// so is the create, but a resize re-reads the listing on its way through `ensure_fleet`, so that
-/// one gate is self-correcting there whether or not anything settles it. What the wrapper actually
+/// particular act, because the acts are the thing that keeps changing. The create is wrapped, and
+/// `resize_fleet` was until SKEIN-1811 deleted it; a resize re-read the listing on its way through
+/// `ensure_fleet`, so that one gate was self-correcting there whether or not anything settled it. What the wrapper actually
 /// buys is the other three gates and every path out that is not the happy one — and a test that
 /// passes either way is not a test.
 #[test]
