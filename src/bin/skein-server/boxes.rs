@@ -36,7 +36,11 @@ pub(super) async fn api_create_box(
     Json(body): Json<CreateBox>,
 ) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     // **A box is not a branch** (rebuild 0.3, SKEIN-1584). `name` is the box's key, `<repo>-<short
     // name>`; `repo` says which repo it is made in, so a key the prefix rule would hand to another
@@ -304,7 +308,11 @@ pub(super) async fn api_transcript(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     if let Some(before) = q.get("before").filter(|b| !b.is_empty()) {
         let Ok(before) = chrono::DateTime::parse_from_rfc3339(before) else {
@@ -359,7 +367,11 @@ pub(super) async fn api_transcript_search(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     let query = q.get("q").cloned().unwrap_or_default();
     let Some(who) = skein::transcript::Who::parse(q.get("who").map_or("", |w| w.as_str())) else {
@@ -387,7 +399,11 @@ pub(super) async fn api_transcript_search(
 /// that rather than guessing in either direction; `from` says which of the two answered.
 pub(super) async fn api_unpushed(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     let got = tokio::task::spawn_blocking(move || skein::sandbox::destroy_loss(&name)).await;
     Json(match got {
@@ -415,7 +431,11 @@ pub(super) async fn api_unpushed(Path(name): Path<String>) -> Response {
 /// Nothing here touches a removal: Delete and Remove neither wait on this nor ask for it.
 pub(super) async fn api_bundle(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     let file = format!(
         "{name}-{}.bundle",
@@ -472,7 +492,11 @@ pub(super) async fn api_files(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     let rel = q.get("path").cloned().unwrap_or_default();
     let scope = skein::files::Scope::from_query(q.get("scope").map(String::as_str));
@@ -495,7 +519,11 @@ pub(super) async fn api_file(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     let rel = q.get("path").cloned().unwrap_or_default();
     let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
@@ -567,7 +595,9 @@ pub(super) async fn api_restart_agent(
     body: Option<Json<RestartAgentReq>>,
 ) -> Json<serde_json::Value> {
     if !skein::util::valid_name(&name) {
-        return Json(serde_json::json!({ "ok": false, "error": "invalid box name" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": skein::util::box_name_refusal(&name) }),
+        );
     }
     let runtime = body
         .map(|Json(value)| value.runtime)
@@ -626,7 +656,7 @@ impl Drop for Restarting {
 /// to bring up to date, and nothing of skein's to start again.
 pub(super) async fn api_restart_box(Path(name): Path<String>) -> Json<serde_json::Value> {
     if !skein::util::valid_name(&name) {
-        return Json(restart_answer(Err("invalid box name".into())));
+        return Json(restart_answer(Err(skein::util::box_name_refusal(&name))));
     }
     let Some(held) = Restarting::take(&name) else {
         return Json(restart_answer(Err(format!(
@@ -659,7 +689,9 @@ fn restart_answer(result: Result<(), String>) -> serde_json::Value {
 /// stays listed and goes stale until resumed. Returns {ok} or {ok:false, error}.
 pub(super) async fn api_stop(Path(name): Path<String>) -> Json<serde_json::Value> {
     if !skein::util::valid_name(&name) {
-        return Json(serde_json::json!({ "ok": false, "error": "invalid box name" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": skein::util::box_name_refusal(&name) }),
+        );
     }
     let r = tokio::task::spawn_blocking(move || skein::sandbox::stop_box(&name)).await;
     Json(match r {
@@ -675,8 +707,10 @@ pub(super) async fn api_stop(Path(name): Path<String>) -> Json<serde_json::Value
 /// touched. Returns {ok} or {ok:false, error}.
 pub(super) async fn api_destroy(Path(name): Path<String>, body: axum::body::Bytes) -> Response {
     if !skein::util::valid_name(&name) {
-        return Json(serde_json::json!({ "ok": false, "error": "invalid box name" }))
-            .into_response();
+        return Json(
+            serde_json::json!({ "ok": false, "error": skein::util::box_name_refusal(&name) }),
+        )
+        .into_response();
     }
     let typed = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
@@ -703,7 +737,11 @@ pub(super) async fn api_destroy(Path(name): Path<String>, body: axum::body::Byte
 /// and the box's asks to change the owner's — `box_rules::BoxRules`.
 pub(super) async fn api_box_rules(Path(name): Path<String>) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     match tokio::task::spawn_blocking(move || skein::box_rules::read_box_rules(&name)).await {
         Ok(Ok(rules)) => Json(rules).into_response(),
@@ -719,7 +757,11 @@ pub(super) async fn api_change_box_rules(
     Json(change): Json<skein::box_rules::Change>,
 ) -> Response {
     if !skein::util::valid_name(&name) {
-        return (StatusCode::BAD_REQUEST, "invalid box name").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            skein::util::box_name_refusal(&name),
+        )
+            .into_response();
     }
     let done =
         tokio::task::spawn_blocking(move || skein::box_rules::change_box_rules(&name, &change))

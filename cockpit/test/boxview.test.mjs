@@ -79,6 +79,19 @@ test("every other state is the rail's word and dot", () => {
   assert.equal(head({ state: "stale" }).dot, "stop");
 });
 
+// SKEIN-752: a word that says nothing of what to do gets the line that does. Fails if either detail
+// goes back to "" (the word alone), or if a box under an older cover is not told its own reasons.
+test("a stopped box, and one under an older cover, say what to do under the word", () => {
+  assert.equal(head({ state: "stale" }).detail,
+    "It is not running. Opening its Agent or Shell tab starts it again, as it was left.");
+  assert.equal(head({ state: "idle", cover: "older", stale: ["scope", "workshop"] }).detail,
+    "It started before its GitHub access was changed and before its skein developer box setting was changed, "
+      + "which only a restart of the whole box picks up: Restart does that.");
+  assert.equal(head({ state: "working", cover: "older", stale: [] }).detail,
+    "It started before the last update, which only a restart of the whole box picks up: Restart does that.");
+  assert.equal(head({ state: "idle", cover: "" }).detail, "");
+});
+
 test("the whole box's paths are walked from its root", () => {
   assert.deepEqual(filesCrumbs(""), [{ label: "/", path: "" }]);
   assert.deepEqual(filesCrumbs("home/agent/.local"), [

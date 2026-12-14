@@ -1292,12 +1292,42 @@ fn start_box_inner(
     // A box that started without a ceiling started *successfully*, so nothing else would ever say
     // so — and it is the one condition under which one box's runaway build can kill the others.
     if let Some(why) = uncapped_reason(name) {
-        eprintln!(
-            "skein: {name} is running WITHOUT a memory ceiling ({why}); a runaway build in it can \
-             take down every other box in the fleet"
-        );
+        eprintln!("{}", uncapped_warning(name, &why));
     }
     Ok(())
+}
+
+/// What a box started without a ceiling is told (SKEIN-752), by the launcher's reason for it. The
+/// two kinds are `docs/architecture.md`'s: *no-limit-computed* is skein's own memory plan giving
+/// the box nothing, which a restart puts right; the other two are the sandbox declining to give
+/// the box a cgroup, which no setting of skein's changes — so that one says so, rather than offer
+/// a step that would not work (SKEIN-759), and names where it stays visible.
+fn uncapped_warning(name: &str, why: &str) -> String {
+    let next = match why.contains("no-limit-computed") {
+        true => format!(
+            "skein's memory plan gave it none: `skein restart {name}` puts it under the current \
+             one"
+        ),
+        false => "This sandbox will not give a box a cgroup of its own, and no setting of skein's \
+                  changes that. The ceilings on the fleet as a whole still hold, and `skein \
+                  doctor` names this box until a start writes it a ceiling"
+            .to_string(),
+    };
+    format!(
+        "skein: {name} is running WITHOUT a memory ceiling ({why}); a runaway build in it can \
+         take down every other box in the fleet. {next}."
+    )
+}
+
+/// What a relaunch says when it could not refresh the launcher first (SKEIN-752). A start of the
+/// box ([`start_box`], which `skein restart` is) refreshes the whole fleet before it launches
+/// anything and stops, saying why, when it cannot — so it is both the retry and the diagnosis.
+fn launcher_not_refreshed(sandbox: &str, name: &str, e: &str) -> String {
+    format!(
+        "skein: could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \
+         copy is already there. `skein restart {name}` refreshes it first, and stops saying why if \
+         it still cannot."
+    )
 }
 
 /// Why this box cannot be attached to at all, when that is knowable. `None` ⇒ go ahead and try.
@@ -1440,7 +1470,7 @@ pub fn ensure_box_session(name: &str) -> Result<(), String> {
         crate::repos::refuse_if_archived(&repo.id, name)?;
     }
     if let Err(e) = install_launcher(&record.sandbox) {
-        eprintln!("skein: could not refresh the launcher in {} ({e}); {name} starts with whichever copy is already there", record.sandbox);
+        eprintln!("{}", launcher_not_refreshed(&record.sandbox, name, &e));
     }
     let out = fleet.exec(
         &session_script(name, "skein-shell", "exec bash -l"),
@@ -1506,12 +1536,22 @@ pub(super) fn sandbox_home(fleet: &Place) -> Result<String, String> {
         .trim()
         .to_string();
     if home.is_empty() || !home.starts_with('/') {
-        return Err(format!(
-            "the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \
-             HOME unset and write to the filesystem root"
-        ));
+        return Err(no_usable_home(&home));
     }
     Ok(home)
+}
+
+/// The refusal of a sandbox whose user has no `$HOME` (SKEIN-752). Its HOME is the image's, not
+/// skein's, so there is no repair to offer from here and the sentence says so (SKEIN-759: a wrong
+/// recovery is worse than none); what it can give is the one-line check, whose answer is the
+/// condition [`sandbox_home`] reads.
+fn no_usable_home(home: &str) -> String {
+    format!(
+        "the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \
+         HOME unset and write to the filesystem root, so skein stopped here.\n  skein cannot set \
+         it: HOME comes from the sandbox's image. `printf %s \"$HOME\"` in the fleet sandbox shows \
+         what it answers; once that is an absolute path, do again what this refused."
+    )
 }
 
 /// How far a previous launch of this box got: does it have a checkout, and is its session alive?
@@ -1571,6 +1611,51 @@ mod tests {
     use super::*;
     use crate::fleet::testkit::*;
     use crate::testutil::*;
+
+    /// **What a start says when it goes on without something says what to do next, or that
+    /// there is nothing skein can do, in full** (SKEIN-752). A box with no ceiling because skein's
+    /// plan gave it none is told to restart; one the sandbox gave no cgroup is told no setting
+    /// changes that, and where it stays visible — not a restart, which would not help
+    /// (SKEIN-759). A relaunch that kept an old launcher names the restart that refreshes it, and a
+    /// sandbox with no HOME says skein cannot set one and how to see what it answers.
+    ///
+    /// What would make it fail: any of the four going back to the bare cause, or the two uncapped
+    /// kinds being given one another's step.
+    #[test]
+    fn a_start_that_goes_on_without_something_says_what_to_do_next() {
+        assert_eq!(
+            uncapped_warning("web-main", "no-limit-computed"),
+            "skein: web-main is running WITHOUT a memory ceiling (no-limit-computed); a runaway \
+             build in it can take down every other box in the fleet. skein's memory plan gave it \
+             none: `skein restart web-main` puts it under the current one."
+        );
+        for why in ["no-cgroup-delegation", "could-not-join-cgroup"] {
+            assert_eq!(
+                uncapped_warning("web-main", why),
+                format!(
+                    "skein: web-main is running WITHOUT a memory ceiling ({why}); a runaway build \
+                     in it can take down every other box in the fleet. This sandbox will not give \
+                     a box a cgroup of its own, and no setting of skein's changes that. The \
+                     ceilings on the fleet as a whole still hold, and `skein doctor` names this \
+                     box until a start writes it a ceiling."
+                )
+            );
+        }
+        assert_eq!(
+            launcher_not_refreshed("skein-fleet", "web-main", "timed out"),
+            "skein: could not refresh the launcher in skein-fleet (timed out); web-main starts \
+             with whichever copy is already there. `skein restart web-main` refreshes it first, \
+             and stops saying why if it still cannot."
+        );
+        assert_eq!(
+            no_usable_home(""),
+            "the fleet sandbox reported no usable HOME (\"\"); every box command would run with \
+             HOME unset and write to the filesystem root, so skein stopped here.\n  skein cannot \
+             set it: HOME comes from the sandbox's image. `printf %s \"$HOME\"` in the fleet \
+             sandbox shows what it answers; once that is an absolute path, do again what this \
+             refused."
+        );
+    }
 
     /// Every way of failing to match means the box is GONE, and says which way.
     ///

@@ -234,8 +234,54 @@ fn server_serves_ui_vendor_and_guards_routes() {
     let (st, _) = http_get(&addr, "/api/acts/never-started");
     assert_eq!(st, 404);
 
-    let (st, _) = http_get(&addr, "/api/boxes/x..y/settings");
+    let (st, body) = http_get(&addr, "/api/boxes/x..y/settings");
     assert_eq!(st, 400, "path-traversal name must be rejected");
+    // The whole sentence, not "invalid box name": the cockpit's routes answered that and nothing
+    // else while the CLI said what a name may hold and where the names are (SKEIN-752).
+    assert!(
+        body.ends_with(
+            "invalid box name \"x..y\": a box name is at most 128 letters, digits, `.`, `_` and \
+             `-`, and may not begin with `-` or `.` or hold `..`. `skein ls` lists the boxes there are"
+        ),
+        "a refused name says what a name may hold and where the boxes are listed: {body}"
+    );
+    // The same for a repo the cockpit has no record of, and a runtime it cannot log in to — each
+    // refusal names the list that holds the right answer.
+    for route in [
+        "/api/repos/no-such-repo/kinds",
+        "/api/repos/no-such-repo/memory",
+    ] {
+        let (st, body) = http_get(&addr, route);
+        assert_eq!(st, 404, "{route}: {body}");
+        assert!(
+            body.ends_with(
+                "no repo with id \"no-such-repo\": `skein repos` lists the ones this machine holds"
+            ),
+            "{route}: an unknown repo names where the repos are listed: {body}"
+        );
+    }
+    let (st, body) = send(
+        &addr,
+        "GET /api/login/no-such-runtime/terminal",
+        format!(
+            "GET /api/login/no-such-runtime/terminal HTTP/1.1\r\nHost: {addr}\r\n\
+             Authorization: Bearer {API_TOKEN}\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    assert_eq!(st, 400, "{body}");
+    let available = skein::runtime::supported_runtimes()
+        .iter()
+        .map(|r| r.id)
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        body.ends_with(&format!(
+            "unsupported runtime \"no-such-runtime\"; available: {available}"
+        )),
+        "an unknown runtime names the ones there are: {body}"
+    );
 
     // Attachments: the route is wired for any content type (not just images) and rejects a bad box
     // name before it can stream a byte into a sandbox. `sbx` is never invoked here.
