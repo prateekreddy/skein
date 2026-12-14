@@ -111,7 +111,15 @@ pub fn fleet_liveness() -> std::collections::HashMap<String, bool> {
         .get(fresh, move || {
             // The anchors skein holds, so the sweep can ask `/proc` about the process it recorded
             // rather than asking each box's socket whether *something* is listening on it.
+            //
+            // **A census that failed costs anchors, not boxes** (SKEIN-360). A box with no anchor
+            // is asked by its socket in `local_liveness`, which lists the fleet root itself — so a
+            // record that could not be read, or a `places` that could not be listed, puts those
+            // boxes (or all of them) on the older question rather than off the map. The socket is
+            // the less exact answer, never the absent one, so there is nothing to refuse here.
             let anchors: Vec<(String, u32, String, u64)> = crate::place::placed_boxes(&sandbox)
+                .map(|placed| placed.boxes)
+                .unwrap_or_default()
                 .into_iter()
                 .map(|(name, record)| (name, record.ns_pid, record.generation, record.ns_start))
                 .collect();

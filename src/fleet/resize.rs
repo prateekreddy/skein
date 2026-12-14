@@ -314,45 +314,50 @@ fn room_to_copy_out(fleet: &Place) -> Result<(), String> {
 
 /// Which boxes are in `sandbox` — **or why that question could not be answered**.
 ///
-/// [`placed_boxes`] cannot fail. `fs::read_dir(&dir).into_iter().flatten().flatten()`
-/// (src/place/record.rs:272) turns a `read_dir` **error** into zero entries, and `read_place_record`
-/// (place/record.rs:287) drops any record that will not parse; both come back as "this sandbox holds no
-/// boxes", which is also exactly what an empty fleet looks like. That is harmless for a board,
-/// which renders one row fewer, and fatal for [`destroy_costs`], which tells a person how many
-/// checkouts `sbx rm -f` would take: a box missing from the census is a box the person is told
-/// nothing about, and the resize this was written for never archived it before the destroy
-/// (SKEIN-347). EACCES on `~/.skein/places`, or one record truncated to zero bytes by a crash
-/// between [`crate::util::write_atomic`]'s write and its rename, is all it takes.
-///
-/// So every failure here is an `Err`, and the only empty `Ok` is an absent `places` directory — a
-/// skein that has never started a box.
+/// [`placed_boxes`] says what it could not read, and this is the caller that cannot go on past any
+/// of it: [`destroy_costs`] tells a person how many checkouts `sbx rm -f` would take, and a box
+/// missing from that count is a box the person is told nothing about (SKEIN-347). EACCES on
+/// `~/.skein/places`, or one record truncated to zero bytes by a crash between
+/// [`crate::util::write_atomic`]'s write and its rename, is all it takes. So a `places` directory
+/// that could not be listed and a record that could not be read are each an `Err` here, and the
+/// only empty `Ok` is an absent `places` directory — a skein that has never started a box.
 ///
 /// **The census is then cross-checked against the disk**, because the first half only catches a
 /// record skein could not read. A record never written, or removed by hand, leaves a box with no
 /// evidence in `places` at all and nothing to raise an error about. The box roots are local —
 /// `local_disk_usage` walks precisely this directory — so a second and independent source of truth
 /// is one listing away: a directory under [`fleet_root`] holding a `tree` is a box, whether or not
-/// `places` has heard of it. It used to be skipped host-driven, where that path lived inside the
-/// sandbox and was not on the machine skein stood on; there is no such deployment (SKEIN-576) and
-/// no arm to skip.
+/// `places` has heard of it.
 ///
-/// A leftover box root with no live box therefore stops a resize. That is the direction to be wrong
-/// in: clearing it is one `ls` and a decision by a person, and the alternative is a `tree` full of
-/// unpushed work destroyed by a command that then reports complete success.
+/// A leftover box root with no live box therefore fails the census. That is the direction to be
+/// wrong in: clearing it is one `ls` and a decision by a person, and the alternative is a count
+/// that leaves out a `tree` full of unpushed work.
 pub(super) fn census_placed_boxes(sandbox: &str) -> Result<Vec<(String, PlaceRecord)>, String> {
     let dir = skein_home().join("places");
-    let mut found: Vec<(String, PlaceRecord)> = Vec::new();
-    for (name, record) in place_records()? {
-        let record = record?;
-        if record.sandbox == sandbox {
-            found.push((name, record));
-        }
+    let placed = placed_boxes(sandbox)?;
+    if !placed.unreadable.is_empty() {
+        return Err(format!(
+            "{} placement record{} could not be read, so which sandbox {} in is unknown: {}",
+            placed.unreadable.len(),
+            if placed.unreadable.len() == 1 {
+                ""
+            } else {
+                "s"
+            },
+            if placed.unreadable.len() == 1 {
+                "its box is"
+            } else {
+                "their boxes are"
+            },
+            placed
+                .unreadable
+                .iter()
+                .map(|u| format!("{} ({})", u.name, u.why))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    // **The census is cross-checked against the disk, always.** This used to be guarded by
-    // `deployment::in_fleet()`, because host-driven the box roots lived inside the sandbox and
-    // were not on the machine skein was standing on. Skein is standing in that sandbox now
-    // (SKEIN-576), so the second source of truth is always one listing away.
+    let found = placed.boxes;
     let root = fleet_root();
     let unaccounted: Vec<String> = checkouts_on_disk()?
         .into_iter()
@@ -370,38 +375,6 @@ pub(super) fn census_placed_boxes(sandbox: &str) -> Result<Vec<(String, PlaceRec
         ));
     }
     Ok(found)
-}
-
-/// A box name and its placement record, or why that record could not be read.
-pub(crate) type ReadRecord = (String, Result<PlaceRecord, String>);
-
-/// Every placement record on disk, in any sandbox, each with why it could not be read if it could
-/// not. `Err` is a `places` directory that could not be listed; an absent one is no records.
-pub(crate) fn place_records() -> Result<Vec<ReadRecord>, String> {
-    let dir = skein_home().join("places");
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        // Nothing has ever been placed. The one reading of "no boxes" that is a fact.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("listing {}: {e}", dir.display())),
-    };
-    let mut records = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("reading an entry of {}: {e}", dir.display()))?;
-        let file = entry.file_name().to_string_lossy().into_owned();
-        let Some(name) = file.strip_suffix(".json") else {
-            continue; // the lock files and whatever else lives beside the records
-        };
-        let path = entry.path();
-        let record = std::fs::read_to_string(&path)
-            .map_err(|e| format!("reading {}: {e}", path.display()))
-            .and_then(|text| {
-                serde_json::from_str(&text).map_err(|e| format!("parsing {}: {e}", path.display()))
-            });
-        records.push((name.to_string(), record));
-    }
-    records.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(records)
 }
 
 /// The name of every directory in the fleet root with a checkout in it, sorted. `.skein` and
@@ -626,11 +599,12 @@ mod tests {
     ///
     /// The resize's own doc called the ordering — copy every box out, only then destroy — "the
     /// entire safety property of this function". That property rests entirely on the list being
-    /// complete, and the list came from `placed_boxes`, which cannot fail: `read_dir(&dir)
-    /// .into_iter().flatten().flatten()` (src/place/record.rs:272) turns a read error into zero entries,
-    /// and a record that will not parse is dropped. Both arrive as "no boxes", which is also what
-    /// an empty fleet looks like — so a box skein could not enumerate was never archived, and then
-    /// `sbx rm -f` took its VM-local checkout and its unpushed work with the sandbox.
+    /// complete, and the list came from a `placed_boxes` that could not fail: `read_dir(&dir)
+    /// .into_iter().flatten().flatten()` turned a read error into zero entries, and a record that
+    /// would not parse was dropped. Both arrived as "no boxes", which is also what an empty fleet
+    /// looks like — so a box skein could not enumerate was never archived, and then `sbx rm -f`
+    /// took its VM-local checkout and its unpushed work with the sandbox. The resize is gone
+    /// (SKEIN-1811); the census still counts what a destroy would take ([`destroy_costs`]).
     ///
     /// One truncated record is enough, and truncated records are manufactured by this codebase:
     /// `write_atomic` had no fsync, and a crash after its rename leaves a zero-length file.

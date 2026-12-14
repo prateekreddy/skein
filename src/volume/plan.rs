@@ -5,7 +5,8 @@
 
 use super::{available_kb, human};
 use crate::config::skein_home;
-use crate::fleet::{checkouts_on_disk, place_records, DOWNLOAD_CACHES};
+use crate::fleet::{checkouts_on_disk, DOWNLOAD_CACHES};
+use crate::place::place_records;
 use crate::util::fleet_root;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;

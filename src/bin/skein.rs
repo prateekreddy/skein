@@ -1387,7 +1387,29 @@ fn cmd_doctor() -> Result<(), String> {
             // that a fleet where that stops being true gets a row per home instead of one confident
             // answer about a PATH no box has. A fleet with no boxes yet has no placement to read,
             // and the sandbox's own $HOME is what the next box would be handed.
-            let mut homes: Vec<String> = skein::place::placed_boxes(&fleet)
+            //
+            // Records skein could not read are said on a line of their own (SKEIN-360), and the
+            // check goes on with the homes it could read, or the sandbox's own when it read none:
+            // a box whose record is unreadable is not reached by this row, and the row says so.
+            let placed = match skein::place::placed_boxes(&fleet) {
+                Ok(placed) => placed,
+                Err(why) => {
+                    println!(
+                        "{WARN} box agent     could not list the boxes ({why}); checking the PATH \
+                         the sandbox would hand a new box instead"
+                    );
+                    Default::default()
+                }
+            };
+            for unreadable in &placed.unreadable {
+                println!(
+                    "{WARN} box agent     {}'s placement record could not be read ({}), so its \
+                     home is not checked here",
+                    unreadable.name, unreadable.why
+                );
+            }
+            let mut homes: Vec<String> = placed
+                .boxes
                 .into_iter()
                 .map(|(_, record)| record.home)
                 .filter(|home| !home.is_empty())
