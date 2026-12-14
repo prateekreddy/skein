@@ -66,6 +66,8 @@
 //   aria-modal ("a named modal dialog").
 // - inbox.js redrawing the item under a reply being written (the `writing` return removed): "a
 //   typed answer survives a refresh of the Inbox that brings a new question".
+// - the stub of the repo page's kinds read removed (SKEIN-1855): "nothing the popups asked for made
+//   the server clone a repository".
 //
 //   node tests/ui/popups.mjs
 import { chromium } from "playwright";
@@ -104,7 +106,15 @@ function makeFixture() {
   writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
   // A `gh` with no login, so this machine's own cannot answer for a token.
   writeExecutable(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n");
-  return { root, home, bin, sbx };
+  // A `git` that refuses to clone and writes down that it was asked, and is this machine's own git
+  // for everything else. A clone here is the repo's mirror being made from its `source`, over the
+  // network, by a process the server starts and the teardown has to catch (SKEIN-1855); the
+  // `clones` check at the end says none was.
+  const git = (process.env.PATH || "").split(":").map(d => path.join(d, "git"))
+    .find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } });
+  const clones = path.join(root, "clones");
+  writeExecutable(path.join(bin, "git"), `#!/bin/sh\nif [ "$1" = clone ]; then echo "$*" >> '${clones}'; exit 128; fi\nexec '${git}' "$@"\n`);
+  return { root, home, bin, sbx, clones };
 }
 
 const { check, report } = ledger();
@@ -149,6 +159,13 @@ await page.routeWebSocket(/\/api\/login\/[^/]+\/terminal/, ws => {
 // **No write to `/api/fleet/` reaches the server from here** (SKEIN-1290): a fixture server's fleet
 // routes can reach a real fleet's queues, so every non-GET under it is answered by this stand-in.
 await page.route(/\/api\/fleet\//, r => r.request().method() === "GET" ? r.fallback() : r.fulfill({ json: {} }));
+// **The repo page's kinds are answered here, so the server never mirrors the repo** (SKEIN-1855).
+// `GET /api/repos/<id>/kinds` reads the repo's mirror and makes it first if there is none, which is
+// a `git clone --mirror` of the record's `source`. Every open of the Remove popup below opens the
+// repo page, so the server cloned github.com once per open, while the suite waited on the answer,
+// and the last one could still be running when the teardown looked for leftovers (CI run
+// 49360132727, red on exactly that and green on its rerun). Nothing here is about the kinds.
+await page.route("**/api/repos/acme/kinds", r => r.fulfill({ json: { chosen: null, detected: [], unread: null, known: [] } }));
 
 await page.goto(`${origin}/?t=${API_TOKEN}`, { waitUntil: "domcontentloaded" });
 // The fleet has no box, so first run opens its walk once the boxes are read (firstrun.js); the box
@@ -552,6 +569,14 @@ await page.unroute("**/api/fleet/asks");
 
 await check("no page errors while the popups were driven", () => {
   if (noise.length) throw new Error(noise.slice(0, 5).join(" | "));
+});
+
+// Fails if anything the page asked for made the server clone a repository: the kinds read above
+// unstubbed, or another read that makes a mirror. Asked of the fixture's `git`, which is the git the
+// server runs.
+await check("nothing the popups asked for made the server clone a repository", () => {
+  const asked = fs.existsSync(fx.clones) ? fs.readFileSync(fx.clones, "utf8").trim() : "";
+  if (asked) throw new Error(`the server ran git ${asked.split("\n").join(" | git ")}`);
 });
 
 // ---------- report ----------
