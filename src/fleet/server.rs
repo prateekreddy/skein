@@ -1040,8 +1040,12 @@ mod tests {
     /// longer says the port is not the doorway's or no longer cites §9.4.
     #[test]
     fn the_door_refusal_names_the_squat() {
-        // `doorway_pane_command` reads the fleet root, which other tests set.
+        // `doorway_pane_command` reads the fleet root, which a test must pin.
         let _g = env_lock();
+        let tmp = tempdir();
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_FLEET_ROOT", tmp.join("fleet"))
+            .set("SKEIN_HOME", tmp.join("home"));
         let said = door_refusal("skein-fleet", 7878);
         assert!(
             said.contains("§9.4") && said.contains("not held by the doorway"),
