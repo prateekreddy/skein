@@ -345,7 +345,11 @@ await check("pressing an offered answer records it and the box's inbox gets it, 
   if (!(await until(() => mail().includes(want)))) throw new Error(`mail: ${JSON.stringify(mail())}`);
 });
 // SKEIN-1375. What would make this fail: the page not sending the item it drew, the server not
-// posting on it, or the page not saying where the answer went once the route answered.
+// posting on it, the page not saying where the answer went once the route answered, or the route
+// answering before it revoked the token it minted to post. The revoke is read once the notice is
+// up, not once the comment reached the gateway: the revoke is a curl of its own after the comment's
+// returns, so under load it lands well after the comment does, and only the route's answer is
+// ordered after it (`tracking::comment_on_item`). Read earlier, it failed a loaded run (SKEIN-1816).
 await check("the answer is posted on the question's tracker item, and the page says so", async () => {
   const call = () => gatewayAsked.find(r => r.url === "/v1/tools/call");
   if (!(await until(() => !!call()))) throw new Error(`the gateway was asked: ${JSON.stringify(gatewayAsked.map(r => `${r.method} ${r.url}`))}`);
@@ -355,10 +359,12 @@ await check("the answer is posted on the question's tracker item, and the page s
     throw new Error(`the call: ${call().body}`);
   }
   if (call().auth !== "Bearer skein-test-answers-fake") throw new Error(`called as ${call().auth}`);
-  if (!gatewayAsked.some(r => r.method === "DELETE" && r.url === "/v1/agent-tokens/.skein-answers")) throw new Error("the token was not revoked");
   const notes = () => page.locator("#notices .ntext").allInnerTexts();
   if (!(await until(async () => (await notes()).includes("Sent to alpha-main, and posted on SKEIN-42.")))) {
     throw new Error(`notices: ${JSON.stringify(await notes())}`);
+  }
+  if (!gatewayAsked.some(r => r.method === "DELETE" && r.url === "/v1/agent-tokens/.skein-answers")) {
+    throw new Error("the route answered before the token was revoked");
   }
 });
 // What would make this fail: the answered item left in the list (the queue's cache not dropped),
