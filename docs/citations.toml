@@ -174,6 +174,11 @@ date = "2026-08-20T14:06:41Z"
 external = "invented placeholder in test-fixture/example text, not a real commit anywhere: tools/prose-check.py:1865 (SELF_CHECK_DATED's own worked example). SKEIN-708."
 sites = ["docs/line-cites.toml", "tools/prose-check.py"]
 
+[citations."b440439a"]
+commit = "b440439ae86a9ce29031dde933ff39c9f203b0c0"
+subject = "feat(cockpit)!: / serves the new cockpit, and the old page, /v2 and /next are gone (SKEIN-1734)"
+date = "2026-12-11T21:56:12Z"
+
 [citations."be7e97d3"]
 commit = "be7e97d31e46fc25afb6747c37aed3f8e613ff98"
 subject = "health: delete model_scratch_health, which nothing called since src/ai went (SKEIN-1817)"
@@ -199,6 +204,11 @@ commit = "d1c078cad9c1e93bf30b23e5f2aef2678f2f0603"
 subject = "fix(isolation): a box sees its own repo, and nothing the sandbox mounts for anyone else"
 date = "2026-08-20T14:29:30Z"
 
+[citations."d55a92b3"]
+commit = "d55a92b370ccb3593da9824fa982905e348b2771"
+subject = "docs: point the rest of the bare src/fleet.rs mentions at src/fleet/ (SKEIN-1042)"
+date = "2026-09-23T09:26:44Z"
+
 [citations."dbe2318"]
 commit = "dbe2318f9f3bdba92b2e1e97f949a50fbd4257c6"
 subject = "refactor: delete four more guards on a fleet name that cannot be blank, and stop a fifth living in a fixture"
@@ -214,6 +224,11 @@ external = "the sync plugin's own repository, cited by src/store/sync/UPSTREAM.m
 sites = ["docs/line-cites.toml", "src/store/sync/UPSTREAM.md"]
 
 [citations."e8ff146"]
+commit = "e8ff1468ac864761f916a82b2f71d6de1ced9aac"
+subject = "docs: survey every place skein tells a person something went wrong (SKEIN-752)"
+date = "2026-09-09T17:16:40Z"
+
+[citations."e8ff1468"]
 commit = "e8ff1468ac864761f916a82b2f71d6de1ced9aac"
 subject = "docs: survey every place skein tells a person something went wrong (SKEIN-752)"
 date = "2026-09-09T17:16:40Z"
