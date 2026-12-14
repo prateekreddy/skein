@@ -2265,35 +2265,35 @@ line = "\"ports\".to_string(),"
 window = "let argv = vec![\u000b\"ports\".to_string(),\u000bsandbox.to_string(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1162"]
+["src/warden_client.rs:1161"]
 line = "pub struct Prompt {"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md", "docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1190"]
+["src/warden_client.rs:1189"]
 line = "said.push_str(&format!(\"\\n\\nThe warden was asked first: {warden}\"));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1208"]
+["src/warden_client.rs:1207"]
 line = "/// **The rule**: for each privileged act, a warden that has that capability performs it; otherwise"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1217"]
+["src/warden_client.rs:1216"]
 line = "/// **Selection is detection, not configuration.** There is no setting and no first-run question: a"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1239"]
+["src/warden_client.rs:1238"]
 line = "pub fn perform(act: &Act) -> Performed {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
-["src/warden_client.rs:1257"]
+["src/warden_client.rs:1256"]
 line = "Some(false) => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/warden_client.rs:1321"]
+["src/warden_client.rs:1320"]
 line = "&[(\"DOCKER_SANDBOXES_ROOT_SIZE\".into(), \"200g\".into())]"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/warden_client.rs:1956"]
+["src/warden_client.rs:1955"]
 line = "fn every_prompt_says_the_command_why_it_is_wanted_and_what_declining_costs() {"
 cited_by = ["docs/decisions/warden-or-prompt.md"]
 
