@@ -1221,6 +1221,16 @@ fn a_push_to_a_repo_this_box_cannot_write_files_the_ask_and_still_runs() {
         said.contains("will not change it"),
         "the agent was not told retrying is pointless, which is the whole point: {said}"
     );
+    // What the refusal says about the token is the helper's routing, which holds whether or not
+    // the token is shared with other repositories (SKEIN-1232). "Holds a GitHub token for its own
+    // repository only" was false once a token could reach several (SKEIN-1231). What would fail
+    // this: that sentence put back, or any wording that stops naming the helper's routing.
+    assert!(
+        said.contains("this box's GitHub helper hands its token only to this box's own repository")
+            && !said.contains("token for its own repository only"),
+        "the refusal must describe where the helper hands the token, not claim what it reaches: \
+         {said}"
+    );
     // And it still ran the real git — the shim adds a message, it never blocks.
     //
     // Asserted as **the commit arriving in the remote**, not as a non-zero exit. The exit code was
