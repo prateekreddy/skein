@@ -177,9 +177,10 @@ const { log } = await startServer({
     SKEIN_REGISTRY: path.join(fx.root, "sandboxes.json"),
     SKEIN_LS_CMD: `${fx.sbx} ls --json`,
     SKEIN_LAUNCH_CMD: HOLD_CMD,
-    // `{name}` arrives single-quoted, which `case` matches as the bare word.
+    // `{name}` arrives single-quoted, which `case` matches as the bare word; outside the double
+    // quotes, or its quotes would be part of the path.
     SKEIN_ATTACH_CMD: `case {name} in `
-      + `${UNRESTORED}|${SPENT}) [ -e "${path.join(fx.root, "fixed")}-{name}" ] || { printf '${NO_SESSION}\\r\\n'; exit 1; } ;; `
+      + `${UNRESTORED}|${SPENT}) [ -e "${path.join(fx.root, "fixed")}"-{name} ] || { printf '${NO_SESSION}\\r\\n'; exit 1; } ;; `
       + `${FINISHED}) printf 'finished\\r\\n'; exit 0 ;; `
       + `esac; printf '${ATTACHED}\\r\\n'; exec sleep 300`,
     PATH: `${fx.bin}:${process.env.PATH}`,
@@ -655,7 +656,7 @@ try {
     }
     await nap3(500);
     const now = await paneOf3(UNRESTORED);
-    if (now.dead) throw new Error("the pane came back and closed again");
+    if (now.dead) throw new Error(`the pane came back and closed again: ${JSON.stringify(now)}, ${sockets[UNRESTORED].length} sockets`);
     if (now.strip) throw new Error(`the header still says "${now.strip}" over a live pane`);
     const n = await page3.evaluate(() => window.__clicks);
     if (n !== 0) throw new Error(`${n} clicks landed on the page`);
@@ -684,6 +685,10 @@ try {
     fixCause(SPENT);
     await page3.click("#boxtermretry");
     if (!await reached(SPENT, 7, false)) throw new Error(`Try again did not bring the pane back (${sockets[SPENT].length} sockets)`);
+    // An open socket is not yet a pane that stayed open: the attach runs after the socket opens.
+    await nap3(500);
+    const now = await paneOf3(SPENT);
+    if (now.dead) throw new Error(`the pane opened and closed again: ${JSON.stringify(now)}`);
   });
 
   // A command that finished keeps its old behaviour: closed as `child-ended`, left alone.
