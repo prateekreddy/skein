@@ -1087,51 +1087,51 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"skein is running inside the fleet sandbox, so it cannot {what} it from here: the sandbox \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:210"]
+["src/fleet/create.rs:226"]
 line = "\"Destroying it is not a restart: every box's checkout lives inside that sandbox and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:227"]
+["src/fleet/create.rs:243"]
 line = "\"skein could not count the boxes in it ({why}) — and could not ask is not the same as \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:238"]
+["src/fleet/create.rs:254"]
 line = "\"skein: could not write the fleet kit ({e}) — the create line below still names it, and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:302"]
+["src/fleet/create.rs:318"]
 line = "for path in [repo.store.clone()] {"
 cited_by = ["docs/architecture.md"]
 
-["src/fleet/create.rs:531"]
+["src/fleet/create.rs:547"]
 line = "memory,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:595"]
+["src/fleet/create.rs:611"]
 line = "return Err(\"invalid fleet sandbox name\".into());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:619"]
+["src/fleet/create.rs:635"]
 line = "if fleet_exists(sandbox) != Some(true) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:621"]
+["src/fleet/create.rs:637"]
 line = "\"{sandbox} is not the fleet sandbox this skein is running inside, and from in here \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:641"]
+["src/fleet/create.rs:657"]
 line = "eprintln!(\"{}\", door_not_open(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:652"]
+["src/fleet/create.rs:668"]
 line = "eprintln!(\"{}\", docker_not_pointed(sandbox, &e));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:701"]
+["src/fleet/create.rs:717"]
 line = "use crate::fleet::testkit::*;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/create.rs:925"]
+["src/fleet/create.rs:941"]
 line = "assert!(!under(\"/Users/y/dev/skein-shared/.claude\", &workspace));"
 cited_by = ["docs/residue.toml"]
 
