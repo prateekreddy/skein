@@ -1213,15 +1213,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "// **Presence decides the direction; expiry is only ever allowed to guard it** (SKEIN-349)."
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
-["src/fleet/fleetlogin.rs:367"]
+["src/fleet/fleetlogin.rs:379"]
 line = "pub fn login_spawn_argv(runtime: &str) -> (&'static str, Vec<String>) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:396"]
+["src/fleet/fleetlogin.rs:408"]
 line = "\"logged in, but could not hand it to the boxes already running ({why}) — they pick it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/fleetlogin.rs:596"]
+["src/fleet/fleetlogin.rs:608"]
 line = "fn an_expired_credential_propagates_exactly_as_far_as_a_live_one() {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
 
@@ -1628,10 +1628,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "(false, true) => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/report.rs:580"]
-line = "format!(\"install {name}, or start the server from a shell whose PATH has it\"),"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/health/report.rs:599"]
 line = "false => HealthCheck::unsatisfied("
 window = "let gh = match crate::github::have_curl() {\u000bfalse => HealthCheck::unsatisfied(\u000b\"curl is not installed, and skein reads GitHub with it — pull requests, diffs, merges, \\"
@@ -1732,15 +1728,15 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 line = "history: home.join(\"memory-history\").join(repo),"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/place/argv.rs:187"]
+["src/place/argv.rs:188"]
 line = "\"{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\\"$@\\\"\","
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:348"]
+["src/place/argv.rs:349"]
 line = "gone and so is everything else that was running in it — start them again with: skein \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/place/argv.rs:419"]
+["src/place/argv.rs:420"]
 line = "\"export HOME={} SKEIN_BOX={} PATH={} && cd {} && {script}\","
 cited_by = ["docs/threat-model.md"]
 
