@@ -143,9 +143,9 @@ reaches = { doorway = 1, fleet = 2, github = 1, health = 2, machine = 2, place =
 # **`fleet` came off this list with its last read** (SKEIN-1811). It went 5 → 2 when create and
 # destroy moved behind the warden (delivery step 3), then to 3 when the pattern was widened to see
 # past a line break (SKEIN-104), then to 1: `sbx ports … --publish` is no longer spawned by skein
-# at all — `fleet::publish_cockpit_port` returns it as a recipe a person runs, and where it is
-# performed it is the warden's `publish` doer that runs it, on the host, after the person types the
-# operation id (`warden_client::Act::Publish`, SKEIN-1130) — and the interactive login lost its host
+# at all — where it is performed it is the warden's `publish` doer that runs it, on the host, after
+# the person types the operation id (`warden_client::Act::Publish`, SKEIN-1130) — and the
+# interactive login lost its host
 # arm with the deployment flag (SKEIN-576). The one left was a READ, `existing_forwards`, which ran
 # `sbx ports <sandbox>` to learn which host ports forward to the cockpit. `sbx` is not in the
 # sandbox, so it answered `None` on every call, and the check it fed was `unknown` every time; it

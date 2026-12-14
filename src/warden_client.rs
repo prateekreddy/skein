@@ -887,8 +887,7 @@ pub enum Act {
     },
     /// Destroy it. Also half of a resize, which is why a warden without `destroy` cannot resize.
     Destroy { sandbox: String },
-    /// Forward a sandbox port to the host. `HOST:SANDBOX/tcp` is sbx's spelling and not a guess —
-    /// `fleet::publish_cockpit_port` puts the same mapping in its recipe.
+    /// Forward a sandbox port to the host. `HOST:SANDBOX/tcp` is sbx's spelling and not a guess.
     Publish {
         sandbox: String,
         host_port: u16,

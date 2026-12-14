@@ -19,14 +19,16 @@
 //! # What is deliberately not here
 //!
 //! **A doer that says who, not a callback.** §2.4 makes the doer optional, and the second operation
-//! expressed this way is what made the field earn its place: publishing the cockpit's port is
-//! *idempotent* and is not driven from here. When the field was written, nothing could drive it.
-//! The warden has a `publish` doer since SKEIN-1130, and it still performs only after the person
-//! types the operation id, because publishing opens a host port into the network namespace every
-//! box shares. Without the field [`Operation::may_drive`] answers "yes" for an operation nobody is
-//! to drive, which is the same shape as driving on `unknown`: a caller asks permission, is granted
-//! it, and then has to invent a performer. [`Doer`] names who may act; it does not carry a closure, because
-//! the performing lives in `crate::warden_client::perform` where the approval and audit are.
+//! expressed this way is what made the field earn its place: publishing the cockpit's port was
+//! *idempotent* and was not driven from here. When the field was written, nothing could drive it.
+//! That operation is gone (SKEIN-1835): the warden's `publish` doer is asked for the port once per
+//! server start without one, and the only operation left, `volume::move_to`, names no doer — so
+//! [`Doer::Warden`] is built by this module's tests alone, and `may_drive` is false for every
+//! operation skein makes. Without the field [`Operation::may_drive`] answers "yes" for an operation
+//! nobody is to drive, which is the same shape as driving on `unknown`: a caller asks permission, is
+//! granted it, and then has to invent a performer. [`Doer`] names who may act; it does not carry a
+//! closure, because the performing lives in `crate::warden_client::perform` where the approval and
+//! audit are.
 //!
 //! **No lease.** That is about an in-flight attempt, and no operation has one: the fleet create
 //! did, and its lease module went with it (SKEIN-1826).
@@ -248,12 +250,10 @@ mod tests {
 
     /// **An operation nothing can perform is never one a caller may go ahead with.**
     ///
-    /// The case that made [`Doer`] a field rather than a comment: publishing the cockpit's port is
-    /// idempotent, so the class does not withhold it, and on a host the check answers `unsatisfied`
-    /// rather than `unknown`, so the check does not either. What withholds it is `doer: None`. The
-    /// warden has a `publish` doer since SKEIN-1130, asked only with the person typing the
-    /// operation id, but a publish is a repair and nothing drives this one (SKEIN-1140); a server start
-    /// asks the warden for it directly instead. Without
+    /// The case that made [`Doer`] a field rather than a comment: publishing the cockpit's port was
+    /// idempotent, so the class did not withhold it, and on a host the check answered `unsatisfied`
+    /// rather than `unknown`, so the check did not either. What withheld it was `doer: None`. That
+    /// operation is gone (SKEIN-1835); a server start asks the warden for the port directly. Without
     /// this clause `may_drive` grants permission for an operation nobody is to drive, and the caller then has
     /// to invent a performer, which is `sbx` — the exact fallback
     /// `docs/delivery.md` says must not exist, "because that fallback would be taken on exactly the
