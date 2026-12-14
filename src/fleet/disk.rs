@@ -325,6 +325,15 @@ fn installed_substrate_dirs() -> std::collections::BTreeSet<String> {
 /// listing error to no entries. A placement record that is there and could not be parsed still
 /// names its box, so it counts as one. An absent fleet root or `places` is no names from that half,
 /// which is a fact rather than a failure.
+///
+/// **An empty directory is not a box** (SKEIN-1242), unless a start of that name is running now.
+/// The launcher makes a box's root and its `tree` in one `mkdir -p`, and `destroy_script` removes
+/// the root whole, so an empty `<root>/<name>` is neither a box nor one being made: it is what
+/// something left after the box went. Counted as live, it pinned a departed name for good —
+/// [`forget_departed_box`] refused it at every destroy, a create of the name was turned away as
+/// taken, and the name's build output under `.skein` was credited to a box that was not there. The
+/// start that is running is the one moment an empty root is a box on its way, so it keeps the name.
+/// A root whose contents cannot be listed is counted, which is the cheap direction above.
 pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, String> {
     let root = fleet_root();
     let entries = match std::fs::read_dir(&root) {
@@ -344,10 +353,18 @@ pub(super) fn live_box_names() -> Result<std::collections::BTreeSet<String>, Str
         // subtracts this list to decide what under `.skein` is unattributed, and a live box
         // missing from it gets its own build output offered to the owner under an `rm -rf`.
         .filter(|name| !name.starts_with('.'))
+        .filter(|name| holds_a_box(&std::path::Path::new(&root).join(name), name))
         .collect();
     let placed = crate::place::placed_boxes(&fleet_sandbox())?;
     names.extend(placed.names().map(Name::to_string));
     Ok(names)
+}
+
+/// Whether a directory under the fleet root holds a box, for [`live_box_names`]: anything in it, or
+/// a start of the name running now. One that cannot be listed holds one.
+fn holds_a_box(dir: &std::path::Path, name: &str) -> bool {
+    let empty = std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none());
+    !empty || start_in_progress(name)
 }
 
 /// A directory in the substrate that skein does not install and no box accounts for.
@@ -1536,6 +1553,63 @@ mod tests {
         assert!(
             !std::path::Path::new(&crate::substrate::box_requests_dir("web-main")).exists(),
             "the destroyed box's substrate drop-box outlived it"
+        );
+    }
+
+    /// **An empty directory under the fleet root does not keep a departed name live** (SKEIN-1242),
+    /// and a start of the name that is running now does.
+    ///
+    /// Measured on the owner's fleet: two departed boxes each had an empty `/boxes/<name>`, so
+    /// [`forget_departed_box`] refused them at every try and their records stayed for good. The
+    /// start half is the other direction: the one moment an empty root is a box, on its way, and
+    /// a sweep then would take a starting box's answers away.
+    ///
+    /// **What would make this fail**: dropping the `holds_a_box` filter from [`live_box_names`] —
+    /// *"an empty directory still pins a departed name"*. Or dropping its `start_in_progress`
+    /// half — *"a box whose start is running was swept"*.
+    #[test]
+    fn an_empty_directory_does_not_keep_a_departed_name_live_but_a_running_start_does() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-other"], &[]);
+        let name = crate::util::Name::new("web-main").unwrap();
+        std::fs::create_dir_all(root.join("web-main")).unwrap();
+        set_box_privileged(&name, true).unwrap();
+
+        // A start of the name is running: this process, written now.
+        let starts = skein_home().join("starts");
+        std::fs::create_dir_all(&starts).unwrap();
+        let record = starts.join("web-main.starting");
+        std::fs::write(
+            &record,
+            serde_json::json!({"pid": std::process::id(), "at": chrono::Utc::now().to_rfc3339()})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(
+            start_in_progress("web-main"),
+            "the fixture start does not read as running"
+        );
+        assert!(
+            forget_departed_box("web-main").is_err() && box_is_privileged(&name),
+            "a box whose start is running was swept, because its root is still empty"
+        );
+
+        std::fs::remove_file(&record).unwrap();
+        assert!(
+            !super::super::name_taken("web-main").unwrap(),
+            "an empty directory still pins a departed name: a create of it is turned away as taken"
+        );
+        forget_departed_box("web-main")
+            .expect("an empty directory still pins a departed name, so the sweep refused it");
+        assert!(
+            !box_is_privileged(&name),
+            "the sweep answered Ok but what skein decided about the departed name is still there"
+        );
+        assert!(
+            live_box_names().unwrap().contains("web-other"),
+            "a box with a tree stopped reading as live"
         );
     }
 
