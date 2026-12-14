@@ -2586,32 +2586,15 @@ mod tests {
 
     /// A GitHub that answers `GET /repos/{slug}` per repository, from `answers`, and 404 for any
     /// other path — so a check that asks about one repo when it should ask about three is seen.
+    /// The shared [`crate::testutil::FakeGithub`], whose unknown path is the same 404.
     fn stub_github_per_repo(answers: &'static [(&'static str, u16, &'static str)]) -> String {
-        use std::io::{Read as _, Write as _};
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]);
-                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-                let (status, body) = answers
-                    .iter()
-                    .find(|(slug, _, _)| path == format!("/repos/{slug}"))
-                    .map(|(_, s, b)| (*s, *b))
-                    .unwrap_or((404, r#"{"message":"Not Found"}"#));
-                let _ = stream.write_all(
-                    format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: \
-                         {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                );
-            }
-        });
-        format!("http://127.0.0.1:{port}")
+        crate::testutil::FakeGithub::start(
+            answers
+                .iter()
+                .map(|(slug, s, b)| (format!("/repos/{slug}"), *s, b.to_string(), String::new()))
+                .collect(),
+        )
+        .url
     }
 
     /// **A token GitHub turns down is never saved, and the one before it keeps working**
@@ -2727,34 +2710,16 @@ mod tests {
         }
     }
 
-    /// A GitHub that answers by path, the query left off, from `answers`, and 404 for any other.
+    /// A GitHub that answers by path, the query left off, from `answers`, and 404 for any other:
+    /// the shared [`crate::testutil::FakeGithub`], which answers exactly so.
     fn stub_github_paths(answers: Vec<(String, u16, &'static str)>) -> String {
-        use std::io::{Read as _, Write as _};
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]);
-                let url = head.split_whitespace().nth(1).unwrap_or("");
-                let path = url.split('?').next().unwrap_or("").to_string();
-                let (status, body) = answers
-                    .iter()
-                    .find(|(p, _, _)| *p == path)
-                    .map(|(_, s, b)| (*s, *b))
-                    .unwrap_or((404, r#"{"message":"Not Found"}"#));
-                let _ = stream.write_all(
-                    format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: \
-                         {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                );
-            }
-        });
-        format!("http://127.0.0.1:{port}")
+        crate::testutil::FakeGithub::start(
+            answers
+                .into_iter()
+                .map(|(p, s, b)| (p, s, b.to_string(), String::new()))
+                .collect(),
+        )
+        .url
     }
 
     /// GitHub for `a/one`: the token pushes, and check runs and Actions answer as given.

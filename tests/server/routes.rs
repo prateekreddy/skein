@@ -903,38 +903,21 @@ fn the_token_pass_empties_the_boxes_of_a_repo_that_is_already_archived() {
 /// `/user` accepts the token and dates its expiry, `/repos/acme/api` refuses it for single
 /// sign-on and names where to authorise it, and anything else is not found. Never the real one.
 fn dating_and_refusing_github(expires: &'static str, sso: &'static str) -> String {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let url = head.split_whitespace().nth(1).unwrap_or("");
-            let (status, extra, body) = match url.split('?').next().unwrap_or("") {
-                "/user" => (
-                    200,
-                    format!("github-authentication-token-expiration: {expires}\r\n"),
-                    r#"{"login":"someone"}"#,
-                ),
-                "/repos/acme/api" => (
-                    403,
-                    format!("X-GitHub-SSO: required; url={sso}\r\n"),
-                    r#"{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}"#,
-                ),
-                _ => (404, String::new(), r#"{"message":"Not Found"}"#),
-            };
-            let _ = stream.write_all(
-                format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra}\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-        }
-    });
-    format!("http://127.0.0.1:{port}")
+    common::FakeGithub::start(vec![
+        (
+            "/user".into(),
+            200,
+            r#"{"login":"someone"}"#.into(),
+            format!("github-authentication-token-expiration: {expires}\r\n"),
+        ),
+        (
+            "/repos/acme/api".into(),
+            403,
+            r#"{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization."}"#.into(),
+            format!("X-GitHub-SSO: required; url={sso}\r\n"),
+        ),
+    ])
+    .url
 }
 
 /// **A token's expiry is served as GitHub said it with when skein asked, and a tick GitHub refuses
@@ -1098,29 +1081,13 @@ fn an_sso_address_that_is_not_on_github_is_not_served() {
 
 /// A GitHub that lets any token push to `acme/api` and has nothing else. Never the real one.
 fn accepting_github() -> String {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let url = head.split_whitespace().nth(1).unwrap_or("");
-            let (status, body) = match url.split('?').next().unwrap_or("") {
-                "/repos/acme/api" => (200, r#"{"permissions":{"push":true}}"#),
-                _ => (404, r#"{"message":"Not Found"}"#),
-            };
-            let _ = stream.write_all(
-                format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-        }
-    });
-    format!("http://127.0.0.1:{port}")
+    common::FakeGithub::start(vec![(
+        "/repos/acme/api".into(),
+        200,
+        r#"{"permissions":{"push":true}}"#.into(),
+        String::new(),
+    )])
+    .url
 }
 
 /// **A token GitHub turned down for single sign-on, and authorised on GitHub since, is served
@@ -1372,36 +1339,25 @@ fn the_app_is_set_up_through_its_route_only_when_github_accepts_the_key() {
 /// A GitHub with one repository, `acme/web`, whose default branch `master` has a failing check
 /// run `clippy` at a known commit and a passing `build`.
 fn github_with_red_master() -> String {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let url = head.split_whitespace().nth(1).unwrap_or("");
-            let (status, body) = match url.split('?').next().unwrap_or("") {
-                "/repos/acme/web" => (200, r#"{"default_branch":"master"}"#),
-                "/repos/acme/web/commits/master/check-runs" => (
-                    200,
-                    r#"{"total_count":2,"check_runs":[
+    common::FakeGithub::start(vec![
+        (
+            "/repos/acme/web".into(),
+            200,
+            r#"{"default_branch":"master"}"#.into(),
+            String::new(),
+        ),
+        (
+            "/repos/acme/web/commits/master/check-runs".into(),
+            200,
+            r#"{"total_count":2,"check_runs":[
                         {"name":"build","head_sha":"a1b2c3d4e5f6","status":"completed","conclusion":"success"},
                         {"name":"clippy","head_sha":"a1b2c3d4e5f6","status":"completed","conclusion":"failure",
-                         "html_url":"https://github.com/acme/web/actions/runs/1/job/2"}]}"#,
-                ),
-                _ => (404, r#"{"message":"Not Found"}"#),
-            };
-            let _ = stream.write_all(
-                format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-        }
-    });
-    format!("http://127.0.0.1:{port}")
+                         "html_url":"https://github.com/acme/web/actions/runs/1/job/2"}]}"#
+                .into(),
+            String::new(),
+        ),
+    ])
+    .url
 }
 
 /// **A red default branch reaches `/api/queue` as one `ci` row, from the server's own GitHub tick**
