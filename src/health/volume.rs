@@ -98,6 +98,7 @@ pub(crate) fn with_volume_and_allowances(
         });
     }
     let mut fixes: Vec<String> = Vec::new();
+    let mut costs: Vec<String> = Vec::new();
     if let Some(v) = &volume {
         let pct = v.used * 100 / v.total;
         details.push(format!(
@@ -114,6 +115,12 @@ pub(crate) fn with_volume_and_allowances(
                 "free space on the disk that holds {} — `du -sh {}/*` shows what skein itself \
                  keeps there",
                 v.path, v.path
+            ));
+            costs.push(format!(
+                "once the disk holding {} fills, skein cannot write its own state there — box \
+                 records, signals and every repo's store — so boxes stop reporting and new ones \
+                 cannot be placed",
+                v.path
             ));
         }
     }
@@ -137,6 +144,11 @@ pub(crate) fn with_volume_and_allowances(
             "clear that box's build output, or raise its allowance in the box's ⚙ Box settings"
                 .to_string(),
         );
+        costs.push(
+            "those boxes go on taking space the others were promised, so the shared disk fills \
+             sooner for every box"
+                .to_string(),
+        );
     }
     let detail = details.join("; ");
     if fixes.is_empty() {
@@ -154,8 +166,12 @@ pub(crate) fn with_volume_and_allowances(
         true => fixes.join("; "),
         false => format!("{}\n{}", fixes.join("; "), fleet.fix),
     };
+    let if_declined = match fleet.if_declined.is_empty() {
+        true => costs.join("; and "),
+        false => format!("{}; and {}", costs.join("; and "), fleet.if_declined),
+    };
     let problem = failing.join("; ");
-    let mut check = HealthCheck::unsatisfied(detail, fix);
+    let mut check = HealthCheck::unsatisfied(detail, fix, if_declined);
     if problem != check.detail {
         check.problem = problem;
     }
@@ -298,9 +314,12 @@ mod tests {
             boxed.detail
         );
 
-        let fleet_full =
-            HealthCheck::unsatisfied("the image store is 90% full", "prune it\nrm -rf x")
-                .destroys();
+        let fleet_full = HealthCheck::unsatisfied(
+            "the image store is 90% full",
+            "prune it\nrm -rf x",
+            "image builds fail",
+        )
+        .destroys();
         let both = with_volume_and_allowances(fleet_full, Some(full), &over);
         assert!(both.destructive, "the fleet's own fix still destroys");
         assert!(

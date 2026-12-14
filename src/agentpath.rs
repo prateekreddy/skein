@@ -158,6 +158,8 @@ pub fn verdict(found: &[OnPath], ran: &Ran) -> HealthCheck {
             "no file named claude anywhere on a box's PATH — a box started now would have no agent",
             "install it into the fleet's ~/.local/bin, or check that the box PATH this was asked \
              about is the one box-session.sh hands out",
+            "every box started from now opens with no agent and does no work; boxes already \
+             running keep the one they started with",
         );
     };
     let behind = found
@@ -187,6 +189,8 @@ pub fn verdict(found: &[OnPath], ran: &Ran) -> HealthCheck {
                  @anthropic-ai/claude-code/install.cjs`, or remove {}",
                 first.path, first.path
             ),
+            "every box goes on running whatever claude comes next on its PATH, and one more \
+             chmod or reinstall of this file leaves every box started after it with no agent",
         );
     }
     match ran {
@@ -200,6 +204,8 @@ pub fn verdict(found: &[OnPath], ran: &Ran) -> HealthCheck {
                  next claude on PATH is the one that runs",
                 first.path
             ),
+            "every box started from now runs this file instead of the agent, so it opens with no \
+             working agent and does no work until the file is reinstalled or removed",
         ),
         Ran::Answered(said) => HealthCheck::satisfied(format!(
             "{} answers `--version` with {said}, and nothing named claude sits in front of \
