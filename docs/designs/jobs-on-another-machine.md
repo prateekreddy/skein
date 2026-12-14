@@ -313,9 +313,28 @@ the measurements as rows, with the commands that repeat them.
 - **The repo's switch** is on the repo page under its settings (SKEIN-1800), saved through `POST
   /api/repos/<id>/settings` as `jobs_may_leave`.
 
-Not built: a job whose window opened but whose wrapper never started leaves the sending side
-waiting with no output; and a server restarted on the sending machine resumes following a `sent`
-job, but not telling the far machine of a stop asked before the restart.
+**As built (SKEIN-1830).** The two gaps SKEIN-1744 left, both closed in `src/remotejob.rs`:
+
+- **A window whose wrapper never starts.** The far machine marks when it opens a job's window
+  (`private/machine/visiting-sent/<box>/<id>`, written before the window, and a send whose mark
+  cannot be written is refused, so the job runs here). An ask for the output that finds no
+  `<id>.out` and no status `START_WITHIN` (60 s, chosen, not measured) after that mark gives the
+  job up (`give_up`): it makes `<id>.given-up` in the drop-box and then looks for `<id>.out` again,
+  while the wrapper makes `<id>.out` first and refuses to run its command when `<id>.given-up` is
+  there. Whichever looks second sees the other's file, so a job read as given up is one whose
+  command never runs, however late its wrapper starts. The answer says `not_started`, and the
+  sending wrapper exits 75 with "the job did not start on mini-01; it was not run there". A Stop
+  from the sending machine of a job not yet started gives it up the same way, and ends 137 with
+  "stopped here before it started on mini-01; it was not run there". The wrapper with
+  `--keep-output` no longer runs a command whose output it cannot keep. The job does **not** fall
+  back to running here: this design does not say it should, and that is the owner's to decide.
+- **A Stop asked just before a restart.** The stop is already on disk twice over: the owner's
+  stop file until the tick applies it, then the queue's `stopped` (or `cancelled`, for Ctrl-C)
+  with the job's `sent` beside it. The resume path (`jobs::remote::to_send`) now hands such a job
+  to the follower as well as every `sent` one, and the follower reads the stop from the queue and
+  tells the far machine; the dispatcher starts none for a job whose `<id>.end` is written. The
+  queue keeps an ended job for an hour, so a sending machine down longer than that does not tell
+  the stop, and the far machine stops the job itself after 30 minutes unread.
 
 ## Which primitives it composes
 
@@ -340,6 +359,7 @@ job, but not telling the far machine of a stop asked before the restart.
 | The repo's switch is off | "jobs of synapse may not leave this machine (its page has the switch); running here" |
 | mini-01 not heard from for 30 s, before sending | "mini-01 has not answered since 14:02; running here" |
 | mini-01 is a different architecture | "mini-01 is x86_64 and this box is aarch64; running here" |
+| The job's window opens on mini-01 but its wrapper never starts | after 60 s, exits 75: "the job did not start on mini-01; it was not run there" |
 | mini-01 stops answering mid-job | waits 60 s, then exits 75 with the output so far: "lost touch with mini-01; the job may still be running there" |
 | m3-max goes away mid-job | mini-01 runs the job to its end and keeps the output for 24 h; after 30 min with nobody reading, it stops the job |
 | A disk on mini-01 too full to unpack | refused before the command starts; running here |
