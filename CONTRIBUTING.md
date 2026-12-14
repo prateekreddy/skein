@@ -257,8 +257,8 @@ holds one more that CI deliberately does not run. Both numbers below are checked
 `gate-list-check`, so neither can go stale the way the pair here did before SKEIN-741:
 
 ```sh
-grep -c '^      - run:' .github/workflows/ci.yml     # → 49
-tools/gates.sh --list | wc -l                        # → 24
+grep -c '^      - run:' .github/workflows/ci.yml     # → 50
+tools/gates.sh --list | wc -l                        # → 25
 ```
 
 | gate | what it enforces | where the exceptions are declared |
