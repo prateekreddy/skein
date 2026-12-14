@@ -2325,7 +2325,7 @@ cited_by = ["docs/env-lock.toml"]
 line = "fn put(name: &std::ffi::OsStr, value: Option<&std::ffi::OsStr>) {"
 cited_by = ["docs/env-lock.toml"]
 
-["tests/ui/updatepane.mjs:181"]
+["tests/ui/updatepane.mjs:186"]
 line = "// `89cf36b`, so the bug fails this on a clean checkout and a dirty one alike."
 cited_by = ["docs/citations.toml"]
 
