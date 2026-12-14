@@ -221,7 +221,7 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
         return Err(nothing_to_save(&sandbox));
     }
     let fleet = own_sandbox(&sandbox);
-    room_to_copy_out(&fleet)?;
+    room_to_copy_out(&fleet, &wanted)?;
     // Milliseconds, not seconds. [`archive_script`] unlinks its output path before writing it, so
     // two saves that shared a run id would take turns writing one file and both report success —
     // and two presses a second apart is what a person does when they are not sure the first landed.
@@ -285,14 +285,24 @@ const SPACE_UNMEASURED: &str = "skein: could not measure the space this needs, s
 /// [`save_boxes`] is the one caller since the resize that shared it went (SKEIN-1811), so the
 /// refusal says what a save's refusal says: nothing was copied out. It used to take that sentence
 /// from its caller, because a resize had to say the sandbox was untouched instead.
-fn room_to_copy_out(fleet: &Place) -> Result<(), String> {
+///
+/// **Only the boxes being saved are measured** (SKEIN-715). It measured the whole fleet root while
+/// a resize shared it, because a resize copied every box; a save copies the ones it was named, and
+/// measuring the rest refused `skein save <box>` on a tight host for the size of boxes it was never
+/// going to copy.
+fn room_to_copy_out(fleet: &Place, boxes: &[Name]) -> Result<(), String> {
     // `key value` lines rather than three bare numbers, because the third is absent whenever no
     // leftovers exist and positional parsing would then read the free space as the leftover size.
     let script = format!(
-        "echo \"boxes $(du -sxm {root} 2>/dev/null | cut -f1)\"; \
+        "echo \"boxes $(du -sxmc {roots} 2>/dev/null | tail -n 1 | cut -f1)\"; \
          echo \"free $(df -Pm {state} | awk 'NR==2{{print $4}}')\"; \
          echo \"stale $(cat {state}/*/*.tar 2>/dev/null | wc -c | awk '{{print int($1/1048576)}}')\"",
-        root = sh_quote(&fleet_root()),
+        // `-c` totals the named roots in one line, and `-x` still keeps a mount inside one out.
+        roots = boxes
+            .iter()
+            .map(|name| sh_quote(&box_root(name)))
+            .collect::<Vec<_>>()
+            .join(" "),
         state = sh_quote(&box_state_root()),
     );
     let out = fleet.exec(&script, Duration::from_secs(300))?;

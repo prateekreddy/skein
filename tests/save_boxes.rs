@@ -417,3 +417,64 @@ fn a_box_that_is_not_there_is_refused_rather_than_archived_empty() {
         "a refused save wrote something anyway: {wrote:?}"
     );
 }
+
+/// **Saving one box needs room for that box, not for the fleet** (SKEIN-715).
+///
+/// The room check measured the whole fleet root, so on a host with space for the box being saved
+/// but not for every box, `skein save <box>` refused for the size of boxes it was never going to
+/// copy. Here the fleet holds an 8 MiB box beside a small one, and `df` (stood in, because the
+/// host's real free space is not the fixture's to choose) says 4 MiB are free: the fleet does not
+/// fit, the small box does, and saving the small box goes through.
+///
+/// The refusal arm is asserted first, saving the big box, so the `df` stand-in is shown to be the
+/// one the check read — without it, a check that never ran would pass the second half as well.
+///
+/// **What would make this fail**: measuring `fleet_root()` again in `room_to_copy_out`. Made and
+/// watched: the small box's save was refused with "needs about 10 MiB".
+#[test]
+fn saving_one_box_that_fits_is_not_refused_for_the_size_of_the_whole_fleet() {
+    let _env = env_lock();
+    let (root, _log, _stood_in) = stage("room", &["big-box", "small-box"]);
+    // Real bytes rather than a sparse file: `du` counts blocks, and a sparse 8 MiB is 0 MiB to it.
+    std::fs::write(
+        root.join("boxes")
+            .join("big-box")
+            .join("tree")
+            .join("big.bin"),
+        vec![0x5a_u8; 8 * 1024 * 1024],
+    )
+    .unwrap();
+    let df = root.join("bin").join("df");
+    std::fs::write(
+        &df,
+        "#!/bin/sh\necho 'Filesystem 1048576-blocks Used Available Capacity Mounted on'\n\
+         echo 'fixture 100 96 4 96% /'\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&df, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let big = skein::fleet::save_boxes(&["big-box".to_string()]);
+    let small = skein::fleet::save_boxes(&["small-box".to_string()]);
+    unstage();
+
+    let refused = big.expect_err("an 8 MiB box with 4 MiB free must be refused");
+    assert!(
+        refused.contains("4 MiB free"),
+        "the room check did not read the stood-in df, so this test proves nothing: {refused}"
+    );
+    let saved = small.unwrap_or_else(|why| {
+        panic!("saving the small box was refused for the size of the whole fleet: {why}")
+    });
+    assert_eq!(
+        saved.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        vec!["small-box"]
+    );
+    assert!(
+        saved[0].error.is_empty() && Path::new(&saved[0].archive).is_file(),
+        "the small box was let through but not copied out: {:?}",
+        saved[0].error
+    );
+}
