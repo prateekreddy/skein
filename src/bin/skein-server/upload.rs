@@ -294,7 +294,16 @@ impl Sink {
             }
             said
         });
-        let status = match tokio::time::timeout(stall, writing.0.wait()).await {
+        // The leader's exit is watched WITHOUT reaping it, so a write that failed can have its
+        // group ended while the leader's pid still names it — see [`exited_unreaped`]. Only then
+        // is the leader reaped, which is a moment's work because it has already exited.
+        let waited = async {
+            if exited_unreaped(&writing.0).await == Some(false) {
+                signal_group(&writing.0);
+            }
+            writing.0.wait().await
+        };
+        let status = match tokio::time::timeout(stall, waited).await {
             Ok(Ok(status)) => status,
             // The leader is unreaped and its group may still be writing; `writing` ends it on the
             // way out, as it does on every return below.
@@ -365,13 +374,86 @@ fn signal_group(child: &tokio::process::Child) {
     }
 }
 
+/// Wait for the write's leader to exit, **without reaping it**, and say whether it exited 0.
+///
+/// `None` means the exit could not be watched this way — no pidfd (a kernel before 5.3, or no fd
+/// to spare), or a runtime without an IO driver — and the caller falls back to tokio's own wait,
+/// which reaps. That fallback is the behaviour before SKEIN-1829: a failed write's group is then
+/// left alone rather than signalled after its leader's pid is given back.
+///
+/// **Why this exists** (SKEIN-1829). A write that exits non-zero can leave descendants in its
+/// group, still holding the box's end of a file [`stream_upload`] is about to remove. Ending them
+/// takes a `kill(-pid)`, and that is only safe while the leader is unreaped: a reaped pid can be
+/// handed to a new process, which can make itself a group leader, and the kill would then reach a
+/// stranger. tokio's `Child::wait` reaps in the same step that reports the status, so there is no
+/// moment between "it failed" and "its pid is free" to signal in. This makes that moment.
+///
+/// **Why nothing reaps the leader underneath it.** A zombie leaves only when somebody waits on it,
+/// and in this process the only waiters on this pid are tokio's — every other wait in `src/` names
+/// its own child, and nothing sets `SIGCHLD` to ignored, which would have the kernel reap on exit.
+/// tokio reaps a `Child` in two places only: polling that `Child`'s own `wait`/`try_wait`, which
+/// is a `waitpid` on its pid, and its orphan queue, which holds only children that were DROPPED
+/// unreaped. While this future runs, the caller holds the `Child` and is not polling it, so
+/// neither can happen; tokio's `SIGCHLD` handling wakes waiters and sweeps orphans, and reaps
+/// nothing else. The pidfd and the `waitid` below both carry `WNOWAIT` semantics — a pidfd turns
+/// readable when the process exits and reaps nothing, and `WNOWAIT` leaves the zombie waitable —
+/// so the pid is still this child's when the caller signals its group and then calls `wait`.
+///
+/// The pidfd itself is opened while `id()` is `Some`, so the pid it names is this child's and no
+/// other process's, for the same reason.
+#[cfg(target_os = "linux")]
+async fn exited_unreaped(child: &tokio::process::Child) -> Option<bool> {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+    let pid = child.id()? as libc::pid_t;
+    // SAFETY: `pidfd_open` has no memory effects; it returns a new fd this process owns, or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, libc::PIDFD_NONBLOCK) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` was just returned by `pidfd_open`, is open, and nothing else owns it.
+    let pidfd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+    let pidfd =
+        tokio::io::unix::AsyncFd::with_interest(pidfd, tokio::io::Interest::READABLE).ok()?;
+    loop {
+        let mut ready = pidfd.readable().await.ok()?;
+        // SAFETY: a zeroed `siginfo_t` is a valid value of it (plain integers and padding).
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `waitid` writes only `info`, a live local. `WNOWAIT` leaves the child waitable,
+        // so this reaps nothing; `WNOHANG` makes a readiness that was spurious answer at once.
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if r != 0 {
+            return None;
+        }
+        // SAFETY: `waitid` filled `info` for a `SIGCHLD`-kind state change, so `si_pid` and
+        // `si_status` are the fields it wrote; a zero `si_pid` means no change was reported.
+        if unsafe { info.si_pid() } == 0 {
+            ready.clear_ready();
+            continue;
+        }
+        return Some(info.si_code == libc::CLD_EXITED && unsafe { info.si_status() } == 0);
+    }
+}
+
+/// No pidfd off Linux, so the caller always takes tokio's reaping wait there.
+#[cfg(not(target_os = "linux"))]
+async fn exited_unreaped(_child: &tokio::process::Child) -> Option<bool> {
+    None
+}
+
 /// The write [`Sink::finish_within`] is waiting on, whose group is ended when this is dropped.
 ///
 /// A guard rather than a call in each error arm, because the arm that lacked one was the bug
 /// (SKEIN-1824): a return added later cannot leave the group running either. A write seen to exit
 /// has been reaped, so `id()` is `None` and the drop signals nothing — the group is not named
-/// after its leader's pid has been given back. What that leaves alone is a write that exited
-/// non-zero with descendants of its own still in the group.
+/// after its leader's pid has been given back. A write that exited non-zero is not this guard's to
+/// cover: [`Sink::finish_within`] ends its group before reaping it (SKEIN-1829).
 struct Writing(tokio::process::Child);
 
 impl Drop for Writing {
@@ -725,6 +807,45 @@ mod upload_deadline {
             why.contains("os error 10"),
             "the refusal was not the failed wait (ECHILD) this test sets up: {why}"
         );
+        escapee.gone(pid);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A write that exits non-zero ends its group before its leader is reaped** (SKEIN-1829).
+    ///
+    /// The script backgrounds its `sleep` and exits 1 at once, so the wait sees a failed exit — the
+    /// path where tokio's reaping wait used to leave the group alone, because once the leader is
+    /// reaped its pid no longer safely names the group. The grandchild is asserted THERE before the
+    /// wait and GONE after it.
+    ///
+    /// **What makes it fail:** removing the `signal_group` call in [`Sink::finish_within`]'s
+    /// `waited`, which is SKEIN-1824's behaviour: the leader is reaped, [`Writing`] has no pid to
+    /// signal, and `gone` names the backgrounded `sleep`.
+    #[test]
+    fn an_upload_whose_write_fails_takes_its_grandchildren_with_it() {
+        let dir = scratch_dir("dl1829-exit");
+        let escapee = Escapee::new(&dir);
+        let argv: Vec<String> = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                "sleep {} & echo $! > {}; exit 1",
+                escapee.token,
+                escapee.pidfile.display()
+            ),
+        ];
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime for this test's body");
+        let sink = runtime.block_on(async { Sink::open(&argv) });
+        let sink = sink.expect("the write did not start");
+
+        let pid = escapee.there();
+        let said = runtime.block_on(sink.finish_within(Duration::from_secs(5)));
+        said.expect_err("a write that exited 1 was reported as confirmed");
         escapee.gone(pid);
 
         let _ = std::fs::remove_dir_all(&dir);
