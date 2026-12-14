@@ -106,7 +106,8 @@ fn oracle() -> Oracle {
 /// between a broken walk and a green run.
 ///
 /// A box whose transcripts have moved since the cells were taken is **named and skipped, never
-/// tolerated**: transcripts are live files, one was seen being rewritten in place mid-session, and
+/// tolerated**: transcripts are live files, Claude Code deletes a session it has not written to in
+/// `cleanupPeriodDays` (default 30; SKEIN-843 is one box losing two days to it), and
 /// a comparison against bytes that no longer exist would be a failure with nothing behind it. The
 /// fingerprint is what tells the two apart, and the count assertion at the end stops a box
 /// disappearing quietly into that exemption.
