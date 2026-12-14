@@ -273,8 +273,8 @@ pub struct Job {
     pub mem_reading: Option<u64>,
     /// Whether the last [`schedule`] held newer jobs back for its memory: refused for memory after
     /// waiting [`MEMORY_HOLD_AFTER`], with memory that running jobs ending can free (SKEIN-1570).
-    /// While it is, it goes before every other job of this machine's own ([`rank`]), so a job of a
-    /// repo holding fewer cores does not take the memory it waits for either.
+    /// While it is, and on the pass its memory is free, it goes before every other job of its kind
+    /// ([`rank`]), so a job of a repo holding fewer cores does not take that memory either.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub memory_hold: bool,
     /// Whether a tick ever capped it at its grant while it ran ([`cgroup::cap`], SKEIN-1586):
@@ -1168,12 +1168,17 @@ pub fn schedule(
         .map(Job::memory_held)
         .sum();
     // Which jobs hold newer ones back for their memory, before the order is drawn, so one goes
-    // first on the very pass it has waited long enough ([`rank`]); each is decided again when its
-    // turn comes, against the memory the jobs granted before it have taken.
+    // first on the very pass it has waited long enough ([`rank`]); and one that held on the last
+    // pass and now fits still goes first, or a newer job ranked before it by the repo rule takes
+    // the memory just freed for it, and it is short again. Each is decided again when its turn
+    // comes, against the memory the jobs granted before it have taken.
     for job in queue.jobs.iter_mut().filter(|j| j.state == "waiting") {
+        let held = job.memory_hold;
         job.memory_hold = !memory_asked(&job.box_name)
             && !job.box_lock
-            && mem_free.is_some_and(|have| holds_for_memory(job, have, mem_running, now));
+            && mem_free.is_some_and(|have| {
+                holds_for_memory(job, have, mem_running, now) || (held && have > job.memory_need())
+            });
     }
     let mut left = waiting_order(queue);
     // The first job that did not fit, which holds what it waits for against every job after it:
@@ -3233,11 +3238,14 @@ mod tests {
     /// fewer cores than `web`, so by the repo rule alone it would go first and fit; the `ci` job
     /// has waited ten minutes, so it goes first instead (second in the new job's view) and the new
     /// job waits behind it, told which job it waits for and why. At 700 s the first `api` job has
-    /// ended and 7 GB are free: the `ci` job starts.
+    /// ended and 7 GB are free: the `ci` job, which now fits, still goes before the newer job,
+    /// which would otherwise take 1 GB of it first and leave the `ci` job short again, and starts.
     ///
     /// What would make it fail: no threshold, so it holds at once (the `ci` job's first reason
     /// says it holds newer jobs back); the hold not ranking it first (`w-s2` is granted at 600 s,
-    /// and the view puts it first); the job behind it not told what for.
+    /// and the view puts it first); the job behind it not told what for; or the hold dropped on
+    /// the pass its memory frees (the sabotage that ran first, by accident: `w-s2` takes the
+    /// memory at 700 s and the `ci` job waits on).
     #[test]
     fn a_job_waiting_long_for_memory_goes_before_newer_jobs_of_a_repo_holding_fewer_cores() {
         let mut run = job("r-web", "web", 4, "granted");

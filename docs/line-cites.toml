@@ -1590,7 +1590,7 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2080"]
+["src/jobs.rs:2085"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
