@@ -614,7 +614,7 @@ const BOX_SETTING_WHEN = {
 // src/fleet/start.rs): read as "<label>: <value>. <hint>".
 const BOX_COVER_SAYS = {
   covered: { value: "on", hint: "This box sees only its own repo's folders." },
-  workshop: { value: "off", hint: "This is the workshop box, and it sees every repo." },
+  workshop: { value: "off", hint: "This is the skein developer box, and it sees every repo." },
   uncovered: { value: "off", hint: "This box matches no repo, so it sees every repo." },
 };
 
