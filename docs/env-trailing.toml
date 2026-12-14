@@ -145,9 +145,6 @@ vars = ["SKEIN_HOME"]
 [leaks."src/fleet/start::a_box_that_was_never_created_says_so_instead_of_looping"]
 vars = ["SKEIN_HOME"]
 
-[leaks."src/fleet/start::a_recorded_start_failure_keeps_the_clause_that_says_what_to_do"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/fleet/start::a_repair_that_cannot_ask_sbx_asks_where_it_is_running_instead"]
 vars = ["SKEIN_HOME", "SKEIN_LS_CMD"]
 

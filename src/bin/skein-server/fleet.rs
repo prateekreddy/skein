@@ -270,12 +270,12 @@ pub(super) async fn api_fleet_resources() -> Response {
 pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
     let (host, sandbox, refusal) = tokio::task::spawn_blocking(|| {
         let sandbox = skein::place::fleet_sandbox();
-        // What the rebuild route would refuse with, verbatim — null on a host, where it refuses
-        // nothing. It is here because the page HIDES that button in-fleet, and a hidden control
+        // What the rebuild route would refuse with, verbatim — null only if this blocking task
+        // itself failed. It is here because the page HIDES that button in-fleet, and a hidden control
         // with no replacement is a dead end: this is the `sbx` lines to run on the host instead.
         // Rendering the refusal itself rather than the page composing its own means what somebody
         // is told here and what pressing would have said cannot drift.
-        let refusal = skein::fleet::fleet_lifecycle_refusal("rebuild", true);
+        let refusal = Some(skein::fleet::fleet_lifecycle_refusal("rebuild", true));
         (skein::fleet::host_capacity(), sandbox, refusal)
     })
     .await
@@ -308,12 +308,7 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
 /// none at all get the same refusal. They do not get a 415 or a 422 about the shape of a request
 /// this was never going to act on.
 pub(super) async fn api_fleet_resize() -> Response {
-    let why = skein::fleet::fleet_lifecycle_refusal("rebuild", true).unwrap_or_else(|| {
-        "skein is running inside the fleet sandbox, so it cannot rebuild it from here, and no \
-         `sbx create` line could be worked out to give you instead. `skein doctor` prints what it \
-         can work out about this installation."
-            .to_string()
-    });
+    let why = skein::fleet::fleet_lifecycle_refusal("rebuild", true);
     (StatusCode::CONFLICT, why).into_response()
 }
 

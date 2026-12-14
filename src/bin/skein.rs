@@ -1356,28 +1356,20 @@ fn cmd_doctor() -> Result<(), String> {
         );
     } else {
         println!("\n{BOLD}fleet{RESET} {DIM}({fleet}){RESET}");
-        match skein::fleet::fleet_exists(&fleet) {
-            Some(true) => println!("{OK} sandbox       up"),
-            // **There is no `Some(false)` arm, and there is no wording to write for one**
-            // (SKEIN-777). `fleet_exists` is `(sandbox == fleet_sandbox()).then_some(true)`, and
-            // `then_some` has only `Some(true)` and `None` to give — so the sentence that stood
-            // here, "reported absent, which cannot be true", described a state no value can hold.
-            // That is not the empty-name line above: that one guards an invariant a future edit
-            // could break and says so, while this one guarded the type system. A tripwire that
-            // cannot trip is not a tripwire, and a message nobody can be shown is not a wording
-            // problem — SKEIN-767 measured it as unreachable and SKEIN-777 took it off the queue.
-            //
-            // `_` rather than `None` so the compiler does not ask the arm back. Narrowing the
-            // return type to `bool` is the real fix and belongs beside `fleet_exists` itself
-            // (SKEIN-787), which needs `src/volume.rs` as well as this file.
-            //
-            // `None` is `fleet_exists` asked about a name that is not the one the settings give
-            // NOW, so the only way here is the name changing while this ran — `cfg` was read
-            // above. It used to print `sbx`'s last failure, which this question never asks.
-            _ => println!(
+        // Two arms, because `fleet_exists` is a `bool` (SKEIN-787). It used to be `Option<bool>`
+        // with no `Some(false)` to give, and the "reported absent, which cannot be true" line that
+        // answered one described a state no value could hold (SKEIN-777).
+        //
+        // `false` is `fleet_exists` asked about a name that is not the one the settings give NOW,
+        // so the only way here is the name changing while this ran — `cfg` was read above. It used
+        // to print `sbx`'s last failure, which this question never asks.
+        if skein::fleet::fleet_exists(&fleet) {
+            println!("{OK} sandbox       up");
+        } else {
+            println!(
                 "{WARN} sandbox       {}",
                 renamed_while_asking(&fleet, &skein::place::fleet_sandbox())
-            ),
+            );
         }
         // The exact `sbx create` line for THIS installation, printed whether or not the sandbox
         // exists — because the moment it is wanted is the moment there is no cockpit to ask.
@@ -1397,18 +1389,16 @@ fn cmd_doctor() -> Result<(), String> {
         // lives outside it. Printing the other one would leave out `~/.skein` and reproduce the
         // exact bug this line exists to prevent.
         //
-        // **No `Err` arm** (SKEIN-777). `create_line` has one return and it is `Ok`: its only
-        // fallible call, `ensure_fleet_kit`, is `eprintln!`'d rather than propagated, so the
-        // "cannot be worked out" line that stood here was written for an `Err` no value inhabits.
-        // The `Result` is still in the signature — narrowing it is SKEIN-787, which also has to
-        // reach `src/volume.rs` and `fleet_lifecycle_refusal`'s copy of the same dead sentence.
-        if let Ok(line) = skein::fleet::create_line(&fleet) {
-            println!("{DIM}·{RESET} create line   {line}");
-            println!(
-                "{DIM}              sbx fixes mounts at create, so a repo registered later \
-                 from outside ~/.skein needs this line run again{RESET}"
-            );
-        }
+        // Always printed: `create_line` is a `String` (SKEIN-787), since its only fallible call,
+        // `ensure_fleet_kit`, is said rather than propagated.
+        println!(
+            "{DIM}·{RESET} create line   {}",
+            skein::fleet::create_line(&fleet)
+        );
+        println!(
+            "{DIM}              sbx fixes mounts at create, so a repo registered later \
+             from outside ~/.skein needs this line run again{RESET}"
+        );
 
         // Memory and CPUs are fixed at create and sbx has no resize, so this is the one setting a
         // person cannot fix once they notice it — which makes "did anybody choose this?" worth
@@ -2128,11 +2118,7 @@ fn save_failed(failed: &[&str], total: usize, sandbox: &str) -> String {
 /// that refused must not quietly change what the next create does, so they are said back instead
 /// and the person edits the flags in the line they are given.
 fn cmd_resize(memory: &str, cpus: &str, disk: &str) -> Result<(), String> {
-    let why = skein::fleet::fleet_lifecycle_refusal("resize", true).ok_or(
-        "skein is running inside the fleet sandbox, so it cannot resize it from here — and no \
-         sandbox is named in the settings, so there is no line to give you either. `skein doctor` \
-         prints what it can work out about this installation.",
-    )?;
+    let why = skein::fleet::fleet_lifecycle_refusal("resize", true);
     let asked = [("memory", memory), ("cpus", cpus), ("disk", disk)]
         .iter()
         .filter(|(_, v)| !v.trim().is_empty())
