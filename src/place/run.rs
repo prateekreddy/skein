@@ -187,8 +187,9 @@ impl Place {
         // other, and a test that could stand in for `exec` but not for `write` would run the real
         // one — which is the hazard `seam` exists for, on the path that carries a body. Through
         // `spawning` for the same reason: the refusal has to be on every path that spawns, or the
-        // one it is missing from is the one a fixture reaches the real fleet through.
-        let argv = self.spawning(self.write_argv(script));
+        // one it is missing from is the one a fixture reaches the real fleet through. The `_write`
+        // twin because a stand-in for a write has to read the body (`seam::doing_nothing`).
+        let argv = self.spawning_write(self.write_argv(script));
         let mut child = Command::new(&argv[0])
             .args(&argv[1..])
             // Nothing reads stdout here, and an unread pipe blocks the child once its buffer fills

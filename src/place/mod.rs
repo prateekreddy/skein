@@ -92,7 +92,17 @@ pub mod seam {
     /// the output capture and the exit-code handling stay exactly the ones production uses.
     pub type Substitute = Box<dyn Fn(&[String]) -> Option<Vec<String>> + Send + Sync>;
 
-    static INSTALLED: Mutex<Option<Substitute>> = Mutex::new(None);
+    /// What is standing in: a fixture's own rewrite, or [`doing_nothing`]'s.
+    ///
+    /// `doing_nothing` is its own arm rather than one more [`Substitute`] because it answers a
+    /// write differently from a command, and a `Substitute` is only shown the argv — which for a
+    /// write and for a command is the same shape (see [`super::Place::write_argv`]).
+    enum Stand {
+        Rewrite(Substitute),
+        Nothing,
+    }
+
+    static INSTALLED: Mutex<Option<Stand>> = Mutex::new(None);
 
     /// Put a substitution in place until the returned guard is dropped.
     ///
@@ -100,7 +110,11 @@ pub mod seam {
     /// leave the substitution in place for whatever ran next in the same process, which is the same
     /// shape of cross-test leak as an environment variable nobody put back.
     pub fn install(f: Substitute) -> Installed {
-        *INSTALLED.lock().unwrap() = Some(f);
+        stand(Stand::Rewrite(f))
+    }
+
+    fn stand(what: Stand) -> Installed {
+        *INSTALLED.lock().unwrap() = Some(what);
         Installed
     }
 
@@ -116,10 +130,17 @@ pub mod seam {
     /// nothing is the smallest thing that lets the decision be reached. A test that asserts on the
     /// argv writes its own substitution and reads it back, which is what `tests/fleet_move.rs` and
     /// `tests/resize_rules.rs` do.
+    ///
+    /// **A write is read to the end and thrown away, not met with `:`** (SKEIN-1168).
+    /// [`super::Place::write`] sends its body from a thread of its own, and a `:` that has already
+    /// exited leaves that thread writing into a pipe nobody holds: `EPIPE`, and the write fails. So
+    /// `:` made a write succeed only when the thread won the race, and always failed one whose body
+    /// outgrew the pipe. Only the write is drained: every other crossing is handed no body, and a
+    /// `cat` stood in for those would end only because each caller happens to give its child
+    /// `/dev/null` today. The first one to pass its own stdin through would wait on a terminal, or
+    /// on a pipe that never closes, until its deadline.
     pub fn doing_nothing() -> Installed {
-        install(Box::new(|_argv: &[String]| {
-            Some(vec!["sh".to_string(), "-c".into(), ":".into()])
-        }))
+        stand(Stand::Nothing)
     }
 
     /// Removes the substitution on drop.
@@ -135,7 +156,20 @@ pub mod seam {
 
     /// What production asks: is this argv being stood in for?
     pub fn taken(argv: &[String]) -> Option<Vec<String>> {
-        INSTALLED.lock().ok()?.as_ref()?(argv)
+        taken_as(argv, ":")
+    }
+
+    /// [`taken`], for a command that is sent a body on its stdin — [`super::Place::write`]'s.
+    pub fn taken_writing(argv: &[String]) -> Option<Vec<String>> {
+        taken_as(argv, "cat >/dev/null")
+    }
+
+    /// `nothing` is the script [`doing_nothing`] runs in this command's place.
+    fn taken_as(argv: &[String], nothing: &str) -> Option<Vec<String>> {
+        match INSTALLED.lock().ok()?.as_ref()? {
+            Stand::Rewrite(f) => f(argv),
+            Stand::Nothing => Some(vec!["sh".to_string(), "-c".into(), nothing.into()]),
+        }
     }
 
     /// Is there a stand-in at all — which is **not** the question [`taken`] answers.
@@ -196,6 +230,11 @@ pub mod seam {
 pub mod seam {
     #[inline(always)]
     pub fn taken(_argv: &[String]) -> Option<Vec<String>> {
+        None
+    }
+
+    #[inline(always)]
+    pub fn taken_writing(_argv: &[String]) -> Option<Vec<String>> {
         None
     }
 
@@ -359,5 +398,31 @@ mod tests {
 
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **`doing_nothing` lets a write succeed, whatever the timing** (SKEIN-1168).
+    ///
+    /// [`Place::write`] sends its body from a thread of its own, and a stand-in that exits without
+    /// reading it closes the pipe under that thread: `EPIPE`, and the write fails. With a small
+    /// body that happened only when the thread was slower than `sh -c :`, which is a test going red
+    /// at random under load. A body larger than any pipe buffer takes the timing out of it: it can
+    /// never all be accepted unread, so this fails every time against a stand-in that does not drain.
+    ///
+    /// What would make it fail: `doing_nothing` answering a write with `:` again, as it answers a
+    /// command. Proved by planting exactly that.
+    #[test]
+    fn doing_nothing_reads_a_write_s_body_rather_than_breaking_the_pipe() {
+        let _g = crate::testutil::env_lock();
+        let dir = crate::testutil::tempdir();
+        let dir = dir.as_ref() as &std::path::Path;
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_FLEET_ROOT", dir.join("fleet"))
+            .set("SKEIN_HOME", dir.join("home"));
+        let _crossing = seam::doing_nothing();
+
+        let here = own_sandbox("skein-fleet");
+        let body = vec![b'x'; 4 << 20];
+        here.write("cat > /dev/null", &body, Duration::from_secs(20))
+            .expect("a write through doing_nothing failed");
     }
 }
