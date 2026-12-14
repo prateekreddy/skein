@@ -1,7 +1,7 @@
 //! The helpers every integration binary in this directory needs, in one place.
 //!
 //! Cargo builds **one binary per `tests/*.rs`**, and `src/testutil.rs` is `#[cfg(test)] mod` inside
-//! the library (`src/lib.rs:71-72`), so no integration test can reach it. The answer to that had
+//! the library (`mod testutil` in `src/lib.rs`), so no integration test can reach it. The answer to that had
 //! been a copy per file: seven byte-identical `have()`s, five `env_lock()`s carrying the same
 //! eleven-line comment, twelve scratch-directory helpers. `tests/common/mod.rs` is the shape cargo
 //! gives for this — a module, not a `tests/common.rs`, which would be compiled as a test binary of
@@ -589,7 +589,7 @@ pub fn sweep_abandoned(root: &Path) -> Vec<(PathBuf, Vec<(u32, String)>)> {
             continue;
         }
         // `<something>-<pid>`, or `<something>-<pid>-ThreadId(n)`, which is what the unit-test
-        // fixtures in `src/` and `warden/src/` spell (`warden/src/outcome.rs:398`,
+        // fixtures in `src/` and `warden/src/` spell (`Scratch::fresh` in `warden/src/lib.rs`,
         // `src/testutil.rs`). 2,460 of the second shape were on this box, so reading past the
         // thread id is the difference between sweeping them and leaving them for ever. The warden's
         // `Scratch` spells the thread `t<n>` since SKEIN-557 — parentheses in a path its tests write
@@ -928,7 +928,7 @@ fn named_in(table: &[(u32, String, String)], dir: &Path) -> Vec<(u32, String)> {
 ///
 /// A copy of `src/testutil.rs`'s `EnvPins`, deliberately, for the reason this file's header gives
 /// about `env_lock()` and `Scratch`: `src/testutil.rs` is a `#[cfg(test)] mod` inside the library
-/// (`src/lib.rs:71-72`), so nothing in this directory can reach it however it is spelled. The
+/// (`mod testutil` in `src/lib.rs`), so nothing in this directory can reach it however it is spelled. The
 /// alternatives were both worse. Making the library's copy reachable means `pub mod testutil`
 /// behind a cargo feature — a test fixture in the released crate's public surface, a `[current]`
 /// row in `docs/modules.toml` for `module-check.py`, and `--features` on every `cargo test`

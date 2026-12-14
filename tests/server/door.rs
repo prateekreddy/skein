@@ -443,7 +443,7 @@ fn a_spawned_server_holds_its_port_from_before_it_starts() {
 /// answer return whoever sent it — and nothing panics, so there is no message to find.
 ///
 /// `catch_unwind` rather than an attribute that expects the panic, because `Scratch` keeps its
-/// directory while the thread is panicking (`tests/common/mod.rs:253`) — a test that let the panic
+/// directory while the thread is panicking (`Scratch`'s `Drop`, in `tests/common/mod.rs`) — a test that let the panic
 /// out would leave a fixture behind on every green run. The panic printed on the way past is this
 /// assertion working.
 #[test]

@@ -284,7 +284,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // on a machine whose sudo wants a password it blocked on a prompt with `cargo test`'s output
     // captured and nothing on screen to answer, and on a machine with passwordless sudo it made a
     // root-owned cgroup on the developer's host to re-ask a question the launch had already
-    // answered. `box-session.sh:1122-1160` writes `limits.state` as `capped <…>` or
+    // answered. `box-session.sh` writes `limits.state` as `capped <…>` or
     // `uncapped no-cgroup-delegation` on every start.
     //
     // Both branches assert, from opposite sides of the same agreement: whichever the launch says,
@@ -434,7 +434,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // the box: it fails on any machine without Claude Code installed, and on this one it stays green
     // with `.local` cut out of `share_paths` entirely, because `/usr/local/share/npm-global/bin/
     // claude` is still on the inherited PATH inside the box. The launcher binds the box's private
-    // home over `$HOME` (`box-session.sh:939`) and lays `~/.local`'s overlay on top of it, so the
+    // home over `$HOME` and lays `~/.local`'s overlay on top of it, so the
     // agent's own path is the one thing that says the share survived the bind.
     //
     // **It now asks about the PATH as well as the bind, because the fixture's bin directory is off

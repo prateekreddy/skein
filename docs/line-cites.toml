@@ -14,6 +14,11 @@
 # discusses in the past tense. It is skipped, and the reason is written by a person: a reason that
 # says nothing ("historical", "old") is worse than no entry, because the next person cannot tell
 # an exemption that was thought about from one that was pasted.
+#
+# `distant = "<why>"` beside `line` declares a citation right although the identifier the sentence
+# names before it is more than ten lines from the cited line: a doc comment above its item, an arm
+# inside the long function the row names. The reason names that identifier in backticks, and
+# excuses only a row that names it.
 
 
 [".cargo/config.toml:13"]
@@ -463,9 +468,8 @@ cited_by = ["docs/recovery-survey.md"]
 line = "// half-read, and never a second empty installation filling up beside the real one."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:44"]
-line = "//"
-window = "// half-read, and never a second empty installation filling up beside the real one.\u000b//\u000b// Except for the two verbs that exist to *answer* a refusal. `repoint` is named by the one about"
+["src/bin/skein.rs:56"]
+line = "_ => skein::volume::ensure_volume(),"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:71"]
@@ -598,10 +602,6 @@ line = "println!("
 window = "// line names the invariant rather than telling somebody to set a value they did not unset.\u000bprintln!(\u000b\"\\n{BAD} fleet no sandbox named, which load_config is supposed to make \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1359"]
-line = "// Two arms, because `fleet_exists` is a `bool` (SKEIN-787). It used to be `Option<bool>`"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/bin/skein.rs:1371"]
 line = "renamed_while_asking(&fleet, &skein::place::fleet_sandbox())"
 cited_by = ["docs/recovery-survey.md"]
@@ -646,6 +646,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1663"]
 line = "\" — the directory is there, but nothing in this namespace is mounted at it. \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:1696"]
+line = "if !check.fix.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:1742"]
@@ -704,6 +708,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/board.rs:66"]
 line = "names.extend(placed.boxes.into_iter().map(|(name, _)| name.to_string()));"
+distant = "`sbx` is the program the row names, not a symbol of this file; the line is where the board takes its names from the placements instead (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/board.rs:90"]
@@ -1069,12 +1074,12 @@ cited_by = ["docs/recovery-survey.md"]
 line = "pub fn docker_program() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 
-["src/fleet/create.rs:22"]
-line = "/// command that makes the sandbox, at the only moment nothing is racing for the number."
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/fleet/create.rs:30"]
 line = "let mut argv = vec![\"create\".to_string(), \"--name\".into(), sandbox.to_string()];"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/create.rs:84"]
+line = "pub fn create_line(sandbox: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/create.rs:127"]
@@ -1100,6 +1105,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/fleet/create.rs:325"]
 line = "for path in [repo.store.clone()] {"
 cited_by = ["docs/architecture.md"]
+
+["src/fleet/create.rs:600"]
+line = "pub fn fleet_exists(sandbox: &str) -> bool {"
+cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/create.rs:622"]
 line = "return Err(\"invalid fleet sandbox name\".into());"
@@ -1326,6 +1335,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:1124"]
 line = "ensure_fleet_steps(&sandbox, &|words| starting.doing_now(name, words))?;"
+distant = "the call cited inside its caller: `start_box_inner` begins at :1085 and this is its call into the fleet check (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:1162"]
@@ -1356,6 +1366,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:1456"]
 line = ".and_then(|at| crate::repos::guard_master_copy(&at))"
+distant = "the master copy's guard, `guard_master_copy`, is the call that refuses a `config` git cannot parse; the sentence's `config` is the file, not a symbol (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:1485"]
@@ -1388,6 +1399,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:1617"]
 line = "\"box {name} does not exist: skein has no placement for it{}.\\r\\n\\"
+distant = "the refusal sentence `absent_box_reason` writes, cited inside that function, whose `fn` line is thirty lines up (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/fleet/start.rs:1619"]
@@ -1544,6 +1556,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/disk.rs:285"]
 line = "strays()"
+distant = "`substrate_strays` reaches this function as its parameter `strays`, passed at :83, and this line is the call through it (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/disk.rs:335"]
@@ -1552,6 +1565,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/repair.rs:26"]
 line = "pub fn record_fleet_heal(outcome: &Result<(), String>) {"
+distant = "`record_fleet_heal`, the line that hands `heal_fleet`'s outcome to the `repairs` check; the module doc naming the check is at the top of the file (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/report.rs:451"]
@@ -1599,6 +1613,7 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/report.rs:937"]
 line = "\"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
+distant = "the sentence for the other two causes, which the row contrasts with `no-limit-computed`; that cause is handled twenty lines above (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/health/report.rs:954"]
@@ -1678,13 +1693,13 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "\"{}{}{}exec env \\\"${{skein_odd[@]}}\\\" SKEIN_IN_BOX=1 {} -- \\\"$@\\\"\","
 cited_by = ["docs/threat-model.md"]
 
-["src/place/argv.rs:349"]
-line = "gone and so is everything else that was running in it — start them again with: skein \\"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/place/argv.rs:425"]
 line = "\"export HOME={} SKEIN_BOX={} SANDBOX_VM_ID={} PATH={} && cd {} && {script}\","
 cited_by = ["docs/threat-model.md"]
+
+["src/place/argv.rs:498"]
+line = "pub fn interactive_argv(&self, script: &str) -> Vec<String> {"
+cited_by = ["docs/recovery-survey.md"]
 
 ["src/place/record.rs:120"]
 line = "/// `CAP_SYS_ADMIN` in its own user namespace, so it can mount over its view of `/proc` and answer"
@@ -1833,6 +1848,7 @@ cited_by = ["docs/decisions/machine-only-history-is-recoverable.md"]
 
 ["src/repos/mirror.rs:298"]
 line = "/// A repo's files, read out of its **mirror** rather than off somebody's disk."
+distant = "the doc comment that opens `repos::Tree`'s item; the `pub struct Tree` it documents is at :312, past the comment's own fourteen lines (SKEIN-1131)"
 cited_by = ["docs/architecture.md"]
 
 ["src/repos/mirror.rs:354"]
@@ -2213,6 +2229,7 @@ cited_by = ["docs/decisions/warden-or-prompt.md"]
 
 ["src/warden_client.rs:1256"]
 line = "Some(false) => {"
+distant = "the `Some(false)` arm inside `perform_through`, whose `fn` line is at :1243 (SKEIN-1131)"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/warden_client.rs:1320"]

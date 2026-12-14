@@ -2775,7 +2775,7 @@ mod tests {
             );
             // **The PATH is pinned before anything runs** (ISO-1, SKEIN-832). An attach is the
             // start path that makes this matter most: `skein attach <box>` is spawned by
-            // `run_attach` with `Command::new(program)` (`src/bin/skein.rs:1346`), so without the
+            // `run_attach` with `Command::new(program)` (in `src/bin/skein.rs`), so without the
             // pin the outer `bash` and the `nsenter` below resolve from the PATH of the person who
             // typed it — `~/.local/bin` at its head, and bound read-write into every box.
             assert_eq!(

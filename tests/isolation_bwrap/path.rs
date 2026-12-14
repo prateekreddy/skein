@@ -137,7 +137,7 @@ fn a_planted_binary_is_not_what_a_fleet_scope_script_runs() {
 /// box, before any hop** — resolved from whatever PATH the spawning process inherited.
 ///
 /// **The reachable case is a person's own shell, not a server's.** `skein attach <box>` builds this
-/// argv and `run_attach` spawns it with `Command::new(program)` (`src/bin/skein.rs:1346`), so the
+/// argv and `run_attach` spawns it with `Command::new(program)` (in `src/bin/skein.rs`), so the
 /// PATH is the one the person typing it has — `~/.local/bin` at the head on this substrate, bound
 /// read-WRITE into every box, every box uid 1000. That is why this fixture puts the plant on the
 /// **spawner's** PATH and needs no `.profile`: unlike the fleet-scope arm, nothing here goes

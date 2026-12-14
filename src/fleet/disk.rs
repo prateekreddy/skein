@@ -233,7 +233,7 @@ pub(super) fn freed_bytes(path: &std::path::Path, on_disk: Option<u64>) -> u64 {
 // **They were not left by destroyed boxes**, which is what they look like. Four registers say so:
 // no such name is in any `sandboxes.json`, in any `history.jsonl`, in `$SKEIN_HOME/places/`, or in
 // `$SKEIN_HOME/boxes/`. And no ordinary box could have written them in the first place —
-// `src/box-session.sh:1227` puts every non-privileged box behind a cover and `:1262` binds `.skein`
+// `src/box-session.sh` puts every non-privileged box behind a cover and binds `.skein`
 // back **read-only**, so the only box in this fleet that can write here is the one workshop box.
 // They were made by agent lanes running inside it, each told by its own brief to set
 // `CARGO_TARGET_DIR` to a path under `.skein`. `grep -rn CARGO_TARGET_DIR src/` still returns

@@ -372,7 +372,7 @@ pub fn move_to(target: &str) -> crate::operation::Operation {
     // than routed through it, because `volume` does not otherwise depend on `place` and
     // `docs/modules.toml` is right to make a new module edge a decision; there is no behaviour here
     // to gain from one. What matters is the invariant it carries, and that is `config`'s:
-    // `load_config` repairs a blank `fleet_sandbox` (`src/config.rs:459`), so this cannot be empty.
+    // `load_config` repairs a blank `fleet_sandbox`, so this cannot be empty.
     let sandbox = crate::config::load_config()
         .fleet_sandbox
         .trim()
@@ -512,7 +512,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
     // Boxes hold their state under the volume and their namespaces are alive: copying it out from
     // under them gives every running box a path that answers from the old copy.
     // No `!sandbox.is_empty() &&` in front of `fleet_exists` (SKEIN-772): `load_config` repairs a
-    // blank name (`src/config.rs:459`), so that conjunct was always true and the refusal below
+    // blank name, so that conjunct was always true and the refusal below
     // rests on `fleet_exists` alone.
     let sandbox = crate::config::load_config()
         .fleet_sandbox

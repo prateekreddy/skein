@@ -28,10 +28,14 @@
 # in `enter`, and the command string. A count that moves from 3 is a second spelling of the
 # command, or the method renamed; either way read the diff. Every other crossing — exec, write,
 # interactive, raw — gets the hop from `enter`, so no other unit needs to spell it.
+#
+# The shell a unit embeds is read for `enter` too (SKEIN-1214), and no script spells `nsenter` as a
+# command: the hop is built in Rust and handed to the shell as its argv, never typed inside it.
 [enter]
 reaches = { place = 3 }
 
-# `fleet`'s eight `socket` reaches are `tmux -S`, all at sandbox scope. Three are the cockpit's own
+# `fleet`'s 22 are eight in its Rust and fourteen in the scripts it embeds. The eight in Rust are
+# `tmux -S`, all at sandbox scope. Three are the cockpit's own
 # session: the `capture-pane` line handed to a person to type (`doorway_pane_command`), and
 # `start_server_script`'s has-session on `private/server.tmux` and on the pre-SKEIN-529
 # `.skein/server.tmux`, so a fleet not yet re-bootstrapped is not given a second supervisor
@@ -48,8 +52,26 @@ reaches = { place = 3 }
 # server answers from the sandbox; what the session runs is inside the namespace regardless.
 # `sandbox`'s one is `destroy_script`'s `kill-server` on that same socket, which ends every process
 # in the box before its tree is removed (SKEIN-827).
+#
+# **The shell counts were never counted, and are not new reaches** (SKEIN-1214). The checker read
+# the scripts a unit embeds for curl alone until then, and these are every tmux they run as a
+# command; a `tmux` they only ask about (`command -v tmux`) or quote to a person is not counted.
+# `fleet`'s fourteen are in three scripts. `door.sh` (`fleet/server.rs`) has three: the
+# `list-panes` that finds the door's pane, `skein_door_start`'s `new-session` through
+# `$_start_tmux`, and `skein_door_stop`'s `kill-session`. `bootstrap.sh` (`fleet/install.rs`)
+# carries the same three again in the copy it writes to start-door.sh, so they count twice
+# because two copies ship. Its other five handle the cockpit's session on `private/server.tmux`
+# and the pre-SKEIN-529 socket: a `has-session` asking which of them supervises the door, a
+# `list-panes` asking whether the old one runs it, a `display-message` and a `kill-server` retiring
+# a session, and the
+# `has-session` that puts the door back after a stop. `box-session.sh`
+# (`fleet/kit.rs`) has three: the `ls` that refuses to start a box twice, and the box session's
+# `new-session` and `display` through `$tmux_bin`. `place` embeds the same `box-session.sh`
+# (`place/crossing.rs`), so its count is those three over its one. `probes`' two are
+# `box-pane.sh`'s one wrapper: `tmux -S "$SKEIN_TMUX_SOCK"` for a shared box and plain `tmux`
+# when the sandbox is the box, the same split as `Place::tmux`.
 [socket]
-reaches = { fleet = 8, place = 1, sandbox = 1 }
+reaches = { fleet = 22, place = 4, probes = 2, sandbox = 1 }
 
 [file]
 # Empty on purpose, and the emptiness is the claim: every module reads files, so `fs::read` is not
@@ -194,6 +216,11 @@ reaches = { doorway = 1, fleet = 2, github = 1, health = 2, machine = 2, place =
 # from the placement's own argv, which is the `nsenter` alone. A spawner that names the program
 # cannot be told the crossing changed shape — which is how a terminal ends up attached to the wrong
 # machine.
+#
+# The shell a unit embeds is read for `sbx` too (SKEIN-1214), and it runs none. Every `sbx` in
+# those scripts is a line handed to a person to type on the host: `bootstrap.sh`'s `say` lines and
+# the `cat >&2` heredoc that closes the install. The scripts run inside the sandbox, which has no
+# `sbx` to run.
 reaches = { health = 2, "warden/doer" = 1, "warden/sightings" = 1 }
 
 [ssh]

@@ -64,6 +64,14 @@ measurements are the reason none of them is the gate:
       the next commit on the branch, `dbe2318`, re-derived 44 of its citation lines against the
       working tree: the policy lost to the practice inside a day, because a citation a reader has
       to `git show` to follow is a citation nobody follows.
+      A pin on one SECTION was asked for too, and is not wanted (SKEIN-785). Its case was
+      `docs/recovery-survey.md` §5, whose note said its table was left exactly as read on
+      2026-09-09. Measured on 2026-12-14, 25 of that table's 35 citations had been re-read and
+      re-cited since, and the other 10 (the rows whose code is gone) were each declared
+      `historical` already. A section pin would have dropped the 25 out of this gate to excuse the
+      10 a second time. The per-citation `historical` entry is the narrower tool, and the more
+      honest one, because it says WHICH address is the record and why. So the note was reworded
+      to say what the table is.
   line plus an anchor phrase the checker greps for.  The right shape, and the wrong anchor, AS
       THE ONLY ANCHOR. The phrase would have to be the document's own words, and a document
       paraphrases: it writes `N%` where the code writes `{pct}%`, elides at `…`, and describes
@@ -144,9 +152,11 @@ WHAT THIS DOES NOT COVER, AND WILL NOT
     declines to guess; so does this.
   * The ledger this tool writes, `docs/line-cites.toml`. See `gated`.
   * Anything outside `docs/`. `prose-check.py` reads citations from `src/`, `tests/`, `tools/`,
-    `cockpit/` and `warden/` as well; this gate does not, because its ledger would then have to
-    carry an anchor for every citation in a comment in the tree, and that population has not been
-    measured. `--all` widens the scan and is a report, not a gate.
+    `cockpit/` and `warden/` as well; this gate does not anchor them, because its ledger would then
+    carry an anchor for every citation in a comment in the tree, and `--relocate --write` would
+    rewrite source files. A `file:line` in a COMMENT under `src/` or `tests/` is refused outright
+    instead, so those name a symbol (`commented`, SKEIN-869). `tools/`, `cockpit/` and `warden/`
+    are not read for it. `--all` widens the anchored scan and is a report, not a gate.
 
 REFUSES TO RUN RATHER THAN PASS QUIETLY. CLAUDE.md's leak check answered `0` beside 195 matching
 processes because the list it carried had gone stale, and a check that cannot fail is worse than no
@@ -288,6 +298,11 @@ LEDGER_HEADER = """\
 # discusses in the past tense. It is skipped, and the reason is written by a person: a reason that
 # says nothing ("historical", "old") is worse than no entry, because the next person cannot tell
 # an exemption that was thought about from one that was pasted.
+#
+# `distant = "<why>"` beside `line` declares a citation right although the identifier the sentence
+# names before it is more than ten lines from the cited line: a doc comment above its item, an arm
+# inside the long function the row names. The reason names that identifier in backticks, and
+# excuses only a row that names it.
 """
 
 
@@ -840,6 +855,10 @@ class Cite:
         # Set only on the stand-in `check` builds at a split citation's NEW address: the path the
         # document still names, so the row's other sites can be followed across the same split.
         self.was, self.was_key = None, None
+        # Where in `row` the citation starts, set by `scan` alone: the clause before it is where
+        # `named` looks for the symbol the sentence says is at the line. `None` for a citation
+        # built anywhere else, and `named` is then silent.
+        self.col = None
 
     @property
     def key(self):
@@ -899,7 +918,12 @@ def scan(sources=None, index=None, everything=False, tree=None):
             skipped["pinned"] += len(found)
             continue
         rows = body.split("\n")
+        cursor = {}
         for doc_line, path, _, text in found:
+            # `citations` yields a line's citations left to right, so each is found after the last.
+            row = rows[doc_line - 1] if doc_line <= len(rows) else ""
+            col = row.find(text, cursor.get(doc_line, 0))
+            cursor[doc_line] = (col + len(text)) if col >= 0 else cursor.get(doc_line, 0)
             target = prose.resolve(path, index)
             if target is None:
                 skipped["ambiguous"] += 1
@@ -919,9 +943,9 @@ def scan(sources=None, index=None, everything=False, tree=None):
                 target = target or path
                 skipped["split"] += 1
             last = int(m.group(2)) if m.group(2) else None
-            row = rows[doc_line - 1] if doc_line <= len(rows) else ""
             cite = Cite(label, doc_line, text, target, int(m.group(1)), last, row)
             cite.heirs = heirs
+            cite.col = col if col >= 0 else None
             out.append(cite)
     return out, skipped
 
@@ -1039,6 +1063,8 @@ def write_ledger(entries, path=None):
             body.append(f"line = {toml_str(entry['line'])}")
             if entry.get("window"):
                 body.append(f"window = {toml_str(entry['window'])}")
+            if entry.get("distant"):
+                body.append(f"distant = {toml_str(entry['distant'])}")
         if entry.get("cited_by"):
             body.append("cited_by = [" + ", ".join(toml_str(c) for c in entry["cited_by"]) + "]")
     open(LEDGER if path is None else path, "w", encoding="utf-8").write("\n".join(body) + "\n")
@@ -1087,6 +1113,123 @@ def where_across(anchor_line, anchor_window, files, tree):
     return [(f, n) for f, lines in bodies for n, text in enumerate(lines, 1) if norm(text) == anchor_line]
 
 
+# THE SYMBOL A SENTENCE SAYS IS AT THE LINE (SKEIN-1131). An anchor records what the cited line
+# said, not whether it was the line meant, so an address that was wrong the day it was written is
+# anchored wrong and relocated wrong for ever (SKEIN-949: "`try_acquire` is deliberate" cited an
+# origin check 42 lines above the call, through every relocation). Where the clause right before a
+# citation names a backticked identifier, that identifier's last segment should be within
+# `NAMED_RADIUS` lines of the cited line.
+#
+# Measured on 2026-12-14 over the 652 recorded citations in `docs/`: 92 have such an identifier,
+# and 15 of those had it nowhere within ten lines. Six were wrong addresses and were re-cited in
+# the same change. Nine were right, and each is declared in the ledger as `distant = "<why>"`: a
+# doc comment cited above its struct, a sentence or an arm cited inside the long function the row
+# names, a call cited inside its caller, a function cited for what it returns, a function reached
+# through a parameter of another name, a program name (`sbx`) rather than a symbol, and a cause
+# named only to contrast it with the one the line handles.
+#
+# The clause is the row back to the last `|`, `. `, `; ` or ` — `, and never further back than the
+# end of the previous citation: an identifier with a citation of its own between it and this one
+# was already cited, and the item's first count read three such rows as findings. An identifier
+# may carry `-` (`wait-box`, a close code) and `()` between segments (`fleet_sandbox().is_empty()`).
+NAMED_RADIUS = 10
+NAMED = re.compile(
+    r"`([A-Za-z_][A-Za-z0-9_-]*(?:(?:\(\))?(?:::|\.)[A-Za-z_][A-Za-z0-9_-]*)*)(?:\(\))?`"
+)
+
+
+def named(cite):
+    """The backticked identifier the clause before `cite` names, as written, or `None`."""
+    if cite.col is None:
+        return None
+    head = cite.row[: cite.col]
+    start = max(head.rfind("|"), head.rfind(". "), head.rfind("; "), head.rfind(" — "))
+    earlier = [m.end() for m in prose.CITATION.finditer(head)]
+    if earlier:
+        start = max(start, earlier[-1])
+    found = NAMED.findall(head[start + 1 :])
+    return found[-1] if found else None
+
+
+def distant(cite, lines, entry):
+    """`check`'s `distant` detail for `cite`, or `""` when the symbol its clause names is near.
+
+    `""` too where the clause names no identifier, and where the ledger entry declares the row
+    right as `distant = "<why>"` AND that reason names this identifier in backticks. Naming it is
+    what keeps the exemption to the row it was written for: the entry is keyed by address, and a
+    second row citing the same address for a different symbol is not excused by it.
+    """
+    symbol = named(cite)
+    if symbol is None:
+        return ""
+    leaf = re.split(r"::|\.|\(\)", symbol.rstrip("()"))[-1]
+    if f"`{symbol}`" in entry.get("distant", "") or f"`{leaf}`" in entry.get("distant", ""):
+        return ""
+    word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(leaf) + r"(?![A-Za-z0-9_])")
+    lo = max(0, cite.line - 1 - NAMED_RADIUS)
+    hi = min(len(lines), (cite.last or cite.line) + NAMED_RADIUS)
+    if any(word.search(line) for line in lines[lo:hi]):
+        return ""
+    at = [n for n, line in enumerate(lines, 1) if word.search(line)]
+    where = (
+        "nowhere in the file" if not at else ", ".join(f"{cite.target}:{n}" for n in at[:3])
+    )
+    return f"`{symbol}` is not within {NAMED_RADIUS} lines of it; it is at {where}"
+
+
+# A `file:line` IN A COMMENT UNDER `src/` OR `tests/` IS REFUSED, NOT ANCHORED (SKEIN-869). The
+# scope below is `docs/`, so such a citation was never checked, anchored or relocated, and it
+# drifted: `tests/ui/actfail.mjs` cited `index.html` five times and every one named a blank line
+# or an unrelated comment. Measured on 2026-12-14, 36 citations sat in comments under `src/` and
+# `tests/`, and read by hand 27 of them named a line that no longer held what the comment said
+# (a bare `}`, a blank `//`, another function's doc). Widening the ledger to them
+# would make `--relocate --write` rewrite source files that parallel lanes are editing, so they
+# were rewritten to name the symbol instead, which is this tool's own advice. This rule keeps it
+# that way.
+#
+# Only the COMMENT part of a line is read, because a test may carry a `path:line` as data:
+# `tests/harness.rs` feeds a panic location to the reader it tests. For `.rs`, `.js` and `.mjs`
+# that is from the first `//`, or the whole line when it opens with `*` or `/*`. For `.sh`, `.py`
+# and `.toml` it is from a `#` at the start of the line or after a space. For `.html` it is from
+# `<!--` or `//`. A `.md` file is all prose, so all of it is read, outside fences. A `.json` file
+# has no comments.
+COMMENT_ROOTS = ("src/", "tests/")
+SLASH_COMMENT = (".rs", ".js", ".mjs", ".html")
+HASH_COMMENT = re.compile(r"(?:^|\s)#")
+
+
+def comment_part(line, suffix):
+    """The part of `line` that is a comment in a file ending in `suffix`, or `""`."""
+    stripped = line.lstrip()
+    if suffix in SLASH_COMMENT:
+        if stripped.startswith(("*", "/*")):
+            return line
+        cut = [i for i in (line.find("//"), line.find("<!--") if suffix == ".html" else -1) if i >= 0]
+        return line[min(cut) :] if cut else ""
+    if suffix in (".sh", ".py", ".toml"):
+        m = HASH_COMMENT.search(line)
+        return line[m.start() :] if m else ""
+    return ""
+
+
+def commented(sources):
+    """([(label, line, text)], files) for every `file:line` cited in a comment under `src/` or
+    `tests/`, and how many such files were read."""
+    out, files = [], 0
+    for label, body, markdown in sources:
+        if not label.startswith(COMMENT_ROOTS):
+            continue
+        files += 1
+        if markdown:
+            out += [(label, n, text) for n, _, _, text in prose.citations(body, True)]
+            continue
+        suffix = os.path.splitext(label)[1]
+        for n, line in enumerate(body.split("\n"), 1):
+            for m in prose.CITATION.finditer(comment_part(line, suffix)):
+                out.append((label, n, m.group(0)))
+    return out, files
+
+
 def check(cites, ledger, tree, blames=None, history=True):
     """[(cite, verdict, detail)] for every citation that is not in agreement with the ledger.
 
@@ -1103,6 +1246,9 @@ def check(cites, ledger, tree, blames=None, history=True):
       `moved`       — the anchor is elsewhere in the file. `detail` is where.
       `gone`        — the anchor is nowhere in the file. `detail` is what it said.
       `ambiguous`   — the anchor is in the file several times. `detail` counts them.
+      `distant`     — the citation is where its anchor says, but the identifier its clause names
+                      is nowhere within `NAMED_RADIUS` lines of it (`distant`, SKEIN-1131). A
+                      person's: re-cite it, or declare it right in the ledger as `distant`.
 
     THE TWO SIGNALS ARE COMPARED BEFORE EITHER IS REPORTED, and that is the whole of the
     precedence question. The ledger knows where the recorded ANCHOR is now; the row knows where
@@ -1221,6 +1367,11 @@ def check(cites, ledger, tree, blames=None, history=True):
             # it as unresolvable before it reaches here.
             continue
         if not drifted:
+            # Only a citation that is where its anchor says: a drifted one is judged once the
+            # repair has put it back, since the symbol and the anchor move together.
+            far = distant(cite, lines, entry)
+            if far:
+                findings.append((cite, "distant", far))
             continue
         if len(hits) == 1:
             # THE PROVENANCE QUESTION IS ASKED HERE AND NOWHERE ELSE, which is narrower than it
@@ -2601,6 +2752,54 @@ def self_check():
                 f" repair that did not take — got {unrepaired(before, moves, after)}"
             )
 
+    # 33. THE SYMBOL A SENTENCE NAMES IS NEAR THE LINE IT CITES (SKEIN-1131). `frob` is defined at
+    #     `:2` and the row cites `:20` for it, a line that has not moved: the ledger is content and
+    #     only `distant` can speak. Falsify by dropping the `distant` call from `check`: the first
+    #     assertion goes red. The rest keep it from being "report every row": the same row citing
+    #     `:3` is silent; an exemption that names `frob` excuses it while one naming another
+    #     identifier does not (excuse any entry with a `distant` key, and the fourth goes red);
+    #     and `frob` with a citation of its own between it and `:20` was already cited, so `:20` is
+    #     silent (drop the `earlier` cut in `named` and the fifth goes red).
+    named_file = ["// filler"] + ["fn frob() {"] + [f"    step({n});" for n in range(3, 31)]
+    named_tree = FakeTree(named_file)
+
+    def named_check(row, extra=None):
+        doc = [("docs/fake.md", row + "\n", True)]
+        found, _ = scan(doc, ["docs/fake.md", "src/fake.rs"], True, named_tree)
+        ledger = {c.key: {"line": norm(named_file[c.line - 1]), **(extra or {})} for c in found}
+        return [(c.key, v) for c, v, _ in check(found, ledger, named_tree)]
+
+    far_row = "| y — `frob` decides it (`src/fake.rs:20`) |"
+    if named_check(far_row) != [("src/fake.rs:20", "distant")]:
+        bad.append(f"a citation 18 lines from the symbol its row names was not `distant` — got {named_check(far_row)}")
+    if named_check("| y — `frob` decides it (`src/fake.rs:3`) |"):
+        bad.append("a citation one line from the symbol its row names was reported")
+    if named_check(far_row, {"distant": "an arm inside `frob`, cited for itself"}):
+        bad.append("a `distant` declaration naming the row's identifier did not excuse it")
+    if not named_check(far_row, {"distant": "an arm inside `other`, cited for itself"}):
+        bad.append("a `distant` declaration naming ANOTHER identifier excused the row")
+    if named_check("| y — `frob` (`src/fake.rs:2`) is what decides it (`src/fake.rs:20`) |"):
+        bad.append("an identifier with a citation of its own was judged against the next one too")
+
+    # 34. A `file:line` IN A COMMENT UNDER `src/` OR `tests/` IS A FINDING, AND ONE IN CODE IS NOT
+    #     (SKEIN-869). One per comment syntax, then the two shapes that must stay silent: a citation
+    #     in a string literal, and one in a file outside `src/` and `tests/`. Falsify by returning
+    #     `line` from `comment_part` for every line: the string-literal one is reported and the
+    #     second assertion goes red. Return `""` instead, and the first goes red.
+    planted = [
+        ("tests/ui/fake.mjs", "const a = 1; // see `src/fake.rs:2`\nconst at = \"src/fake.rs:2\";\n", False),
+        ("src/fake.rs", "/// called from `src/other.rs:9`\nlet at = \"src/fake.rs:1\";\n", False),
+        ("src/fake.sh", "# from bin/x.rs:4\necho a.rs:5\n", False),
+        ("tests/fake.md", "It is at `src/fake.rs:3`.\n", True),
+        ("docs/fake.md", "It is at `src/fake.rs:3`.\n", True),
+    ]
+    caught, read = commented(planted)
+    want = [("tests/ui/fake.mjs", 1), ("src/fake.rs", 1), ("src/fake.sh", 1), ("tests/fake.md", 1)]
+    if [(label, n) for label, n, _ in caught][: len(want)] != want or read != 4:
+        bad.append(f"a `file:line` in a comment under src/ or tests/ was not caught — got {caught}")
+    if len(caught) != len(want):
+        bad.append(f"a `file:line` in code or outside src/ and tests/ was reported — got {caught}")
+
     return bad
 
 
@@ -2707,6 +2906,18 @@ def main(argv):
             " (SKEIN-647, SKEIN-858). Refusing.",
         )
 
+    # THE NAMED-SYMBOL RULE'S OWN FLOOR, for the fourth time: `distant` is silent about a citation
+    # whose clause names no identifier, so a broken `named` reads exactly like a clean tree.
+    # `docs/` had 93 such citations on 2026-12-14 (SKEIN-1131).
+    naming = [c for c in cites if named(c) is not None]
+    if not naming:
+        refuse(
+            f"line-cite-check: not one of {len(cites)} citation(s) has a backticked identifier in"
+            " the clause before it, so the named-symbol rule examined nothing.",
+            "  `docs/` carried 93 of them on 2026-12-14. A rule that reports zero because it read",
+            "  nothing is worse than no rule (SKEIN-647, SKEIN-1131). Refusing.",
+        )
+
     # THE RELATIVE-ADDRESS RULE'S OWN FLOOR, for the same reason the misanchor rule has one: an
     # empty list of strays reads the same whether it examined every `where` column in `docs/` or
     # none of them (SKEIN-647).
@@ -2718,6 +2929,15 @@ def main(argv):
             f"site cells on 2026-09-12, across {len(considered)} document(s) read here.",
             "  A rule that reports zero because it read nothing is worse than no rule (SKEIN-647,",
             "  SKEIN-876). Refusing.",
+        )
+
+    # THE COMMENT RULE'S OWN FLOOR: it reads every file under `src/` and `tests/` that
+    # `prose-check.py` reads citations from, and a rule that read none would say nothing.
+    in_comments, comment_files = commented(sources)
+    if not comment_files:
+        refuse(
+            "line-cite-check: read no file under src/ or tests/, so the comment rule examined",
+            "  nothing. Refusing to report zero (SKEIN-647, SKEIN-869).",
         )
 
     if doing_record:
@@ -2896,9 +3116,21 @@ def main(argv):
         " commit for every line. `--relocate --write` refuses here rather than repair with the"
         " rule that stops a drag switched off"
     )
-    if not findings and not strays:
+    excused = sum(1 for c in naming if "distant" in ledger.get(c.key, {}))
+    named_read = (
+        f"{len(naming)} name a backticked identifier right before the citation, and are checked for"
+        f" it within {NAMED_RADIUS} lines; {excused} sit at an address declared right although the"
+        " identifier is further away"
+    )
+    comments_read = (
+        f"{comment_files} file(s) under src/ and tests/ read for a `file:line` in a comment, which"
+        f" nothing anchors or relocates: {len(in_comments)} found"
+    )
+    if not findings and not strays and not in_comments:
         print(f"{read} still name the line they were written against{extra}")
+        print(comments_read)
         print(words_read)
+        print(named_read)
         print(whose_read)
         print(sites_read)
         return 0
@@ -2907,16 +3139,20 @@ def main(argv):
         print(
             f"{label}:{n}  {addr}  unresolvable-site  a line is named with no file"
         )
+    for label, n, text in in_comments:
+        print(f"{label}:{n}  {text}  in-a-comment  cite the symbol, not the line")
     by_verdict = {}
     for cite, verdict, detail in findings:
         by_verdict.setdefault(verdict, []).append((cite, detail))
-    for verdict in ("misanchored", "inherited", "unrecorded", "moved", "gone", "ambiguous"):
+    for verdict in ("misanchored", "inherited", "unrecorded", "moved", "gone", "ambiguous", "distant"):
         for cite, detail in by_verdict.get(verdict, []):
             print(f"{cite.doc}:{cite.doc_line}  {cite.text}  {verdict}" + (f"  {detail}" if detail else ""))
     print(f"\n{len(findings)} of {read} no longer name what they were written to name{extra}")
     print(words_read)
+    print(named_read)
     print(whose_read)
     print(sites_read)
+    print(comments_read)
     print(
         "\nWhat to do, by verdict:\n"
         "  misanchored the row quotes the code's own words, and the line a relocation would\n"
@@ -2947,6 +3183,18 @@ def main(argv):
         f"              {LEDGER_REL} as `historical = \"<why>\"` — with the reason written out.\n"
         "  ambiguous   the cited text is in the file several times, so no repair can be chosen\n"
         "              mechanically. Read the sentence and pick the line.\n"
+        "  distant     the line still says what it said, but the identifier the sentence names\n"
+        f"              right before the citation is not within {NAMED_RADIUS} lines of it, so the\n"
+        "              address may have been wrong the day it was written (SKEIN-1131). Look for\n"
+        "              the identifier at the line. If the citation is wrong, re-cite it and\n"
+        "              `--record`. If it is right — a doc comment above its item, an arm inside\n"
+        f"              the long function the row names — add `distant = \"<why>\"` to its entry in\n"
+        f"              {LEDGER_REL}, naming the identifier in backticks.\n"
+        "  in-a-comment\n"
+        "              a `file:line` in a comment under src/ or tests/. Nothing anchors or\n"
+        "              relocates those, so they drift silently (SKEIN-869). Name the function,\n"
+        "              the constant or the block instead, the way the comment would if the line\n"
+        "              moved tomorrow.\n"
         "  unresolvable-site\n"
         "              a line is named as `:N` with no path — in a `where` column, another\n"
         "              cell or a sentence (SKEIN-1105). Nothing\n"

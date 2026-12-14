@@ -29,11 +29,11 @@ pub(super) const DISK_FULL_PCT: u64 = 85;
 /// (SKEIN-770). It used to say "no fleet sandbox is configured", which was false about its own
 /// cause and sent a person to Settings to fix a field holding a name:
 /// [`crate::fleet::fleet_resources`] had two ways to answer `None`, and
-/// [`crate::config::load_config`] had already foreclosed the blank-name one (`src/config.rs:459`)
+/// [`crate::config::load_config`] had already foreclosed the blank-name one
 /// before SKEIN-756 deleted that arm outright. What is left is the measurement itself, and there
 /// are exactly two ways for it to fail — the command did not run (it could not be spawned, it
-/// outlived the 20s deadline, or it exited non-zero: `src/place/run.rs:92` and `:93`) or it ran and
-/// printed nothing `fleet::parse_resources` could read (`src/fleet/resources.rs:279`). `Option`
+/// outlived the 20s deadline, or it exited non-zero: `Place::bytes`) or it ran and
+/// printed nothing `fleet::parse_resources` could read. `Option`
 /// carries no room to tell those apart, so the sentence says it cannot rather than picking one.
 ///
 /// It also says one thing the neighbour in `disk_verdict` cannot: the [`crate::util::Gate`] keeps
@@ -139,7 +139,7 @@ pub struct DiskDemand {
 /// [`DiskDemand`] for the live fleet.
 ///
 /// The [`crate::fleet::fleet_resources`] read costs nothing beside [`disk_health`]'s: it is behind
-/// a thirty-second gate (`src/fleet/resources.rs:219`), so one tick's verdict and its demand are the same
+/// a thirty-second gate, so one tick's verdict and its demand are the same
 /// reading rather than two.
 pub(crate) fn disk_demand() -> DiskDemand {
     DiskDemand {
@@ -363,7 +363,7 @@ mod tests {
     ///
     /// The sentence this replaced said "no fleet sandbox is configured", and it was reachable and
     /// false about its own cause — the one shape `docs/recovery-survey.md`'s wording columns could
-    /// not express. `load_config` repairs a blank `fleet_sandbox` (`src/config.rs:459`) and
+    /// not express. `load_config` repairs a blank `fleet_sandbox` and
     /// SKEIN-756 deleted the arm that read one, so a person sent to Settings by this row found a
     /// name sitting in the field.
     ///

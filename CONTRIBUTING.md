@@ -350,14 +350,14 @@ was the right line to begin with** (SKEIN-949). The anchor records whatever the 
 day the citation was written, so an address that was wrong that day is anchored wrong and relocated
 wrong for ever. `docs/recovery-survey.md` said "`try_acquire` is deliberate" and cited an origin
 check 42 lines above the `try_acquire` call, through every relocation, until an ambiguity made a
-person read it. Where a sentence names a symbol beside a citation, look for the symbol at the line.
-A check that does that for you was measured and not yet built: over the 650 citations in `docs/`
-on 2026-09-23, 56 had a backticked identifier right before them, 22 of those had it nowhere within
-ten lines of the cited one, and of seven read by hand four were wrong addresses and three were
-right (a call cited inside its caller, a doc comment above its item). A gate that is wrong about
-three in seven teaches people to read past it, so the 22 are to be triaged first and the check
-built with a per-row exemption after that (SKEIN-1131) — and the anchor is not to be widened to
-cover it, since stability across churn is the job it does well.
+person read it. Where a sentence names a symbol beside a citation, the gate now looks for it: a
+backticked identifier in the clause right before a citation has to be within ten lines of the cited
+line, or the citation is `distant` (SKEIN-1131). On 2026-12-14 that was 15 of 92 such citations in
+`docs/`. Six were wrong addresses and were re-cited. Nine were right (a call cited inside its
+caller, a doc comment above its item, an arm inside a long function), and each is declared in
+`docs/line-cites.toml` as `distant = "<why>"`, a reason that names the identifier, so it excuses
+only that row. The anchor was not widened to do this, since stability across churn is the job it
+does well.
 
 Where a gate is python, it is python because Rust cannot express what it checks. "This module may not depend on that
 one" has no compiler behind it, so `module-check.py` **is** the compiler; the same argument makes

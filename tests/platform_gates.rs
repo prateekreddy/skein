@@ -357,7 +357,7 @@ fn integration_sources() -> Vec<(String, String)> {
 /// Every line of a `tests/*.rs` that SKIPS — the statement, not a mention of one.
 ///
 /// **What this replaces, and why a literal was the wrong shape (SKEIN-897).** The needle here was
-/// the literal `return skip(`, and `tests/usage.rs:116` spells the same thing as `common::skip(…);`
+/// the literal `return skip(`, and `tests/usage.rs` spells the same thing as `common::skip(…);`
 /// followed by `return;` on the next line. So clause 1 below had never seen that binary: it skips,
 /// it declares nothing, and the check that exists to make exactly that impossible agreed with a
 /// subset of the truth for as long as the subset was all it could see. It was found by the
