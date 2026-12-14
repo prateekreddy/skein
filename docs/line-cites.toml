@@ -236,11 +236,7 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records `GET /api/machine/sandboxes`'s refusal as it read it. SKEIN-1735 cut the route with the old page's foreign-sandbox display, so there is no line left to re-point it at."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/fleet.rs:251"]
-line = "Err(e) => ("
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/fleet.rs:352"]
+["src/bin/skein-server/fleet.rs:332"]
 line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -265,35 +261,35 @@ cited_by = ["docs/recovery-survey.md"]
 line = "eprintln!(\"skein: {}\", skein::health::warden_report().detail);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:788"]
+["src/bin/skein-server/main.rs:787"]
 line = "eprintln!(\"{}\", skein::doorway::missing());"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:889"]
+["src/bin/skein-server/main.rs:888"]
 line = "\"skein-server: cannot accept connections ({e}) — {refused} in a row. The \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:895"]
+["src/bin/skein-server/main.rs:894"]
 line = "\"skein-server: {refused} consecutive accept failures ({e}) and not one \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1151"]
+["src/bin/skein-server/main.rs:1150"]
 line = "\"skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1159"]
+["src/bin/skein-server/main.rs:1158"]
 line = "\"skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1168"]
+["src/bin/skein-server/main.rs:1167"]
 line = "\"skein: kit not installed ({e}); boxes will fail to provision. Fix what it names, then \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1178"]
+["src/bin/skein-server/main.rs:1177"]
 line = "\"skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/main.rs:1188"]
+["src/bin/skein-server/main.rs:1187"]
 line = "\"skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1311,62 +1307,62 @@ cited_by = ["docs/recovery-survey.md"]
 line = "for problem in crate::gitgate::refresh_tokens(name) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1263"]
+["src/fleet/start.rs:1264"]
 line = "format!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")"
 window = "let boxed = place_of(name).ok_or_else(|| {\u000bformat!(\"box {name} was not placed, so this start stopped: run `skein start {name}` again\")\u000b})?;"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1266"]
+["src/fleet/start.rs:1267"]
 line = "// Every start, not just a migration's. `migrate_box` used to be the only caller, and its call"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/start.rs:1279"]
+["src/fleet/start.rs:1280"]
 line = "if let Err(e) = boxed.exec(&script, Duration::from_secs(30)) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1287"]
+["src/fleet/start.rs:1288"]
 line = "Err(e) => {"
 window = "Ok(n) => eprintln!(\"skein: pointed {n} transcript file(s) at {name}'s working directory\"),\u000bErr(e) => {\u000beprintln!(\"skein: {name} came up, but its conversation could not be located ({e})\")"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1317"]
+["src/fleet/start.rs:1318"]
 line = "\"skein: {name} is running WITHOUT a memory ceiling ({why}); a runaway build in it can \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1327"]
+["src/fleet/start.rs:1328"]
 line = "\"skein: could not refresh the launcher in {sandbox} ({e}); {name} starts with whichever \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1335"]
+["src/fleet/start.rs:1348"]
 line = "/// A box with no placement used to be assumed legacy — one that owns a sandbox named after itself,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1372"]
+["src/fleet/start.rs:1385"]
 line = "// see, and they no longer see it."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1376"]
+["src/fleet/start.rs:1389"]
 line = "Run `skein start {name}` on the host to try again.\\r\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1433"]
+["src/fleet/start.rs:1446"]
 line = "\"skein: {name} has a session nothing can enter — {why} — so it is being ended \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1450"]
+["src/fleet/start.rs:1463"]
 line = "return Err(format!("
 window = "if !has_tree {\u000breturn Err(format!(\u000b\"box {name} has no checkout in {} — `skein start {name}` to build one\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1509"]
+["src/fleet/start.rs:1522"]
 line = "eprintln!(\"skein: {name} had no live session, so it was restarted (its work is untouched)\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1550"]
+["src/fleet/start.rs:1563"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2435"]
+["src/fleet/start.rs:2462"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1982,11 +1978,11 @@ cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
 line = "pub fn fleet_root() -> String {"
 cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md", "docs/designs/move-a-repo.md"]
 
-["src/util.rs:1360"]
+["src/util.rs:1409"]
 line = "pub(crate) fn invalidate(&self) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/util.rs:1554"]
+["src/util.rs:1603"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 

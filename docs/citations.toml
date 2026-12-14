@@ -37,6 +37,11 @@ commit = "0ad554ed98b505df572002207bc3825a7a5a5667"
 subject = "fix(declared): a box cannot decide what skein decides about it"
 date = "2026-08-20T15:50:51Z"
 
+[citations."0fdfb532"]
+commit = "0fdfb532babf5f468a5f1356143e687b398edb99"
+subject = "cut(server): /api/machine/pressure, which nothing asks for (SKEIN-1823)"
+date = "2026-12-14T08:33:22Z"
+
 [citations."11e295a"]
 commit = "11e295a9381480aae1df9d0782c35e75e2003bad"
 subject = "feat(fleet): create and destroy are asked of the warden, from host skein"
@@ -101,6 +106,11 @@ date = "2026-08-29T09:21:00Z"
 commit = "641d3b38cd2ad3b54b793a46a611688d5fc3515b"
 subject = "feat: add project-scoped shared home"
 date = "2026-07-14T12:07:16+05:30"
+
+[citations."6862ab9b"]
+commit = "6862ab9b07a3bb88fe0c906ae2a08aaa17ca93a0"
+subject = "fix(util): a machine out of threads is an error from run_bounded, not a panic (SKEIN-1823)"
+date = "2026-12-14T08:32:27Z"
 
 [citations."6a4371b"]
 commit = "6a4371bf91fedfbed3f93647f680723b17d1ddf9"
