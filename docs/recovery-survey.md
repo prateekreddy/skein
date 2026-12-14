@@ -65,7 +65,12 @@ identity, and starting a box. Their second pass turned twelve more: three in §6
 name, repo and runtime refusals), two in §8 (the older cover and the fleet-scope badge), three in §9
 (the uncapped box, the stale launcher, the missing HOME) and four in §10 (the tracker's gateway,
 the box wired up while stopped, and the unreadable repo and connection lists, which every caller
-already wrapped in a step), and split §10's Files row in two.
+already wrapped in a step), and split §10's Files row in two. A third pass took §2, §3, §4 and §11
+and turned twenty-seven: five `unknown`s, eight of `skein doctor`'s own lines, three of the CLI's
+and eleven of the warden's. Where no step exists it says so — no cgroup delegation is the sandbox's
+answer, which no setting changes — rather than inventing one. What those four sections still mark
+**N** is eight rows: six nobody can be shown (a test fixture, two kept tripwires and three arms
+already deleted), and two the warden forwards from `sbx` or aims at a skein developer.
 
 Two further rows carry no verdict. The Write token row (§7, SKEIN-812, dropped with the old page) is the one documented
 exception to SKEIN-752, added after the 2026-09-09 measurement; and `src/fleet/disk.rs:374` is a
