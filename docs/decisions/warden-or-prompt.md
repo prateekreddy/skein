@@ -32,7 +32,8 @@ day are the ones who never turned it on (`src/warden_client.rs:1208-1215`).
 **Enforced at.**
 
 - `src/warden_client.rs:1239` — `perform`, the rule, which every privileged caller goes through:
-  `src/fleet/create.rs:467` and `src/fleet/resize.rs:700`.
+  `src/fleet/create.rs:449` and `src/machine/tunnel.rs:314`. The resize's destroy was the third
+  until it was deleted, never having been reachable past its refusal (SKEIN-1811).
 - `src/warden_client.rs:1162` — `Prompt`, whose three fields are the three parts.
 - `src/warden_client.rs:1956` — the test that every act's prompt carries all three, and renders the
   cost of declining where it can be seen.
