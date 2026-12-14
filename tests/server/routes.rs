@@ -1326,7 +1326,9 @@ fn the_repo_switch_for_jobs_on_other_machines_is_saved_both_ways() {
     std::fs::write(dir.join("private/api-token"), API_TOKEN).unwrap();
     std::fs::write(
         dir.join("repos.json"),
-        r#"[{"id":"synapse","source":"https://github.com/acme/synapse.git"}]"#,
+        // As a registry row is written: `store` is required, and the route refuses to save over a
+        // list it cannot read.
+        r#"[{"id":"synapse","source":"https://github.com/acme/synapse.git","store":""}]"#,
     )
     .unwrap();
     let (child, addr) = serving(
