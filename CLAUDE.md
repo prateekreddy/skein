@@ -48,4 +48,4 @@ node tests/ui/harness/leaks.mjs      # exit 0, and it prints the names it looked
 ```
 
 Exit 0 means this worktree is clean. What it looks for, how it decides a process is this run's, and
-the four ways it was once wrong are in [`tests/ui/README.md`](tests/ui/README.md).
+the five ways it was once wrong are in [`tests/ui/README.md`](tests/ui/README.md).
