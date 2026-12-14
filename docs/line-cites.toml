@@ -56,7 +56,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "lines.push(`It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:416"]
+["cockpit/src/boxview.mjs:435"]
 line = "exposure: \"its repository was added or removed\","
 cited_by = ["docs/recovery-survey.md"]
 
