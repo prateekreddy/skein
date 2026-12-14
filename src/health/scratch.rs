@@ -62,12 +62,18 @@ fn run_here(script: &str) -> Result<String, String> {
 /// and skein would be doing it with more privilege than whoever planted it. So the recipe names the
 /// path and the uid and stops there: a person decides, on a machine where they can see what it is.
 pub fn scratch_verdict(reported: Result<String, String>, whose: &str) -> HealthCheck {
+    // The probe runs where `skein doctor` does, so the person reading this is standing where it
+    // could not ask, and can ask by hand: the path is the CLI's own rule, and `-n` prints the
+    // owner as the uid the verdict compares (SKEIN-752).
+    let by_hand = "Look for yourself with `ls -ldn \"${TMPDIR:-/tmp}/claude-$(id -u)\"` here: \
+                   nothing there, or a directory owned by `id -u`, is clear. `skein doctor` asks \
+                   again each time it runs";
     let line = match reported {
         Ok(out) => out.lines().last().unwrap_or_default().trim().to_string(),
         Err(why) => {
             return HealthCheck::unknown(format!(
                 "{whose} could not be asked whether anything has taken the model's temp directory \
-                 ({why})"
+                 ({why}). {by_hand}"
             ))
         }
     };
@@ -97,7 +103,7 @@ pub fn scratch_verdict(reported: Result<String, String>, whose: &str) -> HealthC
         .destroys(),
         _ => HealthCheck::unknown(format!(
             "{whose} answered something this cannot read ({line:?}), so whether anything has taken \
-             the model's temp directory is unknown"
+             the model's temp directory is unknown. {by_hand}"
         )),
     }
 }
@@ -214,6 +220,26 @@ mod tests {
             garbled.level,
             Level::Unknown,
             "an answer this cannot read was turned into a claim about the fleet"
+        );
+
+        // Each says how to ask by hand and that the next doctor asks again (SKEIN-752). What would
+        // make it fail: either arm's step dropped, or the path changed from the CLI's own rule.
+        let by_hand = "Look for yourself with `ls -ldn \"${TMPDIR:-/tmp}/claude-$(id -u)\"` \
+                       here: nothing there, or a directory owned by `id -u`, is clear. `skein \
+                       doctor` asks again each time it runs";
+        assert_eq!(
+            silent.detail,
+            format!(
+                "the fleet could not be asked whether anything has taken the model's temp \
+                 directory (sbx did not answer). {by_hand}"
+            )
+        );
+        assert_eq!(
+            garbled.detail,
+            format!(
+                "the fleet answered something this cannot read (\"what\"), so whether anything has \
+                 taken the model's temp directory is unknown. {by_hand}"
+            )
         );
     }
 }

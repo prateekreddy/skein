@@ -841,7 +841,7 @@ inherited_env=(
   SSL_CERT_FILE REQUESTS_CA_BUNDLE NODE_EXTRA_CA_CERTS PROXY_CA_CERT_B64
   # The sandbox's credential proxy: placeholder keys the proxy swaps for the real one, and the mode
   # it runs each provider in. The runtimes a box starts authenticate through these; the launcher
-  # drops ANTHROPIC_API_KEY/OPENAI_API_KEY further down when the box has a login of its own.
+  # drops ANTHROPIC_API_KEY further down in every box when it holds the placeholder (SKEIN-1813).
   ANTHROPIC_API_KEY OPENAI_API_KEY GOOGLE_API_KEY MISTRAL_API_KEY NEBIUS_API_KEY OPENROUTER_API_KEY
   XAI_API_KEY SBX_CRED_ANTHROPIC_MODE SBX_CRED_OPENAI_MODE SBX_CRED_GOOGLE_MODE SBX_CRED_MISTRAL_MODE
   SBX_CRED_NEBIUS_MODE SBX_CRED_OPENROUTER_MODE SBX_CRED_XAI_MODE
@@ -2260,26 +2260,27 @@ fi
 open_new "$root" limits.state && printf '%s\n' "$limits_state" >&"$new_fd" && land_new =rw || drop_new
 printf "SKEIN_LIMITS %s\n" "$limits_state"
 
-# A login the user made must beat the placeholder key the sandbox ships with.
+# No box is handed the sandbox's placeholder Anthropic key (SKEIN-1813).
 #
-# sbx puts `ANTHROPIC_API_KEY=proxy-managed` (and the OpenAI equivalent) in the environment of every
-# non-agent image, for the proxy to substitute a real key into. With no such secret configured the
-# placeholder is simply an invalid key — and the runtimes prefer an API key over a stored login, so
-# an agent in a box failed with "Invalid API key" while a perfectly good credential sat unused
-# beside it. Measured both ways in a real box: with the variable set, `claude -p` fails; with it
-# unset, the same box answers.
+# sbx puts `ANTHROPIC_API_KEY=proxy-managed` in the environment of every non-agent image, for its
+# credential proxy to swap a real key into, and `inherited_env` above lets the name through. With
+# no such key given to the proxy the placeholder is simply an invalid key, and the runtimes prefer
+# an API key over a stored login, so an agent failed with "Invalid API key" while a good login sat
+# unused beside it. Measured both ways in a real box: with the variable set, `claude -p` fails;
+# with it unset, the same box answers.
 #
-# Conditional on the credential existing, so a fleet that genuinely runs on API keys is untouched:
-# no login, no unset, and the proxy path works exactly as before.
+# This used to be asked only when the box had a login at this moment. The box's tmux server keeps
+# what this line decides for its whole life, so a login that landed later (the fleet's own copy
+# absent when the box started, then healed down or made with `skein login`) never reached an agent
+# already running, the skein-shell pane, a new window or a crossing; typing `claude` in any of them
+# got the placeholder (SKEIN-543). The owner chose on 2026-12-14 never to hand it out at all.
 #
-# **This is the session's answer, given once, and not the agent's** (SKEIN-543). The box's tmux
-# server keeps it for its whole life, so a login that lands after this line (the fleet's own copy
-# absent when the box started, then healed down or made with `skein login`) does not reach it.
-# Every agent session is therefore made through `runtime::guarded_agent_command`, which asks the
-# same question again as that session starts (SKEIN-1334), the way every model-call script does
-# (SKEIN-172). `tests/fleet_launch/environment.rs::an_agent_session_made_after_a_login_lands_drops_the_placeholder_key`
-# starts a box here with no login, places one, and holds the next agent session to it.
-[ -s "$claude_at/.credentials.json" ] && unset ANTHROPIC_API_KEY
+# Only the placeholder value is removed, never whatever the name holds: a key that is not the
+# proxy's fixed string is somebody's own and stays, login or no login. The accepted cost, in
+# `docs/operating.md`: a fleet that runs only on the proxy's real key, with no login, loses it in
+# its boxes. `tests/fleet_launch/environment.rs::no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives`
+# reads the key back from the pane, a new window, an agent session and a crossing.
+[ "${ANTHROPIC_API_KEY-}" = proxy-managed ] && unset ANTHROPIC_API_KEY
 
 # --- Every box's drop-boxes, the workshop box's too (SKEIN-1463) -------------------------------
 #

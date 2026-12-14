@@ -1078,7 +1078,7 @@ fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
     // The mapping is a person's act now, and the refusal above is the whole of what stops one being
     // made to a squatter: no line to run means nothing for anyone to paste. This used to also read
     // a fake `sbx`'s log for a `--publish`, but nothing here can run one — `cockpit_port_advice`
-    // returns before it reaches `publish_cockpit_port`, whose only spawn is a read-only `sbx ports`.
+    // returns before it reaches `publish_cockpit_port`, which spawns nothing (SKEIN-1811).
 
     drop(squatter);
 }

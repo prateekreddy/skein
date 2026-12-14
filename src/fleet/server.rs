@@ -3,53 +3,6 @@
 
 use super::*;
 
-/// Host ports sbx already forwards to `sandbox_port` in this sandbox, or `None` when the question
-/// could not be put at all.
-///
-/// Parsed from the table `sbx ports <sandbox>` prints — `HOST IP / HOST PORT / SANDBOX PORT /
-/// PROTOCOL`. Deduplicated: the same host port is listed once per address family (`127.0.0.1` and
-/// `::1`), and they are one mapping.
-///
-/// **`None` is not an empty list, and that distinction is the whole reason this returns an
-/// `Option`.** It used to answer `Vec::new()` when `sbx` could not be run — which in the fleet is
-/// always, since `sbx` is host-only — so "nothing forwards this port" and "I cannot see the host
-/// from here" were the same answer. A caller reading the first acts; a caller reading the second
-/// must not. That is §2.4's `unknown`, and [`publish_cockpit_port`] is where it becomes one.
-///
-/// **Everything except the spawn is [`forwards_in`]**, so the table can be read in a test without
-/// one (SKEIN-747). What is left here is the transport and the one decision that belongs to it:
-/// any failure to run `sbx` at all — not on this PATH, no process to be had, killed at the budget —
-/// is `None`, because none of them is a reading.
-fn existing_forwards(sandbox: &str, sandbox_port: u16) -> Option<Vec<u16>> {
-    let Ok((out, _, 0)) = run_capture_for("sbx", &["ports", sandbox], Duration::from_secs(20))
-    else {
-        return None;
-    };
-    Some(forwards_in(&out, sandbox_port))
-}
-
-/// The host ports in one `sbx ports` table that map to `sandbox_port`, deduplicated and sorted.
-///
-/// Split out of [`existing_forwards`] because parsing a table is not spawning a process, and the
-/// test that owned this had to spawn one to reach it (SKEIN-747). The dedup was the part that paid
-/// for the split immediately: `sbx` lists one mapping once per address family — `127.0.0.1` and
-/// `::1` — and no fake `sbx` in this file had ever printed the second row, so the line that folds
-/// them was never run by a test until this became callable with a table.
-fn forwards_in(table: &str, sandbox_port: u16) -> Vec<u16> {
-    let mut found: Vec<u16> = table
-        .lines()
-        .filter_map(|line| {
-            let mut cols = line.split_whitespace();
-            let host_port: u16 = cols.nth(1)?.parse().ok()?;
-            let mapped: u16 = cols.next()?.parse().ok()?;
-            (mapped == sandbox_port).then_some(host_port)
-        })
-        .collect();
-    found.sort_unstable();
-    found.dedup();
-    found
-}
-
 /// The pattern that matches the agent process and **only** the agent process.
 ///
 /// `pkill -f` matches against a process's whole command line, so the bare path matched far more than
@@ -684,48 +637,18 @@ fn door_refusal(sandbox: &str, port: u16) -> String {
 /// drives this operation. The owner's decision (SKEIN-1140, "keep Publish for repair") makes a
 /// publish a repair: `sbx create` publishes this port itself (`-p` in `create_argv`), and the
 /// warden looks at `sbx ports` before it asks. Skein has nothing that observes a missing mapping
-/// (this function is the only reader, and it cannot read in-fleet), so this operation is not
-/// driven: the repair is asked of the warden once per server start instead, by
+/// (`sbx ports` is the only reader, and it is on the host), so this operation is not driven: the repair is asked of the warden once per server start instead, by
 /// [`ask_warden_to_publish_cockpit_port_at_start`]. [`crate::operation::Operation::may_drive`] is
 /// false here, and the recipe is what skein prints.
 ///
-/// **The check is three-valued because the honest answer usually is.** In the fleet `sbx` cannot be
-/// run at all, so [`existing_forwards`] returns `None` and this is `unknown` — not "no mapping",
-/// which would be a lie that reads as an instruction to make one. On a host that can still ask, an
-/// existing mapping that answers is `satisfied` and one that does not is `unsatisfied`.
-///
-/// Judged by a TCP connect rather than an HTTP exchange, deliberately: the doorway holds the
-/// listening socket whether or not the server behind it is up yet, and the kernel completes the
-/// handshake from the backlog — so "connects" is exactly the property the door promises.
-///
-/// This is the reading and [`cockpit_port_operation`] is the judgement made on it; that split is
-/// what lets the judgement be tested without a process (SKEIN-747).
+/// **The check is always `unknown`, because from in here it is** (SKEIN-1811). Which host ports
+/// forward to this one is a fact about the host, and `sbx ports` is how it is learnt — a command
+/// that is not in the sandbox, so skein asking it answered `None` on every call. The three-valued
+/// judgement that read a listing (`satisfied` when a mapping answered, `unsatisfied` when none did)
+/// had no listing to read anywhere skein runs, and went with the spawn. Not "no mapping", which
+/// would be a lie that reads as an instruction to make one; the warden looks at `sbx ports` itself
+/// before it publishes anything ([`ask_warden_to_publish_cockpit_port_at_start`]).
 pub fn publish_cockpit_port(sandbox: &str) -> crate::operation::Operation {
-    let sandbox_port = server_sandbox_port();
-    cockpit_port_operation(sandbox, existing_forwards(sandbox, sandbox_port))
-}
-
-/// [`publish_cockpit_port`]'s judgement, with the reading handed to it (SKEIN-747).
-///
-/// **The mapping is what this decides, and asking `sbx` is how the mapping is learnt.** Those are
-/// two jobs and they used to be one function, so the test for the first had to run the second: it
-/// installed a fake `sbx` on the `PATH` and read the answer back out of a subprocess. A subprocess
-/// is a thing a loaded machine can refuse — `fork` can fail for want of a process, an `exec` of a
-/// script this process has just written can come back `ETXTBSY` while a sibling thread holds the
-/// write descriptor across its own fork, and a 20s budget is a budget — and every one of those
-/// arrives here as `None`, which is `unknown`. The test then read "I could not ask" as "sbx says
-/// the mapping is dead", which is the one distinction this whole path exists to keep.
-///
-/// Measured on this box while SKEIN-747 was open: 300 exec attempts on a freshly written script,
-/// with eight threads spawning alongside, gave 28 `ETXTBSY` failures and no other kind.
-///
-/// So the reading is a parameter. `unknown` is now reachable in a test by passing `None` rather
-/// than by arranging for a spawn to fail, and a dead mapping is `Some(vec![port])` rather than a
-/// process that has to survive the run.
-fn cockpit_port_operation(
-    sandbox: &str,
-    forwards: Option<Vec<u16>>,
-) -> crate::operation::Operation {
     use crate::operation::{Check, Class, Operation};
     let sandbox_port = server_sandbox_port();
     let act = crate::warden_client::Act::Publish {
@@ -734,27 +657,10 @@ fn cockpit_port_operation(
         sandbox_port,
     };
     let recipe = vec![act.command()];
-    let check = match forwards {
-        // The question could not be put. `sbx` is host-only and this runs in the fleet.
-        None => Check::Unknown(format!(
-            "cannot ask this machine which ports {sandbox} forwards — `sbx` runs on the host and \
-             skein runs inside the fleet, so the mapping is only visible from out there"
-        )),
-        Some(forwards) => match forwards.iter().find(|p| cockpit_settled(**p)) {
-            Some(port) => Check::Satisfied(format!("127.0.0.1:{port} reaches the cockpit")),
-            None if forwards.is_empty() => {
-                Check::Unsatisfied(format!("nothing forwards to :{sandbox_port}"))
-            }
-            None => Check::Unsatisfied(format!(
-                "{} forwards to :{sandbox_port}, and nothing answers through any of them",
-                forwards
-                    .iter()
-                    .map(|p| p.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
-        },
-    };
+    let check = Check::Unknown(format!(
+        "cannot ask this machine which ports {sandbox} forwards — `sbx` runs on the host and \
+         skein runs inside the fleet, so the mapping is only visible from out there"
+    ));
     Operation {
         // Derived from the recipe, not minted, so a person who runs it twice is running one
         // operation twice rather than two — the property `warden_client::operation_id` implements
@@ -777,24 +683,6 @@ fn cockpit_port_operation(
     }
 }
 
-/// Does anything accept on the host side of `port`? Retried briefly, because a publish returns
-/// before its forwarder necessarily does — a single immediate check gets an instant refusal, reads
-/// it as "broken", and abandons a mapping that would have worked a second later. That mapping is
-/// only recoverable by a person, which is what makes the wait worth more than the latency.
-fn cockpit_settled(port: u16) -> bool {
-    let attempts = if cfg!(test) { 1 } else { 6 };
-    for attempt in 0..attempts {
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        if std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok() {
-            return true;
-        }
-        if attempt + 1 < attempts {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    }
-    false
-}
-
 /// Whether this process has asked the warden to publish the cockpit's port yet.
 static ASKED_AT_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -808,7 +696,7 @@ const ASK_QUIETLY_FOR: Duration = Duration::from_secs(5);
 ///
 /// The owner's trigger (2026-09-24). `sbx create` publishes this port itself (`-p` in
 /// `create_argv`), so a publish is a repair, and skein cannot see a missing mapping from in-fleet
-/// ([`existing_forwards`] is `None` here). A server start is the moment that repair is asked for:
+/// ([`publish_cockpit_port`]'s check is `unknown` here). A server start is the moment that repair is asked for:
 /// the warden looks at `sbx ports` first, so the usual answer is `already` and nobody is asked.
 ///
 /// **Spawned, and never waited on.** The warden's approval blocks on its terminal until a person
@@ -1224,272 +1112,58 @@ mod tests {
     /// `publish` doer since SKEIN-1130, but it is asked only with the person typing the operation
     /// id at its terminal, and never by `sbx` here.
     ///
-    /// **Three properties survived the deletion and all three are here.**
-    ///
-    /// *A mapping only counts when something answers through it.* sbx's own bug in miniature: a
-    /// mapping survives `sbx rm` and is still *reported* by `sbx ports` while every connection
-    /// through it is refused (docker/sbx-releases#297), which skein reaches routinely because a
-    /// resize recreates the sandbox. A check that believed the listing would report `satisfied` on
-    /// a fleet nobody can reach. So a listed mapping that is dead and one real listener decide the
-    /// answer between them.
-    ///
-    /// *Skein withdraws nothing, and now publishes nothing either.* The assertion is on the whole
-    /// `sbx` transcript rather than on the return value, because a return value cannot tell a
-    /// refusal apart from a refusal that ran the command first.
+    /// **The check is `unknown`, and nothing else** (SKEIN-1811). It used to read `sbx ports` from
+    /// here and judge the listing three ways, and in the fleet that read failed on every call — `sbx`
+    /// is on the host — so `unknown` was the only answer a person ever got. The read and the two
+    /// judgements that needed a listing are gone, and with them the fake `sbx` this test put on the
+    /// `PATH` to watch a spawn that no longer exists.
     ///
     /// *The wire format is sbx's spelling and not a guess* — `HOST:SANDBOX/PROTOCOL`. It used to be
     /// `publish_forward`'s; it is the recipe's now, and a person pastes it, so a typo is worth more
     /// than it was.
     ///
-    /// **The listing is passed in, and that is SKEIN-747.** Every reading below used to come back
-    /// through a fake `sbx` on the `PATH`, so this test's subject — what skein concludes from a
-    /// mapping — rested on a subprocess starting. On a loaded machine one did not: the test failed
-    /// in a full `cargo test --all` with `Unknown("cannot ask this machine which ports skein-fleet
-    /// forwards…")` against the message *"a dead mapping sbx listed was believed"*, which is not a
-    /// dead mapping at all. It is the answer for a question that was never put, and reading it as a
-    /// mapping is the exact confusion [`crate::operation::Check`] has three states to prevent.
-    /// [`cockpit_port_operation`] takes the reading, so `None` is now written rather than staged,
-    /// and the four answers below cost no process at all.
-    ///
-    /// **And the dead port is held rather than released, which is SKEIN-737.** SKEIN-747 fixed the
-    /// `Unknown` half of this test and left the other defect in the same fixture: `dead` was a
-    /// number obtained by binding a listener and dropping it, so between the drop and the
-    /// assertion the kernel was free to give it to anything, and a neighbour that took it turned
-    /// the first judgement below into a statement about what else was running on the machine.
-    /// SKEIN-709 and SKEIN-755 are the same defect filed twice more. It is obtained and blocked
-    /// now — see the fixture — and the port cannot be re-bound, which is asserted where it is made.
-    ///
-    /// **What makes this fail**: giving the operation a doer; believing a listing without
-    /// connecting through it (the first assertion, and the one the flake was disguised as); or
-    /// answering `Some(vec![])` for a question that could not be put, which turns "I cannot see the
-    /// host from here" into "nothing forwards this port" — an `unsatisfied` that reads as an
-    /// instruction to go ahead.
+    /// **What makes this fail**: giving the operation a doer (`may_drive` turns true only with one
+    /// and an `unsatisfied` check, so the check is asserted too); answering anything but `unknown`,
+    /// which reads as a fact about the host that nothing here can know; a recipe in any spelling
+    /// but sbx's; or a rendering that leaves out the line or whose it is to run.
     #[test]
     fn the_cockpits_port_is_a_recipe_a_person_runs_and_never_a_command_skein_runs() {
         use crate::operation::Check;
-        use std::os::unix::fs::PermissionsExt;
+        // `server_sandbox_port` reads `$SKEIN_SERVER_PORT`, which other tests set.
         let _g = env_lock();
-        let home = tempdir();
-        std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
-
-        // The one port that answers. `cockpit_settled` asks for a TCP connect and nothing more —
-        // the doorway holds the socket before the server behind it is up — so a bare listener is
-        // the whole fixture.
-        let live = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let working = live.local_addr().unwrap().port();
-        // A port nothing answers on, **and that nothing can start answering on** (SKEIN-737).
-        //
-        // The phantom mapping post-resize is a number sbx still lists with nothing behind it, and
-        // this used to be built by binding a listener, reading its number and dropping it. The
-        // number went straight back into the ephemeral range and nothing held it, so any neighbour
-        // — including another test in this binary, several of which bind ephemeral ports — could be
-        // handed it between the drop and the assertion. Then `cockpit_settled` connects, the check
-        // comes back `Satisfied`, and the failure blames `publish_cockpit_port` for believing a
-        // dead mapping. Seen in the wild twice (SKEIN-709 at ff1b7ab5, SKEIN-737) and reproduced on
-        // demand: a second thread binding and dropping ephemeral listeners took the port back and
-        // this test failed with *"a dead mapping sbx listed was believed:
-        // Satisfied(\"127.0.0.1:36293 reaches the cockpit\")"*.
-        //
-        // So the port is obtained and then BLOCKED rather than obtained and released: `dead` is the
-        // local end of a connection this test holds open for its whole length. Nothing listens
-        // there, so a connect to it is refused by the kernel with no listener to hand it to; and
-        // the port cannot be re-bound, because a socket with no `SO_REUSEADDR` is bound to it — the
-        // assertion below is that property, and it is what the old shape could not satisfy.
-        let borrower = std::net::TcpStream::connect(("127.0.0.1", working)).unwrap();
-        let _accepted = live.accept().unwrap();
-        let dead = borrower.local_addr().unwrap().port();
+        let op = publish_cockpit_port("skein-fleet");
         assert!(
-            std::net::TcpListener::bind(("127.0.0.1", dead)).is_err(),
-            "the port this test calls dead can be listened on, so a neighbour can make it answer \
-             and the first judgement below becomes a coin toss about what else is running"
-        );
-
-        // Kept (SKEIN-575): `existing_forwards` still spawns `sbx ports` from skein itself, not
-        // through the warden, so this watches a real spawn and not a deleted hop.
-        // A working `sbx` first on the PATH that records every call it is given. Nothing below
-        // asks it anything — the readings are handed in — so the transcript is how "skein ran the
-        // command instead of printing it" is caught: an empty log with a runnable `sbx` beside it
-        // is a positive statement that no process was started, not the absence of one.
-        let bin = home.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let log = home.join("ports.log");
-        std::fs::write(&log, "").unwrap();
-        let fake = bin.join("sbx");
-        std::fs::write(
-            &fake,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\nexit 0\n",
-                log = log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var("PATH", format!("{}:{path}", bin.display()));
-
-        // 1. A mapping sbx lists that nothing answers through: unsatisfied, and NOT acted on.
-        let op = cockpit_port_operation("skein-fleet", Some(vec![dead]));
-        assert!(
-            matches!(op.check, Check::Unsatisfied(_)),
-            "a dead mapping sbx listed was believed: {:?}",
+            matches!(&op.check, Check::Unknown(d) if d.contains("only visible from out there")),
+            "the check claims to know which host ports forward here, and nothing in the fleet can \
+             see that: {:?}",
             op.check
         );
         assert!(
-            op.check.detail().contains(&dead.to_string()),
-            "the check did not say which mapping it found: {:?}",
-            op.check
-        );
-        // Nothing may drive it, whatever the check said. This is the clause that keeps the line
-        // above true for a caller that has not read §9.4. The warden's `publish` doer asks the
-        // person at its own terminal, which is a different thing from being driven from here.
-        assert!(
-            !op.may_drive(),
+            op.doer.is_none() && !op.may_drive(),
             "an operation nothing drives was cleared to run, and the only way to obey is to run `sbx`"
         );
-        // sbx's spelling, `HOST:SANDBOX/PROTOCOL`. A typo here is a line a person pastes and that
-        // publishes nothing, with `sbx ports` reporting success.
         // Every argument quoted, which is `warden_client::by_hand`'s rule and not an accident: a
         // line a person pastes has to be right for the argument that needs quoting, and quoting
         // uniformly is how that stays true when somebody adds one.
+        let line = format!(
+            "sbx 'ports' 'skein-fleet' '--publish' '{p}:{p}/tcp'",
+            p = server_sandbox_port()
+        );
         assert_eq!(
             op.recipe,
-            vec![format!(
-                "sbx 'ports' 'skein-fleet' '--publish' '{p}:{p}/tcp'",
-                p = server_sandbox_port()
-            )],
+            vec![line.clone()],
             "the recipe is not the command sbx takes"
         );
-
-        // 2. A mapping that IS working: satisfied.
-        let happy = cockpit_port_operation("skein-fleet", Some(vec![working]));
+        // The recipe is the whole of what skein offers here, so a rendering that hid it would leave
+        // a person with nothing.
+        let said = op.render();
         assert!(
-            matches!(happy.check, Check::Satisfied(_)),
-            "a working mapping was not recognised: {:?}",
-            happy.check
-        );
-
-        // 2b. A listing with nothing in it IS an answer — sbx was asked and said there is no
-        // mapping — so it is `unsatisfied` and says which port has none. This is the arm that must
-        // not be reachable any other way; case 3 is the one that must never land here.
-        let bare = cockpit_port_operation("skein-fleet", Some(vec![]));
-        assert!(
-            matches!(&bare.check, Check::Unsatisfied(d) if d.contains("nothing forwards")),
-            "an empty listing was not read as a mapping that is absent: {:?}",
-            bare.check
-        );
-
-        // 3. No listing at all — which in the fleet is every time, because `sbx` is host-only. The
-        // question was not put, so the answer is `unknown` and not "nothing forwards it": the
-        // second reads as go-ahead.
-        let blind = cockpit_port_operation("skein-fleet", None);
-        assert!(
-            matches!(blind.check, Check::Unknown(_)),
-            "a question that could not be put was answered anyway: {:?}",
-            blind.check
-        );
-        assert_ne!(
-            blind.check.word(),
-            bare.check.word(),
-            "'sbx says there is no mapping' and 'sbx was never asked' came back as the same state, \
-             which is the reading that made this test fail on a busy machine: {:?} vs {:?}",
-            bare.check,
-            blind.check
-        );
-        assert!(!blind.may_drive());
-        // And the recipe is printable with the check unknown — that is the whole of what skein
-        // offers here, so a rendering that hid it would leave a person with nothing.
-        let said = blind.render();
-        assert!(
-            said.contains(&format!(
-                "sbx 'ports' 'skein-fleet' '--publish' '{p}:{p}/tcp'",
-                p = server_sandbox_port()
-            )),
+            said.contains(&line),
             "the recipe was not in what a person reads:\n{said}"
         );
         assert!(
             said.contains("yours to run"),
             "nothing told the person it was theirs to run:\n{said}"
-        );
-
-        // Four judgements, and a runnable `sbx` sitting first on the PATH throughout. Not one of
-        // them may have started it.
-        let calls = std::fs::read_to_string(&log).unwrap_or_default();
-        assert!(
-            calls.trim().is_empty(),
-            "judging a mapping ran `sbx`, so the check is a command again and the transcript \
-             below is what a person's machine would have been made to do:\n{calls}"
-        );
-
-        // The one thing about the *reading* that must not drift, and it is the half this test used
-        // to stage a subprocess to reach: a question that could not be put is `None`, never
-        // `Some(vec![])`. `sbx` is not on the PATH this process started with — which is what made
-        // the old case 3 work — so restoring that PATH makes the spawn fail for certain, whatever
-        // the machine is doing. Failing to start and being killed at the budget are the same answer
-        // here, so no arm of it depends on timing.
-        std::env::set_var("PATH", &path);
-        assert_eq!(
-            existing_forwards("skein-fleet", server_sandbox_port()),
-            None,
-            "`sbx` could not be run at all and the reading still came back as a listing, so \"I \
-             cannot see the host from here\" now reads as \"nothing forwards this port\""
-        );
-        std::env::set_var("PATH", format!("{}:{path}", bin.display()));
-
-        // And the caller that does ask — `publish_cockpit_port`, the whole path — asks and never
-        // publishes. The assertion is negative on purpose: a machine that could not start `sbx` at
-        // all leaves this log empty and proves nothing here, which is precisely why none of the
-        // judgements above depends on it any more.
-        let whole = publish_cockpit_port("skein-fleet");
-        assert!(
-            !whole.may_drive(),
-            "the whole path cleared an operation nothing can perform"
-        );
-        let calls = std::fs::read_to_string(&log).unwrap_or_default();
-        assert!(
-            !calls.contains("--publish") && !calls.contains("--unpublish"),
-            "skein ran the command instead of printing it, which is the fallback \
-             `docs/delivery.md` rules out:\n{calls}"
-        );
-
-        drop(live);
-        std::env::set_var("PATH", path);
-        std::env::remove_var("SKEIN_HOME");
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-    }
-
-    /// One mapping listed once per address family is one mapping (SKEIN-747).
-    ///
-    /// [`forwards_in`] folds the `127.0.0.1` and `::1` rows `sbx ports` prints for a single
-    /// forward, and until this test that line had never run under one: every fake `sbx` in this
-    /// file prints one row, so a `dedup` that did nothing looked exactly like a `dedup` that
-    /// worked. Reading a doubled mapping as two is not cosmetic — `publish_cockpit_port` names
-    /// every port it found in an `unsatisfied`, and a person is being told what to go and look at.
-    ///
-    /// The table is the shape this file's own fake `sbx` prints, header included, because the
-    /// header is a line the parser has to reject: its second column is `IP`, which is not a port.
-    ///
-    /// **What makes this fail**: dropping the `dedup`, or matching on the host port instead of the
-    /// sandbox port — the second returns `9999` for a question about `:7878`.
-    #[test]
-    fn one_forward_listed_for_two_address_families_is_one_forward() {
-        let table = "HOST IP\tHOST PORT\tSANDBOX PORT\tPROTOCOL\n\
-                     127.0.0.1\t7878\t7878\ttcp\n\
-                     ::1\t7878\t7878\ttcp\n\
-                     127.0.0.1\t9999\t22\ttcp\n";
-        assert_eq!(
-            forwards_in(table, 7878),
-            vec![7878],
-            "one forward listed for two address families was counted twice"
-        );
-        assert_eq!(
-            forwards_in(table, 22),
-            vec![9999],
-            "the mapping is read by its sandbox port, and the host port is what it answers"
-        );
-        assert!(
-            forwards_in(table, 5432).is_empty(),
-            "a port nothing forwards was said to be forwarded"
         );
     }
 

@@ -411,8 +411,8 @@ pub(super) fn with_launch_env(script: &str, key: &str, value: &str) -> String {
 /// SKEIN-1643).
 ///
 /// The launcher removes `GH_TOKEN` for every box, whether or not an own-repo token is placed
-/// (git and `gh` read that file on every call instead), and drops
-/// `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` for a box with a login of its own. A crossing is
+/// (git and `gh` read that file on every call instead), and drops the sandbox's placeholder
+/// `ANTHROPIC_API_KEY` from every box (SKEIN-1813). A crossing is
 /// spawned by skein-server, whose environment has the fleet's token; this is that crossing, for
 /// real, into three real boxes started from this process's environment:
 ///
@@ -428,7 +428,7 @@ pub(super) fn with_launch_env(script: &str, key: &str, value: &str) -> String {
 ///     `$GH_TOKEN`). It is the baseline the crossing's `gh` is held to.
 ///   * the crossing's `gh` for `scoped` and `bare`: deleting `as_the_session_holds` from
 ///     `Place::enter`, which carries skein-server's `skein-test-fleet-token` in.
-///   * the API keys against the session, and `scoped`'s `anthropic` being `none`: `GH_TOKEN`
+///   * the API keys against the session, and `anthropic` being `none` in every box: `GH_TOKEN`
 ///     alone taken from the session, the API keys left as skein-server's.
 ///   * `openai` kept: the API keys unset unconditionally rather than as the session holds them.
 ///   * the session's `gh` for `unserved`: the `fleet` scope coming back for a fleet that can issue
@@ -451,7 +451,8 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         .set("GH_TOKEN", "skein-test-fleet-token")
-        .set("ANTHROPIC_API_KEY", "skein-test-proxy-key")
+        // The sandbox's own placeholder, the one value the launcher removes from every box.
+        .set("ANTHROPIC_API_KEY", "proxy-managed")
         .set("OPENAI_API_KEY", "skein-test-proxy-key");
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
@@ -590,9 +591,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             "a crossing into the {case} box carries a GH_TOKEN other than the one its session \
              holds: skein-test-fleet-token into a box is SKEIN-1095: {crossed:?}"
         );
-        // The API keys follow the session, whatever it was given. Which boxes have a login is
-        // not this test's to pin: the launcher seeds a login from one box's home into another's,
-        // so the `scoped` box's login can reach the two started after it.
+        // The API keys follow the session, whatever it was given.
         for (key, name) in [
             ("anthropic", "ANTHROPIC_API_KEY"),
             ("openai", "OPENAI_API_KEY"),
@@ -605,15 +604,14 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             );
         }
         // And one of each, pinned, so the comparison above cannot pass with both sides the same
-        // for the wrong reason: dropped where the box has a login, kept where no box has one.
-        if *case == "scoped" {
-            assert_eq!(
-                field(crossed, "anthropic"),
-                "none",
-                "the scoped box has a Claude login, and a crossing into it still carries the \
-                 placeholder ANTHROPIC_API_KEY its session was not given: {crossed:?}"
-            );
-        }
+        // for the wrong reason: the placeholder dropped from every box, login or none, and a key
+        // that is not the placeholder kept.
+        assert_eq!(
+            field(crossed, "anthropic"),
+            "none",
+            "a crossing into the {case} box carries the sandbox's placeholder ANTHROPIC_API_KEY, \
+             which no box is given (SKEIN-1813): {crossed:?}"
+        );
         assert_eq!(
             field(crossed, "openai"),
             "skein-test-proxy-key",
@@ -2411,34 +2409,36 @@ fn redacted(report: &str) -> String {
         .join(" | ")
 }
 
-/// **An agent session made after a login lands runs on the login, in a box whose session started
-/// with none and so kept the sandbox's placeholder key** (SKEIN-543, SKEIN-1334).
+/// **No box holds the sandbox's placeholder Anthropic key, and a key that is not the placeholder
+/// survives, login or no login** (SKEIN-1813, after SKEIN-543 and SKEIN-1334).
 ///
-/// The launcher decides once, at box start, whether the session keeps `ANTHROPIC_API_KEY`: it
-/// keeps it when the box has no login, which is how a fleet that runs on the proxy's key works.
-/// The box's tmux server holds that answer for its whole life, so a login that lands a moment
-/// later (the fleet's own copy absent when the box started, then healed down or made with `skein
-/// login`) would leave every agent session made in it on the placeholder, failing with "Invalid
-/// API key". What stops that is the question asked again where the agent is started:
-/// `runtime::guarded_agent_command`, the command every agent session is made with.
+/// sbx hands every box `ANTHROPIC_API_KEY=proxy-managed`. The launcher used to drop it only from a
+/// box that had a login when it started, and the box's tmux server kept that answer for its whole
+/// life: a login that landed later left the skein-shell pane, every new window, every crossing and
+/// any agent already running on the placeholder, failing with "Invalid API key". The owner chose
+/// never to hand it out. So the launcher removes that one value from every box, and nothing else.
 ///
-/// Driven for real: the real launcher starts a box from an environment holding a stand-in key and
-/// no login anywhere (`sandbox_home_with_agent` makes the fleet's `.claude` with no credential in
-/// it), and each later session is made the way `sandbox::agent_session_shell` makes it, through a
-/// crossing, as `tmux new-session -d -s <name> <the guarded command, single-quoted>`. Each reports
-/// the key it holds into the box's `/tmp`.
+/// Driven for real: the real launcher starts two boxes from an environment holding a key.
+///   * `placeholder`: the sandbox's own `proxy-managed`, and no login anywhere
+///     (`sandbox_home_with_agent` makes the fleet's `.claude` with no credential in it).
+///   * `own`: a key that is not the placeholder, and a Claude login in the box's private home, the
+///     case the old rule dropped the key for.
+///
+/// In each, the key is read back from every way a process comes to be in a box: the skein-shell
+/// pane the launcher starts, a window opened in it afterwards, an agent session made the way
+/// `sandbox::agent_session_shell` makes one (`tmux new-session` round the guarded command,
+/// single-quoted), and a crossing (`Place::exec`). Each writes into the box's `/tmp`.
 ///
 /// What would make each assertion fail:
-///   * `session`: the launcher dropping the key with no login, or the fixture handing it one. It
-///     is the baseline: the start-time decision kept the key, so `after` has something to lose.
-///   * `before`: a guard that unsets without asking, which takes the proxy's key from a fleet that
-///     runs on it.
-///   * `plain`: a launcher that re-decided for the whole server, which would make `after` pass
-///     whatever the guard did. It shows the server still holds the start-time answer.
-///   * `after`: `LOGIN_BEATS_PLACEHOLDER` dropped from `guarded_agent_command`, which leaves the
-///     start-time check as the only one. Planted and watched fail before this was committed.
+///   * `placeholder`, every reader: the launcher's unset deleted, or put back behind the login
+///     test, which this box has not got. The crossing alone: `Place::enter` carrying skein-server's
+///     value rather than the session's.
+///   * `own`, every reader: the launcher unsetting whatever the name holds, or unsetting it when
+///     the box has a login, which is the rule this replaced.
+///   * `own`, the agent session alone: `runtime::guarded_agent_command` dropping the key when a
+///     login exists, as it did until SKEIN-1813.
 #[test]
-fn an_agent_session_made_after_a_login_lands_drops_the_placeholder_key() {
+fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
     let _env = env_lock();
     let _real = skein::place::seam::real_crossings();
     if !bwrap_works() || !have("tmux") {
@@ -2446,14 +2446,12 @@ fn an_agent_session_made_after_a_login_lands_drops_the_placeholder_key() {
             "this machine cannot make a bwrap namespace, or lacks tmux, so it cannot host a box",
         );
     }
-    let name = "latelogin-main";
-    let root = scratch_named("latelogin");
+    let root = scratch_named("nokey");
     let sandbox_home = sandbox_home_with_agent(&root);
     let mut pins = env_pins();
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .set("ANTHROPIC_API_KEY", "skein-test-proxy-key");
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..Config::default()
@@ -2462,7 +2460,7 @@ fn an_agent_session_made_after_a_login_lands_drops_the_placeholder_key() {
     install_launcher(FLEET).expect("install box-session.sh");
     assert!(
         !sandbox_home.join(".claude/.credentials.json").exists(),
-        "the fixture's fleet holds a login, so this box would start with one"
+        "the fixture's fleet holds a login, so the placeholder box would start with one"
     );
 
     // Written to a temporary name and moved, so the poll below never reads half a report.
@@ -2472,142 +2470,149 @@ fn an_agent_session_made_after_a_login_lands_drops_the_placeholder_key() {
              mv /tmp/{file}.tmp /tmp/{file}"
         )
     };
-    let script = session_script(
-        name,
-        "skein-shell",
-        &format!("{}; exec sleep 300", report("session")),
-    );
-    let launched = own_sandbox(FLEET)
-        .exec(&script, Duration::from_secs(60))
-        .unwrap_or_else(|e| panic!("start the box: {e}"));
-    let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
-    let ns_start = sh(&format!(
-        "sed -n 's/.*) //p' /proc/{anchor}/stat | cut -d' ' -f20"
-    ))
-    .parse::<u64>()
-    .expect("the anchor's start time");
-    record_place(
-        name,
-        &PlaceRecord {
-            sandbox: FLEET.into(),
-            ns_pid: anchor,
-            home: sandbox_home.display().to_string(),
-            tree: "/".into(),
-            sock: box_sock(name),
-            generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
-                .expect("a boot id")
-                .trim()
-                .to_string(),
-            ns_start,
-            ..Default::default()
-        },
-    )
-    .expect("place the box");
-
-    let box_tmp = PathBuf::from(format!("{}/tmp", box_root(name)));
-    let wait_for = |file: &str| {
-        let path = box_tmp.join(file);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !path.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
+    let mut seen = Vec::new();
+    for (case, name, key) in [
+        ("placeholder", "nokey-main", "proxy-managed"),
+        ("own", "ownkey-main", "skein-test-own-key"),
+    ] {
+        pins.set("ANTHROPIC_API_KEY", key);
+        if case == "own" {
+            let claude = PathBuf::from(box_root(name)).join("home/.claude");
+            fs::create_dir_all(&claude).unwrap();
+            fs::write(
+                claude.join(".credentials.json"),
+                r#"{"claudeAiOauth":{"accessToken":"skein-test-access","refreshToken":"skein-test-refresh"}}"#,
+            )
+            .unwrap();
         }
-        fs::read_to_string(&path).unwrap_or_default()
-    };
-    let place = place_of(name).expect("placed");
-    let tmux = place.tmux();
-    // A session made the way `agent_session_shell` makes one: the guarded command, single-quoted.
-    let agent_session = |session: &str, file: &str| {
-        let command = skein::runtime::guarded_agent_command(
-            "claude",
-            &format!("{}; exec sleep 300", report(file)),
+        let script = session_script(
+            name,
+            "skein-shell",
+            &format!("{}; exec sleep 300", report("pane")),
         );
-        place.exec(
+        let launched = own_sandbox(FLEET)
+            .exec(&script, Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("start the {case} box: {e}"));
+        let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
+        let ns_start = sh(&format!(
+            "sed -n 's/.*) //p' /proc/{anchor}/stat | cut -d' ' -f20"
+        ))
+        .parse::<u64>()
+        .expect("the anchor's start time");
+        record_place(
+            name,
+            &PlaceRecord {
+                sandbox: FLEET.into(),
+                ns_pid: anchor,
+                home: sandbox_home.display().to_string(),
+                tree: "/".into(),
+                sock: box_sock(name),
+                generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                    .expect("a boot id")
+                    .trim()
+                    .to_string(),
+                ns_start,
+                ..Default::default()
+            },
+        )
+        .expect("place the box");
+
+        let box_tmp = PathBuf::from(format!("{}/tmp", box_root(name)));
+        let wait_for = |file: &str| {
+            let path = box_tmp.join(file);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !path.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            fs::read_to_string(&path).unwrap_or_default()
+        };
+        let place = place_of(name).expect("placed");
+        let tmux = place.tmux();
+        let pane = wait_for("pane");
+        let windowed = place.exec(
             &format!(
-                "{tmux} new-session -d -s {session} {}",
-                skein::util::sh_quote(&command)
+                "{tmux} new-window -d -t skein-shell {}",
+                skein::util::sh_quote(&format!("{}; exec sleep 300", report("window")))
             ),
             Duration::from_secs(30),
-        )
-    };
+        );
+        let window = wait_for("window");
+        let agent_command = skein::runtime::guarded_agent_command(
+            "claude",
+            &format!("{}; exec sleep 300", report("agent")),
+        );
+        let made = place.exec(
+            &format!(
+                "{tmux} new-session -d -s skein-agent {}",
+                skein::util::sh_quote(&agent_command)
+            ),
+            Duration::from_secs(30),
+        );
+        let agent = wait_for("agent");
+        let crossed = place.exec(
+            "printf 'anthropic %s\\n' \"${ANTHROPIC_API_KEY-none}\"",
+            Duration::from_secs(30),
+        );
 
-    let session = wait_for("session");
-    let made_before = agent_session("skein-agent", "before");
-    let before = wait_for("before");
-    // The login lands under the running box, where the launcher's merge puts it: its private home.
-    let claude = PathBuf::from(box_root(name)).join("home/.claude");
-    fs::create_dir_all(&claude).unwrap();
-    fs::write(
-        claude.join(".credentials.json"),
-        r#"{"claudeAiOauth":{"accessToken":"skein-test-access","refreshToken":"skein-test-refresh"}}"#,
-    )
-    .unwrap();
-    let made_plain = place.exec(
-        &format!(
-            "{tmux} new-session -d -s skein-plain {}",
-            skein::util::sh_quote(&format!("{}; exec sleep 300", report("plain")))
-        ),
-        Duration::from_secs(30),
-    );
-    let plain = wait_for("plain");
-    let made_after = agent_session("skein-agent-after", "after");
-    let after = wait_for("after");
-
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
-    forget_place(name);
-    let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    anchor_gone(anchor);
-    if limits.starts_with("capped ") {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "rmdir",
-                &format!("/sys/fs/cgroup/skein/{name}/box"),
-                &format!("/sys/fs/cgroup/skein/{name}"),
-            ])
+        let limits =
+            fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+        forget_place(name);
+        let _ = Command::new("tmux")
+            .args(["-S", &box_sock(name), "kill-server"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
+        anchor_gone(anchor);
+        if limits.starts_with("capped ") {
+            let _ = Command::new("sudo")
+                .args([
+                    "-n",
+                    "rmdir",
+                    &format!("/sys/fs/cgroup/skein/{name}/box"),
+                    &format!("/sys/fs/cgroup/skein/{name}"),
+                ])
+                .status();
+        }
+        windowed.unwrap_or_else(|e| panic!("the {case} box's window was not opened: {e}"));
+        made.unwrap_or_else(|e| panic!("the {case} box's agent session was not made: {e}"));
+        let crossed =
+            crossed.unwrap_or_else(|e| panic!("the crossing into the {case} box did not run: {e}"));
+        seen.push((
+            case,
+            key,
+            [
+                ("the skein-shell pane", pane),
+                ("a new window", window),
+                ("an agent session", agent),
+                ("a crossing", crossed),
+            ],
+        ));
     }
 
-    for (what, made) in [
-        ("the first agent session", made_before),
-        ("the unguarded session", made_plain),
-        ("the agent session after the login", made_after),
-    ] {
-        made.unwrap_or_else(|e| panic!("{what} was not made: {e}"));
-    }
     let field = |text: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix("anthropic "))
             .unwrap_or("")
             .to_string()
     };
-    assert_eq!(
-        field(&session),
-        "skein-test-proxy-key",
-        "the box started with no login and its session does not hold the proxy's key, so nothing \
-         below has a baseline: {session:?}"
-    );
-    assert_eq!(
-        field(&before),
-        "skein-test-proxy-key",
-        "an agent session made with no login lost the proxy's key, which a fleet that runs on API \
-         keys needs: {before:?}"
-    );
-    assert_eq!(
-        field(&plain),
-        "skein-test-proxy-key",
-        "a session made without the guard after the login landed dropped the key, so the box's \
-         server re-decided on its own and the last assertion cannot tell the guard did it: \
-         {plain:?}"
-    );
-    assert_eq!(
-        field(&after),
-        "none",
-        "an agent session made after the login landed still holds the placeholder key the box's \
-         session was started with, so the agent would fail with \"Invalid API key\" beside a \
-         good login (SKEIN-543): {after:?}"
-    );
+    for (case, key, readers) in &seen {
+        for (reader, text) in readers {
+            if *case == "placeholder" {
+                assert_eq!(
+                    field(text),
+                    "none",
+                    "{reader} in a box with no login holds the sandbox's placeholder key, so an \
+                     agent started there fails with \"Invalid API key\" (SKEIN-1813): {text:?}"
+                );
+            } else {
+                assert_eq!(
+                    field(text),
+                    *key,
+                    "{reader} in a box with a login lost a key that is not the placeholder: the \
+                     launcher must remove the placeholder value and never a key of somebody's \
+                     own (SKEIN-1813): {text:?}"
+                );
+            }
+        }
+    }
 }

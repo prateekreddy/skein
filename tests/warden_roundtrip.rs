@@ -3,7 +3,8 @@
 //! Both callers exercised, which was the argument for building the warden before anything moved.
 //! Nothing here is stubbed except `sbx` itself: the warden is the real binary, built and started;
 //! the approval is a real one typed at a real terminal; and skein reaches it through
-//! `warden_client`, the same path `ensure_fleet` and `resize_fleet` now take.
+//! `warden_client`, the same path `ensure_fleet` takes and `resize_fleet` took until SKEIN-1811
+//! deleted it.
 //!
 //! **Under a pty, and that is the point rather than a detail.** The warden's approval surface is
 //! `/dev/tty` — it opens it, or it decides nobody is there and refuses everything (§8.1). A test
