@@ -86,7 +86,8 @@ box_self="false"
 . "$skein_probe/box-self.sh" 2>/dev/null && box_self="true"
 
 # The box identity, which is the sandbox's own only in the one-box-per-sandbox shape. In a shared
-# sandbox every box would otherwise report the same SANDBOX_VM_ID, so they would read each other's
+# sandbox every box would otherwise report the sandbox's SANDBOX_VM_ID (the launcher now gives a box
+# its own, SKEIN-329, but not a process it did not start), so they would read each other's
 # launch spec and overwrite each other's boot report — one box's diagnosis for all of them. So a box
 # in a shared sandbox that cannot say which box it is has no name here: it reads no launch spec and
 # writes no boot report, rather than the sandbox's.

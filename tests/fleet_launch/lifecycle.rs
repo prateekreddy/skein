@@ -532,9 +532,9 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         "a box's shared workspace must resolve to its own repo's store, beside it and not under \
          it (SKEIN-1324)"
     );
-    // The boot report is per BOX, not per sandbox. Every box here reports the same SANDBOX_VM_ID,
-    // so without an explicit identity they would overwrite each other — one box's diagnosis
-    // standing in for all of them, which is worse than none.
+    // The boot report is per BOX, not per sandbox. Every box here once reported the sandbox's
+    // SANDBOX_VM_ID, so without an explicit identity they would overwrite each other — one box's
+    // diagnosis standing in for all of them, which is worse than none.
     let boot = store.join(format!("skein/boot/{BOX}.json"));
     let report = fs::read_to_string(&boot).expect("boot report at the box's own name");
     assert!(

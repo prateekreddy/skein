@@ -886,8 +886,8 @@ inherited_env=(
   # GitHub block further down (SKEIN-1643); the gateway stays reachable from every box by owner
   # decision (SKEIN-929, docs/threat-model.md).
   SSH_AUTH_SOCK SSH_AUTH_SOCK_GATEWAY
-  # Which sandbox this is. The probes fall back to SANDBOX_VM_ID for an identity outside a fleet.
-  SANDBOX_ID SANDBOX_NAME SANDBOX_VM_ID
+  # Which sandbox this is. Not SANDBOX_VM_ID: a box's is its own name, set beside SKEIN_BOX below.
+  SANDBOX_ID SANDBOX_NAME
   # The sandbox's layout: npm's global prefix (where the agent CLI is installed, second on every
   # box's PATH) and the per-user runtime directory the peer network's sockets live in.
   #
@@ -4071,6 +4071,18 @@ unset docker_real
 # own name from a path without guessing at a layout.
 export SKEIN_BOX="$box"
 
+# And `SANDBOX_VM_ID`, set to the same name (SKEIN-329, the owner's option A of 2026-12-14). Outside
+# a box it is the sandbox's, and it stays that for skein-server and for every shell skein starts at
+# fleet scope. Inside a box it now means this box, because hooks skein did not write still spell
+# the box as `vmid="${SANDBOX_VM_ID:-$(hostname)}"` and shard their files by it: with the sandbox's
+# value every box in it wrote one fused file (measured: a repo's own workflow journal, 157 sessions
+# in one shard, docs/delivery.md section 4.1b). `SKEIN_BOX` is still the contract a hook should read
+# (the box guide says so); this makes the hooks that do not read it file per box anyway. The
+# sandbox's value is not on `inherited_env`, so nothing in a box can see it, and nothing in a box
+# needs it: every reader of it in skein reads `SKEIN_BOX` first. The hostname is left alone; it is
+# the sandbox's in every box, and changing it would change every box's prompt.
+export SANDBOX_VM_ID="$box"
+
 # Where the host writes what only the host may write. The state directory is bound READ-ONLY into
 # this namespace, which is what makes it useful here: a message skein puts in `$SKEIN_STATE/inbox`
 # is one no box can have written, and that is the whole of how "from you" is told apart from "from
@@ -4261,6 +4273,8 @@ exec bwrap \
     #                 holds: the anchor environment is the box own, and a crossing that took the
     #                 name from it would file its signals under whatever name the box chose.
     #                 Place::wrap sets it from the placement.
+    #   SANDBOX_VM_ID The same name as SKEIN_BOX, for hooks that read this one (SKEIN-329), and set
+    #                 by Place::wrap from the placement for the same reason.
     #   SKEIN_IN_BOX  Place::enter sets it on the exec itself, so it holds when the anchor
     #                 environment cannot be read. Taken from the anchor, a box that unset it in its
     #                 own server would have crossings that do not count as in a box, and that is

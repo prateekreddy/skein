@@ -215,6 +215,164 @@ fn a_box_session_inherits_only_its_allow_list() {
     );
 }
 
+/// **Two boxes in one sandbox each have their own `SANDBOX_VM_ID`, so a hook that shards by it
+/// writes two shards** (SKEIN-329, the owner's option A of 2026-12-14).
+///
+/// Hooks skein did not write, a repo's own in its store, name the box as
+/// `vmid="${SANDBOX_VM_ID:-$(hostname 2>/dev/null || echo unknown)}"` and append to `<vmid>.tsv`
+/// so that boxes sharing a folder each keep a shard. Measured in a real fleet: with the sandbox's
+/// value in every box, one fused file held 157 sessions (docs/delivery.md §4.1b). The launcher now
+/// sets `SANDBOX_VM_ID` to the box's name beside `SKEIN_BOX`, and keeps the sandbox's value off its
+/// list.
+///
+/// Driven through the real mechanism: this process's environment stands for skein-server's, with
+/// `SANDBOX_VM_ID` set to the sandbox's name as sbx sets it; two real boxes are started by the
+/// real launcher; each box's agent runs a hook shaped exactly like the measured one, writing into
+/// one folder both can reach. The hostname is not changed, and is the same in both, so the
+/// fallback cannot be what splits them.
+///
+/// What would make it fail: putting `SANDBOX_VM_ID` back on the launcher's `inherited_env` and
+/// deleting its `export SANDBOX_VM_ID="$box"`, which passes the sandbox's value through and leaves
+/// one shard named after the sandbox with both sessions in it; or the export alone deleted, which
+/// leaves the sandbox's value off the list and every box falling back to the one hostname.
+#[test]
+fn a_hook_sharding_by_sandbox_vm_id_writes_one_shard_per_box() {
+    let _env = env_lock();
+    let _real = skein::place::seam::real_crossings();
+    if !bwrap_works() || !have("tmux") {
+        return skip(
+            "this machine cannot make a bwrap namespace, or lacks tmux, so it cannot host a box",
+        );
+    }
+    // Their own names, so their cgroups cannot be another test's.
+    let boxes = ["vmid-one", "vmid-two"];
+    let root = scratch_named("vmid");
+    let sandbox_home = sandbox_home_with_agent(&root);
+    let journal = root.join("journal");
+    fs::create_dir_all(&journal).unwrap();
+    // The measured hook's identity line, verbatim, and the shard-per-box append it feeds.
+    let hook = root.join("wf-journal.sh");
+    fs::write(
+        &hook,
+        "#!/bin/sh\n\
+         vmid=\"${SANDBOX_VM_ID:-$(hostname 2>/dev/null || echo unknown)}\"\n\
+         printf '%s\\t%s\\n' \"$2\" \"${SKEIN_BOX-}\" >> \"$1/$vmid.tsv\"\n",
+    )
+    .unwrap();
+
+    let mut pins = env_pins();
+    pins.set("HOME", &sandbox_home)
+        .set("SKEIN_HOME", root.join("skein"))
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
+        // The sandbox's own, as sbx sets it for everything in the sandbox: the same in both boxes.
+        .set("SANDBOX_VM_ID", "skein-fleet");
+    save_config(&Config {
+        fleet_sandbox: FLEET.into(),
+        ..Config::default()
+    })
+    .expect("configure the fleet this test is standing in");
+    install_launcher(FLEET).expect("install box-session.sh");
+
+    let mut anchors = Vec::new();
+    for name in boxes {
+        let agent = format!(
+            "sh '{}' '{}' 'session-{name}'; : > /tmp/hook.done; exec sleep 300",
+            hook.display(),
+            journal.display()
+        );
+        let launched = own_sandbox(FLEET)
+            .exec(
+                &session_script(
+                    &skein::util::Name::new(name).unwrap(),
+                    "skein-agent",
+                    &agent,
+                ),
+                Duration::from_secs(60),
+            )
+            .expect("start the box");
+        anchors.push((
+            name,
+            anchor_from_launch(&launched).expect("the launcher reports its anchor pid"),
+        ));
+    }
+    let done = |name: &str| {
+        PathBuf::from(format!(
+            "{}/tmp/hook.done",
+            box_root(&skein::util::Name::new(name).unwrap())
+        ))
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !boxes.iter().all(|n| done(n).exists()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut shards: Vec<(String, String)> = fs::read_dir(&journal)
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        fs::read_to_string(e.path()).unwrap_or_default(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    shards.sort();
+    let ran: Vec<bool> = boxes.iter().map(|n| done(n).exists()).collect();
+    // Ended before asserting, so a failure leaves no box running; `Scratch` would stop them too.
+    for (name, anchor) in &anchors {
+        let _ = Command::new("tmux")
+            .args([
+                "-S",
+                &box_sock(&skein::util::Name::new(name).unwrap()),
+                "kill-server",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        anchor_gone(*anchor);
+        let limits = fs::read_to_string(format!(
+            "{}/limits.state",
+            box_root(&skein::util::Name::new(name).unwrap())
+        ))
+        .unwrap_or_default();
+        if limits.starts_with("capped ") {
+            let _ = Command::new("sudo")
+                .args([
+                    "-n",
+                    "rmdir",
+                    &format!("/sys/fs/cgroup/skein/{name}/box"),
+                    &format!("/sys/fs/cgroup/skein/{name}"),
+                ])
+                .status();
+        }
+    }
+
+    assert_eq!(
+        ran,
+        [true, true],
+        "a box's agent never ran the hook, so nothing below would be about two boxes: {shards:?}"
+    );
+    assert_eq!(
+        shards,
+        [
+            (
+                "vmid-one.tsv".to_string(),
+                "session-vmid-one\tvmid-one\n".to_string()
+            ),
+            (
+                "vmid-two.tsv".to_string(),
+                "session-vmid-two\tvmid-two\n".to_string()
+            ),
+        ],
+        "two boxes in one sandbox did not each write a shard named after themselves, so a hook \
+         that names the box by $SANDBOX_VM_ID still gets the sandbox's value (or the one hostname) \
+         and fuses every box's sessions into one file; each line is the session, then $SKEIN_BOX, \
+         which $SANDBOX_VM_ID must equal"
+    );
+}
+
 /// **A crossing into a box gets the same allow-list its session did, and is marked as in a box**
 /// (SKEIN-1085).
 ///
@@ -233,6 +391,8 @@ fn a_box_session_inherits_only_its_allow_list() {
 ///   * `SANDBOX_NAME`: a filter that keeps nothing, or one reading an empty list.
 ///   * `TERM`: dropping it from `CROSSING_ALSO`, which leaves an attach with no terminal to draw on.
 ///   * `SKEIN_IN_BOX`: deleting `SKEIN_IN_BOX=1` from the crossing's `exec`.
+///   * `SANDBOX_VM_ID`: dropping it from `Place::wrap`, which leaves a crossing with none, or
+///     putting it back on the launcher's list without that, which leaves it the sandbox's.
 ///   * that the report is from inside the box at all: the mount namespace it read equals the
 ///     anchor's, which fails if the crossing ever stopped entering.
 ///
@@ -267,7 +427,9 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
         .set("SANDBOX_NAME", "skein-test-allowed")
         .set("TERM", "skein-test-term")
         // Set here so that it arriving says the crossing set it, not that it was inherited.
-        .set("SKEIN_IN_BOX", "0");
+        .set("SKEIN_IN_BOX", "0")
+        // The sandbox's own, which a crossing must replace with the box's name (SKEIN-329).
+        .set("SANDBOX_VM_ID", "skein-fleet");
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..Config::default()
@@ -318,6 +480,7 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
          printf 'allowed %s\\n' \"${SANDBOX_NAME-}\"; \
          printf 'term %s\\n' \"${TERM-}\"; \
          printf 'inbox %s\\n' \"${SKEIN_IN_BOX-}\"; \
+         printf 'vmid %s\\n' \"${SANDBOX_VM_ID-}\"; \
          printf 'mnt %s\\n' \"$(readlink /proc/self/ns/mnt)\"; \
          if type skein_leak >/dev/null 2>&1; then echo 'fn defined'; else echo 'fn absent'; fi; \
          env | cut -d= -f1 | sed 's/^/name /'",
@@ -420,6 +583,13 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
         "1",
         "the crossing did not mark what it runs as in a box, so a skein-server started from it \
          would honour $SKEIN_NO_API_AUTH on the fleet's shared network namespace: {names:?}"
+    );
+    assert_eq!(
+        field("vmid"),
+        name,
+        "a crossing into a box does not have the box's name as $SANDBOX_VM_ID, so a hook that \
+         names the box by it files a crossing's work under another name than the session's \
+         (SKEIN-329): {names:?}"
     );
 }
 

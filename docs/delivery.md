@@ -510,6 +510,17 @@ of them — and those keep the old chain until somebody tells them, which nothin
 regrows this on day one unless coming up includes announcing the contract to hooks skein does not
 own, or refusing to run one that has not read it (SKEIN-322).
 
+**This chain no longer collapses** (SKEIN-329, the owner's option A of 2026-12-14). Inside a box,
+`SANDBOX_VM_ID` is now the box's own name, the same string as `SKEIN_BOX`: the launcher exports it
+beside `SKEIN_BOX`, keeps the sandbox's value off the list a box inherits, and `Place::wrap` gives a
+crossing the same name. So the two hooks above, unedited, write one shard per box. The sandbox's
+value is still what skein-server and every fleet-scope shell see, and the hostname is still the
+sandbox's in every box, so a hook that skips the variable and reads `hostname` still fuses.
+`SKEIN_BOX` stays the contract the box guide tells a hook author to read. Test
+`a_hook_sharding_by_sandbox_vm_id_writes_one_shard_per_box` (`tests/fleet_launch/environment.rs`)
+starts two real boxes in one sandbox and runs the measured line in each. A box started before this
+keeps the sandbox's value until it restarts, and the fused files already written stay fused.
+
 ### 4.2 Breaks quietly rather than loudly
 
 - **Every config field has a serde default**, so a format change reads as "the user chose the
