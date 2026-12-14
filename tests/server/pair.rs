@@ -937,7 +937,8 @@ fn a_machine_reached_through_ssh_pairs_once_the_person_opens_the_tunnel() {
     let prompt = &json_body(&gone)["tunnel"]["prompt"];
     assert_eq!(
         prompt["command"],
-        format!("pkill -f 'ssh .*-L 127.0.0.1:{local}:127.0.0.1:{far} '").as_str(),
+        format!("pkill -f '^([^ ]*/)?ssh .*-L 127\\.0\\.0\\.1:{local}:127\\.0\\.0\\.1:{far} '")
+            .as_str(),
         "{gone}"
     );
     for part in ["why", "if_declined"] {
