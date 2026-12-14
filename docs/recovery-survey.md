@@ -735,10 +735,16 @@ the old page's `board.js` read 1006, decides the connection went away, and cover
 the reconnect card. `CLOSE_CHILD_ENDED` (`src/bin/skein-server.rs:4469`) is only sent at `src/bin/skein-server.rs:4405`,
 which is reached solely when `pump_pty` returned a child's exit code.
 
-> **This section landed (SKEIN-702), and the table below is the measurement, not the state.**
-> The rows are left exactly as they were read on 2026-09-09 — their line numbers and their verdicts
-> are what the survey found, and rewriting them would destroy the only record of what was wrong. What
-> is true now, in one paragraph, so nothing here reads as an open defect:
+> **This section landed (SKEIN-702). The table below began as the 2026-09-09 measurement and has
+> been re-read since, so it holds two kinds of citation.** Where the code a row measured was
+> replaced or deleted, the row keeps the address it was measured at, in `src/bin/skein-server.rs`
+> (now a directory), because that address is the only record of what was wrong. Each of those is
+> declared one by one in `docs/line-cites.toml`, as `historical = "<why>"` with its reason. Every
+> other citation in the table, and every verdict letter, has been re-read against the tree since,
+> by SKEIN-752's passes and SKEIN-1827's seventh, and `tools/line-cite-check.py` holds it to its
+> line like any other in `docs/`. A pin on the whole section would take that check away from the
+> citations kept current in order to cover the ones already declared, so there is none
+> (SKEIN-785). What is true now, in one paragraph, so nothing here reads as an open defect:
 >
 > * There are **eight** early returns in these three functions, not six. The two the survey did not
 >   count are `login_session`'s own pair — the PTY cap at `src/bin/skein-server.rs:4758` and `login_spawn_argv`'s refusal at
@@ -796,7 +802,7 @@ which is reached solely when `pump_pty` returned a child's exit code.
 >     (the old page's `board.js`). `openpty` failing spawns nothing, so a try risks nothing. The
 >     login modal's copy of the same four stays `no-watch` and keeps its button, for the reason the
 >     cap refusal above gives. `tests/ui/recovery.mjs` drives the whole run on Playwright's clock and
->     counts the tries off the wire. The row letters below are still the 2026-09-09 measurement.
+>     counts the tries off the wire. The row letters below are SKEIN-1827's re-reading.
 > * **Row `src/bin/skein-server.rs:4768` is the one that did not move, and it is a finding rather than an omission.** Its
 >   four words now carry what to do *with* the answer — "nothing here changes by itself … press log
 >   in again once it is [fixed]" — but the sentence itself is written in `login_spawn_argv`, which

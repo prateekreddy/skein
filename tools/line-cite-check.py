@@ -64,6 +64,14 @@ measurements are the reason none of them is the gate:
       the next commit on the branch, `dbe2318`, re-derived 44 of its citation lines against the
       working tree: the policy lost to the practice inside a day, because a citation a reader has
       to `git show` to follow is a citation nobody follows.
+      A pin on one SECTION was asked for too, and is not wanted (SKEIN-785). Its case was
+      `docs/recovery-survey.md` §5, whose note said its table was left exactly as read on
+      2026-09-09. Measured on 2026-12-14, 25 of that table's 35 citations had been re-read and
+      re-cited since, and the other 10 (the rows whose code is gone) were each declared
+      `historical` already. A section pin would have dropped the 25 out of this gate to excuse the
+      10 a second time. The per-citation `historical` entry is the narrower tool, and the more
+      honest one, because it says WHICH address is the record and why. So the note was reworded
+      to say what the table is.
   line plus an anchor phrase the checker greps for.  The right shape, and the wrong anchor, AS
       THE ONLY ANCHOR. The phrase would have to be the document's own words, and a document
       paraphrases: it writes `N%` where the code writes `{pct}%`, elides at `…`, and describes
