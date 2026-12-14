@@ -142,6 +142,38 @@ test('/skein-rule records a rule in the box log, lists it with its id, and the n
 // Watched: with the `a-` check on a box's add removed, the forged o-9 was listed as set in the box.
 // The edit of o-1 is refused by the order of the replay (the owner's rules exist only after the
 // box's records), which src/box_rules.rs `fold` shares; that order was not sabotaged here.
+// SKEIN-1506. Fails if a fresh session is not told the rules (the start hook gone, or saying
+// nothing), if it is told a retracted one, if a compaction's start is told them a second time, or
+// if the settings hooks' own start context is dropped.
+test("a session's start is told the active standing rules, and a compaction's start is not told them again", async ($, on) => {
+  const w = world(on, { SKEIN_STATE: STATE })
+  on('classic.SessionStart', () => ({ additionalContext: ['from a settings hook'] }))
+  w.files.set(OWN_RULES, line({ op: 'add', id: 'a-1', text: 'ask before deleting a branch', at: 't1' }) +
+    line({ op: 'add', id: 'a-2', text: 'an old rule', at: 't1' }) + line({ op: 'retract', id: 'a-2', at: 't2' }))
+  w.files.set(OWNER_RULES, line({ op: 'add', id: 'o-1', text: 'never push to main', at: 't2' }))
+
+  await start($)
+  const fresh = await $.classic.SessionStart({ source: 'startup' })
+  expect(fresh.additionalContext).toEqual([
+    'from a settings hook',
+    "skein: this box's standing rules, read as the session started.\n\n" +
+      "Standing rules for this box (change_rule changes the ones set in the box; the owner's are asked of the owner):\n" +
+      '- ask before deleting a branch (a-1, set in this box)\n- never push to main (o-1, set by the owner)',
+  ])
+  expect((await $.classic.SessionStart({ source: 'clear' })).additionalContext).toHaveLength(2)
+
+  const compacted = await $.classic.SessionStart({ source: 'compact' })
+  expect(compacted.additionalContext).toEqual(['from a settings hook'])
+})
+
+test("with no active rules a session's start is told nothing", async ($, on) => {
+  world(on, { SKEIN_STATE: STATE })
+  on('classic.SessionStart', () => ({}))
+
+  await start($)
+  expect((await $.classic.SessionStart({ source: 'startup' })).additionalContext).toBeUndefined()
+})
+
 test("nothing in the box's own log changes a rule the owner set", async ($, on) => {
   const w = world(on, { SKEIN_STATE: STATE })
   mock.clock(on, { now: NOW })
