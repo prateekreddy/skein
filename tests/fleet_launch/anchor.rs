@@ -93,7 +93,8 @@ fn a_box_cannot_choose_the_pid_skein_records_as_its_address() {
     let mut pins = env_pins();
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..Config::default()

@@ -232,6 +232,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         .args(["attach", adrift])
         .env("SKEIN_HOME", root.join("skein"))
         .env("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .env("SKEIN_RUNTIME_PACKAGES", "")
         .env("SKEIN_WARDEN", "127.0.0.1:1")
         .env("HOME", &sandbox_home)
