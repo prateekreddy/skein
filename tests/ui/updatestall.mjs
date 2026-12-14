@@ -113,10 +113,13 @@ const { check, value, report } = ledger();
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 const { errors, sayBlips } = erring(page, { say: (kind, text) => `${kind}: ${text}` });
-const shown = async sel => {
-  const box = await page.locator(sel).first().boundingBox({ timeout: 1500 }).catch(() => null);
-  return !!box && box.width > 0 && box.height > 0;
-};
+// Found and measured in ONE page task: `drawUpdate` replaces the pane's whole innerHTML, and
+// `locator.boundingBox` finds and then measures in two protocol calls, so a redraw between them read
+// a pane that was on screen as hidden (SKEIN-751's defect; master's CI, SKEIN-1838).
+const shown = sel => page.evaluate(s => {
+  const r = document.querySelector(s)?.getBoundingClientRect();
+  return !!r && r.width > 0 && r.height > 0;
+}, sel);
 const textOf = sel => page.$eval(sel, e => e.textContent.trim()).catch(() => "");
 const until = async (f, ms = 8000) => {
   for (let t = 0; t < ms; t += 200) { if (await f()) return true; await page.waitForTimeout(200); }

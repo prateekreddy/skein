@@ -22,7 +22,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, openDoor } from "./lift.mjs";
-import { erring, ledger } from "./harness/browser.mjs";
+import { erring, ledger, seeing } from "./harness/browser.mjs";
 import { stub } from "./harness/github.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
@@ -92,6 +92,13 @@ const { errors, sayBlips } = erring(page, { say: (kind, text) => `${kind}: ${tex
 const dialogs = [];
 page.on("dialog", d => { dialogs.push(d.message()); d.dismiss().catch(() => {}); });
 const textOf = sel => page.$eval(sel, e => e.textContent.trim()).catch(() => "");
+// On screen, waited for and re-measured, or why not. `drawUpdate` replaces the pane's whole
+// innerHTML on every reading (the remote, the versions, and the 1.2s re-read until the remote
+// settles), and `locator.boundingBox` is two protocol calls — find, then measure — so a redraw
+// between them measured a detached node and read as "not on screen" (SKEIN-751's defect; master's CI,
+// SKEIN-1838). `mustSee` measures again after a repaint instead of answering with the first miss.
+const mustSee = seeing(page);
+const onScreen = sel => mustSee(sel, sel).then(() => true, e => e.message);
 const until = async (fn, arg, why) => {
   try { await page.waitForFunction(fn, arg, { timeout: 5000 }); return true; }
   catch { check(why, "it never happened", "it happened"); return false; }
@@ -106,9 +113,7 @@ await page.click('.setnav [data-setting="update"]');
 {
   const nav = await page.$$eval(".setnav [data-setting]", els => els.map(e => e.textContent.trim()));
   check("Update is one of the settings pages", nav.includes("Update"), true);
-  // A locator, not a handle: the pane redraws when the late remote lands (SKEIN-716).
-  const box = await page.locator("#update #updverdict").first().boundingBox({ timeout: 3000 }).catch(() => null);
-  check("and it is actually on screen, not merely in the DOM", !!box && box.width > 0 && box.height > 0, true);
+  check("and it is actually on screen, not merely in the DOM", await onScreen("#update #updverdict"), true);
   check("and the palette reaches it too",
     await page.evaluate(() => palCommands().some(c => c.label === "Update skein" && c.meta === "Settings")), true);
 }
@@ -287,8 +292,7 @@ await page.click('.setnav [data-setting="update"]');
         ]);
       check("under the count of boxes still to move", await textOf("#updversions .updcount"),
         "4 running boxes have not moved onto it yet.");
-      const seen = await page.locator("#updversions .updwhy").first().boundingBox({ timeout: 1500 }).catch(() => null);
-      check("and the sentences are on screen, not merely in the DOM", !!seen && seen.width > 0 && seen.height > 0, true);
+      check("and the sentences are on screen, not merely in the DOM", await onScreen("#updversions .updwhy"), true);
     }
   } finally {
     await page.unroute("**/api/fleet/versions");
