@@ -49,9 +49,9 @@ pub fn box_containers_kill(name: &str) -> String {
 
 /// Running containers no box can be held responsible for, named rather than left unmentioned.
 ///
-/// The shim stamps [`CONTAINER_LABEL`] onto `docker run` and `docker create`, and that is a
-/// convention: `docker compose`, a container started by curling the socket, and anything begun
-/// before the shim existed all carry nothing. Those are exactly the containers a stop cannot end,
+/// The shim stamps [`CONTAINER_LABEL`] onto `docker run`, `docker create` and compose's stacks, and
+/// that is a convention: a container started by curling the socket or by the real binary, a compose
+/// project the shim could not read, and anything begun before the shim existed all carry nothing. Those are exactly the containers a stop cannot end,
 /// so a stop that said nothing about them would report success over the thing it missed — which is
 /// the shape of the bug this whole item is about, one layer up.
 pub fn unattributed_containers() -> String {

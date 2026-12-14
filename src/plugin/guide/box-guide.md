@@ -27,6 +27,8 @@ A wall is skein's, not a fault: do not work around it. Each one, and what to ask
   not evidence you were granted a repository.
 - This box has a disk allowance; when it needs more, ask with `skein_request_disk`.
 - Every box shares one Docker daemon: touch only the containers, images and volumes you made.
+  `docker` refuses to stop, remove or prune another box's containers; ask the person before running
+  the override it prints.
 
 ## What survives a restart
 
