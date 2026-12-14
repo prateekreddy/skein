@@ -1681,8 +1681,14 @@ pub(crate) fn first_line(s: &str) -> Option<String> {
 }
 
 pub fn shorten(p: &str) -> String {
-    if let Ok(home) = env::var("HOME") {
-        if !home.is_empty() && p.starts_with(&home) {
+    shorten_under(p, env::var("HOME").ok().as_deref())
+}
+
+/// [`shorten`] against a home it is handed rather than `$HOME`, so a test can name one without
+/// moving `$HOME` under every other test in the process (SKEIN-1868).
+fn shorten_under(p: &str, home: Option<&str>) -> String {
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        if p.starts_with(home) {
             return format!("~{}", &p[home.len()..]);
         }
     }
@@ -2574,13 +2580,13 @@ mod tests {
 
     #[test]
     fn shorten_replaces_home() {
-        let _g = env_lock();
-        // `$HOME` of all names: left set to `/home/me`, every later test in this binary that read a
-        // home read a directory that exists on no machine.
-        let mut env = env_pins();
-        env.set("HOME", "/home/me");
-        assert_eq!(shorten("/home/me/work/x"), "~/work/x");
-        assert_eq!(shorten("/other/x"), "/other/x");
+        // The home is handed in: pinned in `$HOME` instead, it moved every `~` and `git config
+        // --global` of the tests running beside this one, which do not take the lock (SKEIN-1868).
+        assert_eq!(
+            shorten_under("/home/me/work/x", Some("/home/me")),
+            "~/work/x"
+        );
+        assert_eq!(shorten_under("/other/x", Some("/home/me")), "/other/x");
     }
 
     #[test]

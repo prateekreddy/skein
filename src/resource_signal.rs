@@ -4991,7 +4991,6 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home);
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        pins.set("HOME", dir.join("bare"));
         let ts = format!("{}T00:00:01Z", Utc::now().format("%Y-%m-%d"));
         let put = |rel: &str, body: String| {
             let p = home.join("boxes").join(rel);
@@ -5099,7 +5098,6 @@ mod tests {
         let mut pins = crate::testutil::env_pins();
         pins.set("SKEIN_HOME", &home);
         pins.set("SKEIN_FLEET_ROOT", dir.join("fleet"));
-        pins.set("HOME", dir.join("bare"));
         let now = Utc::now();
         let today = format!("{}T00:00:01Z", now.format("%Y-%m-%d"));
         let old = format!(
