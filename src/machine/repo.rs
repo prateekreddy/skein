@@ -8,7 +8,7 @@
 //!    touched.
 //! 2. **Send** ([`SEND_PATH`]). The bundle, packed here as a move by file packs it, streamed as it
 //!    is read. The target writes it to its own disk as it arrives and, once it is whole, imports it
-//!    as `skein receive-repo` does ([`crate::volume::receive_repo`]): archived, checked, and answering the
+//!    as `skein receive-repo` does ([`crate::volume::receive_repo_once`]): archived, checked, and answering the
 //!    code its import ends with ([`crate::repos::arrival_code`]). Until the last chunk is written,
 //!    [`Sending`] may be cancelled, and the stream stops short, which the target discards.
 //! 3. **Start** ([`START_PATH`]). The source records the arrival with that code

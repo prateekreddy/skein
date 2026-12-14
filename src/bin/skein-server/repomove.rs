@@ -982,7 +982,10 @@ pub(super) async fn machine_repo_room(Json(ask): Json<skein::machine::repo::Room
 
 /// **A repo's bundle, streamed from the machine it leaves**: written under skein's home as it
 /// arrives, and imported once it is whole, as `skein receive-repo` does. A stream cut short, which
-/// is what Cancel there makes, is discarded with nothing imported. Answers `skein::machine::repo::Landed`.
+/// is what Cancel there makes, is discarded with nothing imported. The bundle is removed however
+/// the import ends, so nothing can rerun it: an import that fails takes back what it placed and its
+/// receipt (`skein::volume::receive_repo_once`, SKEIN-1833), and the next move is taken. Answers
+/// `skein::machine::repo::Landed`.
 pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
     if let Some(why) = tokio::task::spawn_blocking(skein::config::holds_refusal)
         .await
@@ -1029,7 +1032,7 @@ pub(super) async fn machine_repo_send(body: axum::body::Body) -> Response {
             .into_iter()
             .map(|r| r.id)
             .collect();
-        let said = skein::volume::receive_repo(&path.to_string_lossy());
+        let said = skein::volume::receive_repo_once(&path.to_string_lossy());
         let _ = std::fs::remove_file(&path);
         let said = said?;
         // The repo the import brought: the row now here that was not before, waiting to start.

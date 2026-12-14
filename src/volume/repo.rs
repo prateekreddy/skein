@@ -44,6 +44,10 @@ use std::time::Duration;
 /// leading dot, so nothing that lists boxes reads it as one (`fleet::live_box_names`).
 const IMPORT_DIR: &str = ".skein-import";
 
+/// What of a box's folder under skein's home travels in its `box-state` unit: its transcripts, its
+/// owner rules and the copy of its repo record. The rest of that folder (its tokens) never does.
+const BOX_STATE: [&str; 3] = ["claude-projects", "rules.jsonl", "repo-id"];
+
 /// What one repo's send was asked to do beyond the default.
 #[derive(Default)]
 pub struct RepoSendOptions {
@@ -189,7 +193,7 @@ fn plan_repo_units(
     for key in boxes {
         let mut held = Unit::new(format!("box-state:{key}"));
         let state_dir = home.join("boxes").join(key);
-        for part in ["claude-projects", "rules.jsonl", "repo-id"] {
+        for part in BOX_STATE {
             if fs::symlink_metadata(state_dir.join(part)).is_ok() {
                 held.roots.push(root(
                     state_dir.join(part),
@@ -381,6 +385,41 @@ impl Import {
         self.work_home().join("receipt.json")
     }
 
+    /// The paths unit `name` places when it lands: what [`already_here`] finds before an import
+    /// begins, and what [`discard`] takes back when one fails. None for a name not of this repo.
+    fn placed_by(&self, name: &str) -> Vec<PathBuf> {
+        let (home, id) = (&self.home, &self.id);
+        let of_box = |key: &str| self.boxes.iter().any(|b| b == key);
+        match name.split_once(':') {
+            Some(("repo", rest)) if rest == id => vec![home.join("repos").join(id)],
+            Some(("repo-state", rest)) if rest == id => vec![
+                home.join("rules").join(format!("{id}.jsonl")),
+                home.join("memory-history").join(id),
+            ],
+            Some(("box-state", key)) if of_box(key) => {
+                let mut paths: Vec<PathBuf> = BOX_STATE
+                    .iter()
+                    .map(|part| home.join("boxes").join(key).join(part))
+                    .collect();
+                paths.push(home.join("declared").join(key));
+                paths
+            }
+            Some(("box", key)) if of_box(key) => vec![self.fleet.join(key)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Every unit name a bundle of this repo holds.
+    fn unit_names(&self) -> Vec<String> {
+        let id = &self.id;
+        let mut names = vec![format!("repo:{id}"), format!("repo-state:{id}")];
+        for key in &self.boxes {
+            names.push(format!("box:{key}"));
+            names.push(format!("box-state:{key}"));
+        }
+        names
+    }
+
     /// The paths, under the stage, a unit of this name may hold, or why the name is not one of
     /// this repo's units.
     fn allowed(&self, name: &str) -> Result<Vec<PathBuf>, String> {
@@ -482,11 +521,14 @@ pub fn import_refusal(
         id: id.to_string(),
         boxes: boxes.to_vec(),
     };
+    // Only an import kept for a rerun of the same file leaves its receipt: every other failure
+    // takes back what it placed ([`discard`]).
     if fs::symlink_metadata(import.receipt()).is_ok() {
         return Some(format!(
-            "{machine} holds part of an earlier import of {id} ({}), so it was not moved. Remove \
-             that there first, then move it again.",
-            import.work_home().display()
+            "{machine} holds part of an earlier import of {id}, kept so that running `skein \
+             receive-repo` there again with the same file finishes it, so it was not moved. Finish \
+             that import there, or remove {} there, then move it again.",
+            kept_import(&import)
         ));
     }
     let found = already_here(&import);
@@ -521,34 +563,80 @@ pub fn import_refusal(
 
 /// What of repo `id` or its boxes is already on this machine, said as the refusal says it.
 fn already_here(import: &Import) -> Vec<String> {
-    let id = &import.id;
-    let home = &import.home;
-    let mut found = Vec::new();
-    for path in [
-        home.join("repos").join(id),
-        home.join("rules").join(format!("{id}.jsonl")),
-        home.join("memory-history").join(id),
-    ] {
-        if fs::symlink_metadata(&path).is_ok() {
-            found.push(path.display().to_string());
-        }
-    }
+    let mut paths: Vec<PathBuf> = import
+        .unit_names()
+        .iter()
+        .flat_map(|name| import.placed_by(name))
+        .collect();
+    // A placement record never travels, but one here means a box of that key runs here.
     for key in &import.boxes {
-        let mut paths = vec![
-            import.fleet.join(key),
-            home.join("places").join(format!("{key}.json")),
-            home.join("declared").join(key),
-        ];
-        for part in ["claude-projects", "rules.jsonl", "repo-id"] {
-            paths.push(home.join("boxes").join(key).join(part));
-        }
-        for path in paths {
-            if fs::symlink_metadata(&path).is_ok() {
-                found.push(path.display().to_string());
+        paths.push(import.home.join("places").join(format!("{key}.json")));
+    }
+    paths
+        .into_iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok())
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+/// What a person removes to clear an import of `id` that was kept for a rerun to finish: its work
+/// folders and what it placed, said as a refusal lists them.
+fn kept_import(import: &Import) -> String {
+    let mut paths: Vec<String> = [import.work_home(), import.work_fleet()]
+        .into_iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok())
+        .map(|path| path.display().to_string())
+        .collect();
+    paths.extend(already_here(import));
+    super::send::listed(&paths)
+}
+
+/// **Take back what a failed import placed**, so this machine can take the next move of the repo
+/// (SKEIN-1833): each unit the receipt says was placed or was being placed, then both work folders,
+/// which hold the stages and the receipt. Every path it removes was missing when the import began,
+/// which [`already_here`] checked before the first receipt was written. Answers the sentence the
+/// refusal ends with: what was removed, or what could not be and must go by hand.
+fn discard(import: &Import, manifest: &Manifest, receipt: &Receipt) -> String {
+    let id = &import.id;
+    let mut names: Vec<&str> = receipt.done.iter().map(|d| d.name.as_str()).collect();
+    if let Some(line) = receipt
+        .publishing
+        .and_then(|index| manifest.units.get(index as usize))
+    {
+        names.push(&line.name);
+    }
+    let mut paths: Vec<PathBuf> = names
+        .iter()
+        .flat_map(|name| import.placed_by(name))
+        .collect();
+    paths.push(import.work_home());
+    paths.push(import.work_fleet());
+    let mut left = Vec::new();
+    let mut first = String::new();
+    for path in paths {
+        if let Err(why) = crate::fleet::depot::remove_tree(&path) {
+            if first.is_empty() {
+                first = why;
             }
+            left.push(path.display().to_string());
         }
     }
-    found
+    // A box's folder under the home that its state unit made, now empty; one holding anything else
+    // was not this import's and stays.
+    for key in &import.boxes {
+        let _ = fs::remove_dir(import.home.join("boxes").join(key));
+    }
+    if left.is_empty() {
+        return format!(
+            " What of {id} had been placed here was removed, so {id} can be moved here again."
+        );
+    }
+    format!(
+        " What of {id} had been placed here was removed, except {}, which could not be ({}): \
+         remove it here before {id} is moved here again.",
+        super::send::listed(&left),
+        plain(&first)
+    )
 }
 
 /// The row as this machine keeps it: archived, with no move of its own, its paths under the home
@@ -605,7 +693,46 @@ fn row_for_here(note: &RepoNote, home: &Path, bundle: &str) -> Repo {
 /// Each unit is staged on the disk it lands on, checked by its hash and by the paths it may write,
 /// then moved into place, with a receipt so a rerun continues. The repo's row is written last and
 /// archived, so nothing of it can start while it is half here.
+///
+/// An import that fails once it has begun takes back what it placed ([`discard`]), so the next move
+/// of the repo is taken, except where a rerun of this same file finishes it: a file cut short, or
+/// this machine set to hold no repos while it ran. Those keep their receipt, and the refusal of the
+/// next move names the rerun and the paths ([`import_refusal`]).
 pub fn receive_repo(file: &str) -> Result<String, String> {
+    receive(file, Rerun::SameFile)
+}
+
+/// **Import a bundle that is removed once the import ends**, as the link between machines does
+/// with what it was sent (`src/bin/skein-server/repomove.rs`): nothing can run it again, so every
+/// failure takes back what it placed, the cut file and the switch included.
+pub fn receive_repo_once(file: &str) -> Result<String, String> {
+    receive(file, Rerun::Never)
+}
+
+/// Whether the file an import reads can be imported again to finish it.
+#[derive(Clone, Copy, PartialEq)]
+enum Rerun {
+    SameFile,
+    Never,
+}
+
+/// Why an import that had begun stopped, and whether what it placed stays. A plain `String` error
+/// converts to [`Unlanded::Discard`], so a return added later takes back what it placed unless it
+/// says otherwise.
+enum Unlanded {
+    /// Kept for a rerun of the same file, or because it is a registered repo's.
+    Kept(String),
+    /// Taken back by [`discard`].
+    Discard(String),
+}
+
+impl From<String> for Unlanded {
+    fn from(why: String) -> Self {
+        Unlanded::Discard(why)
+    }
+}
+
+fn receive(file: &str, rerun: Rerun) -> Result<String, String> {
     // Before anything is read or staged, and again where the row is recorded, under the repo
     // list's lock, so a switch turned off during the import refuses the record ([`record_row`]).
     if let Some(why) = crate::config::holds_refusal() {
@@ -675,9 +802,8 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
             plain(&note.fleet_root)
         ));
     }
-    let home = PathBuf::from(resolved(&skein_home().to_string_lossy()));
     let import = Import {
-        home: home.clone(),
+        home: PathBuf::from(resolved(&skein_home().to_string_lossy())),
         fleet: PathBuf::from(&fleet),
         id: id.clone(),
         boxes: note.boxes.clone(),
@@ -685,7 +811,7 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
     let bundle_id = hex(&digest);
     let registered = load_repos().iter().any(|r| r.id == id);
 
-    let mut receipt = match fs::read(import.receipt()) {
+    let (mut receipt, fresh) = match fs::read(import.receipt()) {
         Ok(text) => {
             let receipt: Receipt = serde_json::from_slice(&text).map_err(|_| {
                 format!(
@@ -697,10 +823,10 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
             if receipt.bundle != bundle_id {
                 return Err(format!(
                     "{} holds part of an import of {id} from another file, so nothing was \
-                     imported. Finish that one, or remove {} and {} and what it placed.",
+                     imported. Finish that one by importing that file again, or remove {}, then \
+                     import again.",
                     import.work_home().display(),
-                    import.work_home().display(),
-                    import.work_fleet().display()
+                    kept_import(&import)
                 ));
             }
             if receipt.complete {
@@ -708,7 +834,7 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
                     "{id} was already imported from {file}. It is on the repo page, archived."
                 ));
             }
-            receipt
+            (receipt, false)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if registered {
@@ -760,58 +886,101 @@ pub fn receive_repo(file: &str) -> Result<String, String> {
                 bundle: bundle_id,
                 ..Receipt::default()
             };
-            import.save(&receipt)?;
-            receipt
+            (receipt, true)
         }
         Err(e) => return Err(format!("reading {}: {e}", import.receipt().display())),
     };
 
+    // From here the import has begun, and a failure takes back what it placed unless it is kept
+    // (SKEIN-1833). A row already here is a rerun finishing a registered repo, whose files are that
+    // repo's, so nothing is taken back then.
+    let landed = land(
+        file,
+        &manifest,
+        &note,
+        &import,
+        &mut reader,
+        &mut receipt,
+        fresh,
+        registered,
+        rerun,
+    );
+    match landed {
+        Ok(said) => Ok(said),
+        Err(Unlanded::Kept(why)) => Err(why),
+        Err(Unlanded::Discard(why)) if registered => Err(why),
+        Err(Unlanded::Discard(why)) => {
+            Err(format!("{why}{}", discard(&import, &manifest, &receipt)))
+        }
+    }
+}
+
+/// The import from its first receipt on: each unit into place, the remotes, the check, the row.
+#[allow(clippy::too_many_arguments)]
+fn land<R: std::io::Read + std::io::Seek>(
+    file: &str,
+    manifest: &Manifest,
+    note: &RepoNote,
+    import: &Import,
+    reader: &mut BundleReader<R>,
+    receipt: &mut Receipt,
+    fresh: bool,
+    registered: bool,
+    rerun: Rerun,
+) -> Result<String, Unlanded> {
+    let id = &import.id;
+    if fresh {
+        import.save(receipt)?;
+    }
     let total = manifest.units.len();
     let mut finished = 0;
-    let outcome = match walk_units(&mut reader, &manifest, &import, &mut receipt, &mut finished) {
+    let outcome = match walk_units(reader, manifest, import, receipt, &mut finished) {
         Ok(outcome) => outcome,
-        Err(Stop::Cut(why)) => {
-            return Err(format!(
+        Err(Stop::Cut(why)) if rerun == Rerun::SameFile => {
+            return Err(Unlanded::Kept(format!(
                 "{file} is incomplete: {why}. {finished} of {total} unit(s) are checked and in \
                  place. Run this again with a complete copy of the same file and it continues \
                  from there. {id} is not registered here until every unit is."
-            ))
+            )))
+        }
+        Err(Stop::Cut(why)) => {
+            return Err(Unlanded::Discard(format!(
+                "the repo arrived incomplete: {why}. {id} is not registered here."
+            )))
         }
         Err(Stop::Bad(why)) => {
-            return Err(format!(
-                "refused: {why}. {finished} of {total} unit(s) before it are checked and in \
-                 place; the refused unit was discarded. {id} is not registered here. Pack it \
-                 again on the machine it left, with `skein send-repo {id} <file>`, and import \
-                 that file."
-            ))
+            return Err(Unlanded::Discard(format!(
+                "refused: {why}. {id} is not registered here. Pack it again on the machine it \
+                 left, with `skein send-repo {id} <file>`, and import that file."
+            )))
         }
     };
 
     // Its remotes for this home, then the check, both before the row: a copy that does not check
     // out is never registered, so nothing of it can start.
-    let rewritten = rewrite_remotes(&note, &import)?;
-    let checked = check_copy(&note, &import).map_err(|why| {
+    let rewritten = rewrite_remotes(note, import)?;
+    let checked = check_copy(note, import).map_err(|why| {
         format!(
-            "{id} did not check out here: {why}. Its files are in place but it is not registered, \
-             so nothing of it can start. On the machine it left, `skein unarchive {id}` calls the \
-             move off."
+            "{id} did not check out here: {why}. It is not registered, so nothing of it can \
+             start. On the machine it left, `skein unarchive {id}` calls the move off."
         )
     })?;
 
     // Last, and archived: nothing of the repo can start before every unit is here and checked,
     // nor before the machine it left has recorded the arrival (`crate::repos::finish_arrival`).
-    let row = row_for_here(&note, &home, &receipt.bundle);
+    let row = row_for_here(note, &import.home, &receipt.bundle);
     let code = arrival_code(&receipt.bundle);
     let start_said = match row.arrival.as_ref().map(|a| a.start.as_slice()) {
         Some([]) | None => "None of its boxes was running there, so none is started.".to_string(),
         Some(start) => format!("It starts {}, which were running there.", start.join(", ")),
     };
     let settled_said = arrival_settled(&row);
-    record_row(row, registered)?;
+    record_row(row, registered, rerun)?;
+    // Registered now: what follows never takes back the repo's files.
     receipt.complete = true;
-    import.save(&receipt)?;
-    clear_stage(&import.work_home().join("stage"))?;
-    clear_stage(&import.work_fleet())?;
+    import.save(receipt).map_err(Unlanded::Kept)?;
+    clear_stage(&import.work_home().join("stage")).map_err(Unlanded::Kept)?;
+    clear_stage(&import.work_fleet()).map_err(Unlanded::Kept)?;
 
     let boxes_said = match note.boxes.len() {
         0 => "no boxes".to_string(),
@@ -861,28 +1030,37 @@ fn arrival_settled(row: &Repo) -> String {
 /// Write the imported repo's row, under the repo list's lock, unless this machine was set to hold
 /// no repos while the import ran (`repos::unless_holding` takes the same lock, so the switch and
 /// the row cannot both land) or another add took the id. `registered` says the row was already
-/// here when the import began, a rerun that finishes one.
-fn record_row(row: Repo, registered: bool) -> Result<(), String> {
+/// here when the import began, a rerun that finishes one. The switch keeps the files for the same
+/// file to finish when it can be run again; another add of the id keeps them always, since its
+/// repo may now hold the same paths.
+fn record_row(row: Repo, registered: bool, rerun: Rerun) -> Result<(), Unlanded> {
     let id = row.id.clone();
+    let mut refused = None;
     update_repos(|repos| {
         if let Some(why) = crate::config::holds_refusal() {
-            return Err(format!(
-                "{why}. {id}'s files are in place and it is not registered here: turn the switch \
-                 back on and import the same file again to finish it."
-            ));
+            refused = Some(match rerun {
+                Rerun::SameFile => Unlanded::Kept(format!(
+                    "{why}. {id}'s files are in place and it is not registered here: turn the \
+                     switch back on and import the same file again to finish it."
+                )),
+                Rerun::Never => Unlanded::Discard(format!("{why}. {id} is not registered here.")),
+            });
+            return Err(String::new());
         }
         if repos.iter().any(|r| r.id == id) {
             if registered {
                 return Ok(());
             }
-            return Err(format!(
+            refused = Some(Unlanded::Kept(format!(
                 "{id} was registered here while it was being imported, so its row was not \
                  written. Its files are in place."
-            ));
+            )));
+            return Err(String::new());
         }
         repos.push(row);
         Ok(())
     })
+    .map_err(|why| refused.unwrap_or(Unlanded::Discard(why)))
 }
 
 /// A config value that names `old`'s mirror or master copy, said for `here` instead; `None` for any
@@ -1108,7 +1286,9 @@ mod tests {
             archived: true,
             ..Default::default()
         };
-        let why = record_row(row.clone(), false).expect_err("recorded over the switch");
+        let Err(Unlanded::Kept(why)) = record_row(row.clone(), false, Rerun::SameFile) else {
+            panic!("recorded over the switch, or its files not kept for the same file");
+        };
         assert!(why.starts_with(&said), "{why}");
         assert!(why.contains("not registered here"), "{why}");
         assert!(
@@ -1117,7 +1297,10 @@ mod tests {
         );
 
         fs::write(home.join("config.json"), r#"{"holds_repos":true}"#).unwrap();
-        record_row(row, false).expect("recorded with the switch on");
+        assert!(
+            record_row(row, false, Rerun::SameFile).is_ok(),
+            "refused with the switch on"
+        );
         assert_eq!(load_repos().len(), 1);
     }
 
