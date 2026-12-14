@@ -153,11 +153,17 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     let place = own_sandbox(FLEET);
     place
         .exec(
-            &clone_script(BOX, &remote, "main", "feat/auth", ""),
+            &clone_script(
+                &skein::util::Name::new(BOX).unwrap(),
+                &remote,
+                "main",
+                "feat/auth",
+                "",
+            ),
             Duration::from_secs(120),
         )
         .expect("clone");
-    let tree = format!("{}/tree", box_root(BOX));
+    let tree = format!("{}/tree", box_root(&skein::util::Name::new(BOX).unwrap()));
     assert_eq!(
         sh(&format!("git -C {tree} rev-parse --abbrev-ref HEAD")),
         "feat/auth",
@@ -167,7 +173,13 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     assert!(
         place
             .exec(
-                &clone_script(BOX, &remote, "main", "feat/auth", ""),
+                &clone_script(
+                    &skein::util::Name::new(BOX).unwrap(),
+                    &remote,
+                    "main",
+                    "feat/auth",
+                    ""
+                ),
                 Duration::from_secs(60)
             )
             .is_err(),
@@ -178,7 +190,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     let launched = place
         .exec(
             &session_script(
-                BOX,
+                &skein::util::Name::new(BOX).unwrap(),
                 "skein-agent",
                 // The agent records the environment it was STARTED with, which is the only place
                 // that answer exists: a later `nsenter` gets a fresh environment, so asking the
@@ -200,9 +212,11 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     );
     // And it is the same process the box was told to write down — the file stays for the box's own
     // use, so the two must agree while nobody is lying.
-    let claimed = fs::read_to_string(skein::fleet::box_pidfile(BOX))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+    let claimed = fs::read_to_string(skein::fleet::box_pidfile(
+        &skein::util::Name::new(BOX).unwrap(),
+    ))
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default();
     assert_eq!(
         claimed,
         anchor.to_string(),
@@ -230,7 +244,11 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // its cgroup, or "capped" while it is not, is the failure either way — and the second is what
     // "nothing caps them" looked like before this existed.
     let cgroup_of_anchor = sh(&format!("cat /proc/{anchor}/cgroup 2>/dev/null"));
-    let state = fs::read_to_string(format!("{}/limits.state", box_root(BOX))).unwrap_or_default();
+    let state = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(BOX).unwrap())
+    ))
+    .unwrap_or_default();
     let in_its_cgroup = cgroup_of_anchor.contains(&format!("/skein/{BOX}"));
     if state.starts_with("capped ") {
         assert!(
@@ -289,7 +307,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
             // with no agent to run. Privacy comes from binding the few paths that must differ.
             home: std::env::var("HOME").unwrap_or_default(),
             tree: tree.clone(),
-            sock: box_sock(BOX),
+            sock: box_sock(&skein::util::Name::new(BOX).unwrap()),
             generation: generation.clone(),
             ns_start,
             launcher: String::new(),
@@ -309,7 +327,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
             ns_pid: anchor,
             home: std::env::var("HOME").unwrap_or_default(),
             tree: tree.clone(),
-            sock: box_sock(BOX),
+            sock: box_sock(&skein::util::Name::new(BOX).unwrap()),
             generation,
             ns_start: ns_start + 1,
             launcher: String::new(),
@@ -334,7 +352,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
             ns_pid: anchor,
             home: std::env::var("HOME").unwrap_or_default(),
             tree: tree.clone(),
-            sock: box_sock(BOX),
+            sock: box_sock(&skein::util::Name::new(BOX).unwrap()),
             generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .unwrap()
                 .trim()
@@ -395,9 +413,12 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
         )
         .unwrap();
     assert_eq!(
-        fs::read_to_string(format!("{}/home/.config/sync/env", box_root(BOX)))
-            .unwrap()
-            .trim(),
+        fs::read_to_string(format!(
+            "{}/home/.config/sync/env",
+            box_root(&skein::util::Name::new(BOX).unwrap())
+        ))
+        .unwrap()
+        .trim(),
         "mine",
         "the box's tracker identity landed in its own copy"
     );
@@ -444,7 +465,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     assert!(
         Path::new(&format!(
             "{}/home/{}",
-            box_root(BOX),
+            box_root(&skein::util::Name::new(BOX).unwrap()),
             skein::fleet::MODEL_SCRATCH
         ))
         .is_dir(),
@@ -467,7 +488,10 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     .unwrap();
     boxed
         .exec(
-            &provision_script(BOX, &store.to_string_lossy()),
+            &provision_script(
+                &skein::util::Name::new(BOX).unwrap(),
+                &store.to_string_lossy(),
+            ),
             Duration::from_secs(120),
         )
         .expect("provision the box");
@@ -556,8 +580,8 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // same path. The credential must NOT travel: the box is re-seeded with auth from the sandbox.
     // The transcript is already on the HOST — bound in from box_state, so it survives the sandbox
     // dying, an OOM or a hand-run `sbx rm` included.
-    let host_transcript =
-        PathBuf::from(box_state(BOX)).join("claude-projects/-boxes-web-main-tree/sess.jsonl");
+    let host_transcript = PathBuf::from(box_state(&skein::util::Name::new(BOX).unwrap()))
+        .join("claude-projects/-boxes-web-main-tree/sess.jsonl");
     assert_eq!(
         fs::read_to_string(&host_transcript)
             .expect("the conversation must be readable from the host")
@@ -567,10 +591,10 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     );
     // And the credential did NOT follow it out: only the record directories are host-bound.
     assert!(
-        !PathBuf::from(box_state(BOX))
+        !PathBuf::from(box_state(&skein::util::Name::new(BOX).unwrap()))
             .join("claude-projects/.credentials.json")
             .exists()
-            && !fs::read_dir(box_state(BOX))
+            && !fs::read_dir(box_state(&skein::util::Name::new(BOX).unwrap()))
                 .unwrap()
                 .filter_map(|e| e.ok())
                 .any(|e| e.file_name().to_string_lossy().contains("credential")),
@@ -593,7 +617,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // hop left to reach one with (SKEIN-576). Every call below addresses this fixture's fleet.
 
     // ---- liveness, without entering anything ----
-    let sock = box_sock(BOX);
+    let sock = box_sock(&skein::util::Name::new(BOX).unwrap());
     assert!(
         sh(&format!(
             "tmux -S {sock} has-session -t skein-agent && echo yes"
@@ -604,7 +628,7 @@ fn a_box_lives_and_dies_inside_the_fleet_sandbox() {
     // ---- teardown through skein's own lifecycle, not a hand-rolled kill ----
     // stop_box used to run `sbx stop <box>`, which for a shared box either misses or stops an
     // unrelated sandbox carrying the same name. It must reach this box's server instead.
-    stop_box(BOX).expect("stop the box");
+    stop_box(&skein::util::Name::new(BOX).unwrap()).expect("stop the box");
     for _ in 0..40 {
         if !Path::new(&format!("/proc/{anchor}")).exists() {
             break;

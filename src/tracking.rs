@@ -3030,7 +3030,7 @@ exit 0
         env.set("SKEIN_REGISTRY", dir.join("sandboxes.json"));
         fs::write(dir.join("sandboxes.json"), "{}").unwrap();
 
-        destroy_box("gone").unwrap();
+        destroy_box(&crate::util::Name::new("gone").unwrap()).unwrap();
         let request = seen.join().unwrap();
         assert!(
             !request.is_empty(),
@@ -3315,7 +3315,7 @@ exit 0
         env.set("SKEIN_REGISTRY", dir.join("sandboxes.json"));
         fs::write(dir.join("sandboxes.json"), "{}").unwrap();
 
-        let warning = destroy_box("gone").unwrap();
+        let warning = destroy_box(&crate::util::Name::new("gone").unwrap()).unwrap();
         let warning = warning.expect("a token nothing could revoke was not reported");
         assert!(
             warning.contains("could not be revoked") && warning.contains("vanished"),

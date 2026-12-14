@@ -590,7 +590,7 @@ fn toml_list(v: Option<&str>) -> Option<Vec<String>> {
 /// **A repo's pin does not wait for a fleet default** (SKEIN-1415). With none rolled out, the
 /// launcher puts the box's rustup home together from the bootstrap's own toolchains, still the
 /// default, and the repo's entry beside them (`box-session.sh`, "Which toolchains").
-pub fn wanted_versions(name: &str) -> BTreeMap<String, String> {
+pub fn wanted_versions(name: &Name) -> BTreeMap<String, String> {
     wanted_with(&rollouts(), &Path::new(&box_root(name)).join("tree"))
 }
 
@@ -687,7 +687,7 @@ pub struct Pending {
 /// What box `name` would get from a restart, against what it was born with. A missing repo
 /// toolchain is not a version a restart gives, so [`RUST_REPO_MISSING`] is never one; when its
 /// entry arrives, the `rust-repo` row says so.
-pub fn pending_for(record: &crate::place::PlaceRecord, name: &str) -> Vec<Pending> {
+pub fn pending_for(record: &crate::place::PlaceRecord, name: &Name) -> Vec<Pending> {
     let Some(born) = &record.versions else {
         return Vec::new();
     };
@@ -1283,8 +1283,8 @@ pub fn serve_repo_toolchains(sandbox: &str) -> Vec<String> {
             )]
         }
     };
-    for name in placed.names() {
-        if let Some(t) = repo_toolchain(&Path::new(&box_root(name)).join("tree")) {
+    for name in placed.names().filter_map(Name::new) {
+        if let Some(t) = repo_toolchain(&Path::new(&box_root(&name)).join("tree")) {
             wants.insert(t);
         }
     }
@@ -1469,8 +1469,9 @@ pub fn view(fleet: &impl Boxes) -> Vec<ComponentView> {
         for entry in record.versions.clone().unwrap_or_default().into_values() {
             users.entry(entry).or_default().push(name.clone());
         }
-        if running_record(&name).is_some() {
-            for p in pending_for(&record, &name) {
+        let checked = Name::new(&name).filter(|_| running_record(&name).is_some());
+        if let Some(checked) = checked {
+            for p in pending_for(&record, &checked) {
                 let c = if p.component == RUST_REPO {
                     RUST
                 } else {
@@ -2473,7 +2474,7 @@ mod tests {
         .unwrap();
         let rolled = rollout("claude", &pin).expect("the pin rolls out");
         assert_eq!(rolled.previous.as_deref(), Some("claude@1.0.0"));
-        let want = wanted_versions("web-main");
+        let want = wanted_versions(&crate::util::Name::new("web-main").unwrap());
         assert_eq!(want.get("claude"), Some(&pin));
         update_rollouts(|r| {
             r.tested.insert(newer.clone(), passing());

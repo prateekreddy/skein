@@ -911,7 +911,7 @@ mod tests {
             "no slug means no own-repo write token, so the box is given no way to push"
         );
         let script = crate::fleet::clone_script(
-            "demo-main",
+            &crate::util::Name::new("demo-main").unwrap(),
             &crate::fleet::clone_source(&repo),
             "master",
             "main",

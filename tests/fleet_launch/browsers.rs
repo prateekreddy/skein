@@ -59,7 +59,7 @@ fn browser_fleet(what: &str) -> (Scratch, PathBuf, common::EnvPins) {
 
 /// Start box `name`, let its agent write `/tmp/<report>.report`, read that, and end the box.
 fn run_in_box(name: &str, workshop: bool, agent: &str, report: &str) -> String {
-    let mut script = session_script(name, "skein-agent", agent);
+    let mut script = session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent);
     if workshop {
         script = with_launch_env(&script, "SKEIN_BOX_PRIVILEGED", "1");
     }
@@ -67,16 +67,27 @@ fn run_in_box(name: &str, workshop: bool, agent: &str, report: &str) -> String {
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
-    let report_path = PathBuf::from(format!("{}/tmp/{report}.report", box_root(name)));
+    let report_path = PathBuf::from(format!(
+        "{}/tmp/{report}.report",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(60);
     while !report_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
     let said = fs::read_to_string(&report_path).unwrap_or_default();
     let _ = fs::remove_file(&report_path);
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -176,7 +187,7 @@ fn the_browser_store_is_read_only_in_every_box() {
             store.join("chromium-9"),
             store.join("hard"),
             store.join("webkit-1"),
-            PathBuf::from(box_root(name)).join("home/hard"),
+            PathBuf::from(box_root(&skein::util::Name::new(name).unwrap())).join("home/hard"),
         ]
         .into_iter()
         .filter(|p| p.exists())
@@ -454,12 +465,15 @@ fn a_browser_request_is_answered_without_the_owner() {
 fn start_running(name: &str, sandbox_home: &Path, agent: &str, report: &str) -> (u32, String) {
     let launched = own_sandbox(FLEET)
         .exec(
-            &session_script(name, "skein-agent", agent),
+            &session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent),
             Duration::from_secs(60),
         )
         .unwrap_or_else(|e| panic!("start {name}: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
-    let report_path = PathBuf::from(format!("{}/tmp/{report}.report", box_root(name)));
+    let report_path = PathBuf::from(format!(
+        "{}/tmp/{report}.report",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(60);
     while !report_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -478,7 +492,7 @@ fn start_running(name: &str, sandbox_home: &Path, agent: &str, report: &str) -> 
             ns_pid: anchor,
             home: sandbox_home.display().to_string(),
             tree: "/".into(),
-            sock: box_sock(name),
+            sock: box_sock(&skein::util::Name::new(name).unwrap()),
             generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .expect("a boot id")
                 .trim()
@@ -493,9 +507,17 @@ fn start_running(name: &str, sandbox_home: &Path, agent: &str, report: &str) -> 
 
 fn end_box(name: &str, anchor: u32) {
     forget_place(name);
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -600,14 +622,16 @@ fn a_fetched_browser_reaches_running_boxes_without_a_restart() {
             sandbox: FLEET.into(),
             home: sandbox_home.display().to_string(),
             tree: "/".into(),
-            sock: box_sock("pwlive-gone"),
+            sock: box_sock(&skein::util::Name::new("pwlive-gone").unwrap()),
             ..Default::default()
         },
     )
     .expect("place the stopped box");
 
-    let a_farm = PathBuf::from(box_root("pwlive-main")).join("home/.cache/ms-playwright");
-    let b_own = PathBuf::from(box_root("pwlive-two")).join(b_farm.trim_start_matches('/'));
+    let a_farm = PathBuf::from(box_root(&skein::util::Name::new("pwlive-main").unwrap()))
+        .join("home/.cache/ms-playwright");
+    let b_own = PathBuf::from(box_root(&skein::util::Name::new("pwlive-two").unwrap()))
+        .join(b_farm.trim_start_matches('/'));
     let a_before = links_in(&a_farm);
     let b_before = links_in(&b_own);
 

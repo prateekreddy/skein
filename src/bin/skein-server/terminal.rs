@@ -47,13 +47,13 @@ pub(super) async fn terminal(
     if !origin_ok(&headers) {
         return refuse_origin(ws, &headers);
     }
-    if !skein::util::valid_name(&name) {
+    let Some(name) = skein::util::Name::new(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             skein::util::box_name_refusal(&name),
         )
             .into_response();
-    }
+    };
     let launch = q.get("launch").filter(|s| !s.is_empty()).cloned();
     let shell = q
         .get("shell")
@@ -71,7 +71,7 @@ pub(super) async fn terminal(
 /// Override the spawned command with $SKEIN_ATTACH_CMD (run via `sh -c`) for local testing.
 async fn terminal_session(
     mut socket: WebSocket,
-    name: String,
+    name: skein::util::Name,
     launch: Option<String>,
     shell: bool,
     agent: Option<String>,

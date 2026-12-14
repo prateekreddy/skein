@@ -2527,7 +2527,7 @@ mod tests {
         ));
 
         sh(&crate::fleet::clone_script(
-            "b1",
+            &crate::util::Name::new("b1").unwrap(),
             &remote.to_string_lossy(),
             "develop",
             "feat/x",

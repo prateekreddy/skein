@@ -125,14 +125,14 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
     // Its own session and nothing else: no agent's.
     let sessions = sh(&format!(
         "tmux -S {} ls -F '#{{session_name}}'",
-        box_sock(name)
+        box_sock(&skein::util::Name::new(name).unwrap())
     ));
     assert_eq!(
         sessions, "skein-shell",
         "a visiting box runs no agent session"
     );
 
-    let tree = format!("{}/tree", box_root(name));
+    let tree = format!("{}/tree", box_root(&skein::util::Name::new(name).unwrap()));
     let script = format!(
         "r={tree}/.skein-test-report; {{ \
            echo \"pid $$\"; \
@@ -227,5 +227,5 @@ fn a_visiting_box_is_given_nothing_and_its_job_window_lands_in_its_cgroup() {
         tools.display()
     );
 
-    let _ = destroy_box(name);
+    let _ = destroy_box(&skein::util::Name::new(name).unwrap());
 }

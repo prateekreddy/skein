@@ -31,7 +31,7 @@ use super::*;
 /// point `origin` at where the repo actually lives ([`crate::repos::repo_origin_url`]) and keep the
 /// mirror as `local`. Empty only for a repo with no upstream anywhere — an adopted checkout with no
 /// origin — where the mirror is the only thing there is to push to.
-pub fn clone_script(name: &str, url: &str, base: &str, branch: &str, upstream: &str) -> String {
+pub fn clone_script(name: &Name, url: &str, base: &str, branch: &str, upstream: &str) -> String {
     let root = box_root(name);
     let tree = format!("{root}/tree");
     let tree_q = sh_quote(&tree);
@@ -98,7 +98,7 @@ pub fn clone_script(name: &str, url: &str, base: &str, branch: &str, upstream: &
 ///
 /// The equality test is the whole safety argument: it rewrites only the URL skein itself put there.
 /// An origin someone re-pointed by hand — at a fork, at a mirror — is left exactly alone.
-pub fn origin_repair_script(name: &str, source: &str, upstream: &str) -> String {
+pub fn origin_repair_script(name: &Name, source: &str, upstream: &str) -> String {
     format!(
         "cd {tree_q} 2>/dev/null || exit 0; \
          cur=\"$(git remote get-url origin 2>/dev/null || true)\"; \
@@ -236,7 +236,7 @@ mod tests {
         // asserted below carries the root, so a fixture is the whole of what this needs.
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
         let script = clone_script(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             "/Users/you/work/web",
             "main",
             "feat/auth",
@@ -262,7 +262,7 @@ mod tests {
 
         // A URL source already clones from where it pushes; touching origin there could only break it.
         let direct = clone_script(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             "git@github.com:o/r.git",
             "main",
             "feat/auth",
@@ -274,8 +274,11 @@ mod tests {
         );
 
         // And the same repair for the boxes already on disk, which will never be re-cloned.
-        let repair =
-            origin_repair_script("web-main", "/Users/you/work/web", "git@github.com:o/r.git");
+        let repair = origin_repair_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "/Users/you/work/web",
+            "git@github.com:o/r.git",
+        );
         assert!(
             repair.contains("[ \"$cur\" = '/Users/you/work/web' ] || exit 0"),
             "only the URL skein put there may be rewritten; a hand-set origin is someone's \
@@ -301,7 +304,7 @@ mod tests {
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_FLEET_ROOT", root);
         let script = clone_script(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             "git@github.com:o/r.git",
             "main",
             "feat/auth",
@@ -321,7 +324,13 @@ mod tests {
              path"
         );
         // A new box names no branch, and then nothing is checked out over the base (rebuild 0.3).
-        let fresh = clone_script("web-main", "git@github.com:o/r.git", "main", "", "");
+        let fresh = clone_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "git@github.com:o/r.git",
+            "main",
+            "",
+            "",
+        );
         assert!(
             !fresh.contains("git checkout"),
             "a box made with no branch must stay on the base it cloned: {fresh}"
@@ -334,7 +343,13 @@ mod tests {
             "a wrong base must fall back to the remote's default, not strand the box: {script}"
         );
         // And when skein could not learn the base at all, it asks the remote instead of guessing.
-        let blind = clone_script("web-main", "git@github.com:o/r.git", "", "feat/auth", "");
+        let blind = clone_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "git@github.com:o/r.git",
+            "",
+            "feat/auth",
+            "",
+        );
         assert!(
             blind.contains("git clone --single-branch 'git@github.com:o/r.git'")
                 && !blind.contains("--branch '"),
@@ -383,7 +398,7 @@ mod tests {
         }
         let source = remote.to_string_lossy().into_owned();
         let head = |name: &str| {
-            let tree = format!("{}/tree", box_root(name));
+            let tree = format!("{}/tree", box_root(&crate::util::Name::new(name).unwrap()));
             String::from_utf8_lossy(
                 &run(&format!("git -C {tree} symbolic-ref --short HEAD")).stdout,
             )
@@ -395,7 +410,13 @@ mod tests {
             ("web-calm-heron", ""),
             ("web-named", "feat/x"),
         ] {
-            let cloned = run(&clone_script(name, &source, "main", branch, ""));
+            let cloned = run(&clone_script(
+                &crate::util::Name::new(name).unwrap(),
+                &source,
+                "main",
+                branch,
+                "",
+            ));
             assert!(
                 cloned.status.success(),
                 "the clone script failed for {name}: {}",

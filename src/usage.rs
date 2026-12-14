@@ -1037,7 +1037,10 @@ fn box_roots() -> Vec<(String, PathBuf)> {
         let Some(name) = entry.file_name().to_str().map(|s| s.to_string()) else {
             continue;
         };
-        let projects = PathBuf::from(crate::fleet::box_state(&name)).join("claude-projects");
+        let Some(checked) = crate::util::Name::new(&name) else {
+            continue;
+        };
+        let projects = PathBuf::from(crate::fleet::box_state(&checked)).join("claude-projects");
         if projects.is_dir() {
             out.push((name, projects));
         }

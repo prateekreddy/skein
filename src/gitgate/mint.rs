@@ -425,7 +425,11 @@ pub fn shown_access(
         wanted: box_takes_tokens(box_name),
         archived: archived_repo_of(box_name),
         observed: Observed {
-            token: observe_token(std::path::Path::new(&token_file(box_name, repo)), lifetime),
+            // No token can have been placed for a name skein would not take (SKEIN-1841).
+            token: crate::util::Name::new(box_name)
+                .map_or(crate::state::access::Token::Missing, |name| {
+                    observe_token(std::path::Path::new(&token_file(&name, repo)), lifetime)
+                }),
             why_none: recorded_token_reason(box_name, repo)
                 .or_else(|| token_blocker(box_name, repo)),
             turned_down: stored.is_some_and(|c| !c.turned_down.is_empty()),
@@ -461,7 +465,8 @@ fn archived_repo_of(box_name: &str) -> Option<String> {
 /// [`crate::boxfile::read_in`]'s rules, because it is in a box's state directory: a link or an
 /// oversized file there reads as nothing.
 fn recorded_token_reason(box_name: &str, slug: &str) -> Option<String> {
-    let file = std::path::PathBuf::from(token_reason_file(box_name, slug));
+    let name = crate::util::Name::new(box_name)?;
+    let file = std::path::PathBuf::from(token_reason_file(&name, slug));
     let text =
         crate::boxfile::read_in(file.parent()?, &file.file_name()?.to_string_lossy(), 4096).ok()?;
     let line = text.lines().next().unwrap_or("").trim().to_string();
@@ -863,6 +868,12 @@ fn withdraw_everything(box_name: &str, dir: &std::path::Path) -> Vec<String> {
 /// "cannot push to one repo" to "cannot push at all", which is the same outage the switch exists to
 /// avoid causing.
 pub fn refresh_tokens(box_name: &str) -> Vec<String> {
+    // The token directory is joined onto the name, so the name is checked before anything is
+    // written under it (SKEIN-1841).
+    let Some(name) = crate::util::Name::new(box_name) else {
+        return vec![crate::util::box_name_refusal(box_name)];
+    };
+    let name = &name;
     let mut problems = Vec::new();
     // What changed about what this box can reach, for the host audit log (§9.5 R6). **Changes
     // only**: this runs on a cadence and rewrites every token as it rotates, so reporting each
@@ -870,7 +881,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // credential being taken away are the two things worth a permanent record.
     let mut granted: Vec<String> = Vec::new();
     let mut withdrawn: Vec<String> = Vec::new();
-    let dir = box_tokens_dir(box_name);
+    let dir = box_tokens_dir(name);
 
     // **Not through a link** (§9.5 R8). `create_dir_all` follows a symlink at this path, and so
     // does the one inside `crate::secret::write` — so a `git-tokens` that is a link to somewhere
@@ -991,7 +1002,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     // never asked for, and its failure is the fleet's setup, which the cockpit already shows.
     let own_slug = box_repo_slug(box_name);
     let explain = |slug: &str, why: Option<&str>| -> Result<(), String> {
-        let path = std::path::PathBuf::from(token_reason_file(box_name, slug));
+        let path = std::path::PathBuf::from(token_reason_file(name, slug));
         match why {
             None => match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -1018,7 +1029,7 @@ pub fn refresh_tokens(box_name: &str) -> Vec<String> {
     };
 
     for slug in &want {
-        let path = std::path::PathBuf::from(token_file(box_name, slug));
+        let path = std::path::PathBuf::from(token_file(name, slug));
         // Whether this box already had a credential for this repo. A token is rewritten on every
         // refresh — App tokens last an hour — so writing one is not an event. Being given one for a
         // repo it did not have is.
@@ -1866,10 +1877,13 @@ mod tests {
         record(&asked("w/two", "20261210-100505-3"), Some(24)).unwrap();
         refresh_tokens("p-mine");
         let placed = |slug: &str| {
-            crate::secret::read(std::path::Path::new(&token_file("p-mine", slug)))
-                .ok()
-                .flatten()
-                .map(|t| t.expose().to_string())
+            crate::secret::read(std::path::Path::new(&token_file(
+                &crate::util::Name::new("p-mine").unwrap(),
+                slug,
+            )))
+            .ok()
+            .flatten()
+            .map(|t| t.expose().to_string())
         };
         assert_eq!(placed("u/both").as_deref(), Some("skein-test-pat-me-tok"));
         assert_eq!(placed("p/mine").as_deref(), Some("skein-test-pat-me-tok"));
@@ -1878,7 +1892,11 @@ mod tests {
             None,
             "Work's token was placed in a box of Personal"
         );
-        let reason = std::fs::read_to_string(token_reason_file("p-mine", "w/two")).unwrap();
+        let reason = std::fs::read_to_string(token_reason_file(
+            &crate::util::Name::new("p-mine").unwrap(),
+            "w/two",
+        ))
+        .unwrap();
         assert!(reason.contains("Work"), "{reason}");
     }
 
@@ -1938,7 +1956,7 @@ mod tests {
         env.set("GIT_CONFIG_GLOBAL", &gitconfig);
 
         let read = |box_name: &str, which: &str| {
-            let dir = box_tokens_dir(box_name).join("read");
+            let dir = box_tokens_dir(&crate::util::Name::new(box_name).unwrap()).join("read");
             crate::secret::read(&dir.join(which))
                 .ok()
                 .flatten()
@@ -1963,7 +1981,11 @@ mod tests {
             "a box of Work was given Personal's read token"
         );
         assert!(
-            std::path::Path::new(&token_file("w-two-main", "w/two")).exists(),
+            std::path::Path::new(&token_file(
+                &crate::util::Name::new("w-two-main").unwrap(),
+                "w/two"
+            ))
+            .exists(),
             "Work's box lost its own write token"
         );
         assert_eq!(
@@ -1977,7 +1999,11 @@ mod tests {
             "a box of a repository in no identity was given the read-only token"
         );
         assert!(
-            !std::path::Path::new(&token_file("u-free-main", "u/free")).exists(),
+            !std::path::Path::new(&token_file(
+                &crate::util::Name::new("u-free-main").unwrap(),
+                "u/free"
+            ))
+            .exists(),
             "a box of a repository in no identity was given a write token"
         );
 
@@ -2051,8 +2077,20 @@ mod tests {
             ..Default::default()
         };
         record(&grant, Some(24)).unwrap();
-        let reason = |slug: &str| std::fs::read_to_string(token_reason_file("worker", slug)).ok();
-        let token = |slug: &str| std::path::Path::new(&token_file("worker", slug)).exists();
+        let reason = |slug: &str| {
+            std::fs::read_to_string(token_reason_file(
+                &crate::util::Name::new("worker").unwrap(),
+                slug,
+            ))
+            .ok()
+        };
+        let token = |slug: &str| {
+            std::path::Path::new(&token_file(
+                &crate::util::Name::new("worker").unwrap(),
+                slug,
+            ))
+            .exists()
+        };
 
         refresh_tokens("worker");
         assert_eq!(
@@ -2116,8 +2154,10 @@ mod tests {
             ..Default::default()
         };
         record(&grant, Some(24)).unwrap();
-        let token = |name: &str, slug: &str| std::path::Path::new(&token_file(name, slug)).exists();
-        let dir = box_tokens_dir("worker");
+        let token = |name: &str, slug: &str| {
+            std::path::Path::new(&token_file(&crate::util::Name::new(name).unwrap(), slug)).exists()
+        };
+        let dir = box_tokens_dir(&crate::util::Name::new("worker").unwrap());
         let held = || -> Vec<String> {
             let mut names: Vec<String> = std::fs::read_dir(&dir)
                 .map(|entries| {
@@ -2200,7 +2240,7 @@ mod tests {
         let _warden = crate::testutil::no_warden();
         tokens_for(&["a/one"]);
         repo_has_an_identity("worker", "a/one");
-        let dir = box_tokens_dir("worker");
+        let dir = box_tokens_dir(&crate::util::Name::new("worker").unwrap());
         std::fs::create_dir_all(dir.join("read")).unwrap();
         std::fs::write(dir.join("read/_any"), "skein-test-read-token").unwrap();
         crate::repos::set_archived("worker", true).unwrap();
@@ -2241,7 +2281,9 @@ mod tests {
         // Somewhere the token must not land: a directory outside the box entirely.
         let elsewhere = home.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let state = std::path::PathBuf::from(crate::fleet::box_state("web-main"));
+        let state = std::path::PathBuf::from(crate::fleet::box_state(
+            &crate::util::Name::new("web-main").unwrap(),
+        ));
         std::fs::create_dir_all(&state).unwrap();
         std::os::unix::fs::symlink(&elsewhere, state.join("git-tokens")).unwrap();
 
@@ -2404,7 +2446,13 @@ mod tests {
             ],
             &[("w/two", "work")],
         );
-        let placed = || std::fs::read_to_string(token_file("w-two-main", "w/two")).ok();
+        let placed = || {
+            std::fs::read_to_string(token_file(
+                &crate::util::Name::new("w-two-main").unwrap(),
+                "w/two",
+            ))
+            .ok()
+        };
         refresh_tokens("w-two-main");
         let before = placed().expect("the box was given no token before the rename");
         assert!(before.contains("skein-test-pat-work-tok"), "{before}");
@@ -2516,7 +2564,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(identity_questions().len(), 1);
-        let placed = || std::fs::read_to_string(token_file("a-one-main", "a/one")).ok();
+        let placed = || {
+            std::fs::read_to_string(token_file(
+                &crate::util::Name::new("a-one-main").unwrap(),
+                "a/one",
+            ))
+            .ok()
+        };
         refresh_tokens("a-one-main");
         assert_eq!(placed(), None, "a repo with no identity was given a token");
 

@@ -442,7 +442,7 @@ pub(super) async fn api_remove_repo(Path(id): Path<String>, body: axum::body::By
             &boxes_of_repo(&id),
             typed.as_deref(),
             skein::repos::Confirm::Typed,
-            skein::sandbox::destroy_box,
+            |name: &str| skein::sandbox::destroy_box(&skein::util::Name::checked(name)?),
         )
     })
     .await;
@@ -479,7 +479,9 @@ pub(super) async fn api_archive_repo(
                 .filter(|n| live.get(*n).copied().unwrap_or(false))
                 .cloned()
                 .collect();
-            skein::repos::archive_repo(&id, &boxes, &running, skein::sandbox::stop_box)
+            skein::repos::archive_repo(&id, &boxes, &running, |name: &str| {
+                skein::sandbox::stop_box(&skein::util::Name::checked(name)?)
+            })
         }
         false => skein::repos::set_archived(&id, false).map(|repo| skein::repos::ArchivedRepo {
             repo,

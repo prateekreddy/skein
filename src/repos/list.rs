@@ -1015,8 +1015,12 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         let _warden = crate::testutil::no_warden();
         one_repo();
-        let tokens =
-            |name: &str| std::path::PathBuf::from(crate::fleet::box_state(name)).join("git-tokens");
+        let tokens = |name: &str| {
+            std::path::PathBuf::from(crate::fleet::box_state(
+                &crate::util::Name::new(name).unwrap(),
+            ))
+            .join("git-tokens")
+        };
         for name in ["acme-idle", "acme-up", "acme-stuck"] {
             std::fs::create_dir_all(tokens(name).join("read")).unwrap();
             std::fs::write(tokens(name).join("acme%2Facme"), "skein-test-not-a-token").unwrap();
@@ -1025,7 +1029,10 @@ mod tests {
         // One box whose token directory skein will not empty: a link, which it refuses to follow.
         let elsewhere = home.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        std::fs::create_dir_all(crate::fleet::box_state("acme-linked")).unwrap();
+        std::fs::create_dir_all(crate::fleet::box_state(
+            &crate::util::Name::new("acme-linked").unwrap(),
+        ))
+        .unwrap();
         std::os::unix::fs::symlink(&elsewhere, tokens("acme-linked")).unwrap();
 
         let boxes: Vec<String> = ["acme-idle", "acme-up", "acme-stuck", "acme-linked"]

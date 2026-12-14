@@ -68,10 +68,12 @@ pub fn why_cover_is_stale(name: &str, record: &crate::place::PlaceRecord) -> Vec
     // The agent CLIs and Rust toolchains it was born with, against what a start would bind now
     // (SKEIN-1372). Two keys, because the person is told which moved: `agent-cli` and
     // `rust-toolchain`. `None` is a launcher too old to say, left alone like the others.
-    if let Some(born) = &record.versions {
+    // Minted here because a record's name is read off disk; one `valid_name` refuses has no
+    // checkout skein would have put there, so there are no versions to compare (SKEIN-1841).
+    if let (Some(born), Some(name)) = (&record.versions, Name::new(name)) {
         stale.extend(super::versions::stale_keys(
             born,
-            &super::versions::wanted_versions(name),
+            &super::versions::wanted_versions(&name),
         ));
     }
     stale

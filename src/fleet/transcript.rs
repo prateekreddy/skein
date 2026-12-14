@@ -30,7 +30,7 @@ pub fn transcript_slug(dir: &str) -> String {
 /// start; a link at the destination slug would be written through. So each level is opened with
 /// [`crate::boxfile`] — real directories and regular files only — and a destination that is a link
 /// is refused, as `gitgate::refresh_tokens` refuses one at a token directory (§9.5 R8).
-pub fn realign_transcript(name: &str) -> Result<usize, String> {
+pub fn realign_transcript(name: &Name) -> Result<usize, String> {
     use crate::boxfile::{self, Dir};
     use std::ffi::OsString;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -205,7 +205,9 @@ mod tests {
             "a box on the shipped fleet root keys its conversation by this slug"
         );
 
-        let projects = std::path::PathBuf::from(box_state("sample-master")).join("claude-projects");
+        let projects =
+            std::path::PathBuf::from(box_state(&crate::util::Name::new("sample-master").unwrap()))
+                .join("claude-projects");
         let old = projects.join("-Users-you--skein-repos-sync-work");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("a.jsonl"), "{}").unwrap();
@@ -213,10 +215,13 @@ mod tests {
         // an empty slug from a one-off command elsewhere must not win
         fs::create_dir_all(projects.join("-tmp")).unwrap();
 
-        assert_eq!(realign_transcript("sample-master").unwrap(), 2);
+        assert_eq!(
+            realign_transcript(&crate::util::Name::new("sample-master").unwrap()).unwrap(),
+            2
+        );
         let now = projects.join(transcript_slug(&format!(
             "{}/tree",
-            box_root("sample-master")
+            box_root(&crate::util::Name::new("sample-master").unwrap())
         )));
         assert!(now.join("a.jsonl").exists() && now.join("b.jsonl").exists());
         assert!(
@@ -227,7 +232,10 @@ mod tests {
         // A box with its own conversation must never have another merged into it.
         fs::write(now.join("own.jsonl"), "{}").unwrap();
         fs::write(old.join("c.jsonl"), "{}").unwrap();
-        assert_eq!(realign_transcript("sample-master").unwrap(), 0);
+        assert_eq!(
+            realign_transcript(&crate::util::Name::new("sample-master").unwrap()).unwrap(),
+            0
+        );
         assert!(!now.join("c.jsonl").exists());
 
         env::remove_var("SKEIN_FLEET_ROOT");
@@ -248,7 +256,9 @@ mod tests {
         env::set_var("SKEIN_HOME", &home);
         env::set_var("SKEIN_FLEET_ROOT", &fleet);
 
-        let projects = std::path::PathBuf::from(box_state("lattice-main")).join("claude-projects");
+        let projects =
+            std::path::PathBuf::from(box_state(&crate::util::Name::new("lattice-main").unwrap()))
+                .join("claude-projects");
         let real = projects.join("-Users-you-work-lattice");
         fs::create_dir_all(&real).unwrap();
         fs::write(real.join("long.jsonl"), vec![b'x'; 60_000]).unwrap();
@@ -260,10 +270,13 @@ mod tests {
             fs::write(junk.join(format!("{i}.jsonl")), vec![b'x'; 500]).unwrap();
         }
 
-        assert_eq!(realign_transcript("lattice-main").unwrap(), 2);
+        assert_eq!(
+            realign_transcript(&crate::util::Name::new("lattice-main").unwrap()).unwrap(),
+            2
+        );
         let now = projects.join(transcript_slug(&format!(
             "{}/tree",
-            box_root("lattice-main")
+            box_root(&crate::util::Name::new("lattice-main").unwrap())
         )));
         assert!(
             now.join("long.jsonl").exists(),
@@ -310,7 +323,9 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("credential"), "skein-test-not-a-secret").unwrap();
 
-        let projects = std::path::PathBuf::from(box_state("link-box")).join("claude-projects");
+        let projects =
+            std::path::PathBuf::from(box_state(&crate::util::Name::new("link-box").unwrap()))
+                .join("claude-projects");
         let old = projects.join("-Users-you-work-link");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("real.jsonl"), "{\"the\":\"conversation\"}").unwrap();
@@ -321,8 +336,14 @@ mod tests {
         fs::write(big.join("huge.jsonl"), vec![b'x'; 100_000]).unwrap();
         symlink(&big, projects.join("-linked-slug")).unwrap();
 
-        assert_eq!(realign_transcript("link-box").unwrap(), 1);
-        let now = projects.join(transcript_slug(&format!("{}/tree", box_root("link-box"))));
+        assert_eq!(
+            realign_transcript(&crate::util::Name::new("link-box").unwrap()).unwrap(),
+            1
+        );
+        let now = projects.join(transcript_slug(&format!(
+            "{}/tree",
+            box_root(&crate::util::Name::new("link-box").unwrap())
+        )));
         assert!(
             now.join("real.jsonl").is_file(),
             "the box's own file is carried"
@@ -348,16 +369,21 @@ mod tests {
         let mut pins = env_pins();
         pins.set("SKEIN_HOME", &home)
             .set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let projects = std::path::PathBuf::from(box_state("dest-box")).join("claude-projects");
+        let projects =
+            std::path::PathBuf::from(box_state(&crate::util::Name::new("dest-box").unwrap()))
+                .join("claude-projects");
         let old = projects.join("-Users-you-work-dest");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("real.jsonl"), "{}").unwrap();
-        let dest = projects.join(transcript_slug(&format!("{}/tree", box_root("dest-box"))));
+        let dest = projects.join(transcript_slug(&format!(
+            "{}/tree",
+            box_root(&crate::util::Name::new("dest-box").unwrap())
+        )));
         let redirected = home.join("redirected");
         fs::create_dir_all(&redirected).unwrap();
         symlink(&redirected, &dest).unwrap();
 
-        let answer = realign_transcript("dest-box");
+        let answer = realign_transcript(&crate::util::Name::new("dest-box").unwrap());
         assert_eq!(
             fs::read_dir(&redirected).unwrap().count(),
             0,
@@ -382,15 +408,23 @@ mod tests {
         let decoy = home.join("decoy");
         fs::write(&decoy, "skein-test-decoy").unwrap();
 
-        let projects = std::path::PathBuf::from(box_state("file-box")).join("claude-projects");
+        let projects =
+            std::path::PathBuf::from(box_state(&crate::util::Name::new("file-box").unwrap()))
+                .join("claude-projects");
         let old = projects.join("-Users-you-work-file");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("real.jsonl"), "{\"the\":\"conversation\"}").unwrap();
-        let dest = projects.join(transcript_slug(&format!("{}/tree", box_root("file-box"))));
+        let dest = projects.join(transcript_slug(&format!(
+            "{}/tree",
+            box_root(&crate::util::Name::new("file-box").unwrap())
+        )));
         fs::create_dir_all(&dest).unwrap();
         symlink(&decoy, dest.join("real.jsonl")).unwrap();
 
-        assert_eq!(realign_transcript("file-box").unwrap(), 1);
+        assert_eq!(
+            realign_transcript(&crate::util::Name::new("file-box").unwrap()).unwrap(),
+            1
+        );
         assert_eq!(
             fs::read_to_string(&decoy).unwrap(),
             "skein-test-decoy",

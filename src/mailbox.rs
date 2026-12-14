@@ -477,7 +477,9 @@ mod tests {
         pins.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         // Where the climbing name would have put its inbox had it been joined unchecked: beside
         // the state directory rather than in it.
-        let escaped = std::path::Path::new(&crate::fleet::box_state("../escaped")).join("inbox");
+        let escaped =
+            std::path::Path::new(&format!("{}/../escaped", crate::fleet::box_state_root()))
+                .join("inbox");
         let said = send_message("../escaped", "note", "out of bounds");
         assert_eq!(
             said,

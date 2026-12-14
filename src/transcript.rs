@@ -7,7 +7,6 @@
 use crate::place::located;
 use crate::place::shared_record;
 use crate::repos::agent_for_box;
-use crate::util::valid_name;
 use crate::util::*;
 use serde::Serialize;
 use std::fs;
@@ -201,7 +200,7 @@ fn parse_records(body: &[u8], base: u64, target: Option<u64>) -> Vec<TranscriptM
 /// message: `session` names the record and `at` the message's offset in it, and the window is
 /// `bytes` wide around that message rather than at the end.
 fn read_host_transcript(
-    name: &str,
+    name: &Name,
     bytes: u64,
     session: Option<&str>,
     at: Option<u64>,
@@ -311,7 +310,7 @@ fn read_host_transcript(
 }
 
 /// Where a fleet box's records are on the host: its bound-in `~/.claude/projects`.
-fn box_records(name: &str) -> std::path::PathBuf {
+fn box_records(name: &Name) -> std::path::PathBuf {
     std::path::PathBuf::from(crate::fleet::box_state(name)).join("claude-projects")
 }
 
@@ -381,20 +380,17 @@ fn session_records(root: &std::path::Path) -> Vec<(std::path::PathBuf, std::time
 /// Read the tail of a box's conversation record. `bytes` is how much of the end to read — the
 /// cockpit doubles it to page backwards, so a 14MB transcript never crosses the wire whole.
 pub fn read_transcript(name: &str, bytes: u64) -> Result<TranscriptView, String> {
-    read_transcript_at(name, bytes, None, None)
+    read_transcript_at(&Name::checked(name)?, bytes, None, None)
 }
 
 /// [`read_transcript`], or — with `session` and `at`, as a search result names them — the window
 /// of that session's record around the message at that offset, however old it is.
 pub fn read_transcript_at(
-    name: &str,
+    name: &Name,
     bytes: u64,
     session: Option<&str>,
     at: Option<u64>,
 ) -> Result<TranscriptView, String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
     if session.is_some_and(|id| !valid_session(id)) {
         return Err("invalid session".into());
     }
@@ -480,14 +476,11 @@ pub const BEFORE_MAX_STEPS: usize = 50;
 ///
 /// A message whose time cannot be read is left out: there is no saying whether it came before.
 pub fn read_transcript_before(
-    name: &str,
+    name: &Name,
     before: chrono::DateTime<chrono::Utc>,
     steps: usize,
 ) -> Result<TranscriptView, String> {
     use std::io::{Read, Seek, SeekFrom};
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
     let steps = steps.clamp(1, BEFORE_MAX_STEPS);
     let runtime = agent_for_box(name);
     if runtime != "claude" {
@@ -602,9 +595,11 @@ pub fn read_transcript_before(
 /// session record that begins after `since` is a new session, which is moving on.
 pub fn moved_on_since(name: &str, since: chrono::DateTime<chrono::Utc>) -> Option<bool> {
     use std::io::{Read, Seek, SeekFrom};
-    if !valid_name(name) || agent_for_box(name) != "claude" || shared_record(name).is_none() {
+    let name = Name::new(name)?;
+    if agent_for_box(&name) != "claude" || shared_record(&name).is_none() {
         return None;
     }
+    let name = &name;
     let root = box_records(name);
     let path = session_records(&root)
         .into_iter()
@@ -749,14 +744,11 @@ pub struct TranscriptSearch {
 /// [`crate::boxfile`] — no link followed, no FIFO waited on, each file no further than the length
 /// it had when it was opened.
 pub fn search_transcript(
-    name: &str,
+    name: &Name,
     query: &str,
     who: Who,
     all: bool,
 ) -> Result<TranscriptSearch, String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
     let query = query.trim();
     if query.is_empty() {
         return Err("nothing to search for".into());
@@ -1068,8 +1060,10 @@ mod tests {
             },
         )
         .unwrap();
-        let slug = std::path::PathBuf::from(crate::fleet::box_state("web-main"))
-            .join("claude-projects/-boxes-web-main-tree");
+        let slug = std::path::PathBuf::from(crate::fleet::box_state(
+            &crate::util::Name::new("web-main").unwrap(),
+        ))
+        .join("claude-projects/-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         fs::write(
             slug.join("s.jsonl"),
@@ -1210,8 +1204,10 @@ mod tests {
             },
         )
         .unwrap();
-        let projects =
-            std::path::PathBuf::from(crate::fleet::box_state("web-main")).join("claude-projects");
+        let projects = std::path::PathBuf::from(crate::fleet::box_state(
+            &crate::util::Name::new("web-main").unwrap(),
+        ))
+        .join("claude-projects");
         let slug = projects.join("-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         fs::write(
@@ -1276,8 +1272,10 @@ mod tests {
         )
         .unwrap();
         let _ = home;
-        let slug = std::path::PathBuf::from(crate::fleet::box_state("web-main"))
-            .join("claude-projects/-boxes-web-main-tree");
+        let slug = std::path::PathBuf::from(crate::fleet::box_state(
+            &crate::util::Name::new("web-main").unwrap(),
+        ))
+        .join("claude-projects/-boxes-web-main-tree");
         fs::create_dir_all(&slug).unwrap();
         slug
     }
@@ -1346,7 +1344,17 @@ mod tests {
             .set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let slug = searchable_box(&home);
         two_sessions(&slug);
-        let s = |who| said(&search_transcript("web-main", "parser", who, false).unwrap());
+        let s = |who| {
+            said(
+                &search_transcript(
+                    &crate::util::Name::new("web-main").unwrap(),
+                    "parser",
+                    who,
+                    false,
+                )
+                .unwrap(),
+            )
+        };
         let me = (
             "newest".to_string(),
             "user".to_string(),
@@ -1373,11 +1381,23 @@ mod tests {
             .set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let slug = searchable_box(&home);
         two_sessions(&slug);
-        let this = search_transcript("web-main", "parser", Who::User, false).unwrap();
+        let this = search_transcript(
+            &crate::util::Name::new("web-main").unwrap(),
+            "parser",
+            Who::User,
+            false,
+        )
+        .unwrap();
         assert_eq!(this.sessions, 1);
         assert_eq!(this.current, "newest");
         assert!(this.hits.iter().all(|h| h.session == "newest"));
-        let every = search_transcript("web-main", "parser", Who::User, true).unwrap();
+        let every = search_transcript(
+            &crate::util::Name::new("web-main").unwrap(),
+            "parser",
+            Who::User,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             said(&every),
             [
@@ -1417,14 +1437,20 @@ mod tests {
             !tail.messages.iter().any(|m| m.text.contains("widget")),
             "the control: the tail does not reach the first message"
         );
-        let found = search_transcript("web-main", "WIDGET", Who::Both, false).unwrap();
+        let found = search_transcript(
+            &crate::util::Name::new("web-main").unwrap(),
+            "WIDGET",
+            Who::Both,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             said(&found),
             [("long".into(), "user".into(), "widget".into())]
         );
         let hit = &found.hits[0];
         let opened = read_transcript_at(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             TRANSCRIPT_MIN_BYTES,
             Some(&hit.session),
             Some(hit.at),
@@ -1483,7 +1509,8 @@ mod tests {
             .unwrap()
             .with_timezone(&chrono::Utc);
 
-        let view = read_transcript_before("web-main", ask, 3).unwrap();
+        let view =
+            read_transcript_before(&crate::util::Name::new("web-main").unwrap(), ask, 3).unwrap();
         let said: Vec<(String, String)> = view
             .messages
             .iter()
@@ -1500,7 +1527,8 @@ mod tests {
         assert!(!view.latest, "the record goes on past the ask");
         assert!(!view.complete, "there is an older step than these");
 
-        let all = read_transcript_before("web-main", ask, 10).unwrap();
+        let all =
+            read_transcript_before(&crate::util::Name::new("web-main").unwrap(), ask, 10).unwrap();
         assert_eq!(all.messages.len(), 4, "{:?}", all.messages);
         assert!(all.complete);
     }
@@ -1638,7 +1666,9 @@ mod tests {
         let later = chrono::DateTime::parse_from_rfc3339("2026-10-02T09:10:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let before = read_transcript_before("web-main", later, 10).unwrap();
+        let before =
+            read_transcript_before(&crate::util::Name::new("web-main").unwrap(), later, 10)
+                .unwrap();
         if texts(&before) != ["rename the widget", "renaming it now"] {
             wrong.push(format!(
                 "what led up to this was read from {}: {:?}",
@@ -1647,7 +1677,13 @@ mod tests {
             ));
         }
 
-        let newest = search_transcript("web-main", "widget", Who::Both, false).unwrap();
+        let newest = search_transcript(
+            &crate::util::Name::new("web-main").unwrap(),
+            "widget",
+            Who::Both,
+            false,
+        )
+        .unwrap();
         if newest.current != "s1" || said(&newest).iter().any(|(s, _, _)| s != "s1") {
             wrong.push(format!(
                 "search's newest session was {}: {:?}",
@@ -1655,7 +1691,13 @@ mod tests {
                 said(&newest)
             ));
         }
-        let every = search_transcript("web-main", "widget", Who::Both, true).unwrap();
+        let every = search_transcript(
+            &crate::util::Name::new("web-main").unwrap(),
+            "widget",
+            Who::Both,
+            true,
+        )
+        .unwrap();
         if every.sessions != 1 || said(&every).iter().any(|(s, _, _)| s != "s1") {
             wrong.push(format!(
                 "search across every session read {} of them: {:?}",
@@ -1677,11 +1719,17 @@ mod tests {
             .set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let slug = searchable_box(&home);
         two_sessions(&slug);
-        let every = search_transcript("web-main", "done", Who::User, true).unwrap();
+        let every = search_transcript(
+            &crate::util::Name::new("web-main").unwrap(),
+            "done",
+            Who::User,
+            true,
+        )
+        .unwrap();
         let hit = &every.hits[0];
         assert_eq!(hit.session, "older");
         let opened = read_transcript_at(
-            "web-main",
+            &crate::util::Name::new("web-main").unwrap(),
             TRANSCRIPT_MIN_BYTES,
             Some("older"),
             Some(hit.at),
@@ -1693,10 +1741,13 @@ mod tests {
             .messages
             .iter()
             .any(|m| m.at == hit.at && m.text == "is the parser done?"));
-        assert!(
-            read_transcript_at("web-main", TRANSCRIPT_MIN_BYTES, Some("../older"), Some(0))
-                .is_err()
-        );
+        assert!(read_transcript_at(
+            &crate::util::Name::new("web-main").unwrap(),
+            TRANSCRIPT_MIN_BYTES,
+            Some("../older"),
+            Some(0)
+        )
+        .is_err());
     }
 
     // Planted where the box can: a slug linked to a directory outside holding a matching record,
@@ -1725,7 +1776,12 @@ mod tests {
         let fifo = slug.join("zz.jsonl");
         crate::boxfile::plant_fifo(&fifo);
         let found = crate::boxfile::within(&fifo, "the transcript search", || {
-            search_transcript("web-main", "parser", Who::Both, true)
+            search_transcript(
+                &crate::util::Name::new("web-main").unwrap(),
+                "parser",
+                Who::Both,
+                true,
+            )
         })
         .unwrap();
         assert!(
@@ -1750,11 +1806,23 @@ mod tests {
             .map(|i| user("2026-10-02T09:00:00Z", &format!("deploy number {i}")))
             .collect();
         fs::write(slug.join("many.jsonl"), lines.join("\n") + "\n").unwrap();
-        let found = search_transcript("web-main", "deploy", Who::Both, false).unwrap();
+        let found = search_transcript(
+            &crate::util::Name::new("web-main").unwrap(),
+            "deploy",
+            Who::Both,
+            false,
+        )
+        .unwrap();
         assert_eq!(found.hits.len(), SEARCH_MAX_HITS);
         assert!(found.capped);
         assert_eq!(found.hits[0].after, " number 249");
-        let few = search_transcript("web-main", "number 7", Who::Both, false).unwrap();
+        let few = search_transcript(
+            &crate::util::Name::new("web-main").unwrap(),
+            "number 7",
+            Who::Both,
+            false,
+        )
+        .unwrap();
         assert!(!few.capped, "{} matches is not capped", few.hits.len());
     }
 

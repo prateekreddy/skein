@@ -325,14 +325,11 @@ fn box_write_script(dir: &str, path: &str) -> String {
 /// that went it survived only as the seam this crate's tests stopped a box through. That made stop
 /// two mechanisms, the real one untested; the tests now place the box and stand in for the
 /// crossing with `place::seam`, so they run the path a person's Stop runs (SKEIN-1200).
-pub fn stop_box(name: &str) -> Result<(), String> {
+pub fn stop_box(name: &Name) -> Result<(), String> {
     crate::fleet::disturbing_liveness(|| stop_box_inner(name))
 }
 
-fn stop_box_inner(name: &str) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
+fn stop_box_inner(name: &Name) -> Result<(), String> {
     // A shared box has no sandbox of its own to stop. `sbx stop <box>` would either fail or — worse
     // — stop an unrelated sandbox that happens to carry the same name. Killing its tmux server ends
     // every process in the box, which frees the namespace, and leaves the tree for a later restart.
@@ -363,7 +360,7 @@ fn stop_box_inner(name: &str) -> Result<(), String> {
 /// every destroyed box accumulates an empty cgroup, and a box later given the same name inherits the
 /// old one's limits instead of the current settings. Its children go first, the leaf the box's own
 /// processes are in and each job's (`jobs::cgroup`), because a cgroup with a child cannot be removed.
-pub(crate) fn destroy_script(name: &str, rec: &crate::place::PlaceRecord) -> String {
+pub(crate) fn destroy_script(name: &Name, rec: &crate::place::PlaceRecord) -> String {
     format!(
         "{look}; tmux -S {sock} kill-server 2>/dev/null; {kill}; {sweep}; {containers}; rm -rf {root}; \
          for _ in 1 2 3 4 5; do sudo sh -c 'for c in \"$1\"/*/; do [ -d \"$c\" ] && rmdir \"$c\"; done; \
@@ -525,11 +522,8 @@ impl LossFrom {
 /// in. Only a box that the sweep calls stopped is read that way: a box that may be running is one
 /// whose files could change under the copy, and "could not tell whether it is running" is said as
 /// that.
-pub fn destroy_loss(name: &str) -> Loss {
+pub fn destroy_loss(name: &Name) -> Loss {
     let unknown = |why: String| Loss::Unknown { why };
-    if !valid_name(name) {
-        return unknown(crate::place::unplaced(name));
-    }
     match box_liveness(name) {
         Some(Liveness::Running) => match crate::diff::box_unpushed(name) {
             Some(unpushed) => Loss::Known {
@@ -594,10 +588,7 @@ const BUNDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// never reads the box's own git config (`diff::checkout_bundle_script`). What comes back is
 /// checked to be a bundle that names a branch and needs nothing it does not carry, so a crossing
 /// that printed something else is a refusal rather than a file that will not open.
-pub fn bundle_box(name: &str) -> Result<Bundle, String> {
-    if !valid_name(name) {
-        return Err(crate::place::unplaced(name));
-    }
+pub fn bundle_box(name: &Name) -> Result<Bundle, String> {
     let raw = match box_liveness(name) {
         Some(Liveness::Running) => {
             crate::place::located(name)?.bytes(&crate::diff::bundle_script(), BUNDLE_TIMEOUT)
@@ -643,7 +634,7 @@ pub fn destroy_typed_name(name: &str, typed: Option<&str>) -> Result<(), String>
 /// `Ok(Some(warning))` is a box that is gone whose work-tracking token could not be revoked: said
 /// to the person who destroyed it, because a bearer token outlives the box and only they can
 /// retire it now (SKEIN-1333). It used to go to the server's stderr, which nobody reads.
-pub fn destroy_box(name: &str) -> Result<Option<String>, String> {
+pub fn destroy_box(name: &Name) -> Result<Option<String>, String> {
     // Asked before, because afterwards there is no placement either way, and the log must not say
     // a checkout went when there never was a placed one to remove (SKEIN-1627).
     let placed = shared_record(name).is_some();
@@ -673,10 +664,7 @@ pub fn destroy_box(name: &str) -> Result<Option<String>, String> {
     gone
 }
 
-fn destroy_box_inner(name: &str) -> Result<Option<String>, String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
+fn destroy_box_inner(name: &Name) -> Result<Option<String>, String> {
     // Before the box goes: a bearer token outlives the filesystem it was written to, so a destroy
     // that leaves it live hands the fleet a credential nobody is holding any more. Best-effort by
     // design — an unreachable gateway must not strand a box on the board — and reported to the
@@ -1078,10 +1066,7 @@ fn agent_session_shell(
 /// starts it again, which is also what rebuilds its isolation from the current launcher. So the two
 /// are distinguishable by what the person asked for rather than by what a signal happens to reach,
 /// which is what they were not when this only ever ended the pane's process group.
-pub fn restart_agent_session(name: &str, runtime: Option<&str>) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
+pub fn restart_agent_session(name: &Name, runtime: Option<&str>) -> Result<(), String> {
     let runtime = runtime
         .map(str::to_string)
         .unwrap_or_else(|| agent_for_box(name));
@@ -1207,10 +1192,7 @@ pub fn start_target(name: &str, branch: Option<&str>) -> Result<(Repo, String), 
 /// as a manual box, a review box would be refused by `start_box` — after it had been stopped. A
 /// box with no record yet (its first start failed before it was placed) is a manual one, which is
 /// what `skein start` would make of it.
-pub fn restart_box(name: &str, branch: Option<&str>) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
+pub fn restart_box(name: &Name, branch: Option<&str>) -> Result<(), String> {
     let purpose = shared_record(name)
         .map(|record| record.purpose)
         .unwrap_or_default();
@@ -1236,6 +1218,7 @@ pub fn restart_box(name: &str, branch: Option<&str>) -> Result<(), String> {
 /// and the repo page's field, so the two start the same boxes the same way.
 pub fn start_arrived_repo(id: &str, code: &str) -> Result<crate::repos::Arrived, String> {
     crate::repos::finish_arrival(id, code, |name| {
+        let name = &Name::checked(name)?;
         let (repo, branch) = start_target(name, None)?;
         crate::fleet::start_box(
             name,
@@ -1261,7 +1244,7 @@ pub fn delete_copy_left_behind(
         if shared_record(name).is_none() {
             return Ok(None);
         }
-        destroy_box(name)
+        destroy_box(&Name::checked(name)?)
     })
 }
 
@@ -1289,7 +1272,7 @@ pub fn delete_copy_left_behind(
 /// in the background".
 ///
 /// One box per call, by its signature. The caller re-checks the turn state; this does not know it.
-pub fn reopen_agent_session(name: &str) -> Result<(), String> {
+pub fn reopen_agent_session(name: &Name) -> Result<(), String> {
     restart_agent_session(name, None)?;
     let runtime = resolve_runtime(&agent_for_box(name));
     let session = agent_session_name(name, runtime.info.id);
@@ -1673,12 +1656,20 @@ mod tests {
         let cg = dir.join("cgroup/skein/thing-x");
         fs::create_dir_all(&cg).unwrap();
         fs::write(cg.join("cgroup.kill"), "").unwrap();
-        let tree = std::path::PathBuf::from(crate::fleet::box_root("thing-x"));
+        let tree = std::path::PathBuf::from(crate::fleet::box_root(
+            &crate::util::Name::new("thing-x").unwrap(),
+        ));
         fs::create_dir_all(tree.join("tree")).unwrap();
         let sock = dir.join("session.sock");
         fs::write(&sock, "").unwrap();
 
-        let ran = run_as_root(&destroy_script("thing-x", &placed_at(&sock)), &dir);
+        let ran = run_as_root(
+            &destroy_script(
+                &crate::util::Name::new("thing-x").unwrap(),
+                &placed_at(&sock),
+            ),
+            &dir,
+        );
         env::remove_var("SKEIN_FLEET_ROOT");
         assert_eq!(
             ran, 0,
@@ -1716,7 +1707,13 @@ mod tests {
         }
         let sock = dir.join("session.sock");
         fs::write(&sock, "").unwrap();
-        let ran = run_as_root(&destroy_script("thing-x", &placed_at(&sock)), &dir);
+        let ran = run_as_root(
+            &destroy_script(
+                &crate::util::Name::new("thing-x").unwrap(),
+                &placed_at(&sock),
+            ),
+            &dir,
+        );
         env::remove_var("SKEIN_FLEET_ROOT");
         assert_eq!(ran, 0);
         for child in ["box", "job-j-1"] {
@@ -1920,7 +1917,8 @@ mod tests {
         .unwrap();
         placed("thing-x");
         let (_crossing, seen) = crossing_answering(":");
-        let why = restart_box("thing-x", None).expect_err("an archived repo's box was restarted");
+        let why = restart_box(&crate::util::Name::new("thing-x").unwrap(), None)
+            .expect_err("an archived repo's box was restarted");
         assert!(why.contains("thing, which is archived"), "{why}");
         assert_eq!(
             seen.lock().unwrap().clone(),
@@ -1980,7 +1978,7 @@ mod tests {
         save_repos(std::slice::from_ref(&repo)).unwrap();
         let (_crossing, seen) = crossing_answering("cat >/dev/null; echo ok");
         let why = crate::fleet::start_box(
-            "thing-x",
+            &crate::util::Name::new("thing-x").unwrap(),
             &repo,
             "",
             "exec bash -l",
@@ -2011,7 +2009,8 @@ mod tests {
         env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
         placed("thing-x");
         let (_crossing, seen) = crossing_answering(":");
-        let why = restart_box("thing-x", None).expect_err("no repository, so no restart");
+        let why = restart_box(&crate::util::Name::new("thing-x").unwrap(), None)
+            .expect_err("no repository, so no restart");
         assert!(
             why.starts_with("no registered repo for box thing-x"),
             "the refusal is not the one every start gives: {why}"
@@ -2059,7 +2058,7 @@ mod tests {
         // to report the box's anchor.
         let (_crossing, seen) = crossing_answering("cat >/dev/null; echo ok");
         crate::fleet::start_box(
-            "thing-x",
+            &crate::util::Name::new("thing-x").unwrap(),
             &repo,
             "feat/x",
             "exec bash -l",
@@ -2081,7 +2080,8 @@ mod tests {
         );
 
         seen.lock().unwrap().clear();
-        let warning = destroy_box("thing-x").expect("a failed create's record was not removed");
+        let warning = destroy_box(&crate::util::Name::new("thing-x").unwrap())
+            .expect("a failed create's record was not removed");
         assert!(
             crate::fleet::boxes_with_start_records().is_empty(),
             "the row is still on the board: {:?}",
@@ -2105,7 +2105,8 @@ mod tests {
              {warning:?}"
         );
         // And with the record gone, the name is what it was before: nothing to destroy.
-        let why = destroy_box("thing-x").expect_err("a name with no record was destroyed");
+        let why = destroy_box(&crate::util::Name::new("thing-x").unwrap())
+            .expect_err("a name with no record was destroyed");
         assert!(why.contains("box thing-x does not exist"), "{why}");
     }
 
@@ -2139,7 +2140,8 @@ mod tests {
         .unwrap();
         placed("thing-x");
         let (_crossing, seen) = crossing_answering(":");
-        let why = restart_box("thing-x", Some("feat/x")).expect_err("the launcher said nothing");
+        let why = restart_box(&crate::util::Name::new("thing-x").unwrap(), Some("feat/x"))
+            .expect_err("the launcher said nothing");
         assert!(
             why.starts_with("thing-x was stopped, and starting it again failed: "),
             "a failed start after a stop does not say the box is now stopped: {why}"
@@ -2179,13 +2181,13 @@ mod tests {
         // a failed stop surfaces an error and changes nothing.
         {
             let (_crossing, _) = crossing_answering("false");
-            assert!(stop_box("thing-x").is_err());
+            assert!(stop_box(&crate::util::Name::new("thing-x").unwrap()).is_err());
         }
 
         // a successful stop runs the box's stop script but leaves the box listed (stop ≠ delist).
         let (_crossing, seen) =
             crossing_answering(&format!("touch {}", sh_quote(marker.to_str().unwrap())));
-        stop_box("thing-x").unwrap();
+        stop_box(&crate::util::Name::new("thing-x").unwrap()).unwrap();
         assert!(marker.exists());
         assert!(
             seen.lock()
@@ -2203,7 +2205,8 @@ mod tests {
             "a stop forgot the box's placement"
         );
 
-        assert!(stop_box("../escape").is_err()); // name guard
+        // The name guard is the type now (SKEIN-1841): a climbing name never becomes one.
+        assert!(crate::util::Name::new("../escape").is_none());
     }
 
     /// With nothing placed and no override, stopping or destroying a box REFUSES — it does not
@@ -2229,8 +2232,8 @@ mod tests {
         env::set_var("SKEIN_LS_CMD", "printf '[]'");
 
         for why in [
-            stop_box("web-main").unwrap_err(),
-            destroy_box("web-main").unwrap_err(),
+            stop_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err(),
+            destroy_box(&crate::util::Name::new("web-main").unwrap()).unwrap_err(),
         ] {
             assert!(
                 why.contains("box web-main does not exist"),
@@ -2297,7 +2300,7 @@ mod tests {
         {
             let (_crossing, seen) = crossing_answering("printf '3\\n2\\n1\\n'");
             assert_eq!(
-                destroy_loss("thing-x"),
+                destroy_loss(&crate::util::Name::new("thing-x").unwrap()),
                 Loss::Known {
                     unpushed: crate::diff::Unpushed {
                         commits: 3,
@@ -2320,7 +2323,7 @@ mod tests {
             "echo 0",
         ] {
             let (_crossing, _) = crossing_answering(answer);
-            match destroy_loss("thing-x") {
+            match destroy_loss(&crate::util::Name::new("thing-x").unwrap()) {
                 Loss::Unknown { why } => assert!(
                     why.starts_with("skein could not read thing-x's checkout: "),
                     "{answer}: {why}"
@@ -2332,7 +2335,7 @@ mod tests {
             let (_crossing, _) =
                 crossing_answering("echo 'its HEAD names no commit skein can read' >&2; exit 1");
             assert_eq!(
-                destroy_loss("thing-x"),
+                destroy_loss(&crate::util::Name::new("thing-x").unwrap()),
                 Loss::Unknown {
                     why: "skein could not read thing-x's checkout: its HEAD names no commit skein \
                           can read"
@@ -2349,7 +2352,7 @@ mod tests {
         {
             let (_crossing, seen) = crossing_answering("printf '0\\n0\\n0\\n'");
             assert_eq!(
-                destroy_loss("thing-x"),
+                destroy_loss(&crate::util::Name::new("thing-x").unwrap()),
                 Loss::Known {
                     unpushed: crate::diff::Unpushed {
                         commits: 0,
@@ -2370,7 +2373,7 @@ mod tests {
         }
 
         let (_crossing, seen) = crossing_answering("printf '0\\n0\\n0\\n'");
-        match destroy_loss("thing-never") {
+        match destroy_loss(&crate::util::Name::new("thing-never").unwrap()) {
             Loss::Unknown { why } => assert!(
                 why.contains("skein has not placed thing-never")
                     && why.contains("touches nothing in the fleet"),
@@ -2382,7 +2385,6 @@ mod tests {
             seen.lock().unwrap().is_empty(),
             "a box nothing placed was crossed into"
         );
-        assert!(matches!(destroy_loss("../x"), Loss::Unknown { .. }));
     }
 
     #[test]
@@ -2418,7 +2420,7 @@ mod tests {
         // failed teardown must NOT delist — the box stays on the board to retry.
         {
             let (_crossing, _) = crossing_answering("false");
-            assert!(destroy_box("thing-x").is_err());
+            assert!(destroy_box(&crate::util::Name::new("thing-x").unwrap()).is_err());
         }
         let after: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&reg).unwrap()).unwrap();
@@ -2431,7 +2433,7 @@ mod tests {
         // successful teardown runs the box's destroy script, then delists.
         let (_crossing, seen) =
             crossing_answering(&format!("touch {}", sh_quote(marker.to_str().unwrap())));
-        destroy_box("thing-x").unwrap();
+        destroy_box(&crate::util::Name::new("thing-x").unwrap()).unwrap();
         assert!(marker.exists()); // teardown ran
         assert!(
             seen.lock()
@@ -2446,8 +2448,8 @@ mod tests {
         assert!(after.get("thing-x").is_none()); // delisted
         assert!(after.get("thing-y").is_some());
 
-        // name guard runs before any teardown command.
-        assert!(destroy_box("../escape").is_err());
+        // The name guard is the type now, so it runs before any teardown command can be built.
+        assert!(crate::util::Name::new("../escape").is_none());
     }
 
     /// **A destroyed box is delisted from the store of the repo it was made in, not the one its
@@ -2496,7 +2498,7 @@ mod tests {
             "rm -rf {}",
             sh_quote(&fleet.join("web-api-x").display().to_string())
         ));
-        destroy_box("web-api-x").unwrap();
+        destroy_box(&crate::util::Name::new("web-api-x").unwrap()).unwrap();
         assert!(
             !spec.exists(),
             "the destroyed box's launch spec is still in the store of the repo it was made in"
@@ -2585,7 +2587,7 @@ mod tests {
             "rm -rf {}",
             sh_quote(&fleet.join("web-main").display().to_string())
         ));
-        destroy_box("web-main").unwrap();
+        destroy_box(&crate::util::Name::new("web-main").unwrap()).unwrap();
         assert!(
             !fleet.join("web-main").exists(),
             "the teardown did not remove the box's tree, so this test is asserting against a box \
@@ -2643,7 +2645,7 @@ mod tests {
         placed("thing-x");
         let (_crossing, _) = crossing_answering("true"); // teardown "succeeds"
                                                          // destroy must still report success so the cockpit closes the tab over the removed box.
-        assert!(destroy_box("thing-x").is_ok());
+        assert!(destroy_box(&crate::util::Name::new("thing-x").unwrap()).is_ok());
     }
 
     // A box in a shared sandbox is attached to through its namespace, and every tmux call names its
@@ -3042,13 +3044,16 @@ mod tests {
         {
             let _stood_in =
                 crate::place::seam::install(Box::new(|_: &[String]| Some(vec!["true".into()])));
-            restart_agent_session("thing-x", None).expect("the stand-in answered the restart");
+            restart_agent_session(&crate::util::Name::new("thing-x").unwrap(), None)
+                .expect("the stand-in answered the restart");
         }
 
         // And refused with none installed.
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
-        let restarted = std::panic::catch_unwind(|| restart_agent_session("thing-x", None));
+        let restarted = std::panic::catch_unwind(|| {
+            restart_agent_session(&crate::util::Name::new("thing-x").unwrap(), None)
+        });
         std::panic::set_hook(hook);
         forget_place("thing-x");
         env::remove_var("SKEIN_HOME");
@@ -3111,7 +3116,7 @@ mod tests {
                 ran.lock().unwrap().push(argv.join(" "));
                 Some(vec!["true".into()])
             }));
-            reopen_agent_session("thing-x")
+            reopen_agent_session(&crate::util::Name::new("thing-x").unwrap())
         };
         forget_place("thing-x");
         env::remove_var("SKEIN_HOME");
@@ -3797,12 +3802,15 @@ mod tests {
         let home = crate::testutil::tempdir();
         let mut env = crate::testutil::env_pins();
         env.set("SKEIN_HOME", &home);
-        let bad = restart_agent_session("../etc", None).unwrap_err();
+        // A bad name is refused where it is minted, in the words every guard before it used.
+        let bad = crate::util::Name::checked("../etc").unwrap_err();
         assert!(
             bad.contains("may not begin with") && bad.contains("`skein ls`"),
             "{bad}"
         );
-        let runtime = restart_agent_session("acme-main", Some("nope")).unwrap_err();
+        let runtime =
+            restart_agent_session(&crate::util::Name::new("acme-main").unwrap(), Some("nope"))
+                .unwrap_err();
         assert!(
             runtime.contains("unsupported runtime \"nope\"; available: ")
                 && runtime.contains("claude"),

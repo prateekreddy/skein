@@ -1187,10 +1187,13 @@ mod tests {
         crate::gitgate::store_repo_token("acme/other", "skein-test-pat").unwrap();
         crate::gitgate::set_read_pat("skein-test-read").unwrap();
         let held = |name: &str| -> Vec<String> {
-            let dir = Path::new(&crate::gitgate::token_file(name, "acme/other"))
-                .parent()
-                .unwrap()
-                .to_path_buf();
+            let dir = Path::new(&crate::gitgate::token_file(
+                &crate::util::Name::new(name).unwrap(),
+                "acme/other",
+            ))
+            .parent()
+            .unwrap()
+            .to_path_buf();
             let mut found = Vec::new();
             for sub in [dir.clone(), dir.join("read")] {
                 for entry in fs::read_dir(&sub).into_iter().flatten().flatten() {
@@ -1209,7 +1212,10 @@ mod tests {
             "the control box was given no tokens, so an empty directory below shows nothing"
         );
         // One left from before, as a repo's box would hold had it been on GitHub once.
-        let stale = crate::gitgate::token_file("notes-main", "acme/other");
+        let stale = crate::gitgate::token_file(
+            &crate::util::Name::new("notes-main").unwrap(),
+            "acme/other",
+        );
         fs::create_dir_all(Path::new(&stale).parent().unwrap()).unwrap();
         fs::write(&stale, "left-over").unwrap();
         crate::gitgate::refresh_tokens("notes-main");

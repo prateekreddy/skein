@@ -79,13 +79,16 @@ fn a_box_session_inherits_only_its_allow_list() {
                  exec sleep 300";
     let launched = own_sandbox(FLEET)
         .exec(
-            &session_script(name, "skein-agent", agent),
+            &session_script(&skein::util::Name::new(name).unwrap(), "skein-agent", agent),
             Duration::from_secs(60),
         )
         .expect("start the box");
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
 
-    let report_path = PathBuf::from(format!("{}/tmp/env.report", box_root(name)));
+    let report_path = PathBuf::from(format!(
+        "{}/tmp/env.report",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !report_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -98,7 +101,12 @@ fn a_box_session_inherits_only_its_allow_list() {
     // wrapper, so the pane alone would be asking a question this fixture answers by accident.
     // Names only, for the reason the report is.
     let server_env: Vec<String> = Command::new("tmux")
-        .args(["-S", &box_sock(name), "show-environment", "-g"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "show-environment",
+            "-g",
+        ])
         .output()
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
@@ -107,10 +115,18 @@ fn a_box_session_inherits_only_its_allow_list() {
                 .collect()
         })
         .unwrap_or_default();
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     // Ended before asserting, so a failure leaves no box running; `Scratch` would stop it too.
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -259,7 +275,11 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
 
     let launched = own_sandbox(FLEET)
         .exec(
-            &session_script(name, "skein-agent", "exec sleep 300"),
+            &session_script(
+                &skein::util::Name::new(name).unwrap(),
+                "skein-agent",
+                "exec sleep 300",
+            ),
             Duration::from_secs(60),
         )
         .expect("start the box");
@@ -277,7 +297,7 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
             ns_pid: anchor,
             home: sandbox_home.display().to_string(),
             tree: "/".into(),
-            sock: box_sock(name),
+            sock: box_sock(&skein::util::Name::new(name).unwrap()),
             generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .expect("a boot id")
                 .trim()
@@ -302,10 +322,18 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
     let anchor_mnt = fs::read_link(format!("/proc/{anchor}/ns/mnt"))
         .map(|p| p.display().to_string())
         .unwrap_or_default();
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -470,7 +498,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         ("unserved", "ghfleet-main"),
     ] {
         let mut script = session_script(
-            name,
+            &skein::util::Name::new(name).unwrap(),
             "skein-agent",
             &format!(
                 "{{ {report}; }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session.report; exec sleep 300"
@@ -485,10 +513,12 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
             script = with_launch_env(&script, "SKEIN_BOX_REPO", "example/thing");
         }
         if case == "scoped" {
-            let tokens = PathBuf::from(box_state(name)).join("git-tokens");
+            let tokens =
+                PathBuf::from(box_state(&skein::util::Name::new(name).unwrap())).join("git-tokens");
             fs::create_dir_all(&tokens).unwrap();
             fs::write(tokens.join("example%2Fthing"), "skein-test-box-token").unwrap();
-            let claude = PathBuf::from(box_root(name)).join("home/.claude");
+            let claude = PathBuf::from(box_root(&skein::util::Name::new(name).unwrap()))
+                .join("home/.claude");
             fs::create_dir_all(&claude).unwrap();
             fs::write(
                 claude.join(".credentials.json"),
@@ -525,7 +555,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
                 ns_pid: anchor,
                 home: sandbox_home.display().to_string(),
                 tree: "/".into(),
-                sock: box_sock(name),
+                sock: box_sock(&skein::util::Name::new(name).unwrap()),
                 generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                     .expect("a boot id")
                     .trim()
@@ -538,17 +568,27 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
         let crossed = place_of(name)
             .expect("placed")
             .exec(report, Duration::from_secs(30));
-        let session_path = PathBuf::from(format!("{}/tmp/session.report", box_root(name)));
+        let session_path = PathBuf::from(format!(
+            "{}/tmp/session.report",
+            box_root(&skein::util::Name::new(name).unwrap())
+        ));
         let deadline = Instant::now() + Duration::from_secs(30);
         while !session_path.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
         let session = fs::read_to_string(&session_path).unwrap_or_default();
-        let limits =
-            fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+        let limits = fs::read_to_string(format!(
+            "{}/limits.state",
+            box_root(&skein::util::Name::new(name).unwrap())
+        ))
+        .unwrap_or_default();
         forget_place(name);
         let _ = Command::new("tmux")
-            .args(["-S", &box_sock(name), "kill-server"])
+            .args([
+                "-S",
+                &box_sock(&skein::util::Name::new(name).unwrap()),
+                "kill-server",
+            ])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -695,7 +735,7 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     let report = "t=$(gh auth token 2>/dev/null); printf 'gh %s\\nenv %s\\n' \"${t:-none}\" \
                   \"${GH_TOKEN-none}\"";
     let mut script = session_script(
-        name,
+        &skein::util::Name::new(name).unwrap(),
         "skein-agent",
         &format!(
             "{{ {report}; }} > /tmp/b.tmp && mv /tmp/b.tmp /tmp/before; \
@@ -704,7 +744,8 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
         ),
     );
     script = with_launch_env(&script, "SKEIN_BOX_REPO", "example/thing");
-    let tokens = PathBuf::from(box_state(name)).join("git-tokens");
+    let tokens =
+        PathBuf::from(box_state(&skein::util::Name::new(name).unwrap())).join("git-tokens");
     fs::create_dir_all(&tokens).unwrap();
     let placed = tokens.join("example%2Fthing");
     fs::write(&placed, "skein-test-box-token-old").unwrap();
@@ -725,7 +766,7 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
             ns_pid: anchor,
             home: sandbox_home.display().to_string(),
             tree: "/".into(),
-            sock: box_sock(name),
+            sock: box_sock(&skein::util::Name::new(name).unwrap()),
             generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .expect("a boot id")
                 .trim()
@@ -736,7 +777,10 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     )
     .expect("place the box");
 
-    let box_tmp = PathBuf::from(format!("{}/tmp", box_root(name)));
+    let box_tmp = PathBuf::from(format!(
+        "{}/tmp",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let wait_for = |file: &str| {
         let path = box_tmp.join(file);
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -761,10 +805,18 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     fs::remove_file(&placed).unwrap();
     let removed = place.exec(report, Duration::from_secs(30));
 
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -890,12 +942,13 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
                   | sed -n 's/^password=//p'); \
                   printf 'git %s\\nno_proxy %s\\n' \"${p:-none}\" \"${NO_PROXY-none}\"";
     let mut script = session_script(
-        name,
+        &skein::util::Name::new(name).unwrap(),
         "skein-agent",
         &format!("{{ {report}; }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session; exec sleep 300"),
     );
     script = with_launch_env(&script, "SKEIN_BOX_REPO", "example/thing");
-    let tokens = PathBuf::from(box_state(name)).join("git-tokens");
+    let tokens =
+        PathBuf::from(box_state(&skein::util::Name::new(name).unwrap())).join("git-tokens");
     fs::create_dir_all(&tokens).unwrap();
     fs::write(tokens.join("example%2Fthing"), "skein-test-box-token").unwrap();
 
@@ -915,7 +968,7 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
             ns_pid: anchor,
             home: sandbox_home.display().to_string(),
             tree: "/".into(),
-            sock: box_sock(name),
+            sock: box_sock(&skein::util::Name::new(name).unwrap()),
             generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .expect("a boot id")
                 .trim()
@@ -926,7 +979,10 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
     )
     .expect("place the box");
 
-    let session_path = PathBuf::from(format!("{}/tmp/session", box_root(name)));
+    let session_path = PathBuf::from(format!(
+        "{}/tmp/session",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !session_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -936,10 +992,18 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
         .expect("placed")
         .exec(report, Duration::from_secs(30));
 
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -1032,14 +1096,14 @@ fn session_and_crossing_report_state_and_scratch(
                   \"$([ -d \"${SKEIN_STATE-}\" ] && echo yes || echo no)\" \
                   \"${CLAUDE_CODE_TMPDIR-none}\"";
     let mut script = session_script(
-        name,
+        &skein::util::Name::new(name).unwrap(),
         "skein-agent",
         &format!("{{ {report}; }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session; exec sleep 300"),
     );
     if let Some(value) = model_scratch {
         script = with_launch_env(&script, "SKEIN_MODEL_SCRATCH", value);
     }
-    let state = box_state(name);
+    let state = box_state(&skein::util::Name::new(name).unwrap());
     fs::create_dir_all(&state).unwrap();
 
     let launched = own_sandbox(FLEET)
@@ -1058,7 +1122,7 @@ fn session_and_crossing_report_state_and_scratch(
             ns_pid: anchor,
             home: sandbox_home.display().to_string(),
             tree: "/".into(),
-            sock: box_sock(name),
+            sock: box_sock(&skein::util::Name::new(name).unwrap()),
             generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .expect("a boot id")
                 .trim()
@@ -1069,7 +1133,10 @@ fn session_and_crossing_report_state_and_scratch(
     )
     .expect("place the box");
 
-    let session_path = PathBuf::from(format!("{}/tmp/session", box_root(name)));
+    let session_path = PathBuf::from(format!(
+        "{}/tmp/session",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !session_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -1079,10 +1146,18 @@ fn session_and_crossing_report_state_and_scratch(
         .expect("placed")
         .exec(report, Duration::from_secs(30));
 
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -1658,7 +1733,11 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
          }} > /tmp/tc.tmp && mv /tmp/tc.tmp /tmp/tc.report; exec sleep 300"
     );
     for (case, name) in [("ordinary", "rusttool-main"), ("workshop", "rustshop-main")] {
-        let mut script = session_script(name, "skein-agent", &agent);
+        let mut script = session_script(
+            &skein::util::Name::new(name).unwrap(),
+            "skein-agent",
+            &agent,
+        );
         if case == "workshop" {
             script = with_launch_env(&script, "SKEIN_BOX_PRIVILEGED", "1");
         }
@@ -1666,16 +1745,26 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
             .exec(&script, Duration::from_secs(60))
             .unwrap_or_else(|e| panic!("start the {case} box: {e}"));
         let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
-        let report_path = PathBuf::from(format!("{}/tmp/tc.report", box_root(name)));
+        let report_path = PathBuf::from(format!(
+            "{}/tmp/tc.report",
+            box_root(&skein::util::Name::new(name).unwrap())
+        ));
         let deadline = Instant::now() + Duration::from_secs(30);
         while !report_path.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
         let report = fs::read_to_string(&report_path).unwrap_or_default();
-        let limits =
-            fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+        let limits = fs::read_to_string(format!(
+            "{}/limits.state",
+            box_root(&skein::util::Name::new(name).unwrap())
+        ))
+        .unwrap_or_default();
         let _ = Command::new("tmux")
-            .args(["-S", &box_sock(name), "kill-server"])
+            .args([
+                "-S",
+                &box_sock(&skein::util::Name::new(name).unwrap()),
+                "kill-server",
+            ])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -1819,20 +1908,35 @@ fn cargo_install_in_a_box_lands_on_its_path() {
          }} > /tmp/ci.tmp && mv /tmp/ci.tmp /tmp/ci.report; exec sleep 300",
         krate.display()
     );
-    let script = session_script(name, "skein-agent", &agent);
+    let script = session_script(
+        &skein::util::Name::new(name).unwrap(),
+        "skein-agent",
+        &agent,
+    );
     let launched = own_sandbox(FLEET)
         .exec(&script, Duration::from_secs(60))
         .unwrap_or_else(|e| panic!("start the box: {e}"));
     let anchor = anchor_from_launch(&launched).expect("the launcher reports its anchor pid");
-    let report_path = PathBuf::from(format!("{}/tmp/ci.report", box_root(name)));
+    let report_path = PathBuf::from(format!(
+        "{}/tmp/ci.report",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(180);
     while !report_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
     let report = fs::read_to_string(&report_path).unwrap_or_default();
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -1944,7 +2048,7 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
         .collect();
     let script = with_launch_env(
         &session_script(
-            &name,
+            &skein::util::Name::new(&name).unwrap(),
             "skein-agent",
             &format!(
                 "{{ {report} }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session.report; exec sleep 300"
@@ -1969,7 +2073,7 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
             ns_pid: anchor,
             home: sandbox_home.display().to_string(),
             tree: "/".into(),
-            sock: box_sock(&name),
+            sock: box_sock(&skein::util::Name::new(&name).unwrap()),
             generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .expect("a boot id")
                 .trim()
@@ -1984,7 +2088,10 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
     // cargo's download lock, the file `.package-cache` at the top of `CARGO_HOME`. `npm cache
     // verify` makes `_cacache` in npm's cache. Each is a write into the cache the tool was pointed
     // at, and neither needs the network.
-    let krate = PathBuf::from(format!("{}/tmp/k", box_root(&name)));
+    let krate = PathBuf::from(format!(
+        "{}/tmp/k",
+        box_root(&skein::util::Name::new(&name).unwrap())
+    ));
     fs::create_dir_all(krate.join("src")).unwrap();
     fs::write(
         krate.join("Cargo.toml"),
@@ -2005,17 +2112,27 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
         ),
         Duration::from_secs(120),
     );
-    let session_path = PathBuf::from(format!("{}/tmp/session.report", box_root(&name)));
+    let session_path = PathBuf::from(format!(
+        "{}/tmp/session.report",
+        box_root(&skein::util::Name::new(&name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !session_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
     let session = fs::read_to_string(&session_path).unwrap_or_default();
-    let limits =
-        fs::read_to_string(format!("{}/limits.state", box_root(&name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(&name).unwrap())
+    ))
+    .unwrap_or_default();
     forget_place(&name);
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(&name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(&name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -2263,7 +2380,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
         .chain(["printf 'path %s\\n' \"$PATH\"; ".to_string()])
         .collect();
     let script = session_script(
-        name,
+        &skein::util::Name::new(name).unwrap(),
         "skein-agent",
         &format!(
             "{{ {report} }} > /tmp/s.tmp && mv /tmp/s.tmp /tmp/session.report; exec sleep 300"
@@ -2285,7 +2402,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
             ns_pid: anchor,
             home: sandbox_home.display().to_string(),
             tree: "/".into(),
-            sock: box_sock(name),
+            sock: box_sock(&skein::util::Name::new(name).unwrap()),
             generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                 .expect("a boot id")
                 .trim()
@@ -2302,7 +2419,10 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
         ),
         Duration::from_secs(60),
     );
-    let session_path = PathBuf::from(format!("{}/tmp/session.report", box_root(name)));
+    let session_path = PathBuf::from(format!(
+        "{}/tmp/session.report",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !session_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -2318,10 +2438,18 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
                 .map(|v| String::from_utf8_lossy(v).into_owned())
         })
         .unwrap_or_default();
-    let limits = fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+    let limits = fs::read_to_string(format!(
+        "{}/limits.state",
+        box_root(&skein::util::Name::new(name).unwrap())
+    ))
+    .unwrap_or_default();
     forget_place(name);
     let _ = Command::new("tmux")
-        .args(["-S", &box_sock(name), "kill-server"])
+        .args([
+            "-S",
+            &box_sock(&skein::util::Name::new(name).unwrap()),
+            "kill-server",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
@@ -2477,7 +2605,8 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
     ] {
         pins.set("ANTHROPIC_API_KEY", key);
         if case == "own" {
-            let claude = PathBuf::from(box_root(name)).join("home/.claude");
+            let claude = PathBuf::from(box_root(&skein::util::Name::new(name).unwrap()))
+                .join("home/.claude");
             fs::create_dir_all(&claude).unwrap();
             fs::write(
                 claude.join(".credentials.json"),
@@ -2486,7 +2615,7 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
             .unwrap();
         }
         let script = session_script(
-            name,
+            &skein::util::Name::new(name).unwrap(),
             "skein-shell",
             &format!("{}; exec sleep 300", report("pane")),
         );
@@ -2506,7 +2635,7 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
                 ns_pid: anchor,
                 home: sandbox_home.display().to_string(),
                 tree: "/".into(),
-                sock: box_sock(name),
+                sock: box_sock(&skein::util::Name::new(name).unwrap()),
                 generation: fs::read_to_string("/proc/sys/kernel/random/boot_id")
                     .expect("a boot id")
                     .trim()
@@ -2517,7 +2646,10 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
         )
         .expect("place the box");
 
-        let box_tmp = PathBuf::from(format!("{}/tmp", box_root(name)));
+        let box_tmp = PathBuf::from(format!(
+            "{}/tmp",
+            box_root(&skein::util::Name::new(name).unwrap())
+        ));
         let wait_for = |file: &str| {
             let path = box_tmp.join(file);
             let deadline = Instant::now() + Duration::from_secs(30);
@@ -2554,11 +2686,18 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
             Duration::from_secs(30),
         );
 
-        let limits =
-            fs::read_to_string(format!("{}/limits.state", box_root(name))).unwrap_or_default();
+        let limits = fs::read_to_string(format!(
+            "{}/limits.state",
+            box_root(&skein::util::Name::new(name).unwrap())
+        ))
+        .unwrap_or_default();
         forget_place(name);
         let _ = Command::new("tmux")
-            .args(["-S", &box_sock(name), "kill-server"])
+            .args([
+                "-S",
+                &box_sock(&skein::util::Name::new(name).unwrap()),
+                "kill-server",
+            ])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();

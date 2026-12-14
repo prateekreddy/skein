@@ -1650,7 +1650,7 @@ mod tests {
         .unwrap();
         let held = || -> Vec<String> {
             refresh_tokens("notes-main");
-            let dir = box_tokens_dir("notes-main");
+            let dir = box_tokens_dir(&crate::util::Name::new("notes-main").unwrap());
             let mut found = Vec::new();
             for sub in [dir.clone(), dir.join("read")] {
                 for entry in std::fs::read_dir(&sub).into_iter().flatten().flatten() {
@@ -1694,7 +1694,11 @@ mod tests {
         // the credential helper reads out with "ask the person to store a token", which no token
         // would fix here.
         assert!(
-            !std::path::Path::new(&token_reason_file("notes-main", "acme/other")).exists(),
+            !std::path::Path::new(&token_reason_file(
+                &crate::util::Name::new("notes-main").unwrap(),
+                "acme/other"
+            ))
+            .exists(),
             "reading only: the grant was tried and failed"
         );
         assert_eq!(identity_committer("notes-main").0, "work committer");

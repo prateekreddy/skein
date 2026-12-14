@@ -359,7 +359,7 @@ pub(crate) fn read_host_file(name: &str, rel: &str) -> Result<(Vec<u8>, bool), S
 /// isn't. Falling back is not a silent substitution — the listing says which tree answered, because
 /// for a clone-mode box those are different branches and one of them may have no working tree at all.
 pub fn list_box_files(name: &str, rel: &str) -> Result<Answer<FileListing>, String> {
-    list_box_files_in(Scope::Checkout, name, rel)
+    list_box_files_in(Scope::Checkout, &Name::checked(name)?, rel)
 }
 
 /// Why a whole-box read was not made, when the box cannot be asked. There is no host copy of a
@@ -372,13 +372,10 @@ pub(crate) const WHOLE_BOX_NEEDS_IT_RUNNING: &str =
 /// substitution this module's header refuses.
 pub fn list_box_files_in(
     scope: Scope,
-    name: &str,
+    name: &Name,
     rel: &str,
 ) -> Result<Answer<FileListing>, String> {
     if scope == Scope::Box {
-        if !valid_name(name) {
-            return Err(crate::util::box_name_refusal(name));
-        }
         if path_leaves_the_workspace(rel) {
             return Err("invalid path".into());
         }
@@ -387,9 +384,6 @@ pub fn list_box_files_in(
         }
         return list_files_in_box_in(Scope::Box, name, rel)
             .map(|listing| Answer::from_box(listing, crate::source::Source::Enter));
-    }
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
     }
     // Before either reader, so the box path and the host path refuse the same paths in the same
     // words. `resolve_in_workspace` has always checked this for the host clone; the box path
@@ -440,15 +434,12 @@ pub(crate) fn annotate(mut answer: Answer<FileListing>) -> Answer<FileListing> {
 
 /// Read a file for the cockpit, from the box when it's up and the host clone when it isn't.
 pub fn read_box_file(name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
-    read_box_file_in(Scope::Checkout, name, rel)
+    read_box_file_in(Scope::Checkout, &Name::checked(name)?, rel)
 }
 
 /// [`read_box_file`] relative to `scope`'s root; the whole box only from inside it.
-pub fn read_box_file_in(scope: Scope, name: &str, rel: &str) -> Result<(Vec<u8>, bool), String> {
+pub fn read_box_file_in(scope: Scope, name: &Name, rel: &str) -> Result<(Vec<u8>, bool), String> {
     if scope == Scope::Box {
-        if !valid_name(name) {
-            return Err(crate::util::box_name_refusal(name));
-        }
         if path_leaves_the_workspace(rel) {
             return Err("invalid path".into());
         }
@@ -456,9 +447,6 @@ pub fn read_box_file_in(scope: Scope, name: &str, rel: &str) -> Result<(Vec<u8>,
             return Err(WHOLE_BOX_NEEDS_IT_RUNNING.into());
         }
         return read_file_in_box_in(Scope::Box, name, rel);
-    }
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
     }
     if path_leaves_the_workspace(rel) {
         return Err("invalid path".into());
@@ -700,14 +688,21 @@ mod tests {
             "the checkout still falls back to the host clone"
         );
         assert_eq!(
-            list_box_files_in(Scope::Box, "bx", "").unwrap_err(),
+            list_box_files_in(Scope::Box, &crate::util::Name::new("bx").unwrap(), "").unwrap_err(),
             WHOLE_BOX_NEEDS_IT_RUNNING
         );
         assert_eq!(
-            read_box_file_in(Scope::Box, "bx", "README.md").unwrap_err(),
+            read_box_file_in(
+                Scope::Box,
+                &crate::util::Name::new("bx").unwrap(),
+                "README.md"
+            )
+            .unwrap_err(),
             WHOLE_BOX_NEEDS_IT_RUNNING
         );
-        assert!(list_box_files_in(Scope::Box, "bx", "/etc").is_err());
+        assert!(
+            list_box_files_in(Scope::Box, &crate::util::Name::new("bx").unwrap(), "/etc").is_err()
+        );
         assert_eq!(Scope::from_query(Some("box")), Scope::Box);
         assert_eq!(Scope::from_query(Some("checkout")), Scope::Checkout);
         assert_eq!(Scope::from_query(None), Scope::Checkout);

@@ -113,14 +113,14 @@ pub(super) fn granted_request_ids(box_name: &str, repo: &str) -> Vec<String> {
 /// Inside the box's own host-mounted state directory, which is the whole reason this design needs no
 /// box→host channel. One file per repository rather than one per box: a box with a grant holds two
 /// tokens with different scopes, and a single file could only ever hold the narrower one.
-pub fn token_file(box_name: &str, slug: &str) -> String {
+pub fn token_file(box_name: &crate::util::Name, slug: &str) -> String {
     crate::state::access::token_path(&box_tokens_dir(box_name), slug)
         .to_string_lossy()
         .into_owned()
 }
 
 /// A box's token directory, which [`crate::state::access`] is handed rather than working out.
-pub(super) fn box_tokens_dir(box_name: &str) -> std::path::PathBuf {
+pub(super) fn box_tokens_dir(box_name: &crate::util::Name) -> std::path::PathBuf {
     crate::state::access::tokens_dir(std::path::Path::new(&crate::fleet::box_state(box_name)))
 }
 
@@ -131,7 +131,7 @@ pub(super) fn box_tokens_dir(box_name: &str) -> std::path::PathBuf {
 /// read-only. `git-credential-skein.sh` prints it when git asks for that repository, so an agent
 /// told "granted" is not then told to ask for access it already has. [`refresh_tokens`] writes it
 /// when a mint for a granted repository fails and removes it when one succeeds or the grant goes.
-pub fn token_reason_file(box_name: &str, slug: &str) -> String {
+pub fn token_reason_file(box_name: &crate::util::Name, slug: &str) -> String {
     crate::state::access::reason_path(&box_tokens_dir(box_name), slug)
         .to_string_lossy()
         .into_owned()
@@ -829,7 +829,13 @@ mod tests {
         }])
         .unwrap();
         tokens_for(&["a/one", "b/two"]);
-        let token = || std::path::Path::new(&token_file("worker", "b/two")).exists();
+        let token = || {
+            std::path::Path::new(&token_file(
+                &crate::util::Name::new("worker").unwrap(),
+                "b/two",
+            ))
+            .exists()
+        };
         let ask = |id: &str| Request {
             id: id.into(),
             box_name: "worker".into(),
@@ -1233,7 +1239,7 @@ mod tests {
         // refuses it alone. Nothing here writes, but a test about where a path may not point is a
         // poor place to be pointing at live state.
         let (_lock, _home, _env) = fresh_home();
-        let p = token_file("web-main", "acme/thing");
+        let p = token_file(&crate::util::Name::new("web-main").unwrap(), "acme/thing");
         assert!(
             p.ends_with("acme%2Fthing"),
             "the slash is encoded, or the slug becomes a directory: {p}"
@@ -1578,7 +1584,10 @@ mod tests {
 
         // Granted, live, and the refresher could not mint: its reason is what the row says.
         record(&asked, Some(24)).unwrap();
-        let reason = std::path::PathBuf::from(token_reason_file("web-main", "acme/thing"));
+        let reason = std::path::PathBuf::from(token_reason_file(
+            &crate::util::Name::new("web-main").unwrap(),
+            "acme/thing",
+        ));
         std::fs::create_dir_all(reason.parent().unwrap()).unwrap();
         std::fs::write(&reason, "the App is not installed on acme/thing\n").unwrap();
         let granted = Request {
@@ -1695,7 +1704,10 @@ mod tests {
                 .status
         };
 
-        let token = std::path::PathBuf::from(token_file("web-main", "acme/thing"));
+        let token = std::path::PathBuf::from(token_file(
+            &crate::util::Name::new("web-main").unwrap(),
+            "acme/thing",
+        ));
         std::fs::create_dir_all(token.parent().unwrap()).unwrap();
         std::fs::write(&token, "fixture-value").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();

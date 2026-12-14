@@ -37,14 +37,14 @@ fn forget_turn_state(repo: &Repo, name: &str) {
 ///
 /// What building it has to say about the box's mount cover goes to this process's stderr; see
 /// [`session_script_telling`] for a caller whose stderr is nobody's screen.
-pub fn session_script(name: &str, session: &str, agent_command: &str) -> String {
+pub fn session_script(name: &Name, session: &str, agent_command: &str) -> String {
     session_script_telling(name, session, agent_command, &mut say_on_stderr)
 }
 
 /// [`session_script`], handing what [`mount_manifest`] has to say to `tell` (SKEIN-1837): the
 /// relaunch the cockpit's terminal makes runs inside `skein-server`.
 pub fn session_script_telling(
-    name: &str,
+    name: &Name,
     session: &str,
     agent_command: &str,
     tell: &mut dyn FnMut(&str),
@@ -414,7 +414,7 @@ fn setup_wait_script(markers: &str, wait_secs: u64) -> String {
 ///
 /// **Must run inside the box's namespace**, not the sandbox: it writes `~/.claude` and
 /// `~/shared`, and outside the namespace those are the sandbox's, shared by every box.
-pub fn provision_script(name: &str, store: &str) -> String {
+pub fn provision_script(name: &Name, store: &str) -> String {
     format!(
         "SKEIN_PROVISION=1 SKEIN_BOX={name_q} SKEIN_STORE={store_q} WORKSPACE_DIR={tree_q} \
          SKEIN_STATE={state_q} bash {script_q}",
@@ -448,7 +448,7 @@ pub fn provision_script(name: &str, store: &str) -> String {
 /// Through the placement, so it lands in the box's private HOME rather than the sandbox's. What it
 /// says on the way goes to `tell`, which is stderr for `skein start` and the cockpit's terminal for
 /// a relaunch made there (SKEIN-1837).
-fn provision_box(name: &str, store: &str, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn provision_box(name: &Name, store: &str, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
     let boxed = place_of(name).ok_or_else(|| {
         format!("box {name} was not placed, so this start stopped: run `skein start {name}` again")
     })?;
@@ -487,7 +487,7 @@ fn provision_box(name: &str, store: &str, tell: &mut dyn FnMut(&str)) -> Result<
 /// a tree that already exists and `box-session.sh` refuses a second server, because both are how a
 /// re-run would otherwise hand a box someone else's uncommitted work or strand its namespace.
 pub fn start_box(
-    name: &str,
+    name: &Name,
     repo: &Repo,
     branch: &str,
     agent_command: &str,
@@ -1034,16 +1034,13 @@ pub(super) fn refuse_a_repurpose(name: &str, purpose: crate::place::Purpose) -> 
 }
 
 fn start_box_inner(
-    name: &str,
+    name: &Name,
     repo: &Repo,
     branch: &str,
     agent_command: &str,
     purpose: crate::place::Purpose,
     starting: &Starting,
 ) -> Result<(), String> {
-    if !valid_name(name) {
-        return Err(crate::util::box_name_refusal(name));
-    }
     refuse_a_repurpose(name, purpose)?;
     // Before the sandbox, the clone and the launcher: an uncovered box is refused on what skein
     // already knows about its NAME, so the refusal costs nothing and leaves nothing half-made.
@@ -1494,7 +1491,7 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
 /// sentences about the relaunch — goes to this process's stderr, which is right for `skein
 /// attach`: its stderr is the screen of whoever typed it. The cockpit's terminal is not that, and
 /// calls [`ensure_box_session_telling`] instead.
-pub fn ensure_box_session(name: &str) -> Result<(), String> {
+pub fn ensure_box_session(name: &Name) -> Result<(), String> {
     ensure_box_session_telling(name, &mut say_on_stderr)
 }
 
@@ -1519,7 +1516,7 @@ pub(super) fn say_on_stderr(said: &str) {
 /// A sink rather than a returned list, because a relaunch can fail after the launcher has spoken
 /// (stamping the anchor, recording the placement, provisioning): the notices are told as they are
 /// read, so an `Err` does not swallow them.
-pub fn ensure_box_session_telling(name: &str, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
+pub fn ensure_box_session_telling(name: &Name, tell: &mut dyn FnMut(&str)) -> Result<(), String> {
     let Some(record) = shared_record(name) else {
         return Ok(()); // not skein's to start — see `absent_box_reason`
     };
@@ -1532,11 +1529,15 @@ pub fn ensure_box_session_telling(name: &str, tell: &mut dyn FnMut(&str)) -> Res
     // stamp — seen live on lattice-feat-design-codex-claude, 2026-08-24. So a live session only
     // counts once the record still addresses it.
     let mut progress = None;
-    let alive = fleet_liveness().get(name).copied().unwrap_or(false) || {
-        let p = box_progress(&fleet, name)?;
-        progress = Some(p);
-        p.1 // raced with someone else's restart, or the sweep was stale
-    };
+    let alive = fleet_liveness()
+        .get(name.as_str())
+        .copied()
+        .unwrap_or(false)
+        || {
+            let p = box_progress(&fleet, name)?;
+            progress = Some(p);
+            p.1 // raced with someone else's restart, or the sweep was stale
+        };
     if alive {
         match session_reach(&fleet, name, &record)? {
             Reach::Current => return Ok(()),
@@ -1687,14 +1688,14 @@ fn no_usable_home(home: &str) -> String {
 /// launcher ever starts on that socket, and what they do with a `false` is run the launcher — which
 /// refuses rather than starting a second one. What the name bought was `tmux has-session`, and that
 /// is a tmux client on a socket the box can replace (ISO-6).
-pub(super) fn box_progress(fleet: &Place, name: &str) -> Result<(bool, bool), String> {
+pub(super) fn box_progress(fleet: &Place, name: &Name) -> Result<(bool, bool), String> {
     let out = fleet.exec(&box_progress_script(name), Duration::from_secs(30))?;
     let out = out.trim();
     Ok((out.starts_with('1'), out.ends_with('1')))
 }
 
 /// The two questions as one script, so what crosses into the sandbox can be read without one.
-fn box_progress_script(name: &str) -> String {
+fn box_progress_script(name: &Name) -> String {
     format!(
         "tree=0; sess=0; \
          [ -e {tree_q}/.git ] && tree=1; \
@@ -1712,7 +1713,7 @@ fn box_progress_script(name: &str) -> String {
 ///
 /// The box's checkout and not the repo's mirror: a branch is what the box builds, and a branch that
 /// adds a `package.json` is a node project in that box before it is one on the default branch.
-pub fn box_kinds(name: &str) -> Option<Vec<String>> {
+pub fn box_kinds(name: &Name) -> Option<Vec<String>> {
     if let Some(chosen) = crate::repos::repo_for_box(name).and_then(|r| r.kinds) {
         return Some(chosen);
     }
@@ -1722,7 +1723,7 @@ pub fn box_kinds(name: &str) -> Option<Vec<String>> {
 /// `SKEIN_BOX_KINDS` for [`session_script`]: the kinds of project the box's repo is, which decide
 /// the caches the launcher points into the repo's tools area (SKEIN-1373). Empty when they cannot
 /// be told, and the launcher then points every kind's caches there, as it did before kinds existed.
-fn kinds_env(name: &str) -> String {
+fn kinds_env(name: &Name) -> String {
     match box_kinds(name) {
         Some(kinds) => format!("SKEIN_BOX_KINDS={} ", sh_quote(&kinds.join(" "))),
         None => String::new(),
@@ -2156,14 +2157,17 @@ mod tests {
         let record = crate::place::PlaceRecord {
             sandbox: "skein-fleet".into(),
             ns_pid: 4242,
-            sock: box_sock("web-main"),
+            sock: box_sock(&crate::util::Name::new("web-main").unwrap()),
             generation: "boot-a".into(),
             ns_start: 900,
             ..Default::default()
         };
         for (what, script) in [
             ("the stop", stop_script("web-main", &record)),
-            ("the launch probe", box_progress_script("web-main")),
+            (
+                "the launch probe",
+                box_progress_script(&crate::util::Name::new("web-main").unwrap()),
+            ),
         ] {
             assert!(
                 !script.contains("tmux"),
@@ -2290,9 +2294,15 @@ mod tests {
         env.set("SKEIN_HOME", &home);
         // A fixture, not `/boxes`, which a test may not pin (SKEIN-676); nothing here asserts the root.
         env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let script = provision_script("web-main", "/repos/web/store/.claude");
+        let script = provision_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "/repos/web/store/.claude",
+        );
         assert!(
-            script.contains(&format!("SKEIN_STATE='{}' ", box_state("web-main"))),
+            script.contains(&format!(
+                "SKEIN_STATE='{}' ",
+                box_state(&crate::util::Name::new("web-main").unwrap())
+            )),
             "{script}"
         );
     }
@@ -2315,7 +2325,11 @@ mod tests {
         // may no longer take, because `util::fleet_root` refuses it (SKEIN-676). What the
         // assertions are about is how the root reaches the argv, and any root shows that.
         env.set("SKEIN_FLEET_ROOT", root);
-        let script = session_script("web-main", "skein-agent", "claude --continue");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude --continue",
+        );
         assert!(
             script.contains(&format!("'{root}/.skein/box-session.sh' 'web-main'")),
             "{script}"
@@ -2333,11 +2347,15 @@ mod tests {
         // The host-side state dir the box binds its conversation from — a HOST path, not a /boxes
         // one, because the point of it is to outlive the sandbox that /boxes lives in.
         assert!(
-            script.contains(&format!("'{}'", box_state("web-main"))),
+            script.contains(&format!(
+                "'{}'",
+                box_state(&crate::util::Name::new("web-main").unwrap())
+            )),
             "the box must be told where its durable state lives: {script}"
         );
         assert!(
-            !box_state("web-main").starts_with(&format!("{root}/")),
+            !box_state(&crate::util::Name::new("web-main").unwrap())
+                .starts_with(&format!("{root}/")),
             "box state on VM-local disk would defeat the entire point"
         );
         assert!(
@@ -2917,7 +2935,11 @@ mod tests {
         // `/boxes`, which on any machine running skein is the live fleet (SKEIN-690). Nothing
         // asserted below carries the root, so a fixture is the whole of what this needs.
         std::env::set_var("SKEIN_FLEET_ROOT", home.join("fleet"));
-        let script = session_script("web-main", "skein-agent", "claude");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(
             script.contains(&format!("SKEIN_MODEL_SCRATCH={}", sh_quote(MODEL_SCRATCH))),
             "a box start does not carry the scratch path, so its agent derives one from the \
@@ -2957,30 +2979,47 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
-        let tree = std::path::Path::new(&box_root("web-main")).join("tree");
+        let tree = std::path::Path::new(&box_root(&crate::util::Name::new("web-main").unwrap()))
+            .join("tree");
         std::fs::create_dir_all(&tree).unwrap();
         std::fs::write(tree.join("Cargo.toml"), "").unwrap();
-        let script = session_script("web-main", "skein-agent", "claude");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(
             script.contains("SKEIN_BOX_KINDS='rust' "),
             "a box whose checkout has a Cargo.toml is not told it is a rust repo: {script}"
         );
         let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         crate::repos::set_repo_kinds("web", Some(&words(&["node", "python"]))).unwrap();
-        let script = session_script("web-main", "skein-agent", "claude");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(
             script.contains("SKEIN_BOX_KINDS='node python' "),
             "the owner's choice of kinds does not replace what the checkout says: {script}"
         );
         crate::repos::set_repo_kinds("web", Some(&[])).unwrap();
-        let script = session_script("web-main", "skein-agent", "claude");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(
             script.contains("SKEIN_BOX_KINDS='' "),
             "a repo the owner said has no kind is told the checkout's instead: {script}"
         );
         std::fs::remove_dir_all(&tree).unwrap();
         crate::repos::set_repo_kinds("web", None).unwrap();
-        let script = session_script("web-main", "skein-agent", "claude");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(
             !script.contains("SKEIN_BOX_KINDS"),
             "a box whose kinds cannot be told is given some anyway: {script}"
@@ -3008,7 +3047,11 @@ mod tests {
             ..Default::default()
         }])
         .unwrap();
-        let script = session_script("web-main", "skein-agent", "claude");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(
             script.contains("SKEIN_BOX_TELEMETRY='0'"),
             "a box of a fleet that never allowed the telemetry plugin is not told to keep it off: \
@@ -3019,7 +3062,11 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let script = session_script("web-main", "skein-agent", "claude");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(
             script.contains("SKEIN_BOX_TELEMETRY='1'"),
             "a fleet that allowed the telemetry plugin does not tell its box's launcher so: {script}"
@@ -3098,9 +3145,9 @@ mod tests {
         };
         crate::repos::save_repos(std::slice::from_ref(&repo)).unwrap();
         // The rule is set from another box of the repo, the way the cockpit sets one.
-        std::fs::create_dir_all(box_state("thing-a")).unwrap();
+        std::fs::create_dir_all(box_state(&crate::util::Name::new("thing-a").unwrap())).unwrap();
         crate::box_rules::change_box_rules(
-            "thing-a",
+            &crate::util::Name::new("thing-a").unwrap(),
             &crate::box_rules::Change {
                 action: "add".into(),
                 text: "every thing box".into(),
@@ -3109,7 +3156,7 @@ mod tests {
             },
         )
         .unwrap();
-        let record = crate::box_rules::owner_record("thing-x");
+        let record = crate::box_rules::owner_record(&crate::util::Name::new("thing-x").unwrap());
         assert!(
             !record.exists(),
             "the new box had a record before it started"
@@ -3131,7 +3178,7 @@ mod tests {
             ])
         }));
         start_box(
-            "thing-x",
+            &crate::util::Name::new("thing-x").unwrap(),
             &repo,
             "feat/x",
             "exec bash -l",

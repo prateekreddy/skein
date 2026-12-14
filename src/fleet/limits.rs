@@ -486,7 +486,7 @@ pub fn box_floor_budget() -> u64 {
 /// command's stdout and discards stderr on success, so a warning about a box that started *fine*
 /// would be dropped exactly when nothing looked wrong. The fact outlives the launch that produced
 /// it, which is what lets anything later — a doctor check, a row on the board — still ask.
-pub fn uncapped_reason(name: &str) -> Option<String> {
+pub fn uncapped_reason(name: &Name) -> Option<String> {
     let sandbox = fleet_sandbox();
     let path = format!("{}/limits.state", box_root(name));
     let state = own_sandbox(&sandbox)
@@ -1575,7 +1575,11 @@ mod tests {
             ..Config::default()
         })
         .unwrap();
-        let script = session_script("web-main", "skein-agent", "claude");
+        let script = session_script(
+            &crate::util::Name::new("web-main").unwrap(),
+            "skein-agent",
+            "claude",
+        );
         assert!(
             script.contains(&fleet_limits()),
             "the box would start under a ceiling nobody had applied: {script}"

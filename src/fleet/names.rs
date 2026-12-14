@@ -84,8 +84,11 @@ pub fn record_repo(key: &str, repo_id: &str) -> Result<(), String> {
     if repo_id.is_empty() || !valid_name(repo_id) {
         return Err(format!("unusable repo id {repo_id:?}"));
     }
+    let Some(name) = Name::new(key) else {
+        return Err(format!("unusable box name {key:?}"));
+    };
     declared_write(key, REPO_FLAG, repo_id.as_bytes())?;
-    let state = std::path::PathBuf::from(box_state(key));
+    let state = std::path::PathBuf::from(box_state(&name));
     if let Err(why) = std::fs::create_dir_all(&state)
         .map_err(|e| e.to_string())
         .and_then(|()| write_atomic(&state.join(REPO_STATE_FILE), &state, repo_id.as_bytes()))
@@ -121,10 +124,8 @@ pub fn recorded_repo(key: &str) -> Option<String> {
 /// [`crate::repos::repo_for_box`].
 pub fn made_in_repo(key: &str) -> Option<String> {
     recorded_repo(key).or_else(|| {
-        if !valid_name(key) {
-            return None;
-        }
-        std::fs::read_to_string(std::path::Path::new(&box_state(key)).join(REPO_STATE_FILE))
+        let name = Name::new(key)?;
+        std::fs::read_to_string(std::path::Path::new(&box_state(&name)).join(REPO_STATE_FILE))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())

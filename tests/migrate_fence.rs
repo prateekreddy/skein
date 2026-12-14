@@ -120,7 +120,7 @@ fn only_the_owner_can_start_a_box() {
 
     env.set("SKEIN_FLEET_ROOT", &b);
     let why = skein::fleet::start_box(
-        "thing-x",
+        &skein::util::Name::new("thing-x").unwrap(),
         &repo(&v.home),
         "main",
         "true",
@@ -137,7 +137,7 @@ fn only_the_owner_can_start_a_box() {
 
     env.set("SKEIN_FLEET_ROOT", &a);
     let why = skein::fleet::start_box(
-        "thing-x",
+        &skein::util::Name::new("thing-x").unwrap(),
         &repo(&v.home),
         "main",
         "true",
@@ -923,7 +923,7 @@ fn a_take_over_leaves_one_owner_and_boxes_can_start() {
     env.set("SKEIN_FLEET_ROOT", &b);
     env.unset("SKEIN_BOX");
     let why = skein::fleet::start_box(
-        "thing-x",
+        &skein::util::Name::new("thing-x").unwrap(),
         &repo(&v.home),
         "main",
         "true",
