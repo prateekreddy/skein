@@ -27,16 +27,16 @@
 //!      from the host, connect to the published port in a loop: it should refuse for well under a
 //!      second. `PR_SET_PDEATHSIG` is a Linux syscall the sandbox image has to honour, and the
 //!      symptom if it does not is an orphaned `skein-server` still on :7878 that nothing replaces.
-//!   4. **The squat refusal on a real image.** Bind :7878 inside the sandbox from a box, then ask
-//!      for the line that publishes the cockpit's port (`fleet::cockpit_port_advice`, which a
-//!      create ends with): it must refuse naming §9.4 and offer no line — `sbx ports <fleet>` unchanged, because skein never calls `--unpublish` (the argument
-//!      is carried once, at `fleet::stop_serving`).
+//!   4. **The squat refusal on a real image.** Bind :7878 inside the sandbox from a box, then
+//!      restart `skein-server` with a warden answering: its log must carry the refusal naming
+//!      §9.4, and the warden must be asked nothing — `sbx ports <fleet>` unchanged, because skein
+//!      never calls `--unpublish` (the argument is carried once, at `fleet::stop_serving`).
 
 mod common;
 
 use common::{env_lock, env_pins, have, skip, EnvPins, Scratch};
 use skein::fleet::{
-    cockpit_port_advice, ensure_fleet, ensure_fleet_door, fleet_serve_mounts, reload_server,
+    door_holds_port, ensure_fleet, ensure_fleet_door, fleet_serve_mounts, reload_server,
     server_door_stamp_path, server_path, server_tmux_sock, server_tmux_sock_in, start_server,
     stop_server, stop_serving,
 };
@@ -1038,9 +1038,14 @@ fn stopping_the_server_leaves_the_door_open_behind_it() {
 /// cannot be a TCP connect*, because a squatter accepts exactly as the doorway does, and it is the
 /// doorway's own stamp that tells them apart (`door_holds_port`).
 ///
-/// The stakes moved rather than shrank. A person is now the one who runs `sbx ports --publish`,
-/// on the strength of skein telling them the door is open — so a guard fooled by a connect no
-/// longer publishes to a squatter itself, it *advises somebody else to*.
+/// The stakes moved rather than shrank. The warden's `publish` doer is what maps the port now,
+/// asked once per server start, and `door_holds_port` is the guard that ask passes first
+/// (`fleet::ask_warden_to_publish_cockpit_port_at_start`) — so a guard fooled by a connect no
+/// longer publishes to a squatter itself, it *asks somebody else to*. It is asked here directly:
+/// the advice that used to wrap it had no caller once the fleet-create route went (SKEIN-1835).
+///
+/// **What makes this fail**: judging the door by a connect — `door_holds_port` answering
+/// `connects(port)` — which the squatter satisfies exactly as the doorway would.
 #[test]
 fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
     let _env = env_lock();
@@ -1062,12 +1067,10 @@ fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
     // *report* failure either, which is exactly why the guard cannot live there: `start_server`
     // finds its tmux session started and returns, and the doorway inside it dies unheard.
     let _ = ensure_fleet_door(FLEET);
-    let why = cockpit_port_advice(FLEET)
-        .expect_err("skein offered a person the line that publishes to a squatter");
     assert!(
-        why.contains("§9.4") && why.contains("not held by the doorway"),
-        "the refusal must name the squat, or a person reads it as a transient fault and retries: \
-         {why}"
+        !door_holds_port(FLEET, port),
+        "a squatter on :{port} was judged to be the doorway, and the warden would be asked to \
+         publish to it (architecture §9.4)"
     );
     // The stamp is what decided it, and the stamp is absent: nothing may report this door as held.
     assert_eq!(
@@ -1075,10 +1078,8 @@ fn a_squatter_on_the_cockpits_port_is_not_mistaken_for_the_door() {
         None,
         "a squatter's port was recorded as a doorway skein had stamped"
     );
-    // The mapping is a person's act now, and the refusal above is the whole of what stops one being
-    // made to a squatter: no line to run means nothing for anyone to paste. This used to also read
-    // a fake `sbx`'s log for a `--publish`, but nothing here can run one — `cockpit_port_advice`
-    // returns before it reaches `publish_cockpit_port`, which spawns nothing (SKEIN-1811).
+    // Nothing here can run a `--publish`: skein spawns no `sbx` (SKEIN-1811), and the warden's ask
+    // at a server start checks this same guard before it sends anything.
 
     drop(squatter);
 }

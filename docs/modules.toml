@@ -409,15 +409,12 @@ depends_on = ["util"]
 #
 # `warden_client` since delivery step 3: fleet create and the resize's destroy no longer run `sbx`
 # here — they are asked of the host warden, which is the whole point of building it before skein
-# moves inside (§8). One `sbx` spelling is left in this module: `ports`, which only a host needs.
+# moves inside (§8). No `sbx` edge since SKEIN-1835: the last reference was the sandbox listing's
+# forget, which went when no act declared that listing any more.
 #
-# `operation` since SKEIN-576, for the cockpit's port. Skein no longer publishes it, so what used to
-# be a publish loop is `publish_cockpit_port`, an Operation whose recipe a person runs. The warden
-# has a `publish` doer since SKEIN-1130, performed only after the person types the operation id,
-# and nothing drives this Operation, because a publish is a repair (SKEIN-1140): a server start asks
-# the warden for it directly, once. The edge is what
-# stops that being a bare `String` message: the tri-state check is why "I cannot see the host from
-# here" does not read as "nothing forwards this port".
+# No `operation` edge since SKEIN-1835. It was for the cockpit's port, printed as an Operation whose
+# recipe a person ran; a publish is a repair the warden is asked for once per server start
+# (SKEIN-1140), and the Operation went with the fleet-create route that was its last caller.
 depends_on = [
   # `asks` for one path: the box's ask drop-box, removed with the box as the other two queues' are
   # (`disk::box_side_state`, SKEIN-1061).
@@ -437,7 +434,6 @@ depends_on = [
   # (`disk::box_side_state`), and `.skein/jobs` known as skein's own (SKEIN-1388).
   "jobs",
   "kit",
-  "operation",
   "place",
   # `probes` for one call: `install_launcher` writes skein's box plugin, and the plugin's turn-state
   # hooks are the probe's own wiring (SKEIN-1062). `probes::plugin_install` gives the bytes of both
@@ -451,7 +447,6 @@ depends_on = [
   # whether a word was a runtime, to refuse junk in the in-place update's output; that update is
   # gone (SKEIN-1655). The dependency is one direction only: `runtime` knows nothing about fleets.
   "runtime",
-  "sbx",
   # `secret` for the credential this module handles directly: the fleet's kept copy of an agent
   # login, which it saves out of a sandbox. The in-sandbox agent's own token was the other one, and
   # went with the agent (SKEIN-521).

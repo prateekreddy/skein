@@ -707,9 +707,9 @@ check is a claim about some build, and twice they have been pinned on the wrong 
    `skein-server` still holding :7878 with no doorway above it means `PR_SET_PDEATHSIG` did not take
    in that image; nothing on the port for two seconds or more means the supervisor's delay is not
    conditional in that shell.
-2. **A squatter is refused, not published to.** Bind :7878 from inside a box, then create a fleet or
-   call `fleet::cockpit_port_advice`: it refuses, names architecture §9.4, and prints no `sbx ports
-   … --publish` line. *Failure means* the check was a TCP connect, which a squatter accepts exactly
+2. **A squatter is refused, not published to.** Bind :7878 from inside a box, then restart
+   `skein-server` with a warden answering: its log carries the refusal naming architecture §9.4,
+   and the warden is asked for no `sbx ports … --publish`. *Failure means* the check was a TCP connect, which a squatter accepts exactly
    as the doorway does. skein publishes nothing itself (SKEIN-576), and undoing a mapping is a line a
    person runs.
 3. **The volume a serving fleet mounts is covered.** From inside any ordinary box (the workshop box
