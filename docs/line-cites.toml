@@ -232,12 +232,8 @@ cited_by = ["docs/recovery-survey.md"]
 line = "match skein::fleet::resize_fleet(&r.memory, &r.cpus, &r.disk, r.drop_docker) {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/health.rs:36"]
-line = "\"the health check itself failed: {error}\""
-cited_by = ["docs/recovery-survey.md"]
-
-["src/bin/skein-server/health.rs:38"]
-line = "sbx: skein::health::HealthCheck::unknown(\"the health check itself failed\"),"
+["src/bin/skein-server/health.rs:46"]
+line = "let why = format!("
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein-server/main.rs:135"]
@@ -447,6 +443,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:950"]
 historical = "the survey records `skein doctor`'s model line as it read it. SKEIN-1735 cut that line with the settings that wanted the model (review summaries and AI enrichment), so there is no line left to re-point it at."
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:959"]
+line = "let s = skein::health::model_scratch_health();"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/bin/skein.rs:968"]
@@ -1504,15 +1504,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "/// **An `Err` from `strays` is silence, not a sentence.** [`crate::fleet::substrate_strays`]"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/disk.rs:217"]
+["src/health/disk.rs:226"]
 line = "return HealthCheck::unknown(match r.stale {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/disk.rs:270"]
+["src/health/disk.rs:282"]
 line = "strays()"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/disk.rs:309"]
+["src/health/disk.rs:321"]
 line = "let check = HealthCheck::unsatisfied(detail, fix);"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1551,33 +1551,32 @@ line = "false => HealthCheck::unsatisfied("
 window = "}\u000bfalse => HealthCheck::unsatisfied(\u000bmailbox_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:24"]
+["src/health/sandbox.rs:27"]
 line = "(Some(boxes), true) => HealthCheck::unknown(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:111"]
+["src/health/sandbox.rs:117"]
 line = "\"none answering at {} \\u{2014} that is fine. When skein needs something done on \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:146"]
+["src/health/sandbox.rs:152"]
 line = "false => HealthCheck::unsatisfied("
 window = "true => HealthCheck::satisfied(\"every running box is under the current isolation\"),\u000bfalse => HealthCheck::unsatisfied(\u000bformat!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:256"]
+["src/health/sandbox.rs:262"]
 line = "Unusable { why, refused } => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/scratch.rs:68"]
+["src/health/scratch.rs:74"]
 line = "return HealthCheck::unknown(format!("
-window = "Err(why) => {\u000breturn HealthCheck::unknown(format!(\u000b\"{whose} could not be asked whether anything has taken the model's temp directory \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/scratch.rs:83"]
+["src/health/scratch.rs:89"]
 line = "[owner, mine, path] => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/scratch.rs:98"]
+["src/health/scratch.rs:104"]
 line = "_ => HealthCheck::unknown(format!("
 cited_by = ["docs/recovery-survey.md"]
 

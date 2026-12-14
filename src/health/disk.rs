@@ -214,12 +214,24 @@ fn disk_verdict(
     stale_days: u32,
 ) -> HealthCheck {
     if r.disk_total == 0 {
+        // The step is `fleet_disk_health`'s own for no reading at all: ask `df` the question
+        // directly, and nothing needs restarting, because the gate keeps asking (SKEIN-752). The
+        // root is read only here, so a verdict over real figures still needs no fleet to test.
+        let then = format!(
+            "Ask the same question directly with `df -Pm {root}`; skein re-asks at most every 30 \
+             seconds and this clears itself the moment a reading with a total arrives, with \
+             nothing to restart",
+            root = crate::fleet::fleet_root()
+        );
         return HealthCheck::unknown(match r.stale {
-            true => {
+            true => format!(
                 "the sandbox is not answering, so its disk figures are the last ones that \
-                     arrived — and they carry no total"
-            }
-            false => "the sandbox answered without disk figures, so how full it is cannot be said",
+                 arrived — and they carry no total. {then}"
+            ),
+            false => format!(
+                "the sandbox answered without disk figures, so how full it is cannot be said. \
+                 {then}"
+            ),
         });
     }
     let pct = |used: u64, total: u64| match total {
@@ -399,6 +411,60 @@ mod tests {
             blind.detail.contains("clears itself"),
             "nothing tells the reader skein is still asking: {}",
             blind.detail
+        );
+    }
+
+    /// **A reading that carried no total says how to ask by hand, stale or not** (SKEIN-752).
+    ///
+    /// Both arms used to stop at what was wrong. What would make it fail: either arm's step
+    /// dropped, or the root interpolated from anywhere but `fleet_root`.
+    #[test]
+    fn a_reading_with_no_total_says_how_to_ask_by_hand() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        let root = home.join("the-fleet");
+        env.set("SKEIN_FLEET_ROOT", &root);
+        let then = format!(
+            "Ask the same question directly with `df -Pm {}`; skein re-asks at most every 30 \
+             seconds and this clears itself the moment a reading with a total arrives, with \
+             nothing to restart",
+            root.display()
+        );
+        let verdict = |stale| {
+            let r = crate::fleet::FleetResources {
+                stale,
+                ..Default::default()
+            };
+            let nothing_stranded =
+                || -> Result<Vec<crate::fleet::Stray>, String> { Ok(Vec::new()) };
+            disk_verdict(
+                &r,
+                "fleet",
+                |_: ()| Vec::new(),
+                nothing_stranded,
+                no_orphans,
+                no_stale,
+                5,
+            )
+        };
+        let stale = verdict(true);
+        assert_eq!(stale.level, Level::Unknown, "{}", stale.detail);
+        assert_eq!(
+            stale.detail,
+            format!(
+                "the sandbox is not answering, so its disk figures are the last ones that \
+                 arrived — and they carry no total. {then}"
+            )
+        );
+        let fresh = verdict(false);
+        assert_eq!(fresh.level, Level::Unknown, "{}", fresh.detail);
+        assert_eq!(
+            fresh.detail,
+            format!(
+                "the sandbox answered without disk figures, so how full it is cannot be said. \
+                 {then}"
+            )
         );
     }
 
