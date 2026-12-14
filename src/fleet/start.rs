@@ -1400,7 +1400,8 @@ enum MirrorRefresh {
     Running(std::thread::JoinHandle<Result<(), Unrefreshed>>),
     /// No thread could be made. That is not a reason to refuse a start: the refresh then runs at
     /// the mirror step, as it did before it was a thread.
-    Deferred(Repo, fn(&Repo) -> Result<(), String>),
+    /// Boxed, since a `Repo` is many times the size of a thread handle.
+    Deferred(Box<Repo>, fn(&Repo) -> Result<(), String>),
 }
 
 /// Why a refresh did not happen: one that stops the start, and one that is said and survived.
@@ -1419,7 +1420,7 @@ impl MirrorRefresh {
             .spawn(move || refresh_mirror(&owned, fetch))
         {
             Ok(handle) => MirrorRefresh::Running(handle),
-            Err(_) => MirrorRefresh::Deferred(repo.clone(), fetch),
+            Err(_) => MirrorRefresh::Deferred(Box::new(repo.clone()), fetch),
         }
     }
 
