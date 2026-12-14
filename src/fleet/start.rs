@@ -1113,6 +1113,10 @@ fn start_box_inner(
     }
     starting.reached(name, StartStep::Fleet);
     let sandbox = fleet_sandbox();
+    // The mirror's refresh starts NOW and is waited for at the mirror step (SKEIN-407): it is a
+    // host-side `git fetch` of up to 300 seconds, and bringing the fleet into line is sandbox
+    // crossings of its own minute or more, and the two share nothing. See [`MirrorRefresh`].
+    let refresh = MirrorRefresh::begin(repo, crate::repos::fetch_mirror);
     // The fleet first: this refreshes the launcher, the in-sandbox agent and the docker config
     // before anything starts a box under them. On a sandbox that is asleep or busy it is where the
     // first minute goes, and it used to go there in silence.
@@ -1172,27 +1176,23 @@ fn start_box_inner(
     // idempotent, and it is also the only one whose work a repeat would throw away.
     starting.reached(name, StartStep::Mirror);
     let (has_tree, has_session) = box_progress(&fleet, name)?;
-    // What the remote has *now*, not what it had when this mirror was last touched. Best-effort:
-    // a box created while the network is down is still worth creating, from a mirror that is a day
-    // old, and the alternative is a fleet that cannot start a box because GitHub is unreachable.
-    // A repo that lives only on this machine is refreshed from its master copy, which is all the
-    // upstream it has: one that is gone stops the start here, with the reason, since a box made
-    // without it would have an `origin` that is not there.
-    // And guarded again, before the launcher binds its `config` read-only into the box
-    // (`repos::guard_master_copy`, SKEIN-1674).
-    if repo.machine_only {
-        crate::repos::guard_master_copy(&crate::repos::master_copy(repo)?)?;
-    }
-    if let Err(why) = crate::repos::fetch_mirror(repo) {
-        eprintln!("{}", mirror_not_refreshed(name, &why));
-    }
+    // The refresh begun before the fleet step, finished here, and only then the base read off the
+    // mirror it refreshed — both inside [`base_after_refresh`], so nothing between them can read a
+    // mirror still being written.
+    let base = base_after_refresh(refresh, name, repo, starting, !has_tree)?;
     let source = clone_source(repo);
     // Every repo needs this now, not only an adopted one: the clone comes from the mirror, so
     // `git clone` sets `origin` to a path on the volume, and a box that pushed there would push
     // into skein's own mirror instead of the repo it came from.
     let upstream = crate::repos::repo_origin_url(repo).unwrap_or_default();
     starting.reached(name, StartStep::Clone);
-    if has_tree {
+    // `base` is there exactly when the box has no checkout yet, so this is the old `has_tree` test.
+    if let Some(base) = base {
+        fleet.exec(
+            &clone_script(name, &source, &base, branch, &upstream),
+            Duration::from_secs(600),
+        )?;
+    } else {
         eprintln!("skein: {name} already has a checkout; keeping it");
         // Every box cloned before origin was re-pointed still pushes at the host, and they are not
         // going to be re-cloned to fix it. Guarded on origin still *being* what it cloned from, so a box
@@ -1203,11 +1203,6 @@ fn start_box_inner(
                 Duration::from_secs(60),
             );
         }
-    } else {
-        fleet.exec(
-            &clone_script(name, &source, &base_branch(repo), branch, &upstream),
-            Duration::from_secs(600),
-        )?;
     }
     // Before the session, not after: git and `gh` in the box read the placed file on every call
     // (SKEIN-1332), so a token placed afterwards would leave the box's first turn — the one most
@@ -1379,6 +1374,111 @@ fn unmountable_path(mount: &str) -> String {
 /// A start whose mirror fetch failed and went on from what the mirror had (SKEIN-752). The box's
 /// `origin` is the repo itself, not the mirror ([`clone_script`] and the origin repair point it
 /// there), so a pull inside the box is the catch-up, and the next start fetches the mirror again.
+/// **The mirror's refresh, run beside the fleet step rather than after it** (SKEIN-407).
+///
+/// What the remote has *now*, not what it had when this mirror was last touched. Best-effort: a
+/// box created while the network is down is still worth creating, from a mirror that is a day
+/// old, and the alternative is a fleet that cannot start a box because GitHub is unreachable. A
+/// repo that lives only on this machine is refreshed from its master copy, which is all the
+/// upstream it has: one that is gone stops the start, with the reason, since a box made without it
+/// would have an `origin` that is not there. And guarded again, before the launcher binds its
+/// `config` read-only into the box (`repos::guard_master_copy`, SKEIN-1674) — on this thread and
+/// before the fetch, the order it always had, with its refusal handed back at the mirror step.
+///
+/// [`start_box_inner`] used to run this after `ensure_fleet_steps`, so a start paid for both in
+/// sequence though they share nothing: the fetch is a host-side `git` into the volume, the fleet
+/// step is crossings into the sandbox. Begun before the fleet step, a start now costs the longer
+/// of the two.
+///
+/// The thread writes nothing to the start record. The fleet step's `now` is still only what
+/// `ensure_fleet_steps` says, and the mirror step names the wait when there is one.
+///
+/// A start that fails before the mirror step drops this unjoined, and the fetch finishes on its
+/// own: it is the same `git fetch` a later start would run, into the same mirror, and making a
+/// failed start wait up to 300 seconds to say why it failed would cost the person for nothing.
+enum MirrorRefresh {
+    Running(std::thread::JoinHandle<Result<(), Unrefreshed>>),
+    /// No thread could be made. That is not a reason to refuse a start: the refresh then runs at
+    /// the mirror step, as it did before it was a thread.
+    Deferred(Repo, fn(&Repo) -> Result<(), String>),
+}
+
+/// Why a refresh did not happen: one that stops the start, and one that is said and survived.
+enum Unrefreshed {
+    Refused(String),
+    Stale(String),
+}
+
+impl MirrorRefresh {
+    /// Start refreshing `repo`'s mirror with `fetch` on a thread of its own. `fetch` is
+    /// `repos::fetch_mirror` in production, a parameter so a test can make it slow.
+    fn begin(repo: &Repo, fetch: fn(&Repo) -> Result<(), String>) -> MirrorRefresh {
+        let owned = repo.clone();
+        match std::thread::Builder::new()
+            .name("mirror-refresh".into())
+            .spawn(move || refresh_mirror(&owned, fetch))
+        {
+            Ok(handle) => MirrorRefresh::Running(handle),
+            Err(_) => MirrorRefresh::Deferred(repo.clone(), fetch),
+        }
+    }
+
+    /// Wait for the refresh to end. `Err` only for a refusal that stops the start; a fetch that
+    /// failed is said, and the start goes on from what the mirror last fetched.
+    fn wait(self, name: &str, starting: &Starting) -> Result<(), String> {
+        let outcome = match self {
+            MirrorRefresh::Running(handle) => {
+                if !handle.is_finished() {
+                    starting.doing_now(name, "waiting for the mirror refresh begun with the start");
+                }
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err(Unrefreshed::Stale("the refresh panicked".into())))
+            }
+            MirrorRefresh::Deferred(repo, fetch) => refresh_mirror(&repo, fetch),
+        };
+        match outcome {
+            Ok(()) => Ok(()),
+            Err(Unrefreshed::Refused(why)) => Err(why),
+            Err(Unrefreshed::Stale(why)) => {
+                eprintln!("{}", mirror_not_refreshed(name, &why));
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The work [`MirrorRefresh`] runs: the master copy's guard, then the fetch, in that order.
+fn refresh_mirror(repo: &Repo, fetch: fn(&Repo) -> Result<(), String>) -> Result<(), Unrefreshed> {
+    if repo.machine_only {
+        crate::repos::master_copy(repo)
+            .and_then(|at| crate::repos::guard_master_copy(&at))
+            .map_err(Unrefreshed::Refused)?;
+    }
+    fetch(repo).map_err(Unrefreshed::Stale)
+}
+
+/// **Wait for the mirror's refresh, and only then read the base branch off it** (SKEIN-407).
+///
+/// One function so the order is not two lines a later edit can swap: [`base_branch`] asks the
+/// mirror for the remote's default and for the configured base, and asked while the refresh is
+/// still writing it, it answers from before the fetch — a configured base made since the last
+/// start reads as absent, and the box is cloned onto the remote's default instead, silently. The
+/// clone after it reads the same mirror, which this has also waited for.
+///
+/// `None` when `cloning` is false: a box keeping its checkout clones nothing and has no use for a
+/// base, and asking would only repeat what the clone source says about a missing mirror.
+fn base_after_refresh(
+    refresh: MirrorRefresh,
+    name: &str,
+    repo: &Repo,
+    starting: &Starting,
+    cloning: bool,
+) -> Result<Option<String>, String> {
+    refresh.wait(name, starting)?;
+    Ok(cloning.then(|| base_branch(repo)))
+}
+
 fn mirror_not_refreshed(name: &str, why: &str) -> String {
     format!(
         "skein: {name} is cloning from a mirror that could not be refreshed: {why}. It starts from \
@@ -2179,6 +2279,148 @@ mod tests {
             "`clip` marks a cut with an ellipsis, so this reason was cut: {kept}"
         );
         assert_eq!(kept, why, "what was recorded is not what comes back");
+    }
+
+    /// A stand-in for `repos::fetch_mirror` that is still writing the mirror when anything that
+    /// does not wait for it reads: the real fetch, late.
+    fn a_late_fetch(repo: &Repo) -> Result<(), String> {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        crate::repos::fetch_mirror(repo)
+    }
+
+    /// **The base branch is read off the mirror only after its refresh lands** (SKEIN-407).
+    ///
+    /// The refresh runs on a thread beside the fleet step now, so the one thing that must not
+    /// happen is a read of the mirror before it is joined. A repo configured to start boxes on
+    /// `develop`, a branch its remote has but its mirror has not fetched yet: read early, the
+    /// mirror has never heard of it and [`base_branch`] falls back to the remote's default,
+    /// `master` — the box is cloned onto the wrong branch and nothing says so.
+    ///
+    /// The stale answer is asserted first, since a test whose mirror already had `develop` would
+    /// pass whatever the order.
+    ///
+    /// **What would make this fail**: [`base_after_refresh`] reading the base before it waits for
+    /// the refresh. Watched, by swapping its two lines: *"the base was read off a mirror its
+    /// refresh was still writing"*.
+    #[test]
+    fn a_base_branch_is_read_from_the_mirror_only_after_its_refresh_lands() {
+        use std::fs;
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+
+        let origin = (home.as_ref() as &std::path::Path).join("origin");
+        fs::create_dir_all(&origin).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .current_dir(&origin)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@e")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@e")
+                .output()
+                .unwrap();
+            assert!(ok.status.success(), "git {args:?}: {ok:?}");
+        };
+        git(&["init", "-b", "master"]);
+        fs::write(origin.join("f"), "x").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-m", "one"]);
+        let repo = Repo {
+            id: "bridge".into(),
+            source: origin.to_string_lossy().into_owned(),
+            base_branch: "develop".into(),
+            ..Default::default()
+        };
+        // The mirror is made now, before the branch exists, so only a fetch can bring it.
+        clone_source(&repo);
+        git(&["branch", "develop"]);
+        assert_eq!(
+            base_branch(&repo),
+            "master",
+            "the mirror already knew `develop`, so nothing below could tell an early read"
+        );
+
+        let starting = Starting::begin("web-main");
+        let refresh = MirrorRefresh::begin(&repo, a_late_fetch);
+        let base = base_after_refresh(refresh, "web-main", &repo, &starting, true);
+        assert_eq!(
+            base,
+            Ok(Some("develop".to_string())),
+            "the base was read off a mirror its refresh was still writing"
+        );
+    }
+
+    /// **The mirror refresh and the fleet step overlap, so a start costs the longer of the two
+    /// rather than their sum** (SKEIN-407) — measured, with stand-ins of known length for both.
+    ///
+    /// The fetch stands in for a 1.5 s `git fetch` and the fleet step for 1.0 s of sandbox
+    /// crossings. Run as they were (fetch after the fleet step) the pair takes about 2.5 s; begun
+    /// as [`start_box_inner`] now begins them, about 1.5 s. Both are printed, and the bound
+    /// asserted is well clear of either.
+    ///
+    /// Which order [`start_box_inner`] runs them in is asserted on its source, because running it
+    /// needs a fleet: the refresh must begin before `ensure_fleet_steps`, and be waited for after.
+    ///
+    /// **What would make this fail**: [`MirrorRefresh::begin`] running the fetch where it is called
+    /// instead of on a thread, or `start_box_inner` beginning it after the fleet step. Watched,
+    /// both: the first took the serial pair's time, 2.50 s; the second fired the order assertion.
+    #[test]
+    fn the_mirror_refresh_and_the_fleet_step_overlap() {
+        fn a_slow_fetch(_: &Repo) -> Result<(), String> {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            Ok(())
+        }
+        let the_fleet_step = || std::thread::sleep(std::time::Duration::from_millis(1000));
+        let _g = env_lock();
+        let home = tempdir();
+        let mut pins = env_pins();
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        let repo = Repo {
+            id: "bridge".into(),
+            ..Default::default()
+        };
+        let starting = Starting::begin("web-main");
+
+        let before = std::time::Instant::now();
+        the_fleet_step();
+        assert!(refresh_mirror(&repo, a_slow_fetch).is_ok());
+        let serial = before.elapsed();
+
+        let after = std::time::Instant::now();
+        let refresh = MirrorRefresh::begin(&repo, a_slow_fetch);
+        the_fleet_step();
+        refresh.wait("web-main", &starting).unwrap();
+        let overlapped = after.elapsed();
+
+        eprintln!(
+            "SKEIN-407 timing: fetch 1.5 s + fleet step 1.0 s — in sequence {:.2} s, overlapped \
+             {:.2} s",
+            serial.as_secs_f64(),
+            overlapped.as_secs_f64()
+        );
+        assert!(
+            overlapped < std::time::Duration::from_millis(2100),
+            "the refresh did not run beside the fleet step: {overlapped:?} overlapped against \
+             {serial:?} in sequence"
+        );
+
+        let body = code_of(fn_body(include_str!("start.rs"), "fn start_box_inner("));
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("start_box_inner no longer has {needle}:\n{body}"))
+        };
+        assert!(
+            at("MirrorRefresh::begin(") < at("ensure_fleet_steps("),
+            "start_box_inner begins the mirror refresh after the fleet step, so a start pays for \
+             both in sequence again"
+        );
+        assert!(
+            at("ensure_fleet_steps(") < at("base_after_refresh("),
+            "start_box_inner waits for the refresh before the fleet step has run"
+        );
     }
 
     /// **Nothing in this module runs a tmux client on a socket a box can replace** (ISO-6).
