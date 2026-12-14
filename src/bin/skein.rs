@@ -917,6 +917,13 @@ fn cmd_usage(opts: &[String]) -> Result<(), String> {
         row("saving", &t.saving);
         row("UNSAFE", &t.unsafe_cases);
         println!("  {DIM}unsafe: {}{RESET}", t.unsafe_rule);
+        if t.id == "T7" && report.t7_whole_cap > 0 {
+            println!(
+                "  {DIM}no whole file counted above {} characters, the most a whole-file Read \
+                 returned{RESET}",
+                report.t7_whole_cap
+            );
+        }
         if !t.unsafe_by.is_empty() {
             let by: Vec<String> = t
                 .unsafe_by
