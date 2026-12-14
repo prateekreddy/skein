@@ -178,14 +178,25 @@ fn fingerprint(dir: &Path, into: &mut BTreeMap<PathBuf, (u32, u64, i64, i64, u64
 }
 
 /// The KiB after `label` on a report line, which must be whole KB in this small fixture.
+/// The size after `label`, in KB, read in whichever unit the plan printed it. A part is shown in MB
+/// from 1024 KB, and what a fixture occupies is the filesystem's to say: on a tmpfs with 16 KiB
+/// pages, a checkout's small git files alone carry it past that (SKEIN-1815).
 fn part_kb(line: &str, label: &str) -> u64 {
     let (_, rest) = line
         .split_once(label)
         .unwrap_or_else(|| panic!("no {label:?}: {line}"));
-    let (number, _) = rest
-        .split_once(" KB")
-        .unwrap_or_else(|| panic!("not a KB size after {label:?}: {line}"));
-    number.parse().unwrap()
+    let mut words = rest.split_whitespace();
+    let (number, unit) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let per_kb = match unit.trim_end_matches([',', ')']) {
+        "KB" => 1.0,
+        "MB" => 1024.0,
+        "GB" => 1024.0 * 1024.0,
+        _ => panic!("not a size after {label:?}: {line}"),
+    };
+    let number: f64 = number
+        .parse()
+        .unwrap_or_else(|_| panic!("not a size after {label:?}: {line}"));
+    (number * per_kb) as u64
 }
 
 fn ignored_kb(line: &str) -> u64 {
