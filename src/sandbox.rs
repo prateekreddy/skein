@@ -405,8 +405,8 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 
 /// The box's own *live* runtime files, so a destroyed box leaves nothing stale behind: its
 /// turn-state probe output, its pane observation, what its agent's shell said of the agent's
-/// process, its agents list, its launch spec, its hook heartbeat, its boot report and its
-/// narrative signal.
+/// process, its agents list, its launch spec, its hook heartbeat, its boot report, its
+/// narrative signal and its current task.
 ///
 /// The last two are live for the same reason the rest are, and a later box of the same name is
 /// who reads them (SKEIN-761). `hook-log/<name>.jsonl` is read only for whether it exists
@@ -422,10 +422,17 @@ pub(crate) fn delist_box(name: &Name) -> Result<(), String> {
 /// first stops or asks. A restart keeps it (`fleet::start`'s `forget_turn_state`): that is the same box, and
 /// the file is overwritten each turn, so it is no record of a run once the box is gone.
 ///
+/// `tasks/<name>.json`, the in-progress TodoWrite item (`box-task.sh`), for that reason again
+/// (SKEIN-1862). `signals::current_task` reads it as what the row says the box is doing, and its
+/// `box` field names only the box name too, so a later box of the name showed the dead box's last
+/// task as its own until its agent next wrote a todo list. It was once kept here as history, but
+/// nothing reads it as history: its one other reader, `signals::hook_signal_misfiled`, asks only
+/// whose it is, and each TodoWrite overwrites it (to `""` once nothing is in progress), so it never
+/// held more than the last item of a run.
+///
 /// Best-effort — a missing file is fine, and this is called for a box that may already be gone.
 ///
-/// Deliberately NOT deleted here: journals/<name>.md, diffs/<name>.*, tasks/<name>.json and
-/// telemetry/<name>.jsonl. A --clone's own working tree (and its .skein/journal.md) dies with the
+/// Deliberately NOT deleted here: journals/<name>.md, diffs/<name>.* and telemetry/<name>.jsonl. A --clone's own working tree (and its .skein/journal.md) dies with the
 /// box, so the store copies are the only durable record of what that box did — they feed the
 /// cross-run workflow/process learn-loop and must outlive the box, not just its live session.
 /// Nor `skein/handoff-snapshots/<name>/`: nothing has written there since SKEIN-1289 (a takeover's
@@ -450,6 +457,7 @@ fn forget_box_files(store: &Path, name: &str) {
             .join("skein")
             .join("launch")
             .join(format!("{name}.json")),
+        store.join("tasks").join(format!("{name}.json")),
     ] {
         let _ = fs::remove_file(&p);
     }
@@ -1859,6 +1867,7 @@ mod tests {
         fs::create_dir_all(store.join("hook-log")).unwrap();
         fs::create_dir_all(store.join("skein").join("boot")).unwrap();
         fs::create_dir_all(store.join("sessions")).unwrap();
+        fs::create_dir_all(store.join("tasks")).unwrap();
         let files = |name: &str| {
             [
                 // SKEIN-761: the heartbeat and the boot report are live too.
@@ -1869,6 +1878,8 @@ mod tests {
                     .join(format!("{name}.json")),
                 // SKEIN-1856: a later box of the same name reads it as its own last words.
                 store.join("sessions").join(format!("{name}.json")),
+                // SKEIN-1862: a later box of the same name reads it as what it is doing now.
+                store.join("tasks").join(format!("{name}.json")),
                 store.join("status").join(format!("{name}.json")),
                 store.join("status").join(format!("{name}.pane.json")),
                 store.join("status").join(format!("{name}.mod.json")),
@@ -1883,6 +1894,19 @@ mod tests {
         for f in files("demo-task") {
             fs::write(&f, "{}").unwrap();
         }
+        // The task file as `box-task.sh` writes it, so the row's reader is asked as well as the
+        // disk: before the destroy it is this box's task, and the store resolves by the repo, not
+        // the registry entry the destroy removes, so a later `demo-task` would read the same file.
+        fs::write(
+            store.join("tasks").join("demo-task.json"),
+            r#"{"task":"wiring the reducer","box":"demo-task"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::signals::current_task("demo-task").as_deref(),
+            Some("wiring the reducer"),
+            "the planted task is not read as the box's task, so its absence below would prove nothing"
+        );
 
         delist_box(&crate::util::Name::new("demo-task").unwrap())
             .expect("delisting reads the box's own repo store");
@@ -1895,6 +1919,11 @@ mod tests {
         for f in files("demo-task") {
             assert!(!f.exists(), "a destroyed box left {} behind", f.display());
         }
+        assert_eq!(
+            crate::signals::current_task("demo-task"),
+            None,
+            "a later box named demo-task would show the destroyed box's last task as its own"
+        );
 
         // The second arm: a registry rewrite that fails for a real reason must NOT take the
         // cleanup with it. `demo-ghost` belongs to the same repo (so the same store) but is not in
