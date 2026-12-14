@@ -591,35 +591,39 @@ cited_by = ["docs/recovery-survey.md"]
 line = "let Some((program, args)) = argv.split_first() else {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1837"]
-line = "Ok(s) => Err(format!(\"{program} exited non-zero ({s})\")),"
+["src/bin/skein.rs:1838"]
+line = "\"{program} exited non-zero ({s}) — what it printed is above this line\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1839"]
+["src/bin/skein.rs:1841"]
 line = "\"sbx\" => \"sbx not found on PATH — attaching from the host needs the sbx CLI\".into(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1929"]
-line = "\"{} of {} box{} could not be copied out ({}) — that work is still only inside {sandbox}, \\"
+["src/bin/skein.rs:1845"]
+line = "\"running {program}: {e} — it did not start, so nothing reached the box\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1965"]
+["src/bin/skein.rs:1940"]
+line = "\"{} of {total} box{} could not be copied out ({}) — that work is still only inside \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/bin/skein.rs:1977"]
 line = "let asked = [(\"memory\", memory), (\"cpus\", cpus), (\"disk\", disk)]"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1967"]
+["src/bin/skein.rs:1979"]
 line = ".filter(|(_, v)| !v.trim().is_empty())"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1972"]
+["src/bin/skein.rs:1984"]
 line = "\"\\n\\nThe size you asked for ({asked}) is not in that create line — it renders the size \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:1996"]
+["src/bin/skein.rs:2008"]
 line = "return Err(skein::runtime::runtime_refusal(runtime));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein.rs:2016"]
+["src/bin/skein.rs:2028"]
 line = "return Err(skein::runtime::runtime_refusal(&agent));"
 window = "if !skein::runtime::valid_runtime(&agent) {\u000breturn Err(skein::runtime::runtime_refusal(&agent));\u000b}"
 cited_by = ["docs/recovery-survey.md"]

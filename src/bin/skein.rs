@@ -1834,12 +1834,16 @@ fn run_attach(argv: &[String]) -> Result<(), String> {
         Ok(s) if s.success() => Ok(()),
         // The status, not just "non-zero": what the child said went to this terminal, which the
         // cockpit's reconnect does not keep, so its exit code is the part of the reason left.
-        Ok(s) => Err(format!("{program} exited non-zero ({s})")),
+        Ok(s) => Err(format!(
+            "{program} exited non-zero ({s}) — what it printed is above this line"
+        )),
         Err(e) if e.kind() == ErrorKind::NotFound => Err(match program.as_str() {
             "sbx" => "sbx not found on PATH — attaching from the host needs the sbx CLI".into(),
             other => format!("{other} not found on PATH"),
         }),
-        Err(e) => Err(format!("running {program}: {e}")),
+        Err(e) => Err(format!(
+            "running {program}: {e} — it did not start, so nothing reached the box"
+        )),
     }
 }
 
@@ -1925,14 +1929,22 @@ fn cmd_save(names: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
-    Err(format!(
-        "{} of {} box{} could not be copied out ({}) — that work is still only inside {sandbox}, \
-         and a destroy would take it",
+    Err(save_failed(&failed, saved.len(), &sandbox))
+}
+
+/// `skein save`'s refusal when some boxes did not make it out (SKEIN-752). Each one's own reason is
+/// its `NOT SAVED` line above, and `save_boxes` takes names, so the step is the same command for
+/// just those boxes, once what their lines say is dealt with.
+fn save_failed(failed: &[&str], total: usize, sandbox: &str) -> String {
+    format!(
+        "{} of {total} box{} could not be copied out ({}) — that work is still only inside \
+         {sandbox}, and a destroy would take it. Each one's NOT SAVED line above says why; `skein \
+         save {}` tries just those again",
         failed.len(),
-        saved.len(),
-        if saved.len() == 1 { "" } else { "es" },
+        if total == 1 { "" } else { "es" },
         failed.join(", "),
-    ))
+        failed.join(" "),
+    )
 }
 
 /// `skein resize <memory> [cpus]` — refuse, and say what rebuilding the sandbox would cost.
@@ -2027,6 +2039,17 @@ fn cmd_attach(name: &str, opts: &[String]) -> Result<(), String> {
     skein::fleet::ensure_box_session(name)?;
     let dir = skein::sbx::lookup_dir(name).unwrap_or_default();
     run_attach(&skein::sandbox::attach_argv_as(name, &dir, &agent))
+        .map_err(|why| attach_failed(name, &why))
+}
+
+/// `skein attach`'s refusal when the attach itself fails, after `ensure_box_session` has already
+/// brought the session up (SKEIN-752). The box is not changed by a failed attach, so the step is
+/// the attach again, and `skein ls` is where a box that stopped in between shows it.
+fn attach_failed(name: &str, why: &str) -> String {
+    format!(
+        "{why}. `skein attach {name}` attaches again, and `skein ls` shows whether {name} is still \
+         running"
+    )
 }
 
 #[cfg(test)]
@@ -2212,6 +2235,50 @@ mod tests {
              box. No setting in skein changes this: it is the sandbox's answer, and ceilings come \
              back only in a sandbox where `sudo mkdir -p /sys/fs/cgroup/skein` succeeds, which \
              `skein doctor` tries each time it runs"
+        );
+    }
+
+    /// **A failed attach and a partial save each say what to do next** (SKEIN-752), read whole.
+    ///
+    /// What would make it fail: either step dropped; `save_failed` naming every box, rather than
+    /// the ones that failed, in the command it gives.
+    #[test]
+    fn a_failed_attach_and_a_partial_save_each_say_what_to_do_next() {
+        assert_eq!(
+            super::attach_failed(
+                "web-main",
+                "nsenter exited non-zero (exit status: 1) — what it printed is above this line"
+            ),
+            "nsenter exited non-zero (exit status: 1) — what it printed is above this line. \
+             `skein attach web-main` attaches again, and `skein ls` shows whether web-main is \
+             still running"
+        );
+        assert_eq!(
+            super::save_failed(&["web-main", "api-fix"], 5, "skein-fleet"),
+            "2 of 5 boxes could not be copied out (web-main, api-fix) — that work is still only \
+             inside skein-fleet, and a destroy would take it. Each one's NOT SAVED line above says \
+             why; `skein save web-main api-fix` tries just those again"
+        );
+    }
+
+    /// **`run_attach` says where the child's own words went, and when nothing ran** (SKEIN-752).
+    ///
+    /// What would make it fail: the exit arm losing "what it printed is above", or the spawn arm
+    /// losing "nothing reached the box".
+    #[test]
+    fn a_failed_attach_says_where_its_words_are_or_that_nothing_ran() {
+        let failed = super::run_attach(&["false".to_string()]).expect_err("false exits 1");
+        assert_eq!(
+            failed,
+            "false exited non-zero (exit status: 1) — what it printed is above this line"
+        );
+        let dir = std::env::temp_dir();
+        let unrunnable = super::run_attach(&[dir.to_string_lossy().into_owned()])
+            .expect_err("a directory cannot be run");
+        assert!(
+            unrunnable.starts_with(&format!("running {}: ", dir.display()))
+                && unrunnable.ends_with(" — it did not start, so nothing reached the box"),
+            "{unrunnable}"
         );
     }
 }
