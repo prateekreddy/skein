@@ -3226,8 +3226,10 @@ mod tests {
     fn a_stalled_provisioning_step_is_named_on_the_row_while_it_stalls() {
         let _g = env_lock();
         let home = tempdir();
+        let fleet = tempdir();
         let mut pins = env_pins();
-        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path);
+        pins.set("SKEIN_HOME", home.as_ref() as &std::path::Path)
+            .set("SKEIN_FLEET_ROOT", fleet.as_ref() as &std::path::Path);
         let name = crate::util::Name::new("web-main").unwrap();
         record_place(
             &name,
