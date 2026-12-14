@@ -1292,10 +1292,11 @@ mod cockpit_routes {
     /// next quote: the router spells its longer entries across several lines, and the method sits
     /// below the path.
     ///
-    /// **The token is assembled rather than written**, and that is not fussiness: `docs/parity.md`
-    /// counts this binary's routes by grepping its source for the router's own call, so spelling it
-    /// here — in code OR in a comment — adds to a number meant to count the router. It did, in the
-    /// first draft of this function: three occurrences, and the count went 93 → 96.
+    /// **The token is assembled rather than written**, and that is not fussiness: this scan is run
+    /// over [`super::server_source`], which is every file of this binary, this test module
+    /// included. Spelling the call here — in code OR in a comment — puts a registration in the
+    /// text the route gates read as the router, so a fixture's path would read as served, and as
+    /// a route nothing asks for.
     fn entries(server: &str) -> Vec<(&str, Vec<&str>)> {
         const VERBS: [&str; 5] = ["get", "post", "put", "delete", "patch"];
         const CALL: &str = concat!(".", "route", "(");
@@ -1982,10 +1983,10 @@ mod cockpit_routes {
     /// across segment boundaries would call these equal and pass the whole suite while the tab 404s.
     #[test]
     fn the_route_scan_reports_the_path_that_404d_and_names_its_line() {
-        // Assembled rather than written out, and the reason is a gate: `docs/parity.md` counts
-        // this binary's routes by grepping its source for the router's own call, so a fixture
-        // that spells that token — or a comment that quotes it, as this one first did — adds to a
-        // number meant to count the router. See `tests/parity_numbers.rs` for the command.
+        // Assembled rather than written out, and the reason is the route gates: they scan this
+        // binary's whole source for the router's own call, this module included, so a fixture
+        // that spells that token — or a comment that quotes it — would be read as a registration.
+        // `entries`' doc says what that does.
         let router = format!(
             " .{}(\"/api/repos/:id/review/:number/shape\", get(api_pr_shape)) ",
             "route"
@@ -2038,8 +2039,8 @@ mod cockpit_routes {
     /// watched a route go from unasked to asked.
     #[test]
     fn a_route_named_only_in_an_html_comment_still_has_no_caller() {
-        // Assembled, like every other router fixture here: `docs/parity.md` counts this binary's
-        // routes by grepping its source for the router's own call.
+        // Assembled, like every other router fixture here: the route gates scan this binary's
+        // whole source for the router's own call, and would read a spelled one as a registration.
         let router = format!(" .{}(\"/api/only-in-a-comment\", {}(h)) ", "route", "get");
         let routes = entries(&router);
         assert_eq!(
@@ -2086,8 +2087,8 @@ mod cockpit_routes {
     /// exists where there is one.
     #[test]
     fn a_route_named_inside_a_multi_line_html_comment_still_has_no_caller() {
-        // Assembled, like every other router fixture here: `docs/parity.md` counts this binary's
-        // routes by grepping its source for the router's own call.
+        // Assembled, like every other router fixture here: the route gates scan this binary's
+        // whole source for the router's own call, and would read a spelled one as a registration.
         let router = format!(
             " .{}(\"/api/only-in-a-comments-interior\", {}(h)) ",
             "route", "get"
