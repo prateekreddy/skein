@@ -1597,6 +1597,8 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
+        let mut env = env_pins();
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // A fixture fleet root: `util::fleet_root` refuses an unpinned test rather than answering
         // `/boxes`, which on any machine running skein is the live fleet (SKEIN-690). Nothing
         // asserted below carries the root, so a fixture is the whole of what this needs.
@@ -1892,6 +1894,7 @@ mod tests {
              {ceilings}\n\
              cgroup_mount={mount}\n\
              box=demo\n\
+             root={boxroot}\n\
              limits='max=1G,high=800M,pids=512'\n\
              fleet_limits='skein=1000M/900M,skein/containers=600M/500M,docker=max/max'\n\
              SKEIN_FLEET_GUARANTEES='docker=256M,boxes=512M'\n\
@@ -1901,6 +1904,7 @@ mod tests {
             ensure = launcher_function("ensure_container_cgroup"),
             ceilings = launcher_function("apply_fleet_ceilings"),
             mount = crate::util::sh_quote(mount.unwrap_or("")),
+            boxroot = crate::util::sh_quote(&root.join("boxroot").to_string_lossy()),
             block = block.join("\n"),
         );
         let out = std::process::Command::new("bash")

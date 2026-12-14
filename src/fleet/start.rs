@@ -2322,7 +2322,8 @@ mod tests {
         let fixture = tempdir();
         let root = fixture.to_str().unwrap();
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // The root is pinned at a fixture, and the launcher's argv is asserted with that root
         // spelled in. It used to be pinned at `/boxes` so the assertions could quote the shipped
         // paths literally, with a comment promising nothing here opens a path — the shape a test
@@ -2927,6 +2928,8 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
+        let mut env = env_pins();
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // A fixture fleet root: `util::fleet_root` refuses an unpinned test rather than answering
         // `/boxes`, which on any machine running skein is the live fleet (SKEIN-690). Nothing
         // asserted below carries the root, so a fixture is the whole of what this needs.
@@ -2965,7 +2968,8 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::repos::save_repos(&[crate::repos::Repo {
             id: "web".into(),
             ..Default::default()
@@ -3016,7 +3020,8 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::repos::save_repos(&[crate::repos::Repo {
             id: "web".into(),
             ..Default::default()
@@ -3097,7 +3102,9 @@ mod tests {
         let dir = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::config::save_config(&crate::config::Config {
             fleet_sandbox: "skein-fleet".into(),
             ..Default::default()
