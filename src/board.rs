@@ -771,7 +771,9 @@ mod tests {
         let fine = views
             .iter()
             .find(|v| v.name == "demo-fine")
-            .unwrap_or_else(|| panic!("a checkout on disk has no row when places fails: {views:?}"));
+            .unwrap_or_else(|| {
+                panic!("a checkout on disk has no row when places fails: {views:?}")
+            });
         let headline = fine.headline.clone().unwrap_or_default();
         assert!(
             headline.contains("cannot list its placement records"),
