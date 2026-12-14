@@ -2056,9 +2056,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let _g = env_lock();
-        std::env::remove_var("SKEIN_FLEET_ROOT");
         let home = tempdir();
-        std::env::set_var("SKEIN_HOME", &home);
+        let mut env = env_pins();
+        env.unset("SKEIN_FLEET_ROOT");
+        env.set("SKEIN_HOME", &home);
         let store = home.join("store").join(".claude");
         ensure_store(&store).unwrap();
         let script = store.join("skein").join("bin").join("box-pane.sh");
@@ -2152,7 +2153,6 @@ mod tests {
                 assert_eq!(obs.dead, want_dead, "{case}: {which} dead: {text}");
             }
         }
-        std::env::remove_var("SKEIN_HOME");
     }
 
     /// **No probe files a signal under the sandbox's name — every one of them, every branch.**
