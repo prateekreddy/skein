@@ -197,17 +197,28 @@ fn read_key(input: Option<&serde_json::Value>) -> u64 {
     super::fnv1a([&path, &rest])
 }
 
-/// The characters of a tool result's text. An image block contributes nothing: it is not text,
-/// and no characters-to-tokens ratio describes it.
-fn result_chars(content: Option<&serde_json::Value>) -> u64 {
+/// The characters of a tool result's text, and whether it also carried a block that is not text.
+///
+/// An image, or the `tool_reference` a tool search answers with, costs tokens and has no
+/// characters, so a gap holding one would inflate the ratio; the second value keeps such a gap
+/// out of it. Measured on one box before this rule: 0.461 tokens per character with them in.
+fn result_chars(content: Option<&serde_json::Value>) -> (u64, bool) {
     match content {
-        Some(serde_json::Value::String(s)) => s.chars().count() as u64,
-        Some(serde_json::Value::Array(blocks)) => blocks
-            .iter()
-            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-            .map(|t| t.chars().count() as u64)
-            .sum(),
-        _ => 0,
+        Some(serde_json::Value::String(s)) => (s.chars().count() as u64, false),
+        Some(serde_json::Value::Array(blocks)) => {
+            let mut chars = 0;
+            let mut other = false;
+            for b in blocks {
+                match b.get("text").and_then(|t| t.as_str()) {
+                    Some(t) if b.get("type").and_then(|t| t.as_str()) == Some("text") => {
+                        chars += t.chars().count() as u64
+                    }
+                    _ => other = true,
+                }
+            }
+            (chars, other)
+        }
+        _ => (0, false),
     }
 }
 
@@ -364,7 +375,10 @@ fn replay_one(body: &str, notes: &mut Notes) -> Replayed {
                     let (class, read) = pending
                         .remove(&super::fnv1a([id, ""]))
                         .unwrap_or((Class::Other, None));
-                    let chars = result_chars(block.get("content"));
+                    let (chars, not_text) = result_chars(block.get("content"));
+                    if not_text {
+                        r.dirty();
+                    }
                     let failed = block.get("is_error").and_then(|e| e.as_bool()) == Some(true);
                     if let (Some((key, at)), false) = (read, failed) {
                         held.insert(key, at);
