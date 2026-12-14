@@ -975,7 +975,7 @@ moved — so what it says now is narrower than what it said, and the narrowing i
 
 What is mounted was the first half, and this document had it wrong. `fleet_mounts()` mounts
 `~/.skein/repos`, the box-state parent, and **every repo's `store` and nothing else** — the loop is
-literally `for path in [repo.store.clone()]` (`src/fleet/create.rs:302`). It used to mount the host's own
+literally `for path in [repo.store.clone()]` (`src/fleet/create.rs:318`). It used to mount the host's own
 working checkout as well, for a repo adopted in place; there are no such repos (§6), and the code
 says in as many words that the tree its user works in "is not in the sandbox at all", which is
 stronger than the read-only bind it replaced.

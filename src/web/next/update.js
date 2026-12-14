@@ -79,6 +79,7 @@ function drawUpdate() {
       + `${esc(r && r.busy ? UPD_WORDS.restarting : UPD_WORDS.restart)}</button><span class="dim">${esc(UPD_WORDS.restartSays)}</span></div>` : "")
     + (r ? `<div class="updnote ${esc(r.tone || "")}" id="updrestartsaid">${esc(r.text)}`
       + (r.cmd ? `<pre class="updlog" id="updrestartcmd">${esc(r.cmd)}</pre><button type="button" class="btn" id="updcopy">${esc(UPD_WORDS.copy)}</button>` : "")
+      + (r.declined ? `<div class="dim" id="updrestartdeclined">${esc(r.declined)}</div>` : "")
       + `</div>` : "");
   const log = updEl.querySelector("#updlog");
   const keepScroll = log && log.scrollTop + log.clientHeight < log.scrollHeight - 4 ? log.scrollTop : null;

@@ -1074,8 +1074,8 @@ impl Act {
             ),
             Act::Destroy { sandbox } => format!(
                 "{sandbox} stays exactly as it is, at the size it already has, with every box and \
-                 its checkout still in it, so nothing is lost by saying no — only the resize does \
-                 not happen."
+                 its checkout still in it, so nothing is lost by saying no — only the resize or \
+                 rebuild that asked for it does not happen."
             ),
             Act::Publish {
                 host_port,
