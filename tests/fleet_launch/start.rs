@@ -58,7 +58,10 @@ fn start_box_leaves_a_box_that_is_actually_usable() {
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         // No runtime installs: a crossing in this harness runs on THIS machine, so the substrate step
         // would npm-install an agent runtime onto the developer's box. It did exactly that once.
-        .set("SKEIN_RUNTIME_PACKAGES", "");
+        .set("SKEIN_RUNTIME_PACKAGES", "")
+        // And docker: the stop and destroy below send `docker rm -f` to whatever carries this
+        // box's label, which on this machine is the owner's daemon (SKEIN-1408).
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
     // Stand in for the SANDBOX's home. Without this the crossing carries this machine's real
     // $HOME, and the launcher would seed a box from — and reconcile credentials back into — the
     // developer's own ~/.claude. A test must not be able to touch that; the first run of this test

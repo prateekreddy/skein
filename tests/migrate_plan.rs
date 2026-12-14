@@ -130,6 +130,10 @@ fn plan(fx: &Fixture) -> Output {
             "PATH",
             format!("{}:{}", fx.bin.display(), std::env::var("PATH").unwrap()),
         )
+        // The stub, named — and where a fixture stubs none, a path with nothing there rather than
+        // the machine's own `docker` from `$PATH`: `fleet::docker_program` refuses a test that
+        // names neither (SKEIN-1408).
+        .env("SKEIN_TEST_DOCKER", fx.bin.join("docker"))
         .output()
         .unwrap()
 }

@@ -1113,8 +1113,16 @@ pub fn skein_server() -> Command {
     // refuses an unpinned test process by panicking on that thread. A test that stands up a fake
     // GitHub names it with its own `.env`, which comes later and wins.
     server.env("SKEIN_GITHUB_API", NO_GITHUB);
+    // And docker where nothing is: the server's first unowned-container pass runs at boot, and
+    // `fleet::docker_program` refuses a test process that has not named a docker (SKEIN-1408).
+    server.env("SKEIN_TEST_DOCKER", NO_DOCKER);
     server
 }
+
+/// The docker a test's server runs when the test made none: a path that cannot exist, since
+/// `/dev/null` is not a directory. `command -v` finds nothing there and a spawn fails, which every
+/// docker caller in skein already reads as "no docker here".
+pub const NO_DOCKER: &str = "/dev/null/docker";
 
 /// Where a test's server asks GitHub when the test did not stand one up: port 1 on loopback, which
 /// the kernel refuses before a packet leaves the machine, as [`NO_WARDEN`].
@@ -1132,7 +1140,8 @@ pub fn skein_server_behind<S: AsRef<std::ffi::OsStr>>(
         .args(before)
         .arg(skein_server_binary())
         .env("SKEIN_WARDEN", NO_WARDEN)
-        .env("SKEIN_GITHUB_API", NO_GITHUB);
+        .env("SKEIN_GITHUB_API", NO_GITHUB)
+        .env("SKEIN_TEST_DOCKER", NO_DOCKER);
     behind
 }
 

@@ -62,6 +62,9 @@ impl Fixture {
                 "PATH",
                 format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()),
             )
+            // The stub above, named: `fleet::docker_program` refuses a test that has not, rather
+            // than run whatever `docker` is on this machine (SKEIN-1408).
+            .env("SKEIN_TEST_DOCKER", self.bin.join("docker"))
             .output()
             .unwrap()
     }

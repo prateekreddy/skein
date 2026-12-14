@@ -2119,6 +2119,9 @@ mod tests {
         let _g = crate::testutil::env_lock();
         let dir = crate::testutil::tempdir();
         std::env::set_var("SKEIN_FLEET_ROOT", dir.join("fleet"));
+        // The stop names docker too, and docker is not what this asserts (SKEIN-1408).
+        let mut pins = crate::testutil::env_pins();
+        pins.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
         let record = crate::place::PlaceRecord {
             sandbox: "skein-fleet".into(),
             ns_pid: 4242,

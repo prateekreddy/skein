@@ -1075,6 +1075,10 @@ cited_by = ["docs/recovery-survey.md"]
 line = "return Err(crate::util::box_name_refusal(name));"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/fleet/containers.rs:88"]
+line = "pub fn docker_program() -> String {"
+cited_by = ["docs/decisions/tests-never-reach-a-live-fleet.md"]
+
 ["src/fleet/create.rs:22"]
 line = "/// command that makes the sandbox, at the only moment nothing is racing for the number."
 cited_by = ["docs/recovery-survey.md"]
@@ -1464,7 +1468,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2545"]
+["src/fleet/start.rs:2548"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
