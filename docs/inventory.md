@@ -464,7 +464,8 @@ turn is history while the next turn is visibly running.
 
 **When only half the signal is running, the row says so** (`screen_health`, computed in
 `load_views`). A missing level signal is otherwise invisible: turn state falls back to hook edges
-and the board looks normal. `none` (no observer; reattach), `stale` (observations stopped; reattach),
+and the board looks normal. `none` (no observer; reattach), `corrupt` (an observation is there and
+does not parse; the file and what wrote it are the fault, SKEIN-330), `stale` (observations stopped; reattach),
 `unreadable` (a fresh sample the grammar does not recognise; a skein bug to report) and
 `unsupported` (a runtime with no grammar; hooks only by design) are distinct because they ask for
 different moves. It is deliberately not in `skein doctor`: a box on hook-only turn state is not

@@ -338,12 +338,7 @@ pub fn load_views() -> Vec<BoxView> {
             // the launch record decides: its agent is gone, and no screen was asked (SKEIN-1678).
             let screen = match status_from {
                 StatusFrom::Engine | StatusFrom::Launcher => "",
-                _ => screen_health(
-                    &agent,
-                    &name,
-                    raw_pane.as_ref(),
-                    live == Some(Liveness::Running),
-                ),
+                _ => screen_health(&agent, &name, &raw_pane, live == Some(Liveness::Running)),
             };
             // Whether skein's mod is reporting from inside the session, said quietly on the row.
             let engine_health =
@@ -581,7 +576,7 @@ pub struct BoxView {
     /// for a start refused before it had one, and for every other state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<crate::fleet::StartView>,
-    /// "" | "none" | "stale" | "unreadable" | "unsupported" | "newer" | "misfiled". See
+    /// "" | "none" | "corrupt" | "stale" | "unreadable" | "unsupported" | "newer" | "misfiled". See
     /// [`screen_health`]. Without it,
     /// falling back to hook-only turn state looks exactly like everything working.
     #[serde(default, skip_serializing_if = "String::is_empty")]

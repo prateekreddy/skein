@@ -604,6 +604,52 @@ fn a_box_on_its_engines_word_carries_no_caveat_about_its_screen() {
     assert_eq!(row_of(RUNNING).screen_health, "");
 }
 
+/// **A box whose screen observation cannot be read says so, rather than saying it has no observer**
+/// (SKEIN-330). `screen_health` exists to tell those apart, and the reader once folded a file that
+/// does not parse into no file at all: an observer running and writing a broken file read as `none`,
+/// whose step is to reattach a box the reattach would not fix.
+///
+/// What would make it fail: `signals::read_pane_raw` answering `PaneFile::Absent` for a file that
+/// is there and does not parse, which is the `.ok()` it once ended in.
+#[test]
+fn a_box_that_cannot_read_its_observation_does_not_say_it_has_no_observer() {
+    let _env = common::env_lock();
+    let root = Scratch::boxes("skein-pane-corrupt");
+    let mut pins = env_pins();
+    let status = fleet_with_the_box(&root, &mut pins);
+    const RUNNING: &str = "thing-corrupt";
+    place_a_running_box(RUNNING);
+    skein::fleet::forget_fleet_liveness();
+    let file = status.join(format!("{RUNNING}.pane.json"));
+
+    // The control: no file at all is no observer.
+    assert!(!file.exists());
+    assert_eq!(row_of(RUNNING).screen_health, "none");
+
+    // A whole observation, as the probe writes it, is read: the row has no caveat on its screen.
+    write_pane(&status, RUNNING, 0, "", -1, &busy_tail());
+    assert_eq!(row_of(RUNNING).screen_health, "");
+
+    // The same observation cut short, as a write interrupted part-way leaves it.
+    let whole = fs::read(&file).unwrap();
+    fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    assert!(file.exists(), "the truncated observation is on disk");
+    assert_eq!(
+        row_of(RUNNING).screen_health,
+        "corrupt",
+        "the box cannot read its observation, which is not the same as having no observer"
+    );
+
+    // And the shape found live on 2026-08-25, an old probe's value left empty.
+    let now = chrono::Utc::now().timestamp();
+    fs::write(
+        &file,
+        format!(r#"{{"contract":1,"box":"{RUNNING}","ts":{now},"age":0,"moving":0,"dead":,"title":"","title_age":-1,"cmd":"","tail":[]}}"#),
+    )
+    .unwrap();
+    assert_eq!(row_of(RUNNING).screen_health, "corrupt");
+}
+
 /// **What a box at work is working on comes from the engine: the first line of the prompt that
 /// started the turn** (`onTurnStart` in attention.ts), where it was the terminal title's text read
 /// off the screen. The title is read in the two cases the engine says nothing in, and no other.

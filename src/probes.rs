@@ -1982,11 +1982,21 @@ mod tests {
         assert!(crate::signals::pane_usable(&alpha, "alpha"));
         assert!(!crate::signals::pane_usable(&alpha, "beta"));
         assert_eq!(
-            crate::signals::screen_health("claude", "beta", Some(&alpha), true),
+            crate::signals::screen_health(
+                "claude",
+                "beta",
+                &crate::signals::PaneFile::Obs(alpha.clone()),
+                true
+            ),
             "misfiled"
         );
         assert_eq!(
-            crate::signals::screen_health("claude", "alpha", Some(&alpha), true),
+            crate::signals::screen_health(
+                "claude",
+                "alpha",
+                &crate::signals::PaneFile::Obs(alpha.clone()),
+                true
+            ),
             ""
         );
 
