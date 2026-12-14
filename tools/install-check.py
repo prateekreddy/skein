@@ -328,6 +328,10 @@ def check_sbx(world, cmd, used, bad):
             used.add((verb, flag))
             if why:
                 bad.append((n, why))
+            if entry is None:
+                # Whether an unknown flag takes a value is unknowable, so everything after it is
+                # unreadable: one finding naming the flag, not a cascade blaming its value.
+                return
             value = None
             if entry is not None and entry.get("value") and not eq:
                 if i + 1 >= len(args):
@@ -521,6 +525,8 @@ def self_check():
             f"install-check self-check: `{text}` should fail on line {line} with {needle!r}: {b}"
 
     finds(7, "sbx create --nmae fl shell /h", "`--nmae` is not a flag")           # a typo'd flag
+    b, _, _ = check(world, [("R.md", [(7, "sbx create --cpuz 7 shell /h")])])
+    assert len(b) == 1, f"install-check self-check: one typo'd flag is one finding, not {b}"
     finds(7, "sbx exec -i fl env MEMORY=2g bash < bootstrap.sh", "`MEMORY`")      # renamed input
     finds(7, "sbx exec -i fl bash < boot.sh", "feeds `boot.sh`")                  # wrong file fed
     finds(7, "curl -fsSL https://" + RAW + "/o/r/HEAD/install.sh -o bootstrap.sh", "fetches `install.sh`")
