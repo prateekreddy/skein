@@ -2234,7 +2234,7 @@ mod tests {
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home);
         // A fixture, not `/boxes`, which a test may not pin (SKEIN-676); nothing here asserts the root.
-        env.set("SKEIN_FLEET_ROOT", &home.join("fleet"));
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
         let script = provision_script("web-main", "/repos/web/store/.claude");
         assert!(
             script.contains(&format!("SKEIN_STATE='{}' ", box_state("web-main"))),
