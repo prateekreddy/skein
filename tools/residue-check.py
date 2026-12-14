@@ -167,8 +167,22 @@ RESERVED_EXACT = {"example.com", "example.org", "example.net", "localhost"}
 
 
 def reserved(host):
+    """Whether a host is in reserved space, asked of its REGISTRABLE DOMAIN as well as itself.
+
+    RFC 2606 reserves `example.com`, `.net` and `.org` and therefore everything under them: nobody
+    but IANA holds `example.net`, so nobody can hold `mcp.example.net` or `gitlab.example.com`
+    either, and a name there is not a decision anybody needs to write down. The registrable domain
+    is taken as the last two labels, which is exact for those three. It makes nothing else
+    reserved: a two-label tail outside `RESERVED_EXACT` is somebody's domain, and a name that
+    merely carries `example.com` further left, followed by somebody's real domain, still ends in
+    a domain anybody can buy. This used to match the three names exactly and leave the subdomain
+    question to a second function for bare hosts, so the file gave two answers to "what is
+    reserved", one per host rule, and `[hosts]` and `[addresses]` carried seven entries under
+    these domains that meant nothing (SKEIN-686).
+    """
     h = host.lower().rstrip(".")
-    return h in RESERVED_EXACT or h.endswith(RESERVED)
+    registrable = ".".join(h.rsplit(".", 2)[-2:])
+    return h in RESERVED_EXACT or h.endswith(RESERVED) or registrable in RESERVED_EXACT
 
 
 # ---- the shapes -----------------------------------------------------------------------------
@@ -228,18 +242,13 @@ ADDRESS = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]{2,})\b"
 # None of that touches `URL_HOST`, which still takes any TLD in any context. What is lost is the
 # second net, not the first.
 #
-# RFC 2606, AND THE ONE PLACE THIS PARTS COMPANY WITH `reserved()`. SKEIN-542 asks whether to
-# refuse any host outside RFC 2606 reserved space unless it is declared. That is what this rule
-# does, and it is why it would have caught the leak on its merits rather than by luck: `.dev` is a
-# live gTLD, so the leaked name's registrable domain could be bought by anybody and is NOT reserved
-# however much the label in front of the dot reads as if it were — which is exactly how the sweep
-# came to find it by accident rather than on purpose. The difference between this rule and
-# `reserved()` is that reserved-ness is asked of the REGISTRABLE DOMAIN — the last two
-# labels — because that is what RFC 2606 reserves: nobody can hold a name under `example.net`,
-# since nobody but IANA holds `example.net`. `reserved()` matches those three names exactly and so
-# calls `mcp.example.net` somebody's host, which is why `[hosts]` carries four `*.example.com/.net`
-# entries. Making the older rule agree would strand all four, so it is a separate change with its
-# own decision to make (SKEIN-686) and not this one.
+# RFC 2606. SKEIN-542 asks whether to refuse any host outside RFC 2606 reserved space unless it is
+# declared. That is what this rule does, and it is why it would have caught the leak on its merits
+# rather than by luck: `.dev` is a live gTLD, so the leaked name's registrable domain could be
+# bought by anybody and is NOT reserved however much the label in front of the dot reads as if it
+# were — which is exactly how the sweep came to find it by accident rather than on purpose.
+# Reserved-ness is asked by `reserved()`, of the registrable domain, the same question every other
+# host rule asks.
 HOST_TLDS = frozenset(
     (
         # The seven original generic domains, the two from 2001, and the generic ones that
@@ -267,17 +276,6 @@ HOST_TLDS = frozenset(
 # two characters or more; the tail is letters only, which is what keeps `"1.2.3"` and every version
 # string out. Group 2 is the host to declare and group 3 is its tail.
 BARE_HOST = re.compile(r"""(['"`])([a-z0-9][a-z0-9-]+(?:\.[a-z0-9][a-z0-9-]*)*\.([a-z]{2,24}))\1""")
-
-
-def bare_reserved(host):
-    """Whether a BARE name is in reserved space, asked of its registrable domain as well as itself.
-
-    `reserved()` answers for the name as written, which is right for a URL host and wrong here for
-    the reason above: RFC 2606 reserves `example.com`, `.net` and `.org` and therefore everything
-    under them, so `mcp.example.net` — which is what SKEIN-520's rewrite turned the leaked name
-    into — belongs to nobody and is not a decision anybody needs to make twice.
-    """
-    return reserved(host) or reserved(".".join(host.rsplit(".", 2)[-2:]))
 
 
 # Credential shapes. Each is a prefix a provider assigns, so a match is a real credential or a
@@ -552,7 +550,7 @@ def scan_text(text, banned):
         # What history REPORTS is still the denylist alone, for the reason stated there.
         for quoted_host in BARE_HOST.finditer(line):
             host, tail = quoted_host.group(2), quoted_host.group(3)
-            if tail in HOST_TLDS and not bare_reserved(host):
+            if tail in HOST_TLDS and not reserved(host):
                 out["host"].setdefault(host, []).append(n)
         for home in HOME.findall(line):
             out["home"].setdefault(home, []).append(n)
@@ -1402,14 +1400,28 @@ def self_check():
                 "               attribute access is a gate somebody deletes the call to.",
             )
     # RFC 2606 reserves those three names and everything under them, so a fixture host below one
-    # belongs to nobody and is not a decision to write down. This is the assertion that pins
-    # `bare_reserved` to the registrable domain rather than to the name as written.
-    if scan_text('await page.fill(field, "mcp.example.net")', none).get("host"):
+    # belongs to nobody and is not a decision to write down. These pin `reserved()` to the
+    # registrable domain rather than to the name as written, once per rule that asks it: the bare
+    # host, the URL host, the SCP host and the address.
+    if scan_text(
+        'await page.fill(field, "mcp.example.net") https://plane.example.com/x '
+        "git@gitlab.example.com:o/r.git agent@mini-01.example.org",
+        none,
+    ):
         fail(
             "residue-check: SELF-CHECK FAILED — a name under an RFC 2606 reserved domain was",
-            "               reported as somebody's host. Nobody can hold one, so every fixture",
-            "               that uses one would have to be declared, which is how an allow-list",
-            "               fills up with entries that mean nothing.",
+            "               reported as somebody's host or address. Nobody can hold one, so every",
+            "               fixture that uses one would have to be declared, which is how an",
+            "               allow-list fills up with entries that mean nothing.",
+        )
+    # And the limit of that: only the registrable domain counts, so `example.com` further left in
+    # a name is no shelter when a real domain follows it, which anybody can buy. Built by
+    # concatenation, like every needle here, so this file does not spell what it looks for.
+    if not scan_text("https://example.com." + "attacker" + ".io/", none).get("host"):
+        fail(
+            "residue-check: SELF-CHECK FAILED — a host whose name merely CONTAINS a reserved",
+            "               domain was treated as reserved. Only the last two labels are what",
+            "               RFC 2606 reserves; anything else is a domain somebody can register.",
         )
     # ---- the denylist, on a hash of a SYNTHETIC needle -----------------------------------------
     #

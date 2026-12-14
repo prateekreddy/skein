@@ -824,8 +824,8 @@ fn the_old_skein_top_answers_and_points_at_skein_resources() {
 }
 
 /// **The server speaks MCP over stdio**: it answers `initialize`, is silent on a notification,
-/// lists exactly its seven tools, the three that only read marked read-only, and answers an unknown
-/// method with an error rather than exiting.
+/// lists exactly the tools named below, only the ones that merely read marked read-only, and
+/// answers an unknown method with an error rather than exiting.
 ///
 /// What would make it fail: a reply to `notifications/initialized` (the client would read it as a
 /// reply to its next request), a tool added or renamed without this list, or one bad line ending
@@ -869,8 +869,8 @@ fn it_speaks_mcp_over_stdio() {
             "skein_lane"
         ]
     );
-    // The two that only read say so; the three that ask, the two that remove, and
-    // skein_resources, which with `restart` writes the box's restart ask (SKEIN-1372), do not.
+    // The ones that only read say so; every other one does not, skein_resources included, which
+    // with `restart` writes the box's restart ask (SKEIN-1372).
     for t in replies[1]["result"]["tools"].as_array().unwrap() {
         let reads = !t["name"].as_str().unwrap().starts_with("skein_request_")
             && t["name"] != "skein_ask_person"

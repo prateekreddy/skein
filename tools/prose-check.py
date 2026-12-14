@@ -232,7 +232,22 @@ BACKTICKED = re.compile(r"`\$?([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*
 # if that stops being true they become one line in `docs/prose-symbols.toml`, which is exactly
 # what that file's first section exists for — a future false positive is a declaration with a
 # reason, not a broken build.
-BARE_QUALIFIED = re.compile(r"\b([a-z_][a-z0-9_]*(?:::[a-z_][a-z0-9_]*)+)\b")
+#
+# NOT AFTER A HYPHEN, NOR AFTER A `:` (SKEIN-848). A hyphen is a word boundary, so prose that
+# qualifies a name through a hyphenated path, `src/bin/skein-server::a_test`, used to be clipped
+# at the hyphen and the module rule asked about `server::a_test`, a qualifier its author never
+# wrote. It reported that line only because `tests/server.rs` happens to exist; with no such
+# module the same sentence passed, and a tail that collided with an unrelated module would name a
+# module the sentence nowhere contains. A binary or a script cannot be qualified through, so no
+# such span has a module to check, and the guard drops it rather than re-root it. The `:` is the
+# same guard one segment on: without it, `a-b::c::d` restarts at `c::d`. Measured over every
+# prose source when the guard went in: 131 bare matches, and the guard changes none of them; the
+# one instance the shape ever had, in `docs/env-lock.toml`, had been reworded.
+#
+# A `/` is deliberately NOT guarded. `src/knock::name` re-roots at `knock`, which is the file's
+# own module, so the clip lands on the right qualifier; guarding `/` would stop checking the 3
+# such names in prose today (all in `docs/env-lock.toml`) and gain nothing.
+BARE_QUALIFIED = re.compile(r"(?<![-:])\b([a-z_][a-z0-9_]*(?:::[a-z_][a-z0-9_]*)+)\b")
 
 
 def names_in(line):
@@ -1944,6 +1959,10 @@ SELF_CHECK_MODULE_PROSE = [
             "// `beta::a_fixture_helper_that_belongs_to_beta` is in the module that defines it.",
             "// `alpha::a_fixture_helper_that_beta_shares` is reachable there through a re-export.",
             "// `gamma::a_fixture_helper_that_belongs_to_beta` names no module of this tree at all.",
+            # Qualified through a hyphenated path, which no `::` spelling can follow (SKEIN-848):
+            # neither line may be re-rooted at `alpha`, the qualifier its author never wrote.
+            "// src/bin/a-alpha::a_fixture_helper_that_belongs_to_beta is a binary's test.",
+            "// src/bin/a-beta::alpha::a_fixture_helper_that_belongs_to_beta is one too.",
         ],
     )
 ]
@@ -2040,7 +2059,9 @@ def self_check():
             "must be a finding (it is not, if the qualifier is dropped again); a re-exported one "
             "and one under an unknown qualifier must not be (they are, if a definition is "
             "required or an unresolvable qualifier is reported), and neither must a correctly "
-            "qualified name (SKEIN-695).\n  wanted %r\n  got    %r" % (want_qualified, qualified)
+            "qualified name (SKEIN-695); nor a name qualified through a hyphenated path, which is "
+            "re-rooted at a module its author never wrote if `BARE_QUALIFIED` loses its guard "
+            "(SKEIN-848).\n  wanted %r\n  got    %r" % (want_qualified, qualified)
         )
     interrupted = doc_interrupted(SELF_CHECK_INTERRUPTED)
     if [t for _, t in interrupted] != ["#[allow(some::lint)]"]:

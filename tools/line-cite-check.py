@@ -1045,7 +1045,25 @@ def write_ledger(entries, path=None):
 
 
 def where_now(anchor_line, anchor_window, lines):
-    """[line numbers] in `lines` where a recorded anchor sits now, best discriminator first."""
+    """[line numbers] in `lines` where a recorded anchor sits now, best discriminator first.
+
+    AN ANCHOR WHOSE TEXT IS NOT UNIQUE IN ITS FILE IS TOLD APART ONLY BY ITS WINDOW, and that is
+    accepted, with its size written down (SKEIN-823). An edit to either neighbour of such a line
+    loses the window, the fallback below then finds every copy, and the verdict is `ambiguous`,
+    which `--relocate` deliberately leaves to a person. Measured on the ledger at `d8b0f196`: of
+    606 entries, 566 carry an anchor, 64 of those anchors occur more than once in their file, and
+    39 of the 64 sit in 15 groups where two or more entries share the one text (`return Err(format!(`
+    seven times in `warden/src/serve.rs`, `}` twice in `src/bin/skein.rs`). Re-measure with a
+    count, per entry, of the lines in its file whose `norm` equals its `line`.
+
+    The stronger discriminator considered was an ordinal, "the 2nd occurrence of this text". It is
+    not stronger: a copy of the text added or removed above the citation shifts the ordinal exactly
+    as an edit beside it breaks the window, and a stale ordinal does not fail, it relocates onto the
+    wrong copy, which turns a loud verdict into a quiet wrong one. A wider window only for these
+    entries trades the same way, a larger span for any edit to break. The cost accepted instead is
+    a person re-reading a few dozen citations, eventually, when the gate says `ambiguous`; it never
+    guesses, and SKEIN-821's rekey refuses the collision the same shape produces.
+    """
     if anchor_window:
         hits = [n for n in range(1, len(lines) + 1) if window(lines, n) == anchor_window]
         if len(hits) == 1:

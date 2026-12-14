@@ -3,8 +3,8 @@
 # because a unit already on the list is where the next new reach hides (SKEIN-478).
 #
 # Merged from the code (`--update`) and then reviewed. The list is not an argument that today's
-# spread is right — `enter` is spelled in several files and belongs in one. It is there so the
-# spread cannot quietly get wider while the rewrite is under way.
+# spread is right — `socket` is spelled in three units. It is there so the spread cannot quietly
+# get wider while the rewrite is under way.
 #
 # architecture.md §2.3 is the design; `src/source.rs` is the taxonomy, and its own test
 # checks itself against §2.3.
@@ -19,6 +19,15 @@
 # checkable: the note under [sbx] said `fleet` spelled `sbx` three times for as long as it took two
 # of the three to be deleted from the code, and nothing could tell.
 
+# `place` is the one unit that enters a box, and it does so in one place: `Place::nsenter`
+# (src/place/argv.rs) builds the `nsenter --user=… --mount=… --preserve-credentials` into the
+# namespace whose anchor pid the placement recorded, and `Place::enter` is its only caller, behind
+# the guard that proves the anchor is still that process and with `PATH` pinned so a box cannot
+# plant the `nsenter` that runs (SKEIN-827). **That is one reach counted 3**, because the pattern is
+# `\bnsenter\b` and the method that spells the command is named after it: the definition, the call
+# in `enter`, and the command string. A count that moves from 3 is a second spelling of the
+# command, or the method renamed; either way read the diff. Every other crossing — exec, write,
+# interactive, raw — gets the hop from `enter`, so no other unit needs to spell it.
 [enter]
 reaches = { place = 3 }
 
@@ -32,6 +41,13 @@ reaches = { place = 3 }
 # (`fleet::detached_tmux_sock`): has-session and new-session in `detach_command_at`, has-session in
 # `alive_command_at`, display-message and kill-session in `install::stop_command_at`, so `$TMUX`
 # cannot steer a run onto whatever server its caller sits in (SKEIN-952).
+#
+# `place`'s one is `Place::tmux`, the spelling every caller that talks to a box's own tmux server
+# is handed: `tmux -S <the box's socket>` for a shared box, plain `tmux` when the sandbox is the
+# box. No `nsenter` with it, because the socket sits outside the box's private mounts and the
+# server answers from the sandbox; what the session runs is inside the namespace regardless.
+# `sandbox`'s one is `destroy_script`'s `kill-server` on that same socket, which ends every process
+# in the box before its tree is removed (SKEIN-827).
 [socket]
 reaches = { fleet = 8, place = 1, sandbox = 1 }
 
