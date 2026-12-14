@@ -28,6 +28,12 @@ use std::path::{Path, PathBuf};
 mod box_script;
 #[allow(unused_imports)] // each binary uses its own part of it, like the rest of this file
 pub use box_script::{box_shell, moved, PointedWorktree};
+// The one fake GitHub, the library's `testutil::FakeGithub`: the same file, compiled into this
+// binary too, for the reason its own header gives (SKEIN-566).
+#[path = "../../src/testutil/github.rs"]
+mod github;
+#[allow(unused_imports)]
+pub(crate) use github::{FakeGithub, GithubRoute};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
