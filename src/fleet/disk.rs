@@ -1665,7 +1665,8 @@ mod tests {
         // The box goes, exactly as `destroy_script`'s `rm -rf <box root>` takes it. Nothing else
         // changes, so what follows is about the box's absence and nothing else.
         std::fs::remove_dir_all(root.join("web-main")).unwrap();
-        std::fs::create_dir_all(root.join("other-main")).unwrap();
+        // With a tree: an empty directory is not a box (SKEIN-1242), and this one has to be.
+        std::fs::create_dir_all(root.join("other-main").join("tree")).unwrap();
 
         let once_gone = substrate_strays().expect("a fleet with a box is answerable");
         assert_eq!(
