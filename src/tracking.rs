@@ -2393,13 +2393,16 @@ mod tests {
             format!(
                 r#"#!/bin/sh
 printf '%s\n' "$*" >> {log}
-case "$1 $2 $3 $4 $5" in
-"mcp add-json -s user sync") printf '{{"mcpServers":{{"sync":%s}}}}' "$6" > "$HOME/.claude.json" ;;
+case "$*" in
+"mcp add-json -s user sync "*) printf '{{"mcpServers":{{"sync":%s}}}}' "$6" > "$HOME/.claude.json" ;;
 "mcp remove sync -s user") rm -f "$HOME/.claude.json" ;;
+"mcp remove sync -s local" | "plugin list" | "plugin marketplace add "* | "plugin install sync@sync") ;;
+*) printf '%s\n' "$*" >> {unmatched} ;;
 esac
 exit 0
 "#,
-                log = log.display()
+                log = log.display(),
+                unmatched = stub_unmatched(&bin).display()
             ),
         )
         .unwrap();
@@ -2414,6 +2417,30 @@ exit 0
         (store, project, bin, log, boxhome)
     }
 
+    /// Where a `claude` stub in `bin` writes every call that matched none of its cases.
+    fn stub_unmatched(bin: &Path) -> PathBuf {
+        bin.with_file_name("claude.unmatched")
+    }
+
+    /// **A `claude` stub that matches none of its cases says so, by name** (SKEIN-396).
+    ///
+    /// A stub that falls through to a quiet default answers a call it was never written for as if
+    /// it had been. Five stubs once read the prompt as `"$4"` after a flag moved it, matched
+    /// nothing, and the suites blamed three different innocent things. Here the fall-through
+    /// writes the call to [`stub_unmatched`] and every start asserts that file is empty, so a call
+    /// whose argv changed shape, or one nobody wrote a case for, fails as this fixture and not as
+    /// whatever the default answer led the script to do. A call the fixture means to answer with
+    /// nothing has an empty case of its own. Not a non-zero exit: `sync-install.sh` reads some of
+    /// these exits, so failing the call would change the path under test.
+    fn assert_stub_matched(fixture: &str, bin: &Path) {
+        let unmatched = fs::read_to_string(stub_unmatched(bin)).unwrap_or_default();
+        assert!(
+            unmatched.is_empty(),
+            "the `claude` stub of tracking's `{fixture}` fixture matched none of its cases for \
+             these calls, so the test below ran on a default answer nobody wrote:\n{unmatched}"
+        );
+    }
+
     /// One box start, with nothing about the token in the environment: only the placed file.
     fn token_box_start(
         home: &Path,
@@ -2421,7 +2448,7 @@ exit 0
         bin: &Path,
         boxhome: &Path,
     ) -> std::process::Output {
-        box_shell(home)
+        let out = box_shell(home)
             .arg(home.join("store/.claude/skein/bin/sync-install.sh"))
             .env("HOME", boxhome)
             .env("WORKSPACE_DIR", project)
@@ -2431,7 +2458,9 @@ exit 0
             .env_remove("SYNC_AGENT_TOKEN")
             .env_remove("SKEIN_SYNC_FORCE")
             .output()
-            .unwrap()
+            .unwrap();
+        assert_stub_matched("token_box", bin);
+        out
     }
 
     /// The `sync` entry a token box ended up with at user scope.
@@ -2736,6 +2765,7 @@ exit 0
                 .output()
                 .unwrap();
             assert!(out.status.success());
+            assert_stub_matched("plugin_box", &bin);
             let settings: serde_json::Value = serde_json::from_str(
                 &fs::read_to_string(boxhome.join(".claude/settings.json")).unwrap_or_default(),
             )
@@ -2786,9 +2816,12 @@ exit 0
                  mkdir -p \"$HOME/.claude/plugins\"\n\
                  printf '{{\"version\":2,\"plugins\":{{\"sync@sync\":[]}}}}' > \"$rec\" ;;\n\
                  \"plugin list\") grep -q '\"sync@sync\"' \"$rec\" 2>/dev/null && echo '  sync@sync' ;;\n\
+                 \"plugin marketplace add \"* | \"plugin marketplace update sync\" | \"mcp remove sync -s \"*) ;;\n\
+                 *) printf '%s\\n' \"$*\" >> {unmatched} ;;\n\
                  esac\n\
                  exit 0\n",
-                log = log.display()
+                log = log.display(),
+                unmatched = stub_unmatched(&bin).display()
             ),
         )
         .unwrap();
@@ -2817,6 +2850,7 @@ exit 0
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        assert_stub_matched("plugin_box", bin);
     }
 
     /// SKEIN-1233. A new box's `~/.local/state` was seeded by copying the sandbox's, which is the
