@@ -4,6 +4,9 @@ This box is one of several in skein's fleet. It has its own checkout of the repo
 its own home and its own build output. The repo's other boxes share its store (Claude's memory,
 skills, mailbox) and `~/shared`, live; boxes of other repos see none of it.
 
+This box's name is `$SKEIN_BOX`. A script or hook that files work under a box's name should read that,
+not `$SANDBOX_VM_ID` or the hostname, which name the whole fleet and are the same in every box.
+
 ## The walls
 
 A wall is skein's, not a fault: do not work around it. Each one, and what to ask for:
