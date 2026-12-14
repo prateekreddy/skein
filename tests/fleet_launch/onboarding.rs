@@ -83,11 +83,17 @@ fn pane_once_it_speaks(name: &str, want: &str) -> String {
 ///     the state this item found, reproduced.
 ///   * *surface 2, the command that started it* — deleting the `printf 'SKEIN_NOTICE %s\n'` from
 ///     `box-session.sh` (leaving the `echo … >&2` that was there for months), or deleting the
-///     `eprintln!` that `fleet::ensure_box_session` hands its notices to. The real `skein attach`
-///     run below then prints nothing about the cover, which is what it did before this.
+///     `eprintln!` in `fleet::say_on_stderr`, the sink `fleet::ensure_box_session` hands its
+///     notices to. The real `skein attach` run below then prints nothing about the cover, which is
+///     what it did before this.
 ///   * *surface 3, the cockpit terminal that relaunched it* (SKEIN-862) — dropping the loop that
 ///     sends `launcher_notice` into the socket in `skein-server`'s `terminal_session`. The relaunch
 ///     still happens and still succeeds, and the banner goes nowhere.
+///   * *the relaunch's own sentences in that terminal* (SKEIN-1837) — putting back the `eprintln!`
+///     that `ensure_box_session_telling` used for "had no live session, so it was restarted", or
+///     having it build the launch with `session_script` rather than `session_script_telling`, so
+///     that `mount_manifest`'s "matches no repository skein knows" goes to skein-server's stderr.
+///     Either way the CLI still says it and the cockpit terminal does not.
 ///
 /// None of those are assertions about a string being present in a file. `cockpit.rs`'s
 /// `the_workshop_switch_says_what_it_grants` is the one that checks the *wording*, and it says so.
@@ -271,6 +277,22 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         "opening a cockpit terminal relaunched an uncovered box and the terminal said nothing \
          about it — the launcher's notice went to skein-server's own stderr, which nobody reads. \
          Everything the terminal was sent: {terminal:?}"
+    );
+    // And the relaunch's own sentences, not only the launcher's (SKEIN-1837): these were
+    // `eprintln!`s inside `ensure_box_session`, so from the server they reached nobody either.
+    assert!(
+        terminal.contains(&format!(
+            "skein: {adrift} had no live session, so it was restarted (its work is untouched)\r\n"
+        )),
+        "opening a cockpit terminal restarted {adrift}'s session and the terminal did not say so — \
+         the sentence went to skein-server's own stderr. Everything the terminal was sent: \
+         {terminal:?}"
+    );
+    assert!(
+        terminal.contains(&format!("skein: {adrift} matches no repository skein knows")),
+        "the relaunch built {adrift}'s launch without telling the terminal that the box matches no \
+         repository, so its mount-cover sentence went to skein-server's own stderr. Everything \
+         the terminal was sent: {terminal:?}"
     );
 
     // ---- 6. and nothing this started is left running ----

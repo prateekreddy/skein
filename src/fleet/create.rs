@@ -288,6 +288,14 @@ pub fn create_env() -> Vec<(String, String)> {
 /// out of every box: the two directories under `~/.skein` that boxes are given are mounted, and the
 /// volume itself is not.
 pub fn fleet_mounts() -> Vec<String> {
+    fleet_mounts_telling(&mut |said| eprintln!("skein: {said}"))
+}
+
+/// [`fleet_mounts`], handing the sentence about a store it refused to mount to `tell` rather than
+/// printing it (SKEIN-1837). A box's relaunch reaches this through [`session_script_telling`], and
+/// when the cockpit's terminal is what relaunched it, that terminal is the only screen anyone is
+/// looking at.
+pub fn fleet_mounts_telling(tell: &mut dyn FnMut(&str)) -> Vec<String> {
     let workspace = fleet_workspace();
     // The box-state parent too: boxes keep their conversation there, on the host, so it survives the
     // sandbox rather than only surviving a planned resize.
@@ -305,13 +313,13 @@ pub fn fleet_mounts() -> Vec<String> {
                 continue;
             }
             if volume_exposure(&path).is_some() {
-                eprintln!(
-                    "skein: {} points {path:?} at skein's own volume, so it is not mounted and \
-                     that repo's boxes will not see it — a box given it would read the API token, \
-                     the GitHub credentials and every other box's state. Move it outside {}.",
+                tell(&format!(
+                    "{} points {path:?} at skein's own volume, so it is not mounted and that \
+                     repo's boxes will not see it — a box given it would read the API token, the \
+                     GitHub credentials and every other box's state. Move it outside {}.",
                     repo.id,
                     skein_home().display()
-                );
+                ));
                 continue;
             }
             if mounts.iter().any(|m| under(&path, m)) {
