@@ -1168,7 +1168,7 @@ pub(crate) fn placed_env_file(gateway: &str, token: &str) -> String {
 pub(crate) const SYNC_INSTALL_IN_BOX: &str =
     "script=\"${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/sync-install.sh\"; \
      if [ -r \"$script\" ]; then SKEIN_SYNC_FORCE=1 bash \"$script\" 2>&1; \
-     else echo 'skein: no sync installer in this box'\\''s store'; fi";
+     else echo 'skein: this box has no sync installer — its fleet'\\''s .skein does not carry one'; fi";
 
 /// The shell that runs the tracker's refresh inside a box, from the same read-only copy as
 /// [`SYNC_INSTALL_IN_BOX`] and for the same reason.
@@ -1176,7 +1176,7 @@ pub(crate) fn sync_refresh_in_box(force: bool) -> String {
     format!(
         "script=\"${{SKEIN_FLEET_ROOT:-/boxes}}/.skein/plugin-turn-state/probe/sync-refresh.sh\"; \
          if [ -r \"$script\" ]; then bash \"$script\"{}; \
-         else echo 'skein: no refresh script in this box'\\''s store' >&2; fi",
+         else echo 'skein: this box has no refresh script — its fleet'\\''s .skein does not carry one' >&2; fi",
         if force { " --force" } else { "" }
     )
 }
@@ -2788,6 +2788,111 @@ exit 0
             fs::read_to_string(project.join("CLAUDE.md")).unwrap(),
             "# proj\n\nours\n",
             "the gate let more than the gateway through"
+        );
+    }
+
+    /// A box with no installer or refresh script under its fleet's `.skein` says so, and blames
+    /// that, not "this box's store" (SKEIN-1155): both helpers run from skein's read-only plugin
+    /// there (SKEIN-1149), and the store has nothing to do with their absence. Run through `bash`
+    /// rather than read as Rust strings, because the apostrophe is a quote closed and reopened.
+    ///
+    /// What would make it fail: either sentence reworded, or its `'\\''` escape broken.
+    #[test]
+    fn a_box_with_no_fleet_helper_blames_its_fleets_skein() {
+        let empty = tempdir();
+        let run = |script: &str| {
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(script)
+                .env("SKEIN_FLEET_ROOT", empty.as_ref() as &Path)
+                .output()
+                .unwrap();
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        };
+        assert_eq!(
+            run(SYNC_INSTALL_IN_BOX).trim_end(),
+            "skein: this box has no sync installer — its fleet's .skein does not carry one"
+        );
+        assert_eq!(
+            run(&sync_refresh_in_box(false)).trim_end(),
+            "skein: this box has no refresh script — its fleet's .skein does not carry one"
+        );
+    }
+
+    /// **A box whose repo is unwired gives back the `SYNC_MCP_URL` skein wrote, and only that one**
+    /// (SKEIN-1343). The script used to stop at "no URL" and leave the old one in the box's
+    /// `~/.claude/settings.json`, so its plugin went on reaching a gateway the repo had left.
+    ///
+    /// The second start runs with `SYNC_MCP_URL` already in its environment, because under Claude
+    /// Code it is: the session exports `settings.json`'s `env`, so the stale value is offered back
+    /// as if it were an override.
+    ///
+    /// What would make it fail: the `exit 0` leaving the setting alone again, or the inherited
+    /// value taken as an override (the first assertion); removing the setting whatever its value
+    /// (the second).
+    #[test]
+    fn an_unwired_repos_box_loses_the_url_skein_wrote_but_keeps_one_set_by_hand() {
+        let _g = env_lock();
+        let home = tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        let (store, project, bin, _log, boxhome) = plugin_box(&home);
+        let settings_path = boxhome.join(".claude/settings.json");
+        let start = |inherited: Option<&str>| {
+            let mut cmd = box_shell(&home);
+            cmd.arg(store.join("skein").join("bin").join("sync-install.sh"))
+                .env("HOME", &boxhome)
+                .env("WORKSPACE_DIR", &project)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env_remove("SYNC_MCP_URL")
+                .env_remove("SYNC_GATEWAY_URL")
+                .env_remove("SYNC_AGENT_TOKEN")
+                .env_remove("SKEIN_SYNC_FORCE");
+            if let Some(url) = inherited {
+                cmd.env("SYNC_MCP_URL", url);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_stub_matched("plugin_box", &bin);
+            let settings: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&settings_path).unwrap_or_default())
+                    .unwrap_or_default();
+            settings["env"]["SYNC_MCP_URL"].clone()
+        };
+
+        fs::write(store.join("skein/sync/gateway"), "https://gw.test/mcp\n").unwrap();
+        assert_eq!(
+            start(None),
+            "https://gw.test/mcp",
+            "the wired box got no URL, so its removal below would prove nothing"
+        );
+        fs::remove_file(store.join("skein/sync/gateway")).unwrap();
+        assert_eq!(
+            start(Some("https://gw.test/mcp")),
+            serde_json::Value::Null,
+            "a box whose repo was unwired kept the SYNC_MCP_URL skein wrote for it"
+        );
+
+        // Set by hand, with skein's record of its own earlier write still there to be confused with.
+        fs::write(store.join("skein/sync/gateway"), "https://gw.test/mcp\n").unwrap();
+        start(None);
+        fs::remove_file(store.join("skein/sync/gateway")).unwrap();
+        let mut settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        settings["env"]["SYNC_MCP_URL"] = "https://mine.test/mcp".into();
+        fs::write(&settings_path, settings.to_string()).unwrap();
+        assert_eq!(
+            start(None),
+            "https://mine.test/mcp",
+            "a SYNC_MCP_URL set by hand was removed as if skein had written it"
         );
     }
 
