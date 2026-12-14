@@ -3463,8 +3463,9 @@ unset browsers
 # as the account, exactly as one can re-export the ssh-agent socket path the block binds a file over:
 # a variable anything can set again is not a containment. This narrows the NORMAL path to skein's own
 # credential; escaping it takes intent, and the substrate (a deny-by-default egress policy, SKEIN-926)
-# is what turns intent away. `docs/architecture.md` §9.5/§9.6 and `docs/parity.md` carry the mechanism
-# and the reproduction.
+# is what turns intent away. `docs/architecture.md` §9.5/§9.6 carry the mechanism; `docs/threat-model.md`
+# ("GitHub through the sandbox proxy", and the commands under "Checking this page") and
+# `tests/github_reach_live.rs` carry the reproduction.
 #
 # **Every box, with no opt-out** (SKEIN-1643, the owner's decision of 2026-12-10). There was one:
 # `SKEIN_GIT_SCOPE=fleet` skipped this block, so the box kept the proxy, the account-wide `GH_TOKEN`

@@ -29,7 +29,7 @@ const FLEET = {
   "}": "next-session",
 };
 
-// What a key means while the review pane is the surface (SKEIN-151/159, docs/parity.md §3).
+// What a key means while the review pane is the surface (SKEIN-151/159).
 // Consulted INSTEAD of `FLEET` when `where.pane === "review"`, and a miss here does NOT fall
 // through to the fleet table: with the pane open, the fleet's `j`/`k`/`↵`/`d`/`]` would move a
 // selection BEHIND the pane and `↵` would navigate out of review entirely — worse than dead keys,

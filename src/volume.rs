@@ -537,11 +537,11 @@ pub fn migrate(target: &str) -> Result<String, String> {
 /// **The move itself: everything [`move_to`]'s recipe asks a person to do, as code.**
 ///
 /// Nothing in skein reaches this today, and that is the decision rather than an oversight
-/// (SKEIN-574, `docs/parity.md` §7). [`migrate`]'s guard above always fires — skein runs inside the
-/// sandbox whose boxes are reading this volume, so the fleet is always up — and a move is
-/// architecture §7.5's shape one level down, an act that ends the process performing it.
+/// (SKEIN-574). [`migrate`]'s guard above always fires — skein runs inside the sandbox whose
+/// boxes are reading this volume, so the fleet is always up — and a move is architecture §7.5's
+/// shape one level down, an act that ends the process performing it.
 ///
-/// It is kept, and kept exercised, for two reasons §7 states: it is what a person's `mv` is checked
+/// It is kept, and kept exercised, for two reasons: it is what a person's `mv` is checked
 /// against, and it is what a host-side doer would call the day one exists. Its own function so that
 /// "kept exercised" is something a test can do without reaching around a refusal — a test that
 /// defeated the guard would be testing a fleet that is not this one.
@@ -815,11 +815,11 @@ mod tests {
     ///
     /// Past the refusal rather than around it. `migrate` establishes the two arguments below and
     /// then always refuses, because skein runs inside the sandbox whose boxes are reading this
-    /// volume (SKEIN-574, `docs/parity.md` §7) — so a test that called `migrate` here would be
+    /// volume (SKEIN-574) — so a test that called `migrate` here would be
     /// asserting the refusal, which `moving_the_volume_is_reported_with_its_recipe_and_never_driven`
     /// and `a_move_refuses_rather_than_half_doing_it` already do. What is checked below is the
-    /// machinery §7 keeps: what a person's `mv` is
-    /// measured against, and what a doer would call the day one exists.
+    /// machinery the move keeps, for the two reasons `carry_the_volume_to` gives: what a person's
+    /// `mv` is measured against, and what a doer would call the day one exists.
     fn carry_to(target: &Path) -> Result<String, String> {
         let home = skein_home();
         let source = home.canonicalize().unwrap_or(home);

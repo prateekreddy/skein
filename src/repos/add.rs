@@ -835,7 +835,7 @@ mod tests {
         assert!(
             offenders.is_empty(),
             "the machine-global secret store is back, and with it two fleets on one host sharing \
-             one token (architecture §13a, docs/parity.md §7): {}",
+             one token (architecture §13a): {}",
             offenders.join("; ")
         );
     }

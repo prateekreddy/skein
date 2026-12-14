@@ -18,7 +18,8 @@ use super::*;
 /// those two arms are kept for that: skein reporting from a picture it took a moment ago is neither
 /// current nor wrong, which is what `unknown` is for. What is gone is the fault.
 ///
-/// `docs/parity.md` §7 records what a person stops being told.
+/// What a person stops being told: nothing on skein's own report says that `sbx` is broken or
+/// missing on their host. If it is, `sbx` says so when they run it.
 pub(super) fn sbx_health(fleet: &Option<Vec<crate::sbx::SbxBox>>, degraded: bool) -> HealthCheck {
     match (fleet, degraded) {
         // A listing is only ever asked through `$SKEIN_LS_CMD` (`crate::sbx::fleet_boxes`), so
@@ -568,8 +569,8 @@ mod tests {
     ///
     /// This had a second arm: on a host, no `sbx` meant no box could be created, started or
     /// entered, and that was a fault with `PATH` in the fix. There is no such host any more
-    /// (SKEIN-576), so the arm that was true for it went with it — recorded in `docs/parity.md`
-    /// §7, because the row it produced is one a person used to be able to see.
+    /// (SKEIN-576), so the arm that was true for it went with it. The row it produced is one a
+    /// person used to be able to see, and `sbx_health`'s own doc says what they stop being told.
     ///
     /// **What would make this fail**: making the `(false, _, _)` arm of `sbx_health` unsatisfied
     /// again, which is precisely the deleted arm coming back.
