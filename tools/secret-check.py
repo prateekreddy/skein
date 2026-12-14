@@ -157,8 +157,6 @@ EXPOSED = {
     "the classic-token prefixes; nothing is copied, logged or passed on",
     "src/github.rs::git_config": "git's Basic credential for `github.com`, in curl's config fed over "
     "stdin like `config` above, so it never reaches argv",
-    "src/ai/call.rs::tried": "the value of `Command::env` for GH_TOKEN and GITHUB_TOKEN two lines "
-    "down, on the child that needs it — the Rule 4 channel, bound to a name first to trim it once",
     "src/machine/pair.rs::code_for_the_page": "a pairing code, shown once on the cockpit page that "
     "made it so the person can type it into the other machine's: the design's only channel for it "
     "(SKEIN-1740). The pair secret derived from it never leaves its type",

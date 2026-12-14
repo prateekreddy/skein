@@ -4,15 +4,6 @@
 # same tool: a finding not listed here fails the build, a row here that no longer applies fails the
 # build too, and `python3 tools/env-lock-check.py --update-trailing` prunes but never adds.
 
-[leaks."src/ai/call::a_review_call_carries_the_github_credential_into_the_model"]
-vars = ["SKEIN_HOME"]
-
-[leaks."src/ai/call::the_prompt_travels_on_stdin_and_is_nowhere_in_the_process_list"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
-
-[leaks."src/ai/unread::a_model_call_that_fails_says_which_failure_it_was"]
-vars = ["SKEIN_HOME"]
-
 [leaks."src/bin/skein-server/door::origin_guard_honours_allowlist"]
 vars = ["SKEIN_ALLOWED_ORIGINS"]
 

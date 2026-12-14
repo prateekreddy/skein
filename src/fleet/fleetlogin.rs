@@ -14,56 +14,6 @@ pub(crate) fn fleet_home_dir() -> std::path::PathBuf {
     crate::config::private_dir().join("fleet-home")
 }
 
-/// Can this HOME's Claude credential still be used?
-///
-/// **It reads a field; it does not refresh anything** — this said "refreshing it if need be" for a
-/// long time and never did. Which matters, because reading the field is strictly weaker than
-/// trying: a credential a sibling superseded by refreshing goes on claiming its original expiry to
-/// the day, and this reports it usable right up until something spends it and is refused. Nothing
-/// in the file can tell those apart. What CAN, and what `heal_logins_script:rank` uses to choose
-/// between copies, is `expiresAt` — a fresh access token is a refresh that actually happened.
-///
-/// **`refreshTokenExpiresAt`, not `expiresAt`.** The access token expires in hours and Claude Code
-/// renews it without being asked, so a past `expiresAt` is the ordinary state of a perfectly good
-/// login; a check against it would report every fleet as signed out most of the day. What decides
-/// whether a credential is still worth anything is the REFRESH token's expiry. Absent means an older
-/// shape that does not record one, and the honest answer there is "usable" — declining to use a
-/// credential because it declined to say when it dies is a worse failure than trying and being told.
-pub fn refreshable_login_at(home: &std::path::Path) -> bool {
-    let Ok(bytes) = std::fs::read(home.join(".claude/.credentials.json")) else {
-        return false;
-    };
-    if !carries_login(&bytes) {
-        return false;
-    }
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    let Some(dies) = value
-        .get("claudeAiOauth")
-        .and_then(|b| b.get("refreshTokenExpiresAt"))
-        .and_then(|v| v.as_i64())
-    else {
-        return true;
-    };
-    dies > chrono::Utc::now().timestamp_millis()
-}
-
-/// The HOME skein should run its own `claude` calls with, when the ambient one will not do.
-///
-/// Skein keeps the fleet's login under `fleet-home` precisely so it always has one — it is what
-/// `signed_in_runtimes` reports and what seeds every box. And then the model call (`ai::call`) spawned
-/// `claude` with no environment at all, so the call read whatever HOME the SERVER happened to be
-/// started with. On a host where those differ the result is `Not logged in · Please run /login`
-/// from a skein whose own health report says `logins: ["claude"]` in the same breath.
-///
-/// Same shape as the review queue refusing to use the `gh` login it was already seeding boxes from:
-/// a credential the user gave skein, held and not used for a job it is capable of.
-pub fn login_home() -> Option<std::path::PathBuf> {
-    let home = fleet_home_dir();
-    refreshable_login_at(&home).then_some(home)
-}
-
 /// Every runtime the fleet could hold a login for, each with its [`LoginState`].
 ///
 /// Read from the host's own copy under `fleet-home`, not from the sandbox: this answers the first
@@ -84,105 +34,9 @@ pub fn runtime_logins() -> Vec<RuntimeLogin> {
         .collect()
 }
 
-/// Whose credential one of [`LOGIN_FILES`] is. One definition, because [`login_written_ms`] has to
-/// walk the same list backwards and two spellings of the same mapping is how they come apart.
+/// Whose credential one of [`LOGIN_FILES`] is.
 pub(super) fn runtime_of(_rel: &str) -> &'static str {
     "claude"
-}
-
-/// When a credential this fleet's model calls would read was last **written**, in epoch ms.
-///
-/// **This is evidence that a refusal is out of date**, and that is the only thing it is for. A
-/// remembered refusal (`crate::ai::auth_refusal`) is a fact about the credential that was there at
-/// one moment; a credential written after that moment is a different credential, and nothing the
-/// model said about the old one applies to it. See `crate::ai`'s refusal memory for the rule.
-///
-/// **Both HOMEs, newest wins**, because `crate::ai::tried` chooses between exactly these two: the
-/// fleet's own `fleet-home` when it holds a refreshable login, and the ambient `$HOME` when it does
-/// not. Asking only about the first would leave a person who logged in on the host's own HOME
-/// staring at a banner that will not clear — which is the shape of the fault this answers.
-///
-/// **Mtime and not `refreshTokenExpiresAt`.** The question is "has this credential been replaced
-/// since we were told it was bad", not "is the replacement any good": if it is also bad the next
-/// call is refused again and says so, which costs one call and re-plants a refusal that is true.
-/// Reading the expiry instead would trust a claim about the future to overturn a report about the
-/// past — and `box-session.sh` has the long version of why those two are not the same question.
-///
-/// `None` when there is no such file in either HOME, which is not evidence of anything.
-pub fn login_written_ms(runtime: &str) -> Option<i64> {
-    let rel = LOGIN_FILES.iter().find(|rel| runtime_of(rel) == runtime)?;
-    let homes = [
-        Some(fleet_home_dir()),
-        std::env::var_os("HOME").map(std::path::PathBuf::from),
-    ];
-    homes
-        .into_iter()
-        .flatten()
-        .filter_map(|home| written_ms(&home.join(rel)))
-        .max()
-}
-
-/// **The credential itself, as one number** — for deciding whether a remembered refusal has been
-/// answered (SKEIN-348).
-///
-/// It hashes the TOKEN VALUES and not the file, and that distinction is the whole point. An OAuth
-/// client rewrites its credentials file when a refresh ATTEMPT FAILS — timestamps, attempt counters,
-/// whatever it keeps — so both "is the file newer" and "has the file changed" answer yes to the very
-/// event that PROVES the credential is dead. Reported live twice, the second time as "there is no
-/// popup though". What a person changes by logging in again is the token, so the token is what is
-/// compared.
-///
-/// `None` when there is no readable credential to fingerprint, and that is deliberately not the
-/// same as a fingerprint of nothing: the caller has to tell "I could not look" from "it is
-/// different", because only the second may clear a refusal.
-pub fn login_fingerprint(runtime: &str) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
-    let rel = LOGIN_FILES.iter().find(|rel| runtime_of(rel) == runtime)?;
-    let homes = [
-        Some(fleet_home_dir()),
-        std::env::var_os("HOME").map(std::path::PathBuf::from),
-    ];
-    for home in homes.into_iter().flatten() {
-        let Ok(bytes) = std::fs::read(home.join(rel)) else {
-            continue;
-        };
-        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            continue;
-        };
-        // The same walk [`carries_login`] and [`login_state`] make, so the three cannot disagree
-        // about which block is the credential: the first block carrying a token wins.
-        for block in [v.get("claudeAiOauth"), v.get("tokens"), Some(&v)]
-            .into_iter()
-            .flatten()
-            .filter_map(|b| b.as_object())
-        {
-            let mut tokens: Vec<&str> = LOGIN_KEYS
-                .iter()
-                .filter_map(|k| block.get(*k).and_then(|t| t.as_str()))
-                .filter(|t| !t.trim().is_empty())
-                .collect();
-            if tokens.is_empty() {
-                continue;
-            }
-            // Sorted, so a client that reorders its own JSON is not read as a new credential.
-            tokens.sort_unstable();
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            tokens.hash(&mut hasher);
-            return Some(hasher.finish());
-        }
-    }
-    None
-}
-
-/// A file's mtime in epoch milliseconds, or `None` when there is no file to ask.
-fn written_ms(path: &std::path::Path) -> Option<i64> {
-    let at = std::fs::metadata(path).ok()?.modified().ok()?;
-    // A pre-1970 mtime is nonsense on a credential and still has an answer; inventing 0 for it
-    // would read as "written at the epoch", which is older than every refusal rather than newer.
-    Some(match at.duration_since(std::time::UNIX_EPOCH) {
-        Ok(since) => since.as_millis() as i64,
-        Err(before) => -(before.duration().as_millis() as i64),
-    })
 }
 
 /// Which runtimes have a login the fleet can hand to a new box **that still works**.
@@ -201,25 +55,11 @@ pub fn signed_in_runtimes() -> Vec<String> {
 
 /// The runtimes whose kept credential has died, with when — see [`ExpiredLogin`].
 ///
-/// **Two witnesses, and the second is the one that catches what the first cannot.** The file says
-/// when its refresh token is due to expire, and a token that was revoked — or that simply fails to
-/// refresh — passes that test while every model call comes back `Failed to authenticate: OAuth
-/// session expired and could not be refreshed`. Reported live from a cockpit in exactly that state:
-/// it put that sentence on a pull request row and no banner anywhere, because nothing asked the
-/// model what it had just been told. `ai::auth_refusal` is that answer, and it outranks the file:
-/// the file is a claim about the future, the refusal is what happened.
-///
-/// **The two clear differently, which is why [`Witness`] rides along.** The file half needs nothing
-/// pressed — a login completed anywhere rewrites it and the next poll is clean. The refusal half is
-/// remembered in this process, and used to be cleared only by this process's own `skein login`, by a
-/// call that then worked, or by a restart; a login done in a box, in a second skein or in the
-/// desktop app left the banner up over a credential that was fine. `ai::refusal_still_standing` is
-/// where that was fixed — a credential written after the refusal contradicts it, and a refusal
-/// nothing can contradict expires on a clock — and the witness is how a reader can tell which of
-/// the two sentences they are looking at.
+/// The credential file's own `refreshTokenExpiresAt`, already in the past. A second witness used
+/// to ride beside it — a model call skein made that came back refused — and went with skein's own
+/// model calls (SKEIN-1802): with no call, there is no refusal to report.
 pub fn expired_logins() -> Vec<ExpiredLogin> {
-    let refused = crate::ai::auth_refusal();
-    let mut out: Vec<ExpiredLogin> = runtime_logins()
+    runtime_logins()
         .into_iter()
         .filter_map(|l| match l.state {
             LoginState::Expired { at_ms } => Some(ExpiredLogin {
@@ -229,30 +69,10 @@ pub fn expired_logins() -> Vec<ExpiredLogin> {
                     // A timestamp outside chrono's range is still a death date, just not a sayable
                     // one; the raw milliseconds beat inventing a calendar date.
                     .unwrap_or_else(|| format!("{at_ms}ms")),
-                witness: Witness::Credential,
-                said: String::new(),
             }),
             _ => None,
         })
-        .collect();
-    // Added rather than replacing: a file that says expired and a model that says refused are the
-    // same fact told twice, and the file's own death date is the better one to show when it has it.
-    if let Some(refusal) = refused {
-        if !out.iter().any(|e| e.runtime == refusal.runtime) {
-            out.push(ExpiredLogin {
-                runtime: refusal.runtime.to_string(),
-                expired_at: chrono::DateTime::<chrono::Utc>::from_timestamp_millis(refusal.at_ms)
-                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-                    .unwrap_or_else(|| format!("{}ms", refusal.at_ms)),
-                // Which stamp this is, said out loud: `expired_at` here is when skein was TOLD, not
-                // when the credential died — nothing can know the second — and the two read
-                // identically on a banner that does not distinguish them.
-                witness: Witness::Refusal,
-                said: refusal.said,
-            });
-        }
-    }
-    out
+        .collect()
 }
 
 /// Keep the fleet's login on the host, and put it back into a sandbox that has none.
@@ -426,12 +246,8 @@ enum LoginMove {
 /// A dead token is still not worthless: a heal can refresh one where it cannot conjure a void. So
 /// it fills an empty kept copy, and never displaces a working one.
 fn login_move(in_sandbox: &[u8], on_host: Option<&[u8]>, now_ms: i64) -> LoginMove {
-    // Two copies of the same bytes have nowhere to move. **Not an optimisation.**
-    // [`login_written_ms`] reads this file's MTIME as the evidence that a credential was replaced
-    // since a refusal was recorded against it (`crate::ai`'s refusal memory), so rewriting
-    // identical bytes on every tick would report a brand-new credential every minute and clear
-    // every remembered refusal forever — a memo that can never stand is the same bug as one that
-    // can never be cleared, pointed the other way.
+    // Two copies of the same bytes have nowhere to move, and a tick that runs every minute must be
+    // idle when they agree rather than rewrite the file and its mtime each time.
     if on_host == Some(in_sandbox) {
         return LoginMove::Neither;
     }
@@ -526,21 +342,14 @@ pub fn login_spawn_argv(runtime: &str) -> (&'static str, Vec<String>) {
     login_argv(&sandbox, runtime)
 }
 
-/// Everything a successful login must be followed by, run **in the process that calls it** — which
-/// is the point. `skein login` used to run this tail inline in the CLI process, and the
-/// long-running server's refusal memory (`ai`'s remembered refusal) was untouched: the fleet kept
-/// declining model calls over a credential that had just been fixed. The server's login route
-/// calls this so the memory that clears is the one that was refusing.
+/// Everything a successful login must be followed by: handing it to the boxes already running.
 ///
 /// Returns the outcome as sentences rather than printing them, because the two callers speak
 /// different surfaces: `cmd_login` eprintlns them, the login WebSocket sends them down the socket.
 pub fn after_login(runtime: &str) -> Vec<String> {
-    // The model may have been refusing every call because of the credential that just changed.
-    crate::ai::forget_refusal();
-    // And into the boxes that already exist. Without this the line above was the whole story, and
-    // the story was "restart twelve boxes or sign in twelve times" — which is what sharing a login
-    // exists to prevent. Best-effort: the login itself succeeded, and failing now would report a
-    // working login as a failure.
+    // Into the boxes that already exist. Without this the story was "restart twelve boxes or sign
+    // in twelve times" — which is what sharing a login exists to prevent. Best-effort: the login
+    // itself succeeded, and failing now would report a working login as a failure.
     vec![share_outcome(runtime, share_login_with_boxes())]
 }
 
@@ -586,122 +395,6 @@ pub(super) fn login_argv(sandbox: &str, runtime: &str) -> (&'static str, Vec<Str
 mod tests {
     use super::*;
     use crate::testutil::*;
-
-    /// The cockpit's login banner fires on what the MODEL said, not only on what the file claims
-    /// (reported live: the row said the OAuth session had expired and no banner appeared anywhere).
-    #[test]
-    fn a_model_that_says_the_login_is_dead_is_a_dead_login() {
-        let _g = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_HOME", home.as_ref() as &std::path::Path);
-        crate::ai::forget_refusal();
-
-        // No credential on disk at all: the file half has nothing to say, which is exactly the
-        // state that used to leave the banner silent while every reading failed.
-        assert!(
-            expired_logins().is_empty(),
-            "an absent credential is not an expired one — that is `logins: []`, a different sentence"
-        );
-
-        crate::ai::plant_refusal_saying(
-            "`claude` exited 1: Failed to authenticate: OAuth session expired and could not be refreshed",
-        );
-        let dead = expired_logins();
-        assert_eq!(
-            dead.iter().map(|e| e.runtime.as_str()).collect::<Vec<_>>(),
-            vec!["claude"],
-            "the model said the credential is dead and nothing reported it"
-        );
-        assert!(
-            !dead[0].expired_at.is_empty(),
-            "the banner shows when it was found out; an empty stamp reads as a bug in the banner"
-        );
-
-        // A refusal that says nothing about the credential must NOT be reported as a dead login:
-        // sending somebody to log in over a rate limit is a cure for a problem they do not have.
-        crate::ai::forget_refusal();
-        crate::ai::plant_refusal_saying("`claude` exited 1: rate limit reached, try again later");
-        assert!(
-            expired_logins().is_empty(),
-            "a rate limit was reported as a dead login"
-        );
-
-        crate::ai::forget_refusal();
-        std::env::remove_var("SKEIN_HOME");
-    }
-
-    /// The banner goes away when the login is completed **somewhere else**, with nothing pressed.
-    ///
-    /// The question, in the form it was asked: *"when login is complete from other session or
-    /// something does the bar go away?"* Partly — and which half you were looking at was not
-    /// visible from the banner. The file half clears itself on the next poll. The refusal half is
-    /// remembered in the server's own process and reached none of the ways a login can happen
-    /// elsewhere: a `/login` inside a box, a second skein, the desktop app. It stood until a call
-    /// succeeded or somebody restarted the server, so a person who logged in, looked, and concluded
-    /// it had not worked was reading a true statement about the past.
-    ///
-    /// Driven through `expired_logins`, which is what `/api/health` serializes and what the banner
-    /// renders — the surface the question was actually about.
-    #[test]
-    fn a_login_completed_anywhere_takes_the_banner_down_with_nothing_pressed() {
-        let _g = crate::testutil::env_lock();
-        let home = crate::testutil::tempdir();
-        let home = home.as_ref() as &std::path::Path;
-        let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_HOME", home);
-        // The ambient HOME counts as evidence too, so it is pointed somewhere this test owns
-        // rather than at whatever the machine running the suite happens to hold.
-        env.set("HOME", home.join("ambient"));
-        crate::ai::forget_refusal();
-
-        crate::ai::plant_refusal_aged(
-            "`claude` exited 1: Failed to authenticate: OAuth session expired and could not be refreshed",
-            std::time::Duration::from_secs(600),
-        );
-        let dead = expired_logins();
-        assert_eq!(
-            dead.iter().map(|e| e.runtime.as_str()).collect::<Vec<_>>(),
-            vec!["claude"],
-            "the banner is not up, so this test would pass over the bug it is about"
-        );
-        // The two witnesses are different sentences and lead to different actions, so the banner is
-        // told which one it has — and given the words, which only this one has.
-        assert_eq!(
-            dead[0].witness,
-            Witness::Refusal,
-            "a refusal is reported as the credential file's own expiry date, which is a date \
-             nobody can check and an action that may not be needed"
-        );
-        assert!(
-            dead[0].said.contains("OAuth session expired"),
-            "the refusal reached the banner with its own words dropped: {:?}",
-            dead[0].said
-        );
-
-        // The login happens somewhere this process cannot see. Nothing here is pressed, nothing
-        // calls `forget_refusal`, nothing restarts: a credential is simply written.
-        let credential = fleet_home_dir().join(".claude/.credentials.json");
-        std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
-        std::fs::write(
-            &credential,
-            br#"{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","refreshTokenExpiresAt":32503680000000}}"#,
-        )
-        .unwrap();
-        assert!(
-            expired_logins().is_empty(),
-            "the bar is still up after a login completed elsewhere, which reads as the login having \
-             failed: {:?}",
-            expired_logins()
-        );
-        // And the file half of the same answer is now the live one, on the same poll.
-        assert_eq!(
-            signed_in_runtimes(),
-            vec!["claude".to_string()],
-            "the credential that cleared the banner is not reported as a login"
-        );
-
-        crate::ai::forget_refusal();
-    }
 
     /// The host's copy of the fleet login is the last resort, so a husk must never reach it.
     ///
@@ -763,11 +456,8 @@ mod tests {
         // Two corpses, and the sandbox's wins — the ordinary `carries_login` direction (SKEIN-349).
         //
         // This asserted `Neither` for a day, on the reasoning that "moving one over the other buys
-        // nothing and costs the mtime". Both halves have since gone: the mtime cost is not a cost
-        // any more, because a remembered refusal is judged against the credential's TOKEN and not
-        // its mtime (`fleet::login_fingerprint`, SKEIN-348); and "buys nothing" was wrong on the
-        // fleet, because with both copies expired this arm was the whole of the shared login and
-        // it moved nothing at all.
+        // nothing and costs the mtime". "Buys nothing" was wrong on the fleet, because with both
+        // copies expired this arm was the whole of the shared login and it moved nothing at all.
         let other_dead = format!(
             r#"{{"claudeAiOauth":{{"accessToken":"skein-test-sk-other","refreshToken":"r","refreshTokenExpiresAt":{}}}}}"#,
             now - 2
@@ -857,8 +547,7 @@ mod tests {
             "the login reached the sandbox and stopped there; `fleet-home` kept the dead token, so \
              every surface that reports a login still says the fleet is signed out"
         );
-        // And the tick that now runs both legs must be idle once they agree, or the mtime
-        // `login_written_ms` reads would be reset every minute.
+        // And the tick that now runs both legs must be idle once they agree.
         assert_eq!(
             login_move(&in_sandbox, Some(&in_sandbox), now_ms),
             LoginMove::Neither
@@ -920,14 +609,9 @@ mod tests {
         );
     }
 
-    /// Rewriting the same bytes is not free, because something reads the mtime.
-    ///
-    /// `login_written_ms` treats `fleet-home`'s mtime as evidence that the credential was REPLACED
-    /// since a refusal was recorded against it, and `crate::ai`'s refusal memory clears itself on
-    /// that evidence. [`heal_logins`] runs [`sync_fleet_login`] every minute; if an unchanged file
-    /// were rewritten each time, every remembered refusal would be cleared every minute and the
-    /// memory would never hold — the mirror image of the memo that can never be cleared, and just
-    /// as useless.
+    /// Rewriting the same bytes is not free: [`heal_logins`] runs [`sync_fleet_login`] every
+    /// minute, and an unchanged file rewritten each time is a write, and a new mtime, a minute for
+    /// nothing.
     #[test]
     fn an_unchanged_login_is_not_rewritten_every_minute() {
         let now = 1_700_000_000_000i64;
@@ -935,7 +619,7 @@ mod tests {
         assert_eq!(
             login_move(login, Some(login), now),
             LoginMove::Neither,
-            "the tick would rewrite an identical credential and reset the mtime a refusal is judged against"
+            "the tick would rewrite an identical credential every minute"
         );
         // Including when there is nothing to write on either side.
         assert_eq!(login_move(b"", Some(b""), now), LoginMove::Neither);
@@ -1083,16 +767,11 @@ mod tests {
         );
     }
 
-    /// `after_login` exists so the post-login tail runs in the process whose state it fixes. Run
-    /// from the CLI it cleared the CLI's refusal memory while the server kept declining model
-    /// calls over a credential that had just been renewed — the gap the login route closes. The
-    /// refusal half is observable through `ai`'s test probes; the share half is pinned on the one
-    /// arm a unit test reaches deterministically (a config that names no sandbox), because every
-    /// other arm needs a sandbox to actually share into.
+    /// `after_login` says what the share did. Pinned on the one arm a unit test reaches
+    /// deterministically (a config that names no sandbox), because every other arm needs a sandbox
+    /// to actually share into.
     #[test]
-    fn after_login_clears_this_processes_refusal_and_says_what_the_share_did() {
-        // env_lock guards the refusal memory as well as the env: `REFUSED` is process-global, and
-        // every test that manufactures refusals serializes on this lock (see ai's tests).
+    fn after_login_says_what_the_share_did() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
         std::env::set_var("SKEIN_HOME", &home);
@@ -1133,17 +812,7 @@ mod tests {
             ])
         }));
 
-        crate::ai::plant_refusal_for_test();
-        assert!(
-            crate::ai::refusal_standing_for_test(),
-            "the probe must plant a refusal for this test to mean anything"
-        );
         let said = after_login("claude");
-        assert!(
-            !crate::ai::refusal_standing_for_test(),
-            "a fresh login must clear the standing refusal in THIS process — that is after_login's \
-             reason to exist"
-        );
         assert_eq!(said.len(), 1, "one outcome sentence, got: {said:?}");
         // The failure's own words belong to whatever refused — a missing sandbox, a timeout, a
         // transport that could not start — and pinning them here would make this a test of that
@@ -1157,7 +826,6 @@ mod tests {
             said[0]
         );
 
-        crate::ai::forget_refusal(); // leave the shared static as found
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
     }

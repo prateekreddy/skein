@@ -417,8 +417,8 @@ export function costRunning(p, today) {
   return { state: "running", daysIn: Math.round((dayMs(today) - dayMs(p.from)) / DAY_MS) + 1, days };
 }
 
-// The cost of the days in `daily` from `from` to `to`, inclusive. Every day's `cost` already holds
-// skein's own calls, so this is the whole bill for the span, as `totals.cost` is for a period.
+// The cost of the days in `daily` from `from` to `to`, inclusive: the whole bill for the span, as
+// `totals.cost` is for a period.
 const spanCost = (daily, from, to) => (Array.isArray(daily) ? daily : [])
   .filter(d => d && d.day >= from && d.day <= to).reduce((s, d) => s + (Number(d.cost) || 0), 0);
 
@@ -518,8 +518,8 @@ export function costBoxes(cur, all, sel, today) {
   return { rows, idle };
 }
 
-/** The period's cost by repo, from its cells: a box's work is its repo's, skein's own calls are no
- *  repo's and are left out (they have their own section), and a box no repo claims is "no repo". */
+/** The period's cost by repo, from its cells: a box's work is its repo's, and a box no repo claims
+ *  is "no repo". */
 export function costRepos(cur) {
   const by = new Map();
   for (const c of cur && Array.isArray(cur.cells) ? cur.cells : []) {

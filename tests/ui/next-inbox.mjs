@@ -718,7 +718,7 @@ await page.route("**/api/health", async route => {
   const body = await res.json();
   route.fulfill({ response: res, json: { ...body, logins: signIn.live ? ["claude"] : [],
     ...(signIn.boxes ? { agent_login: { ...(body.agent_login || {}), boxes: signIn.boxes } } : {}),
-    expired_logins: signIn.live ? [] : [{ runtime: "claude", expired_at: iso(now - 30 * min), witness: "refusal", said: "OAuth <b>session</b> expired" }] } });
+    expired_logins: signIn.live ? [] : [{ runtime: "claude", expired_at: iso(now - 30 * min) }] } });
 });
 await page.evaluate(() => {
   window.__realWS = window.__realWS || window.WebSocket;
@@ -742,12 +742,12 @@ fakeQueue = [];
 await page.evaluate(() => loadInboxLists());
 
 // What would make this fail: a dead login left out of the Inbox (the queue has no row for it), the
-// runtime's words drawn as markup, the moment printed as the server wrote it, the rail not counting
+// moment printed as the server wrote it, the rail not counting
 // it, or no answer to press.
 await check("a dead fleet login is an Inbox item that says when and how, and offers its login", async () => {
   if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   const [text] = await rows();
-  if (!/^The fleet's claude login was refused at \d{4}-\d\d-\d\d \d\d:\d\d: OAuth <b>session<\/b> expired\.$/.test(text)) throw new Error(`row: ${text}`);
+  if (!/^The fleet's claude login expired \d{4}-\d\d-\d\d \d\d:\d\d\.$/.test(text)) throw new Error(`row: ${text}`);
   const tag = await page.locator("#inboxlist .qrow .tag").innerText();
   if (tag.toLowerCase() !== "sign in") throw new Error(`tag: ${tag}`);
   if ((await page.locator("#inboxcount").innerText()) !== "1") throw new Error(`count: ${await page.locator("#inboxcount").innerText()}`);

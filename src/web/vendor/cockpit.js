@@ -3507,9 +3507,6 @@ function safeHref(raw, base) {
 // The Inbox's items for the fleet's dead logins, one per runtime, ahead of the queue's rows: a
 // login is what every box's next start depends on. `stamp` formats the server's UTC moment in the
 // reader's zone (`localStamp`). Every word the server or the runtime wrote is escaped by the page.
-//
-// Two witnesses, two sentences, as on the old banner: the credential's own expiry date is knowable
-// with nothing running, while a refusal is something that happened at a moment, and says so.
 function loginItems(health, stamp = s => s) {
   const dead = health && Array.isArray(health.expired_logins) ? health.expired_logins : [];
   const seen = new Set();
@@ -3519,10 +3516,7 @@ function loginItems(health, stamp = s => s) {
     if (!runtime || seen.has(runtime)) continue;
     seen.add(runtime);
     const at = l.expired_at ? stamp(l.expired_at) : "";
-    const said = String(l.said || "").trim();
-    const text = l.witness === "refusal"
-      ? `The fleet's ${runtime} login was refused${at ? ` at ${at}` : ""}${said ? `: ${said.replace(/[.\s]+$/, "")}` : ""}.`
-      : `The fleet's ${runtime} login expired${at ? ` ${at}` : ""}.`;
+    const text = `The fleet's ${runtime} login expired${at ? ` ${at}` : ""}.`;
     out.push({
       key: `login/${runtime}`,
       source: "login",
@@ -3535,7 +3529,7 @@ function loginItems(health, stamp = s => s) {
       why: "",
       // What a dead login stops, drawn under "What it stops"; `why` is a box's own words, and
       // this is skein's.
-      stops: "Every box is handed the fleet's login when it starts, so until this one is renewed a box that starts or restarts has no working login, and skein's own model calls are refused.",
+      stops: "Every box is handed the fleet's login when it starts, so until this one is renewed a box that starts or restarts has no working login.",
       fix: `Log in below, in the terminal it opens. \`skein login\` in a shell does the same, and this goes once either works.`,
       blocked: "",
       id: "",
@@ -5470,8 +5464,8 @@ function costRunning(p, today) {
   return { state: "running", daysIn: Math.round((dayMs(today) - dayMs(p.from)) / DAY_MS) + 1, days };
 }
 
-// The cost of the days in `daily` from `from` to `to`, inclusive. Every day's `cost` already holds
-// skein's own calls, so this is the whole bill for the span, as `totals.cost` is for a period.
+// The cost of the days in `daily` from `from` to `to`, inclusive: the whole bill for the span, as
+// `totals.cost` is for a period.
 const spanCost = (daily, from, to) => (Array.isArray(daily) ? daily : [])
   .filter(d => d && d.day >= from && d.day <= to).reduce((s, d) => s + (Number(d.cost) || 0), 0);
 
@@ -5571,8 +5565,8 @@ function costBoxes(cur, all, sel, today) {
   return { rows, idle };
 }
 
-/** The period's cost by repo, from its cells: a box's work is its repo's, skein's own calls are no
- *  repo's and are left out (they have their own section), and a box no repo claims is "no repo". */
+/** The period's cost by repo, from its cells: a box's work is its repo's, and a box no repo claims
+ *  is "no repo". */
 function costRepos(cur) {
   const by = new Map();
   for (const c of cur && Array.isArray(cur.cells) ? cur.cells : []) {

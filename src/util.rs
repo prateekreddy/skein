@@ -473,9 +473,9 @@ fn run_bounded(
         // no longer shares the terminal's foreground group, so the terminal's Ctrl-C reaches skein
         // and not the command — where before it reached both. That was written down here as a
         // trade accepted, on the grounds that a Ctrl-C leaves "a healthy short-lived command in
-        // front of the person who typed it". It does not describe the call this path exists for:
-        // `src/ai/call.rs:261` reaches `output_with_timeout_fed` for a model that runs for tens of
-        // seconds. So the group is registered below and a `SIGINT` handler forwards to it, and a
+        // front of the person who typed it". It did not describe the call this path was written
+        // for, a model call that ran for tens of seconds (gone since SKEIN-1802), and it does not
+        // describe a long sandbox script either. So the group is registered below and a `SIGINT` handler forwards to it, and a
         // Ctrl-C now ends this group as surely as a deadline does — see [`forward_interrupts`],
         // which also says what is still left running by a `SIGKILL` at skein.
         .process_group(0)
@@ -599,7 +599,7 @@ pub fn end_group(child: &mut std::process::Child) {
 // the terminal's foreground group, so the terminal stops delivering Ctrl-C to it: one leak closed
 // on the deadline path and another opened on the path where a person is watching. What follows
 // closes the second one rather than writing it down as a trade — the call it is worst for is the
-// one that matters most, `src/ai/call.rs`'s model call, which runs for tens of seconds.
+// longest, a script that runs for tens of seconds while a person watches.
 //
 // **Why `main` installs this and not this module.** A signal disposition is a property of a
 // PROCESS, and this file is linked into three kinds of them: `skein`, `skein-server`, and every
