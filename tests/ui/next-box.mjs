@@ -32,6 +32,9 @@
 //   the sentence without `destroyNotice`, so a clean delete says "but undefined" ("a delete the
 //   server accepts closes the box"); `closeNotice` not removing (the first again, at "Close left
 //   the notice"); the strip put inside `#place-box` (the same, at "inside the box's view").
+// - SKEIN-864, each alone, the page rebuilt: the Mount cover row not pushed ("the settings say what
+//   the mount cover is", at "covered: no mount cover row"); the cover read from `repo` instead of
+//   `exposure` (the same, at "uncovered: Mount cover: on").
 //
 //   node tests/ui/next-box.mjs
 import { chromium } from "playwright";
