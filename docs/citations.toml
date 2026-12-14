@@ -184,6 +184,11 @@ commit = "bedc3fe4db3479ea290f7438994a11d59cf0ae0a"
 subject = "refactor(repos): a URL repo has a mirror and no checkout, and the field says so"
 date = "2026-08-21T05:09:29Z"
 
+[citations."c8549b20"]
+commit = "c8549b20e8709ad8f01bfc9b7324aabc9aa62505"
+subject = "fix(terminal): a pane whose box's session could not be restored tries again by itself, then offers Try again (SKEIN-1821)"
+date = "2026-12-14T08:01:10Z"
+
 [citations."cbdf21c"]
 commit = "cbdf21c0a1ae344b72fc6705fecde12a63966050"
 subject = "feat(volume): skein migrate moves an installation, and a volume says what it is"

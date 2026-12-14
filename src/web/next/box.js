@@ -198,7 +198,7 @@ function createTerm(name, kind) {
     ? new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?shell=1`)
     : new WebSocket(`${proto}://${location.host}/api/boxes/${encodeURIComponent(name)}/terminal?agent=${encodeURIComponent(runtime)}`);
   ws.binaryType = "arraybuffer";
-  const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false,
+  const s = { name, kind, term, fit, ws, host, disco, dead: false, ended: false, live: false,
     after: "", next: null, retryAt: 0 };
   (kind === "shell" ? shells : terms).set(name, s);
   ws.onopen = () => {
@@ -208,8 +208,8 @@ function createTerm(name, kind) {
   };
   ws.onmessage = e => {
     // PTY bytes arrive binary and a refusal's sentence as text, so the first binary frame is the
-    // terminal live again: the end of any run of tries.
-    if (typeof e.data !== "string") termTries.delete(termKey(name, kind));
+    // terminal live again: the end of any run of tries, counted when it closes (below).
+    if (typeof e.data !== "string") s.live = true;
     term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   };
   // A close skein wrote (4001) is not covered: what the terminal last said is the explanation. Any
@@ -223,6 +223,10 @@ function createTerm(name, kind) {
     host.classList.add("dead");
     host.classList.toggle("ended", s.ended);
     const key = termKey(name, kind);
+    // Except an attach to a session that could not be restored (SKEIN-1821): it prints its own
+    // failure as PTY bytes before it exits, and counting that as live would restart the backoff on
+    // every try, so it would try every 3s for ever and never offer the button.
+    if (s.live && s.after !== "not-restored") termTries.delete(key);
     const tries = termTries.get(key) || 0;
     s.next = termNext(s.after, tries);
     if (s.next.retryIn) {
