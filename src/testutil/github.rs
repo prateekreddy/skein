@@ -2,6 +2,21 @@
 //! `$SKEIN_GITHUB_API` is pinned to (`crate::github::api_base`), so no test asks the real one.
 //!
 //! Written for `gitgate::credentials`' tests and moved here when `crate::ci` needed the same thing.
+//!
+//! **One file, compiled twice** — as `testutil::github` inside the library's tests, and
+//! `#[path]`-included by `tests/common/mod.rs` for the integration binaries. The crate boundary
+//! means neither can call the other's: `testutil` is `#[cfg(test)]` inside the library, so no
+//! integration binary reaches it, and the only other way to one copy would be test scaffolding made
+//! `pub` in the shipped library. It does not force two *definitions*, though, which is the bargain
+//! `box_script.rs` beside this file already makes, and why this is plain `std` with nothing from the
+//! library in it. (SKEIN-566 asked for a `fake_github` on each side of the boundary; this is that
+//! pair as one source, so the two cannot drift on what an unknown path gets.)
+//!
+//! **Strict by design, and a test relies on each part.** A path it was not told about is a 404,
+//! matched on the path with the query left off; it does not look at the method, the headers or the
+//! body. A stub that needs any of those (an `Authorization` check, a request body, a method, a
+//! catch-all answer, a connection that dies) stays hand-rolled beside its test rather than making
+//! this one permissive for everyone.
 
 /// One answer of [`FakeGithub`]: a path (query left off), its status, its body, and any headers.
 pub(crate) type GithubRoute = (String, u16, String, String);

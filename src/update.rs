@@ -1565,22 +1565,28 @@ mod tests {
     #[test]
     fn the_slug_and_ref_this_asks_about_reach_github_as_encoded_segments() {
         let _g = crate::testutil::env_lock();
-        let (base, heard) = recording_github();
+        // The shared fake writes down every request target, query included, as it came off the
+        // socket: the question is what skein PUT ON THE WIRE.
+        let github = crate::testutil::FakeGithub::start(vec![(
+            "/repos/acme/skein%3Fx%3D1/commits/release%232".into(),
+            200,
+            format!(r#"{{"sha":"{TOKEN_GITHUB_SHA}"}}"#),
+            String::new(),
+        )]);
         let mut env = crate::testutil::env_pins();
-        env.set("SKEIN_GITHUB_API", &base);
+        env.set("SKEIN_GITHUB_API", &github.url);
         env.set("SKEIN_SOURCE_URL", "https://github.com/acme/skein?x=1.git");
         env.set("SKEIN_SOURCE_REF", "release#2");
 
         let _ = ask_github(&crate::secret::Secret::new("skein-test-github-token"));
 
-        let said = heard.lock().unwrap().clone();
-        let line = said
+        let line = github
+            .asked()
             .first()
             .unwrap_or_else(|| panic!("nothing was asked of GitHub"))
             .clone();
         assert_eq!(
-            line.split(' ').nth(1).unwrap_or_default(),
-            "/repos/acme/skein%3Fx%3D1/commits/release%232",
+            line, "/repos/acme/skein%3Fx%3D1/commits/release%232",
             "the source URL and ref did not reach GitHub as encoded segments: {line}"
         );
     }
@@ -1847,38 +1853,6 @@ mod tests {
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-                        answer.len()
-                    )
-                    .as_bytes(),
-                );
-            }
-        });
-        (base, heard)
-    }
-
-    /// A GitHub that records the request line and answers one canned commit.
-    ///
-    /// A listener rather than a mock: the question is what skein PUT ON THE WIRE, and only something
-    /// that reads the socket can answer it.
-    fn recording_github() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        use std::io::{Read, Write};
-        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let seen = heard.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mut stream = stream;
-                let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let said = String::from_utf8_lossy(&buf[..n]).to_string();
-                seen.lock()
-                    .unwrap()
-                    .push(said.lines().next().unwrap_or_default().to_string());
-                let answer = r#"{"sha":"0123456789abcdef0123456789abcdef01234567"}"#;
-                let _ = stream.write_all(
-                    format!(
-                        "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                         answer.len()
                     )
                     .as_bytes(),
