@@ -774,7 +774,8 @@ mod tests {
     fn after_login_says_what_the_share_did() {
         let _g = crate::testutil::env_lock();
         let home = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_HOME", &home);
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
         // A fleet root of its own. The seam below means the share script never runs at all, so
         // this is the second lock on the same door rather than the one that matters — and it is
         // here because of what is behind the door: `share_login_script` globs `<fleet root>/*/`
@@ -782,7 +783,7 @@ mod tests {
         // default `/boxes` that is the owner's live fleet, which is what happened for as long as
         // this test rested on a neighbour (SKEIN-646).
         let fleet = crate::testutil::tempdir();
-        std::env::set_var("SKEIN_FLEET_ROOT", &fleet);
+        env.set("SKEIN_FLEET_ROOT", &fleet);
         // A sandbox that cannot exist.
         //
         // This used to be the whole reason the share failed, and it stopped being one: skein runs
@@ -826,8 +827,6 @@ mod tests {
             said[0]
         );
 
-        std::env::remove_var("SKEIN_FLEET_ROOT");
-        std::env::remove_var("SKEIN_HOME");
     }
 
     /// Every arm of the share sentence, without a sandbox to share into. The wording is the

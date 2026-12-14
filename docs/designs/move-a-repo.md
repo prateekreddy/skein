@@ -41,7 +41,7 @@ not a backup: there is no designing for a lost machine (DECISIONS.md, "Already s
   faster." Then the line "Never sent: tokens and logins. On mac-studio the repo uses the identity
   you choose there."
 - **What is not moved**, said before you press: Docker containers and volumes of the repo's boxes,
-  named, as `migrate send` names them today (`src/volume/send.rs:638`).
+  named, as `migrate send` names them today (`src/volume/send.rs:637`).
 - **A warning when work is in flight**: "2 agents are mid-turn and 1 heavy job is running. They are
   stopped at step 1. Wait for them, or move now and lose the turn in progress."
 - **What happens**, five steps on the right, each ticked as it is done: stop the boxes here; copy to
@@ -105,9 +105,9 @@ repo's boxes and keeps everything.
 
 ### 3. Pack the repo
 
-`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:891`). Its
-units already fall along repo lines: one per repo directory (`src/volume/send.rs:252`), one per
-box (`src/volume/send.rs:270`), and the transcripts of each box (`src/volume/send.rs:217`). A repo's
+`skein migrate send` packs the whole skein and has no repo filter (`src/volume/send.rs:890`). Its
+units already fall along repo lines: one per repo directory (`src/volume/send.rs:251`), one per
+box (`src/volume/send.rs:269`), and the transcripts of each box (`src/volume/send.rs:216`). A repo's
 send takes:
 
 - `repos/<id>`, the mirror, the store, the shared folder, and a machine-only repo's master copy,
@@ -125,7 +125,7 @@ state. That gap is its own item, SKEIN-1716.
 
 What never travels is the list a bundle already keeps out (`src/volume/plan.rs:122`): tokens,
 logins, `.credentials*`, SSH keys, the cockpit token. A git config with a password in a remote URL
-refuses the whole send, as today (`src/volume/send.rs:782`). Placement records are not carried
+refuses the whole send, as today (`src/volume/send.rs:781`). Placement records are not carried
 **[U]**: they describe this sandbox, and a box placed afresh on its first start there needs none.
 The packing item checks that.
 

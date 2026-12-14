@@ -11,7 +11,7 @@ dead one); it never decides one.
 **Decided by.** Settled by the incident below; the rule was already written in the code, twice.
 
 **Why.** A dead token still seeds boxes, because a later heal can replace it, and nothing can replace
-a void (`src/fleet/login.rs:216-220`). The move function was changed for a day to decide with the
+a void (`src/fleet/login.rs:214-218`). The move function was changed for a day to decide with the
 reporting judgement. With the fleet's credential expired, both copies read as expired, the match
 fell through to neither side, and the last leg of the login chain moved nothing — in exactly the
 state where somebody is trying to log back in. It was reported from use within a day.
@@ -20,9 +20,10 @@ The tests missed it for a reason worth more than the fix: every one asserted an 
 inputs, and none asserted the invariant. A change that swapped the question was invisible to them.
 **When a doc comment states an invariant, the test asserts the invariant, not the cases.**
 
-A related rule from the same round: a refusal remembered against a credential is judged by the
+A related rule from the same round judged a refusal remembered against a credential by the
 credential's token, not by the file's modification time or bytes, because an OAuth client that is
-failing to refresh rewrites its own file on every attempt.
+failing to refresh rewrites its own file on every attempt. It went with skein's own model calls,
+which were the only thing that remembered a refusal (SKEIN-1802).
 
 **Rules out.**
 
@@ -31,9 +32,9 @@ failing to refresh rewrites its own file on every attempt.
 
 **Enforced at.**
 
-- `src/fleet/login.rs:197` — `carries_login`, presence only, and never expiry.
-- `src/fleet/login.rs:277-278` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
+- `src/fleet/login.rs:195` — `carries_login`, presence only, and never expiry.
+- `src/fleet/login.rs:275-276` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
   it.
-- `src/fleet/fleetlogin.rs:438` — the move, and the incident, where it is decided.
-- `src/fleet/fleetlogin.rs:880` — `an_expired_credential_propagates_exactly_as_far_as_a_live_one`,
+- `src/fleet/fleetlogin.rs:254` — the move, and the incident, where it is decided.
+- `src/fleet/fleetlogin.rs:569` — `an_expired_credential_propagates_exactly_as_far_as_a_live_one`,
   which runs the same moves live and expired, so identical expectations are the assertion.
