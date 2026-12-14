@@ -320,7 +320,7 @@ static LAST_PRESSURE: std::sync::Mutex<Option<(std::time::Instant, serde_json::V
 /// stopped being a state. A cgroup that is not there contributes nothing rather than failing the
 /// reading, which is the same tolerance the agent had.
 pub fn pressure() -> Pressure {
-    let now = crate::dockerd::reading();
+    let now = crate::dockerd::reading(&crate::util::cgroup_root());
     let mut held = LAST_PRESSURE.lock().unwrap_or_else(|e| e.into_inner());
     let out = rate_between(
         held.as_ref()

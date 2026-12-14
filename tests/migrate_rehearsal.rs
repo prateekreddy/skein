@@ -632,7 +632,7 @@ mod linux {
                 // And skein's cgroup paths where nothing is (SKEIN-1840).
                 (
                     "SKEIN_TEST_CGROUP_ROOT".to_string(),
-                    common::NO_CGROUP.to_string(),
+                    crate::common::NO_CGROUP.to_string(),
                 ),
                 (
                     "HOME".to_string(),

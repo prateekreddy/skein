@@ -483,10 +483,14 @@ pub fn counters(cgroup: &str, vmstat: &str) -> serde_json::Value {
 ///
 /// The same two halves the deleted agent's `/machine` answered with, under the same two keys, so
 /// `fleet::rate_between` reads it unchanged.
-pub fn reading() -> serde_json::Value {
+///
+/// `cgroups` is the cgroup mount, handed in by the caller from `util::cgroup_root`, whose guard a
+/// test must pin (SKEIN-1840) — handed in rather than asked for, so this module keeps its empty
+/// depends-on row.
+pub fn reading(cgroups: &str) -> serde_json::Value {
     json!({
         "docker": snapshot(),
-        "pressure": counters(&crate::util::cgroup_root(), "/proc/vmstat"),
+        "pressure": counters(cgroups, "/proc/vmstat"),
     })
 }
 
