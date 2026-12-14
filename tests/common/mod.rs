@@ -266,6 +266,9 @@ pub const TMUX: Tool = Tool {
 /// there is a `/proc` — that were once excused guard by guard in `tools/noskip-check.py` instead
 /// (SKEIN-898); see the end of this file.
 ///
+/// A binary of the workspace's other packages is keyed by its file stem like any `tests/*.rs` —
+/// `compiled_out` is `warden/tests/compiled_out.rs`.
+///
 /// [`LIB`] is in here and is not a `tests/*.rs`. It is the largest test surface in the tree and it
 /// was in no list at all until SKEIN-790 — see that constant for why that mattered.
 pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
@@ -349,6 +352,9 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("usage", &[TRANSCRIPTS]),
     ("warden_roundtrip", &[CARGO]),
     ("warden_failures", &[CARGO]),
+    // `warden/tests/compiled_out.rs`, in the workspace's other package: it builds a second warden
+    // without `destroy` (SKEIN-1148 made its skips count; `integration_sources` reads that dir too).
+    ("compiled_out", &[CARGO]),
 ];
 
 /// **A disk with room, for a skein this suite spawns** — `(name, value)` for `Command::env`, read
