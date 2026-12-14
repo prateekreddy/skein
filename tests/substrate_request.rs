@@ -12,7 +12,7 @@
 
 mod common;
 
-use common::{have, skip, Scratch};
+use common::{have, mode_bits_bind, skip, Scratch};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -125,15 +125,6 @@ impl Fleet {
     }
 }
 
-/// Mode bits are how the box's mount namespace is stood in for here, and root ignores them.
-fn running_as_root() -> bool {
-    Command::new("id")
-        .arg("-u")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
-        .unwrap_or(false)
-}
-
 #[test]
 fn the_install_an_agent_typed_becomes_a_request() {
     if !have("jq") {
@@ -206,8 +197,9 @@ fn a_request_is_filed_in_its_own_boxs_drop_box() {
 /// does not half-succeed, and no request appears in the cockpit under the name it wanted.
 #[test]
 fn a_box_cannot_file_a_request_in_another_boxs_name() {
-    if !have("jq") || running_as_root() {
-        return skip("needs jq and a uid that mode bits apply to");
+    // Mode bits are how the box's mount namespace is stood in for here, and root ignores them.
+    if !have("jq") || !mode_bits_bind() {
+        return skip("needs jq and a user that mode bits bind");
     }
     use std::os::unix::fs::PermissionsExt;
     let f = Fleet::new("impersonate");

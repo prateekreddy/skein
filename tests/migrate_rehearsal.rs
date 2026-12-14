@@ -20,7 +20,7 @@ fn the_move_rehearsal_does_not_run_here_because_it_kills_through_linux_ptrace() 
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::common::{have, roomy_disk, skip, Scratch};
+    use super::common::{bwrap_works, have, roomy_disk, skip, Scratch};
     use skein::fence::{read_owner, Owner, FENCED_EXIT, RESTORED_FLEET};
     use std::collections::BTreeMap;
     use std::ffi::CString;
@@ -455,17 +455,12 @@ mod linux {
         fleet: Print,
     }
 
+    /// The question every isolation guard in the suite asks — `common::bwrap_works`, a namespace
+    /// actually made — rather than whether `bwrap` is on PATH, which `ubuntu-24.04` answers yes to
+    /// and then refuses the namespace (SKEIN-549).
     fn usable() -> bool {
-        if !have("bwrap") || !have("git") {
-            skip("the plan's git probe needs bwrap and git");
-            return false;
-        }
-        let works = Command::new("bwrap")
-            .args(["--dev-bind", "/", "/", "--", "/bin/true"])
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !works {
-            skip("bwrap cannot make a namespace here");
+        if !bwrap_works() || !have("git") {
+            skip("the plan's git probe needs git and a bwrap that can make a namespace");
             return false;
         }
         true

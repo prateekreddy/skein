@@ -14,7 +14,7 @@
 
 mod common;
 
-use common::{skip, Scratch};
+use common::{cgroups_delegable, skip, Scratch};
 use std::fs;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -933,14 +933,17 @@ fn eventually<T>(bound: Duration, what: &str, mut ok: impl FnMut() -> Option<T>)
 #[cfg(target_os = "linux")]
 #[test]
 fn a_granted_job_has_its_own_cgroup_is_killed_with_its_box_and_is_measured_at_the_end() {
-    let cgroups = match OwnCgroups::make() {
-        Ok(c) => c,
-        Err(why) => {
-            return skip(&format!(
-                "{why}, so a job's own cgroup was NOT checked on real cgroups"
-            ))
-        }
-    };
+    // Asked of the machine first, so that where it CAN make a cgroup of its own a `make` that
+    // fails is this test failing, not a reason to excuse it (SKEIN-898).
+    if !cgroups_delegable() {
+        return skip(
+            "this run cannot make a cgroup of its own at the top of /sys/fs/cgroup with `sudo -n` \
+             (a box cannot), so a job's own cgroup was NOT checked on real cgroups",
+        );
+    }
+    let cgroups = OwnCgroups::make().unwrap_or_else(|why| {
+        panic!("this machine can make a cgroup of its own and the fixture could not: {why}")
+    });
     let fleet = Fleet::new("skein-job-own-cgroup", "demo", cgroups.root.clone(), 1);
     let said = fleet.dir.path().join("job-said");
     let probe = format!(

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{have, roomy_disk, skip, Scratch};
+use common::{bwrap_works, have, mode_bits_bind, roomy_disk, skip, Scratch};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::fs;
@@ -144,19 +144,15 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// The question every isolation guard in the suite asks — `common::bwrap_works`, a namespace
+/// actually made — rather than whether `bwrap` is on PATH, which `ubuntu-24.04` answers yes to
+/// and then refuses the namespace (SKEIN-549).
 fn usable() -> bool {
-    if !have("bwrap") || !have("git") {
-        skip("the plan's git probe needs bwrap and git");
+    if !bwrap_works() || !have("git") {
+        skip("the plan's git probe needs git and a bwrap that can make a namespace");
         return false;
     }
-    let works = Command::new("bwrap")
-        .args(["--dev-bind", "/", "/", "--", "/bin/true"])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !works {
-        skip("bwrap cannot make a namespace here");
-    }
-    works
+    true
 }
 
 /// Path to (type, mode, length, mtime, content hash) for everything under `dir`.
@@ -333,17 +329,16 @@ fn a_credential_directory_is_never_entered() {
     if !usable() {
         return;
     }
+    if !mode_bits_bind() {
+        skip("mode bits do not bind this user (root ignores them), which makes this unprovable");
+        return;
+    }
     let fx = fixture("creds");
     let pats = fx.root.join("no-tree-dir/github-pats");
     fs::create_dir_all(&pats).unwrap();
     fs::set_permissions(&pats, fs::Permissions::from_mode(0o000)).unwrap();
-    let readable_anyway = fs::read_dir(&pats).is_ok();
     let out = plan(&fx);
     fs::set_permissions(&pats, fs::Permissions::from_mode(0o700)).unwrap();
-    if readable_anyway {
-        skip("running as root, which ignores the mode that makes this provable");
-        return;
-    }
     let said = stdout(&out);
     let line = said.lines().find(|l| l.contains("no-tree-dir:")).unwrap();
     assert!(!line.contains("unknown"), "{line}");
@@ -359,17 +354,16 @@ fn a_size_that_cannot_be_read_is_unknown_and_never_zero() {
     if !usable() {
         return;
     }
+    if !mode_bits_bind() {
+        skip("mode bits do not bind this user (root ignores them), which makes this unprovable");
+        return;
+    }
     let fx = fixture("unknown");
     let locked = fx.root.join("no-tree-dir/locked");
     fs::create_dir_all(&locked).unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-    let readable_anyway = fs::read_dir(&locked).is_ok();
     let out = plan(&fx);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
-    if readable_anyway {
-        skip("running as root, which ignores the mode that makes this provable");
-        return;
-    }
     let said = stdout(&out);
     let line = said.lines().find(|l| l.contains("no-tree-dir:")).unwrap();
     assert!(line.contains("unknown (at least"), "{line}");

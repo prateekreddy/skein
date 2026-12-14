@@ -36,17 +36,14 @@ under `src/` is the `--lib` binary (`common::LIB`), a site in `tests/<name>.rs` 
 `tests/<name>/` beside a `main.rs` — is the `<name>` binary, and anything else is attributed to nothing and therefore blocks nothing — said out loud
 rather than assumed.
 
-THE ONE THING THAT IS DECLARED HERE, AND WHY IT HAS TO BE. `REQUIREMENTS` says what TOOLS a binary
-needs, and a handful of guards in this tree ask the machine something a tool name cannot express:
-whether `/sys/fs/cgroup` will give this run a subtree of its own, whether this run is root, whether the login shell keeps PATH,
-whether there is a `/proc`. Those are legitimate refusals on a machine that has every declared tool,
-so with no declaration they would be permanent reds — and a permanent red is the failure mode at the
-top of this file, reintroduced by the thing meant to fix it. `ENVIRONMENTAL` below is that
-declaration: one entry per guard, each with its reason, each **checked against the code** — the test
-has to still exist and still skip, or this refuses to run. An entry cannot quietly describe a tree
-that has moved on, which is the property a bare allow-list lacks. It is a statement about guards in
-THIS repository, not about somebody else's runner image, and it is the list that should not exist:
-see the note under `ENVIRONMENTAL` for what would delete it.
+NOTHING IS DECLARED HERE. Some guards ask the machine something no tool name can express: whether
+`/sys/fs/cgroup` will give this run a subtree of its own, whether mode bits bind this user, whether
+there is a `/proc`, whether a corpus of real transcripts is named. Those used to be excused here, in
+a table called `ENVIRONMENTAL`, one row per test — one file away from the guard, and excusing the
+whole test body on every machine, so a machine that HAD the capability and skipped anyway was
+excused too. Each is now a CAPABILITY in `common::REQUIREMENTS`, a `Tool` carrying the probe that
+answers it (SKEIN-898), and is asked of this machine like any other requirement: where it is absent
+the binary is reported, and where it is present a skip in that binary is a failure.
 
 REFUSES TO RUN RATHER THAN PASS QUIETLY, in every derivation it makes:
 
@@ -59,7 +56,6 @@ REFUSES TO RUN RATHER THAN PASS QUIETLY, in every derivation it makes:
     Nothing about `bwrap` or `chromium` is written down here. A `Tool` this cannot read, a probe
     naming a function that is not in that file, or a body it cannot parse, all mean this would be
     answering a different question than the guards do — exit 2.
-  * the environmental declaration is checked against the source, as above — exit 2.
   * and the RUN has to have happened. `^test result:` is the positive evidence, one line per test
     binary, and with none of them this reports **Unknown** and fails rather than reading an
     all-clear into a silence (SKEIN-826). A `tools/gates.sh` exit code documented there as
@@ -118,69 +114,6 @@ USAGE = (
     "usage: python3 tools/noskip-check.py [--scope] [<worktree>]\n"
     "       --scope prints the derivation and runs nothing"
 )
-
-# ---------------------------------------------------------------------------------------------
-# The one declaration in this file
-# ---------------------------------------------------------------------------------------------
-
-# Guards that may refuse on a machine holding every tool their binary declares, with the reason
-# `REQUIREMENTS` cannot express it. (file, test function, why.)
-#
-# **What would delete this table.** `REQUIREMENTS` holds `common::Tool`s, each either a name probed
-# with `command -v` or a CAPABILITY carrying the probe that answers it, which `bwrap` and `chromium`
-# both are. Every entry here is another capability of that shape that has no name yet. Give them one
-# — `cgroups`, `not-root`, `proc` — write the `pub fn … -> bool` beside
-# `bwrap_works` and `chromium_ready`, declare a `Tool` that names it in its `probe:`, and each row
-# here becomes an ordinary requirement that scopes the binary instead of excusing a guard inside it.
-# **Nothing here or in `capabilities()` needs teaching the new name**: the probe and the command it
-# runs are read out of that file. That is strictly better than this table, because it would also
-# make the refusal FAIL on a machine that does have the capability.
-ENVIRONMENTAL = [
-    (
-        "src/fleet/resize.rs",
-        "a_places_directory_that_cannot_be_listed_fails_the_census",
-        "makes a directory unreadable and asks the census to fail on it — root ignores the mode "
-        "bits, so the fixture is not unreadable and the test would prove nothing",
-    ),
-    (
-        "tests/git_write_request.rs",
-        "a_box_cannot_ask_for_write_access_in_another_boxs_name",
-        "the same mode-bit fixture: `running_as_root()` is a uid question, not a tool question",
-    ),
-    (
-        "tests/substrate_request.rs",
-        "a_box_cannot_file_a_request_in_another_boxs_name",
-        "the same mode-bit fixture, for the request path",
-    ),
-    (
-        "tests/isolation_bwrap/homes.rs",
-        "the_npm_prefix_a_box_runs_the_agent_from_is_read_only_inside_it",
-        "asks whether a real write lands under /usr/local/share/npm-global (write_lands_under, "
-        "SKEIN-1021) rather than reading its mode bits, so it correctly skips on a host that mounts "
-        "that path read-only — a fact about how this machine mounted it, not about this tree",
-    ),
-    (
-        "tests/skein_job.rs",
-        "a_granted_job_has_its_own_cgroup_is_killed_with_its_box_and_is_measured_at_the_end",
-        "makes a cgroup subtree of its own at the top of /sys/fs/cgroup with `sudo -n`, which "
-        "works on a host with passwordless sudo and a cgroup v2 root that hands on cpu and memory, "
-        "and never inside a box, whose user namespace sudo cannot leave",
-    ),
-    (
-        "tests/usage.rs",
-        "the_reader_reproduces_an_independent_tally_of_the_same_transcripts",
-        "compares the reader against an oracle taken from a corpus of REAL transcripts, named by "
-        "$SKEIN_USAGE_TRANSCRIPT_ROOT — somebody's own box, which is not a tool and cannot be "
-        "installed on a runner",
-    ),
-    (
-        "tests/server/fleet.rs",
-        "an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline",
-        "reads /proc/<pid>/cmdline, which is Linux's — the guard asks whether there is a /proc at "
-        "all, and the suite is meant to stay runnable where there is not",
-    ),
-]
-
 
 class Refusal(Exception):
     """This gate cannot answer the question it exists to answer. Exit 2, never 0."""
@@ -445,9 +378,10 @@ def capabilities(root, consts):
     """`{tool: (argv, cwd)}` — the capabilities, and the command each one's probe runs.
 
     `REQUIREMENTS` is a list of `common::Tool`s and most of them are tools on PATH, asked with
-    `have()`, which is `command -v`. Two are not: `bwrap` installs cleanly on `ubuntu-24.04` and is
-    then refused the user namespace it needs, and Playwright's `chromium` lives in a cache and is
-    never on PATH at all. Probing either with `command -v` answers a different question from the one
+    `have()`, which is `command -v`. Some are not. `bwrap` installs cleanly on `ubuntu-24.04` and is
+    then refused the user namespace it needs, Playwright's `chromium` lives in a cache and is never
+    on PATH at all, and since SKEIN-898 some are not tools of any kind — whether mode bits bind this
+    user, whether there is a `/proc` — and were excused guard by guard in a table here until then. Probing either with `command -v` answers a different question from the one
     the suite's own guard asks — which left two tests dead on CI for 27 days (SKEIN-549) and then
     left the whole browser tier report-only on the runner that installs the browser on purpose
     (SKEIN-899).
@@ -523,67 +457,6 @@ def probe(tool, caps):
         )
     except OSError:
         return False
-
-
-# ---------------------------------------------------------------------------------------------
-# The environmental declaration, held against the code
-# ---------------------------------------------------------------------------------------------
-
-
-def fn_span(text, name):
-    """`(first_line, last_line)` of `fn <name>`, 1-based and inclusive, or None.
-
-    Found by INDENT, the way `tests/platform_gates.rs::lib_tests` finds one and for the same
-    reason: `src/fleet.rs` embeds whole shell scripts in string literals, and a brace counter that
-    does not tokenise Rust ran one span over 11,000 lines there.
-    """
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        m = re.match(r"(\s*)(?:pub(?:\(\w+\))?\s+)?(?:async\s+)?fn\s+" + re.escape(name) + r"\s*\(", line)
-        if not m:
-            continue
-        close = m.group(1) + "}"
-        for j in range(i + 1, len(lines)):
-            if lines[j] == close:
-                return i + 1, j + 1
-        return i + 1, len(lines)
-    return None
-
-
-def calls_skip(body):
-    """Is `skip` *called* here — as opposed to `.skip(2)` or `.skip_while(…)`?
-
-    The same two spellings and the same test as `tests/platform_gates.rs::calls_skip`.
-    """
-    for line in body.splitlines():
-        for at in (m.start() for m in re.finditer(re.escape("skip("), line)):
-            if at == 0 or not (line[at - 1] in "._" or line[at - 1].isalnum()):
-                return True
-    return False
-
-
-def environmental_spans(root):
-    """`{(file, first, last): why}` — and each entry proved against the source first."""
-    spans = {}
-    for path, name, why in ENVIRONMENTAL:
-        if not why.strip():
-            raise Refusal(f"{path}:{name} is declared environmental with no reason")
-        text = read(root, path)
-        span = fn_span(text, name)
-        if span is None:
-            raise Refusal(
-                f"this file declares `{name}` in {path} as a guard that may refuse anywhere, and "
-                "there is no such test there any more. A declaration that describes a tree which "
-                "has moved on is the thing it exists to prevent: delete the entry or fix the name."
-            )
-        body = "\n".join(text.splitlines()[span[0] : span[1]])
-        if not calls_skip(body):
-            raise Refusal(
-                f"`{name}` in {path} is declared here as a guard that may refuse, and it no longer "
-                "skips at all — delete the entry rather than leaving it excusing nothing."
-            )
-        spans[(path, span[0], span[1])] = why
-    return spans
 
 
 # ---------------------------------------------------------------------------------------------
@@ -842,7 +715,6 @@ def main(argv):
     tools = sorted({t for ts in declared.values() for t in ts})
     caps = capabilities(root, consts)
     present = {t: probe(t, caps) for t in tools}
-    spans = environmental_spans(root)
 
     # Derived BEFORE the suite runs: a set this cannot read is worth knowing about in a second
     # rather than after a full no-skip run (SKEIN-945).
@@ -888,10 +760,6 @@ def main(argv):
             f"`tools/gates.sh` exit codes that are refusals rather than verdicts, read from its "
             f"own header ({len(refused)}): {', '.join(str(c) for c in sorted(refused))}"
         )
-        print()
-        print(f"guards declared environmental ({len(spans)}):")
-        for (path, first, last), why in sorted(spans.items()):
-            print(f"  {path}:{first}-{last}  {why}")
         return 0
 
     given = os.environ.get(FROM_ENV)
@@ -951,17 +819,11 @@ def main(argv):
         return 0 if status in refused else 1
 
     refusals = sorted({(f, int(n), why) for f, n, why in REFUSED.findall(log)})
-    findings, expected, reported = [], [], []
+    findings, reported = [], []
     skipped_tiers = {}
     for path, line, why in refusals:
         binary = attribute(root, path, lib)
-        excuse = next(
-            (w for (p, a, b), w in spans.items() if p == path and a <= line <= b),
-            None,
-        )
-        if excuse:
-            expected.append((path, line, why, excuse))
-        elif binary is None:
+        if binary is None:
             reported.append((path, line, why, "belongs to no single test binary"))
         elif missing.get(binary):
             reported.append(
@@ -994,11 +856,6 @@ def main(argv):
         out.append(f"**{len(reported)} skip(s) reported, not counted** — this machine cannot host them:")
         for path, line, why, because in reported:
             out.append(f"- `{path}:{line}` — {why} ({because})")
-    if expected:
-        out.append("")
-        out.append(f"**{len(expected)} declared environmental refusal(s):**")
-        for path, line, why, excuse in expected:
-            out.append(f"- `{path}:{line}` — {why} ({excuse})")
     if not refusals:
         out.append("")
         out.append(f"Nothing: every guard found what it needed, across {binaries} test {plural}.")

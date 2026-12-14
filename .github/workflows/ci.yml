@@ -340,6 +340,13 @@ jobs:
           test ! -e "$lower/written" \
             || { echo "a write inside the overlay reached its lower layer" >&2; exit 1; }
           echo "bubblewrap $BWRAP_VERSION overlays: the write inside landed in the upper layer only"
+      # **An npm prefix for the launcher to cover** (SKEIN-898). A box runs its agent from
+      # `/usr/local/share/npm-global`, owned by the user the box runs as, and the launcher binds it
+      # read-only; `isolation_bwrap` proves that cover by showing a write lands there without it.
+      # The runner image has no such directory, so the test used to skip here on every run and was
+      # excused by name. It is the `npm-prefix` capability now (`tests/common/mod.rs`), which scopes
+      # the whole binary — so the prefix is made, owned by this job's user as a box's is.
+      - run: &npm-prefix sudo install -d -o "$(id -un)" /usr/local/share/npm-global
       # Node BEFORE `cargo test`, because `cargo test` shells out to it: `cockpit::tests::
       # the_cockpit_bundle_is_not_stale` runs `node cockpit/build.mjs --check`, and the suites
       # listed in `tests/browser_suites.rs` run from there too. It passed only because the runner image preinstalls some
@@ -541,6 +548,7 @@ jobs:
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: bwrap --dev-bind / / -- /bin/true
       - run: *bwrap-overlays
+      - run: *npm-prefix
       - uses: actions/setup-node@v7
         with:
           node-version: "22"

@@ -303,7 +303,7 @@ fn anchor_start(pid: u32) -> u64 {
 /// the write" guard fires instead of the assertion passing about nothing.
 #[test]
 fn an_uploaded_body_is_on_the_crossings_stdin_and_not_in_its_cmdline() {
-    if !Path::new("/proc/self/cmdline").exists() {
+    if !common::proc_readable() {
         return skip(
             "no /proc, so what the kernel lists for a spawned process cannot be read here",
         );

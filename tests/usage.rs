@@ -113,13 +113,18 @@ fn oracle() -> Oracle {
 /// disappearing quietly into that exemption.
 #[test]
 fn the_reader_reproduces_an_independent_tally_of_the_same_transcripts() {
-    let Some(root) = std::env::var_os(ROOT_VAR).map(PathBuf::from) else {
+    if !common::transcripts_named() {
         common::skip(&format!(
             "{ROOT_VAR} is unset, so the transcripts the oracle was taken from are not here. \
              Set it to the directory holding <box>/claude-projects."
         ));
         return;
-    };
+    }
+    let root = std::env::var_os(ROOT_VAR)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            panic!("common::transcripts_named() found a corpus named, and {ROOT_VAR} is not it")
+        });
     let oracle = oracle();
     let mut compared = 0usize;
     let mut moved: Vec<String> = Vec::new();

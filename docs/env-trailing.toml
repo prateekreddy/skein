@@ -121,9 +121,6 @@ vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 [leaks."src/fleet/resize::a_placement_record_that_will_not_parse_fails_the_census_rather_than_shrinking_it"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 
-[leaks."src/fleet/resize::a_places_directory_that_cannot_be_listed_fails_the_census"]
-vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
-
 [leaks."src/fleet/resize::the_archive_is_not_written_through_a_link_left_at_its_path"]
 vars = ["SKEIN_FLEET_ROOT", "SKEIN_HOME"]
 

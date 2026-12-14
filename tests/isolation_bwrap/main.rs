@@ -25,7 +25,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{bwrap_works, skip, Scratch};
+use common::{bwrap_works, npm_prefix_writable, skip, Scratch};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
