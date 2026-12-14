@@ -973,13 +973,23 @@ pub fn could_not_listen(port: u16, wanted: &str, why: &str) -> String {
 /// point of the widening is that skein inside the fleet can reach this process, and a warden that
 /// started "successfully" on loopback alone would be unreachable from the only client it has —
 /// which is the failure this replaces, arriving quietly instead of at startup.
+///
+/// **One port on every address** (SKEIN-1854). Loopback is bound first and every bridge is bound
+/// to the port loopback *got*, not the port asked for: asked for 0, each address would otherwise
+/// draw its own ephemeral port, and the start line's pairing hint, which names the loopback port,
+/// would be wrong for a box that reaches the warden over a bridge.
 pub fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
-    let mut listeners = vec![TcpListener::bind(SocketAddr::from((
-        Ipv4Addr::LOCALHOST,
-        port,
-    )))?];
-    for bridge in bridge_addresses() {
-        listeners.push(TcpListener::bind(SocketAddr::from((bridge, port)))?);
+    bind_on(port, &bridge_addresses())
+}
+
+/// [`bind`] against a given list of further addresses, so a test on a host with no Docker bridge
+/// can still hand it a second address (`127.0.0.2`) and see the port carried across.
+fn bind_on(port: u16, also: &[Ipv4Addr]) -> std::io::Result<Vec<TcpListener>> {
+    let loopback = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    let port = loopback.local_addr()?.port();
+    let mut listeners = vec![loopback];
+    for address in also {
+        listeners.push(TcpListener::bind(SocketAddr::from((*address, port)))?);
     }
     Ok(listeners)
 }
@@ -1242,6 +1252,23 @@ Main:
             bridges_in(route, fib_trie),
             vec![Ipv4Addr::new(172, 17, 0, 1), Ipv4Addr::new(172, 18, 0, 1),],
         );
+    }
+
+    /// A warden asked for port 0 listens on ONE port on every address it binds (SKEIN-1854).
+    ///
+    /// `127.0.0.2` stands in for a bridge: every `127/8` address is loopback on Linux, so it binds
+    /// on a test box with no Docker bridge. **What would make this fail**: binding each further
+    /// address on the port asked for (0) rather than the port loopback got hands it a second
+    /// ephemeral port, and the set of ports below has two members.
+    #[test]
+    fn a_warden_asked_for_port_0_listens_on_one_port_across_every_address() {
+        let listeners = bind_on(0, &[Ipv4Addr::new(127, 0, 0, 2)]).unwrap();
+        let addrs: Vec<SocketAddr> = listeners.iter().map(|l| l.local_addr().unwrap()).collect();
+        assert_eq!(addrs.len(), 2, "{addrs:?}");
+        assert_eq!(addrs[1].ip(), Ipv4Addr::new(127, 0, 0, 2), "{addrs:?}");
+        assert_ne!(addrs[0].port(), 0, "{addrs:?}");
+        let ports: std::collections::BTreeSet<u16> = addrs.iter().map(|a| a.port()).collect();
+        assert_eq!(ports.len(), 1, "one port across every address: {addrs:?}");
     }
 
     /// A host with no Docker bridge listens on loopback exactly as before.
