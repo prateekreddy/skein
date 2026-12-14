@@ -273,6 +273,13 @@ fn a_fresh_mod_signal_decides_the_board_a_stale_one_is_not_reporting_and_an_abse
         (ended.state.as_str(), ended.status_from.as_str()),
         ("ended", "engine")
     );
+    // And it says what to do (SKEIN-752). The hook edge above carries no detail, so this is the
+    // step alone. Fails if `outcome_line` is not applied to an `ended` row: the headline is then
+    // the hooks' narrative, or nothing.
+    assert_eq!(
+        ended.headline.as_deref(),
+        Some("Its session has ended: open the box's terminal to start it again.")
+    );
 
     // Fresh, but not this box's, or not a shape this build reads: no signal at all.
     let mut other = signal("permission", 0);
@@ -819,7 +826,8 @@ fn an_agent_its_shell_says_exited_is_ended_whatever_the_screen_says() {
     hold(
         "an exit of 0",
         said(&row()),
-        "ended from launcher (claude exited.)",
+        "ended from launcher (claude exited, and its session with it. Open the box's terminal to \
+         start it again.)",
     );
 
     // The agent's session was closed under it (`tmux kill-session`), and the watcher its start
@@ -1171,6 +1179,9 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
         "a box at its usage limit must say when it resets"
     );
 
+    // The hooks' reason, then the step every other `error` row says (SKEIN-752).
+    const KEPT: &str = "API error: rate limit. Its turn stopped there, and it is waiting at its \
+                        prompt: tell it to carry on in the box's terminal.";
     let wrong: Vec<String> = [
         ("below 100%", at_limit("error", 90, resets.to_rfc3339())),
         (
@@ -1187,13 +1198,13 @@ fn a_box_stopped_at_its_usage_limit_says_when_it_resets_without_a_screen() {
     .filter_map(|(what, sig)| {
         write_mod(&status, sig);
         let r = row();
-        (r.state != "error" || r.headline.as_deref() != Some("API error: rate limit"))
+        (r.state != "error" || r.headline.as_deref() != Some(KEPT))
             .then(|| format!("{what}: {} / {:?}", r.state, r.headline))
     })
     .collect();
     assert!(
         wrong.is_empty(),
-        "an error that is not the quota must keep the hooks' reason: {}",
+        "an error that is not the quota must keep the hooks' reason, and say what to do: {}",
         wrong.join("; ")
     );
 

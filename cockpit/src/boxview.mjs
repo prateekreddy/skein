@@ -87,30 +87,51 @@ export function boxEngineState(box, now) {
   return null;
 }
 
+// What a box held by a dialog on its own screen is waiting for, by the row's `blocked_kind`
+// (`board::BoxView::blocked_kind`): "needs you" alone does not say that only its terminal can take
+// the answer, which is what the Inbox's "Open its terminal" says of the same row.
+export const BOX_BLOCKED = {
+  permission: "It is asking permission on its screen: answer it in its Agent tab.",
+  question: "It is asking a question on its screen: answer it in its Agent tab.",
+  trust: "It is asking whether to trust its folder: answer it in its Agent tab.",
+  auth: "It is at its sign-in screen: sign in from its Agent tab.",
+};
+
 // The header's state: the dot, the word, its colour (`tone`), a line under it when the word alone
 // does not say what to do, and for a start the step it is on or stopped at (`step`) and, for a
 // failed one, what to do (`todo`). The engine's states are `boxEngineState`'s; every other state is
 // the rail's word and dot.
 //
-// Two of those words say nothing of what to do, and the line under them does (SKEIN-752). A box
+// Some of those words say nothing of what to do, and the line under them does (SKEIN-752). A box
 // that is `stale` is not running, and opening one of its terminals starts it again
 // (`fleet::ensure_box_session`, behind the terminal route). A box under an older cover started
 // before something only its start picks up, which the row's `stale` keys name; Restart is the
 // whole-box restart then (`boxRestartPlan`), and the board stops reading `older` once it has run.
+// A box in `error` or `ended` says its row's headline, which carries the reason and the step, and
+// one held by a dialog on its screen says which and that its Agent tab answers it (`BOX_BLOCKED`).
 export function boxHeadState(box, now, { groupOf, labelOf, railDot }) {
   const state = (box && box.state) || "";
   const dot = railDot(state, groupOf);
   const e = boxEngineState(box, now);
   if (e) return { dot, word: e.word, tone: e.tone, detail: e.detail, step: e.step, todo: e.todo };
-  let detail = "";
+  const lines = [];
   if (state === "stale") {
-    detail = "It is not running. Opening its Agent or Shell tab starts it again, as it was left.";
-  } else if (box && box.cover === "older" && groupOf(state) !== "stale") {
+    lines.push("It is not running. Opening its Agent or Shell tab starts it again, as it was left.");
+  } else if (state === "error" || state === "ended") {
+    // The row's headline is the reason and then the step (`board::outcome_line`, or the launch
+    // record's or the usage limit's own line), so it is the line, said here as the Fleet page does.
+    const said = String((box && box.headline) || "").trim();
+    if (said) lines.push(said);
+  } else if (box && Object.hasOwn(BOX_BLOCKED, box.blocked_kind || "")) {
+    lines.push(BOX_BLOCKED[box.blocked_kind]);
+  }
+  if (box && box.cover === "older" && groupOf(state) !== "stale") {
     const said = (box.stale || []).map(k => BOX_RESTART_REASONS[k]).filter(Boolean);
     const reasons = [...new Set(said.length ? said : [BOX_RESTART_REASONS.launcher])];
-    detail = `It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
-      + `picks up: Restart does that.`;
+    lines.push(`It started before ${reasons.join(" and before ")}, which only a restart of the whole box `
+      + `picks up: Restart does that.`);
   }
+  const detail = lines.join(" ");
   return { dot, word: labelOf(state), tone: dot === "wait" || dot === "attn" ? "wait" : "", detail, step: "", todo: "" };
 }
 

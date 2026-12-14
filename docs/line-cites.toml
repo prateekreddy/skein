@@ -40,12 +40,20 @@ cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 line = "**If the sandbox dies**, re-run the install lines. `sbx create` on a name that exists is refused"
 cited_by = ["docs/decisions/install-is-one-sandbox-command.md"]
 
-["cockpit/src/boxview.mjs:107"]
-line = "detail = \"It is not running. Opening its Agent or Shell tab starts it again, as it was left.\";"
+["cockpit/src/boxview.mjs:93"]
+line = "export const BOX_BLOCKED = {"
 cited_by = ["docs/recovery-survey.md"]
 
-["cockpit/src/boxview.mjs:111"]
-line = "detail = `It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
+["cockpit/src/boxview.mjs:119"]
+line = "lines.push(\"It is not running. Opening its Agent or Shell tab starts it again, as it was left.\");"
+cited_by = ["docs/recovery-survey.md"]
+
+["cockpit/src/boxview.mjs:131"]
+line = "lines.push(`It started before ${reasons.join(\" and before \")}, which only a restart of the whole box `"
+cited_by = ["docs/recovery-survey.md"]
+
+["cockpit/src/inbox.mjs:204"]
+line = "return { ...none, choices: [{ label: \"Open its terminal\", note: \"Only its terminal can take this answer\", open: item.box }] };"
 cited_by = ["docs/recovery-survey.md"]
 
 ["docs/architecture.md:625"]
@@ -640,59 +648,75 @@ cited_by = ["docs/recovery-survey.md"]
 line = "// module note. `fleet` is never empty: `load_config` repairs a blank name, which is what makes"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:434"]
+["src/board.rs:59"]
+line = "names.extend(placed_boxes(&fleet).into_iter().map(|(name, _)| name));"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:362"]
+line = "foreign: record.is_none(),"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:389"]
+line = "views.sort_by(|a, b| {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:407"]
+line = "fn outcome_line(state: &str, reason: Option<&str>) -> String {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/board.rs:465"]
 line = "pub state: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:461"]
+["src/board.rs:492"]
 line = "pub headline: Option<String>,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:467"]
+["src/board.rs:498"]
 line = "pub pause: Pause,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:470"]
+["src/board.rs:501"]
 line = "/// each wants a different move from you, so the row names it instead of saying \"decision\"."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:472"]
+["src/board.rs:503"]
 line = "pub blocked_kind: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:477"]
+["src/board.rs:508"]
 line = "/// installed probe contract. See [`crate::signals::hook_health`] for what each one asks of a"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:484"]
+["src/board.rs:515"]
 line = "pub hook_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:489"]
+["src/board.rs:520"]
 line = "pub status_from: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:514"]
+["src/board.rs:545"]
 line = "pub screen_health: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:526"]
+["src/board.rs:557"]
 line = "pub foreign: bool,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:544"]
+["src/board.rs:575"]
 line = "pub cover: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:562"]
+["src/board.rs:593"]
 line = "/// Three ways to be uncapped and they are not one problem. *no-limit-computed* is skein's own"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:567"]
+["src/board.rs:598"]
 line = "pub ceiling: String,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/board.rs:576"]
+["src/board.rs:607"]
 line = "pub scoped: Option<bool>,"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1566,6 +1590,30 @@ line = "false => HealthCheck::unsatisfied("
 window = "}\u000bfalse => HealthCheck::unsatisfied(\u000bmailbox_errors.join(\"; \"),"
 cited_by = ["docs/recovery-survey.md"]
 
+["src/health/report.rs:744"]
+line = "// Deliberately NOT reported here: a box on hook-only turn state (see `screen_health`) is not"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:815"]
+line = "report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:887"]
+line = "\"{} running outside that ceiling entirely: {}\","
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:913"]
+line = "false => \"this sandbox does not delegate cgroups, so skein cannot bound a box in it — \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:922"]
+line = "&format!(\"no signals from running boxes: {}\", dark_boxes.join(\", \")),"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/health/report.rs:936"]
+line = "\"hook signals filed under the wrong box's name, so they are refused: {}\","
+cited_by = ["docs/recovery-survey.md"]
+
 ["src/health/sandbox.rs:27"]
 line = "(Some(boxes), true) => HealthCheck::unknown(format!("
 cited_by = ["docs/recovery-survey.md"]
@@ -1665,6 +1713,10 @@ cited_by = ["docs/recovery-survey.md"]
 
 ["src/place/run.rs:92"]
 line = "if !out.status.success() {"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/queue.rs:497"]
+line = "fn box_row(view: &BoxView) -> Row {"
 cited_by = ["docs/recovery-survey.md"]
 
 ["src/repos.rs:1035"]
@@ -1904,6 +1956,10 @@ cited_by = ["docs/recovery-survey.md"]
 ["src/server-doorway.py:218"]
 line = "env[\"SKEIN_LISTEN_INHERITED_ONLY\"] = \"1\""
 cited_by = ["docs/architecture.md"]
+
+["src/signals.rs:404"]
+line = "LaunchEvent::Exited(0) => format!("
+cited_by = ["docs/recovery-survey.md"]
 
 ["src/store/sandbox-bootstrap.sh:151"]
 line = "if [ -n \"$wanted\" ] && [ \"$wanted\" != \"$(cat \"$marker\" 2>/dev/null || true)\" ] \\"
