@@ -218,16 +218,16 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     // Install skein's turn-state probe into the shared store (idempotent), so every box reports
     // working/waiting/needs-input + task without the repo shipping hooks. Best-effort.
     if let Err(e) = skein::probes::ensure_probe_all() {
-        eprintln!("skein: turn-state probe not installed ({e}); boxes will show live/stale only");
+        eprintln!("{}", probe_not_installed(&e));
     }
     // Install skein's own sbx kit (idempotent) so launching a box needs no repo-side kit.
     // The fleet's own kit, refreshed here so an upgraded skein updates the startup hook its
     // sandbox will run — the file is read by sbx at the next start, not by this process.
     if let Err(e) = skein::fleet::ensure_fleet_kit() {
-        eprintln!("skein: ensure_fleet_kit: {e}");
+        eprintln!("{}", fleet_kit_not_written(&e));
     }
     if let Err(e) = skein::kit::ensure_kit() {
-        eprintln!("skein: kit not installed ({e}); boxes will fail to provision");
+        eprintln!("{}", kit_not_written(&e));
     }
     // **The one-time move to GitHub identities** (SKEIN-1599), before any route can store a token:
     // a token stored first would move everything offline, with every credential in one identity.
@@ -282,7 +282,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     let healed = skein::fleet::heal_fleet();
     skein::health::record_fleet_heal(&healed);
     if let Err(e) = healed {
-        eprintln!("skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or stale ceilings");
+        eprintln!("{}", fleet_not_healed(&e));
     }
     skein::fleet::ask_warden_to_publish_cockpit_port_at_start();
     // **The Docker daemon, watched.** `dockerd` runs in this sandbox with pid 1 for a parent and
@@ -301,12 +301,7 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
         .name("docker-watchdog".into())
         .spawn(skein::dockerd::watch_forever)
         .map(|_| ())
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "skein: the docker watchdog could not be started ({e}); a dockerd that dies will \
-                 stay dead and cost a fleet rebuild"
-            )
-        });
+        .unwrap_or_else(|e| eprintln!("{}", watchdog_not_started(&e)));
     // **One login anywhere, everywhere.**
     //
     // Claude invalidates sessions often, and every invalidation used to cost one interactive login
@@ -800,7 +795,7 @@ async fn listen(app: Router, handed: Result<Option<std::os::fd::RawFd>, String>,
         // this exists to close, run by the one process that was supposed to have closed it — so it
         // is refused whichever mode this is, and the reason names the descriptor.
         Err(why) => {
-            eprintln!("skein-server: {why}");
+            eprintln!("{}", skein::doorway::refused(&why));
             std::process::exit(1);
         }
     };
@@ -1147,6 +1142,55 @@ fn server_files() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The startup lines below are what the server's log says when one of its own installs or repairs
+/// fails. Each used to name what broke and what it costs and stop (SKEIN-752); each now ends on what
+/// a person does about it. "Restart skein's server" is the step the `repairs` check gives for the
+/// same kind of failure, because every one of these runs again as the server starts.
+fn probe_not_installed(e: &str) -> String {
+    format!(
+        "skein: turn-state probe not installed ({e}); boxes will show live/stale only. Fix what \
+         it names, then restart skein's server, which installs it again as it starts"
+    )
+}
+
+/// See [`probe_not_installed`].
+fn fleet_kit_not_written(e: &str) -> String {
+    format!(
+        "skein: could not write the fleet kit ({e}); the fleet sandbox reads it as it starts, so \
+         its next start may run an older one or none. Fix what it names, then restart skein's \
+         server, which writes it again as it starts"
+    )
+}
+
+/// See [`probe_not_installed`].
+fn kit_not_written(e: &str) -> String {
+    format!(
+        "skein: kit not installed ({e}); boxes will fail to provision. Fix what it names, then \
+         restart skein's server, which installs it again as it starts; `skein doctor` says \
+         whether it is there"
+    )
+}
+
+/// See [`probe_not_installed`]. The `repairs` check carries the same failure to the Inbox
+/// (`health::record_fleet_heal`), so this line says so rather than being the only word on it.
+fn fleet_not_healed(e: &str) -> String {
+    format!(
+        "skein: could not heal the fleet sandbox ({e}); boxes may start with a stale launcher or \
+         stale ceilings. Restart skein's server to run this repair again; the Inbox shows it as a \
+         failed check until one works"
+    )
+}
+
+/// See [`probe_not_installed`]. Nothing else reports this: the `repairs` check reads the watchdog's
+/// state, and a watchdog that never started has none, so this line is the only place it is said.
+fn watchdog_not_started(e: &std::io::Error) -> String {
+    format!(
+        "skein: the docker watchdog could not be started ({e}); a dockerd that dies will stay \
+         dead and cost a fleet rebuild. Restart skein's server to start it again; if this \
+         repeats, the reason above is what to fix"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1172,6 +1216,39 @@ mod tests {
             ceiling <= Duration::from_millis(250),
             "a cockpit that waited longer than this would read as hung rather than busy"
         );
+    }
+
+    /// **The probe and the box kit, not installed, say to restart the server** (SKEIN-752).
+    ///
+    /// **What would make this fail:** either line going back to naming what broke and what it
+    /// costs, and stopping there.
+    #[test]
+    fn an_install_that_failed_at_startup_says_the_restart_installs_it() {
+        let restart = "restart skein's server, which installs it again as it starts";
+        assert!(probe_not_installed("e").contains(restart));
+        assert!(kit_not_written("e").contains(restart));
+    }
+
+    /// **The fleet kit and the fleet repair say what runs them again** (SKEIN-752).
+    ///
+    /// **What would make this fail:** the fleet kit's line going back to `ensure_fleet_kit: {e}`,
+    /// or the repair's no longer pointing at the restart and the Inbox's check.
+    #[test]
+    fn the_fleet_kit_and_the_fleet_repair_say_what_runs_them_again() {
+        assert!(fleet_kit_not_written("e")
+            .contains("restart skein's server, which writes it again as it starts"));
+        assert!(fleet_not_healed("e").contains(
+            "Restart skein's server to run this repair again; the Inbox shows it as a failed check"
+        ));
+    }
+
+    /// **A watchdog that never started says how to start it** (SKEIN-752): nothing else reports
+    /// it. **What would make this fail:** the line stopping at "cost a fleet rebuild" again.
+    #[test]
+    fn a_watchdog_that_never_started_says_how_to_start_it() {
+        let thread = std::io::Error::other("Resource temporarily unavailable");
+        assert!(watchdog_not_started(&thread)
+            .contains("Restart skein's server to start it again; if this repeats"));
     }
 
     #[test]
