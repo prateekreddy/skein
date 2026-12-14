@@ -1455,6 +1455,98 @@ mod tests {
         );
     }
 
+    /// **A memory file `MEMORY.md` does not link is named at boot, and the boot goes on.**
+    ///
+    /// Recall goes through `MEMORY.md`, so a memory the index does not link is never read: the
+    /// store once held `package-the-harness-as-a-plugin.md` with nothing pointing at it
+    /// (SKEIN-1043). The check counts only a link, `](<file>)`. The fixture's unlinked file is
+    /// named in the index's prose on purpose, so a check that looks for the bare name — which would
+    /// call it indexed — fails here. And it only warns: the block exits 0 with the gap present,
+    /// and with no memory dir, an empty one, or no `MEMORY.md` at all.
+    #[test]
+    fn a_memory_file_the_index_does_not_link_is_named_at_boot() {
+        let block: String = BOOTSTRAP_SH
+            .lines()
+            .skip_while(|l| !l.starts_with("# --- memory index coverage"))
+            .take_while(|l| !l.starts_with("# --- register this box"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            block.contains("MEMORY.md"),
+            "the bootstrap has no memory index check to run"
+        );
+        let dir = tempdir();
+        let root = dir.as_ref() as &std::path::Path;
+        let skein_home = root.join("skein-home");
+        let fleet = root.join("fleet");
+        let mem = root.join("store").join("memory");
+        for d in [&skein_home, &fleet, &mem] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let run = |mem: &std::path::Path| {
+            let out = box_shell(root)
+                .env("SKEIN_HOME", &skein_home)
+                .env("SKEIN_FLEET_ROOT", &fleet)
+                .arg("-c")
+                .arg(format!(
+                    "set -uo pipefail\ncanonical_mem={}\n{block}\n",
+                    mem.display()
+                ))
+                .output()
+                .expect("bash to run the bootstrap's memory index check");
+            (
+                out.status,
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+
+        // Nothing to index: neither is a failure or a warning.
+        for (what, at) in [
+            ("no memory dir", root.join("absent")),
+            ("an empty memory dir", mem.clone()),
+        ] {
+            let (status, stderr) = run(&at);
+            assert!(status.success(), "{what} failed the bootstrap: {stderr}");
+            assert_eq!(stderr, "", "{what} printed a warning");
+        }
+
+        std::fs::write(mem.join("linked.md"), "linked\n").unwrap();
+        std::fs::write(mem.join("unlinked.md"), "unlinked\n").unwrap();
+        let (status, stderr) = run(&mem);
+        assert!(
+            status.success(),
+            "no MEMORY.md failed the bootstrap: {stderr}"
+        );
+        assert!(
+            stderr.contains("unlinked.md") && stderr.contains("memory/linked.md"),
+            "with no MEMORY.md, every memory file is unindexed and should be named:\n{stderr}"
+        );
+
+        std::fs::write(
+            mem.join("MEMORY.md"),
+            "- [Linked](linked.md) — a real entry.\n\
+             - unlinked.md is mentioned here in prose, which is not a link.\n",
+        )
+        .unwrap();
+        let (status, stderr) = run(&mem);
+        assert!(
+            status.success(),
+            "an unindexed memory file failed the bootstrap: {stderr}"
+        );
+        assert!(
+            stderr.contains("memory/unlinked.md"),
+            "a memory file MEMORY.md mentions only in prose went unreported:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("memory/linked.md"),
+            "a memory file MEMORY.md links was reported as unindexed:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("memory/MEMORY.md"),
+            "the index reported itself:\n{stderr}"
+        );
+    }
+
     // The skill is upstream's, vendored here because `include_str!` runs at build time against this
     // committed copy, not the submodule — a clone without `--recursive` leaves `upstream/sync` empty
     // (CONTRIBUTING.md's "Setting up"), so reading from it directly would fail for anyone who cloned
