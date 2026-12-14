@@ -451,22 +451,31 @@ await check("a setting the server refuses says why, and the rest stay as they we
 // SKEIN-864: the route serves `exposure` (`api_box_settings`) so the panel can say what the mount
 // cover is; read as one sentence from the row's label, value and hint, for a box that matches a
 // repository and one that matches none.
-const coverSays = async exposure => {
+//
+// Waited for as that sentence, not as the row: reopened on the same box, the panel keeps the last
+// reading on screen until the new one lands (`loadBoxSettings` redraws only for another box), so the
+// row is there at once and says the PREVIOUS exposure. Asked for the row, the second reading read
+// the first box's "on" (master's CI, SKEIN-1838). A sentence that never comes still fails, with
+// what the row said instead.
+const coverSays = async (exposure, want) => {
   settings = { ...settings, exposure };
   await page.locator("#boxsetbtn").click();
   const row = '#boxset .bsrow[data-row="exposure"]';
-  await until(async () => (await page.locator(row).count()) > 0);
-  const said = (await page.locator(row).count())
+  const read = async () => (await page.locator(row).count())
     ? `${await text(`${row} .bsl`)}: ${await text(`${row} .bsv`)}. ${await text(`${row} .bshint`)}`
     : `no mount cover row; the panel says ${await text("#boxset")}`;
+  await until(async () => (await read()) === want);
+  const said = await read();
   await page.locator("#boxsetbtn").click();
   return said;
 };
 await check("the settings say what the mount cover is, from the box's exposure", async () => {
-  const covered = await coverSays("covered");
-  if (covered !== "Mount cover: on. This box sees only its own repo's folders.") throw new Error(`covered: ${covered}`);
-  const uncovered = await coverSays("uncovered");
-  if (uncovered !== "Mount cover: off. This box matches no repo, so it sees every repo.") throw new Error(`uncovered: ${uncovered}`);
+  const on = "Mount cover: on. This box sees only its own repo's folders.";
+  const covered = await coverSays("covered", on);
+  if (covered !== on) throw new Error(`covered: ${covered}`);
+  const off = "Mount cover: off. This box matches no repo, so it sees every repo.";
+  const uncovered = await coverSays("uncovered", off);
+  if (uncovered !== off) throw new Error(`uncovered: ${uncovered}`);
 });
 
 console.log("\nStop and Delete");
