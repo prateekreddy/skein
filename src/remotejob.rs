@@ -1237,6 +1237,7 @@ mod tests {
         let drop = places.requests.join(&v.box_name);
         std::fs::create_dir_all(&drop).unwrap();
         file_request(&places, &v.box_name, "j-run");
+        file_request(&places, &v.box_name, "j-read");
         let mut queue = crate::jobs::Queue::default();
         crate::jobs::merge(
             &mut queue,
@@ -1246,27 +1247,36 @@ mod tests {
             chrono::Utc::now(),
         );
         crate::jobs::write_json(&places.queue, &queue).unwrap();
-        std::fs::write(drop.join("j-run.out"), b"").unwrap();
-        std::fs::write(drop.join("j-read.out"), b"").unwrap();
+        let now = std::time::SystemTime::now();
+        let long_ago = now - Duration::from_secs(2 * 3600);
+        for id in ["j-run", "j-read"] {
+            let f = std::fs::File::create(drop.join(format!("{id}.out"))).unwrap();
+            f.set_modified(long_ago).unwrap();
+        }
+        // j-read's output was asked for just now; j-run's not since it was written, long ago.
+        let mark = read_mark(&home, &v.box_name, "j-read");
+        std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+        std::fs::write(&mark, b"").unwrap();
         std::fs::write(drop.join("j-old.out"), b"").unwrap();
         std::fs::write(drop.join("j-old.exit"), b"0").unwrap();
         let back = crate::jobs::remote::remote_dir(&places, "web-main");
         std::fs::create_dir_all(&back).unwrap();
         std::fs::write(back.join("j-9.out"), b"x").unwrap();
-        let now = std::time::SystemTime::now();
-        // A minute on: nothing is old enough.
-        sweep(&home, &places, now + Duration::from_secs(60));
-        assert!(crate::jobs::read_stops(&crate::jobs::stops_dir(&places)).is_empty());
-        assert!(drop.join("j-old.out").exists() && back.join("j-9.out").exists());
-        // Past both: the unread running job is asked to stop, old output goes on both sides.
-        sweep(&home, &places, now + KEEP_OUTPUT + Duration::from_secs(1));
-        assert!(crate::jobs::read_stops(&crate::jobs::stops_dir(&places))
-            .contains(&(v.box_name.clone(), "j-run".to_string())));
-        assert!(!drop.join("j-old.out").exists() && !drop.join("j-old.exit").exists());
+        sweep(&home, &places, now);
+        let stops = crate::jobs::read_stops(&crate::jobs::stops_dir(&places));
         assert!(
-            drop.join("j-run.out").exists(),
-            "a running job's output went"
+            stops.contains(&(v.box_name.clone(), "j-run".to_string())),
+            "a job nobody read for two hours was not stopped: {stops:?}"
         );
+        assert!(
+            !stops.contains(&(v.box_name.clone(), "j-read".to_string())),
+            "a job read a moment ago was stopped"
+        );
+        assert!(drop.join("j-old.out").exists() && back.join("j-9.out").exists());
+        // Past a day: old output goes on both sides, and a running job's stays.
+        sweep(&home, &places, now + KEEP_OUTPUT + Duration::from_secs(1));
+        assert!(!drop.join("j-old.out").exists() && !drop.join("j-old.exit").exists());
+        assert!(drop.join("j-run.out").exists(), "a running job's output went");
         assert!(!back.join("j-9.out").exists());
     }
 

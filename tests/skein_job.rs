@@ -1597,7 +1597,9 @@ fn a_followed_job_whose_machine_goes_quiet_ends_75_with_its_output_so_far() {
 fn a_job_with_its_output_kept_writes_its_output_then_its_status_in_its_drop_box() {
     let fleet = Fleet::new(
         "skein-job-kept",
-        "visiting-f1ee7abc-web-main",
+        // Not a visiting box's name: the tick's jobs list would then look up skein's record of
+        // it under $SKEIN_HOME, which this process does not have. The wrapper reads no name.
+        "web-kept",
         PathBuf::from("/nonexistent-cgroup-root"),
         2,
     );
