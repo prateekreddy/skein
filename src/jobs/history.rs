@@ -37,6 +37,16 @@ pub const MAX_BYTES: u64 = 2 << 20;
 /// How many of a command's latest counted runs its memory estimate is taken from: a peak older
 /// than these no longer reserves memory, so one run that once held far more than the command
 /// does now does not keep its next runs waiting for ever (SKEIN-1572).
+///
+/// Five, with a quarter's margin, and not fewer (SKEIN-1570 proposed three and a fifth). Each
+/// [`Run`] keeps one figure, the cgroup's high-water mark over the whole run, and only a run that
+/// ended `done` is kept, a failed one too, so a run cut short by an early failure counts as a low
+/// peak. Replayed over this fleet's history on 2026-12-14 (127 runs of the 10 commands with four
+/// or more counted, each estimated from the runs before it): the last 20 left 6 runs above their
+/// estimate, the last 5 left 7, the last 3 with a quarter 12, and the last 3 with a fifth 15, for
+/// 0.4 GB less reserved on average than five. A job that waits for memory no longer starves
+/// (`jobs::MEMORY_HOLD_AFTER`), so reserving a little more costs a wait, and reserving too little
+/// costs the boxes their memory.
 pub const MEMORY_RUNS: usize = 5;
 
 /// The least memory added to a command's past peak, in MiB: a peak is one run's, and the next may
