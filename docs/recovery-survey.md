@@ -328,12 +328,16 @@ historical and reads the old page out of `e8ff1468`. The `innerHTML`/`textConten
 matches in the new page's sources, `src/web/next/`, so that line reads them. This paragraph used
 to say both lines ran against `53e4d198`, where they print 8 and 19.
 
-**468 candidate sites.** The 200 split 146 `format!` and 54 literal, and the two patterns are
+**468 candidate sites, at `e8ff1468` (2026-09-09)** — the sum of the second numbers above, with the
+`src/fleet/` loop's 37 from `d55a92b3`. Every figure in this paragraph and the next is from
+`e8ff1468`, not today's tree. The 200 split 146 `format!` and 54 literal, and the two patterns are
 disjoint. The `src/*.rs` glob is flat, so `src/bin/` is excluded from it automatically and counted
 separately above; the `awk` bound on the fleet count is each file's own `#[cfg(test)]` line now
 that `src/fleet.rs` is `src/fleet/` (SKEIN-934) — one cut per file rather than one line number.
 
-191 of those 200 are outside `#[cfg(test)]`. They are not all rows: the test applied was *the
+191 of those 200 are outside `#[cfg(test)]`. How that was counted is not recorded, and it does not
+reproduce: cutting each file at its `#[cfg(test)] mod` gives 195 at `e8ff1468`, and which four
+further sites the 191 left out cannot now be told. They are not all rows: the test applied was *the
 function is `pub`, and its `Err` is either returned to `main` in `src/bin/skein.rs`, which prints
 it at `src/bin/skein.rs:202`, or returned from an axum handler as a body the cockpit renders.*
 Where neither could be traced, the row says **not established** rather than guessing. The pure
@@ -615,7 +619,7 @@ shown, and the one left **N** is a test fixture.
 | `src/announce.rs:782` | *(a fixture string, not a message)* | **X** — `src/announce.rs:782` is inside that file's `#[cfg(test)] mod tests`, which begins at `src/announce.rs:594`. This row quoted *"no fleet sandbox is configured"* as though it were something a person could be shown; it is a string handed to `HealthCheck::unknown` so `announce_disk` sees an `Unknown` **level**, and nothing has ever read the words. SKEIN-772 replaced it with "the disk could not be measured", because a fixture is the last place a deleted sentence survives — and the wording verdicts in the last three columns are therefore about a string nothing prints, kept as measured rather than restated. **Dequeued by SKEIN-777 — code KEPT**, on the strength of this cell: a `#[cfg(test)]` fixture is not a message, so there is no wording to fix. The fixture itself stays, because the test needs *some* string to hand `HealthCheck::unknown` | not reachable at all: no production path constructs it | n | yes | N |
 | `src/bin/skein-server/health.rs:46` | the health check itself failed: {error}. What it panicked on is in the server's log, {log}; the page asks again every 15 seconds, and the first check that gets through replaces this, with nothing to restart — on all sixteen rows, which used to read the first sentence alone (SKEIN-752, 2026-12) | **?** — only on a `JoinError` from `spawn_blocking(health_report)`. No `unwrap`/`expect`/`panic!` outside `mod tests` in `src/health.rs`; a panic could still come from `fleet`, `sbx`, `gitgate` or `warden_client` underneath it. Settled by finding one panic site in that call tree, or by proving there is none | health banner, whenever `health_report` panics | y — the panic's place, `server_log_path`, where the server's stderr is kept, and that nothing needs restarting | yes, and already: `ok: false` keeps the banner up and the 15s poll clears it when the task next succeeds | C |
 
-### The `no fleet sandbox` family, and the five sites that stay
+### The `no fleet sandbox` family, and the sites that stay
 
 Rows 205 and 210 were the last two of a family of guards on a blank `fleet_sandbox`. SKEIN-756
 deleted 21 of them, SKEIN-772 the remaining four in the files 756 did not own — `src/reviewbox.rs`
@@ -624,19 +628,40 @@ deleted 21 of them, SKEIN-772 the remaining four in the files 756 did not own �
 rather than headed:
 
 ```sh
-grep -rn "sandbox.is_empty()\|sandbox\.trim()\.is_empty()\|fleet\.is_empty()" src/ | wc -l   # 11 on 2026-12-14; historical: 11 -> 8 across dbe2318f (SKEIN-772, 2026-09-10)
+grep -rn "sandbox.is_empty()\|sandbox\.trim()\.is_empty()\|fleet\.is_empty()" src/ | wc -l   # 10 on 2026-12-14; historical: 11 -> 8 across dbe2318f (SKEIN-772, 2026-09-10)
 ```
 
-**Five of the seven that remained were code, and none of them was dead — read them before cutting.**
-SKEIN-1826 deleted the fifth below with the route it sat in, so four are left.
-(The other two are the prose in `src/fleet/mod.rs`'s module doc that records why the rest went.)
+**At `dbe2318f` (2026-09-10) five of the eight that remained were code, and none of them was
+dead.** They were the repair in `src/config.rs`, `skein doctor`'s line, `update::settle`, a filter
+over *recorded placements* in what was then `src/place.rs` — where an empty sandbox is a recorded
+value rather than an impossible configuration — and the fleet-create route's refusal; the other
+three were comments. Two of the five have gone since: the placement filter with SKEIN-1735
+(`9f302e29`, 2026-12-11), and the route with SKEIN-1826.
+
+**On 2026-12-14 the census prints ten: six code and four comments, and none of the six can be cut
+on the strength of the repair — read them before cutting.** The four comments are
+`src/fleet/mod.rs`'s module doc and the doc of the test there that asserts the invariant once
+(`src/fleet/mod.rs:143`), which record why the rest went, the note in `src/volume.rs` on the guard SKEIN-772 removed there, and a test's comment in
+`src/config.rs` on the deleted route. The six:
 
 - `src/config.rs:532` — the repair itself. Everything above rests on it.
+- `src/config.rs:626` and `src/config.rs:641` — the same repair on the way into `config.json`, inside
+  `update_config` (SKEIN-768): the first before its closure runs, for a closure that reads the name,
+  the second after, for one that clears it, which `api_set_settings` does when a posted body carries
+  `"fleet_sandbox": ""`. A blank on disk reaches the first and that body reaches the second, so
+  both are live.
 - `src/bin/skein.rs:1203` — `skein doctor`'s, kept deliberately: `src/fleet/mod.rs`'s module doc records
   that a command whose job is reporting on invariants is the one place to state this one.
 - `src/update.rs:488` — `settle(sandbox: &str)` takes its argument, so a caller may pass anything.
-- `src/place/record.rs:337` — a filter over *recorded placements*, where an empty sandbox is a real
-  recorded value rather than an impossible configuration.
+  Its production callers pass `place::fleet_sandbox()`, which the repair makes non-empty, but the
+  module's own tests call `log_from("", 0)`, and this half of the guard is what keeps them from
+  asking a sandbox.
+- `src/update.rs:750` — `cancel`'s refusal, "there is no fleet sandbox to stop an update in", added
+  by SKEIN-1037 after the census above was first taken. The same shape as `settle`: `cancel` takes
+  its argument, and its one caller, `api_update_cancel`, passes `place::fleet_sandbox()`. So no
+  route in this tree reaches it; by [§0b](#0b-what-the-dequeue-did-to-the-code-skein-777)'s
+  distinction it is dead because an invariant holds, not because the type forbids it, and that
+  kind is kept.
 - The fleet-create route's own refusal on an empty name, **deleted with the route (SKEIN-1826)**. It
   was reachable, the only live member left: it read the field inside `update_config`'s closure, and
   `update_config` loads through `read_config()` (`src/config.rs:604`) rather than `load_config()`, so
@@ -959,15 +984,24 @@ the reason: the input-validation one-liners guarding `pub(crate)` writers, whose
 `src/files.rs:112`, `src/files.rs:119`, `src/files.rs:392`, `src/files.rs:461`. For the name guards
 in `src/fleet/` — `src/fleet/declared.rs:27`, `src/fleet/declared.rs:62`,
 `src/fleet/declared.rs:145`, `src/fleet/declared.rs:154`, `src/fleet/disk.rs:475`,
-`src/fleet/create.rs:597`, `src/fleet/start.rs:1027`, `src/fleet/install.rs:245` and
+`src/fleet/create.rs:595`, `src/fleet/start.rs:1027`, `src/fleet/install.rs:245` and
 `src/fleet/server.rs:119` — **cannot tell**: the callers are in-crate and were not all traced.
 
-That list is derived, not carried (SKEIN-877). This prints those nine and `src/fleet/resize.rs:202`,
-whose sentence is person-facing and has its own row below:
+That list is derived, not carried (SKEIN-877). On 2026-12-14 this prints fifteen lines: those
+nine, `src/fleet/resize.rs:202`, whose sentence is person-facing and has its own row below, and five
+guards added after the list was written (`10d6160e`, 2026-09-23):
 
 ```sh
 grep -rn -A1 'valid_name(' src/fleet/ | grep 'return Err('
 ```
+
+Of those five, one is gated by its caller: `admit_new_box`'s refusal (`src/fleet/names.rs:174`)
+is reached in production only from `api_create_box`, which refuses an invalid name itself
+before calling it, so no person can be shown it while that check stands. The other four — `start_visiting_box`'s
+(`src/fleet/visiting.rs:23`), `box_cleanables`'s (`src/fleet/clean.rs:86`),
+`forget_failed_start`'s (`src/fleet/start.rs:845`) and `record_repo`'s (`src/fleet/names.rs:85`) —
+are **cannot tell** for the nine's reason: their callers were not all traced. None of the five has
+a row.
 
 This paragraph used to name four addresses in the old `src/fleet.rs`, and two
 of them held doc comments on the day they were written, so what was meant by them cannot be
@@ -1057,12 +1091,14 @@ person.
 
 ## 12. Rows the survey lacked, as SKEIN-752's fixes found them (2026-12)
 
-[§0](#0-how-this-was-enumerated)'s enumeration was re-run on 2026-12-12. Its counts moved with
-the tree: 36 `unsatisfied`, 34 `unknown`, 19 and 30 in `src/bin/skein.rs`, 51 `eprintln!` and 36
-`StatusCode` bodies in what is now the `src/bin/skein-server/` directory, 49 in the warden, 24 in
-`src/board.rs`, 183 flat `src/*.rs` returns and 43 in `src/fleet/`. Its globs do not reach
-`src/repos/`, `src/gitgate/` or `src/volume/`, which is where adding, moving and giving a repo an
-identity now live, so the fixes enumerated those families file by file instead:
+[§0](#0-how-this-was-enumerated)'s enumeration was re-run on 2026-12-12, and the counts it gave
+are what `37cf40a3` (2026-12-12) prints: 36 `unsatisfied`, 34 `unknown`, 19 and 30 in
+`src/bin/skein.rs`, 51 `eprintln!` and 36 `StatusCode` bodies in what is now the
+`src/bin/skein-server/` directory, 49 in the warden, 24 in `src/board.rs`, 183 flat `src/*.rs`
+returns and 43 in `src/fleet/`. They are not today's. On 2026-12-14 the same lines print 35, 16,
+20 and 25, 59 and 15, 49, 36, 161 and 43. §0's globs do not reach `src/repos/`, `src/gitgate/`
+or `src/volume/`, which is where adding, moving and giving a repo an identity now live, so the
+fixes enumerated those families file by file instead:
 
 ```sh
 awk '/^#\[cfg\(test\)\]/{exit} /Err\((format!\(|")|map_err|ok_or|eprintln!/{print FILENAME":"FNR}' \
