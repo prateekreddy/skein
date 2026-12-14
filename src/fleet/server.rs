@@ -1600,6 +1600,117 @@ mod tests {
         );
     }
 
+    /// **A stop ends the doorway and its children by pid, and nothing else that looks like it**
+    /// (SKEIN-1202). Run against the real `src/door.sh`, with the supervisor's sockets absent, so
+    /// the stamp is the only way to the doorway: the case a stop exists for, a doorway that
+    /// outlived its session.
+    ///
+    /// The doorway stand-in starts a child that ignores its parent's death, as a server whose
+    /// `die_with_parent` failed would; the stranger's command line is the doorway's own, exactly,
+    /// which is the most any pattern could know about it. **What would make this fail:**
+    /// `skein_door_stop` not signalling the stamped pid (the doorway survives), not recording its
+    /// children before the doorway dies (the child survives, reparented and unfindable), or
+    /// ending processes by their command line, as the `pkill -f` it replaced did (the stranger is
+    /// ended too).
+    #[test]
+    fn a_stop_ends_the_doorway_and_its_children_by_pid_and_spares_a_lookalike() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let tmp = crate::testutil::tempdir();
+        let doorway = tmp.join("server-doorway.py");
+        let stamp = tmp.join("server.door");
+        let child_pid = tmp.join("child.pid");
+        let port = 47919;
+        let spawn = |script: String| {
+            Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .arg(&doorway)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn a stand-in")
+        };
+        let mut door = spawn(format!(
+            "sleep 300 & echo $! > {}; while :; do sleep 0.05; done",
+            sh_quote(&child_pid.to_string_lossy())
+        ));
+        let mut lookalike = spawn("while :; do sleep 0.05; done".into());
+        std::fs::write(&stamp, format!("{} {port}\n", door.id())).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let child = loop {
+            if let Some(pid) = std::fs::read_to_string(&child_pid)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+            {
+                break pid;
+            }
+            assert!(
+                Instant::now() < until,
+                "the stand-in never started its child"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let alive = |pid: i32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| {
+                    s.rsplit_once(") ")
+                        .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+                })
+                .unwrap_or(false)
+        };
+        assert!(alive(child), "the child was not running before the stop");
+
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "{DOOR_SH}\nskein_door_stop {} {port} {} {} {}",
+                sh_quote(&stamp.to_string_lossy()),
+                sh_quote(&doorway.to_string_lossy()),
+                sh_quote(&tmp.join("absent.tmux").to_string_lossy()),
+                sh_quote(&tmp.join("absent-too.tmux").to_string_lossy()),
+            ))
+            .output()
+            .expect("run src/door.sh");
+
+        let until = Instant::now() + Duration::from_secs(5);
+        let door_ended = loop {
+            if door.try_wait().unwrap().is_some() {
+                break true;
+            }
+            if Instant::now() > until {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let child_ended = !alive(child);
+        let lookalike_ended = lookalike.try_wait().unwrap().is_some();
+        for c in [&mut door, &mut lookalike] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if !child_ended {
+            let _ = Command::new("kill").arg(child.to_string()).status();
+        }
+        assert!(
+            out.status.success(),
+            "skein_door_stop failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(door_ended, "the doorway its stamp names outlived the stop");
+        assert!(
+            child_ended,
+            "the doorway's child outlived the stop, so a server whose doorway was ended goes on \
+             holding the inherited listener"
+        );
+        assert!(
+            !lookalike_ended,
+            "a process the stamp does not name was ended because its command line is the \
+             doorway's — a stop by pattern"
+        );
+    }
+
     /// A stamp is believed only about the doorway it names: the pid must be alive, the port its
     /// own, AND its command line the doorway's. Run against the real src/door.sh, with the
     /// supervisor's sockets absent, so the stamp is the only way to a pid.
