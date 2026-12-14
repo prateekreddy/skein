@@ -31,7 +31,8 @@ WHAT IT FAILS ON, one rule per heading in `main`:
   fixture    A credential in test code is visibly not one: it starts `skein-test-`. That is the
              prefix `.gitleaks.toml` allows, so a fixture can never be the reason a real scanner
              is taught to look away — and a string that looks like a live GitHub token and is not
-             one is exactly what a scanner cannot tell apart.
+             one is exactly what a scanner cannot tell apart. The exceptions are public strings
+             that are not credentials, `PUBLIC_FIXTURES` below, each with its reason.
 
 DERIVED, NOT LISTED, AND REFUSING ON ZERO — the idiom of `tests/ui/harness/leaks.mjs` and every
 other `tools/*-check.py`. Each rule prints what it read, and a rule that read nothing exits 2
@@ -240,6 +241,13 @@ FIXTURE_SINKS = re.compile(
     r"|\b(?:set|set_var|env)\s*\(\s*\"(?P<name>[A-Z][A-Z0-9_]*)\"\s*,\s*\"(?P<w>[^\"]*)\""
 )
 FIXTURE_ENV = re.compile(r"(?:TOKEN|SECRET|_KEY|_PAT)$")
+# Values a test may hand a credential name although they do not start `skein-test-`, because they
+# are public strings and not credentials -> why. An entry nothing matches fails the gate.
+PUBLIC_FIXTURES = {
+    "proxy-managed": "the sandbox credential proxy's placeholder, the same fixed public string in "
+    "every sandbox (docs/threat-model.md). The launcher removes exactly this value from every box "
+    "(SKEIN-1813), so a test of that has to hand the box this value and no other",
+}
 
 FN = re.compile(
     r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)",
@@ -506,7 +514,7 @@ def rule_placement(prod, allowed):
 
 
 def rule_fixture(units):
-    findings, seen = [], 0
+    findings, seen, public = [], 0, set()
     for u in units:
         for pos, body, calls in u.literals:
             if u.is_test(pos) and CREDENTIAL_SHAPES.match(body):
@@ -519,10 +527,13 @@ def rule_fixture(units):
                 continue
             seen += 1
             v = m.group("v") if m.group("v") is not None else m.group("w")
+            if v in PUBLIC_FIXTURES:
+                public.add(v)
+                continue
             if v and not v.startswith(FIXTURE_PREFIX) and not CREDENTIAL_SHAPES.match(v):
                 findings.append((f"{u.rel}:{u.line(m.start())}", f"fixture credential `{v[:40]}` "
                                  f"does not start `{FIXTURE_PREFIX}`"))
-    return findings, seen
+    return findings, seen, public
 
 
 def tabled(hits, allowed, why, exact=True):
@@ -648,8 +659,10 @@ def main():
     if placed == 0:
         raise Refused("found no credential path literal in shipped code")
 
-    f, fixtures = rule_fixture(prod + tests)
+    f, fixtures, public = rule_fixture(prod + tests)
     report += [("fixture", *x) for x in f]
+    report += [("fixture", value, "PUBLIC_FIXTURES allows it and no test hands it to a credential "
+                "name any more — delete the entry") for value in sorted(set(PUBLIC_FIXTURES) - public)]
     if fixtures == 0:
         raise Refused("found no credential fixture in any test — the sink patterns stopped matching")
 

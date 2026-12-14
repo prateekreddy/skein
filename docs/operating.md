@@ -165,6 +165,18 @@ the fleet's default runtime, and its `~/.codex` is left where it is.
 Reconnects reuse the existing `skein-agent` tmux session. If the tmux process no longer exists, skein
 runs `claude --continue` inside a new tmux session.
 
+**An agent in a box runs on its Claude login, never on the sandbox's placeholder key**
+(SKEIN-1813). sbx gives every box `ANTHROPIC_API_KEY=proxy-managed`, for its credential proxy to
+swap a real key into. Claude Code prefers an API key to a stored login, so with no real key behind
+it that placeholder made an agent fail with "Invalid API key" beside a good login. The launcher now
+removes that one value from every box as it starts, so the pane, every window, every crossing and
+every agent session are without it, and a login that lands after the box started is used at the
+agent's next start. A key with any other value is somebody's own and is left as it is.
+
+**The cost, accepted by the owner on 2026-12-14:** a fleet that runs only on the proxy's real
+Anthropic key, with no Claude login, no longer gets that key in its boxes. Sign the fleet in once
+with `skein login claude` instead.
+
 **Starting an agent reaches for nothing over the network** (SKEIN-403). It used to run the
 runtime's native updater first, on every session start — 1.9–3.2 s, and it failed every time,
 because the CLI is root-owned in the sandbox and a box maps only its own uid, so npm cannot write
