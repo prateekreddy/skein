@@ -164,16 +164,14 @@ pub(crate) fn pane_observer_start(tmux_name: &str, sock: &str) -> String {
 /// shell (`$$`), so that a session closed under the agent, which kills this shell before it can say
 /// `exited`, is said `closed` by the watcher `box-launch.sh` leaves for it (SKEIN-1693).
 ///
-/// **It also drops the sandbox's placeholder API key when the box has a login** (SKEIN-1334). The
-/// launcher makes that choice once, at box start (`src/box-session.sh`, "A login the user made must
-/// beat the placeholder key"), and the box's tmux server keeps the answer for its whole life — so a
-/// box that started with no login kept `ANTHROPIC_API_KEY=proxy-managed` after a login was placed,
-/// every agent session made in it afterwards inherited it, and the runtime, which prefers an API
-/// key to a stored login, failed with "Invalid API key". So the same rule is asked again here, every
-/// time an agent session is made: a restart picks up a login placed since the box started.
+/// **It leaves the API keys as the session holds them.** It used to drop `ANTHROPIC_API_KEY` when
+/// the box had a login (SKEIN-1334), because the session could still hold the sandbox's
+/// placeholder. The launcher now removes the placeholder from every box at start
+/// (`src/box-session.sh`, "No box is handed the sandbox's placeholder Anthropic key", SKEIN-1813),
+/// so there is nothing left here to drop, and a key that is not the placeholder is somebody's own.
 pub fn guarded_agent_command(agent: &str, command: &str) -> String {
     format!(
-        "{LOGIN_BEATS_PLACEHOLDER}{LAUNCH_NOTE}skein_launch started {agent} $$; {command}; skein_rc=$?; skein_launch exited {agent} \"$skein_rc\"; [ \"$skein_rc\" = 0 ] || {{ echo; echo 'skein: {agent} could not start — see the error above; keeping this session as a shell'; exec bash -li; }}"
+        "{LAUNCH_NOTE}skein_launch started {agent} $$; {command}; skein_rc=$?; skein_launch exited {agent} \"$skein_rc\"; [ \"$skein_rc\" = 0 ] || {{ echo; echo 'skein: {agent} could not start — see the error above; keeping this session as a shell'; exec bash -li; }}"
     )
 }
 
@@ -198,11 +196,6 @@ pub(crate) fn agent_cli_missing_note(agent: &str, executable: &str, waited: u32)
 /// The function [`guarded_agent_command`] reports through: `box-launch.sh` from the read-only
 /// plugin (`probes::start_helpers`), with no terminal to read and nothing to print into the pane.
 const LAUNCH_NOTE: &str = "skein_launch() { bash \"${SKEIN_FLEET_ROOT:-/boxes}/.skein/plugin-turn-state/probe/box-launch.sh\" \"$@\" </dev/null >/dev/null 2>&1; }; ";
-
-/// The launcher's "login beats the placeholder key" rule, asked when an agent session is made
-/// rather than only when the box started — see [`guarded_agent_command`]. Same files, same names.
-const LOGIN_BEATS_PLACEHOLDER: &str =
-    "{ [ -s ~/.claude/.credentials.json ] && unset ANTHROPIC_API_KEY; }; ";
 
 /// Refresh the concise Skein-managed block in a runtime's native durable instruction file before
 /// creating its agent process. Reattaching to a live tmux session skips this entire branch.
@@ -389,19 +382,17 @@ pub(crate) fn agent_session_name(name: &str, runtime: &str) -> String {
 mod tests {
     use super::*;
 
-    /// **An agent session made after a login was placed runs on the login, not the placeholder
-    /// key** (SKEIN-1334), and one made with no login keeps the key, which is how a fleet that
-    /// runs on API keys works.
+    /// **An agent session keeps the API key its session holds, login or no login** (SKEIN-1813).
+    /// The launcher removes the sandbox's placeholder from every box at start, so a key that is
+    /// still there is somebody's own, and the guard must not take it away because a login exists.
     ///
     /// Run through both shells the guard really passes through: the outer one that embeds it
     /// single-quoted (the attach shell's `tmux new-session …`), and the one tmux runs it with.
     ///
-    /// What would make it fail: dropping `LOGIN_BEATS_PLACEHOLDER` from `guarded_agent_command`
-    /// (the `claude login` row keeps the key), or unsetting without asking (the `no login` row
-    /// loses the key). Spelling it with `$HOME` no longer would: since SKEIN-1675 the outer shell
-    /// passes it on single-quoted, so tmux's shell expands it, here to the same home.
+    /// What would make it fail: the guard unsetting `ANTHROPIC_API_KEY` again, whether when a login
+    /// exists (the `claude login` row) or always (both rows).
     #[test]
-    fn an_agent_session_runs_on_a_login_placed_after_the_box_started() {
+    fn an_agent_session_keeps_the_key_its_session_holds_with_or_without_a_login() {
         let probe = guarded_agent_command("claude", "env | grep _API_KEY= | sort");
         let run = |claude: bool| {
             let home = crate::testutil::tempdir();
@@ -418,18 +409,17 @@ mod tests {
                 .env_clear()
                 .env("PATH", "/usr/local/bin:/usr/bin:/bin")
                 .env("HOME", home)
-                .env("ANTHROPIC_API_KEY", "skein-test-placeholder")
+                .env("ANTHROPIC_API_KEY", "skein-test-own-key")
                 .output()
                 .expect("run sh");
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
-        let anthropic = "ANTHROPIC_API_KEY=skein-test-placeholder";
-        for (what, claude, keeps) in [("no login", false, true), ("claude login", true, false)] {
+        let anthropic = "ANTHROPIC_API_KEY=skein-test-own-key";
+        for (what, claude) in [("no login", false), ("claude login", true)] {
             let seen = run(claude);
-            assert_eq!(
+            assert!(
                 seen.contains(anthropic),
-                keeps,
-                "with {what}, the agent session's keys were: {seen:?}"
+                "with {what}, the agent session lost the key its session held: {seen:?}"
             );
         }
     }

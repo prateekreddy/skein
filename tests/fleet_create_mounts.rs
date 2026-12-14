@@ -21,7 +21,7 @@
 //! [`the_only_production_readers_of_a_mount_set_are_the_ones_that_must_read_that_one`] closes the
 //! gap a scan of call arguments leaves: a new function that computes the wrong set into a local.
 //!
-//! Same technique, and the same reason, as `neither_lifecycle_route_reaches_its_work_by_a_path_that_skips_the_check`
+//! Same technique, and the same reason, as `the_create_route_reaches_its_work_only_through_the_act_that_asks_the_warden`
 //! in `src/bin/skein-server/fleet.rs`.
 
 mod common;

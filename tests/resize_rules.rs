@@ -1,245 +1,120 @@
-//! The rules a resize keeps, each of which was learned the hard way and none of which had a test.
+//! What `skein resize` does from inside the fleet: refuses, with the lines to run on the host, and
+//! asks the warden nothing.
 //!
-//! A resize is destroy + create, and the thing it destroys is every box's uncommitted work. The
-//! carrying machinery has thorough tests; the two rules *around* it did not, and both are ordering
-//! or refusal properties that fail silently — a resize that loses a login or a Docker volume looks
-//! exactly like one that worked.
+//! A resize is destroy + create, because sbx fixes memory, CPUs and disk at creation, and the thing
+//! the destroy takes is every box's uncommitted work and the machine this process runs on. So the
+//! create half is a person's act at the host (SKEIN-679), and `skein resize` prints the lines rather
+//! than running them.
 //!
-//! **The create half is a person's act at the host now** (SKEIN-679): the destroy ends the process
-//! performing it, so `skein resize` refuses and prints the lines rather than running them, and the
-//! phases after the destroy are gone. The rules below are the rules of the half that is left — and
-//! the third test here is the guard that keeps the CLI on the refusing side of it.
+//! **This file used to drive the resize itself** — `fleet::resize_fleet`, which copied every box
+//! out, refused on a Docker it could not ask, captured the login and then asked the warden for the
+//! destroy. Both of its callers refused before they reached it, so none of that ran outside these
+//! tests, and it was deleted with its tests (SKEIN-1811). What is left is the refusal, and it is
+//! safe to run for real now: there is nothing behind it to reach.
 //!
-//! Its own binary because these drive skein through process-wide environment and need a stood-in
-//! executor, a fake warden, and a configured fleet at once.
-//!
-//! **What a fleet-scope command runs is stood in for through `place::seam`, not through `$PATH`**
-//! (SKEIN-592). A fake `sbx` on `$PATH` only intercepts when there is an `sbx` hop to intercept:
-//! in-fleet the script runs on this machine, the fake is bypassed, and this file read the box's
-//! **live Docker volumes** — it named three belonging to other people's work. Only a read that
-//! time; the arm beside it destroys a sandbox. The `$PATH` route cannot be reopened either, because
-//! fleet-scope scripts run under a fixed PATH on purpose (ISO-1). The seam is a compile-time
-//! substitution nothing outside this process can select, and it is absent from a release build.
+//! Its own binary because it drives the real `skein` binary with a configured fleet and a warden
+//! that records what it is asked.
 
 mod common;
 
-use common::{env_lock, env_pins, EnvPins, Scratch};
+use common::{env_lock, env_pins, Scratch};
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::process::Command;
 
 const FLEET: &str = "resize-fleet";
 
-/// **The stand-in for every fleet-scope command**, in both deployments.
-///
-/// It writes a transcript line per command — `sbx exec <script>`, the spelling the fake `sbx` this
-/// replaced used to log — so the ordering assertions below read as they did, and then answers the
-/// Docker question the way this test needs. Nothing real is run: that is the point, and it is what makes running this file
-/// in-fleet safe.
-///
-/// Every argv is logged, including ones this fixture did not expect. A command that slipped past
-/// the stand-in would otherwise run for real and be invisible, which is exactly how this file came
-/// to be reading live volumes.
-fn stand_in_for_fleet_commands(log: PathBuf, docker: String) -> skein::place::seam::Installed {
-    skein::place::seam::install(Box::new(move |argv: &[String]| {
-        let script = argv.last().cloned().unwrap_or_default();
-        let answer = match script.contains("docker") {
-            true => docker.clone(),
-            false => ":".to_string(),
-        };
-        Some(vec![
-            "sh".to_string(),
-            "-c".into(),
-            format!(
-                "printf 'sbx exec %s\\n' {script} >> {log}\n{answer}\n",
-                script = shell_quote(&script),
-                log = log.display(),
-            ),
-        ])
-    }))
-}
-
-/// Single-quoted for `sh`, with embedded quotes closed and reopened — the scripts carry them.
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// A warden that logs what it was asked, so the order of a destroy against everything else is
-/// visible.
+/// A warden that writes one line per request it is sent and agrees to all of them, so a request it
+/// was sent is an act that happened, and an empty log is a positive statement that nothing was
+/// asked.
 fn logging_warden(log: PathBuf) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
-            let log = log.clone();
-            std::thread::spawn(move || {
-                let mut raw = [0u8; 8192];
-                let read = stream.read(&mut raw).unwrap_or(0);
-                let request = String::from_utf8_lossy(&raw[..read]).to_string();
-                let verb = if request.contains("/v1/destroy") {
-                    "warden destroy"
-                } else if request.contains("/v1/create") {
-                    "warden create"
-                } else {
-                    "warden other"
-                };
-                let _ = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&log)
-                    .map(|mut f| writeln!(f, "{verb}"));
-                let body = r#"{"state":"ran","ok":true,"said":"done"}"#;
-                let _ = stream.write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                );
-            });
+            let mut raw = [0u8; 8192];
+            let read = stream.read(&mut raw).unwrap_or(0);
+            let request = String::from_utf8_lossy(&raw[..read]).to_string();
+            let first = request.lines().next().unwrap_or_default().to_string();
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .map(|mut f| writeln!(f, "{first}"));
+            let body = r#"{"state":"ran","ok":true,"said":"done"}"#;
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
         }
     });
     port
 }
 
-/// The pins come back **last** in the tuple so they drop **first**: bindings from one `let` are
-/// dropped in reverse, so the variables stop naming the scratch root before the scratch root is
-/// removed. `$SKEIN_WARDEN` is pinned here as well as put back by hand in the tests —
-/// each test restores them at the point it wants them restored, mid-body, and these pins are what
-/// covers the path where an assertion before that line unwinds past it.
-fn stage(what: &str, docker: &str) -> (Scratch, PathBuf, skein::place::seam::Installed, EnvPins) {
-    let root = Scratch::boxes(&format!("skein-resize-{what}"));
-    let log = root.join("calls.log");
-    // No `sbx` on `$PATH`. One used to stand here to answer `sbx ls`, and nothing has asked it
-    // since the listing lost its `sbx` arm (d7b2d9f8): with `$SKEIN_LS_CMD` unset below the listing
-    // is the in-fleet one, which cannot ask. The warden is what runs `sbx`, and it is faked below.
-    let stood_in = stand_in_for_fleet_commands(log.clone(), docker.to_string());
+/// **`skein resize` refuses in-fleet, says what it would cost and what to run, and asks the warden
+/// nothing** (SKEIN-679, SKEIN-1811).
+///
+/// Run as the real binary. This used to be read out of `src/bin/skein.rs` instead, because running
+/// it was dangerous: on the day the guard broke, `cmd_resize` would have reached `resize_fleet` and
+/// asked for `sbx rm -f` against the sandbox the test was running in. That function is gone, so
+/// running the command is now the test.
+///
+/// **What would make this fail**: `skein resize` exiting 0 (a person reads that as a resize under
+/// way); a refusal without the destroy line and the create line, which leaves a person nothing to
+/// run; the size they typed not being said back, which leaves them thinking the line already
+/// carries it; or the command asking the warden for anything at all.
+#[test]
+fn the_cli_resize_refuses_with_the_host_lines_and_asks_the_warden_nothing() {
+    let _env = env_lock();
+    let root = Scratch::boxes("skein-resize-cli");
+    let log = root.join("warden.log");
+    let warden = format!("127.0.0.1:{}", logging_warden(log.clone()));
     let mut pins = env_pins();
     pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
-        .unset("SKEIN_LS_CMD")
-        .set(
-            "SKEIN_WARDEN",
-            format!("127.0.0.1:{}", logging_warden(log.clone())),
-        );
+        .set("SKEIN_WARDEN", &warden);
     let mut config = skein::config::load_config();
     config.fleet_sandbox = FLEET.into();
     skein::config::save_config(&config).expect("configure the fleet");
-    (root, log, stood_in, pins)
-}
 
-/// **Refuse on "could not ask", not only on "there is something".**
-///
-/// `/var/lib/docker` is a disk of its own, destroyed with the sandbox and carried by nothing. A
-/// wedged dockerd is the state a fleet is most often in when somebody reaches for a resize — so
-/// reading silence as "nothing to lose" is the one reading that can destroy something nobody was
-/// told about. There was no test for it, and the one resize test that exists passes `--drop-docker`
-/// specifically to avoid this path.
-#[test]
-fn a_resize_that_cannot_ask_about_docker_refuses_rather_than_assuming() {
-    let _env = env_lock();
-    // The Docker question fails. Not "answers empty" — fails, which is what a wedged daemon does.
-    // The scratch name deliberately avoids the word the fake matches on: the first version called
-    // it "docker", so every `sbx exec` whose script mentioned the scratch path — including the
-    // free-space check that runs first — matched the glob and failed. The test then asserted the
-    // wrong refusal and would have passed against a resize that never reached the Docker question.
-    let (_root, log, _stood_in, _pins) = stage("dk", "exit 1");
-
-    let refused = skein::fleet::resize_fleet("8g", "4", "", false)
-        .expect_err("a resize that cannot ask about Docker must refuse");
-    let calls = std::fs::read_to_string(&log).unwrap_or_default();
-    std::env::remove_var("SKEIN_WARDEN");
+    let out = Command::new(env!("CARGO_BIN_EXE_skein"))
+        .args(["resize", "8g", "4"])
+        .env("SKEIN_HOME", root.join("skein"))
+        .env("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .env("SKEIN_WARDEN", &warden)
+        .env_remove("SKEIN_BOX")
+        .output()
+        .expect("run skein resize");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     assert!(
-        refused.contains("could not check what Docker is holding"),
-        "the refusal must name what it could not establish: {refused}"
+        !out.status.success(),
+        "`skein resize` succeeded, and from inside the fleet there is nothing it can resize:\n{said}"
     );
     assert!(
-        refused.contains("untouched"),
-        "a refusal has to say the sandbox is still there: {refused}"
+        said.contains("cannot resize it from here"),
+        "the refusal does not say what was refused:\n{said}"
     );
     assert!(
-        refused.contains("--drop-docker"),
-        "and how to go ahead anyway, or it is a dead end: {refused}"
-    );
-    // The whole point: nothing was destroyed.
-    assert!(
-        !calls.contains("warden destroy"),
-        "the sandbox was destroyed despite not knowing what Docker was holding:\n{calls}"
-    );
-}
-
-/// **The login is captured before the destroy.**
-///
-/// It lives in the sandbox's `$HOME`, which the destroy takes, and `ensure_fleet` restores the kept
-/// copy at the first box start in whatever sandbox comes next — but only from something captured
-/// first, and its own call runs *after* `sbx create`, when the sandbox is empty and there is
-/// nothing left to save. Measured the hard way: a login made between two resizes was gone after the
-/// second, and nothing guarded the order. Still the rule now that nothing here rebuilds
-/// (SKEIN-679): the capture is what makes the next sandbox a fleet somebody is already logged into.
-#[test]
-fn the_login_is_read_out_of_the_sandbox_before_it_is_destroyed() {
-    let _env = env_lock();
-    // Docker answers "nothing at risk", so the resize gets past the refusal and on to the work.
-    let (_root, log, _stood_in, _pins) = stage("login", ": ");
-
-    // It will not finish on a scratch host — there is no sandbox to rebuild into — and that is the
-    // case that matters: the capture has to have happened by the time the destroy does.
-    let _ = skein::fleet::resize_fleet("8g", "4", "", true);
-    let calls = std::fs::read_to_string(&log).unwrap_or_default();
-    std::env::remove_var("SKEIN_WARDEN");
-
-    let destroy = calls
-        .lines()
-        .position(|l| l == "warden destroy")
-        .unwrap_or_else(|| panic!("the resize never reached the destroy:\n{calls}"));
-    // `sync_fleet_login` reads the login files out of the sandbox's HOME with `cat "$HOME"/…`.
-    let read_login = calls
-        .lines()
-        .position(|l| l.contains("sbx exec") && l.contains(".credentials.json"))
-        .unwrap_or_else(|| panic!("the login was never read out of the sandbox:\n{calls}"));
-    assert!(
-        read_login < destroy,
-        "the login was read after the sandbox was destroyed, which is reading an empty sandbox:\n{calls}"
-    );
-}
-/// **`skein resize` refuses in-fleet, and it refuses before it can reach the destroy** (SKEIN-679).
-///
-/// `resize_fleet` copies every box out and then asks the warden to destroy the sandbox skein is
-/// running inside. The CLI used to call it with no guard at all — only the cockpit's route asked —
-/// so the one surface with no browser between a person and the irreversible half was the unguarded
-/// one. The phases that were supposed to put the fleet back afterwards could not run, because the
-/// destroy ends this process; they are gone, and the CLI now says so instead of trying.
-///
-/// **Read out of the source, deliberately.** `cmd_resize` is private to the `skein` binary, and the
-/// alternative to reading it is running it: on a box with a fleet configured that is an `sbx rm -f`
-/// against the machine the test is running on — the exact thing the guard exists to prevent, done
-/// on the one day the guard is broken. Same technique, and the same reason, as
-/// `neither_lifecycle_route_reaches_its_work_by_a_path_that_skips_the_check` in the server.
-///
-/// **What would make this fail**: giving `cmd_resize` a call to `resize_fleet` again, guarded or
-/// not. Proved by putting the old body back, which fired the second assertion.
-#[test]
-fn the_cli_resize_refuses_instead_of_reaching_the_destroy() {
-    let cli =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/skein.rs"))
-            .expect("read the CLI");
-    // `cmd_resize` is a top-level function, so its closing brace is the first one in column zero
-    // after the signature. Anything indented is inside it. (Structural cuts in this repo match at
-    // the symbol's OWN indent for exactly this reason — at column zero the two happen to agree.)
-    let from = cli
-        .find("\nfn cmd_resize(")
-        .expect("the CLI has no cmd_resize any more — re-read this test");
-    let body = &cli[from..][..cli[from..].find("\n}\n").expect("cmd_resize does not end")];
-
-    assert!(
-        body.contains("fleet_lifecycle_refusal("),
-        "`skein resize` no longer asks where skein is running: in-fleet what it called next \
-         destroyed the machine this process is on (docs/architecture.md §7.5):\n{body}"
+        said.contains(&format!("sbx 'rm' '-f' '{FLEET}'")) && said.contains("create it on the host"),
+        "the refusal does not carry the destroy and create lines a person runs on the host:\n{said}"
     );
     assert!(
-        !body.contains("resize_fleet("),
-        "`skein resize` reaches the destroy again — and the phases that were supposed to put the \
-         fleet back afterwards no longer exist:\n{body}"
+        said.contains("memory 8g, cpus 4"),
+        "the size that was asked for is not said back:\n{said}"
+    );
+    let asked = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        asked.trim().is_empty(),
+        "`skein resize` asked the warden for something, and the only act a resize has ever asked \
+         it for is the destroy:\n{asked}"
     );
 }

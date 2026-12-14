@@ -70,9 +70,10 @@ mod common;
 
 use common::{chromium_missing, chromium_why_not, skip};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Needs only node. `lift.mjs` is absent on purpose — it is the shared helper the others import,
 /// not a suite, and running it asserts nothing.
@@ -271,7 +272,11 @@ fn repo() -> &'static Path {
 }
 
 /// Run one suite. `None` when node itself could not be started.
+///
+/// A suite that fails gets one line more than it printed, **last**, so [`tail`] keeps it: how it
+/// ended and after how long ([`ending`]).
 fn run(suite: &str) -> Option<(bool, String)> {
+    let started = Instant::now();
     let out = Command::new("node")
         .arg(format!("tests/ui/{suite}.mjs"))
         // The `skein-server` this `cargo test` has already built — compiling this test file is what
@@ -289,12 +294,84 @@ fn run(suite: &str) -> Option<(bool, String)> {
         .current_dir(repo())
         .output()
         .ok()?;
-    let said = format!(
+    let mut said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    if !out.status.success() {
+        if !said.is_empty() && !said.ends_with('\n') {
+            said.push('\n');
+        }
+        said.push_str(&ending(suite, out.status, started.elapsed()));
+    }
     Some((out.status.success(), said))
+}
+
+/// How a failed suite ended, and after how long — the line that tells a timeout from an assertion.
+///
+/// **This runner sets no time limit, and never has** (SKEIN-325). A full `cargo test` once reported
+/// the node tier failed with the binary `finished in 120.12s`, beside a passing run of 128.29s, and
+/// that was read as a 120-second deadline. There was none to find, in this file or under `tests/ui/`
+/// at the time or since; the figure was the binary's wall clock, set by the browser tier running
+/// beside it, and the failing suite's own words were lost to a filtered pipe. The limits that do
+/// exist are a suite's own, and each one names itself and its figure where it fires:
+/// `CHECK_DEADLINE_MS` in `tests/ui/harness/browser.mjs` says `still waiting after 300s`.
+///
+/// So the line says how long THIS suite ran and how it stopped. An exit code is the suite's own
+/// verdict; a signal means something outside it ended it, since nothing here kills a suite.
+fn ending(suite: &str, status: ExitStatus, took: Duration) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    let how = match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exited {code}"),
+        (None, Some(signal)) => format!(
+            "was killed by signal {signal}, which this runner never sends: it sets no time limit"
+        ),
+        (None, None) => format!("ended with {status}"),
+    };
+    format!(
+        "── tests/ui/{suite}.mjs {how} after {:.1}s ──",
+        took.as_secs_f64()
+    )
+}
+
+/// **A failed suite says how it ended and after how long, at the end, where [`tail`] keeps it**
+/// (SKEIN-325).
+///
+/// Real statuses, from a shell that exits and one that kills itself, through [`ending`]; and the
+/// wiring, through [`run`] itself, on a suite name no file has, which node refuses with exit 1.
+///
+/// # What makes it fail
+///
+/// - dropping the elapsed time, or reading a signal as an exit code: the first two assertions.
+/// - [`run`] no longer appending the line, or prepending it (a long failure's head is what
+///   [`tail`] cuts): the last assertion, which reads the LAST line.
+#[test]
+fn a_failed_suite_says_how_it_ended_and_after_how_long() {
+    let status = |script: &str| {
+        Command::new("sh")
+            .args(["-c", script])
+            .status()
+            .expect("sh runs")
+    };
+    let exited = ending("x", status("exit 3"), Duration::from_millis(12_340));
+    assert_eq!(exited, "── tests/ui/x.mjs exited 3 after 12.3s ──");
+    let killed = ending("x", status("kill -9 $$"), Duration::from_secs(120));
+    assert!(
+        killed.starts_with("── tests/ui/x.mjs was killed by signal 9,")
+            && killed.contains("after 120.0s"),
+        "{killed}"
+    );
+
+    let Some((ok, said)) = run("zz-no-such-suite") else {
+        return skip("no node on this machine, so a suite cannot be run");
+    };
+    assert!(!ok, "node ran a suite that is not there:\n{said}");
+    let last = said.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("── tests/ui/zz-no-such-suite.mjs exited 1 after "),
+        "the last line of a failed suite's output does not say how it ended: {last:?}\n\n{said}"
+    );
 }
 
 /// How many suites may be in flight at once — across BOTH tiers, not in each.
@@ -540,11 +617,12 @@ fn two_tiers_at_once_never_hold_more_lanes_than_one_budget() {
 /// this is sized against it. Counting up from the last line of a failing suite:
 ///
 /// ```text
+///  1  the runner's own line, saying how the suite ended and after how long ([`ending`])
 ///  2  the suite's own last words (`screenshot: …`, `fixture kept for inspection: …`)
 /// 13  report's closing block — the count, and the first 5 failures WITH their messages
 ///     (28 at its own worst case: `whole: true` messages capped at 3 lines plus an ellipsis)
 /// 27  the server log block — a blank, `server log:`, and report's own 25-line slice
-/// ── 42 common, 57 worst
+/// ── 43 common, 58 worst
 /// ```
 ///
 /// 60 is that worst case with a little room. Anything left over goes to the head of the `✗` list,
@@ -618,6 +696,13 @@ fn the_reason_a_check_failed_survives_the_window_however_many_failed() {
             out.status.success(),
             "the probe against tests/ui/harness/browser.mjs did not run (whole={whole}):\n{said}"
         );
+        // With the line [`run`] adds to every failed suite, so the window is measured against what
+        // a failure really prints.
+        let failed = Command::new("sh")
+            .args(["-c", "exit 1"])
+            .status()
+            .expect("sh runs");
+        let said = format!("{said}{}", ending("probe", failed, Duration::ZERO));
         let window = tail(&said);
         let at = format!("whole={whole}\n{window}");
 

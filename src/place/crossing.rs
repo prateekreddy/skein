@@ -180,10 +180,10 @@ pub(super) fn keep_only_listed() -> String {
 /// The allow-list says which names a box may inherit at all. For these the launcher then decides,
 /// box by box, whether the box keeps the inherited value, gets its own, or gets none. `GH_TOKEN`
 /// is the one that matters: a scoped box has the fleet's token removed and its own-repo token put
-/// in its place, and a `fleet`-scoped box keeps the fleet's. `ANTHROPIC_API_KEY` and
-/// `OPENAI_API_KEY` go when the box has a login of its own, and `SSH_AUTH_SOCK` when it is scoped.
-/// The rest are skein's channels to the launcher (`SKEIN_FLEET_LIMITS` and the like), which the
-/// launcher consumes and no box holds.
+/// in its place, and a `fleet`-scoped box keeps the fleet's. `ANTHROPIC_API_KEY` goes from every
+/// box that was handed the sandbox's placeholder (SKEIN-1813), and `SSH_AUTH_SOCK` when it is
+/// scoped. The rest are skein's channels to the launcher (`SKEIN_FLEET_LIMITS` and the like),
+/// which the launcher consumes and no box holds.
 ///
 /// **Read out of the launcher rather than listed here**, for the reason [`inherited_env`] is: a
 /// list in Rust is a second copy that agrees until somebody adds an `unset` to the launcher. A name

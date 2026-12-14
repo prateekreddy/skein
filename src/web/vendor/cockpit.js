@@ -2475,6 +2475,8 @@ const INBOX_KINDS = {
   "setup": "Failed check",
   "permission": "Permission",
   "rule": "Standing rule",
+  // CI on a repository's default branch (`crate::ci`): red at a commit, or unreadable.
+  "ci": "CI failed",
 };
 
 // The rows that are the owner's to answer, in the server's order, each made an item.
@@ -2506,19 +2508,25 @@ function inboxItems(rows) {
     }
     const identity = r.source === "setup" && inboxIdentityQuestion(r);
     if (r.source !== "setup" && r.source !== "box" && !r.name) continue;
+    // A CI row is about a repository, not a box: its name is the repository's `owner/name`, and
+    // CI skein cannot read is said as that, never drawn as a failure.
+    const ci = r.source === "ci";
+    const unread = ci && r.state === "unreadable";
     out.push({
       key: inboxKeyOf(r),
       source: r.source,
-      tag: identity ? "Choose an identity" : tag,
+      tag: identity ? "Choose an identity" : unread ? "CI unreadable" : tag,
       // A question is not a fault, so it is not drawn as one.
-      bad: r.source === "setup" && !identity,
-      box: r.source === "setup" ? "" : r.name,
-      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : "",
+      bad: (r.source === "setup" && !identity) || (ci && !unread),
+      box: r.source === "setup" || ci ? "" : r.name,
+      check: r.source === "setup" ? (identity ? "GitHub identity" : r.name) : ci ? r.name : "",
+      // Where the failing job is on GitHub, when GitHub said.
+      link: ci && /^https:\/\/github\.com\//.test(r.url || "") ? r.url : "",
       repo: r.repo || "",
       // A failed check's headline is its diagnosis, which the report writes as a clause under the
       // check's label; here it stands on its own, so it is closed as a sentence. Its fix is not
       // touched: it is often a command, and a command with a full stop after it is not one.
-      text: r.source === "setup" ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
+      text: r.source === "setup" || ci ? inboxSentence(r.headline || "") : (r.headline || r.state || ""),
       why: r.why || "",
       fix: r.fix || "",
       blocked: r.blocked || "",
@@ -2598,7 +2606,9 @@ function inboxSentence(text) {
 // row that is no request, what it is about.
 function inboxKeyOf(r) {
   const id = r.id || (r.disk && r.disk.id) || "";
-  return `${r.source}/${r.name || ""}/${id || r.blocked || ""}`;
+  // A repository can have a red commit and CI skein cannot read at once: two items, two keys.
+  const ci = r.source === "ci" ? r.state || "" : "";
+  return `${r.source}/${r.name || ""}/${id || r.blocked || ci}`;
 }
 
 // The record a request row was drawn from, out of the lists the panels read, or null.

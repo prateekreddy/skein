@@ -364,7 +364,7 @@ fn an_approved_create_whose_log_cannot_be_written_runs_and_skein_is_told_it_went
 /// Through the real binary and a real terminal, because the two things asserted are the two a unit
 /// test of the store can only stand in for: that a person was **asked** — a prompt on the pty,
 /// answered by typing the id — and that `sbx` **ran**, read off the host it changed. skein's side
-/// is `perform_through`, the call `resize_fleet` and `ensure_fleet` make.
+/// is `perform_through`, the call `ensure_fleet` makes and `resize_fleet` made (SKEIN-1811).
 ///
 /// The retry is here too, and it is the other half rather than an extra: one destroy asked twice,
 /// with the sandbox gone, is answered from the record with no prompt and no `sbx`.

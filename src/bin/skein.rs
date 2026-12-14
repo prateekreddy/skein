@@ -157,9 +157,6 @@ fn main() {
             // `--disk` rather than a third positional: disk is the one of the three that is usually
             // changed alone, and `skein resize 26g "" 60g` is a trap worth not building.
             let disk = flag(rest, "--disk").unwrap_or_default();
-            // A bare switch, not a value: what it means is "I have accepted the loss", and a flag
-            // that takes an argument invites `--drop-docker false` meaning the opposite.
-            let drop_docker = rest.iter().any(|a| a == "--drop-docker");
             let positional: Vec<&String> = rest
                 .iter()
                 .take_while(|a| !a.starts_with("--"))
@@ -169,18 +166,11 @@ fn main() {
                     memory,
                     positional.get(1).map(|s| s.as_str()).unwrap_or(""),
                     &disk,
-                    drop_docker,
                 ),
                 // Disk alone still needs a memory size to rebuild at, and the configured one is the
                 // right answer — nobody asking for a bigger disk is also asking to be re-sized.
-                (None, false) => cmd_resize(
-                    &skein::config::load_config().fleet_memory,
-                    "",
-                    &disk,
-                    drop_docker,
-                ),
-                (None, true) => Err("usage: skein resize <memory> [cpus] [--disk <size>] \
-                     [--drop-docker]   \
+                (None, false) => cmd_resize(&skein::config::load_config().fleet_memory, "", &disk),
+                (None, true) => Err("usage: skein resize <memory> [cpus] [--disk <size>]   \
                      e.g. skein resize 26g   |   skein resize --disk 60g"
                     .into()),
             }
@@ -1969,7 +1959,7 @@ fn save_failed(failed: &[&str], total: usize, sandbox: &str) -> String {
 /// What is NOT done here is anything else. The numbers are not written to the settings: a command
 /// that refused must not quietly change what the next create does, so they are said back instead
 /// and the person edits the flags in the line they are given.
-fn cmd_resize(memory: &str, cpus: &str, disk: &str, drop_docker: bool) -> Result<(), String> {
+fn cmd_resize(memory: &str, cpus: &str, disk: &str) -> Result<(), String> {
     let why = skein::fleet::fleet_lifecycle_refusal("resize", true).ok_or(
         "skein is running inside the fleet sandbox, so it cannot resize it from here — and no \
          sandbox is named in the settings, so there is no line to give you either. `skein doctor` \
@@ -1981,20 +1971,11 @@ fn cmd_resize(memory: &str, cpus: &str, disk: &str, drop_docker: bool) -> Result
         .map(|(what, v)| format!("{what} {}", v.trim()))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut note = format!(
+    let note = format!(
         "\n\nThe size you asked for ({asked}) is not in that create line — it renders the size \
          this installation is configured for, and sbx fixes all three at create. Edit the flags in \
          the line to the size you want."
     );
-    if drop_docker {
-        // Said rather than silently ignored. The flag means "I have accepted the loss", and a
-        // person who typed it has accepted a loss this command is not going to inflict — but the
-        // `sbx rm -f` line above will, whether or not they typed anything.
-        note.push_str(
-            "\n--drop-docker changes nothing from here: this command destroys nothing, and the \
-             destroy line takes /var/lib/docker with the sandbox either way.",
-        );
-    }
     Err(format!("{why}{note}"))
 }
 

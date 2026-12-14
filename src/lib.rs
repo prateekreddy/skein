@@ -31,6 +31,7 @@ pub mod attempt;
 pub mod board;
 pub mod box_rules;
 pub mod boxfile;
+pub mod ci;
 pub mod cockpit;
 pub mod config;
 pub mod diff;
