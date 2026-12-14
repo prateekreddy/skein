@@ -522,7 +522,7 @@ mod tests {
         }
 
         std::env::set_var("SKEIN_FLEET_ROOT", boxes);
-        let script = heal_logins_script(None);
+        let script = heal_logins_script();
         std::env::remove_var("SKEIN_FLEET_ROOT");
         let out = std::process::Command::new("bash")
             .arg("-c")
@@ -826,7 +826,6 @@ mod tests {
              instead: {}",
             said[0]
         );
-
     }
 
     /// Every arm of the share sentence, without a sandbox to share into. The wording is the
