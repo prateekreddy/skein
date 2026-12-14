@@ -1125,21 +1125,26 @@ pub fn sh_quote(s: &str) -> String {
 // go" work without the repo shipping anything for skein.
 
 pub(crate) fn program_on_path(name: &str) -> bool {
-    env::var_os("PATH").is_some_and(|path| {
-        env::split_paths(&path).any(|dir| {
-            let candidate = dir.join(name);
-            // Executable, not merely present. This decides which DIAGNOSIS a person is shown — "sbx
-            // is installed" versus "sbx is not on this process's PATH" — so a non-executable file of
-            // the right name reading as installed sends them to look for the wrong fault.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::metadata(&candidate)
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            candidate.is_file()
-        })
+    env::var_os("PATH").is_some_and(|path| program_in(&path, name))
+}
+
+/// [`program_on_path`] against a PATH the caller hands in rather than the process's own, so a test
+/// can ask about a PATH with no shell on it without making that the PATH of every other test in
+/// the process (SKEIN-428, SKEIN-437).
+pub(crate) fn program_in(path: &std::ffi::OsStr, name: &str) -> bool {
+    env::split_paths(path).any(|dir| {
+        let candidate = dir.join(name);
+        // Executable, not merely present. This decides which DIAGNOSIS a person is shown — "sbx
+        // is installed" versus "sbx is not on this process's PATH" — so a non-executable file of
+        // the right name reading as installed sends them to look for the wrong fault.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(&candidate)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        candidate.is_file()
     })
 }
 
