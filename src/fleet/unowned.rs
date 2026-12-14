@@ -333,6 +333,29 @@ fn word(name: &str) -> String {
     }
 }
 
+/// The command that lists the processes in a gone box's cgroup **and every cgroup under it**,
+/// which is what the count beside it counts ([`procs_in`]).
+///
+/// The cgroup's own `cgroup.procs` is not enough: the launcher puts a box's processes in the leaf
+/// `<box>/box` and a granted job's in `<box>/job-<id>` (SKEIN-1419), so the box's own file is empty
+/// and printing it showed none of the processes the sentence above it counts (SKEIN-1427). A glob
+/// one level down would cover those two, but not `skein/containers/<box>`, where docker makes a
+/// cgroup per container and a container can make its own beneath that, so the depth is not skein's
+/// to know. `find` reads every `cgroup.procs` at any depth, and `-exec cat {} +` is POSIX, so it
+/// needs no shell of its own on the far side of `sbx exec`. The path is one word for the person's
+/// shell: quoted when it holds anything but the characters a cgroup path made of box names has.
+fn see_procs(sandbox: &str, path: &str) -> String {
+    let plain = !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'));
+    let path = match plain {
+        true => path.to_string(),
+        false => sh_quote(path),
+    };
+    format!("sbx exec {sandbox} find {path} -name cgroup.procs -exec cat {{}} +")
+}
+
 /// The row, from what one pass found. `containers` is `Err` when docker did not answer.
 pub fn unowned_row(
     containers: &Result<Vec<Unowned>, String>,
@@ -368,7 +391,7 @@ pub fn unowned_row(
             offers: vec![
                 Offer {
                     lead: format!("see {them}:"),
-                    command: format!("sbx exec {sandbox} cat {}/cgroup.procs", stale.path),
+                    command: see_procs(sandbox, &stale.path),
                     destructive: false,
                 },
                 Offer {
@@ -784,6 +807,106 @@ mod tests {
         );
     }
 
+    /// **The command offered to see a gone box's processes shows every one the row counts**,
+    /// run with real `sh` against a tree laid out as the launcher lays it out (SKEIN-1419): the
+    /// box's own cgroup empty, its processes in the leaf `box` and a job's in `job-<id>`, and a
+    /// container's cgroup with one of its own beneath it under `containers/<box>`. The fixture's
+    /// root has a space and a `'` in it, so the command's quoting is run as well as read. A fake
+    /// `sbx` on `PATH` runs what follows `exec <sandbox>`, as the real one does inside the sandbox.
+    ///
+    /// What makes it fail: reading only the box's own `cgroup.procs` (the command before
+    /// SKEIN-1427), which prints nothing for the launcher's box and so fails "showed none of the
+    /// processes it counts"; a glob one level down, which misses the container's nested cgroup and
+    /// fails the same assertion for `containers/box-new`; or an unquoted path, which `sh` splits at
+    /// the space.
+    #[test]
+    fn the_command_to_see_a_gone_boxs_processes_lists_every_cgroup_under_it() {
+        let dir = tempdir();
+        let root = dir.join("cg root's");
+        cgroup(&root, "skein/box-new", "");
+        cgroup(&root, "skein/box-new/box", "101\n102\n");
+        cgroup(&root, "skein/box-new/job-7", "201\n");
+        cgroup(&root, "skein/containers/box-new", "");
+        let ctr = format!("skein/containers/box-new/{}", "5".repeat(64));
+        cgroup(&root, &ctr, "");
+        cgroup(&root, &format!("{ctr}/init.scope"), "301\n");
+
+        let bin = dir.join("bin");
+        write(
+            &bin.join("sbx"),
+            "#!/bin/sh\n[ \"$1\" = exec ] || exit 64\nshift 2\nexec \"$@\"\n",
+        );
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("sbx"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let got = reclaim(&root, &BTreeSet::new(), &mut |_: &Path| false);
+        let counted: Vec<(&str, usize)> = got
+            .held
+            .iter()
+            .map(|h| (h.path.as_str(), h.procs))
+            .collect();
+        assert_eq!(
+            counted,
+            vec![
+                ("/sys/fs/cgroup/skein/box-new", 3),
+                ("/sys/fs/cgroup/skein/containers/box-new", 1),
+            ],
+            "the fixture is not the one this test means: the counts are the premise"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("skein/box-new/cgroup.procs")).unwrap(),
+            "",
+            "the box's own cgroup.procs is meant to be empty, as the launcher leaves it"
+        );
+
+        for stale in &got.held {
+            let rel = stale.path.strip_prefix("/sys/fs/cgroup/").unwrap();
+            let here = StaleCgroup {
+                path: root.join(rel).display().to_string(),
+                ..stale.clone()
+            };
+            let row = unowned_row(&Ok(Vec::new()), std::slice::from_ref(&here), "example");
+            let see = &row.said[1].offers[0];
+            assert!(see.lead.starts_with("see "), "{see:?}");
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&see.command)
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            let mut pids: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .map(str::to_string)
+                .collect();
+            pids.sort();
+            let want: Vec<&str> = match rel {
+                "skein/box-new" => vec!["101", "102", "201"],
+                _ => vec!["301"],
+            };
+            assert_eq!(
+                pids,
+                want,
+                "the command showed none of the processes it counts, or not all of them, for {}: \
+                 `{}` (status {}, stderr {})",
+                stale.path,
+                see.command,
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                pids.len(),
+                stale.procs,
+                "shown and counted differ: {}",
+                stale.path
+            );
+        }
+    }
+
     /// The row says what the owner approved, word for word, about the fixture above: the example
     /// in the approved wording, built for real from a fake docker, `/proc` and cgroupfs.
     ///
@@ -852,7 +975,8 @@ mod tests {
                         offers: vec![
                             offer(
                                 "see them:",
-                                "sbx exec example cat /sys/fs/cgroup/skein/box-old/cgroup.procs",
+                                "sbx exec example find /sys/fs/cgroup/skein/box-old -name \
+                                 cgroup.procs -exec cat {} +",
                                 false
                             ),
                             offer(
