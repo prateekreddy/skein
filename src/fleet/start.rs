@@ -59,7 +59,7 @@ pub fn session_script_telling(
         // sandbox would read an eighth positional as part of the command, and every box restart
         // would fail until something reinstalled the script. An old launcher ignores an env var.
         "SKEIN_FLEET_LIMITS={fleet_q} SKEIN_FLEET_GUARANTEES={guard_q} \
-         SKEIN_BOX_REPO={repo_q} \
+         SKEIN_CGROUP_ROOT={cgroup_q} SKEIN_BOX_REPO={repo_q} \
          SKEIN_BOX_PRIVILEGED={priv_q} SKEIN_MODEL_SCRATCH={scratch_q} \
          SKEIN_FLEET_MOUNTS={mounts_q} SKEIN_BOX_STORE={store_q} SKEIN_BOX_MASTER={master_q} \
          SKEIN_BOX_TELEMETRY={telemetry_q} \
@@ -67,6 +67,10 @@ pub fn session_script_telling(
          SKEIN_BOX_VISITING={visiting_q} SKEIN_BOX_TOOLS={tools_q} \
          {launcher} {name_q} {root_q} {pid_q} {session_q} {state_q} {limits_q} bash -lc {cmd_q}",
         launcher = sh_quote(&box_session_path()),
+        // The cgroup tree every write the launcher makes is under (SKEIN-1842). The launcher has no
+        // default and skips its cgroup writes without one, so a test's pinned root is the only tree
+        // a test launch can reach.
+        cgroup_q = sh_quote(&crate::util::cgroup_root()),
         // Where the agent in this box keeps its model scratch, as a path relative to the box's own
         // HOME — the launcher joins the two, because only the shell inside the namespace can name
         // that HOME. [`MODEL_SCRATCH`] is the definition; this is the box's copy of the same rule
@@ -1377,15 +1381,23 @@ fn conversation_not_found(name: &str, e: &str) -> String {
 /// the box a cgroup, which no setting of skein's changes — so that one says so, rather than offer
 /// a step that would not work (SKEIN-759), and names where it stays visible.
 fn uncapped_warning(name: &str, why: &str) -> String {
-    let next = match why.contains("no-limit-computed") {
-        true => format!(
+    let next = if why.contains("no-limit-computed") {
+        format!(
             "skein's memory plan gave it none: `skein restart {name}` puts it under the current \
              one"
-        ),
-        false => "This sandbox will not give a box a cgroup of its own, and no setting of skein's \
+        )
+    } else if why.contains("no-cgroup-root") {
+        // The launcher was not told where the cgroup tree is (SKEIN-1842), which is skein's call
+        // site and not the sandbox, so a start that names it is the fix.
+        format!(
+            "skein started it without naming the cgroup tree: `skein restart {name}` starts it \
+             with one"
+        )
+    } else {
+        "This sandbox will not give a box a cgroup of its own, and no setting of skein's \
                   changes that. The ceilings on the fleet as a whole still hold, and `skein \
                   doctor` names this box until a start writes it a ceiling"
-            .to_string(),
+            .to_string()
     };
     format!(
         "skein: {name} is running WITHOUT a memory ceiling ({why}); a runaway build in it can \
@@ -2320,7 +2332,8 @@ mod tests {
         let fixture = tempdir();
         let root = fixture.to_str().unwrap();
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_HOME", &home)
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // The root is pinned at a fixture, and the launcher's argv is asserted with that root
         // spelled in. It used to be pinned at `/boxes` so the assertions could quote the shipped
         // paths literally, with a comment promising nothing here opens a path — the shape a test
@@ -2933,6 +2946,8 @@ mod tests {
         let _g = env_lock();
         let home = tempdir();
         std::env::set_var("SKEIN_HOME", &home);
+        let mut env = env_pins();
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         // A fixture fleet root: `util::fleet_root` refuses an unpinned test rather than answering
         // `/boxes`, which on any machine running skein is the live fleet (SKEIN-690). Nothing
         // asserted below carries the root, so a fixture is the whole of what this needs.
@@ -2975,7 +2990,8 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::repos::save_repos(&[crate::repos::Repo {
             id: "web".into(),
             ..Default::default()
@@ -3043,7 +3059,8 @@ mod tests {
         let home = tempdir();
         let mut env = env_pins();
         env.set("SKEIN_HOME", &home)
-            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"))
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::repos::save_repos(&[crate::repos::Repo {
             id: "web".into(),
             ..Default::default()
@@ -3132,7 +3149,9 @@ mod tests {
         let dir = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::config::save_config(&crate::config::Config {
             fleet_sandbox: "skein-fleet".into(),
             ..Default::default()

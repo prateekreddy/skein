@@ -2046,7 +2046,9 @@ mod tests {
         let dir = tempdir();
         let fleet = tempdir();
         let mut env = env_pins();
-        env.set("SKEIN_HOME", &dir).set("SKEIN_FLEET_ROOT", &fleet);
+        env.set("SKEIN_HOME", &dir)
+            .set("SKEIN_FLEET_ROOT", &fleet)
+            .set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         crate::config::save_config(&crate::config::Config {
             fleet_sandbox: "skein-fleet".into(),
             ..Default::default()
