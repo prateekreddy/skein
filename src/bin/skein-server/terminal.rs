@@ -499,6 +499,38 @@ async fn refuse(socket: &mut WebSocket, sentence: String, after: &str) {
     close_saying(socket, after, "").await;
 }
 
+/// What [`pump_pty`] says when the program behind the terminal could not be spawned: skein's own
+/// failure, with the program and the `$PATH` the server was started with named in
+/// `util::could_not_start`'s sentence — the one `act::begin` says about the `sh` it could not start
+/// (SKEIN-673). The OS error alone ("Unable to spawn sh because it doesn't exist on the filesystem
+/// and was not found in PATH") named neither the PATH it looked on nor whose it was.
+///
+/// portable-pty resolves argv[0] on PATH itself and reports a miss as its own error, not an
+/// `io::Error`, so that miss is read back as the `NotFound` it is; an `io::Error` from the spawn
+/// itself is passed on as the OS put it, and anything else is reported in portable-pty's words.
+fn spawn_refused(
+    program: &str,
+    e: &(dyn std::error::Error + Send + Sync + 'static),
+    own_fault: &str,
+) -> String {
+    let said = match e.downcast_ref::<std::io::Error>() {
+        Some(io) => skein::util::could_not_start(program, io),
+        None => {
+            let io = match e.to_string().contains("was not found in PATH") {
+                true => std::io::Error::from(std::io::ErrorKind::NotFound),
+                false => std::io::Error::other(e.to_string()),
+            };
+            skein::util::could_not_start(program, &io)
+        }
+    };
+    skeins_own_fault(
+        "could not start the program behind this terminal",
+        &said,
+        "the program named in the error is missing from where skein is running",
+        own_fault,
+    )
+}
+
 /// The WS↔PTY byte pump shared by the box terminal ([`terminal_session`]) and the login terminal
 /// ([`login_session`]): open a fresh PTY, spawn `cmd` on it, pipe bytes both ways, honour
 /// `{"resize":…}` frames, ping every 30s, and reap the child on the way out.
@@ -539,17 +571,17 @@ async fn pump_pty(socket: &mut WebSocket, cmd: CommandBuilder, own_fault: &str) 
         }
     };
 
+    let program = cmd
+        .get_argv()
+        .first()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut child = match pair.slave.spawn_command(cmd) {
         Ok(c) => c,
         Err(e) => {
             refuse(
                 socket,
-                skeins_own_fault(
-                    "could not start the program behind this terminal",
-                    &e.to_string(),
-                    "the program named in the error is missing from where skein is running",
-                    own_fault,
-                ),
+                spawn_refused(&program, e.as_ref(), own_fault),
                 own_fault,
             )
             .await;
@@ -856,6 +888,69 @@ mod tests {
             session.contains("pump_pty(&mut socket, cmd, AFTER_RETRY)"),
             "the box terminal's pump failures no longer close as retry"
         );
+    }
+
+    /// **A terminal whose program cannot be spawned says act's sentence about it, naming the program
+    /// and the `$PATH` the server was started with** (SKEIN-673).
+    ///
+    /// A real spawn through portable-pty, of an `sh` it cannot find: the builder's own PATH (the one
+    /// portable-pty searches) is an empty directory, so nothing about this process's PATH is
+    /// changed. The sentence must END the way `act::begin`'s does — `util::spawn_failure`'s, reached
+    /// through `util::could_not_start` — and name this process's PATH. And `pump_pty`'s spawn arm
+    /// must be what says it, read off the source, because the pump runs inside a websocket handler
+    /// no unit test can drive.
+    ///
+    /// **What would make this fail:** `spawn_refused` passing portable-pty's error on as it is
+    /// (no program's PATH named), or reading its not-found as some other failure, or `pump_pty`'s
+    /// spawn arm going back to a sentence of its own.
+    #[test]
+    fn a_terminal_whose_program_cannot_be_spawned_names_it_and_the_servers_path() {
+        let empty = super::scratch_dir("673");
+        std::fs::create_dir_all(&empty).unwrap();
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 30,
+                cols: 100,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("a pty for this test");
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.env("PATH", &empty);
+        cmd.cwd(&empty);
+        let e = match pair.slave.spawn_command(cmd) {
+            Ok(mut child) => {
+                let _ = child.kill();
+                panic!("`sh` was found with nothing on its PATH, so this proves nothing");
+            }
+            Err(e) => e,
+        };
+        let said = spawn_refused("sh", e.as_ref(), AFTER_RETRY);
+        let act =
+            skein::util::could_not_start("sh", &std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(
+            said.contains(&format!(
+                "could not start the program behind this terminal: {act}\r\n"
+            )),
+            "not act's sentence about `sh`: {said}"
+        );
+        let path = std::env::var("PATH").unwrap_or_default();
+        assert!(
+            !path.is_empty() && said.contains(&path) && said.contains("`sh`"),
+            "the program or the server's PATH is not named: {said}"
+        );
+
+        let whole = include_str!("terminal.rs");
+        let src = &whole[..whole
+            .find("#[cfg(test)]\nmod tests")
+            .expect("the test module")];
+        let pump = &src[src.find("async fn pump_pty").expect("pump_pty")..];
+        let pump = &pump[..pump.find("drop(pair.slave)").expect("the spawn arm")];
+        assert!(
+            pump.contains("spawn_refused(&program, e.as_ref(), own_fault)"),
+            "pump_pty's spawn arm no longer says spawn_refused's sentence"
+        );
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     /// **A session that could not be brought back says how it is tried again** (SKEIN-752,

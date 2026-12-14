@@ -387,7 +387,7 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
                 return Err(why);
             }
             *c = next;
-            Ok(c.clone())
+            Ok(())
         })
     };
     let saved = match turning_off {
@@ -406,12 +406,12 @@ pub(super) async fn api_set_settings(Json(patch): Json<serde_json::Value>) -> Re
     if let Some(why) = refused {
         return (StatusCode::BAD_REQUEST, why).into_response();
     }
-    let c = match &saved {
-        Ok(c) => c.clone(),
-        Err(_) => skein::config::Config::default(),
-    };
-    match saved.map(|_| ()) {
-        Ok(()) => Json(shown(&c)).into_response(),
+    // Answered with what `GET /api/settings` answers, read back from the stored settings, never
+    // with what the closure set: `update_config` repairs a blank fleet name only after the closure
+    // has run, so the closure's copy answered `"fleet_sandbox":""` while the file and every later
+    // GET said `skein-fleet` (SKEIN-779).
+    match saved {
+        Ok(()) => api_settings().await.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
 }
@@ -476,6 +476,39 @@ mod tests {
                 fill_cap: 1 << 30
             }
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **Saving a blank fleet name is answered with the name that was stored, the one GET answers,
+    /// not the blank that was posted** (SKEIN-779).
+    ///
+    /// What would make it fail: `api_set_settings` answering with the closure's copy of the settings
+    /// again, which `update_config` repairs only after the closure has run, so the answer says `""`
+    /// while the file says `skein-fleet`.
+    #[test]
+    fn a_blank_fleet_name_is_answered_with_the_name_that_was_stored() {
+        let _env = super::env_lock();
+        let home = super::scratch_dir("779");
+        let mut env = super::env_pins();
+        env.set("SKEIN_HOME", home.join("home"))
+            .set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        let (status, body) = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a tokio runtime for this test's body")
+            .block_on(async {
+                let response =
+                    api_set_settings(Json(serde_json::json!({ "fleet_sandbox": "" }))).await;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (status, String::from_utf8_lossy(&body).to_string())
+            });
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let stored = skein::config::load_config().fleet_sandbox;
+        assert_eq!(stored, "skein-fleet", "the blank was not repaired on disk");
+        assert_eq!(answered["fleet_sandbox"], stored.as_str(), "{body}");
         let _ = std::fs::remove_dir_all(&home);
     }
 
