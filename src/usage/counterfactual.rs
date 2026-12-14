@@ -201,7 +201,9 @@ fn read_key(input: Option<&serde_json::Value>) -> u64 {
 ///
 /// An image, or the `tool_reference` a tool search answers with, costs tokens and has no
 /// characters, so a gap holding one would inflate the ratio; the second value keeps such a gap
-/// out of it. Measured on one box before this rule: 0.461 tokens per character with them in.
+/// out of it. On one box's 990 transcripts it moved the ratio only from 0.461 to 0.459, so it is
+/// not what makes that ratio high; dense code and JSON in the results are the likelier reason, and
+/// that is untested.
 fn result_chars(content: Option<&serde_json::Value>) -> (u64, bool) {
     match content {
         Some(serde_json::Value::String(s)) => (s.chars().count() as u64, false),
