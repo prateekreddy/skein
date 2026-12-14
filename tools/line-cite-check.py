@@ -152,9 +152,11 @@ WHAT THIS DOES NOT COVER, AND WILL NOT
     declines to guess; so does this.
   * The ledger this tool writes, `docs/line-cites.toml`. See `gated`.
   * Anything outside `docs/`. `prose-check.py` reads citations from `src/`, `tests/`, `tools/`,
-    `cockpit/` and `warden/` as well; this gate does not, because its ledger would then have to
-    carry an anchor for every citation in a comment in the tree, and that population has not been
-    measured. `--all` widens the scan and is a report, not a gate.
+    `cockpit/` and `warden/` as well; this gate does not anchor them, because its ledger would then
+    carry an anchor for every citation in a comment in the tree, and `--relocate --write` would
+    rewrite source files. A `file:line` in a COMMENT under `src/` or `tests/` is refused outright
+    instead, so those name a symbol (`commented`, SKEIN-869). `tools/`, `cockpit/` and `warden/`
+    are not read for it. `--all` widens the anchored scan and is a report, not a gate.
 
 REFUSES TO RUN RATHER THAN PASS QUIETLY. CLAUDE.md's leak check answered `0` beside 195 matching
 processes because the list it carried had gone stale, and a check that cannot fail is worse than no
@@ -1173,6 +1175,59 @@ def distant(cite, lines, entry):
         "nowhere in the file" if not at else ", ".join(f"{cite.target}:{n}" for n in at[:3])
     )
     return f"`{symbol}` is not within {NAMED_RADIUS} lines of it; it is at {where}"
+
+
+# A `file:line` IN A COMMENT UNDER `src/` OR `tests/` IS REFUSED, NOT ANCHORED (SKEIN-869). The
+# scope below is `docs/`, so such a citation was never checked, anchored or relocated, and it
+# drifted: `tests/ui/actfail.mjs` cited `index.html` five times and every one named a blank line
+# or an unrelated comment. Measured on 2026-12-14, 36 citations sat in comments under `src/` and
+# `tests/`, and read by hand 27 of them named a line that no longer held what the comment said
+# (a bare `}`, a blank `//`, another function's doc). Widening the ledger to them
+# would make `--relocate --write` rewrite source files that parallel lanes are editing, so they
+# were rewritten to name the symbol instead, which is this tool's own advice. This rule keeps it
+# that way.
+#
+# Only the COMMENT part of a line is read, because a test may carry a `path:line` as data:
+# `tests/harness.rs` feeds a panic location to the reader it tests. For `.rs`, `.js` and `.mjs`
+# that is from the first `//`, or the whole line when it opens with `*` or `/*`. For `.sh`, `.py`
+# and `.toml` it is from a `#` at the start of the line or after a space. For `.html` it is from
+# `<!--` or `//`. A `.md` file is all prose, so all of it is read, outside fences. A `.json` file
+# has no comments.
+COMMENT_ROOTS = ("src/", "tests/")
+SLASH_COMMENT = (".rs", ".js", ".mjs", ".html")
+HASH_COMMENT = re.compile(r"(?:^|\s)#")
+
+
+def comment_part(line, suffix):
+    """The part of `line` that is a comment in a file ending in `suffix`, or `""`."""
+    stripped = line.lstrip()
+    if suffix in SLASH_COMMENT:
+        if stripped.startswith(("*", "/*")):
+            return line
+        cut = [i for i in (line.find("//"), line.find("<!--") if suffix == ".html" else -1) if i >= 0]
+        return line[min(cut) :] if cut else ""
+    if suffix in (".sh", ".py", ".toml"):
+        m = HASH_COMMENT.search(line)
+        return line[m.start() :] if m else ""
+    return ""
+
+
+def commented(sources):
+    """([(label, line, text)], files) for every `file:line` cited in a comment under `src/` or
+    `tests/`, and how many such files were read."""
+    out, files = [], 0
+    for label, body, markdown in sources:
+        if not label.startswith(COMMENT_ROOTS):
+            continue
+        files += 1
+        if markdown:
+            out += [(label, n, text) for n, _, _, text in prose.citations(body, True)]
+            continue
+        suffix = os.path.splitext(label)[1]
+        for n, line in enumerate(body.split("\n"), 1):
+            for m in prose.CITATION.finditer(comment_part(line, suffix)):
+                out.append((label, n, m.group(0)))
+    return out, files
 
 
 def check(cites, ledger, tree, blames=None, history=True):
@@ -2726,6 +2781,25 @@ def self_check():
     if named_check("| y — `frob` (`src/fake.rs:2`) is what decides it (`src/fake.rs:20`) |"):
         bad.append("an identifier with a citation of its own was judged against the next one too")
 
+    # 34. A `file:line` IN A COMMENT UNDER `src/` OR `tests/` IS A FINDING, AND ONE IN CODE IS NOT
+    #     (SKEIN-869). One per comment syntax, then the two shapes that must stay silent: a citation
+    #     in a string literal, and one in a file outside `src/` and `tests/`. Falsify by returning
+    #     `line` from `comment_part` for every line: the string-literal one is reported and the
+    #     second assertion goes red. Return `""` instead, and the first goes red.
+    planted = [
+        ("tests/ui/fake.mjs", "const a = 1; // see `src/fake.rs:2`\nconst at = \"src/fake.rs:2\";\n", False),
+        ("src/fake.rs", "/// called from `src/other.rs:9`\nlet at = \"src/fake.rs:1\";\n", False),
+        ("src/fake.sh", "# from bin/x.rs:4\necho a.rs:5\n", False),
+        ("tests/fake.md", "It is at `src/fake.rs:3`.\n", True),
+        ("docs/fake.md", "It is at `src/fake.rs:3`.\n", True),
+    ]
+    caught, read = commented(planted)
+    want = [("tests/ui/fake.mjs", 1), ("src/fake.rs", 1), ("src/fake.sh", 1), ("tests/fake.md", 1)]
+    if [(label, n) for label, n, _ in caught][: len(want)] != want or read != 4:
+        bad.append(f"a `file:line` in a comment under src/ or tests/ was not caught — got {caught}")
+    if len(caught) != len(want):
+        bad.append(f"a `file:line` in code or outside src/ and tests/ was reported — got {caught}")
+
     return bad
 
 
@@ -2855,6 +2929,15 @@ def main(argv):
             f"site cells on 2026-09-12, across {len(considered)} document(s) read here.",
             "  A rule that reports zero because it read nothing is worse than no rule (SKEIN-647,",
             "  SKEIN-876). Refusing.",
+        )
+
+    # THE COMMENT RULE'S OWN FLOOR: it reads every file under `src/` and `tests/` that
+    # `prose-check.py` reads citations from, and a rule that read none would say nothing.
+    in_comments, comment_files = commented(sources)
+    if not comment_files:
+        refuse(
+            "line-cite-check: read no file under src/ or tests/, so the comment rule examined",
+            "  nothing. Refusing to report zero (SKEIN-647, SKEIN-869).",
         )
 
     if doing_record:
@@ -3039,8 +3122,13 @@ def main(argv):
         f" it within {NAMED_RADIUS} lines; {excused} sit at an address declared right although the"
         " identifier is further away"
     )
-    if not findings and not strays:
+    comments_read = (
+        f"{comment_files} file(s) under src/ and tests/ read for a `file:line` in a comment, which"
+        f" nothing anchors or relocates: {len(in_comments)} found"
+    )
+    if not findings and not strays and not in_comments:
         print(f"{read} still name the line they were written against{extra}")
+        print(comments_read)
         print(words_read)
         print(named_read)
         print(whose_read)
@@ -3051,6 +3139,8 @@ def main(argv):
         print(
             f"{label}:{n}  {addr}  unresolvable-site  a line is named with no file"
         )
+    for label, n, text in in_comments:
+        print(f"{label}:{n}  {text}  in-a-comment  cite the symbol, not the line")
     by_verdict = {}
     for cite, verdict, detail in findings:
         by_verdict.setdefault(verdict, []).append((cite, detail))
@@ -3062,6 +3152,7 @@ def main(argv):
     print(named_read)
     print(whose_read)
     print(sites_read)
+    print(comments_read)
     print(
         "\nWhat to do, by verdict:\n"
         "  misanchored the row quotes the code's own words, and the line a relocation would\n"
@@ -3099,6 +3190,11 @@ def main(argv):
         "              `--record`. If it is right — a doc comment above its item, an arm inside\n"
         f"              the long function the row names — add `distant = \"<why>\"` to its entry in\n"
         f"              {LEDGER_REL}, naming the identifier in backticks.\n"
+        "  in-a-comment\n"
+        "              a `file:line` in a comment under src/ or tests/. Nothing anchors or\n"
+        "              relocates those, so they drift silently (SKEIN-869). Name the function,\n"
+        "              the constant or the block instead, the way the comment would if the line\n"
+        "              moved tomorrow.\n"
         "  unresolvable-site\n"
         "              a line is named as `:N` with no path — in a `where` column, another\n"
         "              cell or a sentence (SKEIN-1105). Nothing\n"
