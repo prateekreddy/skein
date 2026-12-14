@@ -123,7 +123,9 @@ async fn terminal_session(
         if let Ok(Err(e)) =
             tokio::task::spawn_blocking(move || skein::fleet::ensure_box_session(&boxed)).await
         {
-            let _ = socket.send(Message::Text(format!("skein: {e}\r\n"))).await;
+            let _ = socket
+                .send(Message::Text(session_not_restored(&name, &e)))
+                .await;
         }
     }
     let dir = skein::sbx::lookup_dir(&name).unwrap_or_default();
@@ -263,6 +265,35 @@ fn watching_for_box(name: &str) -> String {
     )
 }
 
+/// What a box terminal says when `ensure_box_session` could not bring the box's session back, before
+/// the attach is tried anyway (SKEIN-752).
+///
+/// The attach still runs, because a session that came up part-way may be enterable. When it is not,
+/// the attach exits and the pane closes as `child-ended`, which offers nothing, so this line is the
+/// only place the step can be: opening the terminal again is what calls `ensure_box_session` again,
+/// and `skein restart` is the same start from a shell. `why` is often a step of its own (no checkout,
+/// an uncovered or archived repo), and comes first.
+fn session_not_restored(name: &str, why: &str) -> String {
+    format!(
+        "skein: {why}\r\nskein could not start {name}'s session again, so this terminal may not \
+         open. Once what is above is fixed, reload this page: opening the terminal again starts \
+         the session again. `skein restart {name}` in a shell does the same.\r\n"
+    )
+}
+
+/// What the login terminal says when the post-login tail stopped part-way (SKEIN-752).
+///
+/// `after_login` only hands the login to the boxes already running, and its own failure is said by
+/// `share_outcome`; this is the task itself falling over. The login is in the fleet either way, and
+/// the heal tick in `main` hands it to every box once a minute, so there is nothing to do but wait.
+fn share_interrupted(error: &dyn std::fmt::Display) -> String {
+    format!(
+        "logged in, but skein stopped while handing the login to the boxes already running \
+         ({error}). skein hands it to them by itself within a minute, and a box that starts \
+         meanwhile is given it as it starts; there is nothing to do"
+    )
+}
+
 /// What a person sees when the bridge itself could not be built: **skein's own failure, said as
 /// one**, and the one class of refusal with nothing to watch for.
 ///
@@ -284,7 +315,7 @@ fn skeins_own_fault(what: &str, error: &str, likely: &str, after: &str) -> Strin
         AFTER_RETRY => "This pane tries again by itself for a few minutes.",
         _ => {
             "There is no condition here for skein to wait on, so nothing will reopen this \
-             terminal by itself: use Try again below."
+             terminal by itself: start the sign-in again from where you started it."
         }
     };
     format!(
@@ -698,9 +729,7 @@ async fn login_session(mut socket: WebSocket, runtime: String) {
             let rt = runtime.clone();
             let said = tokio::task::spawn_blocking(move || skein::fleet::after_login(&rt))
                 .await
-                .unwrap_or_else(|e| {
-                    vec![format!("logged in, but the post-login share failed: {e}")]
-                });
+                .unwrap_or_else(|e| vec![share_interrupted(&e)]);
             for line in said {
                 let _ = socket
                     .send(Message::Text(format!("skein: {line}\r\n")))
@@ -731,11 +760,12 @@ async fn login_session(mut socket: WebSocket, runtime: String) {
 mod tests {
     use super::*;
 
-    /// **The pump's own failures say what the pane is about to do, and the login modal keeps the
-    /// button** (SKEIN-883).
+    /// **The pump's own failures say what the pane is about to do, and the login modal sends them
+    /// back to the sign-in** (SKEIN-883, SKEIN-752).
     ///
-    /// The box terminal's sentence is the owner's approved one; the login modal's is the one it had,
-    /// because its pane does not retry. And which of the two each caller gets is the argument it
+    /// The box terminal's sentence is the owner's approved one. The login modal's named a Try again
+    /// button that the /next login terminal does not have: it closes with its socket, and the step
+    /// is the sign-in it was opened from. And which of the two each caller gets is the argument it
     /// hands `pump_pty`, read off the source: the call is inside two websocket handlers no unit test
     /// can drive, and the browser suite (`tests/ui/recovery.mjs`) only reaches the box terminal.
     ///
@@ -743,7 +773,7 @@ mod tests {
     /// modal would then close as `retry`, a token its page has no strip for — or `skeins_own_fault`
     /// ignoring `after` and saying the same thing to both.
     #[test]
-    fn the_box_terminal_retries_and_the_login_modal_keeps_the_button() {
+    fn the_box_terminal_retries_and_the_login_modal_sends_them_back_to_the_sign_in() {
         let retry = skeins_own_fault("w", "e", "check the thing", AFTER_RETRY);
         assert!(
             retry.contains(
@@ -753,7 +783,12 @@ mod tests {
             "{retry}"
         );
         let button = skeins_own_fault("w", "e", "check the thing", AFTER_NO_WATCH);
-        assert!(button.contains("use Try again below"), "{button}");
+        // The /next login terminal closes with its socket and has no Try again of its own
+        // (src/web/next/login.js), so the step is the sign-in it was opened from.
+        assert!(
+            button.contains("start the sign-in again from where you started it"),
+            "{button}"
+        );
         assert!(!button.contains("tries again by itself"), "{button}");
 
         // Everything above this module, so the strings this test searches for are not found in the
@@ -771,6 +806,42 @@ mod tests {
         assert!(
             session.contains("pump_pty(&mut socket, cmd, AFTER_RETRY)"),
             "the box terminal's pump failures no longer close as retry"
+        );
+    }
+
+    /// **A session that could not be brought back says how to try again** (SKEIN-752).
+    ///
+    /// It was `skein: {e}` and nothing else, and the attach that follows it usually fails too and
+    /// closes as `child-ended`, which offers no control. **What would make this fail:** the line
+    /// going back to the bare error, or losing the page reload or the `skein restart` it names.
+    #[test]
+    fn a_session_that_could_not_be_restarted_says_how_to_try_again() {
+        let said = session_not_restored("acme-fox", "acme-fox has no checkout");
+        assert!(
+            said.starts_with("skein: acme-fox has no checkout\r\n"),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                "reload this page: opening the terminal again starts the session again. \
+                 `skein restart acme-fox` in a shell does the same."
+            ),
+            "{said}"
+        );
+    }
+
+    /// **A post-login tail that fell over says the login reaches the boxes anyway** (SKEIN-752).
+    ///
+    /// **What would make this fail:** the sentence going back to "the post-login share failed",
+    /// which left a person unable to tell whether the running boxes have the login, or dropping
+    /// that the heal tick hands it to them.
+    #[test]
+    fn a_login_share_that_stopped_says_skein_hands_it_on_by_itself() {
+        let said = share_interrupted(&"task 7 panicked");
+        assert!(said.contains("(task 7 panicked)"), "{said}");
+        assert!(
+            said.contains("skein hands it to them by itself within a minute"),
+            "{said}"
         );
     }
 }

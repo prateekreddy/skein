@@ -251,9 +251,39 @@ pub fn missing() -> String {
     )
 }
 
+/// The sentence a start gets when a socket was passed in and it cannot be the cockpit's (SKEIN-752).
+///
+/// `why` names the descriptor and what is wrong with it; what it did not say is what the thing that
+/// started skein-server has to do instead. The fleet's own doorway (`src/server-doorway.py`) passes
+/// it right, so whoever reads this started skein-server some other way, and is told the convention
+/// [`missing`] states for the same supervisor.
+pub fn refused(why: &str) -> String {
+    format!(
+        "skein-server: {why}. Whatever starts skein-server must pass the cockpit's listening \
+         socket as descriptor {FIRST} with LISTEN_FDS=1 and LISTEN_PID set to this process, or \
+         pass none and unset {INHERITED_ONLY} to bind (host-driven mode)."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A socket that cannot be the cockpit's is refused with the convention it broke**
+    /// (SKEIN-752). **What would make this fail:** the line going back to the bare reason, which
+    /// named a descriptor and left whoever started the server to work out what to pass instead.
+    #[test]
+    fn a_refused_descriptor_says_what_to_pass_instead() {
+        let why = descriptor(Some("2"), Some("42"), 42).expect_err("two sockets were taken");
+        let said = refused(&why);
+        assert!(said.starts_with("skein-server: LISTEN_FDS is 2"), "{said}");
+        assert!(
+            said.contains(&format!(
+                "as descriptor {FIRST} with LISTEN_FDS=1 and LISTEN_PID set to this process"
+            )),
+            "{said}"
+        );
+    }
 
     #[test]
     fn no_descriptor_is_a_normal_start_rather_than_an_error() {
