@@ -326,10 +326,10 @@ its *last resort* is host-only (`gh`'s keyring). A host whose sole credential wa
 loses its repository-less GitHub calls in-fleet. (This row was written about the review queue,
 which held the path until SKEIN-1735 cut the queue and moved it to `src/gitgate/host.rs`.)
 
-**The mechanics landed (SKEIN-109), and each piece was found rather than invented.** The binary is
-carried, not embedded — a binary cannot `include_str!` itself — as the sibling of the running
-executable or whatever `$SKEIN_SERVER_BINARY` names, refused without an ELF header so a mac host's
-own build fails as a sentence naming the musl cross-target instead of as a start bug later. The
+**The mechanics landed (SKEIN-109), and each piece was found rather than invented.** The binary was
+carried from the host, not embedded — a binary cannot `include_str!` itself — until SKEIN-576
+deleted that carry with `skein fleet-serve`: `bootstrap.sh` builds the server inside the sandbox, so
+nothing on the host builds or carries it now. The
 install is the launcher's own stdin trick, and the trick already carries megabytes: a body up to 1
 GiB rides the agent's chunked `/write`, and past it (or with no agent) `sbx exec -i` streams from a
 thread with no ceiling — verified byte-for-byte at 1 MiB against the fake sbx, no new chunking. The

@@ -422,7 +422,6 @@ fn unstage() {
         .args(["-S", &server_tmux_sock(), "kill-server"])
         .status();
     for var in [
-        "SKEIN_SERVER_BINARY",
         "SKEIN_SERVER_PORT",
         "SKEIN_LS_CMD",
         "SKEIN_RUNTIME_PACKAGES",
@@ -957,7 +956,6 @@ fn a_test_that_panics_still_takes_its_supervisor_down() {
     );
 
     for var in [
-        "SKEIN_SERVER_BINARY",
         "SKEIN_SERVER_PORT",
         "SKEIN_LS_CMD",
         "SKEIN_RUNTIME_PACKAGES",

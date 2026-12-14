@@ -35,8 +35,8 @@ const SERVER_DOORWAY_PY: &str = include_str!("../server-doorway.py");
 const DOOR_SH: &str = include_str!("../door.sh");
 
 /// The tmux session the doorway (and through it the server) runs in. Its own socket file rather
-/// than the sandbox's default server, so `fleet-serve` in a test — where the "sandbox" is the
-/// machine itself — cannot collide with a real session, and so the pane is findable by path.
+/// than the sandbox's default server, so a test, where the "sandbox" is the machine itself, cannot
+/// collide with a real session, and so the pane is findable by path.
 const SERVER_SESSION: &str = "skein-server";
 
 /// Run `script` in a detached tmux session, refusing rather than starting a second one.
