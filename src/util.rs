@@ -851,9 +851,9 @@ fn start_thread<T: Send + 'static>(
     std::thread::Builder::new().spawn(work)
 }
 
-/// For a test: [`start_thread`] on this thread refuses, as an OS out of threads does.
 #[cfg(test)]
 thread_local! {
+    /// For a test: [`start_thread`] on this thread refuses, as an OS out of threads does.
     static REFUSE_THREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
