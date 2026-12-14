@@ -110,8 +110,8 @@ export const esc = new Function(`${grab("esc")}; return esc;`)();
 // A cockpit module, as source a lifted world can evaluate.
 //
 // `grab` lifts a declaration out of the page; this lifts a whole module out of `cockpit/src`, which
-// is where the page's PURE functions live. A world whose lifted functions call one — the review
-// pane's grouping calls `moveOf`, the row calls `moveWhy` — would otherwise have to stub it, and a
+// is where the page's PURE functions live. A world whose lifted functions call one — the login
+// suite's lifts call `cockpit/src/login.mjs`'s — would otherwise have to stub it, and a
 // stub of a rule is the rule written twice: exactly what putting it in `cockpit/src` was for.
 //
 // The transform is `export ` removed and nothing else, byte for byte what `cockpit/build.mjs` does
