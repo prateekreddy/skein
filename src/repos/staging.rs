@@ -79,7 +79,11 @@ pub fn folder_upload_file(ticket: &str, rel: &str) -> Result<PathBuf, String> {
         !p.is_empty() && *p != "." && *p != ".." && !p.contains(['\\', '\0']) && p.len() <= 255
     };
     if rel.len() > 4096 || !parts.iter().all(plain) {
-        return Err(format!("{rel:?} is not a path inside the folder"));
+        return Err(format!(
+            "{rel:?} is not a path inside the folder: skein takes a file whose every part is a \
+             plain name, with no `\\`, and at most 255 bytes, 4096 in all. Nothing of it was \
+             kept.\n  Rename it, or move it out of the folder, then choose the folder again."
+        ));
     }
     if parts.iter().any(|p| p.eq_ignore_ascii_case(".git")) {
         return Err(format!(
@@ -106,7 +110,7 @@ pub fn folder_upload_file(ticket: &str, rel: &str) -> Result<PathBuf, String> {
     }
     let at = parts.iter().fold(dir, |at, p| at.join(p));
     let parent = at.parent().ok_or("no directory to write into")?;
-    fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    fs::create_dir_all(parent).map_err(not_written)?;
     Ok(at)
 }
 
@@ -151,6 +155,17 @@ fn folder_too_big(what: &str) -> String {
          new repo, all its files together. No repo was added.\n  Choose a folder without what \
          need not be in the repo (build output, downloaded packages), or start the repo empty.",
         FOLDER_MAX_BYTES / (1024 * 1024)
+    )
+}
+
+/// A file of the folder this machine could not write (SKEIN-752). Nothing of it is kept (a
+/// [`FolderUpload`] dropped removes its part), and the files before it are, so the add dialog's
+/// Carry on (`src/web/next/repo-add.js`) sends this one again and goes on from it.
+fn not_written(e: std::io::Error) -> String {
+    format!(
+        "could not be written on this machine: {e}. Nothing of this file was kept, and the files \
+         before it were.\n  When the reason is put right (a full disk is the usual one), press \
+         Carry on in the add dialog: it sends this file again and goes on from there."
     )
 }
 
@@ -249,7 +264,7 @@ pub fn begin_folder_upload(ticket: &str, rel: &str) -> Result<FolderUpload, Stri
             .write(true)
             .create_new(true)
             .open(&upload.part)
-            .map_err(|e| format!("could not be written: {e}"))?,
+            .map_err(not_written)?,
     );
     Ok(upload)
 }
@@ -265,9 +280,7 @@ impl FolderUpload {
         let want = 2usize.saturating_sub(self.head.len()).min(chunk.len());
         self.head.extend_from_slice(&chunk[..want]);
         match self.file.as_mut() {
-            Some(file) => file
-                .write_all(chunk)
-                .map_err(|e| format!("could not be written: {e}")),
+            Some(file) => file.write_all(chunk).map_err(not_written),
             None => Err("could not be written: the file is closed".into()),
         }
     }
@@ -293,7 +306,7 @@ impl FolderUpload {
         let mode = if self.head == b"#!" { 0o755 } else { 0o644 };
         file.set_permissions(fs::Permissions::from_mode(mode))
             .and_then(|()| file.sync_data())
-            .map_err(|e| format!("could not be written: {e}"))?;
+            .map_err(not_written)?;
         drop(file);
         let mut all = tickets();
         let held = all.held.entry(self.hold.dir.clone()).or_default();
@@ -303,7 +316,7 @@ impl FolderUpload {
         if after > FOLDER_MAX_BYTES {
             return Err(self.over());
         }
-        fs::rename(&self.part, &self.at).map_err(|e| format!("could not be written: {e}"))?;
+        fs::rename(&self.part, &self.at).map_err(not_written)?;
         held.bytes = after;
         self.done = true;
         Ok(self.taken)
@@ -465,6 +478,30 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    /// **A file the upload refuses says what to do next, in full** (SKEIN-752): a path that is not
+    /// one inside the folder names the rule and the way round it, and a file this machine could not
+    /// write names the dialog's Carry on, which sends it again. What would make it fail: either
+    /// sentence going back to what it was ("is not a path inside the folder" alone, "could not be
+    /// written: {e}"), or `folder_upload_file` refusing with any other words.
+    #[test]
+    fn a_refused_upload_says_what_to_do_next() {
+        let _g = env_lock();
+        let (_home, _env) = home();
+        assert_eq!(
+            folder_upload_file("t1", "a\\b").unwrap_err(),
+            "\"a\\\\b\" is not a path inside the folder: skein takes a file whose every part is a \
+             plain name, with no `\\`, and at most 255 bytes, 4096 in all. Nothing of it was \
+             kept.\n  Rename it, or move it out of the folder, then choose the folder again."
+        );
+        assert_eq!(
+            not_written(std::io::Error::other("No space left on device")),
+            "could not be written on this machine: No space left on device. Nothing of this file \
+             was kept, and the files before it were.\n  When the reason is put right (a full disk \
+             is the usual one), press Carry on in the add dialog: it sends this file again and \
+             goes on from there."
+        );
     }
 
     /// **An uploaded file lands inside its own upload's folder or is refused.**

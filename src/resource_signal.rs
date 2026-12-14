@@ -722,9 +722,11 @@ fn disk_band(r: &Reading) -> Band<DiskAsk> {
 /// What the box can do about a disk ask now, in MiB, from skein's list of its items (SKEIN-1391).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Room {
-    /// What its agent may remove now: [`removable_now`]'s items, rounded down.
+    /// What its agent may remove now: [`removable_now`]'s items, rounded down, and old copies of a
+    /// build once, within their folder when it is removable too.
     clear: u64,
-    /// What is in use now (`CleanItem::live`), rounded up.
+    /// What is in use now (`CleanItem::live`), rounded up: old copies within a live build folder
+    /// are counted in it, not again.
     live: u64,
     /// What is using it (`CleanItem::held_by`): the biggest items' holders, two at most, as
     /// `cargo (pid 1234) and node (pid 77)`. Empty when none was named.
@@ -738,15 +740,19 @@ const MIB: u64 = 1024 * 1024;
 fn room(clean: Option<&CleanList>) -> Option<Room> {
     let clean = clean?;
     Some(Room {
-        clear: removable_now(Some(clean))
-            .iter()
-            .map(|i| i.bytes)
-            .sum::<u64>()
-            / MIB,
+        clear: {
+            let removable = removable_now(Some(clean));
+            removable
+                .iter()
+                .filter(|i| enclosing(i, &removable).is_none())
+                .map(|i| i.bytes)
+                .sum::<u64>()
+                / MIB
+        },
         live: clean
             .items
             .iter()
-            .filter(|i| i.live)
+            .filter(|i| i.live && enclosing(i, &clean.items).is_none_or(|b| !b.live))
             .map(|i| i.bytes)
             .sum::<u64>()
             .div_ceil(MIB),
@@ -803,22 +809,47 @@ fn disk_holds(d: &DiskAsk, limit: Option<u64>) -> bool {
 }
 
 /// The box's own items its agent may remove at any time, biggest first: download caches and build
-/// output (owner, 2026-10-30). Not the repo's shared cache, which counts against no box, not
-/// scratchpads, which may belong to a session still running in the box, and not a build that is
-/// running now (SKEIN-1391).
+/// output (owner, 2026-10-30), and a build folder's old copies (SKEIN-749). Not the repo's shared
+/// cache, which counts against no box, not scratchpads, which may belong to a session still
+/// running in the box, and not a build that is running now (SKEIN-1391).
+///
+/// Old copies are part of the build folder above them, which is on the list too. When that folder
+/// is finished work it goes whole, so its old copies are not named beside it; when it is warm both
+/// stay, the old copies first, so the agent prunes before it wipes. [`room`] counts them once.
 fn removable_now(clean: Option<&CleanList>) -> Vec<CleanItem> {
-    let mut out: Vec<CleanItem> = clean
+    let all: Vec<CleanItem> = clean
         .map(|c| {
             c.items
                 .iter()
                 .filter(|i| !i.live)
-                .filter(|i| i.kind == "download cache" || i.kind == "build output")
+                .filter(|i| {
+                    i.kind == "download cache"
+                        || i.kind == "build output"
+                        || i.kind == crate::fleet::OLD_BUILD_COPIES_KIND
+                })
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
+    let mut out: Vec<CleanItem> = all
+        .iter()
+        .filter(|i| !enclosing(i, &all).is_some_and(|b| b.class == crate::fleet::tidy::DEAD))
+        .cloned()
+        .collect();
     by_tidiness(&mut out);
     out
+}
+
+/// For an old build copies item, the build folder on `list` it is part of: its path is the
+/// profile directory (`<target>/debug`), so the folder is the directory above it. `None` for
+/// every other kind, and when that folder is not on `list`.
+fn enclosing<'a>(item: &CleanItem, list: &'a [CleanItem]) -> Option<&'a CleanItem> {
+    if item.kind != crate::fleet::OLD_BUILD_COPIES_KIND {
+        return None;
+    }
+    let folder = Path::new(&item.path).parent()?;
+    list.iter()
+        .find(|b| b.kind == "build output" && Path::new(&b.path) == folder)
 }
 
 /// Dead items first, then warm ones, least recently used first (owner, 2026-11-06, SKEIN-1477),
@@ -5494,6 +5525,92 @@ mod tests {
             ),
             "{}",
             ask.hold
+        );
+    }
+
+    /// `web-main/tree/target/debug`'s old copies, `mib` big: an old build copies item as
+    /// `classified` has it, dead.
+    fn old_copies(mib: u64) -> CleanItem {
+        dead(
+            "web-main/tree/target/debug",
+            crate::fleet::OLD_BUILD_COPIES_KIND,
+            mib,
+            "older builds of the same crates",
+        )
+    }
+
+    /// **A build folder's old copies are housekeeping (SKEIN-749)**: under the share the box is
+    /// told them, with the `skein_clean` call, while the build folder they are in stays unnamed;
+    /// and what the box can clear counts their bytes once, inside the folder.
+    ///
+    /// What would make it fail: `removable_now` leaving out [`crate::fleet::OLD_BUILD_COPIES_KIND`]
+    /// (no note: the warm folder is not dead); `room` summing every removable item (clear reads
+    /// 4096 + 1024); `enclosing` matching no folder (likewise). Watched: with the kind taken out of
+    /// `removable_now`'s filter the note assert failed, and with the `enclosing` filter dropped
+    /// from `room` the clear assert failed at 5120.
+    #[test]
+    fn a_build_folders_old_copies_are_housekeeping_and_counted_once() {
+        let items = vec![
+            warm(
+                "web-main/tree/target",
+                "build output",
+                4096,
+                "2026-09-24T09:00:00Z",
+            ),
+            old_copies(1024),
+        ];
+        let s = next(None, &under_share(0, items.clone()));
+        assert_eq!(
+            tidy_of(&s).map(|n| n.text.as_str()),
+            Some(
+                "skein: housekeeping. These are left from finished work and can go: \
+                 web-main/tree/target/debug (1.0G, older builds of the same crates). To remove \
+                 it, call `skein_clean` with {\"paths\":[\"/fleet/web-main/tree/target/debug\"]}. \
+                 Nothing else needs doing."
+            )
+        );
+        let room = super::room(Some(&listing(items))).unwrap();
+        assert_eq!(room.clear, 4096, "old copies counted beside their folder");
+    }
+
+    /// **Old copies are not named beside a build folder that is itself finished work**, which goes
+    /// whole; and a live folder's live old copies are counted in use once.
+    ///
+    /// What would make it fail: `removable_now` not dropping old copies whose folder is dead (the
+    /// note names both); `room`'s live sum counting both (live reads 5120). Watched: with the dead
+    /// folder filter taken out of `removable_now`, the note named the old copies too; with the
+    /// live filter reverted to `i.live`, live read 5120.
+    #[test]
+    fn old_copies_go_with_a_finished_folder_and_are_in_use_once() {
+        let folder = |live: bool, class: &str| CleanItem {
+            live,
+            class: class.into(),
+            dead_because: "lane/a is merged".into(),
+            ..item("web-main/tree/target", "build output", 4096)
+        };
+        let s = next(
+            None,
+            &under_share(
+                0,
+                vec![folder(false, crate::fleet::tidy::DEAD), old_copies(1024)],
+            ),
+        );
+        let text = tidy_of(&s).map(|n| n.text.clone()).unwrap_or_default();
+        assert!(text.contains("web-main/tree/target (4.0G"), "{text}");
+        assert!(!text.contains("target/debug"), "{text}");
+
+        let live = CleanItem {
+            live: true,
+            ..old_copies(1024)
+        };
+        let room = super::room(Some(&listing(vec![
+            folder(true, crate::fleet::tidy::WARM),
+            live,
+        ])))
+        .unwrap();
+        assert_eq!(
+            room.live, 4096,
+            "old copies in use counted beside their folder"
         );
     }
 

@@ -32,9 +32,9 @@ const FLEET: &str = "resize-fleet";
 
 /// **The stand-in for every fleet-scope command**, in both deployments.
 ///
-/// It writes the transcript line the fake `sbx` used to write — `sbx exec <script>` — so the
-/// ordering assertions below read the same either way, and then answers the Docker question the way
-/// this test needs. Nothing real is run: that is the point, and it is what makes running this file
+/// It writes a transcript line per command — `sbx exec <script>`, the spelling the fake `sbx` this
+/// replaced used to log — so the ordering assertions below read as they did, and then answers the
+/// Docker question the way this test needs. Nothing real is run: that is the point, and it is what makes running this file
 /// in-fleet safe.
 ///
 /// Every argv is logged, including ones this fixture did not expect. A command that slipped past
@@ -62,31 +62,6 @@ fn stand_in_for_fleet_commands(log: PathBuf, docker: String) -> skein::place::se
 /// Single-quoted for `sh`, with embedded quotes closed and reopened — the scripts carry them.
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// An `sbx` that logs every call in order, and can be told to fail the Docker question.
-fn logging_sbx(dir: &Path, log: &Path, docker: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(dir).unwrap();
-    let p = dir.join("sbx");
-    std::fs::write(
-        &p,
-        format!(
-            "#!/bin/sh\nprintf 'sbx %s\\n' \"$*\" >> {log}\n\
-             case \"$1\" in\n\
-               ls) printf '[{{\"name\":\"{FLEET}\"}}]' ;;\n\
-               exec)\n\
-                 # The whole command line, so a test can see WHICH question was asked and when.\n\
-                 case \"$*\" in\n\
-                   *docker*) {docker} ;;\n\
-                   *) : ;;\n\
-                 esac ;;\n\
-             esac\nexit 0\n",
-            log = log.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A warden that logs what it was asked, so the order of a destroy against everything else is
@@ -129,29 +104,18 @@ fn logging_warden(log: PathBuf) -> u16 {
 
 /// The pins come back **last** in the tuple so they drop **first**: bindings from one `let` are
 /// dropped in reverse, so the variables stop naming the scratch root before the scratch root is
-/// removed. `$PATH` and `$SKEIN_WARDEN` are pinned here as well as put back by hand in the tests —
+/// removed. `$SKEIN_WARDEN` is pinned here as well as put back by hand in the tests —
 /// each test restores them at the point it wants them restored, mid-body, and these pins are what
 /// covers the path where an assertion before that line unwinds past it.
-fn stage(
-    what: &str,
-    docker: &str,
-) -> (
-    Scratch,
-    PathBuf,
-    String,
-    skein::place::seam::Installed,
-    EnvPins,
-) {
+fn stage(what: &str, docker: &str) -> (Scratch, PathBuf, skein::place::seam::Installed, EnvPins) {
     let root = Scratch::boxes(&format!("skein-resize-{what}"));
     let log = root.join("calls.log");
-    // `sbx ls` still comes from a fake on `$PATH`: it is a question about the machine rather than a
-    // fleet-scope command, so it does not go through `Place` and the seam never sees it.
-    logging_sbx(&root.join("bin"), &log, docker);
+    // No `sbx` on `$PATH`. One used to stand here to answer `sbx ls`, and nothing has asked it
+    // since the listing lost its `sbx` arm (d7b2d9f8): with `$SKEIN_LS_CMD` unset below the listing
+    // is the in-fleet one, which cannot ask. The warden is what runs `sbx`, and it is faked below.
     let stood_in = stand_in_for_fleet_commands(log.clone(), docker.to_string());
-    let real = std::env::var("PATH").unwrap_or_default();
     let mut pins = env_pins();
-    pins.set("PATH", format!("{}:{real}", root.join("bin").display()))
-        .set("SKEIN_HOME", root.join("skein"))
+    pins.set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
         .unset("SKEIN_LS_CMD")
         .set(
@@ -161,7 +125,7 @@ fn stage(
     let mut config = skein::config::load_config();
     config.fleet_sandbox = FLEET.into();
     skein::config::save_config(&config).expect("configure the fleet");
-    (root, log, real, stood_in, pins)
+    (root, log, stood_in, pins)
 }
 
 /// **Refuse on "could not ask", not only on "there is something".**
@@ -179,12 +143,11 @@ fn a_resize_that_cannot_ask_about_docker_refuses_rather_than_assuming() {
     // it "docker", so every `sbx exec` whose script mentioned the scratch path — including the
     // free-space check that runs first — matched the glob and failed. The test then asserted the
     // wrong refusal and would have passed against a resize that never reached the Docker question.
-    let (_root, log, real, _stood_in, _pins) = stage("dk", "exit 1");
+    let (_root, log, _stood_in, _pins) = stage("dk", "exit 1");
 
     let refused = skein::fleet::resize_fleet("8g", "4", "", false)
         .expect_err("a resize that cannot ask about Docker must refuse");
     let calls = std::fs::read_to_string(&log).unwrap_or_default();
-    std::env::set_var("PATH", real);
     std::env::remove_var("SKEIN_WARDEN");
 
     assert!(
@@ -218,13 +181,12 @@ fn a_resize_that_cannot_ask_about_docker_refuses_rather_than_assuming() {
 fn the_login_is_read_out_of_the_sandbox_before_it_is_destroyed() {
     let _env = env_lock();
     // Docker answers "nothing at risk", so the resize gets past the refusal and on to the work.
-    let (_root, log, real, _stood_in, _pins) = stage("login", ": ");
+    let (_root, log, _stood_in, _pins) = stage("login", ": ");
 
     // It will not finish on a scratch host — there is no sandbox to rebuild into — and that is the
     // case that matters: the capture has to have happened by the time the destroy does.
     let _ = skein::fleet::resize_fleet("8g", "4", "", true);
     let calls = std::fs::read_to_string(&log).unwrap_or_default();
-    std::env::set_var("PATH", real);
     std::env::remove_var("SKEIN_WARDEN");
 
     let destroy = calls

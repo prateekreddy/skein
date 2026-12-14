@@ -77,8 +77,12 @@ use std::time::{Duration, Instant};
 
 /// Needs only node. `lift.mjs` is absent on purpose — it is the shared helper the others import,
 /// not a suite, and running it asserts nothing.
-const NODE_SUITES: [&str; 11] = [
+const NODE_SUITES: [&str; 12] = [
     "attach",
+    // Where `serverBinary()` builds when a suite is run by hand: in a linked worktree, the main
+    // checkout's shared `.target` as `tools/gates.sh --build-env` says, never `<worktree>/target`
+    // (SKEIN-1810).
+    "buildtarget",
     // The arrival of the close code `panecover.mjs` reads. It drives one terminal socket by hand,
     // because the condition — a frame landing after the pump stopped reading, at a client that has
     // not drained its own receive queue — is not something a page can be asked to do (SKEIN-746).

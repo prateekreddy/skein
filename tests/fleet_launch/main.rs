@@ -1,22 +1,24 @@
-//! The whole shared-sandbox launch, end to end, against a fake `sbx`.
+//! The whole shared-sandbox launch, end to end, on this machine.
 //!
-//! Everything the fleet path needs from the host is `sbx create` and `sbx exec`. But a sandbox is a
-//! Linux machine with `bwrap`, `tmux` and `git` — and so is the machine running this test — so
-//! `sbx exec <fleet> …` can simply mean "run it here" and the rest is genuinely exercised: a real
-//! clone from a real remote, a real bwrap namespace, a real tmux server, real `nsenter` re-entry.
+//! skein runs inside the fleet sandbox, and a fleet-scope command crosses into a box with `nsenter`
+//! alone — there is no `sbx` hop (9545e959, b71e3404). A sandbox is a Linux machine with `bwrap`,
+//! `tmux` and `git`, and so is the machine running this test, so with `$SKEIN_FLEET_ROOT` pinned at
+//! a scratch tree the whole path is genuinely exercised: a real clone from a real remote, a real
+//! bwrap namespace, a real tmux server, real `nsenter` re-entry.
 //!
-//! What this deliberately does NOT cover is sbx's own behaviour — whether the flags are spelled
-//! right, and where a workspace mount lands. Both were verified by hand against a real sandbox
-//! instead (see `fleet::create_argv` and `fleet::fleet_workspace`), because no fake can answer them.
+//! What this deliberately does NOT cover is `sbx` itself — whether the flags are spelled right, and
+//! where a workspace mount lands. Only the warden runs `sbx`, and both were verified by hand against
+//! a real sandbox instead (see `fleet::create_argv` and `fleet::fleet_workspace`), because no fake
+//! can answer them.
 //!
 //! Skipped rather than failed where the substrate is absent: this suite is about skein's logic, and
 //! a machine without `bwrap` cannot host a box at all.
 //!
 //! ## Layout
 //!
-//! This file is the crate root cargo builds as the `fleet_launch` test binary: the shared fake
-//! `sbx`, remote and fleet names, and the `mod` of each file beside it. Each of those holds one
-//! question and its tests; `use <file>::*` below lets a helper one file defines reach another.
+//! This file is the crate root cargo builds as the `fleet_launch` test binary: the remote and fleet
+//! names, and the `mod` of each file beside it. Each of those holds one question and its tests;
+//! `use <file>::*` below lets a helper one file defines reach another.
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -49,36 +51,6 @@ fn sh(script: &str) -> String {
         .output()
         .expect("bash");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-/// A stand-in for `sbx` that runs the guest command locally.
-///
-/// `exec` drops its flags and the sandbox name and execs the rest, so an `nsenter` hop reaches the
-/// same namespace it would in a real sandbox. `create` only has to succeed — the sandbox in this
-/// test is the machine itself.
-fn write_fake_sbx(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::create_dir_all(dir).unwrap();
-    let p = dir.join("sbx");
-    fs::write(
-        &p,
-        r#"#!/usr/bin/env bash
-verb="$1"; shift
-case "$verb" in
-  create) exit 0 ;;
-  # Destroying the sandbox is the one irreversible step, so the harness records that it happened
-  # rather than trusting resize's own report of whether it got that far.
-  rm) : > "$SBX_RM_MARKER"; exit 0 ;;
-  exec)
-    while [ $# -gt 0 ]; do case "$1" in -*) shift ;; *) break ;; esac; done
-    shift          # the sandbox name
-    exec "$@" ;;
-  *) echo "fake sbx: unsupported verb $verb" >&2; exit 2 ;;
-esac
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// A bare repo with one commit on `main`, standing in for the remote a box clones from.

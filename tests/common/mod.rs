@@ -341,6 +341,11 @@ pub const REQUIREMENTS: &[(&str, &[Tool])] = &[
     ("git_write_request", &[JQ, GIT, CURL]),
     // `git` because the workshop-restart tests commit the checkout they restart from
     // (`startscripts.rs::restart_workshop`, SKEIN-1173) and skip without it (SKEIN-1192).
+    // **`tmux` because `path.rs` starts a real box session** (SKEIN-851): it runs
+    // `box-session.sh`'s own `exec bwrap` block, whose `tmux new-session` is what starts the
+    // session whose PATH is under test. It used to fail rather than skip without tmux, because this
+    // list did not say so; it skips on `have("tmux")` now (SKEIN-866), the same gap SKEIN-765
+    // closed for `server`.
     ("isolation_bwrap", &[BWRAP, GIT, JQ, PYTHON3, TMUX]),
     ("migrate_backup", &[BWRAP, GIT]),
     // `python3` because the take-over tests run the real doorway.
@@ -438,7 +443,7 @@ pub const KEEP: &str = "SKEIN_TESTS_KEEP_SCRATCH";
 /// left by `tests/git_write_request.rs`.
 ///
 /// **A `Drop` that always removed would be worse than the leak**: the directory is the only
-/// evidence a failure leaves — the box's tree, its logs, what the fake `sbx` recorded — and a test
+/// evidence a failure leaves — the box's tree, its logs, what a recorder wrote — and a test
 /// that tidies it away is a test nobody can debug. So `Drop` keeps the directory when the thread is
 /// panicking and says where it is; `$SKEIN_TESTS_KEEP_SCRATCH` keeps it always.
 ///
