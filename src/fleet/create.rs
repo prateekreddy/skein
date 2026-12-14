@@ -78,7 +78,10 @@ pub fn create_argv(sandbox: &str, mounts: &[String]) -> Vec<String> {
 /// `skein doctor` and the line skein would ask somebody to approve cannot come apart. That is also
 /// why this lives here rather than in the CLI: a second renderer beside the first is exactly the
 /// drift the prompt was built to avoid, and it kept `bin/skein` out of `warden_client`.
-pub fn create_line(sandbox: &str) -> Result<String, String> {
+///
+/// A `String` and not a `Result` (SKEIN-787): its one fallible step, writing the kit, is said and
+/// not propagated, so there is no failure to hand back and no caller has an arm to write for one.
+pub fn create_line(sandbox: &str) -> String {
     let mounts = fleet_serve_mounts();
     // The kit before the line that names it. This one is going to be READ and typed by a person, so
     // a `--kit` pointing at a directory nothing has written is a command that fails in their hands
@@ -88,12 +91,12 @@ pub fn create_line(sandbox: &str) -> Result<String, String> {
     if let Err(e) = ensure_fleet_kit() {
         eprintln!("{}", kit_not_written(&e));
     }
-    Ok(crate::warden_client::Act::Create {
+    crate::warden_client::Act::Create {
         sandbox: sandbox.to_string(),
         argv: create_argv(sandbox, &mounts),
         env: create_env(),
     }
-    .command())
+    .command()
 }
 
 /// Why the fleet's lifecycle cannot be driven from in here, what destroying it costs, and the lines
@@ -143,15 +146,10 @@ pub fn fleet_lifecycle_refusal(what: &str, replacing: bool) -> Option<String> {
             .command()
         ));
     }
-    match create_line(&sandbox) {
-        Ok(line) => why.push_str(&format!(" Then create it on the host with: `{line}`.")),
-        // The mounts are fixed at create and are worked out from this installation, so a line that
-        // could not be worked out is not one to guess at — see `bin/skein.rs`, which says the same.
-        Err(e) => why.push_str(&format!(
-            " The `sbx create` line could not be worked out from here — {e} — so run `skein \
-             doctor` and copy the one it prints."
-        )),
-    }
+    why.push_str(&format!(
+        " Then create it on the host with: `{}`.",
+        create_line(&sandbox)
+    ));
     // **What saying no leaves** (SKEIN-452): the third part of every prompt, taken from the act the
     // first line belongs to, so this refusal and the warden's prompt for the same command cannot
     // give two answers. A rebuild's first line is the destroy; a first create's is the create.
@@ -584,10 +582,7 @@ pub fn fleet_workspace() -> String {
     skein_home().join("repos").to_string_lossy().into_owned()
 }
 
-/// Is the fleet sandbox already there?
-///
-/// `None` when sbx could not be asked at all — which is not the same as "absent", and must not be,
-/// or a wedged daemon would have skein try to create a sandbox that already exists.
+/// Is `sandbox` known to exist — which, from in here, means: is it the one this process is in?
 ///
 /// **In-fleet, one sandbox is answerable without asking anything: the one this process is standing
 /// in.** `fleet_boxes` returns `None` in here by design (`sbx ls` is a question about the host's
@@ -595,14 +590,14 @@ pub fn fleet_workspace() -> String {
 /// printed its own live sandbox as *"cannot tell if it exists"*, and `volume::migrate`'s refusal
 /// stopped firing, so a volume could be moved out from under running boxes.
 ///
-/// Any OTHER name still answers `None` in-fleet, and that is not a hedge: from inside one sandbox
-/// there is no way to see another, so "absent" would be a guess and `None` is the truth.
-pub fn fleet_exists(sandbox: &str) -> Option<bool> {
-    // `Some(true)` for the sandbox this process is inside, and `None` for every other name — which
-    // is the honest pair rather than a collapsed tri-state: this skein knows its own fleet exists
-    // because it is running in it, and cannot see the machine to answer about any other. Only the
-    // warden, on the host, can see another (`warden_client::sighting`).
-    (sandbox == fleet_sandbox()).then_some(true)
+/// **`false` is "not known to exist", never "absent".** From inside one sandbox there is no way to
+/// see another, so for any other name this cannot tell, and no caller may read `false` as a
+/// sandbox that is missing and act on it. Only the warden, on the host, can see another
+/// (`warden_client::sighting`). It was `Option<bool>` until SKEIN-787, answering `Some(true)` and
+/// `None` and never `Some(false)`, so the third value only ever made callers write an arm for a
+/// state nothing could produce.
+pub fn fleet_exists(sandbox: &str) -> bool {
+    sandbox == fleet_sandbox()
 }
 
 /// Create the fleet sandbox if it is missing, open the cockpit's door in it, then install the
@@ -642,12 +637,12 @@ pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), Stri
     // side effect of starting a box. The cockpit route that asked the warden for one had no caller
     // and was deleted (SKEIN-1826).
     //
-    // Two arms, not three. [`fleet_exists`] answers `Some(true)` for the sandbox this process is
-    // standing in and `None` for every other name; there is no `Some(false)`, because calling a
-    // sandbox on a machine skein cannot see "absent" would be a guess dressed as an answer. So the
-    // refusal below says both things a reader needs — that this is not the fleet running here, and
-    // that if it does not exist somewhere else, making one is somebody's deliberate act.
-    if fleet_exists(sandbox) != Some(true) {
+    // [`fleet_exists`] answers `true` for the sandbox this process is standing in and `false` for
+    // every other name, and that `false` is "cannot see it", not "absent" — calling a sandbox on a
+    // machine skein cannot see absent would be a guess dressed as an answer. So the refusal below
+    // says both things a reader needs — that this is not the fleet running here, and that if it
+    // does not exist somewhere else, making one is somebody's deliberate act.
+    if !fleet_exists(sandbox) {
         return Err(format!(
             "{sandbox} is not the fleet sandbox this skein is running inside, and from in here \
              there is no way to see another. If it does not exist, creating one is a deliberate \
@@ -784,7 +779,7 @@ mod tests {
             1,
             "the fixture repo did not load, so this would assert nothing about mounts"
         );
-        let line = create_line("skein-fleet").expect("the create line");
+        let line = create_line("skein-fleet");
         std::env::remove_var("SKEIN_HOME");
 
         // As its OWN argument, quoted, and not merely as a substring. A first draft of this

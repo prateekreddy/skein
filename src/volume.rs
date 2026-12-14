@@ -518,7 +518,7 @@ pub fn migrate(target: &str) -> Result<String, String> {
         .fleet_sandbox
         .trim()
         .to_string();
-    if crate::fleet::fleet_exists(&sandbox) == Some(true) {
+    if crate::fleet::fleet_exists(&sandbox) {
         // The whole operation, rendered — not a sentence about it. This is the one place a person
         // meets the refusal, so it is where the recipe belongs (§2.4: "always present, always
         // printable"), and the recipe's `sbx` lines come from the warden's own renderer so what

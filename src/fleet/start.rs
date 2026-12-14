@@ -2942,8 +2942,8 @@ mod tests {
     ///
     /// The half that keeps this honest is the SECOND assertion. "It exists because I am in it" is
     /// only true of the one sandbox this process stands in; for any other name there is no way to
-    /// see from in here, so `None` is the truth and `Some(false)` would be a guess dressed as an
-    /// answer.
+    /// see from in here, so the answer is `false` — "not known to exist", which no caller reads as
+    /// "absent" (SKEIN-787 narrowed it from an `Option` that never held `Some(false)`).
     #[test]
     fn a_repair_that_cannot_ask_sbx_asks_where_it_is_running_instead() {
         let _g = crate::testutil::env_lock();
@@ -2953,14 +2953,12 @@ mod tests {
         std::env::set_var("SKEIN_LS_CMD", "exit 1");
 
         let mine = fleet_sandbox();
-        assert_eq!(
+        assert!(
             fleet_exists(&mine),
-            Some(true),
             "in-fleet skein could not tell whether the sandbox it is running inside exists"
         );
-        assert_eq!(
-            fleet_exists("some-other-sandbox"),
-            None,
+        assert!(
+            !fleet_exists("some-other-sandbox"),
             "in-fleet skein claimed to know about a sandbox it has no way to see"
         );
 
