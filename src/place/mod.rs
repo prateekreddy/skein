@@ -245,7 +245,7 @@ mod tests {
     ///
     /// Asserted against the source, because both halves are properties of what the module is
     /// *allowed to contain* rather than of what it computes — the same technique as
-    /// `tests/fix_lines.rs` and `the_create_route_reaches_its_work_only_through_the_act_that_asks_the_warden`.
+    /// `tests/fix_lines.rs` and `tests/fleet_create_mounts.rs`.
     /// A behavioural test cannot cover this: it would have to enumerate the variable names nobody
     /// has thought of yet, which is the wrong quantifier. This one says "consults nothing".
     ///

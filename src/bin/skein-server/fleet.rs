@@ -1,5 +1,5 @@
 //! The fleet sandbox: its substrate requests, load, resources and plan, the machine's sandboxes,
-//! doorstep and pressure, and create, resize, save and the per-box ceilings.
+//! doorstep and pressure, and resize, save and the per-box ceilings.
 
 use super::*;
 
@@ -310,68 +310,6 @@ pub(super) async fn api_fleet_plan() -> Json<serde_json::Value> {
     }))
 }
 
-/// Create a fleet sandbox, at the size in the request.
-///
-/// **No cockpit surface calls this any more, and it is kept deliberately** (SKEIN-627). The
-/// create-fleet dialog was its only caller, and the dialog is deleted because the state that opened
-/// it — `exists === false` — cannot arise for a skein running inside its own fleet. What is deleted
-/// with it is creating *this* fleet, which was always the impossible one. Creating a
-/// **differently-named** sandbox is still a coherent act, the warden is still on the host with the
-/// capability, and `fleet::request_fleet_create` still carries the attempt lease it needs — so the
-/// route stays rather than being rebuilt the day something wants to reach it.
-///
-/// The numbers are saved before the create, not after: `create_argv` and `create_env` read the
-/// config, so a size that was only passed here would be ignored by the very command it is for. It
-/// also means the sandbox and the settings agree afterwards, which is what a later resize starts
-/// from.
-///
-/// **In-fleet this asks the warden rather than refusing** (SKEIN-576). It used to refuse before the
-/// config write, on the reasoning that fleet lifecycle lives on the host — but §7.5's argument is
-/// about where the *doer* runs, and it never said who may ask. §2.3 already has `http` reaching
-/// "GitHub, and the warden", and the warden is on the host with the capability. So this is the
-/// explicit act a person initiates, and `fleet::request_fleet_create` is what puts it.
-///
-/// What is NOT restored is a fallback: with no warden reachable this refuses and prints the line,
-/// exactly as `docs/delivery.md:143` requires. Nothing here runs `sbx`, in either deployment.
-pub(super) async fn api_fleet_create(Json(r): Json<FleetSizeReq>) -> Response {
-    let out = tokio::task::spawn_blocking(move || {
-        let sandbox = skein::config::update_config(|config| {
-            for (field, value) in [
-                (&mut config.fleet_memory, &r.memory),
-                (&mut config.fleet_cpus, &r.cpus),
-                (&mut config.fleet_disk, &r.disk),
-            ] {
-                // Empty means "leave what is configured", so a client sending only what it changed
-                // does not clear the rest.
-                if !value.trim().is_empty() {
-                    *field = value.trim().to_string();
-                }
-            }
-            Ok(config.fleet_sandbox.trim().to_string())
-        })?;
-        if sandbox.is_empty() {
-            return Err("no fleet sandbox is named (fleet_sandbox is empty)".to_string());
-        }
-        // **The SERVING mount set, which is what `create_line` hands the same act** (SKEIN-678).
-        // The two differ by one entry — the volume root — and it is the entry the install cannot
-        // start without: `bootstrap.sh` finds the volume by scanning mountinfo for a mount point
-        // ending in `/.skein`, and refuses rather than guessing when it finds none. `fleet_mounts`
-        // contributes only the two directories *beneath* the volume, so a fleet created from here
-        // came up with nothing for that scan to find and stopped at the refusal. sbx fixes mounts
-        // at create and no verb adds one afterwards, so the sandbox had to be destroyed and remade.
-        skein::fleet::request_fleet_create(&sandbox, &skein::fleet::fleet_serve_mounts())
-            .map(|said| (sandbox, said))
-    })
-    .await;
-    match out {
-        Ok(Ok((sandbox, said))) => {
-            Json(serde_json::json!({ "sandbox": sandbox, "said": said })).into_response()
-        }
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
 /// Changing the fleet sandbox's memory, CPUs or disk: **refused, always, with the lines to run on
 /// the host.**
 ///
@@ -397,17 +335,6 @@ pub(super) async fn api_fleet_resize() -> Response {
             .to_string()
     });
     (StatusCode::CONFLICT, why).into_response()
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct FleetSizeReq {
-    #[serde(default)]
-    memory: String,
-    #[serde(default)]
-    cpus: String,
-    /// Root filesystem size. Empty keeps the configured one — see [`skein::config::Config::fleet_disk`].
-    #[serde(default)]
-    disk: String,
 }
 
 #[cfg(test)]
@@ -579,47 +506,5 @@ mod tests {
         );
         drop(env);
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    /// **The create route reaches a create only through the act that asks the warden** (SKEIN-576).
-    ///
-    /// `api_fleet_create` no longer refuses in-fleet, because §7.5 is about where the *doer* runs
-    /// and never about who may ask. What replaces the refusal is narrower and stronger: the route
-    /// may reach a create **only** through `fleet::request_fleet_create`, which asks the warden and,
-    /// with no warden, refuses and prints. So what is asserted here is that it calls that and does
-    /// not call `ensure_fleet` — the caller it used to have, which would create as a side effect of
-    /// making sure a fleet was ready.
-    ///
-    /// Read out of the source rather than by calling the handler, because `api_fleet_create` writes
-    /// the settings and asks a warden for a create. Same technique as `cockpit_routes` below, which
-    /// reads the router out of this file for its own reason.
-    #[test]
-    fn the_create_route_reaches_its_work_only_through_the_act_that_asks_the_warden() {
-        // Production code only. This test names the handler in its own body, and a scan that
-        // read itself would find the call in its own assertion.
-        let production: String = server_production()
-            .lines()
-            .take_while(|l| !l.starts_with("#[cfg(test)]"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let handler = |name: &str| -> &str {
-            production
-                .split(name)
-                .nth(1)
-                .unwrap_or_else(|| panic!("{name} is gone"))
-        };
-
-        // The create half: one way in, and it is the one that asks the warden.
-        let create = handler("async fn api_fleet_create");
-        assert!(
-            create.contains("skein::fleet::request_fleet_create("),
-            "api_fleet_create reaches a create by some path other than the explicit act, which is \
-             the only path that refuses when no warden answers"
-        );
-        assert!(
-            !create.contains("skein::fleet::ensure_fleet("),
-            "api_fleet_create is back to creating through `ensure_fleet`, which creates as a side \
-             effect of making a fleet ready and has no warden-less refusal of its own"
-        );
     }
 }

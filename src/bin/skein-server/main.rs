@@ -596,7 +596,6 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
             get(fenced::api_machine).post(fenced::api_name_machine),
         )
         .route("/api/fleet/plan", get(api_fleet_plan))
-        .route("/api/fleet/create", post(api_fleet_create))
         .route("/api/fleet/resize", post(api_fleet_resize))
         .route("/api/fleet/limits", post(api_fleet_limits))
         .route("/api/fleet/resources", get(api_fleet_resources))
@@ -1095,25 +1094,6 @@ fn scratch_dir(what: &str) -> std::path::PathBuf {
 fn server_source() -> &'static str {
     static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SOURCE.get_or_init(|| server_files().into_iter().map(|(_, text)| text).collect())
-}
-
-#[cfg(test)]
-/// [`server_source`] with each file cut at its first line opening `#[cfg(test)]` — the production
-/// half, which is what a `take_while` to that line was when the server was one file.
-fn server_production() -> &'static str {
-    static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SOURCE.get_or_init(|| {
-        server_files()
-            .into_iter()
-            .map(|(_, text)| {
-                let shipped: Vec<&str> = text
-                    .lines()
-                    .take_while(|l| !l.starts_with("#[cfg(test)]"))
-                    .collect();
-                shipped.join("\n") + "\n"
-            })
-            .collect()
-    })
 }
 
 #[cfg(test)]
@@ -1892,19 +1872,6 @@ mod cockpit_routes {
                  route stays because the post can still ARRIVE — a tab left open on an older \
                  build, a script, somebody's curl — and what should meet it is the refusal with \
                  the host lines to run, not a 404 that reads as a broken server",
-            ),
-            (
-                "/api/fleet/create",
-                "POST",
-                "the create-fleet dialog was its only caller and the dialog is deleted \
-                 (SKEIN-627): it opened on `exists === false`, and an in-fleet skein answers \
-                 `Some(true)` about the fleet it is standing in and `None` about every other name, \
-                 so that state could not arise. What went is the SIZING SURFACE, not the route — \
-                 creating a differently-named sandbox is still coherent, the warden is still on \
-                 the host with the capability, and `fleet::request_fleet_create` still carries the \
-                 attempt lease that stops two presses becoming two fleets. The owner's decision on \
-                 SKEIN-627 declined that reading without refuting it, so this stays rather than \
-                 being rebuilt the day something wants it",
             ),
             (
                 "/api/login/:runtime/terminal",
