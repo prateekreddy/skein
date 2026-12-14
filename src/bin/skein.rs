@@ -946,6 +946,22 @@ fn cmd_usage(opts: &[String]) -> Result<(), String> {
             report.unpriced_tokens
         );
     }
+    // Named here, not only counted in `--json`: a transcript left out is the one figure above
+    // that cannot show its own absence (SKEIN-1846).
+    if !report.skipped.is_empty() {
+        println!(
+            "\n{BOLD}not counted in full{RESET} {DIM}({} transcripts){RESET}",
+            report.skipped.len()
+        );
+        for s in &report.skipped {
+            println!(
+                "  {}  {DIM}{}: {}{RESET}",
+                s.path,
+                skein::repos::sized(s.bytes),
+                s.what
+            );
+        }
+    }
     Ok(())
 }
 
