@@ -78,6 +78,7 @@ import { ledger } from "./harness/browser.mjs";
 import { startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
+import { noCloneAsked, refuseClones } from "./harness/refusing-git.mjs";
 
 const BOX = "popups-box";
 // See the note in smoke.mjs: written by the fixture rather than read back after startup.
@@ -106,14 +107,9 @@ function makeFixture() {
   writeExecutable(sbx, "#!/usr/bin/env bash\ncase \"$1\" in\n  ls) echo '[]'; exit 0 ;;\nesac\nexit 0\n");
   // A `gh` with no login, so this machine's own cannot answer for a token.
   writeExecutable(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n");
-  // A `git` that refuses to clone and writes down that it was asked, and is this machine's own git
-  // for everything else. A clone here is the repo's mirror being made from its `source`, over the
-  // network, by a process the server starts and the teardown has to catch (SKEIN-1855); the
-  // `clones` check at the end says none was.
-  const git = (process.env.PATH || "").split(":").map(d => path.join(d, "git"))
-    .find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } });
-  const clones = path.join(root, "clones");
-  writeExecutable(path.join(bin, "git"), `#!/bin/sh\nif [ "$1" = clone ]; then echo "$*" >> '${clones}'; exit 128; fi\nexec '${git}' "$@"\n`);
+  // A `git` that refuses to clone and writes down that it was asked (SKEIN-1855); the `clones` check
+  // at the end says none was.
+  const clones = refuseClones(bin, root);
   return { root, home, bin, sbx, clones };
 }
 
@@ -574,10 +570,7 @@ await check("no page errors while the popups were driven", () => {
 // Fails if anything the page asked for made the server clone a repository: the kinds read above
 // unstubbed, or another read that makes a mirror. Asked of the fixture's `git`, which is the git the
 // server runs.
-await check("nothing the popups asked for made the server clone a repository", () => {
-  const asked = fs.existsSync(fx.clones) ? fs.readFileSync(fx.clones, "utf8").trim() : "";
-  if (asked) throw new Error(`the server ran git ${asked.split("\n").join(" | git ")}`);
-});
+await check("nothing the popups asked for made the server clone a repository", () => noCloneAsked(fx.clones));
 
 // ---------- report ----------
 const failed = report({ log });
