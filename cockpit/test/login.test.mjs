@@ -71,7 +71,7 @@ test("whether the sign-in worked is health's answer, and a failed one says what 
     { ok: true, text: "Signed in to claude: every new box inherits this claude login." });
   const failed = loginClosed("claude", "login exited 1 — nothing changed", false);
   assert.equal(failed.ok, false);
-  assert.equal(failed.text, "Login exited 1 — nothing changed. claude is still not signed in; log in again, or run `skein login` in a shell.");
+  assert.equal(failed.text, "Login exited 1 — nothing changed. claude is still not signed in; log in again, or run `skein login` in a shell. Until one works, every box that starts or restarts has no working claude login.");
   assert.match(loginClosed("claude", "", false).text, /^The sign-in closed and claude is still not signed in\. Log in again/);
 });
 
@@ -116,6 +116,6 @@ test("what a restart from the sign-in row did is health's answer, and each outco
   assert.equal(still.ok, false);
   assert.equal(still.text, "web-main restarted. It still opens on Claude Code's sign-in screen, so its start did not take the fleet's login. Open the box to see its screen, or restart it again.");
   const refused = loginRestarted("web-main", plan, { ok: false, error: "web-main is already being restarted — wait for that to finish." }, { agent_login: { boxes: ["web-main"] } });
-  assert.deepEqual(refused, { ok: false, text: "web-main not restarted: web-main is already being restarted — wait for that to finish. Restart it again, or run `skein restart web-main` in a shell." });
+  assert.deepEqual(refused, { ok: false, text: "web-main not restarted: web-main is already being restarted — wait for that to finish. Restart it again, or run `skein restart web-main` in a shell. Until one works, web-main waits at Claude Code's sign-in screen and does no work." });
   assert.match(loginRestarted("web-main", plan, null, null).text, /^web-main not restarted: no reason given\. /);
 });

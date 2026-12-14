@@ -109,6 +109,9 @@ pub(super) fn warden_health(seen: Option<crate::warden_client::Sighting>) -> Hea
                      setting only one of them aims skein at whatever else happens to be listening.",
                     crate::warden_client::where_it_asks()
                 ),
+                "skein hands nothing to a warden while that port answers this way: every host \
+                 command it needs — a sandbox create, a resize, a tunnel — is shown for you to \
+                 type by hand instead of being done after you approve it",
             ),
             // Nothing there: the ordinary state of an install that never ran one. Where it looked
             // is still said, because somebody who IS running a warden and reads this needs the
@@ -158,6 +161,12 @@ pub fn cover_health(uncovered: &[String]) -> HealthCheck {
                 "`skein restart {}` — restarting it rebuilds the box's namespace with the covers \
                  this skein installs. Its checkout and its branch are untouched; whatever the \
                  agent was part-way through is not, so pick the moment",
+                uncovered.first().map(String::as_str).unwrap_or("<box>")
+            ),
+            format!(
+                "{} keeps the isolation it was started with for as long as it runs, so it can \
+                 still see what this skein's covers hide from a box; its next start puts it under \
+                 the current one",
                 uncovered.first().map(String::as_str).unwrap_or("<box>")
             ),
         ),
@@ -219,6 +228,10 @@ fn identity_row(asked: &[String]) -> HealthCheck {
     HealthCheck::unsatisfied(
         questions.join(" "),
         format!("under Settings → GitHub identities, choose one with Change beside {whose}"),
+        format!(
+            "the boxes of {whose} get no GitHub access at all: they cannot push, fetch or open a \
+             pull request until an identity is chosen"
+        ),
     )
 }
 
@@ -269,6 +282,8 @@ fn scope_line() -> HealthCheck {
             ),
             "add a GitHub App, or a write token ticked for each repo in use, to an identity under \
              Settings → GitHub identities",
+            "a `git push` or a pull request from inside a box fails, in every repo, until \
+             something here can issue a token",
         ),
         Active { app, tokens } => HealthCheck::satisfied(format!(
             "scoped — a box's own token writes only its own repo{}.{}{}{}",

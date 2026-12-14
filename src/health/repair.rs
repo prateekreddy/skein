@@ -81,7 +81,8 @@ pub(crate) fn repairs_from(
         .map(str::trim)
         .filter(|f| !f.is_empty());
     let docker_watched = !docker.is_null();
-    let mut faults: Vec<(String, String)> = Vec::new();
+    // Each failure's diagnosis, its way out, and what leaving it costs.
+    let mut faults: Vec<(String, String, String)> = Vec::new();
     if let Some(Err(e)) = heal {
         faults.push((
             format!(
@@ -92,6 +93,9 @@ pub(crate) fn repairs_from(
             ),
             "restart skein's server, which runs this repair again as it starts; until then, \
              starting a box reinstalls the launcher for that box"
+                .to_string(),
+            "boxes already running keep the old launcher, and every box runs under the old \
+             memory ceilings, until the server's next start repairs it"
                 .to_string(),
         ));
     }
@@ -104,6 +108,9 @@ pub(crate) fn repairs_from(
                 e.trim().trim_end_matches('.')
             ),
             "restart skein's server, which tries the move again as it starts".to_string(),
+            "no repo still on an SSH address is fetched, so its boxes start from whatever was \
+             last fetched and see nothing new from the host, until the move succeeds"
+                .to_string(),
         )),
         Some(Ok(left)) => {
             for l in left {
@@ -118,6 +125,12 @@ pub(crate) fn repairs_from(
                         "add {} again by its https:// address, from the add dialog or with \
                          `skein add <https-url> --id {}`; its store and boxes are kept",
                         l.id, l.id
+                    ),
+                    format!(
+                        "{} is not fetched while it is registered this way, so its boxes work \
+                         from whatever was last fetched and nothing new from the host reaches \
+                         them",
+                        l.id
                     ),
                 ));
             }
@@ -136,20 +149,28 @@ pub(crate) fn repairs_from(
              clears the moment the daemon is running; if it keeps failing, the reason above is \
              what to fix (skein starts it with `sudo -n` unless it is already root)"
                 .to_string(),
+            "no box can run a container while the daemon is down, so builds and tests that use \
+             Docker fail in every box"
+                .to_string(),
         ));
     }
     if !faults.is_empty() {
         let detail = faults
             .iter()
-            .map(|(d, _)| d.as_str())
+            .map(|(d, _, _)| d.as_str())
             .collect::<Vec<_>>()
             .join(" ");
         let fix = faults
             .iter()
-            .map(|(_, f)| f.as_str())
+            .map(|(_, f, _)| f.as_str())
             .collect::<Vec<_>>()
             .join("; and ");
-        return HealthCheck::unsatisfied(detail, fix);
+        let if_declined = faults
+            .iter()
+            .map(|(_, _, c)| c.as_str())
+            .collect::<Vec<_>>()
+            .join("; and ");
+        return HealthCheck::unsatisfied(detail, fix, if_declined);
     }
     let restarts = docker.get("restarts").and_then(|n| n.as_u64()).unwrap_or(0);
     let said: Vec<String> = [

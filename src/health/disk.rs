@@ -271,6 +271,8 @@ fn disk_verdict(
     // What to clear, named per filesystem, because the two are cleared by different actions and a
     // combined sentence leaves the reader to work out which half applies to them.
     let mut fixes: Vec<String> = Vec::new();
+    // What leaving each filesystem full costs, per filesystem for the reason the fixes are.
+    let mut costs: Vec<String> = Vec::new();
     // Held back until every other fix is in, because each ends in a command spanning a line of its
     // own and anything joined after that reads as part of the command. They are separated from one
     // another by a NEWLINE and not by the "; " the inline fixes use, for that same reason: a second
@@ -307,18 +309,29 @@ fn disk_verdict(
                  and conversation, or clear its build output in place"
             ),
         });
+        costs.push(
+            "one filesystem serves every box, so when it fills, writes fail in all of them at \
+             once: builds and test runs die part way, and an agent cannot save what it is \
+             working on"
+                .to_string(),
+        );
     }
     if images_pct >= DISK_FULL_PCT {
         fixes.push(format!(
             "the image store is Docker's: `sbx exec {sandbox} docker system prune -af` frees it"
         ));
+        costs.push(
+            "when the image store fills, Docker cannot pull or build an image, so every box's \
+             container builds and containerised tests fail"
+                .to_string(),
+        );
     }
     let fix = match (fixes.is_empty(), offers.is_empty()) {
         (_, true) => fixes.join("; "),
         (true, false) => offers.join("\n"),
         (false, false) => format!("{}\n{}", fixes.join("; "), offers.join("\n")),
     };
-    let check = HealthCheck::unsatisfied(detail, fix);
+    let check = HealthCheck::unsatisfied(detail, fix, costs.join("; and "));
     // The prune deletes images and build cache that nothing is using *now* — recoverable, but it
     // is a delete, and §2.4 says a recipe that destroys is printed rather than driven.
     match images_pct >= DISK_FULL_PCT {

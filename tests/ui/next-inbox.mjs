@@ -178,8 +178,9 @@ await check("the Inbox lists the question, the package and the fixture's failed 
 });
 // What would make this fail: a failed check's diagnosis drawn as the report's bare clause (no full
 // stop), its fix not in the list row, or the fix in the row and in the detail differing — the row
-// is drawn from the queue's own `fix` and the detail from the same item, so they must agree.
-await check("each failed check reads as a sentence, with what clears it in the list and beside it", async () => {
+// is drawn from the queue's own `fix` and the detail from the same item, so they must agree; or the
+// detail not saying what leaving it costs, which the queue carries as `if_declined` (SKEIN-1839).
+await check("each failed check reads as a sentence, with what clears it in the list and beside it, and what leaving it costs", async () => {
   const setup = page.locator("#inboxlist .qrow").filter({ has: page.locator(".tag.bad") });
   if (await setup.count() !== 2) throw new Error(`${await setup.count()} failed-check rows`);
   for (let i = 0; i < 2; i++) {
@@ -194,6 +195,10 @@ await check("each failed check reads as a sentence, with what clears it in the l
     if (ask !== text) throw new Error(`the detail reads ${JSON.stringify(ask)}, the row ${JSON.stringify(text)}`);
     const clears = await detail.locator(".idwhy").filter({ hasText: "What clears it" }).locator("span").nth(1).innerText();
     if (`To clear it: ${clears}` !== fix) throw new Error(`the detail's fix ${JSON.stringify(clears)} is not the row's ${JSON.stringify(fix)}`);
+    // What leaving it costs, the check's own `if_declined` (SKEIN-1839).
+    const stops = detail.locator(".idwhy").filter({ hasText: "What it stops" });
+    const cost = (await stops.count()) ? await stops.locator("span").nth(1).innerText() : "";
+    if (cost.length < 40) throw new Error(`the detail does not say what leaving ${JSON.stringify(text)} costs: ${JSON.stringify(cost)}`);
   }
   await page.locator("#inboxlist .qrow").first().click();
 });
@@ -780,7 +785,7 @@ await check("a sign-in that did not take keeps the item, and says what the serve
   if (!(await until(async () => !(await loginOpen())))) throw new Error("the login terminal did not close");
   if (!(await until(async () => (await detail.locator(".idsaid").count()) === 1))) throw new Error("the item says nothing about the sign-in");
   const said = await detail.locator(".idsaid").innerText();
-  if (said !== "Login exited 1 — nothing changed. claude is still not signed in; log in again, or run `skein login` in a shell.") throw new Error(`said: ${said}`);
+  if (said !== "Login exited 1 — nothing changed. claude is still not signed in; log in again, or run `skein login` in a shell. Until one works, every box that starts or restarts has no working claude login.") throw new Error(`said: ${said}`);
   if ((await rows()).length !== 1) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 
