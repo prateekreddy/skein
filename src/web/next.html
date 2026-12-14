@@ -4395,6 +4395,9 @@ function renderRepo() {
     html += repoSettingRow("base_branch", "New boxes branch from",
       `<input type="text" id="rpbase" value="${esc(rec.base_branch || "")}" placeholder="${local ? "its default branch" : "the remote's default"}" spellcheck="false" aria-label="Branch new boxes start from">`);
     html += repoSettingRow("kinds", "Shared caches for", repoKindsControl(), repoRestartLine());
+    // Off until the owner turns it on (`Repo::jobs_may_leave`, SKEIN-1800).
+    html += repoSettingRow("jobs_may_leave", "Heavy jobs may run on other machines",
+      `<button type="button" class="sw${rec.jobs_may_leave ? " on" : ""}" role="switch" aria-checked="${!!rec.jobs_may_leave}" id="rpleave" aria-label="Heavy jobs may run on other machines"><span></span></button>`);
     html += repoTrackerRows();
     // A move just finished here (started, or brought back) says so where its rows were.
     const moveSaid = repoMv.said ? `<div class="rpset" data-row="move"><div class="rpsaid${repoMv.said.tone ? ` ${repoMv.said.tone}` : ""}" data-said="move" aria-live="polite">${esc(repoMv.said.text)}</div></div>` : "";
@@ -4806,6 +4809,8 @@ async function saveRepoSetting(key, body) {
     // The record leaves out an identity it does not have and reading only when it is off, so the
     // merge above would keep the old ones.
     if (rec && rec.id === id && key === "local_identity") RP.rec = { ...RP.rec, identity: rec.identity || "", identity_reads_only: !!rec.identity_reads_only };
+    // And the switch when it is off.
+    if (rec && rec.id === id && key === "jobs_may_leave") RP.rec = { ...RP.rec, jobs_may_leave: !!rec.jobs_may_leave };
     if (key === "kinds") RP.kinds = await readJson(`/api/repos/${encodeURIComponent(id)}/kinds`).catch(() => RP.kinds);
     RP.restart[key] = repoStillOld(repoBoxRows(NX.boxes, id, { groupOf, labelOf, railDot }), key);
     // A change of connection retires the tokens its boxes held from the old one (SKEIN-1753), and
@@ -4839,6 +4844,7 @@ if (repoEl) {
     if (e.target.closest("#rpnew")) { newBoxFromRepo(RP.id); return; }
     if (e.target.closest("#rparchive")) { archiveRepoNow(!(RP.rec && RP.rec.archived)); return; }
     if (e.target.closest("#rpmvgo")) { repoMoveCode(); return; }
+    if (e.target.closest("#rpleave")) { saveRepoSetting("jobs_may_leave", { jobs_may_leave: !(RP.rec && RP.rec.jobs_may_leave) }); return; }
     if (e.target.closest("#rpbackcheck")) { repoBackPost("check", () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/check-master`, { method: "POST" })); return; }
     const accept = e.target.closest("[data-accept]");
     if (accept) { repoBackPost(accept.dataset.accept, () => fetch(`/api/repos/${encodeURIComponent(RP.id)}/accept-history`, {
@@ -7810,8 +7816,10 @@ async function readJson(url) {
 let NX_KNOWN_BOXES = null;
 async function loadBoxes() {
   try {
-    const boxes = await readJson("/api/boxes");
-    if (!Array.isArray(boxes)) return;
+    const listed = await readJson("/api/boxes");
+    if (!Array.isArray(listed)) return;
+    // Without the visiting boxes, which run other machines' jobs and are Fleet's (SKEIN-1799).
+    const boxes = personsBoxes(listed);
     NX.boxes = boxes;
     NX.boxesAt = Date.now();
     // A tab for a box this page knew and this list leaves out goes, and the view is saved without

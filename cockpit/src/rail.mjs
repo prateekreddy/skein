@@ -23,6 +23,20 @@
 // legal repo id (repo ids are slugs), so it cannot collide with one.
 export const RAIL_STOPPED = " stopped";
 
+// Every visiting box's name starts with this (`repos::VISITING_PREFIX`): a box skein made to run
+// another machine's heavy job (SKEIN-1742). No repo a person adds may take the prefix (SKEIN-1796),
+// and every box of a person's repo is named after its repo, so the name is skein's alone to give.
+export const VISITING_PREFIX = "visiting-";
+
+// The boxes the page shows, from `/api/boxes` (SKEIN-1799): a visiting box is not one. It has no
+// agent, so nothing a box row offers (open, attach, ask, restart) means anything for it, and its
+// job is already on Fleet's Heavy jobs, as "from m3-max · synapse/amber-fox" (SKEIN-1744). An entry
+// with no name is nothing the page could draw, and goes too.
+export function personsBoxes(boxes) {
+  return (Array.isArray(boxes) ? boxes : [])
+    .filter(b => b && typeof b.name === "string" && !b.name.startsWith(VISITING_PREFIX));
+}
+
 // The engine's states the groups do not know (SKEIN-1629), each with the dot it means: a start under
 // way is work, a failed start needs you, and a box whose engine went quiet is up but unread, which
 // is its own dim dot and never the hollow stopped one (a stopped box is filed under "Stopped boxes").

@@ -317,15 +317,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "(StatusCode::NOT_FOUND, skein::repos::no_such_repo(id)).into_response()"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/repos.rs:341"]
+["src/bin/skein-server/repos.rs:349"]
 line = "\"no folder was uploaded for {name}: choose the folder again\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/repos.rs:391"]
+["src/bin/skein-server/repos.rs:399"]
 line = "return Err(skein::repos::no_such_repo(&id));"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/repos.rs:708"]
+["src/bin/skein-server/repos.rs:716"]
 line = "return (StatusCode::NOT_FOUND, skein::repos::no_such_repo(&id)).into_response();"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1620,11 +1620,11 @@ cited_by = ["docs/designs/jobs-on-another-machine.md"]
 line = "pub fn view_path(state: &Path) -> PathBuf {"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:1101"]
+["src/jobs.rs:1104"]
 line = "pub fn schedule("
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/jobs.rs:2085"]
+["src/jobs.rs:2094"]
 line = "pub fn stop_from_cockpit(box_name: &str, id: &str) -> Result<bool, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -1768,19 +1768,19 @@ cited_by = ["docs/recovery-survey.md"]
 historical = "the survey records this refusal as it read it. 9e86e96a (the engines' removal) deleted the per-pull-request triggers and this message with them, so there is no line left to re-point it at. The row stays as the record of what was there (SKEIN-1787)."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:556"]
+["src/repos/list.rs:569"]
 line = "pub fn refuse_if_archived(id: &str, name: &str) -> Result<(), String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/repos/list.rs:591"]
+["src/repos/list.rs:604"]
 line = "pub fn archive_repo("
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/repos/list.rs:624"]
+["src/repos/list.rs:637"]
 line = "\"{id} was already moved to {}, so it is not moved again from here: move it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/repos/list.rs:631"]
+["src/repos/list.rs:644"]
 line = "\"{id} is already moving to {}. `skein unarchive {id}` calls that move off; \\"
 cited_by = ["docs/recovery-survey.md"]
 

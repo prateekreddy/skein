@@ -36,6 +36,8 @@ test("a setting read at start lists the running boxes still waiting on it, and t
   for (const k of ["base_branch", "kinds", "identity"]) assert.ok(REPO_SETTING_WHEN[k], k);
   assert.match(REPO_SETTING_WHEN.base_branch, /next box/);
   assert.match(REPO_SETTING_WHEN.kinds, /next start/);
+  // SKEIN-1800: the switch's note says when it takes effect and who chooses.
+  assert.match(REPO_SETTING_WHEN.jobs_may_leave, /From the next job\. The agent chooses per job/);
 });
 
 // Broken by: a known-clean answer read as a loss, or an unknown answer read as safe.

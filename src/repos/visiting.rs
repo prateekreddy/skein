@@ -169,6 +169,11 @@ pub fn for_box(name: &str) -> Option<Visiting> {
     read(&skein_home()).into_iter().find(|v| v.box_name == name)
 }
 
+/// Every visiting box here, of every paired machine.
+pub fn all(home: &Path) -> Vec<Visiting> {
+    read(home)
+}
+
 /// Every visiting box the paired machine `fleet_id` has here: what goes with its pairing.
 pub fn of_fleet(home: &Path, fleet_id: &str) -> Vec<Visiting> {
     read(home)

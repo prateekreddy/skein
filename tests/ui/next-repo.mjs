@@ -249,7 +249,9 @@ await page.route("**/api/repos/alpha/settings", route => {
   const body = JSON.parse(route.request().postData() || "null");
   settingPosts.push(body);
   if (body.kinds) chosenKinds = body.kinds;
-  route.fulfill(json({ id: "alpha", source: "https://github.com/acme/alpha.git", base_branch: body.base_branch || "", kinds: body.kinds }));
+  // As the record does: `jobs_may_leave` only when it is on.
+  route.fulfill(json({ id: "alpha", source: "https://github.com/acme/alpha.git", base_branch: body.base_branch || "", kinds: body.kinds,
+    ...(body.jobs_may_leave ? { jobs_may_leave: true } : {}) }));
 });
 const restarts = [];
 await page.route("**/api/boxes/*/restart", route => {
@@ -402,6 +404,22 @@ await check("changing the kinds saves them alone and offers a restart for each r
   await page.locator(`#rprestart [data-restart="${BOX}"]`).click();
   if (!(await until(() => restarts.includes(BOX)))) throw new Error("the restart was not asked for");
   if (!(await until(async () => (await text('#repopage [data-said="kinds"]')).includes("restarted")))) throw new Error("it does not say the box restarted");
+});
+// SKEIN-1800. Fails on: the switch missing, a click that sends anything but the switch's new value,
+// or the page keeping it on after the answer leaves the field out (the record omits it when off).
+await check("Heavy jobs may run on other machines is a switch that saves each way and says when it takes effect", async () => {
+  const before = settingPosts.length;
+  const sw = page.locator("#rpleave");
+  if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("the switch is not off to start with");
+  if (!(await text('#repopage [data-row="jobs_may_leave"]')).includes("The agent chooses per job")) throw new Error("its note does not say who chooses");
+  await sw.click();
+  if (!(await until(() => settingPosts.length > before))) throw new Error("nothing was saved");
+  if (JSON.stringify(settingPosts[before]) !== JSON.stringify({ jobs_may_leave: true })) throw new Error(`it sent ${JSON.stringify(settingPosts[before])}`);
+  if (!(await until(async () => (await page.locator("#rpleave").getAttribute("aria-checked")) === "true"))) throw new Error("the switch did not read on");
+  await page.locator("#rpleave").click();
+  if (!(await until(() => settingPosts.length > before + 1))) throw new Error("turning it off saved nothing");
+  if (JSON.stringify(settingPosts[before + 1]) !== JSON.stringify({ jobs_may_leave: false })) throw new Error(`it sent ${JSON.stringify(settingPosts[before + 1])}`);
+  if (!(await until(async () => (await page.locator("#rpleave").getAttribute("aria-checked")) === "false"))) throw new Error("the switch stayed on");
 });
 
 console.log("\narchiving it");

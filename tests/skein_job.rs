@@ -1262,8 +1262,8 @@ fn a_finished_job_says_the_status_its_command_exited_with() {
 
 /// Play the sending half of skein for one job asked onto another machine: wait for the queue to
 /// hold it as `sending` with the box's list of its files beside its request, then leave `outcome`
-/// where the tick reads it. Answers the list the box wrote.
-fn answer_the_send(fleet: &Fleet, outcome: &skein::jobs::remote::Outcome) -> Vec<u8> {
+/// where the tick reads it. Answers the job's id and the list the box wrote.
+fn answer_the_send(fleet: &Fleet, outcome: &skein::jobs::remote::Outcome) -> (String, Vec<u8>) {
     let deadline = Instant::now() + Duration::from_secs(20);
     let id = loop {
         if let Some(j) = fleet.queue().jobs.iter().find(|j| j.state == "sending") {
@@ -1291,18 +1291,36 @@ fn answer_the_send(fleet: &Fleet, outcome: &skein::jobs::remote::Outcome) -> Vec
         serde_json::to_string(outcome).unwrap(),
     )
     .unwrap();
-    list
+    (id, list)
+}
+
+/// Play the follower for job `id` of `fleet`'s box: what came back from the other machine, written
+/// where the wrapper reads it, its output first and then its end.
+fn bring_back(fleet: &Fleet, id: &str, output: &[u8], end: &skein::remotejob::End) {
+    let dir = skein::jobs::remote::remote_dir(&fleet.places, &fleet.name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{id}.out")), output).unwrap();
+    fs::write(
+        dir.join(format!("{id}.end")),
+        serde_json::to_string(end).unwrap(),
+    )
+    .unwrap();
 }
 
 /// **`skein-job run --on <machine>` files its checkout's list with its request and is held for
 /// the send; when the send says it runs here, it says why and runs here in the queue; when the
-/// send says it went, it says what crossed and where, runs nothing here, and exits 75.**
+/// send says it went, it says what crossed and where, runs nothing here, prints the output that
+/// comes back (the far wrapper's own lines on stderr as `skein-job: on mini-01: …`, the command's on
+/// stdout untouched, a last line with no newline included), and exits with the status that came
+/// back (SKEIN-1744).**
 ///
 /// The real wrapper against the real tick, with this test standing in for the send itself
 /// (`remotejob::send`, whose own tests cover its reasons). What would make it fail: a wrapper
 /// that does not file `on` or the list (no job is ever `sending`), one that runs the command after
-/// its job was sent (the marker appears), one that does not say the reason it runs here, or a tick
-/// that grants the job while it is being sent.
+/// its job was sent (the marker appears), one that does not say the reason it runs here, a tick
+/// that grants the job while it is being sent, a wrapper that exits before the end comes back or
+/// with another status than it says (the exit is 75, not 3), one that prints the far wrapper's
+/// lines as the command's or drops the prefix, or one that holds a last partial line.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_went() {
@@ -1353,7 +1371,19 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
         window: "@7".into(),
         ..Default::default()
     };
-    let list = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Sent(sent));
+    let (id, list) = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Sent(sent));
+    let output = b"skein-job: 1st in the fleet's heavy-work queue: waiting for 4 cores (2 free)\n\
+                   compiling skein\nskein-job: granted 4 cores; starting\nhello, no newline";
+    bring_back(
+        &fleet,
+        &id,
+        output,
+        &skein::remotejob::End {
+            exit: 3,
+            said: None,
+            size: output.len() as u64,
+        },
+    );
     let mut listed: Vec<&[u8]> = list.split(|b| *b == 0).filter(|p| !p.is_empty()).collect();
     listed.sort();
     assert_eq!(
@@ -1383,11 +1413,42 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
         .unwrap()
         .read_to_string(&mut err)
         .unwrap();
-    assert_eq!(exit.code(), Some(75), "{err}");
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(exit.code(), Some(3), "{err}");
+    assert_eq!(
+        out, "compiling skein\nhello, no newline",
+        "the command's output, and only it, on stdout"
+    );
+    assert!(
+        err.contains("skein-job: on mini-01: 1st in the fleet's heavy-work queue")
+            && err.contains("skein-job: on mini-01: granted 4 cores; starting\n"),
+        "{err}"
+    );
     assert!(
         err.contains("sent 3 files") && err.contains("to mini-01"),
         "{err}"
     );
+    // Its wrapper wrote the status that came back, so the queue ends it as any job.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fleet
+        .queue()
+        .jobs
+        .iter()
+        .any(|j| j.id == id && j.state == "done" && j.exit == Some(3))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the sent job did not end done with 3:\n{:#?}",
+            fleet.queue()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert!(
         err.contains("visiting-f1ee7abc-web-main, window @7"),
         "{err}"
@@ -1406,7 +1467,7 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
         .spawn()
         .unwrap();
     let why = "mini-01 does not take jobs from other machines now; running here";
-    answer_the_send(&fleet, &skein::jobs::remote::Outcome::Here(why.to_string()));
+    let _ = answer_the_send(&fleet, &skein::jobs::remote::Outcome::Here(why.to_string()));
     let (_, err) = finish_within(child, Duration::from_secs(20)).unwrap();
     assert!(
         err.contains(&format!("not sent to mini-01: {why}")),
@@ -1425,4 +1486,251 @@ fn a_job_asked_onto_another_machine_runs_here_with_the_reason_or_says_where_it_w
         "it ran here without this machine's queue granting it:\n{:#?}",
         fleet.queue()
     );
+}
+
+/// A checkout with one tracked file, for a job asked onto another machine to list.
+fn a_checkout(fleet: &Fleet) -> PathBuf {
+    let tree = fleet.dir.path().join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    for args in [&["init", "-q"][..], &["add", "a.rs"][..]] {
+        if args[0] == "add" {
+            fs::write(tree.join("a.rs"), "\n").unwrap();
+        }
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&tree)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    tree
+}
+
+/// **A job sent to another machine whose output stops coming, with skein here not answering
+/// either, is given up after `SKEIN_JOB_LOST_SECONDS`: the output so far is printed, the wrapper
+/// says the job may still be running there, and exits 75** (SKEIN-1744, the design's "mini-01
+/// stops answering mid-job"). What would make it fail: a wrapper that waits for an end for ever
+/// (the bound trips), one that exits before printing what had come back, or one that exits with
+/// anything but 75.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_followed_job_whose_machine_goes_quiet_ends_75_with_its_output_so_far() {
+    if Command::new("git").arg("--version").output().is_err() {
+        return skip("git is not here, so a checkout's files cannot be listed");
+    }
+    let mut fleet = Fleet::new(
+        "skein-job-lost",
+        "web-main",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let tree = a_checkout(&fleet);
+    let child = fleet
+        .wrapper()
+        .current_dir(&tree)
+        .env("SKEIN_JOB_LOST_SECONDS", "2")
+        .args(["run", "--on", "mini-01", "--", "true"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let (id, _) = answer_the_send(
+        &fleet,
+        &skein::jobs::remote::Outcome::Sent(skein::jobs::remote::Sent {
+            machine: "mini-01".into(),
+            ..Default::default()
+        }),
+    );
+    let dir = skein::jobs::remote::remote_dir(&fleet.places, &fleet.name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{id}.out")), "half way\n").unwrap();
+    // Wait for the wrapper to be following, then skein here goes away.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fleet
+        .queue()
+        .jobs
+        .iter()
+        .any(|j| j.id == id && j.state == "sent")
+    {
+        assert!(Instant::now() < deadline, "the job was never sent");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fleet.stop_ticking();
+    let started = Instant::now();
+    let mut child = child;
+    let exit = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(40),
+            "the wrapper waited for an end that will never come"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert_eq!(exit.code(), Some(75), "{err}");
+    assert_eq!(out, "half way\n", "{err}");
+    assert!(err.contains("may still be running on mini-01"), "{err}");
+}
+
+/// **`--id ID --keep-output`, as skein starts a job in a visiting box, runs under that id in the
+/// queue, keeps every line, the wrapper's and the command's on both streams, in `<id>.out` in its
+/// drop-box, and writes the status to `<id>.exit` only after the output** (SKEIN-1744). What would
+/// make it fail: the id ignored (no queue entry under it, so the sending machine's Stop finds
+/// nothing), output left on the terminal (nothing for the sending machine to read), stderr not
+/// kept, or the status not written (the sending machine never sees the job end).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_with_its_output_kept_writes_its_output_then_its_status_in_its_drop_box() {
+    let fleet = Fleet::new(
+        "skein-job-kept",
+        // Not a visiting box's name: the tick's jobs list would then look up skein's record of
+        // it under $SKEIN_HOME, which this process does not have. The wrapper reads no name.
+        "web-kept",
+        PathBuf::from("/nonexistent-cgroup-root"),
+        2,
+    );
+    let child = fleet
+        .wrapper()
+        .args([
+            "run",
+            "--id",
+            "j-kept0001",
+            "--keep-output",
+            "--",
+            "sh",
+            "-c",
+            "echo to-stdout; echo to-stderr >&2; exit 4",
+        ])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let (out, err) = finish_within(child, Duration::from_secs(30)).unwrap();
+    assert!(
+        out.is_empty() && err.is_empty(),
+        "kept output went to the terminal:\n{out}\n{err}"
+    );
+    let drop = fleet.places.requests.join(&fleet.name);
+    let kept = fs::read_to_string(drop.join("j-kept0001.out")).unwrap_or_default();
+    assert!(
+        kept.contains("to-stdout\n") && kept.contains("to-stderr\n"),
+        "{kept}"
+    );
+    assert!(
+        kept.contains("skein-job: "),
+        "the wrapper's own lines were not kept: {kept}"
+    );
+    assert_eq!(
+        fs::read_to_string(drop.join("j-kept0001.exit"))
+            .unwrap_or_default()
+            .trim(),
+        "4"
+    );
+    assert!(
+        fleet.queue().jobs.iter().any(|j| j.id == "j-kept0001"),
+        "the job did not run under the id it was given:\n{:#?}",
+        fleet.queue()
+    );
+    let refused = fleet
+        .wrapper()
+        .args(["run", "--id", "../x", "--", "true"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "an id that is a path was taken"
+    );
+}
+
+/// **The wait line offers the paired machine with the most free cores, when one has the cores the
+/// waiting job needs, as the command to run there; never a machine without them, and nothing when
+/// what skein wrote is stale** (SKEIN-1744, the design's "The agent's wait line"). The wrapper's
+/// own `wait_line`, loaded from the shipped file. What would make it fail: the offer not read
+/// (no clause), a machine offered with fewer free cores than the job needs (`mini-02` named), the
+/// clause's command not this job's (`--on mini-01 -- cargo test` absent), or a stale file offered.
+#[test]
+fn the_wait_line_offers_a_machine_with_the_cores_and_only_then() {
+    let dir = Scratch::temp("skein-job-offer");
+    fs::write(dir.path().join("skein-job"), WRAPPER).unwrap();
+    let state = dir.path().join("state");
+    fs::create_dir_all(state.join("signals")).unwrap();
+    let now = chrono::Utc::now();
+    let secs = now.timestamp() as u64;
+    let offers = |at: chrono::DateTime<chrono::Utc>| skein::remotejob::Offers {
+        at: at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        machines: vec![
+            skein::remotejob::Offer {
+                name: "mini-02".into(),
+                free: 2,
+                heard_at: secs,
+            },
+            skein::remotejob::Offer {
+                name: "mini-01".into(),
+                free: 7,
+                heard_at: secs - 12,
+            },
+        ],
+    };
+    let line = |needs: u32| -> String {
+        let script = format!(
+            "import importlib.machinery, importlib.util, sys\n\
+             l = importlib.machinery.SourceFileLoader('skein_job', sys.argv[1])\n\
+             m = importlib.util.module_from_spec(importlib.util.spec_from_loader('skein_job', l))\n\
+             l.exec_module(m)\n\
+             m.ARGV[:] = ['cargo', 'test', 'a b']\n\
+             print(m.wait_line({{'position': 2, 'reason': 'waiting for {needs} cores (1 free)', \
+             'cores': {needs}}}, []))\n"
+        );
+        let out = Command::new("python3")
+            .arg("-c")
+            .arg(script)
+            .arg(dir.path().join("skein-job"))
+            .env("SKEIN_STATE", &state)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let write = |o: &skein::remotejob::Offers| {
+        fs::write(
+            state.join("signals/machines.json"),
+            serde_json::to_string(o).unwrap(),
+        )
+        .unwrap()
+    };
+    write(&offers(now));
+    let said = line(4);
+    assert!(
+        // 12 s, or 13 when the second turned between writing and reading.
+        said.contains("; mini-01 has 7 cores free (seen 1")
+            && said.ends_with(" s ago): skein-job run --on mini-01 -- cargo test 'a b'"),
+        "{said}"
+    );
+    assert!(!said.contains("mini-02"), "{said}");
+    let said = line(8);
+    assert!(
+        !said.contains("--on"),
+        "a machine without the cores was offered: {said}"
+    );
+    write(&offers(now - chrono::Duration::seconds(300)));
+    let said = line(4);
+    assert!(!said.contains("--on"), "a stale offer was offered: {said}");
 }

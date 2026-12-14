@@ -169,8 +169,8 @@ pub struct Repo {
     /// **Heavy jobs may run on other machines** (SKEIN-1743, `docs/designs/jobs-on-another-machine.md`):
     /// whether a job of this repo's boxes may be sent to a paired machine with `skein-job run
     /// --on`. Off for every repo until the owner turns it on; off, such a job runs here and says
-    /// why (`remotejob::send`). Read from the next job on. The repo page's switch for it is
-    /// build item 7.
+    /// why (`remotejob::send`). Read from the next job on. Set by the repo page's switch, through
+    /// `POST /api/repos/<id>/settings` (`set_jobs_may_leave`, SKEIN-1800).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jobs_may_leave: bool,
 }

@@ -176,8 +176,15 @@ export function fleetJobs(view) {
     id: j.id,
     cmd: j.short || String(j.command || "").split(" ").slice(0, 2).join(" ") || j.id,
     command: j.command || "",
-    where: [j.box, j.repo].filter(Boolean).join(" · "),
+    // Another machine's job, run here in its visiting box (SKEIN-1744): whose it is, as skein
+    // recorded it, rather than the visiting box's own name.
+    where: j.from || [j.box, j.repo].filter(Boolean).join(" · "),
   });
+  // A job running on another machine (`sent`, SKEIN-1744) is running, there: it holds no cores
+  // here, and Stop tells that machine.
+  const sent = jobs.filter(j => j.state === "sent").map(j => ({
+    ...line(j), line: [`on ${j.on || "another machine"}`, fleetSpan(j.secs)].join(" · "), first: "", ago: "",
+  }));
   const running = jobs.filter(j => j.state === "granted").map(j => {
     const parts = [];
     const granted = j.granted_cores || j.cores;
@@ -188,7 +195,8 @@ export function fleetJobs(view) {
     if (flNum(j.expect_secs) && j.expect_secs > j.secs) parts.push(`usually ends in about ${fleetSpan(j.expect_secs - j.secs)}`);
     return { ...line(j), line: parts.join(" · "), first: "", ago: "" };
   });
-  const waiting = jobs.filter(j => j.state !== "granted").map(j => {
+  running.push(...sent);
+  const waiting = jobs.filter(j => j.state !== "granted" && j.state !== "sent").map(j => {
     const parts = [];
     if (j.reason) parts.push(j.reason);
     else parts.push(j.min && j.min < j.cores ? `needs ${j.min}–${j.cores} cores` : `needs ${flCores(j.cores)}`);

@@ -1,6 +1,6 @@
 # Moving one repo to another machine
 
-SKEIN-1626 (plan 7.5, screen 13). A design the owner agreed. Build items 1 to 5 are built, each "As built" note says how. Written
+SKEIN-1626 (plan 7.5, screen 13). A design the owner agreed. Build items 1 to 7 are built, each "As built" note says how. Written
 against master `ffaf5008`, 2026-12-11. A claim marked **[U]** is unverified and is checked by the
 build item that rests on it.
 
@@ -86,15 +86,15 @@ move recorded by a command run beside the server.
 The source asks the target for room, both switches and whether it already has a repo with this id
 or a box with any of these keys. Each refusal is said in the dialog and nothing is touched. On the
 source it lists the repo's boxes, which are running, which are mid-turn, the heavy jobs running
-(`src/jobs.rs:2085` is what stops one), and the containers.
+(`src/jobs.rs:2094` is what stops one), and the containers.
 
 ### 2. Stop the repo here: archive it, and mark where it is going
 
 Archiving exists and does what a move needs first (SKEIN-1657). It writes the flag before stopping
 anything, so no box can start in between; every start refuses an archived repo's box
-(`src/repos/list.rs:556`, called from the create route, the restart, `fleet::start_box` and
+(`src/repos/list.rs:569`, called from the create route, the restart, `fleet::start_box` and
 `fleet::ensure_box_session`); and every box of the repo gives back its GitHub tokens
-(`src/repos/list.rs:591`).
+(`src/repos/list.rs:604`).
 
 A move adds one field beside the flag (`src/repos/record.rs:116`): where the repo went and when,
 written in the same update. While it reads "moving", the page shows the move's progress. Once

@@ -26,6 +26,9 @@ pub(super) struct RepoSettingsReq {
     /// reading only, or `""` for none (`gitgate::set_local_identity`). Refused for any other repo.
     #[serde(default)]
     identity_reads_only: Option<bool>,
+    /// Heavy jobs may run on other machines (SKEIN-1800): absent = leave it alone.
+    #[serde(default)]
+    jobs_may_leave: Option<bool>,
 }
 
 /// A field that is present, `null` or not, as `Some`: so `kinds` can tell "leave it alone" (absent,
@@ -45,6 +48,11 @@ pub(super) async fn api_set_repo_settings(
     // First, so a branch that cannot be one refuses before anything else is written.
     if let Some(branch) = &req.base_branch {
         if let Err(error) = skein::repos::set_base_branch(&id, branch) {
+            return (StatusCode::BAD_REQUEST, error).into_response();
+        }
+    }
+    if let Some(on) = req.jobs_may_leave {
+        if let Err(error) = skein::repos::set_jobs_may_leave(&id, on) {
             return (StatusCode::BAD_REQUEST, error).into_response();
         }
     }
