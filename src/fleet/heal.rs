@@ -56,20 +56,13 @@ pub fn heal_fleet() -> Result<(), String> {
     // there because a fleet that has been up for days is otherwise repaired only at the next box
     // start — the argument the deleted agent's own repair tick made, applied to the door.
     if let Err(e) = ensure_fleet_door(&sandbox) {
-        eprintln!(
-            "skein: the cockpit's door is not open in {sandbox} ({e}); a box in this fleet can \
-             bind :{} before skein does, which is architecture §9.4's squat",
-            server_sandbox_port()
-        );
+        eprintln!("{}", door_not_open(&sandbox, &e));
     }
     install_launcher(&sandbox)?;
     // Best-effort and reported rather than fatal: this only decides where the *next* dockerd puts
     // its containers, so failing it costs the merged pool its enforcement, not the fleet its boxes.
     if let Err(e) = install_docker_config(&sandbox) {
-        eprintln!(
-            "skein: could not point dockerd at the workload cgroup ({e}); containers in {sandbox} \
-             stay outside the ceiling"
-        );
+        eprintln!("{}", docker_not_pointed(&sandbox, &e));
     }
     // The same call the cockpit's "apply now" makes, and for the same reason it is handed back to
     // the launcher rather than written from here: these numbers are a share of the *configured*
@@ -84,4 +77,29 @@ pub fn heal_fleet() -> Result<(), String> {
         .exec(&ceilings, Duration::from_secs(30))
         .map(|_| ())
         .map_err(|e| format!("reapplying the shared ceilings in {sandbox}: {e}"))
+}
+
+/// The fleet's door would not open, at a server start or a box start (SKEIN-752). Both of those
+/// run [`ensure_fleet_door`] again, so either is the retry; what the line lacked was where to look
+/// first, and that is the doorway's own pane, which [`door_refusal`] names for the same failure.
+pub(super) fn door_not_open(sandbox: &str, e: &str) -> String {
+    format!(
+        "skein: the cockpit's door is not open in {sandbox} ({e}); a box in this fleet can bind \
+         :{port} before skein does, which is architecture \u{a7}9.4's squat. `{look}` in the \
+         sandbox shows why the doorway did not start, and it needs python3 there; the next box \
+         start, or a restart of skein's server, opens it again.",
+        port = server_sandbox_port(),
+        look = doorway_pane_command(),
+    )
+}
+
+/// dockerd's config could not be written, at a server start or a box start (SKEIN-752). Both write
+/// it again ([`install_docker_config`]), and it only governs the *next* dockerd, which is why the
+/// line names the restart of dockerd as well as the retry.
+pub(super) fn docker_not_pointed(sandbox: &str, e: &str) -> String {
+    format!(
+        "skein: could not point dockerd at the workload cgroup ({e}); containers in {sandbox} stay \
+         outside the ceiling. The next box start, or a restart of skein's server, writes it again, \
+         and the dockerd that starts after that keeps its containers inside."
+    )
 }

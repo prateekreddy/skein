@@ -86,8 +86,7 @@ pub fn create_line(sandbox: &str) -> Result<String, String> {
     // one whose restarts they have to repair by hand, so a kit that could not be written is said and
     // not fatal.
     if let Err(e) = ensure_fleet_kit() {
-        eprintln!("skein: could not write the fleet kit ({e}) — the create line below still names \
-                   it, and the fleet will not put its own door back after a restart until it exists");
+        eprintln!("{}", kit_not_written(&e));
     }
     Ok(crate::warden_client::Act::Create {
         sandbox: sandbox.to_string(),
@@ -205,10 +204,7 @@ fn destroy_costs(sandbox: &str) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        Err(why) => format!(
-            "skein could not count the boxes in it ({why}) — and could not ask is not the same as \
-             nothing to lose, so read this as every box."
-        ),
+        Err(why) => uncounted(&why),
     };
     format!(
         "Destroying it is not a restart: every box's checkout lives inside that sandbox and \
@@ -219,6 +215,29 @@ fn destroy_costs(sandbox: &str) -> String {
          where each one went, and the cockpit's fleet settings offers the same as a button. It \
          destroys nothing, stops no box, and can be run while agents are working — it is a step of \
          its own, and it is the one to take before the line below."
+    )
+}
+
+/// What [`destroy_costs`] says when its census failed (SKEIN-752). Reading it as every box was the
+/// right instinct and named no step; the step is the save the next paragraph offers, and what made
+/// it worth saying is that the save does not need the census — [`save_boxes`] takes every checkout
+/// on disk, placed or not, so it still copies out the boxes this could not count.
+fn uncounted(why: &str) -> String {
+    format!(
+        "skein could not count the boxes in it ({why}) — and could not ask is not the same as \
+         nothing to lose, so read this as every box. `skein save` does not need that count: it \
+         copies every checkout on disk, whether or not a record names it."
+    )
+}
+
+/// The fleet kit could not be written while the create line was rendered (SKEIN-752). Every
+/// rendering writes it again ([`create_line`] runs [`ensure_fleet_kit`] first), so `skein doctor`,
+/// which prints the line, is the retry, and the kit's own error names what is in the way.
+fn kit_not_written(e: &str) -> String {
+    format!(
+        "skein: could not write the fleet kit ({e}) — the create line below still names it, and \
+         the fleet will not put its own door back after a restart until it exists. Fix what that \
+         names; `skein doctor` writes the kit again as it prints the line."
     )
 }
 
@@ -844,11 +863,7 @@ pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
     // bigger outage than the exposure, which needs a *published* mapping before it is reachable at
     // all — and the mapping is now a person's act, taken with the door already open (§9.4).
     if let Err(e) = ensure_fleet_door(sandbox) {
-        eprintln!(
-            "skein: the cockpit's door is not open in {sandbox} ({e}); a box in this fleet can \
-             bind :{} before skein does, which is architecture §9.4's squat",
-            server_sandbox_port()
-        );
+        eprintln!("{}", door_not_open(sandbox, &e));
     }
     // After the substrate (which may have just installed the runtimes) and before any box starts,
     // so a rebuilt sandbox has its login back before the first box seeds from it.
@@ -859,10 +874,7 @@ pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
     // rather than fatal for the same reason as there — it costs the merged pool its enforcement,
     // not the fleet its boxes.
     if let Err(e) = install_docker_config(sandbox) {
-        eprintln!(
-            "skein: could not point dockerd at the workload cgroup ({e}); containers in {sandbox} \
-             stay outside the ceiling"
-        );
+        eprintln!("{}", docker_not_pointed(sandbox, &e));
     }
     // Best-effort and unreported, like every other repair here: a sandbox that will not delete a
     // file has already failed something louder. This is the sweep that used to ride on the agent
@@ -2054,5 +2066,61 @@ mod tests {
 
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **A census that failed still names the save, and says the save does not need it**
+    /// (SKEIN-752). The same unreadable record as the test above, through the real refusal.
+    ///
+    /// **What would make this fail:** the uncounted sentence stopping at "read this as every box",
+    /// which left a reader wondering whether the save below could see the boxes the count missed.
+    #[test]
+    fn a_census_that_failed_still_names_the_save_that_does_not_need_it() {
+        let _g = env_lock();
+        let home = tempdir();
+        std::env::set_var("SKEIN_HOME", &home);
+        let root = tempdir();
+        std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
+        placed("web-main");
+        std::fs::write(
+            (home.as_ref() as &std::path::Path)
+                .join("places")
+                .join("web-main.json"),
+            b"",
+        )
+        .unwrap();
+        let rebuild = fleet_lifecycle_refusal("rebuild", true);
+        std::env::remove_var("SKEIN_FLEET_ROOT");
+        std::env::remove_var("SKEIN_HOME");
+        assert!(
+            rebuild.as_ref().is_some_and(|said| said.contains(
+                "`skein save` does not need that count: it copies every checkout on disk, \
+                 whether or not a record names it"
+            )),
+            "{rebuild:?}"
+        );
+    }
+
+    /// **The door and dockerd's config say what puts them right** (SKEIN-752): both are written
+    /// again by the next box start and by a server restart, and the door names where to look.
+    ///
+    /// **What would make this fail:** either line going back to stopping at the cost.
+    #[test]
+    fn the_door_and_the_docker_config_say_what_writes_them_again() {
+        assert!(door_not_open("skein-fleet", "e").contains(
+            "in the sandbox shows why the doorway did not start, and it needs python3 there; the \
+             next box start, or a restart of skein's server, opens it again"
+        ));
+        assert!(docker_not_pointed("skein-fleet", "e")
+            .contains("The next box start, or a restart of skein's server, writes it again"));
+    }
+
+    /// **A fleet kit that could not be written says what writes it again** (SKEIN-752).
+    ///
+    /// **What would make this fail:** the line going back to ending on "until it exists".
+    #[test]
+    fn a_fleet_kit_that_could_not_be_written_says_what_writes_it_again() {
+        assert!(kit_not_written("e").contains(
+            "Fix what that names; `skein doctor` writes the kit again as it prints the line"
+        ));
     }
 }
