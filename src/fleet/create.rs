@@ -615,6 +615,13 @@ pub fn fleet_exists(sandbox: &str) -> Option<bool> {
 /// runs before a box can exist — see [`ensure_fleet_door`], and §9.4's squat, which is a race
 /// against the *first* box and not against the server.
 pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
+    ensure_fleet_steps(sandbox, &|_| {})
+}
+
+/// [`ensure_fleet`], naming each of its steps to `step` as it begins (SKEIN-409): a box start puts
+/// them on its record, because this is the first minute of every start, and on a sandbox with a
+/// package to install it is several. The substrate script names its own installs the same way.
+pub fn ensure_fleet_steps(sandbox: &str, step: &dyn Fn(&str)) -> Result<(), String> {
     if !valid_name(sandbox) {
         return Err("invalid fleet sandbox name".into());
     }
@@ -648,7 +655,9 @@ pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
              prints the `sbx create` line to run there."
         ));
     }
-    ensure_substrate(sandbox)?;
+    step("checking the sandbox's packages");
+    ensure_substrate(sandbox, step)?;
+    step("preparing the fleet folder");
     ensure_fleet_root(sandbox)?;
     // Before the launcher is installed, which is the earliest a box in this sandbox could exist —
     // and that ordering is the item (§9.4's squat). The cockpit's port has to be held from the
@@ -661,17 +670,20 @@ pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
     // loses shared logins). Refusing every launch on a fleet whose image has no python would be a
     // bigger outage than the exposure, which needs a *published* mapping before it is reachable at
     // all — and the mapping is now a person's act, taken with the door already open (§9.4).
+    step("opening the cockpit's port");
     if let Err(e) = ensure_fleet_door(sandbox) {
         eprintln!("{}", door_not_open(sandbox, &e));
     }
     // After the substrate (which may have just installed the runtimes) and before any box starts,
     // so a rebuilt sandbox has its login back before the first box seeds from it.
+    step("copying the fleet's login");
     sync_fleet_login(sandbox);
     // Here as well as in `heal_fleet`, because a sandbox this call has just *created* would
     // otherwise run its whole first life with containers outside the ceiling: the server that made
     // it is already running, so the next restart is the earliest healing would reach it. Reported
     // rather than fatal for the same reason as there — it costs the merged pool its enforcement,
     // not the fleet its boxes.
+    step("setting up Docker");
     if let Err(e) = install_docker_config(sandbox) {
         eprintln!("{}", docker_not_pointed(sandbox, &e));
     }
@@ -679,12 +691,17 @@ pub fn ensure_fleet(sandbox: &str) -> Result<(), String> {
     // file has already failed something louder. This is the sweep that used to ride on the agent
     // install (`stale_sandbox_secrets`); it runs here now, which is where a tidy-up of a previous
     // build belongs.
-    for stale in stale_sandbox_secrets() {
+    let stale = stale_sandbox_secrets();
+    if !stale.is_empty() {
+        step("clearing old credentials");
+    }
+    for stale in stale {
         let _ = own_sandbox(sandbox).exec(
             &forget_credential_script(&sh_quote(&stale)),
             Duration::from_secs(30),
         );
     }
+    step("installing the box launcher");
     install_launcher(sandbox)
 }
 

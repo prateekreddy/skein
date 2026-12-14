@@ -506,7 +506,22 @@ pub(crate) fn output_with_timeout_why(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    run_bounded(cmd, None, timeout)
+    run_bounded(cmd, None, timeout, None)
+}
+
+/// The same run, handing each line of the child's **stderr** to `line` as it arrives rather than
+/// only at the end (SKEIN-409).
+///
+/// For a script that runs for minutes while a person watches: the lines are what it says it is
+/// doing, and a caller that only sees them once the script has finished has nothing to show in the
+/// meantime. `line` is called on this thread, from the loop that waits for the child, so it need not
+/// be `Send`; every line is still in the returned `stderr`, so a failure's reason is unchanged.
+pub(crate) fn output_with_timeout_watched(
+    cmd: &mut Command,
+    timeout: Duration,
+    line: &mut dyn FnMut(&str),
+) -> Result<std::process::Output, String> {
+    run_bounded(cmd, None, timeout, Some(line))
 }
 
 /// The same run, with `feed` written to the child's stdin and the pipe then closed.
@@ -535,17 +550,20 @@ pub(crate) fn output_with_timeout_fed(
     feed: Vec<u8>,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    run_bounded(cmd, Some(feed), timeout)
+    run_bounded(cmd, Some(feed), timeout, None)
 }
 
 /// The body both of the above share: spawn, drain, wait, kill on expiry.
 ///
 /// `feed` decides what the child's stdin is — `None` is `/dev/null`, which is what every caller
 /// but the model call wants, and `Some` is a pipe carrying exactly those bytes and then EOF.
+/// `watch`, when given, is handed each stderr line as the drain reads it
+/// ([`output_with_timeout_watched`]).
 fn run_bounded(
     cmd: &mut Command,
     feed: Option<Vec<u8>>,
     timeout: Duration,
+    mut watch: Option<&mut dyn FnMut(&str)>,
 ) -> Result<std::process::Output, String> {
     use std::io::Read as _;
     use std::io::Write as _;
@@ -613,9 +631,23 @@ fn run_bounded(
             return Err(no_thread(cmd, &e));
         }
     };
+    // Line by line only when somebody is watching: each line goes down the channel as it is read,
+    // and the loop below hands it on. Unwatched, the drain is the plain read it always was.
+    let (lines_tx, lines) = std::sync::mpsc::channel::<String>();
+    let watched = watch.is_some();
     let err_h = match start_thread(move || {
         let mut v = Vec::new();
-        let _ = err_pipe.read_to_end(&mut v);
+        if watched {
+            use std::io::BufRead as _;
+            let mut reader = std::io::BufReader::new(err_pipe);
+            let mut one = Vec::new();
+            while reader.read_until(b'\n', &mut one).unwrap_or(0) > 0 {
+                let _ = lines_tx.send(String::from_utf8_lossy(&one).trim_end().to_string());
+                v.append(&mut one);
+            }
+        } else {
+            let _ = err_pipe.read_to_end(&mut v);
+        }
         v
     }) {
         Ok(h) => h,
@@ -646,6 +678,11 @@ fn run_bounded(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
+        if let Some(see) = watch.as_mut() {
+            for said in lines.try_iter() {
+                see(&said);
+            }
+        }
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) if start.elapsed() >= timeout => {
@@ -667,10 +704,18 @@ fn run_bounded(
     // and this line the table still names a pid the kernel may now reuse, and the joins below are
     // not instant. See [`FORWARD_TO`].
     drop(forwarding);
+    let stdout = out_h.join().unwrap_or_default();
+    let stderr = err_h.join().unwrap_or_default();
+    // What the drain read after the loop's last look: the drain has ended, so this is the rest.
+    if let Some(see) = watch.as_mut() {
+        for said in lines.try_iter() {
+            see(&said);
+        }
+    }
     Ok(std::process::Output {
         status,
-        stdout: out_h.join().unwrap_or_default(),
-        stderr: err_h.join().unwrap_or_default(),
+        stdout,
+        stderr,
     })
 }
 
