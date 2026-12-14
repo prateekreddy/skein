@@ -25,6 +25,12 @@ pub(super) struct AnswerReq {
     question: String,
     #[serde(default)]
     options: Vec<String>,
+    /// The option the page marked as the box's recommendation, and the tracker item it named, as
+    /// drawn: the answer is posted on the item the owner saw (SKEIN-1375).
+    #[serde(default)]
+    recommended: String,
+    #[serde(default)]
+    item: String,
     /// The label pressed, or the line typed. Absent with `dismiss`.
     #[serde(default)]
     answer: Option<String>,
@@ -44,12 +50,24 @@ pub(super) async fn api_ask_answer(Path(id): Path<String>, Json(r): Json<AnswerR
         box_name: r.box_name,
         question: r.question,
         options: r.options,
+        recommended: r.recommended,
+        item: r.item,
         ..Default::default()
     };
-    match tokio::task::spawn_blocking(move || skein::asks::answer(&rendered, &reply)).await {
-        Ok(Ok(done)) => {
+    match tokio::task::spawn_blocking(move || {
+        let done = skein::asks::answer(&rendered, &reply)?;
+        let posted = posted_on_item(&done);
+        Ok::<_, String>((done, posted))
+    })
+    .await
+    {
+        Ok(Ok((done, posted))) => {
             skein::queue::forget_decisions();
-            Json(done).into_response()
+            let mut said = serde_json::to_value(&done).unwrap_or_default();
+            if let (Some(posted), Some(obj)) = (posted, said.as_object_mut()) {
+                obj.insert("posted".into(), posted);
+            }
+            Json(said).into_response()
         }
         Ok(Err(e)) => {
             // Refused is usually answered already, so the cached queue is stale (SKEIN-1769).
@@ -58,6 +76,30 @@ pub(super) async fn api_ask_answer(Path(id): Path<String>, Json(r): Json<AnswerR
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// An answer to a question that names a tracker item, posted there as a comment, after it was
+/// recorded and sent to the box: `{ item, ok, why }` for the page to say, or `None` when there is
+/// nothing to post (a dismissal, or no item). A failure here does not undo the answer, which the
+/// box already has.
+fn posted_on_item(done: &skein::asks::Ask) -> Option<serde_json::Value> {
+    if done.state != "answered" {
+        return None;
+    }
+    let item = skein::asks::tracker_item(&done.item)?;
+    let outcome =
+        skein::tracking::comment_on_item(&done.box_name, item, &skein::asks::item_comment(done));
+    if let Err(why) = &outcome {
+        eprintln!(
+            "skein: the answer to question {} was not posted on {item}: {why}",
+            done.id
+        );
+    }
+    Some(serde_json::json!({
+        "item": item,
+        "ok": outcome.is_ok(),
+        "why": outcome.err().unwrap_or_default(),
+    }))
 }
 
 #[derive(serde::Deserialize)]
