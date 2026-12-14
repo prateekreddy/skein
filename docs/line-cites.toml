@@ -385,73 +385,73 @@ cited_by = ["docs/recovery-survey.md"]
 line = "format!(\"skein: {why}{}\", watching_for_box(&name)),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:126"]
-line = "tokio::task::spawn_blocking(move || skein::fleet::ensure_box_session(&boxed)).await"
+["src/bin/skein-server/terminal.rs:131"]
+line = "let ensured = skein::fleet::ensure_box_session_telling(&boxed, &mut |notice| {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:210"]
+["src/bin/skein-server/terminal.rs:225"]
 line = ".send(Message::Text(format!(\"\\r\\nskein: {why}\\r\\n\")))"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:238"]
+["src/bin/skein-server/terminal.rs:253"]
 line = "fn after_child(restored: bool, code: u32) -> &'static str {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:274"]
+["src/bin/skein-server/terminal.rs:289"]
 line = "\"skein: too many terminals open — {PTY_MAX} at once is the limit. Close another terminal \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:280"]
+["src/bin/skein-server/terminal.rs:295"]
 line = "fn watching_for_box(name: &str) -> String {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:298"]
+["src/bin/skein-server/terminal.rs:319"]
 line = "\"skein: {why}\\r\\nskein could not start {name}'s session again, so this terminal may not \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:312"]
+["src/bin/skein-server/terminal.rs:333"]
 line = "\"logged in, but skein stopped while handing the login to the boxes already running \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:339"]
+["src/bin/skein-server/terminal.rs:360"]
 line = "terminal by itself: start the sign-in again from where you started it.\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:440"]
+["src/bin/skein-server/terminal.rs:461"]
 line = "const AFTER_NO_WATCH: &str = \"no-watch\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:451"]
+["src/bin/skein-server/terminal.rs:472"]
 line = "const AFTER_RETRY: &str = \"retry\";"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:645"]
+["src/bin/skein-server/terminal.rs:666"]
 line = "}"
 window = "let _ = in_tx.send(b);\u000b}\u000bSome(Ok(Message::Text(t))) => {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:685"]
+["src/bin/skein-server/terminal.rs:706"]
 line = "return (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();"
 window = "if !origin_ok(&headers) {\u000breturn (StatusCode::FORBIDDEN, \"cross-origin terminal blocked\").into_response();\u000b}"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:690"]
+["src/bin/skein-server/terminal.rs:711"]
 line = "skein::runtime::runtime_refusal(&runtime),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:711"]
+["src/bin/skein-server/terminal.rs:732"]
 line = "// the login surface is a modal that closes with its socket, and one that reopened itself over"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:721"]
+["src/bin/skein-server/terminal.rs:742"]
 line = "terminal and press log in again.\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:723"]
+["src/bin/skein-server/terminal.rs:744"]
 line = "AFTER_NO_WATCH,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/terminal.rs:769"]
+["src/bin/skein-server/terminal.rs:790"]
 line = "\"skein: login exited {code} — nothing changed\\r\\n\""
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1408,24 +1408,24 @@ cited_by = ["docs/recovery-survey.md"]
 line = "Run `skein start {name}` on the host to try again.\\r\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1504"]
-line = "\"skein: {name} has a session nothing can enter — {why} — so it is being ended \\"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/start.rs:1521"]
+["src/fleet/start.rs:1540"]
 line = "return Err(format!("
 window = "if !has_tree {\u000breturn Err(format!(\u000b\"box {name} has no checkout in {} — `skein start {name}` to build one\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1580"]
+["src/fleet/start.rs:1523"]
+line = "\"skein: {name} has a session nothing can enter — {why} — so it is being ended \\"
+cited_by = ["docs/recovery-survey.md"]
+
+["src/fleet/start.rs:1601"]
 line = "eprintln!(\"skein: {name} had no live session, so it was restarted (its work is untouched)\");"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1621"]
+["src/fleet/start.rs:1642"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2520"]
+["src/fleet/start.rs:2541"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
