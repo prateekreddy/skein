@@ -149,7 +149,7 @@ jobs:
       # Symbols named in prose. CLAUDE.md rule 1 is "derive, do not assert", and nothing enforced
       # the prose half: a cut removes a function and the sentence describing it stays, indefinitely
       # and confidently. The review cut left nine such references, two of them in `docs/parity.md`
-      # — the acceptance gate — while that same file's own route and page-function COUNTS kept
+      # — then the acceptance gate — while that same file's own route and page-function COUNTS kept
       # reproducing. Counting cannot see a sentence. Absences that are legitimate (somebody else's
       # name, a design record's past tense, a proposal for something unbuilt) are declared with
       # their reason in `docs/prose-symbols.toml`.

@@ -559,8 +559,9 @@ depends_on = ["config", "probes"]
 
 [current.machine]
 # This answers questions about the MACHINE, and a module that also knew about boxes would drift
-# back into being the foreign-box display that parity.md §7 removes. Its sandbox listing (`place`
-# and `sbx`) went with that display (SKEIN-1735).
+# back into being the foreign-box display: board rows for sandboxes skein did not create, removed
+# because they read as a fleet full of broken boxes. Its sandbox listing (`place` and `sbx`) went
+# with that display (SKEIN-1735).
 #
 # `config` and `fence` for the machine's status (SKEIN-1739): its two switches, its name and its
 # fleet's id, which is what this machine says about itself, not about a box.

@@ -252,7 +252,7 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"app_problem\": skein::gitgate::app_credentials().err().unwrap_or_default(),"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/bin/skein-server/health.rs:46"]
+["src/bin/skein-server/health.rs:45"]
 line = "let why = format!("
 cited_by = ["docs/recovery-survey.md"]
 
@@ -878,39 +878,39 @@ cited_by = ["docs/threat-model.md"]
 line = "binds+=(--ro-bind \"$npm_prefix\" \"$npm_prefix\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3475"]
+["src/box-session.sh:3476"]
 line = "{ # the GitHub block"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:3485"]
+["src/box-session.sh:3486"]
 line = "# Measured again on 2026-09-21 it did not: every host tried presented its own real certificate"
 cited_by = ["docs/decisions/one-identity.md"]
 
-["src/box-session.sh:3672"]
+["src/box-session.sh:3673"]
 line = "binds+=(--ro-bind-fd \"$new_fd\" \"$SSH_AUTH_SOCK\")"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4116"]
+["src/box-session.sh:4117"]
 line = "# No --unshare-pid: the pid recorded below has to be the pid skein sees from outside, or nsenter has"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4180"]
+["src/box-session.sh:4181"]
 line = "exec bwrap \\"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4232"]
+["src/box-session.sh:4233"]
 line = "export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4242"]
+["src/box-session.sh:4243"]
 line = "export SKEIN_GIT_TOKENS NO_PROXY no_proxy"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4272"]
+["src/box-session.sh:4273"]
 line = "export SKEIN_STATE CLAUDE_CODE_TMPDIR"
 cited_by = ["docs/threat-model.md"]
 
-["src/box-session.sh:4338"]
+["src/box-session.sh:4339"]
 line = "export SKEIN_REPO_TOOLS=\"$repo_tools\" CARGO_INSTALL_ROOT=\"$repo_tools/tools\" \\"
 cited_by = ["docs/decisions/repos-are-the-trust-boundary.md", "docs/threat-model.md"]
 
@@ -1258,31 +1258,31 @@ cited_by = ["docs/recovery-survey.md"]
 line = "format!(\"{}/{name}\", fleet_root())"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/fleet/resize.rs:205"]
+["src/fleet/resize.rs:204"]
 line = "crate::util::box_name_refusal(name)"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:254"]
+["src/fleet/resize.rs:253"]
 line = "\"there is no box named {name} in {sandbox} — {root} holds no checkout, and an archive of \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:265"]
+["src/fleet/resize.rs:264"]
 line = "\"no box in {sandbox} has a checkout, so there is nothing to save and nothing to do: no \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:312"]
+["src/fleet/resize.rs:311"]
 line = "eprintln!(\"{}\", SPACE_UNMEASURED);"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:319"]
+["src/fleet/resize.rs:318"]
 line = "\"copying the boxes out needs about {needed} MiB and the host has {free} MiB free — \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:393"]
+["src/fleet/resize.rs:392"]
 line = "\"{root} holds {} checkout{} that {} has no placement record for, so nothing could \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/resize.rs:412"]
+["src/fleet/resize.rs:411"]
 line = "Err(e) => return Err(crate::place::unlistable(&root, &e)),"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -1393,31 +1393,31 @@ cited_by = ["docs/recovery-survey.md"]
 line = "/// A box with no placement used to be assumed legacy — one that owns a sandbox named after itself,"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1470"]
-line = "// see, and they no longer see it."
+["src/fleet/start.rs:1473"]
+line = "\"box {name} does not exist: skein has no placement for it{}.\\r\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1474"]
+["src/fleet/start.rs:1475"]
 line = "Run `skein start {name}` on the host to try again.\\r\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1565"]
+["src/fleet/start.rs:1566"]
 line = "\"{name} has a session nothing can enter — {why} — so it is being ended and \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1583"]
+["src/fleet/start.rs:1584"]
 line = "\"box {name} has no checkout in {} — `skein start {name}` to build one\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1644"]
+["src/fleet/start.rs:1645"]
 line = "\"{name} had no live session, so it was restarted (its work is untouched)\""
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:1686"]
+["src/fleet/start.rs:1687"]
 line = "\"the fleet sandbox reported no usable HOME ({home:?}); every box command would run with \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/start.rs:2615"]
+["src/fleet/start.rs:2616"]
 line = "/// Both inversions have happened. `PROVISION_BUDGET` was 300s against a script allowing 600, and"
 cited_by = ["docs/prose-symbols.toml"]
 
@@ -1620,20 +1620,20 @@ cited_by = ["docs/recovery-survey.md"]
 line = "format!(\"install {name} in a directory on the server's PATH: {path}\")"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:27"]
+["src/health/sandbox.rs:28"]
 line = "(Some(boxes), true) => HealthCheck::unknown(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:120"]
+["src/health/sandbox.rs:121"]
 line = "\"none answering at {} \\u{2014} that is fine. When skein needs something done on \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:155"]
+["src/health/sandbox.rs:156"]
 line = "false => HealthCheck::unsatisfied("
 window = "true => HealthCheck::satisfied(\"every running box is under the current isolation\"),\u000bfalse => HealthCheck::unsatisfied(\u000bformat!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/sandbox.rs:275"]
+["src/health/sandbox.rs:276"]
 line = "Unusable { why, refused } => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2266,7 +2266,7 @@ line = "exit 3"
 window = "echo \" Run it again on a tree nobody else is writing to.\"\u000bexit 3\u000bfi"
 cited_by = ["docs/decisions/commit-before-the-gates.md"]
 
-["tools/prose-check.py:1877"]
+["tools/prose-check.py:1878"]
 line = "\"Written long ago. Citations in this document name lines as they stood at `abc1234`.\\n\""
 cited_by = ["docs/citations.toml"]
 

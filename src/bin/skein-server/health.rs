@@ -7,8 +7,8 @@ use super::*;
 /// **Where skein is running used to ride here too** (SKEIN-467), beside the report rather than on
 /// `/api/settings`, because it was not a setting: it was declared in the environment, nothing could
 /// write it, and `/api/settings` is a document the page reads back and POSTs. There is one
-/// deployment now (SKEIN-576) and nothing to report — see the note at the merge site below, and
-/// `docs/parity.md` §7 for what a person stops being told.
+/// deployment now (SKEIN-576) and nothing to report — see the note at the merge site below, which
+/// also says what a person stops being told.
 ///
 /// Boxes cannot see this either way — the route is behind the same token as the rest.
 pub(super) async fn api_health() -> Json<serde_json::Value> {
@@ -25,9 +25,8 @@ pub(super) async fn api_health() -> Json<serde_json::Value> {
     // boolean the page branched on to decide whether to offer the rebuild button. There is one
     // deployment (SKEIN-576), so there is nothing to report and nothing to branch on: the page
     // hides that button permanently, because `docs/architecture.md` §7.5 puts fleet lifecycle
-    // outside the fleet, not because a flag says so. What a person loses with `implies` — the
-    // sentence saying where their skein runs and what is reachable from there — is in
-    // `docs/parity.md` §7.
+    // outside the fleet, not because a flag says so. What a person loses with `implies` is the
+    // sentence saying where their skein runs and what is reachable from there.
     Json(body)
 }
 

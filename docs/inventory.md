@@ -197,7 +197,7 @@ What makes the code honest is the shipped provenance display: `hooks only`, `scr
 
 > **No displayed state may rest on an edge alone *without saying so*.**
 
-Which the parity gate already requires, and the first draft's absolute version forbade.
+Which is the form `docs/architecture.md` §2.2 now states, and the first draft's absolute version forbade.
 
 ---
 

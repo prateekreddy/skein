@@ -1466,8 +1466,9 @@ pub fn absent_box_reason(name: &str) -> Option<String> {
     // its own VM — and the refusal for those named them as foreign and said how to reach one
     // anyway (`sbx exec -it <name> bash -l`). That question is about the HOST's machine, which
     // nothing in here can see (SKEIN-576), so the arm is gone rather than guessed at, and a foreign
-    // sandbox now reads as absent. Recorded in `docs/parity.md` §7: it is a sentence a person could
-    // see, and they no longer see it.
+    // sandbox now reads as absent. It is a sentence a person could see, and they no longer see it:
+    // a sandbox they made themselves reads as "does not exist", and reaching it is
+    // `sbx exec -it <name> bash -l` on the host, typed rather than offered.
     Some(format!(
         "box {name} does not exist: skein has no placement for it{}.\r\n\
          {}\r\n\
@@ -1874,7 +1875,7 @@ mod tests {
     ///
     /// The legacy arm asked the HOST's machine what sandboxes are on it, and nothing in here can
     /// (SKEIN-576) — so it went, and a foreign sandbox now reads as absent. What that costs a
-    /// person is in `docs/parity.md` §7.
+    /// person is said where `absent_box_reason` builds the refusal.
     ///
     /// **What would make this fail**: returning `None` for a name with no placement. That is the
     /// original defect — the caller reads `None` as "go ahead and try" — and `expect` below names
