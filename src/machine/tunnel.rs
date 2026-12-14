@@ -489,15 +489,17 @@ mod tests {
 
     /// **The line a person is given to end a forgotten machine's tunnel ends every `ssh` holding
     /// that forward, theirs and the warden's alike, and no other** (SKEIN-1794). Run for real:
-    /// `pkill` against stand-ins whose command lines are what `ps` shows of an `ssh` (a script
-    /// named `ssh`), one the person's line and one the warden's, `-o BatchMode=yes` in front,
-    /// and a third forwarding a port one digit longer. What would make it fail: a pattern that
-    /// does not match the person's line or the warden's (one survives), one without the space
-    /// after the far port (the `:78790` stand-in is ended too), the prompt without why or the cost
-    /// of declining, or the command built from anything but [`Route::close_act`].
+    /// `pkill` against stand-ins whose command lines are what `ps` shows of an `ssh` (a shell
+    /// started under the name `ssh`), one the person's line and one the warden's, `/usr/bin/ssh`
+    /// and `-o BatchMode=yes` in front; a third forwarding a port one digit longer; and a fourth, a
+    /// shell whose command line merely mentions the person's line (SKEIN-1202). What would make it
+    /// fail: a pattern that does not match the person's line or the warden's (one survives), one
+    /// without the space after the far port (the `:78790` stand-in is ended too), one not anchored
+    /// at the command (the shell is ended too), the prompt without why or the cost of declining,
+    /// or the command built from anything but [`Route::close_act`].
     #[test]
     fn the_line_that_ends_a_forgotten_tunnel_ends_its_ssh_and_no_other() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
         let _g = env_lock();
         let home = tempdir();
         let mut env = env_pins();
@@ -512,30 +514,33 @@ mod tests {
         let prompt = r.close_act("mini-01").prompt(None);
         assert_eq!(
             prompt.command,
-            format!("pkill -f 'ssh .*-L 127.0.0.1:{local}:127.0.0.1:7879 '")
+            format!("pkill -f '^([^ ]*/)?ssh .*-L 127\\.0\\.0\\.1:{local}:127\\.0\\.0\\.1:7879 '")
         );
         assert!(
             prompt.why.contains("mini-01") && prompt.if_declined.contains(&format!(":{local}"))
         );
 
-        let fake = home.join("ssh");
-        std::fs::write(&fake, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut warden_line = vec!["-o".to_string(), "BatchMode=yes".to_string()];
-        warden_line.extend(r.argv());
-        let mut other_line = r.argv();
-        other_line[2] = format!("127.0.0.1:{local}:127.0.0.1:78790");
-        let spawn = |argv: &[String]| {
-            std::process::Command::new(&fake)
+        // `sh -c <loop> <$0> <args>` started under the name `name`: its command line reads
+        // `<name> -c <loop> <$0> <args>`, which is the shape `ps` shows of an `ssh`.
+        let spawn = |name: &str, zero: &str, argv: &[String]| {
+            std::process::Command::new("/bin/sh")
+                .arg0(name)
+                .args(["-c", "while :; do sleep 1; done", zero])
                 .args(argv)
                 .spawn()
                 .unwrap()
         };
-        let mut theirs = spawn(&r.argv());
-        let mut wardens = spawn(&warden_line);
-        let mut other = spawn(&other_line);
+        let mut warden_line = vec!["-o".to_string(), "BatchMode=yes".to_string()];
+        warden_line.extend(r.argv());
+        let mut other_line = r.argv();
+        other_line[2] = format!("127.0.0.1:{local}:127.0.0.1:78790");
+        let mut theirs = spawn("ssh", "ssh", &r.argv());
+        let mut wardens = spawn("/usr/bin/ssh", "ssh", &warden_line);
+        let mut other = spawn("ssh", "ssh", &other_line);
+        // A shell, not an `ssh`, whose command line carries the person's line whole.
+        let mut mentions = spawn("sh", "ssh", &r.argv());
         std::thread::sleep(Duration::from_millis(300));
-        for c in [&mut theirs, &mut wardens, &mut other] {
+        for c in [&mut theirs, &mut wardens, &mut other, &mut mentions] {
             assert!(
                 c.try_wait().unwrap().is_none(),
                 "a stand-in ended before the line ran"
@@ -563,12 +568,19 @@ mod tests {
         };
         let (t, w) = (ended(&mut theirs), ended(&mut wardens));
         let o = other.try_wait().unwrap().is_some();
-        let _ = other.kill();
-        let _ = other.wait();
+        let m = mentions.try_wait().unwrap().is_some();
+        for c in [&mut other, &mut mentions] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
         assert!(ran.success(), "the line matched nothing");
         assert!(t, "the person's own ssh survived the line");
         assert!(w, "the warden's ssh survived the line");
         assert!(!o, "an ssh forwarding another far port was ended");
+        assert!(
+            !m,
+            "a shell that only mentions the forward was ended with it"
+        );
     }
 
     /// **A forgotten machine's tunnel is left open while another machine here rides the same

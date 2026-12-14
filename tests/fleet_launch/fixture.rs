@@ -149,8 +149,8 @@ fn until_none_under(root: &Path, within: Duration) -> Vec<(u32, String)> {
 ///
 /// **The kill comes first and the script removal last, which is the reverse of what this used to
 /// do** (SKEIN-919, correcting the order SKEIN-920 disproved). `fleet::start_server` wraps the
-/// doorway in `while [ -f <fixture>/boxes/.skein/server-doorway.py ]` — [`skein::fleet`]'s
-/// `supervised`, built by `start_server` — so that script is the loop's own exit condition. The old
+/// doorway in `while [ -f <fixture>/boxes/.skein/server-doorway.py ]` — `src/door.sh`'s
+/// `skein_door_pane`, started by `start_server` — so that script is the loop's own exit condition. The old
 /// order removed it first, on the belief that ending the session could otherwise lose a race with a
 /// restart. Measured, that belief is false in both directions: removing the script does NOT stop a
 /// supervisor already running, because `src/server-doorway.py` holds its socket for as long as it is

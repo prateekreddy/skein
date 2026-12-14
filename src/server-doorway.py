@@ -187,10 +187,10 @@ def reexec(door: socket.socket, stamp_path: str) -> None:
     # exec replaces the image, not the pid, so this is still the process the descriptor is for.
     env["LISTEN_PID"] = str(os.getpid())
     python = sys.executable or "python3"
-    # argv[0] is the *basename*, not the interpreter's full path, because skein finds this process
-    # with `pkill -f '^python[0-9.]* <doorway>( |$)'` — the same anchored pattern the fleet agent
-    # uses. Re-execing as `/usr/bin/python3 …` would rewrite the command line out from under that
-    # pattern, and the first thing to break would be the next reload.
+    # The doorway's own path rides as an argument, absolute, because that is how skein knows this
+    # process: src/door.sh's `skein_stamped_door` and `skein_supervised_door` take a pid as the
+    # doorway only when one of its arguments IS this path. argv[0] is the interpreter's basename, as
+    # the supervisor started it, so a process list reads the same before and after a reload.
     argv = [os.path.basename(python), os.path.abspath(sys.argv[0])] + sys.argv[1:]
     try:
         os.execve(python, argv, env)

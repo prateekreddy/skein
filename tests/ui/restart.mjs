@@ -124,8 +124,8 @@ try {
     fs.symlinkSync(old, server);
     const door = await openDoor();
     const { port } = door;
-    // `python3` by that name, and the doorway by its full path: `fleet::reload_command`'s pattern
-    // is `^python[0-9.]* <doorway>( |$)`, which is how the doorway re-execs itself too.
+    // `python3` by that name, and the doorway by its full path: `fleet::reload_command` takes a pid
+    // as the doorway when one of its arguments is that path, and the doorway re-execs itself so.
     const { log } = await startServer({
       door, token: API_TOKEN, env: envFor(fx, port),
       program: ["python3", doorway, String(port), server, stamp],
