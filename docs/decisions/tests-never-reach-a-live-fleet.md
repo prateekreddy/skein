@@ -67,6 +67,10 @@ scripts default to `/boxes` on their own (`src/plugin/bin/skein-mcp`, `src/plugi
 - `src/fleet/containers.rs:88-106` — `docker_program` refuses a test that names no docker
   (`$SKEIN_TEST_DOCKER`). The live daemon is reached through its socket, not under the fleet root
   (SKEIN-1408).
+- `src/util.rs:153-176` — `cgroup_root` refuses a test that names no cgroup root
+  (`$SKEIN_TEST_CGROUP_ROOT`), or names the machine's. The cgroup tree is the kernel's, not under
+  the fleet root, and a test server's unowned pass offered every real box's empty cgroup to `rmdir`
+  (SKEIN-1840).
 - `src/util.rs:39` — `in_test`, the predicate the guards read.
 - `src/util.rs:52` — `DEFAULT_FLEET_ROOT`, the literal a test compares against instead.
 - `.cargo/config.toml:13-14` — the marker every `cargo test` carries.

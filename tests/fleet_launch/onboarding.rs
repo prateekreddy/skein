@@ -124,7 +124,10 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         .set("HOME", &sandbox_home)
         .set("SKEIN_LS_CMD", format!("echo '[{{\"name\":\"{FLEET}\"}}]'"))
         // The stop and destroy below run the box's docker teardown (SKEIN-1408).
-        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER);
+        .set("SKEIN_TEST_DOCKER", common::NO_DOCKER)
+        // And skein's own cgroup paths where nothing is (SKEIN-1840): `util::cgroup_root` refuses
+        // an unpinned test. The launcher's cgroup is box-session.sh's, which this does not move.
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
 
     let store = root.join("store");
     fs::create_dir_all(&store).unwrap();
@@ -235,6 +238,7 @@ fn an_uncovered_box_is_refused_until_it_is_allowed_and_then_says_so_where_someon
         .args(["attach", adrift])
         .env("SKEIN_HOME", root.join("skein"))
         .env("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .env("SKEIN_RUNTIME_PACKAGES", "")
         .env("SKEIN_WARDEN", "127.0.0.1:1")
         .env("HOME", &sandbox_home)

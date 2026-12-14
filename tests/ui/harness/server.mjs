@@ -347,6 +347,11 @@ export async function startServer({ door, env = {}, token = "", cwd = REPO, trie
   // own daemon is never this suite's. `/dev/null` is not a directory, so nothing can be there.
   // Before the spread: a suite with a fake docker of its own names it.
   childEnv.SKEIN_TEST_DOCKER = "/dev/null/docker";
+  // And the cgroup tree where nothing is (SKEIN-1840): the same unowned pass removes the empty
+  // cgroups of boxes the fleet does not list, and this suite's fleet lists none of this machine's.
+  // A stop writes the box's `cgroup.kill`. `util::cgroup_root` refuses a test process that names no
+  // root, and refuses one that names the machine's. Before the spread, for the docker pin's reason.
+  childEnv.SKEIN_TEST_CGROUP_ROOT = "/dev/null/cgroup";
   // **`$SKEIN_LISTEN_INHERITED_ONLY` goes, and it is the pin the block above says to write when a
   // name is given a real meaning again** (SKEIN-962). It now has one: `apiauth` reads it to decide
   // where `$SKEIN_NO_API_AUTH` is refused, so a server carrying it and the switch serves nothing

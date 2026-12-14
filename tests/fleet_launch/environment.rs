@@ -49,6 +49,7 @@ fn a_box_session_inherits_only_its_allow_list() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         // What must not arrive: a name nobody would list, and the cockpit's own three.
         .set("SKEIN_TEST_LEAK_CANARY", "skein-test-canary")
         // And one with no `SKEIN_` prefix: a filter that strips only skein's own names would
@@ -237,6 +238,7 @@ fn a_crossing_into_a_box_carries_only_its_allow_list() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("SKEIN_TEST_LEAK_CANARY", "skein-test-canary")
         // And one with no `SKEIN_` prefix: a filter that strips only skein's own names would
         // pass every other canary here, and a cloud credential in the cockpit's environment is
@@ -450,6 +452,7 @@ fn a_crossing_into_a_scoped_box_carries_its_own_github_token_or_none() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("GH_TOKEN", "skein-test-fleet-token")
         // The sandbox's own placeholder, the one value the launcher removes from every box.
         .set("ANTHROPIC_API_KEY", "proxy-managed")
@@ -677,6 +680,7 @@ fn gh_in_a_running_box_uses_the_token_placed_now() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("GH_TOKEN", "skein-test-fleet-token")
         .set("GH_CONFIG_DIR", &gh_config)
         .set("XDG_CONFIG_HOME", root.join("xdg-config"))
@@ -871,6 +875,7 @@ fn git_in_a_crossing_into_a_scoped_box_presents_its_placed_token() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("GH_TOKEN", "skein-test-fleet-token")
         .set("NO_PROXY", "skein-test-server.invalid")
         .set("no_proxy", "skein-test-server.invalid")
@@ -1019,6 +1024,7 @@ fn session_and_crossing_report_state_and_scratch(
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("SKEIN_STATE", "skein-test-server-state")
         .set("CLAUDE_CODE_TMPDIR", "skein-test-server-scratch");
     save_config(&Config {
@@ -1624,7 +1630,8 @@ fn every_box_finds_the_shared_toolchain_and_none_can_change_it() {
     let mut pins = env_pins();
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..Config::default()
@@ -1772,7 +1779,8 @@ fn cargo_install_in_a_box_lands_on_its_path() {
     let mut pins = env_pins();
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..Config::default()
@@ -1915,6 +1923,7 @@ fn cross_into_a_box_of_a_managed_store(tag: &str, linked: bool) -> CacheCrossing
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("CARGO_HOME", root.join("skein-test-server-cargo"))
         .set("npm_config_cache", root.join("skein-test-server-npm"))
         .set("PIP_CACHE_DIR", root.join("skein-test-server-pip"))
@@ -2227,6 +2236,7 @@ fn a_crossing_into_a_box_carries_its_sessions_tool_variables() {
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
         .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .set("RUSTUP_HOME", root.join("skein-test-server-rustup"))
         .set("CARGO_INSTALL_ROOT", root.join("skein-test-server-install"))
         .set(
@@ -2451,7 +2461,8 @@ fn no_box_holds_the_placeholder_key_and_a_key_of_its_own_survives() {
     let mut pins = env_pins();
     pins.set("HOME", &sandbox_home)
         .set("SKEIN_HOME", root.join("skein"))
-        .set("SKEIN_FLEET_ROOT", root.join("boxes"));
+        .set("SKEIN_FLEET_ROOT", root.join("boxes"))
+        .set("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP);
     save_config(&Config {
         fleet_sandbox: FLEET.into(),
         ..Config::default()

@@ -302,23 +302,21 @@ pub(crate) fn box_processes_under(proc_root: &Path) -> BoxProcesses {
 
 /// The box a `/proc/<pid>/cgroup` puts its process in, by its cgroup v2 line (`0::<path>`), or
 /// `None` for a process in no box's cgroup. The paths are [`box_cgroup`]'s and
-/// [`box_container_cgroup`]'s, below the cgroup file system's mount.
+/// [`box_container_cgroup`]'s, below the cgroup file system's mount — [`box_cgroup_rel`] and
+/// [`super::CONTAINER_CGROUP`], which name no mount, so this parse never asks
+/// `util::cgroup_root` (SKEIN-1840) for a tree it does not open.
 fn box_of_cgroup(text: &str) -> Option<String> {
-    const MOUNT: &str = "/sys/fs/cgroup";
     let path = text.lines().find_map(|l| l.strip_prefix("0::"))?.trim();
     let first = |rest: &str| -> Option<String> {
         let name = rest.split('/').next()?;
         crate::util::valid_name(name).then(|| name.to_string())
     };
-    let containers = box_container_cgroup("");
-    if let Some(rest) = containers
-        .strip_prefix(MOUNT)
-        .and_then(|c| path.strip_prefix(c))
-    {
+    let containers = format!("{}/", super::CONTAINER_CGROUP);
+    if let Some(rest) = path.strip_prefix(containers.as_str()) {
         return first(rest);
     }
-    let boxes = box_cgroup("");
-    let rest = path.strip_prefix(boxes.strip_prefix(MOUNT)?)?;
+    let boxes = box_cgroup_rel("");
+    let rest = path.strip_prefix(boxes.as_str())?;
     let parent = containers.strip_prefix(&boxes)?.trim_end_matches('/');
     first(rest).filter(|name| name != parent)
 }
@@ -387,8 +385,7 @@ impl BoxProcesses {
     /// `<box>/box` (`jobs::cgroup::BOX_LEAF`). A process that ended since the listing is left
     /// out, as one that holds nothing.
     pub fn table(&self, name: &str) -> Vec<super::idle::Proc> {
-        let own = box_cgroup(name);
-        let own = own.strip_prefix("/sys/fs/cgroup").unwrap_or(&own);
+        let own = box_cgroup_rel(name);
         let leaf = format!("{own}/{}", crate::jobs::cgroup::BOX_LEAF);
         let pids = self.by_box.get(name).map(Vec::as_slice).unwrap_or_default();
         pids.iter()

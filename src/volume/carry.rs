@@ -330,6 +330,7 @@ mod tests {
         // The plan asks docker which volumes stay behind, and a docker that is not there is the
         // answer this test reads; the machine's own daemon is not this test's (SKEIN-1408).
         env.set("SKEIN_TEST_DOCKER", "/dev/null/docker");
+        env.set("SKEIN_TEST_CGROUP_ROOT", "/dev/null/cgroup");
         fs::create_dir_all(&fleet).unwrap();
         fs::create_dir_all(&home).unwrap();
         let store = home.join("repos/acme/store/data");

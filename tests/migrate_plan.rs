@@ -134,6 +134,7 @@ fn plan(fx: &Fixture) -> Output {
         // the machine's own `docker` from `$PATH`: `fleet::docker_program` refuses a test that
         // names neither (SKEIN-1408).
         .env("SKEIN_TEST_DOCKER", fx.bin.join("docker"))
+        .env("SKEIN_TEST_CGROUP_ROOT", common::NO_CGROUP)
         .output()
         .unwrap()
 }
