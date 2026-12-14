@@ -21,7 +21,6 @@
 // are what THIS file's own body needs, not a surface anyone else reaches through.
 pub mod act;
 pub mod agentpath;
-pub mod ai;
 pub mod announce;
 pub mod answer;
 pub mod apiauth;
@@ -31,6 +30,7 @@ pub mod attempt;
 pub mod board;
 pub mod box_rules;
 pub mod boxfile;
+pub mod ci;
 pub mod cockpit;
 pub mod config;
 pub mod diff;

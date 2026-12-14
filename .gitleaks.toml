@@ -26,3 +26,7 @@ paths = [
 [[allowlists]]
 description = "a test credential: `tools/secret-check.py` requires every one to start skein-test-"
 regexes = ['''^skein-test-''']
+
+[[allowlists]]
+description = "public values that are not credentials, matched exactly: proxy-managed is the placeholder the sandbox's credential proxy puts in every box (docs/threat-model.md measures what it buys), and dGhlIHNhbXBsZSBub25jZQ== is RFC 6455's sample Sec-WebSocket-Key, 'the sample nonce'"
+regexes = ['''^proxy-managed$''', '''^dGhlIHNhbXBsZSBub25jZQ==$''']

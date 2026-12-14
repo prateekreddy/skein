@@ -428,7 +428,7 @@ await check("a token an organisation has not authorised says which organisation"
   if (await tokenOnPage()) throw new Error("what was typed is in the page");
   await page.locator('[data-cred="work-pat"] [data-ids="cancel"]').click();
 });
-const SSO_URL = "https://github.com/orgs/acme/sso?authorization_request=asked-for-in-a-test-1669";
+const SSO_URL = "https://github.com/orgs/acme/sso?authorization_request=skein-test-sso-1669";
 await check("the address GitHub gives for authorising a token is a link the owner opens, and the page never asks for it", async () => {
   posts.length = 0;
   refuse = `This token was not saved: ${SSO}. Paste a fine-grained token with Contents read and write on acme/alpha.`;

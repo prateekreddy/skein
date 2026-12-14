@@ -33,7 +33,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fixtureRoot, freshFixture, harness, openDoor } from "./lift.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { FIXTURE_AGENT_STUB, FIXTURE_GH_TOKEN, FIXTURE_HOME_SENTINEL, LIVE_COCKPIT_PORT, startServer } from "./harness/server.mjs";
+import { FIXTURE_GH_TOKEN, FIXTURE_HOME_SENTINEL, LIVE_COCKPIT_PORT, startServer } from "./harness/server.mjs";
 import { stopThenRemove } from "./harness/teardown.mjs";
 import { stub } from "./harness/github.mjs";
 import { writeExecutable } from "./harness/executable.mjs";
@@ -55,14 +55,12 @@ process.env.GITHUB_TOKEN = DEV_GITHUB_TOKEN;
 process.env.SKEIN_LISTEN_INHERITED_ONLY = "1";
 // And the marker the box launcher exports into every box (SKEIN-1086), for the same reason.
 process.env.SKEIN_IN_BOX = "1";
-// And the two absences and one presence check 5 and check 6 are about. `$SKEIN_TEST` because cargo
-// sets it on every `cargo test` and `ai::agent_command` refuses the unset agent only when it is
-// there, so by hand this suite would otherwise ask a different question than under cargo — and
-// spawn the real CLI while asking it. `$SKEIN_CLAUDE_BIN` removed because a shell that happened to
-// export one would make check 5 pass without the harness doing anything. `$TMUX` and `$TMUX_PANE`
-// set, at a tmux this suite starts itself, because a runner on GitHub is in no tmux at all.
+// And what check 6 is about. `$SKEIN_TEST` because cargo sets it on every `cargo test`, so by hand
+// this suite asks the same question as under cargo. `$TMUX` and `$TMUX_PANE` set, at a tmux this
+// suite starts itself, because a runner on GitHub is in no tmux at all. (Check 5, the stub agent
+// CLI a suite's server was handed, went with skein's own model calls, SKEIN-1802: nothing in the
+// server spawns the agent CLI to ask it anything.)
 process.env.SKEIN_TEST = "1";
-delete process.env.SKEIN_CLAUDE_BIN;
 
 const t = harness();
 
@@ -304,37 +302,6 @@ try {
         whenTheSuiteSaysItIs: childVar(saidItWasABox.srv, marker) },
       { whenTheSuiteSaysNothing: "unset", whenTheSuiteSaysItIs: "1" },
     );
-  }
-
-  // 5. **The agent CLI a suite's server can reach is a stub, and a suite cannot ask for the real one
-  //    by leaving it empty** (SKEIN-1092). Three arms. The first is the pin, read from the kernel
-  //    like check 3's home. The second is the hatch every suite that asserts on what the agent said
-  //    already uses. The third is the refusal.
-  //
-  //    A fourth arm used to watch `/api/health` start `ai::model_choices`' background
-  //    `claude --help` reach the stub. That call went with the health report's `ai` check
-  //    (SKEIN-1735), so nothing on a fresh server calls the agent CLI now and the arm went too.
-  {
-    const saidNothing = await serverWith({});
-    const own = path.join(fx.bin, "a-suites-own-agent");
-    const namedItsOwn = await serverWith({ SKEIN_CLAUDE_BIN: own });
-    let emptyRefused = "";
-    try {
-      await serverWith({ SKEIN_CLAUDE_BIN: "" });
-      emptyRefused = "a server was started";
-    } catch (e) {
-      emptyRefused = String(e.message).includes("$SKEIN_CLAUDE_BIN empty") ? "refused" : String(e.message);
-    }
-    const stub = childVar(saidNothing.srv, "SKEIN_CLAUDE_BIN");
-    t.check(
-      "a suite's server is handed a stub agent CLI, a suite may name its own, and an empty one is refused",
-      { whenTheSuiteSaysNothing: path.basename(stub) === FIXTURE_AGENT_STUB && stub.startsWith(fx.root + path.sep),
-        whenTheSuiteNamesItsOwn: childVar(namedItsOwn.srv, "SKEIN_CLAUDE_BIN") === own,
-        whenTheSuiteAsksForNone: emptyRefused },
-      { whenTheSuiteSaysNothing: true, whenTheSuiteNamesItsOwn: true, whenTheSuiteAsksForNone: "refused" },
-    );
-    // Whether skein keeps a model-call path at all is SKEIN-1802; the guard above is what keeps
-    // a suite's server off a real agent CLI if one returns.
   }
 
   // 6. **A bare `tmux` the server runs reaches the fixture's socket and never the runner's**

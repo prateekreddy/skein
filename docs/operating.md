@@ -165,6 +165,18 @@ the fleet's default runtime, and its `~/.codex` is left where it is.
 Reconnects reuse the existing `skein-agent` tmux session. If the tmux process no longer exists, skein
 runs `claude --continue` inside a new tmux session.
 
+**An agent in a box runs on its Claude login, never on the sandbox's placeholder key**
+(SKEIN-1813). sbx gives every box `ANTHROPIC_API_KEY=proxy-managed`, for its credential proxy to
+swap a real key into. Claude Code prefers an API key to a stored login, so with no real key behind
+it that placeholder made an agent fail with "Invalid API key" beside a good login. The launcher now
+removes that one value from every box as it starts, so the pane, every window, every crossing and
+every agent session are without it, and a login that lands after the box started is used at the
+agent's next start. A key with any other value is somebody's own and is left as it is.
+
+**The cost, accepted by the owner on 2026-12-14:** a fleet that runs only on the proxy's real
+Anthropic key, with no Claude login, no longer gets that key in its boxes. Sign the fleet in once
+with `skein login claude` instead.
+
 **Starting an agent reaches for nothing over the network** (SKEIN-403). It used to run the
 runtime's native updater first, on every session start — 1.9–3.2 s, and it failed every time,
 because the CLI is root-owned in the sandbox and a box maps only its own uid, so npm cannot write
@@ -519,8 +531,6 @@ can just run `skein` / `skein-server` with no prefix:
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |
 | `SKEIN_LS_CMD` | fleet-liveness probe (run via `sh -c`); must emit the `sbx ls --json` shape. A running box shows `live` regardless of `lastSeen`; on any failure skein falls back to `lastSeen` | none: inside the fleet `sbx ls` cannot be asked, and boxes are read from their placement records (`src/sbx.rs`) |
 | `SKEIN_RESUME_CMD` | one-click "continue" template — `{name}`/`{prompt}`/`{runtime}` substituted | runtime adapter's native headless resume |
-| `SKEIN_AI_MODEL` | model for every AI call | `claude-haiku-4-5` |
-| `SKEIN_CLAUDE_BIN` | path to the `claude` CLI (for AI calls) | `claude` |
 
 > The `*_CMD` templates run via `sh -c`; values you substitute are shell-quoted, but only
 > point them at trusted commands.

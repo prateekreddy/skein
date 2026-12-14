@@ -282,10 +282,14 @@ pub fn load_views() -> Vec<BoxView> {
             // error/ended carry their own reason from the probe (the StopFailure `error` / end reason) — that's the
             // headline that matters for those rows, so it wins over the stale narrative/task signal.
             let is_outcome = state == "error" || state == "ended";
+            // And then what to do about it (SKEIN-752): the reason alone was the whole row, and the
+            // word beside it says no more. The two lines below replace this one where they apply,
+            // and each says its own step.
             if is_outcome {
-                if let Some(d) = current_status_detail(&name) {
-                    headline = Some(d);
-                }
+                headline = Some(outcome_line(
+                    &state,
+                    current_status_detail(&name).as_deref(),
+                ));
             }
             // A turn its engine says ended on the usage limit: when it resets, which the hooks'
             // "API error: rate limit" does not say (SKEIN-1703).
@@ -430,6 +434,33 @@ pub fn load_views() -> Vec<BoxView> {
             .then(a.name.cmp(&b.name))
     });
     views
+}
+
+/// What a row in `error` or `ended` says: the probe's reason, when it gave one, and then the step.
+///
+/// `error` is a turn that stopped on an error with the session still up, at its prompt
+/// (the mod, `src/plugin/hooks/attention.ts`, counts it among the turns that are over), so telling it
+/// to carry on is the move. `ended` is a session that is over: the box's terminal is what starts
+/// one again, as `signals::launch_line` says of a session closed under the agent, since attaching
+/// makes the agent's session when it has none (`sandbox::agent_session_shell`). The rows the
+/// launch record or the usage limit decide are said by their own lines instead, which name a
+/// different step or none to take.
+fn outcome_line(state: &str, reason: Option<&str>) -> String {
+    let step = match state {
+        "error" => {
+            "it is waiting at its prompt: tell it to carry on in the box's terminal".to_string()
+        }
+        _ => "open the box's terminal to start it again".to_string(),
+    };
+    let reason = reason
+        .map(|r| r.trim().trim_end_matches('.'))
+        .filter(|r| !r.is_empty());
+    match (state, reason) {
+        ("error", Some(r)) => format!("{r}. Its turn stopped there, and {step}."),
+        ("error", None) => format!("Its turn stopped on an error, and {step}."),
+        (_, Some(r)) => format!("{r}. Its session has ended: {step}."),
+        (_, None) => format!("Its session has ended: {step}."),
+    }
 }
 
 /// **The state the idle test reads for a box** (`fleet::idle`): its engine's word
@@ -1101,5 +1132,30 @@ mod tests {
         env::remove_var("SKEIN_LS_CMD");
         env::remove_var("SKEIN_REGISTRY");
         env::remove_var("SKEIN_HOME");
+    }
+
+    /// SKEIN-752: a row in `error` or `ended` says what to do after its reason. Fails if either
+    /// state's step goes (the reason alone, which is what the row said before), if the reason is
+    /// dropped, or if a reason that ends in a full stop gets a second one.
+    #[test]
+    fn an_error_or_an_ended_row_says_its_reason_and_then_what_to_do() {
+        assert_eq!(
+            outcome_line("error", Some("API error: overloaded")),
+            "API error: overloaded. Its turn stopped there, and it is waiting at its prompt: tell \
+             it to carry on in the box's terminal."
+        );
+        assert_eq!(
+            outcome_line("error", None),
+            "Its turn stopped on an error, and it is waiting at its prompt: tell it to carry on \
+             in the box's terminal."
+        );
+        assert_eq!(
+            outcome_line("ended", Some("session ended: exit.")),
+            "session ended: exit. Its session has ended: open the box's terminal to start it again."
+        );
+        assert_eq!(
+            outcome_line("ended", Some("  ")),
+            "Its session has ended: open the box's terminal to start it again."
+        );
     }
 }

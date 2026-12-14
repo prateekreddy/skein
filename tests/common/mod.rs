@@ -1099,8 +1099,17 @@ fn skein_server_binary() -> &'static str {
 pub fn skein_server() -> Command {
     let mut server = Command::new(skein_server_binary());
     server.env("SKEIN_WARDEN", NO_WARDEN);
+    // And GitHub where nothing listens, for the same reason: the server's GitHub tick asks about
+    // every registered GitHub repository at boot (`ci::watch_pass`), and `github::api_base`
+    // refuses an unpinned test process by panicking on that thread. A test that stands up a fake
+    // GitHub names it with its own `.env`, which comes later and wins.
+    server.env("SKEIN_GITHUB_API", NO_GITHUB);
     server
 }
+
+/// Where a test's server asks GitHub when the test did not stand one up: port 1 on loopback, which
+/// the kernel refuses before a packet leaves the machine, as [`NO_WARDEN`].
+pub const NO_GITHUB: &str = "http://127.0.0.1:1";
 
 /// `program`, given `before` and then the `skein-server` this `cargo test` built as arguments —
 /// a doorway or a hand-over that execs the server — pinned to [`NO_WARDEN`]. The pin reaches the
@@ -1113,7 +1122,8 @@ pub fn skein_server_behind<S: AsRef<std::ffi::OsStr>>(
     behind
         .args(before)
         .arg(skein_server_binary())
-        .env("SKEIN_WARDEN", NO_WARDEN);
+        .env("SKEIN_WARDEN", NO_WARDEN)
+        .env("SKEIN_GITHUB_API", NO_GITHUB);
     behind
 }
 

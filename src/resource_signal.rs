@@ -296,6 +296,12 @@ pub struct Signals {
     /// and never hold a command for one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
+    /// What the plugin's Stop hook gives the agent before it goes (SKEIN-1814): the box's items,
+    /// each with its facts, for the agent to clear what it judges stale. Written on every tick
+    /// while what can be removed now comes to at least [`TIDY_MIN_BYTES`], empty otherwise. How
+    /// often a session is given it is the plugin's (`hooks/housekeeping.ts`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub housekeeping: String,
 }
 
 /// One note for the box's agent. A band like an [`Ask`]: a crossing mints its `crossing_id`, and
@@ -509,18 +515,39 @@ pub struct CleanItem {
     /// Added beside `live` rather than in it: `live` is read as a bool by `skein-mcp`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub held_by: String,
-    /// `dead`, it belongs to finished work, or `warm`, it speeds up the next run
-    /// (`fleet::tidy::classify`, SKEIN-1477). Empty in a file written before it existed, which
-    /// reads as warm.
+    /// What skein can tell about it, for the agent to judge whether it is stale (SKEIN-1814,
+    /// `fleet::tidy::Facts`): no verdict. For build output in a linked worktree, its branch,
+    /// where that branch's commits are, and whether the worktree has work not committed or not
+    /// pushed; each empty or absent when it does not apply or is not known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub class: String,
-    /// Why a dead item is dead, in words for the agent: `lane/x is merged`. Empty when warm.
+    pub branch: String,
+    /// `merged`, `merged into master`, `not merged`, `3 commits not in origin/master`, … as
+    /// `fleet::tidy::Facts::merged` words it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub dead_because: String,
-    /// The worktree a dead item is in, as the box spells it, when that worktree can go too with
-    /// `git worktree remove`: nothing in it is uncommitted or unpushed. Never removed by skein.
+    pub merged: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpushed: Option<bool>,
+    /// The linked worktree build output is in, as the box spells it. Never removed by skein: the
+    /// agent may `git worktree remove` it, which git refuses while anything in it is uncommitted.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub worktree: String,
+    /// Build output whose worktree was removed around it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree_gone: bool,
+    /// The one plain fact some kinds carry: old copies have a newer build beside them, a moved
+    /// download cache is no longer the copy the box uses.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fact: String,
+    /// For a scratchpad: a process in the box runs its session now (`BoxProcesses::sessions`),
+    /// read again on every tick. `skein_clean` refuses it while this is so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_running: bool,
+    /// For a scratchpad: RFC3339, when its session's transcript was last written. Empty when it
+    /// has none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub transcript_at: String,
     /// RFC3339, when it was last used as far as a sample of its newest modification times shows
     /// (`fleet::tidy::last_used`). Empty when that could not be read.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -740,15 +767,7 @@ const MIB: u64 = 1024 * 1024;
 fn room(clean: Option<&CleanList>) -> Option<Room> {
     let clean = clean?;
     Some(Room {
-        clear: {
-            let removable = removable_now(Some(clean));
-            removable
-                .iter()
-                .filter(|i| enclosing(i, &removable).is_none())
-                .map(|i| i.bytes)
-                .sum::<u64>()
-                / MIB
-        },
+        clear: clearable_bytes(&removable_now(Some(clean))) / MIB,
         live: clean
             .items
             .iter()
@@ -808,36 +827,40 @@ fn disk_holds(d: &DiskAsk, limit: Option<u64>) -> bool {
     asked.saturating_mul(100) > share.saturating_mul(DISK_HOLD_OVER_PCT)
 }
 
-/// The box's own items its agent may remove at any time, biggest first: download caches and build
-/// output (owner, 2026-10-30), and a build folder's old copies (SKEIN-749). Not the repo's shared
-/// cache, which counts against no box, not scratchpads, which may belong to a session still
-/// running in the box, and not a build that is running now (SKEIN-1391).
+/// The box's own items its agent may remove at any time, biggest first: download caches, build
+/// output (owner, 2026-10-30), a build folder's old copies (SKEIN-749), and the scratchpads of
+/// sessions not running (SKEIN-1814). Not the repo's shared cache, which counts against no box, not
+/// the repo's CI output, which `skein_clean` holds while a skein-job runs, and nothing in use now
+/// (SKEIN-1391). Which of them is stale is the agent's to judge: skein gives it the facts.
 ///
-/// Old copies are part of the build folder above them, which is on the list too. When that folder
-/// is finished work it goes whole, so its old copies are not named beside it; when it is warm both
-/// stay, the old copies first, so the agent prunes before it wipes. [`room`] counts them once.
+/// Old copies are part of the build folder above them, which is on the list too; [`room`] and
+/// [`clearable_bytes`] count them once.
 fn removable_now(clean: Option<&CleanList>) -> Vec<CleanItem> {
-    let all: Vec<CleanItem> = clean
+    clean
         .map(|c| {
             c.items
                 .iter()
-                .filter(|i| !i.live)
+                .filter(|i| !i.live && !i.session_running)
                 .filter(|i| {
                     i.kind == "download cache"
                         || i.kind == "build output"
+                        || i.kind == "scratchpad"
                         || i.kind == crate::fleet::OLD_BUILD_COPIES_KIND
                 })
                 .cloned()
                 .collect()
         })
-        .unwrap_or_default();
-    let mut out: Vec<CleanItem> = all
+        .unwrap_or_default()
+}
+
+/// What removing every one of `items` frees, an old copies item within a build folder that is
+/// also there counted once, in the folder.
+fn clearable_bytes(items: &[CleanItem]) -> u64 {
+    items
         .iter()
-        .filter(|i| !enclosing(i, &all).is_some_and(|b| b.class == crate::fleet::tidy::DEAD))
-        .cloned()
-        .collect();
-    by_tidiness(&mut out);
-    out
+        .filter(|i| enclosing(i, items).is_none())
+        .map(|i| i.bytes)
+        .sum()
 }
 
 /// For an old build copies item, the build folder on `list` it is part of: its path is the
@@ -852,45 +875,27 @@ fn enclosing<'a>(item: &CleanItem, list: &'a [CleanItem]) -> Option<&'a CleanIte
         .find(|b| b.kind == "build output" && Path::new(&b.path) == folder)
 }
 
-/// Dead items first, then warm ones, least recently used first (owner, 2026-11-06, SKEIN-1477),
-/// and a warm item whose last use is not known after those whose is. Stable: items alike keep the
-/// list's own order, biggest first.
-fn by_tidiness(items: &mut [CleanItem]) {
-    items.sort_by(|a, b| {
-        let key = |i: &CleanItem| {
-            let dead = i.class == crate::fleet::tidy::DEAD;
-            let used = if dead { "" } else { i.used_at.as_str() };
-            (!dead, used.is_empty() && !dead, used.to_string())
-        };
-        key(a).cmp(&key(b))
-    });
+/// Whether what the box can remove now comes to enough to tell it: [`TIDY_MIN_BYTES`].
+fn worth_a_look(clean: &CleanList) -> bool {
+    clearable_bytes(&removable_now(Some(clean))) >= TIDY_MIN_BYTES
 }
 
-/// The dead items the agent may remove now, as [`removable_now`] has them.
-fn dead_now(clean: Option<&CleanList>) -> Vec<CleanItem> {
-    removable_now(clean)
-        .into_iter()
-        .filter(|i| i.class == crate::fleet::tidy::DEAD)
-        .collect()
-}
-
-/// The housekeeping note (SKEIN-1477): a box under its share whose dead items come to at least
-/// [`TIDY_MIN_BYTES`] is told them, at most once every [`TIDY_EVERY`]. A crossing is minted only
-/// with words to say, and is carried for the whole period whatever happens, so nothing can mint a
-/// second one inside it; while a disk ask or the near note stands, or once too little is dead, its
-/// words are empty, and the plugin says nothing for it. Unlisted, it is carried as it was.
+/// The housekeeping note (SKEIN-1477, SKEIN-1814): a box under its share that can remove at
+/// least [`TIDY_MIN_BYTES`] now is given its items with their facts, at most once every
+/// [`TIDY_EVERY`], and judges what is stale. A crossing is minted only with words to say, and is
+/// carried for the whole period whatever happens, so nothing can mint a second one inside it;
+/// while a disk ask or the near note stands, or once too little can be removed, its words are
+/// empty, and the plugin says nothing for it. Unlisted, it is carried as it was.
 fn tidy_note(prev: Option<&Signals>, r: &Reading, out: &Signals) -> Option<Note> {
     let before = prev.and_then(|p| p.notes.iter().find(|n| n.kind == "disk-tidy"));
     let Some(clean) = r.clean.as_ref() else {
         return before.cloned();
     };
-    let dead = dead_now(Some(clean));
-    let bytes: u64 = dead.iter().map(|i| i.bytes).sum();
-    // Under the share only: a disk ask or the near note already names what can go, dead first.
+    // Under the share only: a disk ask or the near note already gives the list.
     let quiet = out.asks.iter().any(|a| a.kind == "disk")
         || out.notes.iter().any(|n| n.kind == "disk-near");
-    let text = match bytes >= TIDY_MIN_BYTES && !quiet {
-        true => words::tidy(&dead),
+    let text = match worth_a_look(clean) && !quiet {
+        true => words::housekeeping(words::HOUSEKEEPING, &clean.items, r.at),
         false => String::new(),
     };
     let within = before.filter(|n| {
@@ -908,6 +913,18 @@ fn tidy_note(prev: Option<&Signals>, r: &Reading, out: &Signals) -> Option<Note>
             ..Default::default()
         }),
         None => None,
+    }
+}
+
+/// [`Signals::housekeeping`]: the list the Stop hook gives, on every tick while it is
+/// [`worth_a_look`], whatever else stands. Unlisted, it is carried as it was.
+fn before_stop(prev: Option<&Signals>, r: &Reading) -> String {
+    match r.clean.as_ref() {
+        None => prev.map(|p| p.housekeeping.clone()).unwrap_or_default(),
+        Some(clean) if worth_a_look(clean) => {
+            words::housekeeping(words::BEFORE_STOP, &clean.items, r.at)
+        }
+        Some(_) => String::new(),
     }
 }
 
@@ -1019,7 +1036,7 @@ fn freed_note(prev: Option<&Signals>, r: &Reading, out: &Signals) -> Option<Note
         .collect();
     let bytes: u64 = freed.iter().map(|i| i.bytes).sum();
     let text = match bytes >= FREED_MIN_BYTES {
-        true => words::freed(&freed),
+        true => words::freed(&freed, r.at),
         false => String::new(),
     };
     if !text.is_empty() {
@@ -1040,50 +1057,45 @@ fn freed_note(prev: Option<&Signals>, r: &Reading, out: &Signals) -> Option<Note
     })
 }
 
-/// Box `name`'s freshly listed items, each with its class and when it was last used
-/// (SKEIN-1477). Only what plain files tell is worked out here; what the box's own git and `gh`
-/// say comes from the last answers `fleet::tidy::watch_classes` got on its own timer, so this tick
-/// never waits on a box. What was listed is recorded for that timer's next look.
-fn classified(
-    name: &str,
-    items: Vec<crate::fleet::Cleanable>,
-    at: DateTime<Utc>,
-) -> Vec<CleanItem> {
+/// Box `name`'s freshly listed items, each with its facts and when it was last used
+/// (SKEIN-1814). Only what plain files tell is read here; what the box's own git and `gh` say
+/// comes from the last answers `fleet::tidy::watch_facts` got on its own timer, so this tick never
+/// waits on a box. What was listed is recorded for that timer's next look.
+fn with_facts(name: &str, items: Vec<crate::fleet::Cleanable>) -> Vec<CleanItem> {
     use crate::fleet::tidy;
     let box_dir = PathBuf::from(crate::fleet::box_root(name));
     let moved = crate::repos::repo_for_box(name)
         .is_some_and(|repo| crate::fleet::repo_tools_dir(&repo.id).is_dir());
     let pairs: Vec<(&str, &str)> = items.iter().map(|c| (c.path.as_str(), c.kind)).collect();
-    let mut classes = tidy::classify(
-        &box_dir,
-        &pairs,
-        moved,
-        None,
-        &mut tidy::GhCache::default(),
-        at.timestamp(),
-    );
-    for (path, k) in tidy::found(name) {
-        if k.class == tidy::DEAD && classes.contains_key(&path) {
-            classes.insert(path, k);
+    let mut facts = tidy::facts(&box_dir, &pairs, moved, None, &mut Default::default(), 0);
+    for (path, asked) in tidy::found(name) {
+        if let Some(f) = facts.remove(&path) {
+            facts.insert(path, f.with_git(&asked));
         }
     }
     tidy::want(name, &box_dir, &pairs, moved);
+    let at = |s: i64| {
+        DateTime::from_timestamp(s, 0)
+            .map(stamp)
+            .unwrap_or_default()
+    };
     items
         .into_iter()
         .map(|c| {
             let used = tidy::last_used(Path::new(&c.path));
-            let class = classes.get(&c.path).cloned();
-            let mut item = CleanItem::from(c);
-            if let Some(k) = class {
-                item.class = k.class.to_string();
-                item.dead_because = k.because;
-                item.worktree = k.worktree;
+            let f = facts.remove(&c.path).unwrap_or_default();
+            CleanItem {
+                branch: f.branch,
+                merged: f.merged,
+                uncommitted: f.uncommitted,
+                unpushed: f.unpushed,
+                worktree: f.worktree,
+                worktree_gone: f.worktree_gone,
+                fact: f.fact,
+                transcript_at: f.transcript_at.map(at).unwrap_or_default(),
+                used_at: used.map(at).unwrap_or_default(),
+                ..CleanItem::from(c)
             }
-            item.used_at = used
-                .and_then(|s| DateTime::from_timestamp(s, 0))
-                .map(stamp)
-                .unwrap_or_default();
-            item
         })
         .collect()
 }
@@ -1208,6 +1220,7 @@ pub fn next(prev: Option<&Signals>, r: &Reading) -> Signals {
         clean: r.clean.clone(),
         disk_ask: None,
         notes: Vec::new(),
+        housekeeping: String::new(),
     };
 
     let prev_ask = |kind: &str| prev.and_then(|p| p.asks.iter().find(|a| a.kind == kind));
@@ -1234,7 +1247,8 @@ pub fn next(prev: Option<&Signals>, r: &Reading) -> Signals {
         Band::Asked(d) => {
             let room = room(r.clean.as_ref());
             let asked = shrunk(&d, room.as_ref());
-            let mut ask = words::disk(&d, &removable_now(r.clean.as_ref()), asked, room.as_ref());
+            let removable = removable_now(r.clean.as_ref());
+            let mut ask = words::disk(&d, &removable, asked, room.as_ref(), r.at);
             if !disk_holds(&d, r.disk_limit_mb) {
                 // Told, not held: the plugin holds only an ask with words to hold it with.
                 ask.hold = String::new();
@@ -1258,7 +1272,8 @@ pub fn next(prev: Option<&Signals>, r: &Reading) -> Signals {
                 false => {
                     let mut removable = removable_now(r.clean.as_ref());
                     removable.sort_by_key(|i| std::cmp::Reverse(i.bytes));
-                    words::near_limit(holds, limit, &removable, room(r.clean.as_ref()).as_ref())
+                    let room = room(r.clean.as_ref());
+                    words::near_limit(holds, limit, &removable, room.as_ref(), r.at)
                 }
             };
             let (since, crossing_id) = match prev_note {
@@ -1282,6 +1297,7 @@ pub fn next(prev: Option<&Signals>, r: &Reading) -> Signals {
     if let Some(note) = tidy_note(prev, r, &out) {
         out.notes.push(note);
     }
+    out.housekeeping = before_stop(prev, r);
     if let Some(note) = freed_note(prev, r, &out) {
         out.notes.push(note);
     }
@@ -1442,91 +1458,163 @@ mod words {
                 .all(|c| c.is_ascii_alphanumeric() || "/~._+@-".contains(c))
     }
 
-    /// The disk ask's pointer to `skein_clean`, with the box's biggest items that its agent may
-    /// remove now (SKEIN-1356): up to three, biggest first, as `~/.cache/pip (3.2G)`, and the exact
-    /// call that removes them, so the agent can act on the notice in one step.
-    pub(super) fn clean_hint(biggest: &[CleanItem]) -> String {
-        let named: Vec<&CleanItem> = biggest
-            .iter()
-            .filter(|i| nameable(&i.shown) && nameable(&i.path))
-            .take(3)
-            .collect();
-        if named.is_empty() {
+    /// How many items a list for the agent names; `skein_clean` with no paths lists the rest.
+    const NAMED: usize = 6;
+
+    /// The disk ask's pointer to `skein_clean`, with the items its agent may remove now (SKEIN-1356,
+    /// SKEIN-1814): up to [`NAMED`], biggest first, each with its facts, for the agent to judge
+    /// which are stale. No verdict and no order of its own: the agent decides.
+    pub(super) fn clean_hint(removable: &[CleanItem], now: DateTime<Utc>) -> String {
+        let (listed, rest) = lines(removable, now);
+        if listed.is_empty() {
             return CLEAN.to_string();
         }
-        // Finished work first, and said to be (2026-11-13): a lane's merged build folder is not
-        // the same ask as the build output the box is using.
-        let (dead, warm): (Vec<&CleanItem>, Vec<&CleanItem>) = named
-            .iter()
-            .partition(|i| i.class == crate::fleet::tidy::DEAD);
-        let warm_list = and_list(warm.iter().map(|i| sized(i)).collect());
-        let list = match (dead.is_empty(), warm.is_empty()) {
-            (true, _) => warm_list,
-            (false, true) => format!(
-                "finished work: {}",
-                and_list(dead.iter().map(|i| sized(i)).collect())
-            ),
-            (false, false) => format!(
-                "finished work: {}, then {warm_list}",
-                and_list(dead.iter().map(|i| sized(i)).collect())
-            ),
-        };
-        let paths: Vec<&str> = named.iter().map(|i| i.path.as_str()).collect();
         format!(
-            "{CLEAN} The first to go {} {list}; to remove {} now, call `skein_clean` with {}.",
-            if named.len() == 1 { "is" } else { "are" },
-            if named.len() == 1 { "it" } else { "them" },
-            serde_json::json!({ "paths": paths }),
+            "{CLEAN} What it can remove now, biggest first:\n{listed}\n{}",
+            choose(rest)
         )
     }
 
-    /// An item as the words name it: `~/.cache/pip (3.2G)`, and for a dead one why, as
-    /// `.worktrees/a/target (7.7G, lane/a is merged)`.
-    fn sized(i: &CleanItem) -> String {
-        let size = gib_up(i.bytes.div_ceil(MIB));
-        match (i.class == crate::fleet::tidy::DEAD, i.dead_because.as_str()) {
-            (true, why) if !why.is_empty() => format!("{} ({size}, {why})", i.shown),
-            _ => format!("{} ({size})", i.shown),
+    /// A list on one line, for the monitor: `first: a | b. Which…`.
+    pub(super) fn one_line(text: &str) -> String {
+        text.replace(":\n- ", ": ")
+            .replace("\n- ", " | ")
+            .replace('\n', ". ")
+    }
+
+    /// The closing line of every list: the agent picks, and how to see the rest.
+    fn choose(rest: usize) -> String {
+        let mut text =
+            "Which of these are stale is yours to judge: call `skein_clean` with `paths` set to \
+             the ones you choose, named as listed."
+                .to_string();
+        match rest {
+            0 => {}
+            1 => text.push_str(" `skein_clean` with no paths lists 1 more."),
+            n => text.push_str(&format!(" `skein_clean` with no paths lists {n} more.")),
+        }
+        text
+    }
+
+    /// The first [`NAMED`] of `items` whose names can be said, one line each, and how many more
+    /// could have been.
+    fn lines(items: &[CleanItem], now: DateTime<Utc>) -> (String, usize) {
+        let nameable_items: Vec<&CleanItem> = items
+            .iter()
+            .filter(|i| nameable(&i.shown) && nameable(&i.path))
+            .collect();
+        let listed: Vec<String> = nameable_items
+            .iter()
+            .take(NAMED)
+            .map(|i| format!("- {}", candidate(i, now)))
+            .collect();
+        (
+            listed.join("\n"),
+            nameable_items.len().saturating_sub(NAMED),
+        )
+    }
+
+    /// How long ago `stamp` was at `now`: `5m ago`, `3h ago`, `2d ago`. Empty when it cannot be
+    /// read.
+    fn ago(stamp: &str, now: DateTime<Utc>) -> String {
+        let Ok(then) = DateTime::parse_from_rfc3339(stamp) else {
+            return String::new();
+        };
+        let secs = (now - then.with_timezone(&Utc)).num_seconds().max(0);
+        match secs {
+            s if s < 60 => "just now".to_string(),
+            s if s < 3600 => format!("{}m ago", s / 60),
+            s if s < 86400 => format!("{}h ago", s / 3600),
+            s => format!("{}d ago", s / 86400),
         }
     }
 
-    /// `a`, `a and b`, `a, b and c`.
-    fn and_list(items: Vec<String>) -> String {
-        match items.as_slice() {
-            [] => String::new(),
-            [one] => one.clone(),
-            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    /// One item as the agent is told it: its name, kind, size and when it was last touched, then
+    /// what skein can tell about it, and nothing it guesses (SKEIN-1814):
+    /// `~/.cache/skein/claude/claude-1000/-p/x: scratchpad, 1.0G, last touched 2d ago; session
+    /// not running, transcript last written 2d ago`.
+    pub(super) fn candidate(i: &CleanItem, now: DateTime<Utc>) -> String {
+        let mut head = format!("{}: {}, {}", i.shown, i.kind, gib_up(i.bytes.div_ceil(MIB)));
+        let touched = ago(&i.used_at, now);
+        if !touched.is_empty() {
+            head.push_str(&format!(", last touched {touched}"));
+        }
+        let mut facts: Vec<String> = Vec::new();
+        if i.live {
+            facts.push(match i.held_by.as_str() {
+                "" => "in use now".to_string(),
+                by => format!("in use now by {by}"),
+            });
+        }
+        if i.kind == "scratchpad" {
+            facts.push(
+                match i.session_running {
+                    true => "session running",
+                    false => "session not running",
+                }
+                .to_string(),
+            );
+            facts.push(match ago(&i.transcript_at, now).as_str() {
+                "" => "no transcript".to_string(),
+                when => format!("transcript last written {when}"),
+            });
+        }
+        match (i.branch.as_str(), i.merged.as_str()) {
+            ("", "") => {}
+            ("", merged) => facts.push(merged.to_string()),
+            (branch, "") => facts.push(format!("branch {branch}")),
+            (branch, merged) => facts.push(format!("branch {branch}, {merged}")),
+        }
+        match i.uncommitted {
+            Some(true) => facts.push("uncommitted changes".to_string()),
+            Some(false) => facts.push("nothing uncommitted".to_string()),
+            None => {}
+        }
+        match i.unpushed {
+            Some(true) => facts.push("unpushed commits".to_string()),
+            Some(false) => facts.push("nothing unpushed".to_string()),
+            None => {}
+        }
+        if i.worktree_gone {
+            facts.push("its worktree is gone".to_string());
+        }
+        if nameable(&i.worktree) {
+            facts.push(format!("worktree {}", i.worktree));
+        }
+        if !i.fact.is_empty() {
+            facts.push(i.fact.clone());
+        }
+        match facts.is_empty() {
+            true => head,
+            false => format!("{head}; {}", facts.join(", ")),
         }
     }
 
     /// The note for what has come free while a disk ask stands ([`freed_note`]): the items, each
-    /// with its size and, when dead, why, how much that comes to, and the exact `skein_clean` call.
-    /// Empty when none can be named.
-    pub(super) fn freed(items: &[CleanItem]) -> String {
-        let named: Vec<&CleanItem> = items
-            .iter()
-            .filter(|i| nameable(&i.shown) && nameable(&i.path))
-            .take(TIDY_NAMED)
-            .collect();
-        if named.is_empty() {
+    /// with its facts, how much that comes to, and how to remove them. Empty when none can be
+    /// named.
+    pub(super) fn freed(items: &[CleanItem], now: DateTime<Utc>) -> String {
+        let (listed, rest) = lines(items, now);
+        if listed.is_empty() {
             return String::new();
         }
-        let bytes: u64 = named.iter().map(|i| i.bytes).sum();
-        let paths: Vec<&str> = named.iter().map(|i| i.path.as_str()).collect();
+        let bytes: u64 = items
+            .iter()
+            .filter(|i| nameable(&i.shown) && nameable(&i.path))
+            .take(NAMED)
+            .map(|i| i.bytes)
+            .sum();
         format!(
-            "skein: {} {} no longer in use, so {} more of this box's disk can be cleared now. To \
-             remove {}, call `skein_clean` with {}.",
-            and_list(named.iter().map(|i| sized(i)).collect()),
-            if named.len() == 1 { "is" } else { "are" },
+            "skein: these are no longer in use, so {} more of this box's disk can be cleared \
+             now:\n{listed}\n{}",
             gib_up(bytes.div_ceil(MIB)),
-            if named.len() == 1 { "it" } else { "them" },
-            serde_json::json!({ "paths": paths }),
+            choose(rest)
         )
     }
 
     /// The sentence every disk ask's hold, start and entering line carries (SKEIN-1356).
-    pub(super) const CLEAN: &str =
-        "`skein_clean` lists the caches and build output this box can remove, and removes them.";
+    pub(super) const CLEAN: &str = "`skein_clean` lists the caches, build output and scratchpads \
+                                    this box can remove, and removes them.";
 
     /// The note for a box at [`DISK_NEAR_PCT`] of its allowance and not over it (SKEIN-1455):
     /// what it holds, how much of that can go now, and [`clean_hint`]'s items and call. With
@@ -1536,13 +1624,13 @@ mod words {
         limit: u64,
         removable: &[CleanItem],
         room: Option<&Room>,
+        now: DateTime<Utc>,
     ) -> String {
         let standing = format!(
             "skein: this box holds {} of its {} share of the fleet's disk",
             gib_up(holds),
             gib(limit)
         );
-        let bytes: u64 = removable.iter().map(|i| i.bytes).sum();
         match room {
             None => format!("{standing}; clear what it does not need before it goes over. {CLEAN}"),
             Some(r) if removable.is_empty() => match r.live {
@@ -1554,66 +1642,41 @@ mod words {
             },
             Some(_) => format!(
                 "{standing}; {} of it can be removed now, before it goes over. {}",
-                gib_up(bytes.div_ceil(MIB)),
-                clean_hint(removable)
+                gib_up(clearable_bytes(removable).div_ceil(MIB)),
+                clean_hint(removable, now)
             ),
         }
     }
 
-    /// How many dead items the housekeeping note names; the rest are left to `skein_clean`'s list.
-    const TIDY_NAMED: usize = 6;
+    /// The housekeeping note's first line (SKEIN-1477, SKEIN-1814).
+    pub(super) const HOUSEKEEPING: &str = "skein: housekeeping.";
 
-    /// The housekeeping note (SKEIN-1477): the dead items the agent may remove now, each with its
-    /// size and why, the exact `skein_clean` call that removes them, and the worktrees that can go
-    /// too, which `skein_clean` never removes. Empty when none of them can be named.
-    pub(super) fn tidy(dead: &[CleanItem]) -> String {
-        let nameable_items: Vec<&CleanItem> = dead
-            .iter()
-            .filter(|i| nameable(&i.shown) && nameable(&i.path))
-            .collect();
-        let named: Vec<&CleanItem> = nameable_items.iter().copied().take(TIDY_NAMED).collect();
-        if named.is_empty() {
+    /// The Stop hook's first line (SKEIN-1814).
+    pub(super) const BEFORE_STOP: &str = "skein: before you stop, clear what is stale.";
+
+    /// A list for the agent to judge, after `lead`: every item on the box's list, in use or not,
+    /// biggest first, each with its facts; how to remove the ones it chooses; and that a worktree
+    /// can go too, which `skein_clean` never removes. Empty when none can be named.
+    pub(super) fn housekeeping(lead: &str, items: &[CleanItem], now: DateTime<Utc>) -> String {
+        let (listed, rest) = lines(items, now);
+        if listed.is_empty() {
             return String::new();
         }
-        let listed: Vec<String> = named.iter().map(|i| sized(i)).collect();
-        let paths: Vec<&str> = named.iter().map(|i| i.path.as_str()).collect();
         let mut text = format!(
-            "skein: housekeeping. These are left from finished work and can go: {}. To remove \
-             {}, call `skein_clean` with {}.",
-            listed.join("; "),
-            if named.len() == 1 { "it" } else { "them" },
-            serde_json::json!({ "paths": paths }),
+            "{lead} What this box can remove and make again, biggest first, with what skein \
+             can tell about each:\n{listed}\n{}",
+            choose(rest)
         );
-        let rest = nameable_items.len() - named.len();
-        if rest > 0 {
-            text.push_str(&format!(
-                " `skein_clean` with no paths lists {rest} more like {}.",
-                if rest == 1 { "it" } else { "them" }
-            ));
-        }
-        let mut worktrees: Vec<&str> = Vec::new();
-        for i in &named {
-            if nameable(&i.worktree) && !worktrees.contains(&i.worktree.as_str()) {
-                worktrees.push(&i.worktree);
-            }
-        }
-        let commands: Vec<String> = worktrees
+        let named = items
             .iter()
-            .map(|w| format!("`git worktree remove {w}`"))
-            .collect();
-        match commands.as_slice() {
-            [] => {}
-            [one] => text.push_str(&format!(
-                " The worktree can go too, with {one}; git refuses while anything in it is \
-                 uncommitted."
-            )),
-            many => text.push_str(&format!(
-                " The worktrees can go too, with {}; git refuses while anything in one is \
-                 uncommitted.",
-                many.join(", ")
-            )),
+            .filter(|i| nameable(&i.shown) && nameable(&i.path))
+            .take(NAMED);
+        if named.into_iter().any(|i| nameable(&i.worktree)) {
+            text.push_str(
+                " A worktree can go too, with `git worktree remove <worktree>`; git refuses while \
+                 anything in it is uncommitted.",
+            );
         }
-        text.push_str(" Nothing else needs doing.");
         text
     }
 
@@ -1621,13 +1684,19 @@ mod words {
     /// can do about it now (SKEIN-1391). With nothing in use, the owner's approved words with the
     /// shrunk figure; with some, the words that say how much of the box is in use and by what;
     /// with nothing to clear, [`nothing_to_clear`]'s.
-    pub(super) fn disk(d: &DiskAsk, biggest: &[CleanItem], asked: u64, room: Option<&Room>) -> Ask {
+    pub(super) fn disk(
+        d: &DiskAsk,
+        removable: &[CleanItem],
+        asked: u64,
+        room: Option<&Room>,
+        now: DateTime<Utc>,
+    ) -> Ask {
         let live = room.map_or(0, |r| r.live);
         let by = room.map_or("", |r| r.by.as_str());
         if room.is_some() && asked == 0 {
             return nothing_to_clear(d, live, by);
         }
-        let hint = clean_hint(biggest);
+        let hint = clean_hint(removable, now);
         let mut ask = match live {
             0 => {
                 let mut ask = disk_words(&with_asked(d, asked));
@@ -1643,7 +1712,8 @@ mod words {
         ask.start = ask
             .start
             .map(|s| s.replace(WHERE, &format!("{hint} {WHERE}")));
-        ask.enter = ask.enter.map(|e| format!("{e} {hint}"));
+        // The monitor prints the entering line, and each line it prints is an event of its own.
+        ask.enter = ask.enter.map(|e| format!("{e} {}", one_line(&hint)));
         ask
     }
 
@@ -2066,7 +2136,7 @@ pub(crate) fn clean_list(
         Some(p) => p.clone(),
         None => {
             let items = crate::fleet::box_cleanables_with_parts(name).ok()?;
-            let items = classified(name, items, at);
+            let items = with_facts(name, items);
             let cache = crate::fleet::repo_cache_for_box(name, liveness, repo_caches)
                 .ok()
                 .flatten();
@@ -2150,7 +2220,9 @@ fn drop_gone(list: &mut CleanList) {
 /// walks of the items. Live is a build running in it (`fleet::live_builds`, its cargo lock, which
 /// spans the gaps between rustc runs) or one of the box's own processes running from it, working
 /// in it or holding a file in it open (`fleet::BoxProcesses::in_use`, SKEIN-1461), whatever its
-/// kind. `procs` is read from `/proc` here when the tick has not read it yet.
+/// kind; and a scratchpad's session running, by a process of the box carrying its id
+/// (`fleet::BoxProcesses::sessions`, SKEIN-1814). `procs` is read from `/proc` here when the tick
+/// has not read it yet.
 fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::BoxProcesses>) {
     if list.items.is_empty() {
         return;
@@ -2168,10 +2240,16 @@ fn mark_live(list: &mut CleanList, name: &str, procs: &mut Option<crate::fleet::
     let builds: Vec<&str> = builds.iter().map(String::as_str).collect();
     let built = crate::fleet::live_builds(&builds);
     let paths: Vec<&str> = list.items.iter().map(|i| i.path.as_str()).collect();
-    let used = procs
-        .get_or_insert_with(crate::fleet::box_processes)
-        .holders(name, &paths);
+    let procs = procs.get_or_insert_with(crate::fleet::box_processes);
+    let used = procs.holders(name, &paths);
+    let sessions = procs.sessions(name);
     for item in list.items.iter_mut() {
+        // A scratchpad is named for its session (SKEIN-1814).
+        item.session_running = item.kind == "scratchpad"
+            && Path::new(&item.path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| sessions.contains_key(n));
         let building = lock_dir(item).is_some_and(|d| built.contains(&d));
         item.live = building || used.contains_key(&item.path);
         // A process found using it is named; a build seen only by its lock is cargo's (SKEIN-1475).
@@ -2610,9 +2688,9 @@ mod tests {
         assert_eq!(
             files[3].asks[0].hold,
             "skein: clear 2.3G of storage you are not using before you continue. This box holds \
-             12.3G against its 10.0G share of the fleet's disk. `skein_clean` lists the caches and \
-             build output this box can remove, and removes them. This one command was held so you \
-             would see this; the next will run."
+             12.3G against its 10.0G share of the fleet's disk. `skein_clean` lists the caches, \
+             build output and scratchpads this box can remove, and removes them. This one command \
+             was held so you would see this; the next will run."
         );
     }
 
@@ -2868,7 +2946,7 @@ mod tests {
                 limit: 1,
             },
         ] {
-            let a = words::disk(&d, &[], asked_of(&d).0, None);
+            let a = words::disk(&d, &[], asked_of(&d).0, None, at(0));
             texts.extend(
                 [Some(a.hold), a.start, a.remind, a.enter]
                     .into_iter()
@@ -2894,10 +2972,10 @@ mod tests {
             by: "cargo (pid 1234)".into(),
         };
         texts.extend([
-            words::near_limit(8806, 10240, &target, Some(&room(5120, 0))),
-            words::near_limit(8806, 10240, &[], Some(&room(0, 0))),
-            words::near_limit(8806, 10240, &[], Some(&room(0, 3072))),
-            words::near_limit(8806, 10240, &[], None),
+            words::near_limit(8806, 10240, &target, Some(&room(5120, 0)), at(0)),
+            words::near_limit(8806, 10240, &[], Some(&room(0, 0)), at(0)),
+            words::near_limit(8806, 10240, &[], Some(&room(0, 3072)), at(0)),
+            words::near_limit(8806, 10240, &[], None, at(0)),
         ]);
         for t in &texts {
             let lower = t.to_lowercase();
@@ -3154,7 +3232,7 @@ mod tests {
                 limit: 10240,
             },
         ] {
-            let a = words::disk(&d, &[], asked_of(&d).0, None);
+            let a = words::disk(&d, &[], asked_of(&d).0, None, at(0));
             if let DiskAsk::Allowance { .. } = d {
                 assert!(
                     a.hold.contains("holds 10.1G against its 10.0G share"),
@@ -3211,10 +3289,11 @@ mod tests {
         }
     }
 
-    const PIP_HINT: &str = "`skein_clean` lists the caches and build output this box can remove, \
-                            and removes them. The first to go is ~/.cache/pip (1.5G); to remove it \
-                            now, call `skein_clean` with \
-                            {\"paths\":[\"/fleet/web-main/home/.cache/pip\"]}.";
+    const PIP_HINT: &str = "`skein_clean` lists the caches, build output and scratchpads this box \
+                            can remove, and removes them. What it can remove now, biggest first:\n\
+                            - ~/.cache/pip: download cache, 1.5G\n\
+                            Which of these are stale is yours to judge: call `skein_clean` with \
+                            `paths` set to the ones you choose, named as listed.";
 
     /// **A box over its own share by more than it can clear is told it can ask the owner for
     /// more, and then where its ask stands; one that can clear enough is not** (SKEIN-1425). The
@@ -3371,7 +3450,7 @@ mod tests {
         assert_eq!(live, vec![target.as_str()]);
     }
 
-    /// **The disk ask's "first to go" never names a directory one of the box's processes holds a
+    /// **The disk ask's list never names a directory one of the box's processes holds a
     /// file in open or works in** (SKEIN-1736): a synapse box was offered a worktree's
     /// `node_modules` while a CI run there was reading it. Read the way a tick reads it: the list
     /// marked by [`mark_live`] against a process table (`fleet::FakeProc`), one process holding
@@ -3383,7 +3462,7 @@ mod tests {
     /// the box's processes. Watched: with `.filter(|i| !i.live)` dropped from `removable_now`,
     /// the hint named both `node_modules` first and this failed.
     #[test]
-    fn the_first_to_go_leaves_out_what_a_process_holds_open_or_works_in() {
+    fn the_list_leaves_out_what_a_process_holds_open_or_works_in() {
         let f = crate::fleet::FakeProc::new();
         let read = f.item("tree/web/node_modules");
         let worked = f.item("tree/app/node_modules");
@@ -3416,8 +3495,8 @@ mod tests {
         };
         let mut procs = Some(crate::fleet::box_processes_under(&f.proc));
         mark_live(&mut list, "web-main", &mut procs);
-        let hint = words::clean_hint(&removable_now(Some(&list)));
-        assert!(hint.contains("The first to go is ~/.cache/pip"), "{hint}");
+        let hint = words::clean_hint(&removable_now(Some(&list)), at(0));
+        assert!(hint.contains("\n- ~/.cache/pip: download cache"), "{hint}");
         assert!(!hint.contains("node_modules"), "{hint}");
         let by: Vec<&str> = list.items.iter().map(|i| i.held_by.as_str()).collect();
         assert_eq!(by, ["a process (pid 5150)", "a process (pid 5151)", ""]);
@@ -3556,8 +3635,8 @@ mod tests {
             Some(
                 format!(
                     "skein: this box holds 12.0G against its 10.0G share of the fleet's disk; \
-                     3.0G of it is in use now. Clear the 1.5G that can be cleared now. \
-                     {PIP_HINT}"
+                     3.0G of it is in use now. Clear the 1.5G that can be cleared now. {}",
+                    words::one_line(PIP_HINT)
                 )
                 .as_str()
             )
@@ -3659,7 +3738,10 @@ mod tests {
 
         let bare = over(
             8192,
-            vec![item("~/.cache/skein/claude/x/old", "scratchpad", 4096)],
+            vec![CleanItem {
+                session_running: true,
+                ..item("~/.cache/skein/claude/x/old", "scratchpad", 4096)
+            }],
         );
         assert_eq!(
             bare.hold,
@@ -3756,9 +3838,9 @@ mod tests {
         assert_eq!(
             unlisted.hold,
             "skein: clear 2.0G of storage you are not using before you continue. This box holds \
-             12.0G against its 10.0G share of the fleet's disk. `skein_clean` lists the caches \
-             and build output this box can remove, and removes them. This one command was held \
-             so you would see this; the next will run."
+             12.0G against its 10.0G share of the fleet's disk. `skein_clean` lists the caches, \
+             build output and scratchpads this box can remove, and removes them. This one command \
+             was held so you would see this; the next will run."
         );
 
         let listed = disk_ask(&next(
@@ -3878,7 +3960,8 @@ mod tests {
             Some(
                 format!(
                     "skein: the fleet's disk is over its line; this box is asked to clear the \
-                     1.5G it can clear now, and 3.0G of it is in use now. {PIP_HINT}"
+                     1.5G it can clear now, and 3.0G of it is in use now. {}",
+                    words::one_line(PIP_HINT)
                 )
                 .as_str()
             )
@@ -4563,17 +4646,20 @@ mod tests {
         }
     }
 
-    /// **The disk notice names `skein_clean` and the box's biggest items its agent may remove now**
-    /// (SKEIN-1356), in the hold, the start line and the entering line.
+    /// **The disk notice names `skein_clean` and the items its agent may remove now, each with its
+    /// facts** (SKEIN-1356, SKEIN-1814), in the hold, the start line and the entering line.
     ///
-    /// Named: up to three download caches or build directories, biggest first. Not named: a
-    /// scratchpad (it may be a running session's), the repo's shared cache (it counts against no
-    /// box), and a path with a character a box could use to write a sentence of its own.
+    /// Named: the box's download caches, build directories and the scratchpad of a session not
+    /// running, biggest first, for the agent to judge. Not named: the repo's shared cache (it
+    /// counts against no box), and a path with a character a box could use to write a sentence of
+    /// its own.
     ///
     /// What would make it fail: `disk` returning `disk_words` unchanged (no `skein_clean` in the
-    /// hold); `removable_now` letting scratchpads through (the 9.0G scratchpad is named first);
+    /// hold); `removable_now` leaving scratchpads out (the 9.0G scratchpad is not named);
     /// `nameable` accepting anything (the line-break path is named); the start line's hint put
-    /// after `WHERE` (it no longer ends with the owner's sentence).
+    /// after `WHERE` (it no longer ends with the owner's sentence). Watched: with the
+    /// `"scratchpad"` kind taken out of `removable_now`, the hint lost its first line and this
+    /// failed.
     #[test]
     fn the_disk_notice_names_skein_clean_and_the_biggest_items() {
         let clean = CleanList {
@@ -4615,15 +4701,21 @@ mod tests {
             .iter()
             .find(|a| a.kind == "disk")
             .expect("a disk ask");
-        let hint = "`skein_clean` lists the caches and build output this box can remove, and \
-                    removes them. The first to go are ~/.cache/ms-playwright (3.2G), \
-                    web-main/tree/target (2.1G) and ~/.cache/pip (0.7G); to remove them now, call \
-                    `skein_clean` with {\"paths\":[\"/fleet/web-main/home/.cache/ms-playwright\",\
-                    \"/fleet/web-main/tree/target\",\"/fleet/web-main/home/.cache/pip\"]}.";
-        for (which, text) in [
-            ("hold", Some(disk.hold.clone())),
-            ("start", disk.start.clone()),
-            ("enter", disk.enter.clone()),
+        let hint = "`skein_clean` lists the caches, build output and scratchpads this box can \
+                    remove, and removes them. What it can remove now, biggest first:\n\
+                    - ~/.cache/skein/claude/claude-1000/-p/old: scratchpad, 9.0G; session not \
+                    running, no transcript\n\
+                    - ~/.cache/ms-playwright: download cache, 3.2G\n\
+                    - web-main/tree/target: build output, 2.1G\n\
+                    - ~/.cache/pip: download cache, 0.7G\n\
+                    - ~/.npm/_cacache: download cache, 0.3G\n\
+                    Which of these are stale is yours to judge: call `skein_clean` with `paths` \
+                    set to the ones you choose, named as listed.";
+        let flat = words::one_line(hint);
+        for (which, text, hint) in [
+            ("hold", Some(disk.hold.clone()), hint),
+            ("start", disk.start.clone(), hint),
+            ("enter", disk.enter.clone(), flat.as_str()),
         ] {
             let text = text.unwrap_or_default();
             assert!(
@@ -4657,7 +4749,7 @@ mod tests {
         );
         let hold = &bare.asks.iter().find(|a| a.kind == "disk").unwrap().hold;
         assert!(
-            hold.contains(words::CLEAN) && !hold.contains("The first to go"),
+            hold.contains(words::CLEAN) && !hold.contains("What it can remove now"),
             "{hold}"
         );
     }
@@ -5080,15 +5172,18 @@ mod tests {
             .map(|n| n.text.as_str())
     }
 
-    /// A list given out of order: a scratchpad, a small cache, a build running now, and the
-    /// biggest build output last.
+    /// A list given out of order: a running session's scratchpad, a small cache, a build running
+    /// now, and the biggest build output last.
     fn near_items() -> Vec<CleanItem> {
         vec![
-            item(
-                "~/.cache/skein/claude/claude-1000/-p/old",
-                "scratchpad",
-                9216,
-            ),
+            CleanItem {
+                session_running: true,
+                ..item(
+                    "~/.cache/skein/claude/claude-1000/-p/old",
+                    "scratchpad",
+                    9216,
+                )
+            },
             item("~/.cache/pip", "download cache", 700),
             CleanItem {
                 live: true,
@@ -5104,8 +5199,10 @@ mod tests {
     ///
     /// What would make it fail: [`DISK_NEAR_PCT`] set to 100 (no note at 86%); the sort in `next`
     /// dropped (the list's own order names `~/.cache/pip` first); `removable_now` letting a live
-    /// build through (the running lane's 6.0G is named); the note pushed into `asks` (the person
-    /// would be asked).
+    /// build or a running session's scratchpad through (the running lane's 6.0G, or the 9.0G
+    /// scratchpad, is named); the note pushed into `asks` (the person would be asked). Watched:
+    /// with `&& !i.session_running` dropped from `removable_now`, the scratchpad was named first
+    /// and this failed.
     #[test]
     fn a_box_past_the_near_line_is_told_what_it_can_remove_biggest_first() {
         let s = next(None, &near(0, 86, Some(near_items())));
@@ -5118,13 +5215,14 @@ mod tests {
             near_said(&s),
             Some(
                 "skein: this box holds 8.6G of its 10.0G share of the fleet's disk; 7.2G of it \
-                 can be removed now, before it goes over. `skein_clean` lists the caches and \
-                 build output this box can remove, and removes them. The first to go are \
-                 web-main/tree/target (5.0G), ~/.cache/ms-playwright (1.5G) and ~/.cache/pip \
-                 (0.7G); to remove them now, call `skein_clean` with \
-                 {\"paths\":[\"/fleet/web-main/tree/target\",\
-                 \"/fleet/web-main/home/.cache/ms-playwright\",\
-                 \"/fleet/web-main/home/.cache/pip\"]}."
+                 can be removed now, before it goes over. `skein_clean` lists the caches, build \
+                 output and scratchpads this box can remove, and removes them. What it can \
+                 remove now, biggest first:\n\
+                 - web-main/tree/target: build output, 5.0G\n\
+                 - ~/.cache/ms-playwright: download cache, 1.5G\n\
+                 - ~/.cache/pip: download cache, 0.7G\n\
+                 Which of these are stale is yours to judge: call `skein_clean` with `paths` set \
+                 to the ones you choose, named as listed."
             ),
             "{:?}",
             s.notes
@@ -5135,8 +5233,8 @@ mod tests {
             "a build running now was offered for removal: {text}"
         );
         assert!(
-            !text.contains("scratchpad") && !text.contains("-p/old"),
-            "{text}"
+            !text.contains("-p/old"),
+            "a running session's scratchpad was offered for removal: {text}"
         );
     }
 
@@ -5147,7 +5245,11 @@ mod tests {
     #[test]
     fn a_box_under_the_near_line_is_told_nothing() {
         let s = next(None, &near(0, 84, Some(near_items())));
-        assert!(s.notes.is_empty(), "84% was told: {:?}", s.notes);
+        assert!(
+            s.notes.iter().all(|n| n.kind != "disk-near"),
+            "84% was told: {:?}",
+            s.notes
+        );
         assert!(s.asks.is_empty());
         assert!(near_said(&next(None, &near(0, 85, Some(near_items())))).is_some());
     }
@@ -5267,9 +5369,14 @@ mod tests {
         assert_eq!(h.context("prompt", "s2"), None);
 
         // Under the line, then over it again: a new crossing, said once more.
+        // Under the line the daily housekeeping note may be said (SKEIN-1814); the near note is not.
         let under = write(2, 70);
-        assert!(under.notes.is_empty());
-        assert_eq!(h.context("prompt", "s1"), None);
+        assert!(under.notes.iter().all(|n| n.kind != "disk-near"));
+        assert!(
+            h.context("prompt", "s1")
+                .is_none_or(|t| t.starts_with(words::HOUSEKEEPING)),
+            "the near note was said under the line"
+        );
         let again = write(3, 88);
         assert_ne!(again.notes[0].crossing_id, first.notes[0].crossing_id);
         assert!(
@@ -5348,7 +5455,7 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(write(0, 70).notes.is_empty());
+        assert!(write(0, 70).notes.iter().all(|n| n.kind != "disk-near"));
         let over = write(1, 112);
         assert_eq!(near_said(&over), None);
         assert!(h.tool("s1").is_some(), "112% of the allowance was not held");
@@ -5366,26 +5473,8 @@ mod tests {
     }
 
     // --------------------------------------------------------------------------------------------
-    // Under the share: a daily housekeeping note naming dead items only (SKEIN-1477)
+    // Under the share: a daily housekeeping note, every item with its facts (SKEIN-1477, SKEIN-1814)
     // --------------------------------------------------------------------------------------------
-
-    /// `item`, classed dead because of `why`.
-    fn dead(shown: &str, kind: &str, mib: u64, why: &str) -> CleanItem {
-        CleanItem {
-            class: crate::fleet::tidy::DEAD.into(),
-            dead_because: why.into(),
-            ..item(shown, kind, mib)
-        }
-    }
-
-    /// `item`, classed warm and last used at `used`.
-    fn warm(shown: &str, kind: &str, mib: u64, used: &str) -> CleanItem {
-        CleanItem {
-            class: crate::fleet::tidy::WARM.into(),
-            used_at: used.into(),
-            ..item(shown, kind, mib)
-        }
-    }
 
     /// A box at 50% of its 10G allowance, the fleet under its line, with `items` listed.
     fn under_share(minute: i64, items: Vec<CleanItem>) -> Reading {
@@ -5401,58 +5490,70 @@ mod tests {
         s.notes.iter().find(|n| n.kind == "disk-tidy")
     }
 
-    /// A merged lane's target, `mib` big, and a warm cache bigger than it.
+    /// Biggest first: a concurrent session's scratchpad, a merged lane's target `mib` big, and an
+    /// ended session's scratchpad. What can be removed now is the target and the ended one.
     fn tidy_items(mib: u64) -> Vec<CleanItem> {
         vec![
-            warm(
-                "~/.cache/ms-playwright",
-                "download cache",
-                4096,
-                "2026-09-24T09:00:00Z",
-            ),
             CleanItem {
-                worktree: "/fleet/web-main/tree/.worktrees/a".into(),
-                ..dead(
-                    "web-main/tree/.worktrees/a/target",
-                    "build output",
-                    mib,
-                    "lane/a is merged",
+                session_running: true,
+                transcript_at: "2026-09-24T09:55:00Z".into(),
+                ..item(
+                    "~/.cache/skein/claude/claude-1000/-p/other",
+                    "scratchpad",
+                    2048,
                 )
             },
-            dead(
-                "~/.cache/skein/claude/claude-1000/-p/old",
-                "scratchpad",
-                9216,
-                "its session has ended",
-            ),
+            CleanItem {
+                used_at: "2026-09-24T07:00:00Z".into(),
+                branch: "lane/a".into(),
+                merged: "merged into master".into(),
+                uncommitted: Some(false),
+                unpushed: Some(false),
+                worktree: "/fleet/web-main/tree/.worktrees/a".into(),
+                ..item("web-main/tree/.worktrees/a/target", "build output", mib)
+            },
+            CleanItem {
+                transcript_at: "2026-09-21T10:00:00Z".into(),
+                ..item("~/.cache/skein/claude/claude-1000/-p/old", "scratchpad", 50)
+            },
         ]
     }
 
-    /// **Under the share, a box whose dead items come to 500 MB or more is told them once, with
-    /// the exact `skein_clean` call; not under 500 MB; and not again for 24 hours**, however the
-    /// figure moves, after which a new crossing is minted.
+    /// **Under the share, a box that can remove 500 MB or more now is given its items, each with
+    /// its facts and no verdict, once; not under 500 MB; and not again for 24 hours**, however the
+    /// figure moves, after which a new crossing is minted. The concurrent session's scratchpad is
+    /// listed, said to be running and not counted; the ended one is listed with its transcript's
+    /// age.
     ///
-    /// What would make it fail: [`TIDY_MIN_BYTES`] at 0 (a note at 400 MB); [`TIDY_EVERY`] shorter
+    /// What would make it fail: [`TIDY_MIN_BYTES`] at 0 (a note at 450 MB); [`TIDY_EVERY`] shorter
     /// than an hour (a new crossing id an hour later); minting whenever no note stands (the dip
-    /// under 500 MB drops the note and the rise mints a second one inside the day); a warm item or
-    /// the scratchpad, which `skein_clean` refuses in the box, named in the note; the note pushed
-    /// into `asks`. Watched: with `TIDY_MIN_BYTES` set to 0 this failed at 400 MB, and with
-    /// `TIDY_EVERY` set to 60 s it failed at the hour.
+    /// under 500 MB drops the note and the rise mints a second one inside the day); the running
+    /// session's 2G counted as removable (a note at 450 MB); a fact left out of [`words::candidate`].
+    /// Watched: with `TIDY_MIN_BYTES` set to 0 this failed at 450 MB, with `TIDY_EVERY` set to 60 s
+    /// it failed at the hour, and with the transcript's fact dropped from `candidate` it failed on
+    /// the text.
     #[test]
-    fn the_tidy_note_is_daily_and_only_over_500mb_of_dead_items() {
+    fn the_tidy_note_is_daily_lists_every_item_with_its_facts_and_only_over_500mb() {
         let small = next(None, &under_share(0, tidy_items(400)));
-        assert_eq!(tidy_of(&small), None, "told about 400 MB");
+        assert_eq!(tidy_of(&small), None, "told about 450 MB");
 
         let first = next(Some(&small), &under_share(1, tidy_items(600)));
-        let note = tidy_of(&first).expect("not told about 600 MB").clone();
+        let note = tidy_of(&first).expect("not told about 650 MB").clone();
         assert!(first.asks.is_empty(), "{:?}", first.asks);
         assert_eq!(
             note.text,
-            "skein: housekeeping. These are left from finished work and can go: \
-             web-main/tree/.worktrees/a/target (0.6G, lane/a is merged). To remove it, call \
-             `skein_clean` with {\"paths\":[\"/fleet/web-main/tree/.worktrees/a/target\"]}. The \
-             worktree can go too, with `git worktree remove /fleet/web-main/tree/.worktrees/a`; \
-             git refuses while anything in it is uncommitted. Nothing else needs doing."
+            "skein: housekeeping. What this box can remove and make again, biggest first, with \
+             what skein can tell about each:\n\
+             - ~/.cache/skein/claude/claude-1000/-p/other: scratchpad, 2.0G; session running, \
+             transcript last written 6m ago\n\
+             - web-main/tree/.worktrees/a/target: build output, 0.6G, last touched 3h ago; branch \
+             lane/a, merged into master, nothing uncommitted, nothing unpushed, worktree \
+             /fleet/web-main/tree/.worktrees/a\n\
+             - ~/.cache/skein/claude/claude-1000/-p/old: scratchpad, 0.1G; session not running, \
+             transcript last written 3d ago\n\
+             Which of these are stale is yours to judge: call `skein_clean` with `paths` set to \
+             the ones you choose, named as listed. A worktree can go too, with `git worktree \
+             remove <worktree>`; git refuses while anything in it is uncommitted."
         );
 
         let hour = next(Some(&first), &under_share(61, tidy_items(700)));
@@ -5480,132 +5581,153 @@ mod tests {
         assert!(!again.text.is_empty());
     }
 
-    /// **Over the share, the disk ask names dead items first, as finished work and why, then warm
-    /// ones least recently used first**, whatever their size (owner, 2026-11-06; 2026-11-13: a
-    /// coordinator's merged lanes were named like the build output it was using).
+    /// **A concurrent session's scratchpad is listed as "session running", read from the box's
+    /// processes the way a tick reads them** (SKEIN-1814: it was read as "ended" before): the list
+    /// marked by [`mark_live`] against a process table (`fleet::FakeProc`) in which one process
+    /// carries `CLAUDE_CODE_SESSION_ID=live-session`, then the note from [`next`]. The ended
+    /// session's scratchpad beside it is listed as not running, and is what can be removed.
     ///
-    /// What would make it fail: `removable_now` not sorting (the list's own order, biggest first,
-    /// names the 4.0G playwright cache first); warm items sorted newest first; `clean_hint` naming a
-    /// dead item without saying it is finished work, or without its reason. Watched: with the
-    /// `by_tidiness` call dropped from `removable_now`, this failed naming
-    /// ~/.cache/ms-playwright first.
+    /// What would make it fail: `mark_live` not reading `BoxProcesses::sessions` (both read "not
+    /// running"), or matching a scratchpad by anything but its own name. Watched: with the
+    /// `sessions.contains_key(n)` test made `false`, the live session read "session not running"
+    /// and this failed.
     #[test]
-    fn over_the_share_dead_items_are_named_first_then_the_least_recently_used() {
-        let items = vec![
-            warm(
-                "~/.cache/ms-playwright",
-                "download cache",
-                4096,
-                "2026-09-24T09:00:00Z",
-            ),
-            warm(
-                "web-main/tree/target",
-                "build output",
-                3072,
-                "2026-09-20T09:00:00Z",
-            ),
-            dead(
-                "web-main/tree/.worktrees/a/target",
-                "build output",
-                1024,
-                "lane/a is merged",
-            ),
-        ];
-        let s = next(None, &over_with(0, 2048, items));
-        let ask = s
-            .asks
-            .iter()
-            .find(|a| a.kind == "disk")
-            .expect("no disk ask");
+    fn the_note_marks_a_concurrent_sessions_scratchpad_session_running() {
+        let f = crate::fleet::FakeProc::new();
+        let live = f.item("home/.cache/skein/claude/claude-1000/-p/live-session");
+        let ended = f.item("home/.cache/skein/claude/claude-1000/-p/ended-session");
+        f.process(
+            4242,
+            "/skein/web-main/box",
+            "/usr/bin/node",
+            "/home/agent",
+            &[],
+        );
+        f.environ(4242, &["CLAUDE_CODE_SESSION_ID=live-session"]);
+        let pad = |path: &str, mib: u64| CleanItem {
+            path: path.to_string(),
+            shown: path
+                .rsplit_once("/home/")
+                .map(|(_, rel)| format!("~/{rel}"))
+                .unwrap(),
+            kind: "scratchpad".into(),
+            bytes: mib * MIB,
+            ..Default::default()
+        };
+        let mut list = CleanList {
+            at: stamp(at(0)),
+            box_root: f.box_dir.display().to_string(),
+            items: vec![
+                pad(&live, 2048),
+                CleanItem {
+                    transcript_at: "2026-09-22T10:00:00Z".into(),
+                    ..pad(&ended, 600)
+                },
+            ],
+            repo_cache: None,
+            repo_tools: None,
+        };
+        let mut procs = Some(crate::fleet::box_processes_under(&f.proc));
+        mark_live(&mut list, "web-main", &mut procs);
+        let s = next(
+            None,
+            &Reading {
+                disk_mb: Some(5120),
+                disk_limit_mb: Some(10240),
+                clean: Some(list),
+                ..reading(0, Some(calm()))
+            },
+        );
+        let text = tidy_of(&s).map(|n| n.text.clone()).unwrap_or_default();
         assert!(
-            ask.hold.contains(
-                "The first to go are finished work: web-main/tree/.worktrees/a/target (1.0G, \
-                 lane/a is merged), then web-main/tree/target (3.0G) and ~/.cache/ms-playwright \
-                 (4.0G); to remove them now"
+            text.contains("-p/live-session: scratchpad, 2.0G; session running, no transcript\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "-p/ended-session: scratchpad, 0.6G; session not running, transcript last \
+                 written 2d ago\n"
             ),
-            "{}",
-            ask.hold
+            "{text}"
         );
     }
 
-    /// `web-main/tree/target/debug`'s old copies, `mib` big: an old build copies item as
-    /// `classified` has it, dead.
-    fn old_copies(mib: u64) -> CleanItem {
-        dead(
-            "web-main/tree/target/debug",
-            crate::fleet::OLD_BUILD_COPIES_KIND,
-            mib,
-            "older builds of the same crates",
-        )
+    /// **The Stop hook's list is written on every tick while enough can be removed**, a disk ask
+    /// or not, with its own first line, and is empty under 500 MB (SKEIN-1814).
+    ///
+    /// What would make it fail: `before_stop` not called from [`next`] (the field is empty), or
+    /// written only under the share. Watched: with the `out.housekeeping` line dropped from
+    /// `next`, the first assertion failed.
+    #[test]
+    fn the_stop_list_is_written_while_enough_can_be_removed() {
+        let s = next(None, &under_share(0, tidy_items(600)));
+        assert!(
+            s.housekeeping.starts_with(&format!(
+                "{} What this box can remove and make again",
+                words::BEFORE_STOP
+            )),
+            "{}",
+            s.housekeeping
+        );
+        assert!(
+            s.housekeeping
+                .contains("-p/other: scratchpad, 2.0G; session running"),
+            "{}",
+            s.housekeeping
+        );
+        let over = next(None, &over_with(0, 2048, tidy_items(600)));
+        assert!(over.asks.iter().any(|a| a.kind == "disk"));
+        assert!(
+            !over.housekeeping.is_empty(),
+            "no list while a disk ask stands"
+        );
+        let small = next(None, &under_share(0, tidy_items(400)));
+        assert_eq!(small.housekeeping, "", "a list for 450 MB");
     }
 
-    /// **A build folder's old copies are housekeeping (SKEIN-749)**: under the share the box is
-    /// told them, with the `skein_clean` call, while the build folder they are in stays unnamed;
-    /// and what the box can clear counts their bytes once, inside the folder.
+    /// `web-main/tree/target/debug`'s old copies, `mib` big, with their fact.
+    fn old_copies(mib: u64) -> CleanItem {
+        CleanItem {
+            fact: crate::fleet::tidy::OLD_COPIES_FACT.into(),
+            ..item(
+                "web-main/tree/target/debug",
+                crate::fleet::OLD_BUILD_COPIES_KIND,
+                mib,
+            )
+        }
+    }
+
+    /// **A build folder's old copies are on the list with their fact (SKEIN-749), and what the box
+    /// can clear counts their bytes once, inside the folder**; a live folder's live old copies are
+    /// counted in use once.
     ///
     /// What would make it fail: `removable_now` leaving out [`crate::fleet::OLD_BUILD_COPIES_KIND`]
-    /// (no note: the warm folder is not dead); `room` summing every removable item (clear reads
-    /// 4096 + 1024); `enclosing` matching no folder (likewise). Watched: with the kind taken out of
-    /// `removable_now`'s filter the note assert failed, and with the `enclosing` filter dropped
-    /// from `room` the clear assert failed at 5120.
+    /// (the folder alone is 4.0G of removable, the note still comes, but `clear` reads 4096 only by
+    /// luck — so the note's line is asserted); `room` summing every removable item (clear reads
+    /// 5120); `enclosing` matching no folder (likewise); `room`'s live sum counting both (live reads
+    /// 5120). Watched: with the `enclosing` filter dropped from `clearable_bytes`, clear read 5120.
     #[test]
-    fn a_build_folders_old_copies_are_housekeeping_and_counted_once() {
+    fn a_build_folders_old_copies_are_listed_and_counted_once() {
         let items = vec![
-            warm(
-                "web-main/tree/target",
-                "build output",
-                4096,
-                "2026-09-24T09:00:00Z",
-            ),
+            item("web-main/tree/target", "build output", 4096),
             old_copies(1024),
         ];
         let s = next(None, &under_share(0, items.clone()));
-        assert_eq!(
-            tidy_of(&s).map(|n| n.text.as_str()),
-            Some(
-                "skein: housekeeping. These are left from finished work and can go: \
-                 web-main/tree/target/debug (1.0G, older builds of the same crates). To remove \
-                 it, call `skein_clean` with {\"paths\":[\"/fleet/web-main/tree/target/debug\"]}. \
-                 Nothing else needs doing."
-            )
+        let text = tidy_of(&s).map(|n| n.text.clone()).unwrap_or_default();
+        assert!(
+            text.contains(
+                "\n- web-main/tree/target/debug: old build copies, 1.0G; a newer build of the same \
+                 crates is beside them\n"
+            ),
+            "{text}"
         );
         let room = super::room(Some(&listing(items))).unwrap();
         assert_eq!(room.clear, 4096, "old copies counted beside their folder");
-    }
 
-    /// **Old copies are not named beside a build folder that is itself finished work**, which goes
-    /// whole; and a live folder's live old copies are counted in use once.
-    ///
-    /// What would make it fail: `removable_now` not dropping old copies whose folder is dead (the
-    /// note names both); `room`'s live sum counting both (live reads 5120). Watched: with the dead
-    /// folder filter taken out of `removable_now`, the note named the old copies too; with the
-    /// live filter reverted to `i.live`, live read 5120.
-    #[test]
-    fn old_copies_go_with_a_finished_folder_and_are_in_use_once() {
-        let folder = |live: bool, class: &str| CleanItem {
-            live,
-            class: class.into(),
-            dead_because: "lane/a is merged".into(),
-            ..item("web-main/tree/target", "build output", 4096)
-        };
-        let s = next(
-            None,
-            &under_share(
-                0,
-                vec![folder(false, crate::fleet::tidy::DEAD), old_copies(1024)],
-            ),
-        );
-        let text = tidy_of(&s).map(|n| n.text.clone()).unwrap_or_default();
-        assert!(text.contains("web-main/tree/target (4.0G"), "{text}");
-        assert!(!text.contains("target/debug"), "{text}");
-
-        let live = CleanItem {
-            live: true,
-            ..old_copies(1024)
-        };
+        let live = |i: CleanItem| CleanItem { live: true, ..i };
         let room = super::room(Some(&listing(vec![
-            folder(true, crate::fleet::tidy::WARM),
-            live,
+            live(item("web-main/tree/target", "build output", 4096)),
+            live(old_copies(1024)),
         ])))
         .unwrap();
         assert_eq!(
@@ -5683,9 +5805,11 @@ mod tests {
             .clone();
         assert_eq!(
             note.text,
-            "skein: web-main/tree/target (3.0G) is no longer in use, so 3.0G more of this box's \
-             disk can be cleared now. To remove it, call `skein_clean` with \
-             {\"paths\":[\"/fleet/web-main/tree/target\"]}."
+            "skein: these are no longer in use, so 3.0G more of this box's disk can be cleared \
+             now:\n\
+             - web-main/tree/target: build output, 3.0G\n\
+             Which of these are stale is yours to judge: call `skein_clean` with `paths` set to \
+             the ones you choose, named as listed."
         );
         for later in &files[3..] {
             let carried = freed_of(later).expect("the note was dropped while the ask stands");
@@ -5767,6 +5891,11 @@ mod tests {
             }
         }
 
+        /// How the words name `target(n)`.
+        fn shown(n: &str) -> String {
+            format!("tree/.worktrees/{n}/target")
+        }
+
         fn target(&self, n: &str) -> String {
             self.root
                 .join(format!("tree/.worktrees/{n}/target"))
@@ -5780,7 +5909,7 @@ mod tests {
                 .iter()
                 .map(|n| CleanItem {
                     path: self.target(n),
-                    shown: format!("tree/.worktrees/{n}/target"),
+                    shown: Removed::shown(n),
                     kind: "build output".into(),
                     bytes: 7 * GIB,
                     ..Default::default()
@@ -5817,7 +5946,7 @@ mod tests {
         let b = Removed::new();
         b.write(0, 13 * 1024, &["a", "b"]);
         let before = b.h.tool("s0").expect("the file holds while both are there");
-        assert!(before.contains(&b.target("a")), "{before}");
+        assert!(before.contains(&Removed::shown("a")), "{before}");
 
         std::fs::remove_dir_all(b.target("a")).unwrap();
         assert_eq!(
@@ -5830,10 +5959,10 @@ mod tests {
         b.write(60, 6 * 1024, &["b"]);
         let after = b.h.tool("s1").expect("the next file, still over, holds");
         assert!(
-            !after.contains(&b.target("a")),
+            !after.contains(&Removed::shown("a")),
             "named what is gone: {after}"
         );
-        assert!(after.contains(&b.target("b")), "{after}");
+        assert!(after.contains(&Removed::shown("b")), "{after}");
     }
 
     /// **A carried list drops what the box has removed, on the next tick, and that tick measures

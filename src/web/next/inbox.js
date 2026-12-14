@@ -151,6 +151,8 @@ function renderInboxDetail(item) {
   if (about) body += `<div class="idwhy iditem"><span class="lab">Tracker item</span><span><span class="mono">${esc(about)}</span>. Your answer is posted there as a comment as well.</span></div>`;
   if (item.stops) body += `<div class="idwhy"><span class="lab">What it stops</span><span>${esc(item.stops)}</span></div>`;
   if (item.fix) body += `<div class="idwhy"><span class="lab">What clears it</span><span>${esc(item.fix)}</span></div>`;
+  const job = item.link ? safeHref(item.link, document.baseURI) : null;
+  if (job) body += `<div class="idwhy"><span class="lab">On GitHub</span><span><a href="${esc(job)}" target="_blank" rel="noopener">Open the failing job</a></span></div>`; // judged by safeHref(item.link, …) above
   const cannot = inboxWriteBlocked(item, record);
   if (cannot) {
     body += `<div class="idwhy idblocked"><span class="lab">Why it cannot be granted yet</span><span>${esc(cannot.says)}</span>`

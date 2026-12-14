@@ -307,9 +307,9 @@ Items 17 and 19 to 23 were done in SKEIN-1735, and the token routes the old repo
 else reads it: the stream's keepalive tick (the SSE connection's only traffic on a calm fleet),
 `answer`'s `vantage` (§2 of the architecture named it; cut in SKEIN-1804, when nothing in `/next`
 was found reading it), `foreign` on a box row (`/next`'s first run reads it), the clean *listing*
-(a box's `skein_clean` reads it), `fleet::save_boxes` (the CLI's `skein save`), and the
-model-call machinery in `src/ai/` (its last production caller, the doctor's model line, went; the
-module is a follow-up). Item 22's box half was already done: `mailbox.sh`
+(a box's `skein_clean` reads it), `fleet::save_boxes` (the CLI's `skein save`). The model-call
+machinery that also stayed, once its last production caller (the doctor's model line) went, was
+cut in SKEIN-1802. Item 22's box half was already done: `mailbox.sh`
 has refused broadcast and cross-repo addresses since SKEIN-1618.
 
 ## 4. Self-review against the code

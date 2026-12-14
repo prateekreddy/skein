@@ -43,7 +43,7 @@
 
 [exempt."src/testutil::drop"]
 covers = 2
-reason = "two functions under one key: `EnvGuard::drop` (src/testutil.rs:104) holds the crate lock as a field of the struct it belongs to, so its restore runs before that guard is released; `EnvPins::drop` (src/testutil.rs:200) must not take the lock — `Mutex` is not re-entrant and a pinning fixture reaching another would deadlock — and its callers are held to rule one instead, because `env_pins(` is in this checker's TOUCH pattern"
+reason = "two functions under one key: `EnvGuard::drop` (src/testutil.rs:106) holds the crate lock as a field of the struct it belongs to, so its restore runs before that guard is released; `EnvPins::drop` (src/testutil.rs:202) must not take the lock — `Mutex` is not re-entrant and a pinning fixture reaching another would deadlock — and its callers are held to rule one instead, because `env_pins(` is in this checker's TOUCH pattern"
 
 # `EnvPins::unset` used to need the same waiver as `set` did before SKEIN-723: no `#[test]` in this
 # file called it by name, only `.set(`, so `callers_of`'s same-module radius (SKEIN-904) found

@@ -148,6 +148,10 @@ export type SkeinWatcher = { kind: string; what: string }
  * words, the loudest first (`hooks/band.tsx`). */
 export type SkeinBand = { count: number; what: string[] }
 
+/** When this session was last given skein's list of what the box can remove at a Stop
+ * (`hooks/housekeeping.ts`), in ms since the epoch. */
+export type SkeinHousekeeping = { at: number }
+
 declare module 'claude-code' {
   interface PluginState {
     skein: {
@@ -158,6 +162,7 @@ declare module 'claude-code' {
       guide: Shaped<SkeinGuide | null>
       attention: Shaped<SkeinAttention | null>
       band: Shaped<SkeinBand | null>
+      housekeeping: Shaped<SkeinHousekeeping | null>
     }
   }
 }

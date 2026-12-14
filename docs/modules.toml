@@ -108,12 +108,13 @@ depends_on = ["state", "operation", "act", "signal", "box", "fleet", "warden-cli
 
 [[cycle]]
 modules = [
-  "ai", "asks", "box_rules", "fleet", "gitgate", "jobs", "kit", "mailbox", "probes", "registry",
-  "repos", "runtime", "sbx", "substrate", "tracking", "transcript",
+  "asks", "box_rules", "fleet", "gitgate", "jobs", "kit", "mailbox", "probes", "registry", "repos",
+  "runtime", "sbx", "substrate", "tracking", "transcript",
 ]
 why = """
-Sixteen modules in one strongly connected component (twenty-one until SKEIN-1735's cuts took
-`config`, `diff`, `digest`, `place` and `signals` out of it) — over a quarter of the crate. It is not a
+Fifteen modules in one strongly connected component (twenty-one until SKEIN-1735's cuts took
+`config`, `diff`, `digest`, `place` and `signals` out of it, and SKEIN-1802 deleted `ai`) — over a
+quarter of the crate. It is not a
 mistake anyone made in one place: it is what a single 7,400-line crate root looked like once it was
 split, and the mutual references were function calls inside one file until then. `kit` calls
 `probes::ensure_probe_in` while `probes` calls `kit::ensure_store`; `registry` reads `repos` to find
@@ -200,21 +201,6 @@ item = "SKEIN-1516"
 # can show failing on purpose.
 depends_on = ["health", "place", "util"]
 
-[current.ai]
-# `fleet` for one thing: WHICH HOME a `claude` call reads its credential from. `claude` finds a login
-# at `$HOME/.claude/.credentials.json` and nowhere else, and this module spawned it with no
-# environment — so the call used whatever HOME the server was started with, while skein's own copy
-# sat under `fleet-home` being reported as `logins: ["claude"]` and seeded into every box. A live
-# fleet answered `Not logged in · Please run /login` for every summary with a working credential on
-# disk. The edge is upward and worth it: the fleet's login is `fleet`'s to know about, and the
-# alternative was a second place that knows where skein keeps credentials.
-#
-# `secret` because the GitHub credential a model call is given is a `Secret` the whole way: it is
-# what the caller resolves and hands this module, and this module sets on the child's environment.
-# Nothing here reads it — the edge exists so the value cannot have been a printable `String` at any
-# point between the two.
-depends_on = ["config", "fleet", "secret", "util"]
-
 [current.apiauth]
 # `secret` since the fleet's API token became a `Secret`: minting it, reading it and comparing a
 # presented one against it are all that module's, so this one no longer spells `/dev/urandom`, a
@@ -251,12 +237,6 @@ depends_on = []
 depends_on = ["util"]
 
 [current."bin/skein"]
-# `ai` for `doctor`'s `model` line, and the edge is here rather than in `health` on purpose: that
-# check SPAWNS the binary to find out whether it runs, and the health report is polled every fifteen
-# seconds by every open board. A command a person types can afford a subprocess; a poll cannot. The
-# line exists because the two switches came apart on a live fleet — `review_summaries` defaults on
-# and `ai_enrichment` off, so the health field reported "ai off" while every summary was failing.
-#
 # `announce` for `skein announce`, which is the other half of `doctor` and deliberately not folded
 # into it: `doctor` is the pull — a person asking how full the disk is — and `announce` is the push,
 # which interrupts an agent. A diagnostic that also interrupts eleven agents is a diagnostic people
@@ -265,8 +245,8 @@ depends_on = ["util"]
 # is not running, which is exactly the fleet somebody is debugging.
 #
 # `agentpath` for `doctor`'s `box agent` line — whether the first file named `claude` on a box's
-# PATH is the agent. The edge is here and not in `health` for the same reason `ai` is: it SPAWNS,
-# twice, and the health report is polled every fifteen seconds by every open board.
+# PATH is the agent. The edge is here and not in `health` because it SPAWNS, twice, and the health
+# report is polled every fifteen seconds by every open board.
 depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "fleet", "gitgate", "health", "place", "registry", "repos", "runtime", "sandbox", "sbx", "sharedhome", "util", "volume"]
 
 [current."bin/skein-server"]
@@ -329,7 +309,8 @@ depends_on = ["agentpath", "announce", "apiauth", "board", "config", "fence", "f
 # which the box can write, through `boxfile::Dir` so no link the box planted is followed.
 # `remotejob` for the machine port's job routes (SKEIN-1743) and the queue's loop's dispatcher,
 # which sends each job a box asked onto another machine.
-depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
+# `ci` for the twenty-minute GitHub tick, which reads CI on each repo's default branch (SKEIN-1554).
+depends_on = ["act", "announce", "apiauth", "asks", "assets", "board", "box_rules", "boxfile", "ci", "cockpit", "config", "diskask", "dockerd", "doorway", "fence", "files", "fleet", "gitgate", "health", "jobs", "kit", "knock", "machine", "mailbox", "memories", "permask", "place", "probes", "queue", "remotejob", "repos", "resource_signal", "runtime", "sandbox", "sbx", "stream", "substrate", "tracking", "transcript", "update", "usage", "util", "volume", "warden_client"]
 
 [current.knock]
 # Nothing. The doorstep hands out places and takes them back; it knows nothing about sockets,
@@ -360,6 +341,12 @@ depends_on = ["diff", "fleet", "place", "registry", "repos", "runtime", "sbx", "
 # caller. Every module that reads the store or a box's `claude-projects/` depends on it instead of
 # calling `fs::read_to_string` there (SKEIN-1257).
 depends_on = []
+
+[current.ci]
+# CI on each registered repo's default branch (SKEIN-1554). `repos` for the repos and `gitgate` for
+# each one's GitHub slug and the credential that reads it as the person (`credential_for_repo`);
+# `github` to ask; `config` and `util` for the file it keeps what it read in.
+depends_on = ["config", "gitgate", "github", "repos", "util"]
 
 [current.config]
 # `fence` for one name: the machine a switch's refusal names (`holds_refusal`) is the one the
@@ -439,11 +426,6 @@ depends_on = ["util"]
 # stops that being a bare `String` message: the tri-state check is why "I cannot see the host from
 # here" does not read as "nothing forwards this port".
 depends_on = [
-  # `ai` for one call: `after_login` clears the model-refusal memory in the process that ran the
-  # login (SKEIN-212). The tail used to live in the CLI, where clearing it fixed the wrong process —
-  # the server kept declining model calls over a credential that had just been renewed. The
-  # dependency is the fix: whoever completes a login is the one holding the memory that must forget.
-  "ai",
   # `asks` for one path: the box's ask drop-box, removed with the box as the other two queues' are
   # (`disk::box_side_state`, SKEIN-1061).
   "asks",
@@ -641,7 +623,10 @@ depends_on = ["kit", "registry", "repos", "runtime", "tracking", "util"]
 # `place` for `waits_on_owner`'s sandbox name: the rollout's "truly idle" (SKEIN-1617) reads what
 # a box waits on through these same filters, handed to `fleet` by skein-server, so `fleet` does not
 # read the queue itself.
-depends_on = ["asks", "board", "box_rules", "diskask", "gitgate", "health", "permask", "place", "substrate"]
+# `ci` for a red default branch, and CI skein cannot read: rows of their own (SKEIN-1554), read
+# through `ci::alerts` off the file the server's GitHub tick keeps. `ci` returns its own alerts and
+# this makes them rows, so `ci` does not depend on the queue.
+depends_on = ["asks", "board", "box_rules", "ci", "diskask", "gitgate", "health", "permask", "place", "substrate"]
 
 [current.registry]
 depends_on = ["mailbox", "repos", "sbx", "util"]
@@ -782,8 +767,8 @@ depends_on = ["boxfile", "config", "fleet", "mailbox", "place", "util"]
 # a test's reach says nothing about the design.
 #
 # It reached `place` and `registry` here until SKEIN-905, and that was the gate misreading, not the
-# code changing: `src/testutil.rs:11` is `use crate::place::{record_place, PlaceRecord};` and
-# `src/testutil.rs:12` is `use crate::registry::Sandbox;`, and both were counted as architecture
+# code changing: `src/testutil.rs:13` is `use crate::place::{record_place, PlaceRecord};` and
+# `src/testutil.rs:14` is `use crate::registry::Sandbox;`, and both were counted as architecture
 # because the cutter looked
 # for `#[cfg(test)]` INSIDE the file and this file's attribute is in its parent. The two edges are
 # still made, and `python3 tools/module-check.py --tests` still prints them, beside `util` — which
@@ -909,15 +894,11 @@ depends_on = ["config", "health", "mailbox", "util"]
 # returns counts. Sharing a walker would couple a deliberately two-level walk to a recursive one,
 # and the recursion is the whole difference between counting a third of this fleet's spend and
 # counting all of it — the `subagents/` transcripts sit one level below the conversation.
-# `fleet` also for `fleet_home_dir`: skein's own calls in this process are filed under the fleet
-# login home, not under any box (SKEIN-1074).
-# `ai` for which of skein's own call sites a session was — the labelled id and the ledger the model
-# call writes (`ai::site`). The label is decided where the call is made; this module only reads it.
 # `boxfile` for each transcript the scan reads: the box writes them, and a FIFO among them held the
 # scan lock (SKEIN-1257).
 # `repos` for `repo_for_box`, one call: each day's cost cell carries the box's repo so a period
 # can be summed by repo (SKEIN-1622). `repo_of_box` is the one place that asks.
-depends_on = ["ai", "boxfile", "config", "fleet", "repos"]
+depends_on = ["boxfile", "config", "fleet", "repos"]
 
 [current.jobs]
 # The heavy-work queue (SKEIN-1388, cores since SKEIN-1420). `config` for the per-job cap on cores

@@ -67,10 +67,10 @@ export const CLEAN_CONTRACT = [
       "paths": [
         {
           "path": "/fixture/fleet/web-main/home/.cache/skein/claude/claude-1000/-p/old",
-          "why": "a scratchpad may belong to a session still running in this box"
+          "why": "its session is running in this box"
         }
       ]
     },
-    "said": "skein: removed nothing. /fixture/fleet/web-main/home/.cache/skein/claude/claude-1000/-p/old: a scratchpad may belong to a session still running in this box."
+    "said": "skein: removed nothing. /fixture/fleet/web-main/home/.cache/skein/claude/claude-1000/-p/old: its session is running in this box."
   }
 ]

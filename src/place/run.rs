@@ -66,10 +66,7 @@ impl Place {
         // program that failed AND the PATH skein had, which is the one fact the reader cannot
         // recover afterwards — by the time they look, they are looking at their shell's PATH.
         //
-        // `_fed` rather than `_why` only for the stdin: it is the same `run_bounded`, and it is
-        // what already carries the prompt on the LOCAL arm of this same call (`ai::tried`), so the
-        // two destinations now deliver the prompt by the same mechanism as well as to the same
-        // place.
+        // `_fed` rather than `_why` only for the stdin: it is the same `run_bounded`.
         let out = crate::util::output_with_timeout_fed(&mut command, feed.to_vec(), timeout)?;
         Ok(Ran {
             code: out.status.code().unwrap_or(-1),

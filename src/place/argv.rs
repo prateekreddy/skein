@@ -129,11 +129,9 @@ impl Place {
     ///
     /// **The last two rows are why this is pinned rather than written down as safe.** `skein
     /// attach` is a documented command a person runs in their own terminal; there is no wording of
-    /// "every start path has a trusted PATH" that is true while it exists. skein's own code says as
-    /// much where it can see the consequence — [`crate::ai::Unread`] tells a reader that "the server
-    /// inherits the PATH of whatever launched it" and to "start the server from a shell that has
-    /// it" (`src/ai/unread.rs:85-90`). Pinning also makes the property local: it is one line here, not a
-    /// claim about every start path anyone adds later, which is the list that goes stale.
+    /// "every start path has a trusted PATH" that is true while it exists. Pinning also makes the
+    /// property local: it is one line here, not a claim about every start path anyone adds later,
+    /// which is the list that goes stale.
     ///
     /// **Nothing is lost by pinning.** Every program a crossing runs before the hop — `env`,
     /// `bash`, `nsenter`, `cat`, `sed`, `cut` — is in `/usr/bin` on this substrate and so inside

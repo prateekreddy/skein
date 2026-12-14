@@ -341,105 +341,57 @@ fn the_first_usage_load_on_a_host_that_has_never_counted_takes_the_reading() {
     );
 }
 
-/// One of skein's own calls, filed where a call spawned on the fleet's login files it: under the
-/// fleet login home, in a session whose id carries its call site (SKEIN-1074). A million input
-/// tokens of `claude-haiku-4-5`, so each one is exactly one dollar.
-fn add_own_call(home: &Path, site: skein::ai::Site, msg: &str) {
-    add_own_call_on(home, site, msg, "2026-09-03");
-}
-
-/// [`add_own_call`] on a chosen UTC day.
-fn add_own_call_on(home: &Path, site: skein::ai::Site, msg: &str, day: &str) {
+/// **skein makes no model calls of its own, so the report has no `own` and counts boxes only**
+/// (SKEIN-1802).
+///
+/// A transcript under the fleet login home, where skein's own calls used to be filed, and the old
+/// call ledger `usage-own.jsonl` with every line shape it ever held. Neither is read any more: the
+/// fleet-home transcript is not a box's work, and the ledger is left on disk untouched.
+///
+/// | assertion | what breaks it |
+/// |---|---|
+/// | totals are the one box's tokens | the fleet login home still scanned |
+/// | no `own` in the report | the retired section served again |
+/// | the ledger is still there, unchanged | something still reading or rewriting it |
+#[test]
+fn the_fleet_login_home_and_the_old_call_ledger_are_not_counted() {
+    let home = usage_home("usage-no-own");
     let dir = home.join("private/fleet-home/.claude/projects/-work");
     std::fs::create_dir_all(&dir).unwrap();
     let record = serde_json::json!({
         "type": "assistant",
-        "timestamp": format!("{day}T10:00:00.000Z"),
-        "requestId": format!("req-{msg}"),
+        "timestamp": "2026-09-03T10:00:00.000Z",
+        "requestId": "req-old",
         "message": {
-            "id": format!("msg-{msg}"),
+            "id": "msg-old",
             "model": "claude-haiku-4-5",
             "content": [{"type": "text", "text": "this body must never reach the payload"}],
             "usage": {"input_tokens": 1_000_000, "output_tokens": 0},
         },
     });
     std::fs::write(
-        dir.join(format!("{}.jsonl", skein::ai::labelled_session(site))),
+        dir.join("5ce10a11-0101-8000-8000-000000000000.jsonl"),
         format!("{record}\n"),
     )
     .unwrap();
-}
-
-/// **skein's own calls are their call site's spend and no box's, and no per-reading figure is
-/// given** (SKEIN-1076, SKEIN-1652).
-///
-/// Two calls of S1, one dollar each, and the two `reading` lines the review engine used to write.
-/// Nothing records a reading any more, so the report says what S1 cost and divides it by nothing.
-///
-/// | assertion | what breaks it |
-/// |---|---|
-/// | S1 is 2.00 over 2 calls | dropping a call, or counting one twice |
-/// | no `readings`, no `reading_days` | the retired per-reading figure served again |
-/// | no box carries it | charging skein's own calls to a box |
-#[test]
-fn own_calls_are_their_sites_spend_and_no_per_reading_figure_is_given() {
-    let home = usage_home("usage-own-sites");
-    add_own_call(&home, skein::ai::Site::Summary, "finished");
-    add_own_call(&home, skein::ai::Site::Summary, "abandoned");
-    std::fs::write(
-        home.join("usage-own.jsonl"),
-        "{\"reading\":\"finished\",\"at\":1}\n{\"reading\":\"unfinished\",\"at\":2}\n",
-    )
-    .unwrap();
+    let ledger = "{\"site\":\"S1\",\"session\":\"x\",\"from\":1,\"to\":2}\n\
+                  {\"reading\":\"finished\",\"at\":1}\nnot json at all\n";
+    std::fs::write(home.join("usage-own.jsonl"), ledger).unwrap();
     let (child, addr) = usage_server(&home);
     let _kid = Kid(child);
 
     let got = usage_json(&addr, "/api/usage?refresh=1");
-    let sites = &got["own"]["sites"];
-    assert_eq!(sites[0]["site"], "S1", "no S1 row: {got}");
     assert_eq!(
-        sites[0]["cost"].as_f64(),
-        Some(2.0),
-        "S1's two dollars: {got}"
+        got["totals"]["tokens"], USAGE_TOKENS_1,
+        "a transcript under the fleet login home was counted: {got}"
     );
-    assert_eq!(sites[0]["calls"], 2, "S1's two calls: {got}");
     assert!(
-        got["own"].get("readings").is_none() && got.get("reading_days").is_none(),
-        "the retired per-reading figure is served: {got}"
+        got.get("own").is_none(),
+        "the retired `own` section is served: {got}"
     );
     assert_eq!(
-        got["boxes"].as_array().map(|b| b.len()),
-        Some(1),
-        "skein's own calls surfaced as a box: {got}"
+        std::fs::read_to_string(home.join("usage-own.jsonl")).unwrap(),
+        ledger,
+        "the old ledger was rewritten"
     );
-    assert_eq!(got["boxes"][0]["tokens"], USAGE_TOKENS_1);
-    assert_eq!(got["totals"]["tokens"], USAGE_TOKENS_1 + 2_000_000);
-}
-
-/// **A period's own calls are the ones in it** (SKEIN-1622).
-///
-/// One dollar of S1 on the 3rd and one on the 5th; each day asked alone is its own dollar.
-///
-/// | assertion | what breaks it |
-/// |---|---|
-/// | each day's S1 is 1.00, 1 call | the period ignored for skein's own cells |
-#[test]
-fn a_periods_own_calls_are_the_ones_in_it() {
-    let home = usage_home("usage-period-own");
-    add_own_call_on(&home, skein::ai::Site::Summary, "third", "2026-09-03");
-    add_own_call_on(&home, skein::ai::Site::Summary, "fifth", "2026-09-05");
-    let (child, addr) = usage_server(&home);
-    let _kid = Kid(child);
-
-    let all = usage_json(&addr, "/api/usage?refresh=1");
-    assert_eq!(all["own"]["sites"][0]["cost"].as_f64(), Some(2.0), "{all}");
-    for day in ["2026-09-03", "2026-09-05"] {
-        let got = usage_json(&addr, &format!("/api/usage?from={day}&to={day}"));
-        let s1 = &got["own"]["sites"][0];
-        assert_eq!(
-            (s1["cost"].as_f64(), &s1["calls"]),
-            (Some(1.0), &serde_json::json!(1)),
-            "{day} has one dollar and one call of S1: {got}"
-        );
-    }
 }

@@ -466,6 +466,46 @@ fn memory_fault(divided: &str, killed: u64, restarts: u64, boxes: &str) -> Healt
     )
 }
 
+/// The legacy registry's line, for the health report and for `skein doctor`, which printed its own
+/// ✗ for every unreadable registry until SKEIN-752 — on a fresh fleet, where nothing names one and
+/// this line is satisfied, that was a fault with no step for a file nobody needs.
+pub fn registry_health() -> HealthCheck {
+    // The legacy single-repo registry. Managed repos are the supported path and the board does not
+    // read this at all — it aggregates per-repo stores via `all_stores` — so a fleet with repos
+    // registered is healthy whether or not a `sandboxes.json` exists anywhere.
+    //
+    // It used to be a hard failure, and on a clean install it failed *by construction*: with no
+    // `$SKEIN_REGISTRY`, `locate_registry` falls back to a sibling `skein-shared/` directory named
+    // after a different project, which no new user has. So the first thing anyone saw was the
+    // product declaring itself broken, permanently, over a file it no longer needs — and every real
+    // fault afterwards was noise in a banner that never cleared.
+    let repos_registered = !crate::repos::load_repos().is_empty();
+    // An unset registry is not a broken registry. It is a fault only when someone has *named* one —
+    // `$SKEIN_REGISTRY` or `$SKEIN_SHARED` — and it cannot be read. With neither set and no repos
+    // yet, the honest report is "nothing here yet"; the empty state already says to add a repo, and
+    // a red banner repeating it is noise on the one screen that should be welcoming.
+    let registry_named = std::env::var_os("SKEIN_REGISTRY")
+        .or_else(|| std::env::var_os("SKEIN_SHARED"))
+        .is_some_and(|v| !v.is_empty());
+    match load_registry() {
+        Ok((boxes, path)) => {
+            HealthCheck::satisfied(format!("{} ({} boxes)", path.display(), boxes.len()))
+        }
+        Err(error) if repos_registered => HealthCheck::satisfied(format!(
+            "not in use — {} repos are managed directly ({error})",
+            crate::repos::load_repos().len()
+        )),
+        Err(error) if !registry_named => HealthCheck::satisfied(format!(
+            "not in use — add a repository with `skein add <url>` ({error})"
+        )),
+        Err(error) => HealthCheck::unsatisfied(
+            error.to_string(),
+            "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point \
+             it at a readable file",
+        ),
+    }
+}
+
 pub fn health_report() -> HealthReport {
     // Named in GiB rather than MiB: these are numbers a person compares against how much memory the
     // Mac has, and 15975 does not read as "about sixteen gigabytes" at a glance.
@@ -529,40 +569,7 @@ pub fn health_report() -> HealthReport {
         )
         .destroys(),
     };
-    // The legacy single-repo registry. Managed repos are the supported path and the board does not
-    // read this at all — it aggregates per-repo stores via `all_stores` — so a fleet with repos
-    // registered is healthy whether or not a `sandboxes.json` exists anywhere.
-    //
-    // It used to be a hard failure, and on a clean install it failed *by construction*: with no
-    // `$SKEIN_REGISTRY`, `locate_registry` falls back to a sibling `skein-shared/` directory named
-    // after a different project, which no new user has. So the first thing anyone saw was the
-    // product declaring itself broken, permanently, over a file it no longer needs — and every real
-    // fault afterwards was noise in a banner that never cleared.
-    let repos_registered = !crate::repos::load_repos().is_empty();
-    // An unset registry is not a broken registry. It is a fault only when someone has *named* one —
-    // `$SKEIN_REGISTRY` or `$SKEIN_SHARED` — and it cannot be read. With neither set and no repos
-    // yet, the honest report is "nothing here yet"; the empty state already says to add a repo, and
-    // a red banner repeating it is noise on the one screen that should be welcoming.
-    let registry_named = std::env::var_os("SKEIN_REGISTRY")
-        .or_else(|| std::env::var_os("SKEIN_SHARED"))
-        .is_some_and(|v| !v.is_empty());
-    let registry = match load_registry() {
-        Ok((boxes, path)) => {
-            HealthCheck::satisfied(format!("{} ({} boxes)", path.display(), boxes.len()))
-        }
-        Err(error) if repos_registered => HealthCheck::satisfied(format!(
-            "not in use — {} repos are managed directly ({error})",
-            crate::repos::load_repos().len()
-        )),
-        Err(error) if !registry_named => HealthCheck::satisfied(format!(
-            "not in use — add a repository with `skein add <url>` ({error})"
-        )),
-        Err(error) => HealthCheck::unsatisfied(
-            error.to_string(),
-            "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point \
-             it at a readable file",
-        ),
-    };
+    let registry = registry_health();
     let fleet = fleet_boxes();
     let fleet_degraded = fleet_degraded();
     let sbx = sbx_health(&fleet, fleet_degraded);
@@ -728,7 +735,105 @@ pub fn health_report() -> HealthReport {
              needs `skein restart <box>`, which reprovisions it",
         ),
     };
-    let views = load_views();
+    let BoxFaults {
+        dark_boxes,
+        stale_boxes,
+        uncovered_boxes,
+        uncapped_boxes,
+    } = box_faults(load_views(), &mut probes, &mut memory);
+    // Deliberately NOT reported here: a box on hook-only turn state (see `screen_health`) is not
+    // unhealthy — it degrades to exactly its pre-observer behaviour. Nagging in the environment
+    // banner would be crying wolf; the caveat belongs on the row and tab it applies to.
+    let cover = cover_health(&uncovered_boxes);
+    // Behind the same 30s gate the resources overlay reads, so a doctor run and an open cockpit
+    // cost one measurement between them.
+    let disk = disk_health();
+    let gitgate = git_scope_health();
+    // Asked through the gate rather than directly, so as many open tabs as you like cost one probe
+    // per ten seconds between them, and a warden that has gone slow is asked progressively less
+    // often instead of being handed a fresh connection every fifteen.
+    let warden = warden_health(crate::warden_client::sighting());
+    // `token_expiry` is `Counted` on the banner for the reason `cover` is: a credential inside its
+    // renewal window has no symptom whatsoever until the day it stops working, and on that day the
+    // symptom is every box at once. An `unknown` here — GitHub unreachable, no credential answered
+    // — is not a fault and `is_fault` already says so.
+    let token_expiry = token_expiry_health();
+    // `proxy_injection` is `Counted` for the reason `token_expiry` is, one step further on: an
+    // injected account credential has no symptom at all from inside a box — every request simply
+    // works — so the first sign of it is somebody else's repository in a diff. skein cannot close
+    // it, which is exactly why it has to be the thing that says it is open (SKEIN-548). An
+    // `unknown` here is a rate limit or an unreachable proxy and `is_fault` already declines it.
+    let proxy_injection = proxy_injection_health(&crate::place::fleet_sandbox());
+    // The shared-login half of `agent_login`: whether a restart can hand a box a working login.
+    let logins = crate::fleet::signed_in_runtimes();
+
+    // **`ok` is derived from the one list and no longer written out beside it** (SKEIN-1003).
+    // What stood here was a second array — eleven `&field` references with nothing tying them to
+    // the struct — and it had exactly the hole SKEIN-1000 closed in `checks_with_banner` above: a
+    // check could be added to the report and never reach the verdict, with nothing anywhere saying
+    // whether that was a decision. Three had. `gh` was the one that cost something: it is
+    // "curl is installed" and "GitHub can be reached at all", so a fleet with no route to GitHub
+    // had `ok == true` and showed no banner whatever.
+    //
+    // The report is built first and its verdict written onto it, because the verdict is now a
+    // function of the report. `ok: false` here is not a default that could survive — the next
+    // statement overwrites it unconditionally.
+    let mut report = HealthReport {
+        ok: false,
+        // Overwritten beside `ok`, for the same reason: it is read off the report once it exists.
+        counted: Vec::new(),
+        build: BUILD_REVISION,
+        labels: &CHECK_LABELS,
+        registry,
+        sbx,
+        git,
+        gh,
+        probes,
+        mailbox,
+        memory,
+        disk,
+        gitgate,
+        token_expiry,
+        proxy_injection,
+        warden,
+        cover,
+        repairs: repairs_health(),
+        agent_trust: trust_health(&trust_asking),
+        agent_login: login_health(&login_asking, logins.iter().any(|r| r == "claude")),
+        logins,
+        expired_logins: crate::fleet::expired_logins(),
+        dark_boxes,
+        stale_boxes,
+        uncovered_boxes,
+        uncapped_boxes,
+        unowned: crate::fleet::unowned_report(),
+        runtimes: supported_runtimes(),
+        git_credential: crate::gitgate::box_credential().label(),
+    };
+    // Stale sessions are the second half and are not a check: there is no `HealthCheck` for them,
+    // only a list of box names, and the banner prints the count rather than a sentence.
+    report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();
+    report.counted = report.counted_on_the_wire();
+    report
+}
+
+/// The boxes [`health_report`] names, in the board's own rows.
+struct BoxFaults {
+    dark_boxes: Vec<String>,
+    stale_boxes: Vec<String>,
+    uncovered_boxes: Vec<String>,
+    uncapped_boxes: Vec<String>,
+}
+
+/// What the board's rows say is wrong with the boxes themselves, put on the two checks it belongs to
+/// — `probes` for a box whose signals do not arrive, `memory` for one outside the ceiling — each
+/// with the step that clears it. Apart from [`health_report`] so a test can hand it rows, since the
+/// board's tokens for these are drawn nowhere and these lines are where a person reads them.
+fn box_faults(
+    views: Vec<crate::board::BoxView>,
+    probes: &mut HealthCheck,
+    memory: &mut HealthCheck,
+) -> BoxFaults {
     let dark_boxes = views
         .iter()
         .filter(|view| view.hook_health == "never")
@@ -843,85 +948,50 @@ pub fn health_report() -> HealthReport {
             );
         }
     }
-    // Deliberately NOT reported here: a box on hook-only turn state (see `screen_health`) is not
-    // unhealthy — it degrades to exactly its pre-observer behaviour. Nagging in the environment
-    // banner would be crying wolf; the caveat belongs on the row and tab it applies to.
-    let cover = cover_health(&uncovered_boxes);
-    // Behind the same 30s gate the resources overlay reads, so a doctor run and an open cockpit
-    // cost one measurement between them.
-    let disk = disk_health();
-    let gitgate = git_scope_health();
-    // Asked through the gate rather than directly, so as many open tabs as you like cost one probe
-    // per ten seconds between them, and a warden that has gone slow is asked progressively less
-    // often instead of being handed a fresh connection every fifteen.
-    let warden = warden_health(crate::warden_client::sighting());
-    // `token_expiry` is `Counted` on the banner for the reason `cover` is: a credential inside its
-    // renewal window has no symptom whatsoever until the day it stops working, and on that day the
-    // symptom is every box at once. An `unknown` here — GitHub unreachable, no credential answered
-    // — is not a fault and `is_fault` already says so.
-    let token_expiry = token_expiry_health();
-    // `proxy_injection` is `Counted` for the reason `token_expiry` is, one step further on: an
-    // injected account credential has no symptom at all from inside a box — every request simply
-    // works — so the first sign of it is somebody else's repository in a diff. skein cannot close
-    // it, which is exactly why it has to be the thing that says it is open (SKEIN-548). An
-    // `unknown` here is a rate limit or an unreachable proxy and `is_fault` already declines it.
-    let proxy_injection = proxy_injection_health(&crate::place::fleet_sandbox());
-    // The shared-login half of `agent_login`: whether a restart can hand a box a working login.
-    let logins = crate::fleet::signed_in_runtimes();
-
-    // **`ok` is derived from the one list and no longer written out beside it** (SKEIN-1003).
-    // What stood here was a second array — eleven `&field` references with nothing tying them to
-    // the struct — and it had exactly the hole SKEIN-1000 closed in `checks_with_banner` above: a
-    // check could be added to the report and never reach the verdict, with nothing anywhere saying
-    // whether that was a decision. Three had. `gh` was the one that cost something: it is
-    // "curl is installed" and "GitHub can be reached at all", so a fleet with no route to GitHub
-    // had `ok == true` and showed no banner whatever.
-    //
-    // The report is built first and its verdict written onto it, because the verdict is now a
-    // function of the report. `ok: false` here is not a default that could survive — the next
-    // statement overwrites it unconditionally.
-    let mut report = HealthReport {
-        ok: false,
-        // Overwritten beside `ok`, for the same reason: it is read off the report once it exists.
-        counted: Vec::new(),
-        build: BUILD_REVISION,
-        labels: &CHECK_LABELS,
-        registry,
-        sbx,
-        git,
-        gh,
-        probes,
-        mailbox,
-        memory,
-        disk,
-        gitgate,
-        token_expiry,
-        proxy_injection,
-        warden,
-        cover,
-        repairs: repairs_health(),
-        agent_trust: trust_health(&trust_asking),
-        agent_login: login_health(&login_asking, logins.iter().any(|r| r == "claude")),
-        logins,
-        expired_logins: crate::fleet::expired_logins(),
+    BoxFaults {
         dark_boxes,
         stale_boxes,
         uncovered_boxes,
         uncapped_boxes,
-        unowned: crate::fleet::unowned_report(),
-        runtimes: supported_runtimes(),
-        git_credential: crate::gitgate::box_credential().label(),
-    };
-    // Stale sessions are the second half and are not a check: there is no `HealthCheck` for them,
-    // only a list of box names, and the banner prints the count rather than a sentence.
-    report.ok = report.first_counted_fault().is_none() && report.stale_boxes.is_empty();
-    report.counted = report.counted_on_the_wire();
-    report
+    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The registry line is a fault only when something names a registry, and then it says what
+    /// to unset** — the line `skein doctor` now prints too, where it used to print its own ✗ for
+    /// every unreadable registry (SKEIN-752).
+    ///
+    /// What would make it fail: the `!registry_named` arm dropped, so a fresh fleet is told its
+    /// registry is broken; or the fix reworded or emptied.
+    #[test]
+    fn an_unreadable_registry_is_a_fault_only_when_named_and_then_says_what_to_unset() {
+        let _lock = crate::testutil::env_lock();
+        let home = crate::testutil::tempdir();
+        let mut env = crate::testutil::env_pins();
+        env.set("SKEIN_HOME", &home);
+        env.set("SKEIN_FLEET_ROOT", home.join("fleet"));
+        env.set("SKEIN_SHARED", "");
+        env.set("SKEIN_REGISTRY", home.join("no-such-registry.json"));
+        let named = registry_health();
+        assert!(named.is_fault(), "{}", named.detail);
+        assert_eq!(
+            named.fix,
+            "it is named by $SKEIN_REGISTRY or $SKEIN_SHARED — unset whichever is set, or point it \
+             at a readable file"
+        );
+        env.set("SKEIN_REGISTRY", "");
+        let unnamed = registry_health();
+        assert!(!unnamed.is_fault(), "{}", unnamed.detail);
+        assert!(
+            unnamed
+                .detail
+                .starts_with("not in use — add a repository with `skein add <url>` ("),
+            "{}",
+            unnamed.detail
+        );
+    }
 
     /// **The memory fault names the box** (SKEIN-1504), with or without the fleet's count, since
     /// the two are read on different ticks. What makes it fail: `memory_fault` dropping `boxes`.
@@ -993,6 +1063,76 @@ mod tests {
         );
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// SKEIN-752: the board's `hook_health` and `ceiling` tokens are drawn nowhere, so these lines
+    /// are where a person reads them, and each must say what clears it. Fails if a dark box, a
+    /// misfiled one, or an uncapped one of either cause stops putting its sentence and its step on
+    /// the check it belongs to, or if a box with nothing wrong puts anything there.
+    #[test]
+    fn a_dark_misfiled_or_uncapped_box_is_said_on_its_check_with_the_step_that_clears_it() {
+        let row = |name: &str, hook: &str, ceiling: &str| crate::board::BoxView {
+            name: name.into(),
+            hook_health: hook.into(),
+            ceiling: ceiling.into(),
+            ..Default::default()
+        };
+        let said = |views: Vec<crate::board::BoxView>| {
+            let mut probes = HealthCheck::satisfied("installed for 1 managed repos");
+            let mut memory = HealthCheck::satisfied("3.0 GiB across all boxes");
+            box_faults(views, &mut probes, &mut memory);
+            (probes, memory)
+        };
+
+        let (probes, memory) = said(vec![row("quiet", "", "capped 2G")]);
+        assert!(
+            !probes.is_fault() && !memory.is_fault(),
+            "a box with nothing wrong was reported"
+        );
+
+        let (probes, _) = said(vec![row("dark", "never", "")]);
+        assert_eq!(
+            (probes.problem.as_str(), probes.fix.as_str()),
+            (
+                "no signals from running boxes: dark",
+                "`skein restart dark` — a box whose probes have never reported was started \
+                 before they were installed"
+            )
+        );
+
+        let (probes, _) = said(vec![row("lost", "misfiled", "")]);
+        assert_eq!(
+            (probes.problem.as_str(), probes.fix.as_str()),
+            (
+                "hook signals filed under the wrong box's name, so they are refused: lost",
+                "remove the misfiled signal — `ls ~/.skein/repos/*/store/data/{status,sessions,\
+                 tasks}/lost.json` and delete the one whose `box` field names a different box — \
+                 then reattach the box, since the attach is what exports SKEIN_BOX to its probes"
+            )
+        );
+
+        let (_, memory) = said(vec![row("early", "", "uncapped no-limit-computed")]);
+        assert_eq!(
+            (memory.problem.as_str(), memory.fix.as_str()),
+            (
+                "One box is running outside that ceiling entirely: early",
+                "`skein restart early` — it started before this fleet had a memory plan, and a \
+                 restart puts it under the current one"
+            )
+        );
+        let (_, memory) = said(vec![
+            row("a", "", "uncapped no-cgroup-delegation"),
+            row("b", "", "uncapped could-not-join-cgroup"),
+        ]);
+        assert_eq!(
+            (memory.problem.as_str(), memory.fix.as_str()),
+            (
+                "2 boxes are running outside that ceiling entirely: a, b",
+                "this sandbox does not delegate cgroups, so skein cannot bound a box in it — the \
+                 ceilings on the fleet as a whole still hold, but one box's build can reach all of \
+                 them"
+            )
+        );
     }
 
     /// A missing tool is one fault, and does not make its dependents look broken too.

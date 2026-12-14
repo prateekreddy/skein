@@ -345,7 +345,11 @@ await check("pressing an offered answer records it and the box's inbox gets it, 
   if (!(await until(() => mail().includes(want)))) throw new Error(`mail: ${JSON.stringify(mail())}`);
 });
 // SKEIN-1375. What would make this fail: the page not sending the item it drew, the server not
-// posting on it, or the page not saying where the answer went once the route answered.
+// posting on it, the page not saying where the answer went once the route answered, or the route
+// answering before it revoked the token it minted to post. The revoke is read once the notice is
+// up, not once the comment reached the gateway: the revoke is a curl of its own after the comment's
+// returns, so under load it lands well after the comment does, and only the route's answer is
+// ordered after it (`tracking::comment_on_item`). Read earlier, it failed a loaded run (SKEIN-1816).
 await check("the answer is posted on the question's tracker item, and the page says so", async () => {
   const call = () => gatewayAsked.find(r => r.url === "/v1/tools/call");
   if (!(await until(() => !!call()))) throw new Error(`the gateway was asked: ${JSON.stringify(gatewayAsked.map(r => `${r.method} ${r.url}`))}`);
@@ -355,10 +359,12 @@ await check("the answer is posted on the question's tracker item, and the page s
     throw new Error(`the call: ${call().body}`);
   }
   if (call().auth !== "Bearer skein-test-answers-fake") throw new Error(`called as ${call().auth}`);
-  if (!gatewayAsked.some(r => r.method === "DELETE" && r.url === "/v1/agent-tokens/.skein-answers")) throw new Error("the token was not revoked");
   const notes = () => page.locator("#notices .ntext").allInnerTexts();
   if (!(await until(async () => (await notes()).includes("Sent to alpha-main, and posted on SKEIN-42.")))) {
     throw new Error(`notices: ${JSON.stringify(await notes())}`);
+  }
+  if (!gatewayAsked.some(r => r.method === "DELETE" && r.url === "/v1/agent-tokens/.skein-answers")) {
+    throw new Error("the route answered before the token was revoked");
   }
 });
 // What would make this fail: the answered item left in the list (the queue's cache not dropped),
@@ -718,7 +724,7 @@ await page.route("**/api/health", async route => {
   const body = await res.json();
   route.fulfill({ response: res, json: { ...body, logins: signIn.live ? ["claude"] : [],
     ...(signIn.boxes ? { agent_login: { ...(body.agent_login || {}), boxes: signIn.boxes } } : {}),
-    expired_logins: signIn.live ? [] : [{ runtime: "claude", expired_at: iso(now - 30 * min), witness: "refusal", said: "OAuth <b>session</b> expired" }] } });
+    expired_logins: signIn.live ? [] : [{ runtime: "claude", expired_at: iso(now - 30 * min) }] } });
 });
 await page.evaluate(() => {
   window.__realWS = window.__realWS || window.WebSocket;
@@ -742,12 +748,12 @@ fakeQueue = [];
 await page.evaluate(() => loadInboxLists());
 
 // What would make this fail: a dead login left out of the Inbox (the queue has no row for it), the
-// runtime's words drawn as markup, the moment printed as the server wrote it, the rail not counting
+// moment printed as the server wrote it, the rail not counting
 // it, or no answer to press.
 await check("a dead fleet login is an Inbox item that says when and how, and offers its login", async () => {
   if (!(await until(async () => (await rows()).length === 1))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
   const [text] = await rows();
-  if (!/^The fleet's claude login was refused at \d{4}-\d\d-\d\d \d\d:\d\d: OAuth <b>session<\/b> expired\.$/.test(text)) throw new Error(`row: ${text}`);
+  if (!/^The fleet's claude login expired \d{4}-\d\d-\d\d \d\d:\d\d\.$/.test(text)) throw new Error(`row: ${text}`);
   const tag = await page.locator("#inboxlist .qrow .tag").innerText();
   if (tag.toLowerCase() !== "sign in") throw new Error(`tag: ${tag}`);
   if ((await page.locator("#inboxcount").innerText()) !== "1") throw new Error(`count: ${await page.locator("#inboxcount").innerText()}`);
@@ -898,6 +904,45 @@ await check("a restart that takes the box past the sign-in screen takes the item
   const said = `${BOX} restarted. It started with the fleet's login, and Claude Code no longer waits at its sign-in screen.`;
   const notes = () => page.locator("#notices .ntext").allInnerTexts();
   if (!(await until(async () => (await notes()).includes(said)))) throw new Error(`notices: ${JSON.stringify(await notes())}`);
+});
+
+console.log("\nCI on a default branch");
+// `queue::Row`s as `ci::rows` spells them (`ci::tests` covers how the server comes to have them,
+// against a fake GitHub): a red commit, and a repository whose CI skein cannot read.
+const CI_RED = {
+  source: "ci", need: "you", repo: "beta", name: "acme/beta", state: "red", waiting_secs: 300,
+  headline: "clippy and ui tests failed on master at a1b2c3d", fix: "A later commit on master whose checks pass.",
+  url: "https://github.com/acme/beta/actions/runs/1/job/2",
+};
+const CI_UNREAD = {
+  source: "ci", need: "your-attention", repo: "gamma", name: "acme/gamma", state: "unreadable",
+  headline: "skein cannot read CI for acme/gamma: Bad credentials",
+  fix: "skein asks again every 20 minutes, and says nothing about red or green until it can read it.", url: "",
+};
+fakeQueue = [CI_RED, CI_UNREAD];
+await page.evaluate(() => loadQueue());
+// What would make this fail: `ci` rows dropped (a kind the Inbox does not know), the red one not
+// drawn as a failure or not naming its jobs and commit, the unreadable one drawn as red, a CI row
+// offered an "Open box" as if its repository were a box, or the failing job's link not shown.
+await check("a red default branch is one failed item naming its jobs and commit, and unreadable CI is not red", async () => {
+  if (!(await until(async () => (await rows()).length === 2))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  if (JSON.stringify(await rows()) !== JSON.stringify(["clippy and ui tests failed on master at a1b2c3d.", "skein cannot read CI for acme/gamma: Bad credentials."])) throw new Error(`rows: ${JSON.stringify(await rows())}`);
+  const tags = (await page.locator("#inboxlist .qrow .tag").allInnerTexts()).map(t => t.toLowerCase());
+  if (JSON.stringify(tags) !== JSON.stringify(["ci failed", "ci unreadable"])) throw new Error(`tags: ${JSON.stringify(tags)}`);
+  const red = page.locator("#inboxlist .qrow").first();
+  if ((await red.locator(".tag.bad").count()) !== 1) throw new Error("the red commit is not drawn as a failure");
+  if ((await page.locator("#inboxlist .qrow").nth(1).locator(".tag.bad").count()) !== 0) throw new Error("unreadable CI is drawn as a failure");
+  await red.click();
+  if (!(await until(async () => (await detail.locator("a", { hasText: "Open the failing job" }).count()) === 1))) throw new Error("no link to the failing job");
+  if (await detail.locator("a", { hasText: "Open the failing job" }).getAttribute("href") !== CI_RED.url) throw new Error("the link goes elsewhere");
+  if (await detail.locator("button", { hasText: "Open box" }).count()) throw new Error("a repository is offered as a box");
+  if (!(await detail.innerText()).includes(CI_RED.fix)) throw new Error("the item does not say what clears it");
+});
+// What would make this fail: the item outliving its row, which a passing commit takes away.
+await check("a passing commit's queue, with the row gone, takes the item away", async () => {
+  fakeQueue = [CI_UNREAD];
+  await page.evaluate(() => loadQueue());
+  if (!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(["skein cannot read CI for acme/gamma: Bad credentials."])))) throw new Error(`rows: ${JSON.stringify(await rows())}`);
 });
 
 await check("the page raised no errors", () => {

@@ -437,9 +437,9 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
     tokio::spawn(skein::resource_signal::watch_box_resources());
     // Each running box's tools prune their own caches once a day: pnpm's store, uv's (SKEIN-1432).
     tokio::spawn(skein::fleet::watch_tool_caches());
-    // Which of each box's clean items belong to finished work, asked of the box's own git and gh
-    // off the resource tick (SKEIN-1477).
-    tokio::spawn(skein::fleet::tidy::watch_classes());
+    // What each box's own git and gh say about its clean items (a branch, merged or not, work not
+    // committed or pushed), asked off the resource tick (SKEIN-1814).
+    tokio::spawn(skein::fleet::tidy::watch_facts());
     // The fleet's heavy-work queue (SKEIN-1388): every 2 s, apart from the minute above.
     tokio::spawn(skein::jobs::watch_jobs(skein::remotejob::dispatcher()));
     // The machine port, when `$SKEIN_MACHINE_ADDR` asks for one (SKEIN-1740): pairing with another
@@ -503,6 +503,12 @@ async fn serve(handed: Result<Option<std::os::fd::RawFd>, String>) {
                 // And when it expires, kept on its entry as GitHub said it, so its line on the
                 // identities page counts the days down without asking (SKEIN-1669).
                 for said in skein::gitgate::recheck_expiry() {
+                    eprintln!("skein: {said}");
+                }
+                // And CI on each repository's default branch: a red commit becomes one Inbox row
+                // naming its jobs, and a later passing one clears it (SKEIN-1554). This tick rather
+                // than a timer of its own, because it is the one that already asks GitHub.
+                for said in skein::ci::watch_pass() {
                     eprintln!("skein: {said}");
                 }
             })

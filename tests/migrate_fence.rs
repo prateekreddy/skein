@@ -667,7 +667,6 @@ fn door(v: &Volume, root: &Path) -> Door {
         .env("SKEIN_SERVER_PORT", port.to_string())
         .env("SKEIN_REGISTRY", v.base.join("sandboxes.json"))
         .env("SKEIN_GITHUB_API", "http://127.0.0.1:1")
-        .env("SKEIN_CLAUDE_BIN", "/bin/false")
         .env("GH_TOKEN", "skein-test-fence-gh")
         .env("TMUX_TMPDIR", &v.base)
         .env_remove("GITHUB_TOKEN")

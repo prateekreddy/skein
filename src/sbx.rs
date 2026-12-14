@@ -583,8 +583,8 @@ mod tests {
     /// for the length of the call. `PATH` is process-global; the env lock serialises the tests that
     /// *write* it and does nothing for the ones that read it by *spawning*; so for that window no
     /// test anywhere in this process could find `sh`, `bash` or anything else. That is SKEIN-421 —
-    /// and it was never one module's problem: under a harness holding this narrowing and
-    /// `src/ai/unread.rs`'s at a 50% duty cycle, `cargo test --lib` failed **10 runs of 10**, with
+    /// and it was never one module's problem: under a harness holding this narrowing and the
+    /// model-call module's (gone since SKEIN-1802) at a 50% duty cycle, `cargo test --lib` failed **10 runs of 10**, with
     /// 21 distinct tests across `ai`, `diff`, `fleet`, `gitgate`, `place`, `sandbox` and
     /// `substrate` red over those runs. With both narrowings given a tail: 0 of 10 (SKEIN-428).
     ///

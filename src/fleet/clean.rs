@@ -1,5 +1,5 @@
-//! What in one box can be made again — build output, download caches, the scratchpads of ended
-//! sessions — and how big it is (SKEIN-1341): the list a box's agent is told it may clean, and
+//! What in one box can be made again — build output, download caches, session scratchpads — and
+//! how big it is (SKEIN-1341): the list a box's agent is told it may clean, and
 //! removes from inside the box with `skein_clean`. skein itself removes none of it: the cockpit's
 //! clean went with the old page (owner Q6, SKEIN-1735), and a box over its share is told and
 //! decides. So the rules here are about what may never be on that list:
@@ -116,7 +116,7 @@ pub fn box_cleanables(name: &str) -> Result<Vec<Cleanable>, String> {
         }
     }
     found.extend(
-        ended_scratchpads(&box_dir, &home, dev)
+        session_scratchpads(&box_dir, &home, dev)
             .into_iter()
             .map(|p| (p, "scratchpad")),
     );
@@ -425,6 +425,33 @@ impl BoxProcesses {
             .collect()
     }
 
+    /// The sessions box `name`'s processes run now, by the session id the agent's CLI puts in the
+    /// environment of everything it starts (`CLAUDE_CODE_SESSION_ID`: its tools' shells, its MCP
+    /// servers, its monitors), each with the first process found carrying it, as
+    /// `python3 (pid 1234)`. A session's scratchpad directory is named for that id, so a scratchpad
+    /// whose name is here belongs to a session that is running (SKEIN-1814). A process whose
+    /// environment cannot be read says nothing.
+    pub fn sessions(&self, name: &str) -> std::collections::BTreeMap<String, String> {
+        const KEY: &[u8] = b"CLAUDE_CODE_SESSION_ID=";
+        let mut out = std::collections::BTreeMap::new();
+        for pid in self.by_box.get(name).map(Vec::as_slice).unwrap_or_default() {
+            let at = self.proc_root.join(pid);
+            let Ok(env) = std::fs::read(at.join("environ")) else {
+                continue;
+            };
+            for var in env.split(|b| *b == 0) {
+                let Some(id) = var.strip_prefix(KEY) else {
+                    continue;
+                };
+                let id = String::from_utf8_lossy(id).into_owned();
+                if !id.is_empty() && crate::util::valid_name(&id) {
+                    out.entry(id).or_insert_with(|| named(&at, pid));
+                }
+            }
+        }
+        out
+    }
+
     /// Which of `items`, directories in box `name` as the fleet sees them, one of that box's own
     /// processes runs from, works in, holds open or has mapped now.
     ///
@@ -504,24 +531,28 @@ impl BoxProcesses {
                         }
                     };
                     if let Some((_, item)) = candidates.iter().find(|(k, _)| *k == id) {
-                        out.entry(item.to_string()).or_insert_with(|| {
-                            let comm = std::fs::read_to_string(at.join("comm")).unwrap_or_default();
-                            // A box names its own processes: only plain characters are said.
-                            let c = comm.trim_end_matches('\n');
-                            let plain = c
-                                .chars()
-                                .all(|ch| ch.is_ascii_alphanumeric() || "._+-".contains(ch));
-                            match c {
-                                c if !c.is_empty() && plain => format!("{c} (pid {pid})"),
-                                _ => format!("a process (pid {pid})"),
-                            }
-                        });
+                        out.entry(item.to_string())
+                            .or_insert_with(|| named(&at, pid));
                         break;
                     }
                 }
             }
         }
         out
+    }
+}
+
+/// A process as the words name it: `cargo (pid 1234)` from its `comm`, or `a process (pid 1234)`
+/// when that cannot be read or is not plain characters. A box names its own processes.
+fn named(at: &Path, pid: &str) -> String {
+    let comm = std::fs::read_to_string(at.join("comm")).unwrap_or_default();
+    let c = comm.trim_end_matches('\n');
+    let plain = c
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || "._+-".contains(ch));
+    match c {
+        c if !c.is_empty() && plain => format!("{c} (pid {pid})"),
+        _ => format!("a process (pid {pid})"),
     }
 }
 
@@ -711,13 +742,16 @@ pub(super) fn is_real_dir(path: &std::path::Path, dev: u64) -> bool {
 }
 
 /// Every session scratchpad under the box's home except the one a restart would continue. They
-/// are at [`MODEL_SCRATCH`]`/claude-<uid>/<project>/<session>/`.
+/// are at [`MODEL_SCRATCH`]`/claude-<uid>/<project>/<session>/`. A session running now is listed
+/// too: whether one runs is a fact the agent is given ([`BoxProcesses::sessions`]), and
+/// `skein_clean` refuses its scratchpad at the call (SKEIN-1814; this was once called "ended" and
+/// a concurrent session's scratchpad was read as finished).
 ///
 /// The kept one is named by the conversation itself: the newest transcript in the same project
 /// under `~/.claude/projects/` is what `--continue` resumes, and its file name is the session id
 /// the scratchpad directory is named for. Where no transcript can be read, the newest scratchpad
 /// directory is kept instead, so an unreadable conversation never costs the live one its files.
-fn ended_scratchpads(box_dir: &Path, home: &Path, dev: u64) -> Vec<std::path::PathBuf> {
+fn session_scratchpads(box_dir: &Path, home: &Path, dev: u64) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let scratch = home.join(MODEL_SCRATCH);
     if !real_all_the_way(box_dir, &scratch, dev) {
@@ -1171,6 +1205,15 @@ impl FakeProc {
         }
     }
 
+    /// Give process `pid` the environment `vars`, as `/proc/<pid>/environ` holds it.
+    pub fn environ(&self, pid: u32, vars: &[&str]) {
+        let line: Vec<u8> = vars
+            .iter()
+            .flat_map(|v| v.bytes().chain(std::iter::once(0)))
+            .collect();
+        std::fs::write(self.proc.join(pid.to_string()).join("environ"), line).unwrap();
+    }
+
     /// Give process `pid` a parent, a `comm` and arguments, as `/proc/<pid>/stat`, `comm` and
     /// `cmdline` hold them.
     pub fn started(&self, pid: u32, ppid: u32, comm: &str, args: &[&str]) {
@@ -1482,7 +1525,7 @@ mod tests {
     /// starts with `-`, and beside them `bash-edit-diff`, with ninety-odd small directories that
     /// were each listed as a scratchpad and buried the real items, and `bundled-skills`.
     ///
-    /// What would make it fail: `ended_scratchpads` taking every directory under `claude-<uid>/`
+    /// What would make it fail: `session_scratchpads` taking every directory under `claude-<uid>/`
     /// as a project (the `is_project_slug` check dropped). Watched: with that check removed, this
     /// failed with `bash-edit-diff/one` and `bash-edit-diff/three` listed (`two`, the newest, was
     /// kept as if it were the live session).
@@ -2048,6 +2091,36 @@ mod tests {
                     "a skein-job running in it (cargo test)".to_string()
                 ),
             ]
+        );
+    }
+
+    /// **The sessions a box runs are read from its processes' environments** (SKEIN-1814): every
+    /// process the agent's CLI starts carries `CLAUDE_CODE_SESSION_ID`, and a session that
+    /// carries it is running, named with the first process found carrying it. Another box's
+    /// process, and a value that is not a plain name, say nothing.
+    ///
+    /// What would make it fail: `environ` not read, or the key matched loosely
+    /// (`XCLAUDE_CODE_SESSION_ID`); another box's pids read. Watched: with `strip_prefix(KEY)`
+    /// made to look for `CLAUDE_SESSION_ID=`, the map came back empty and this failed.
+    #[test]
+    fn the_sessions_a_box_runs_are_read_from_its_processes() {
+        let f = FakeProc::new();
+        f.process(4242, IN_BOX, "/usr/bin/python3", "/home/agent", &[]);
+        f.started(4242, 1, "python3", &["python3"]);
+        f.environ(
+            4242,
+            &["HOME=/home/agent", "CLAUDE_CODE_SESSION_ID=live-session"],
+        );
+        f.process(4243, IN_BOX, "/usr/bin/bash", "/home/agent", &[]);
+        f.environ(4243, &["XCLAUDE_CODE_SESSION_ID=not-a-session"]);
+        f.process(4244, IN_BOX, "/usr/bin/bash", "/home/agent", &[]);
+        f.environ(4244, &["CLAUDE_CODE_SESSION_ID=../escape"]);
+        f.process(5151, "/skein/other-main/box", "/usr/bin/bash", "/", &[]);
+        f.environ(5151, &["CLAUDE_CODE_SESSION_ID=other-boxs-session"]);
+        let got = box_processes_under(&f.proc).sessions("web-main");
+        assert_eq!(
+            got.into_iter().collect::<Vec<_>>(),
+            vec![("live-session".to_string(), "python3 (pid 4242)".to_string())]
         );
     }
 
