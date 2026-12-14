@@ -468,7 +468,7 @@ export const BOX_RESTART_REASONS = {
   login: "the fleet held a working Claude login",
 };
 
-const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
+const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
 
 // What pressing Restart on `box` (an `/api/boxes` row) does, or null for no box. Each answer is
 //   can       whether there is anything running to restart (a stopped box, a start under way or a

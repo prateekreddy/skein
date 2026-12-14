@@ -25,7 +25,7 @@ export function attachWaitWord(waited, served, slowMs) {
 //
 // `text` is the paths, space-separated; `paste` is what the terminal is sent: a bracketed paste,
 // because Claude Code only recognises an image path that arrives as a paste (that is what makes it
-// an inline [Image #N]) and Codex reads it as a file reference, then the separating space as a
+// an inline [Image #N]), then the separating space as a
 // keystroke AFTER the closing marker, since inside the paste it would be part of the path. Never a
 // newline: an attach does not decide the reader has finished typing.
 export function attachHandover(paths) {
