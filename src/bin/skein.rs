@@ -2206,6 +2206,12 @@ mod tests {
              the file. Fix what it names, or move the file aside to run on defaults; `skein \
              doctor` reads it again each time it runs"
         );
+    }
+
+    /// Continues `the_doctors_own_lines_each_say_what_to_do_next` (SKEIN-752), split so each test
+    /// holds at most two assertions and every one can be watched failing on its own.
+    #[test]
+    fn the_doctor_says_to_ask_again_or_to_state_the_size() {
         assert_eq!(
             super::renamed_while_asking("skein-fleet", "other-fleet"),
             "skein-fleet is not the name the settings give now (other-fleet): they changed while \
@@ -2218,6 +2224,12 @@ mod tests {
              -i skein-fleet env SKEIN_FLEET_MEMORY=26g SKEIN_FLEET_CPUS=4 bash < bootstrap.sh`. \
              If not, `skein resize` prints the host lines that rebuild the sandbox"
         );
+    }
+
+    /// Continues `the_doctors_own_lines_each_say_what_to_do_next` (SKEIN-752), split so each test
+    /// holds at most two assertions and every one can be watched failing on its own.
+    #[test]
+    fn a_tool_missing_in_the_sandbox_names_its_package() {
         assert_eq!(
             super::missing_in_the_sandbox("bwrap", "without it a box shares another box's /tmp"),
             "missing in the sandbox — without it a box shares another box's /tmp. `sudo apt-get \
@@ -2229,6 +2241,12 @@ mod tests {
             "{}",
             super::missing_in_the_sandbox("tmux", "x")
         );
+    }
+
+    /// Continues `the_doctors_own_lines_each_say_what_to_do_next` (SKEIN-752), split so each test
+    /// holds at most two assertions and every one can be watched failing on its own.
+    #[test]
+    fn no_cgroup_delegation_says_no_setting_changes_it() {
         assert_eq!(
             super::NO_DELEGATION,
             "no cgroup delegation — boxes run UNCAPPED, so one runaway build can kill every other \
