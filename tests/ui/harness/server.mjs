@@ -61,7 +61,7 @@ function commonAncestor(a, b) {
  *
  * **Unpinned, `$HOME` is the home of whoever ran the suite, and a box start copies it whole**
  * (SKEIN-657). `src/box-session.sh` seeded each box from `$HOME` — `.claude` and `.claude.json`
- * until SKEIN-1235, and still `.codex`, `.gitconfig`, `.bashrc`, `.profile` — with
+ * until SKEIN-1235, `.codex` until SKEIN-1511, and still `.gitconfig`, `.bashrc`, `.profile` — with
  * `cp -a "$HOME/$rel" "$mine" 2>/dev/null || { …; exit 1; }`, so the copy is not merely wasteful,
  * it is *fatal to the launch* when it returns non-zero. Measured while writing this: `du -sh
  * ~/.claude` on the box this was fixed on said 463 MB, and the copy of it that landed in one
@@ -95,7 +95,7 @@ function commonAncestor(a, b) {
  *
  * Nothing else is seeded, deliberately. A box's git identity is written by provisioning rather
  * than read from a seeded file (`src/fleet.rs`: `git config --global --get user.name … ||
- * git config --global user.name …`), and `.bashrc`/`.profile`/`.codex` decide nothing any suite
+ * git config --global user.name …`), and `.bashrc`/`.profile` decide nothing any suite
  * asks about — so seeding them would be asserting that they matter.
  */
 function fixtureBase(env) {

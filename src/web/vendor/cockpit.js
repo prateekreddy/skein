@@ -380,7 +380,7 @@ function attachWaitWord(waited, served, slowMs) {
 //
 // `text` is the paths, space-separated; `paste` is what the terminal is sent: a bracketed paste,
 // because Claude Code only recognises an image path that arrives as a paste (that is what makes it
-// an inline [Image #N]) and Codex reads it as a file reference, then the separating space as a
+// an inline [Image #N]), then the separating space as a
 // keystroke AFTER the closing marker, since inside the paste it would be part of the path. Never a
 // newline: an attach does not decide the reader has finished typing.
 function attachHandover(paths) {
@@ -866,7 +866,7 @@ const BOX_RESTART_REASONS = {
   login: "the fleet held a working Claude login",
 };
 
-const boxAgentWord = id => ({ claude: "Claude", codex: "Codex" })[id] || "the agent";
+const boxAgentWord = id => ({ claude: "Claude" })[id] || "the agent";
 
 // What pressing Restart on `box` (an `/api/boxes` row) does, or null for no box. Each answer is
 //   can       whether there is anything running to restart (a stopped box, a start under way or a

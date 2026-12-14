@@ -10,8 +10,8 @@
 # That is the whole of what a box can address (SKEIN-1618). `broadcast`, `all-projects` and
 # `project:<repo-id>` were addresses once; `send` refuses them now and no reader delivers one. A
 # running box, of this repo or any other, is reached live with Claude's own `SendMessage`; the
-# mailbox is for the box that is not running and for an agent that cannot be messaged (Codex), and
-# it stops at the repo, because the store it lives in does. Skein's own notes to every box are not
+# mailbox is for the box that is not running (and was for Codex, which had no `SendMessage`, until
+# SKEIN-1511), and it stops at the repo, because the store it lives in does. Skein's own notes to every box are not
 # written here at all: they go into each box's owner inbox (`$own` below), where `to` may still
 # read `broadcast`.
 #

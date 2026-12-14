@@ -156,12 +156,9 @@ shape() {                # sets $SIG; deliberately not echo + $(…), which fork
   local dialog=0 interrupt=0 last="" line
   while IFS= read -r line; do
     [ -n "${line//[[:space:]]/}" ] && last=$line
-    # A numbered option, in every marker either runtime uses (Codex's onboarding switches to a plain
-    # `> 1.`), or the footer Codex puts under every dialog.
-    case $line in
-      *'❯ 1.'* | *'› 1.'* | *'❯ 1)'* | *'> 1.'*) dialog=1 ;;
-      *'Press enter to confirm'* | *'Press enter to continue'*) dialog=1 ;;
-    esac
+    # A selected numbered option, in the markers Claude Code's dialogs use (`classify_claude` reads
+    # `❯` and `>`). Codex's `› 1.` and its `Press enter to …` footer went with it (SKEIN-1511).
+    case $line in *'❯ 1.'* | *'❯ 1)'* | *'> 1.'*) dialog=1 ;; esac
     case $line in *'esc to interrupt'* | *'Esc to interrupt'*) interrupt=1 ;; esac
   done <<<"$1"
   SIG="$dialog$interrupt|$last"
@@ -178,8 +175,7 @@ while :; do
   clock
   # One tmux round-trip carries everything cheap: when the pane last produced output (the spinner
   # redraw — that IS the "working" signal), whether the pane is dead, and the title, which carries a
-  # spinner glyph in both runtimes, the running tool in Claude Code, and `[ ! ] Action Required` in
-  # Codex — the only place either provider says outright that a human has to act.
+  # spinner glyph and the running tool.
   if ! meta="$(tm display-message -p -t "$sess" '#{window_activity}|#{pane_dead}|#{pane_current_command}|#{pane_height}|#{pane_title}' 2>/dev/null)"; then
     meta=""
   fi
@@ -212,10 +208,9 @@ while :; do
   # Freshness — and the decision to write at all — has to be measured on the title's TEXT, never the
   # raw title: the animated part is part of the string and changes every frame, so the raw title
   # always looks like it just changed. That made a ten-minute-old tool description look like current
-  # work (Claude's `⠂ `), and it would make an unanswered Codex dialog (`[ ! ] ` → `[ . ] `) rewrite
-  # the observation file once a second for as long as it went unanswered.
-  # Strip the whole leading run of non-alphanumerics, so `[ ! ] Action Required | skein` and
-  # `⠂ Claude Code` both reduce to something stable.
+  # work (Claude's `⠂ `), and it would rewrite the observation file once a second for as long as
+  # the glyph animates. Strip the whole leading run of non-alphanumerics, so `⠂ Claude Code` and
+  # `✳ Claude Code` both reduce to something stable.
   lead=${title%%[[:alnum:]]*}
   title_text=${title#"$lead"}
   if [ "$first" = 1 ]; then first=0

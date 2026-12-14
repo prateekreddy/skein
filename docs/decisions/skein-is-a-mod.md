@@ -9,6 +9,9 @@ command hook is replaced by its mod version only once that version is proven, on
 
 **Date.** 2026-10-30.
 
+**Since SKEIN-1511** there is no Codex box: what this record says of one is history, and the
+command hooks' baseline is for a CLI without mods.
+
 **Decided by.** The project owner: "go ahead, let's make skein amazing", for SKEIN-1358's phases 0,
 1 and 2, with each phase-3 feature brought back with its exact rules before it is built.
 

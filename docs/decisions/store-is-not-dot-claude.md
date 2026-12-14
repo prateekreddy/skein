@@ -83,7 +83,7 @@ start made for any other entry, to the old or the new store, is removed (the lin
 `permissions.additionalDirectories`, so acceptEdits mode can write `~/shared` — with the store's
 `skills/` beside it where the checkout links them, which the re-run below showed was needed.
 
-**Codex.** Its workspace sandbox cannot write outside the checkout, so the kit adds the resolved
+**Codex**, until SKEIN-1511 removed it. Its workspace sandbox cannot write outside the checkout, so the kit adds the resolved
 shared home and the store's `mailbox/` to `sandbox_workspace_write.writable_roots` in
 `~/.codex/config.toml`, in a line skein owns and replaces, never over a list the person wrote.
 `.codex/memory` stops being a named exception to the shared-paths shape rule.

@@ -30,7 +30,7 @@ use super::*;
 const LOGIN_MERGE_PY: &str = r#"
 import secrets, stat
 
-KEYS = ("accessToken", "refreshToken", "access_token", "refresh_token", "OPENAI_API_KEY")
+KEYS = ("accessToken", "refreshToken")
 # The directories a path is measured from: named by skein, never by a box. Below the longest one
 # that contains a path, nothing is followed.
 ANCHORS = tuple(a for a in (os.environ.get("HOME", ""), os.environ.get("SKEIN_LOGIN_ROOT", "")) if a)
@@ -78,9 +78,9 @@ def own(path):
 
 
 def blocks(data):
-    for b in (data.get("claudeAiOauth"), data.get("tokens"), data):
-        if isinstance(b, dict):
-            yield b
+    b = data.get("claudeAiOauth")
+    if isinstance(b, dict):
+        yield b
 
 
 def carries(path):
@@ -110,12 +110,8 @@ def merged(source_path, dest_path):
         dst = {}
     if not isinstance(dst, dict):
         dst = {}
-    for block in ("claudeAiOauth", "tokens"):
-        if isinstance(src.get(block), dict):
-            dst[block] = src[block]
-    for k in KEYS:
-        if str(src.get(k) or "").strip():
-            dst[k] = src[k]
+    if isinstance(src.get("claudeAiOauth"), dict):
+        dst["claudeAiOauth"] = src["claudeAiOauth"]
     return dst
 
 
@@ -176,18 +172,13 @@ def place(source_path, dest_path, times=None):
 /// The files that make a login a login, relative to a HOME.
 pub(super) const LOGIN_FILES: [&str; 1] = [".claude/.credentials.json"];
 
-/// The token keys that mean "signed in", across both runtimes' shapes.
-pub(super) const LOGIN_KEYS: [&str; 5] = [
-    "accessToken",
-    "refreshToken",
-    "access_token",
-    "refresh_token",
-    "OPENAI_API_KEY",
-];
+/// The token keys that mean "signed in", in Claude Code's `claudeAiOauth` block. Codex's
+/// `auth.json` shapes were read here too until SKEIN-1511 removed that runtime.
+pub(super) const LOGIN_KEYS: [&str; 2] = ["accessToken", "refreshToken"];
 
 /// Does this credentials file actually contain a login?
 ///
-/// The named blocks and the top level, never `mcpOAuth`: that block holds a per-repo grant for an
+/// The `claudeAiOauth` block, never `mcpOAuth`: that block holds a per-repo grant for an
 /// MCP server, and an MCP token says nothing about whether the *agent* is signed in. Counting it
 /// would make every husk look like a login, since the grants survive a logout.
 ///
@@ -205,7 +196,7 @@ pub(super) fn carries_login(bytes: &[u8]) -> bool {
             })
         })
     };
-    has(v.get("claudeAiOauth")) || has(v.get("tokens")) || has(Some(&v))
+    has(v.get("claudeAiOauth"))
 }
 
 /// What the host holds for one runtime — three-valued, because two of the states used to be one.
@@ -234,8 +225,8 @@ pub enum LoginState {
 /// in hours and is renewed without being asked, so a past `expiresAt` is the ordinary state of a
 /// healthy login. Like the heal script, only a positive number counts as a recorded expiry, and a
 /// shape that records none is `Live` — the honest reading of "it did not say" is not "it is dead".
-/// The block that carries the tokens is the block whose expiry is believed, first one wins, which
-/// is the heal script's walk exactly; `the_host_and_the_launcher_agree_on_what_a_login_is` holds
+/// The `claudeAiOauth` block's expiry is the one believed, which is the heal script's walk
+/// exactly; `the_host_and_the_launcher_agree_on_what_a_login_is` holds
 /// the two implementations together.
 pub(super) fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
     if !carries_login(bytes) {
@@ -244,7 +235,7 @@ pub(super) fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return LoginState::Absent;
     };
-    for block in [v.get("claudeAiOauth"), v.get("tokens"), Some(&v)]
+    for block in [v.get("claudeAiOauth")]
         .into_iter()
         .flatten()
         .filter_map(|b| b.as_object())
@@ -258,10 +249,10 @@ pub(super) fn login_state(bytes: &[u8], now_ms: i64) -> LoginState {
         if !carries {
             continue;
         }
-        let dies = ["refreshTokenExpiresAt", "refresh_token_expires_at"]
-            .iter()
-            .filter_map(|k| block.get(*k).and_then(|d| d.as_i64()).filter(|d| *d > 0))
-            .next();
+        let dies = block
+            .get("refreshTokenExpiresAt")
+            .and_then(|d| d.as_i64())
+            .filter(|d| *d > 0);
         return match dies {
             Some(at_ms) if at_ms <= now_ms => LoginState::Expired { at_ms },
             _ => LoginState::Live,
@@ -345,7 +336,7 @@ def rank(path):
     tiebreak for shapes that record no expiry at all.
 
     **This is the launcher's `login_life` written in another language, deliberately statement for
-    statement** — the same walk over the same blocks, the same first-expiry-field-per-block, the
+    statement** — the same walk over the same blocks, the same expiry fields, the
     same max across them, the same mtime tiebreak. It has to be: the two run on opposite sides of
     the box boundary on the same files, and when they drifted apart they elected opposite winners on
     a live fleet. `the_two_elections_agree_on_which_login_is_best` runs both over one fixture set
@@ -361,15 +352,13 @@ def rank(path):
         # Never `mcpOAuth`: those grants survive a logout and would make every corpse look alive.
         if not any(str(b.get(k) or "").strip() for k in KEYS):
             continue
-        dies = number(b.get("refreshTokenExpiresAt") or b.get("refresh_token_expires_at"))
+        dies = number(b.get("refreshTokenExpiresAt"))
         if dies is not None and dies <= NOW:
             continue
         found = True
-        for k in ("expiresAt", "expires_at", "expiry"):
-            v = number(b.get(k))
-            if v is not None and v > 0:
-                worked = max(worked, int(v))
-                break
+        v = number(b.get("expiresAt"))
+        if v is not None and v > 0:
+            worked = max(worked, int(v))
     if not found:
         return None
     return (worked, st.st_mtime)
@@ -1139,11 +1128,13 @@ mod tests {
             // A logout leaves the MCP grants behind. They are not a login.
             (r#"{"mcpOAuth":{"sync|a":{"accessToken":"grant"}}}"#, false),
             (r#"{"claudeAiOauth":{"accessToken":"   "}}"#, false),
+            // Codex's `auth.json` shapes, a login until SKEIN-1511 removed that runtime: now no
+            // file skein reads is one, and neither side may count one as a login.
             (
                 r#"{"tokens":{"access_token":"a","refresh_token":"b"}}"#,
-                true,
+                false,
             ),
-            (r#"{"OPENAI_API_KEY":"skein-test-sk-x"}"#, true),
+            (r#"{"OPENAI_API_KEY":"skein-test-sk-x"}"#, false),
             (r#"{}"#, false),
             ("not json at all", false),
         ];
@@ -1212,7 +1203,7 @@ mod tests {
             ),
             (
                 r#"{"tokens":{"access_token":"a","refresh_token":"b","refresh_token_expires_at":1000000000000}}"#,
-                LoginState::Expired { at_ms: PAST },
+                LoginState::Absent,
                 "dead",
             ),
             (
@@ -1343,8 +1334,9 @@ mod tests {
                 r#"{"claudeAiOauth":{"accessToken":"sk","refreshToken":"r"}}"#.to_string(),
                 1_700_000_000,
             ),
+            // Codex's `auth.json` shape: no login on either side since SKEIN-1511.
             (
-                "codex",
+                "codex-shape",
                 format!(
                     r#"{{"tokens":{{"access_token":"a","refresh_token":"b","expires_at":{FUTURE},"refresh_token_expires_at":{FUTURE}}}}}"#
                 ),

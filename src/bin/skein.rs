@@ -2317,7 +2317,7 @@ mod tests {
         std::env::set_var("SKEIN_FLEET_ROOT", &home);
         let why = super::cmd_add(
             "https://example.com/thing.git",
-            &["--agent".to_string(), "codex".to_string()],
+            &["--agent".to_string(), "claude".to_string()],
         )
         .expect_err("a repo has no runtime of its own to set");
         assert!(

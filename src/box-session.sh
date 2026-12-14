@@ -1358,8 +1358,8 @@ fi
 # stale one. Found in the live fleet as boxes sitting on tokens that expired days ago.
 #
 # Ordering by expiry can only ever prefer the credential that lives longer, so unlike recency it
-# cannot cost you a working login. mtime remains the tiebreak for shapes that record no expiry at
-# all (a codex `auth.json`), where there is genuinely nothing better to go on.
+# cannot cost you a working login. mtime remains the tiebreak for a login that records no expiry
+# at all, where there is genuinely nothing better to go on.
 #
 # Named blocks rather than "a non-empty token anywhere": this same file also carries per-repo MCP
 # OAuth, and an MCP token says nothing about whether the agent itself is signed in.
@@ -1394,7 +1394,7 @@ except Exception:
 if not isinstance(data, dict):
     sys.exit(1)
 NOW = time.time() * 1000
-KEYS = ("accessToken", "refreshToken", "access_token", "refresh_token", "OPENAI_API_KEY")
+KEYS = ("accessToken", "refreshToken")
 
 
 def number(value):
@@ -1405,21 +1405,19 @@ def number(value):
 
 
 found, best = False, 0
-# `data` itself for the flat shapes; the named blocks for the nested ones. Never mcpOAuth.
-for block in (data.get("claudeAiOauth"), data.get("tokens"), data):
+# The agent's own block, never mcpOAuth. Codex's `auth.json` shapes went with it (SKEIN-1511).
+for block in (data.get("claudeAiOauth"),):
     if not isinstance(block, dict):
         continue
     if not any(str(block.get(k) or "").strip() for k in KEYS):
         continue
-    dies = number(block.get("refreshTokenExpiresAt") or block.get("refresh_token_expires_at"))
+    dies = number(block.get("refreshTokenExpiresAt"))
     if dies is not None and dies <= NOW:
         continue
     found = True
-    for k in ("expiresAt", "expires_at", "expiry"):
-        v = number(block.get(k))
-        if v is not None and v > 0:
-            best = max(best, int(v))
-            break
+    v = number(block.get("expiresAt"))
+    if v is not None and v > 0:
+        best = max(best, int(v))
 if not found:
     sys.exit(1)
 print(best)
@@ -1458,8 +1456,8 @@ merge_login() {
   python3 - "$1" "$2" 2>/dev/null <<'PY'
 import json, os, stat, sys, tempfile
 src, dst = sys.argv[1], sys.argv[2]
-# The whole of a codex auth.json, and only the agent's block of a claude credentials file.
-LOGIN = ("claudeAiOauth", "tokens", "OPENAI_API_KEY", "last_refresh")
+# Only the agent's block of the credentials file.
+LOGIN = ("claudeAiOauth",)
 
 
 def own(path):

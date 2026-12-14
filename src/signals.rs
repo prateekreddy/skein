@@ -197,8 +197,8 @@ pub(crate) fn turn_state(name: &str, agent: &str) -> TurnState {
     // **Why the screen is still read below** (SKEIN-1583 left it, on purpose). The engine's signal
     // is written from inside a Claude Code session by skein's mod, so it says nothing for:
     //   · a session with no mod — the account's `tengu_plugin_hooks_modules` is off, the CLI is
-    //     too old, or the runtime is not Claude (Codex, which is on hold and keeps the reading it
-    //     has: the hook edges, and a gone window through `Screen::Dead`);
+    //     too old, or a runtime other than Claude (none since SKEIN-1511; one would read the hook
+    //     edges, and a gone window through `Screen::Dead`);
     //   · everything before the mod's `session.start`: Claude Code's folder-trust dialog, its login
     //     and quota screens (`Blocked::Trust`, `Blocked::Auth`). Trust and login are also failed
     //     health checks now, read off the kit's boot record rather than this screen (SKEIN-1628,
@@ -1148,7 +1148,7 @@ pub enum Screen {
 }
 
 /// True when `line` is a dialog's **selected** option — the numbered row carrying the runtime's
-/// selection marker (`❯ 1. Yes`, `› 1. Yes, proceed (y)`, `> 1. Sign in with ChatGPT`).
+/// selection marker (`❯ 1. Yes` in Claude Code, whose set is `❯` and `>`).
 ///
 /// Two deliberate narrowings, both of which false-positived before:
 ///
@@ -2046,9 +2046,10 @@ mod tests {
     #[test]
     fn each_runtimes_grammar_owns_its_glyphs_because_skein_knows_the_runtime() {
         // The runtime is never inferred from the screen — `load_views` resolves it from sbx metadata,
-        // the box's launch spec, or the repo default, and hands it to `classify_pane`. So each table
-        // reads only its own selection glyph, and one agent showing the *other's* dialog — pasted into
-        // a message, or quoted in a doc, both routine in this repo — is not a live dialog.
+        // the box's launch spec, or the repo default, and hands it to `classify_pane`. So Claude's
+        // table reads only its own selection glyph, and a Claude pane showing another agent's dialog
+        // (here Codex's, whose grammar went in SKEIN-1511) — pasted into a message, or quoted in a
+        // doc, both routine in this repo — is not a live dialog.
         let other_dialog = &[
             "  Would you like to run the following command?",
             "› 1. Yes, proceed (y)",
@@ -2056,7 +2057,6 @@ mod tests {
             "  Press enter to confirm or esc to cancel",
         ];
         assert_eq!(classify_pane("claude", &obs(other_dialog)), Screen::Unknown);
-        assert!(is_option_line("› 1. Yes, proceed (y)", &['›', '>']));
         assert!(!is_option_line("› 1. Yes, proceed (y)", &['❯', '>']));
         // And the marker itself is required: an unmarked numbered row is just a numbered list, which
         // agents write all the time — including in the message this test was written from.
@@ -2065,6 +2065,86 @@ mod tests {
             "  2. The observer was capturing scrollback, so a status line stayed current.",
             &['❯', '>']
         ));
+    }
+
+    /// **SKEIN-1511's done-when: a Claude-only fleet starts and reports turn state with no Codex
+    /// code on the path.** Two halves of that path are held here.
+    ///
+    /// * The runtime table has Claude alone, and every runtime it has is one `classify_pane` can
+    ///   read: a box cannot start on a runtime whose screen falls through to `Unknown`.
+    /// * The observer in the box (`box-pane.sh`'s `shape`, run here as bash, out of the very string
+    ///   skein installs) calls a screen a dialog exactly when Claude's grammar finds a selected
+    ///   option on it. Its `dialog` bit decides when an observation is written at once, so a marker
+    ///   only another runtime draws (Codex's `› 1.`, its `Press enter to …` footer) is grammar
+    ///   nothing reads, paid for on every tick.
+    ///
+    /// What would make it fail: a runtime added to `RUNTIME_ADAPTERS`, or one with no grammar; or a
+    /// Codex marker put back into `shape` (planted: `*'› 1.'*` restored, and the footer case
+    /// restored, each failed the agreement assertion for its own screen).
+    #[test]
+    fn a_claude_only_fleet_reads_turn_state_with_no_codex_grammar_on_the_path() {
+        let ids: Vec<&str> = crate::runtime::supported_runtimes()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, ["claude"], "Claude is the only runtime (SKEIN-1511)");
+        for id in &ids {
+            assert!(has_screen_grammar(id), "{id} starts but has no grammar");
+        }
+
+        let shape: String = crate::probes::PROBE_PANE_SH
+            .lines()
+            .skip_while(|l| !l.starts_with("shape() {"))
+            .take_while(|l| *l != "}")
+            .chain(["}"])
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            shape.contains("dialog=1"),
+            "shape() was not found in box-pane.sh:\n{shape}"
+        );
+        let screens: [(&str, &[&str]); 5] = [
+            ("Claude's permission dialog", PERMISSION_TAIL),
+            ("Claude's idle composer", ANSWERED_TAIL),
+            (
+                "Codex's command dialog",
+                &[
+                    "  Would you like to run the following command?",
+                    "› 1. Yes, proceed (y)",
+                    "  2. No, and tell the agent what to do differently (esc)",
+                ],
+            ),
+            (
+                "Codex's dialog footer",
+                &["  Press enter to confirm or esc to cancel"],
+            ),
+            ("Codex's onboarding footer", &["  Press enter to continue"]),
+        ];
+        let dir = tempdir();
+        let out = crate::testutil::box_shell(dir.as_ref())
+            .arg("-c")
+            .arg(format!(
+                "{shape}\nfor t in \"$@\"; do shape \"$t\"; printf '%s\\n' \"${{SIG:0:1}}\"; done"
+            ))
+            .arg("_")
+            .args(screens.iter().map(|(_, tail)| tail.join("\n")))
+            .output()
+            .expect("bash to run box-pane.sh's shape()");
+        let bits: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(bits.len(), screens.len(), "{out:?}");
+        // Non-vacuity: Claude's dialog is one, so the comparison below can see both answers.
+        assert_eq!(bits[0], "1", "shape() no longer sees Claude's own dialog");
+        for ((what, tail), bit) in screens.iter().zip(&bits) {
+            let grammar = tail.iter().any(|l| is_option_line(l, &['❯', '>']));
+            assert_eq!(
+                bit == "1",
+                grammar,
+                "the observer and Claude's grammar disagree about {what}: shape() says dialog={bit}"
+            );
+        }
     }
 
     #[test]

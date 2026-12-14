@@ -518,8 +518,8 @@ pub struct BoxView {
     /// Lets the cockpit group rows by repo once more than one is managed.
     #[serde(default)]
     pub repo: String,
-    /// Runtime configured for this sandbox (`claude`). The cockpit uses this as the
-    /// default agent and offers the other runtime as a replacement-box takeover target.
+    /// The runtime this box runs (`claude`): its launch spec's pick when this build has an adapter
+    /// for it, else the fleet's default — never a retired runtime's name (SKEIN-1511).
     #[serde(default = "default_agent")]
     pub agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]

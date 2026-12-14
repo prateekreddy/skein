@@ -74,7 +74,7 @@ puts it.
   for two processes on one home at once (rustup is not: rust-lang/rustup#988). So the area has one
   lock, `skein-lock [name] -- <command>`, an flock on a file in the area's `.locks`. The fleet's
   rustup shim takes it only while it installs a toolchain the repo pins and the area lacks; a build
-  whose toolchain is there never waits on it. Every agent has the command, Codex's too: it is in the
+  whose toolchain is there never waits on it. Every agent has the command: it is in the
   turn-state plugin's `bin`, bound read-only at `~/.skein-bin` on every box's PATH (SKEIN-1436).
 - cargo shares its whole `CARGO_HOME`, not only `registry` and `git`. Measured on 2026-10-29 with
   two bwrap namespaces at once: cargo, npm with npx, pip, uv and pnpm each finished every round on
@@ -128,7 +128,7 @@ puts it.
   `a_tool_installed_into_the_area_survives_a_box_restart`,
   `the_caches_are_on_the_trees_file_system_and_pnpm_hard_links_into_a_worktree` and
   `a_link_where_the_area_should_be_is_refused` (`tests/isolation_bwrap/repocache.rs`); its bind is
-  `src/box-session.sh:2739` and the tools are pointed at it at `src/box-session.sh:4360`. Which
+  `src/box-session.sh:2737` and the tools are pointed at it at `src/box-session.sh:4358`. Which
   caches follow which kind, and no box gets a compiler wrapper: bwrap test
   `a_repos_kinds_decide_its_caches_and_no_box_gets_a_compiler_wrapper`; the kinds a box is handed:
   tests `a_checkouts_kinds_are_read_off_its_files` (`src/repos/kinds.rs`) and

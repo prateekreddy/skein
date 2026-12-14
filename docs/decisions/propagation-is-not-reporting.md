@@ -11,7 +11,7 @@ dead one); it never decides one.
 **Decided by.** Settled by the incident below; the rule was already written in the code, twice.
 
 **Why.** A dead token still seeds boxes, because a later heal can replace it, and nothing can replace
-a void (`src/fleet/login.rs:214-218`). The move function was changed for a day to decide with the
+a void (`src/fleet/login.rs:205-209`). The move function was changed for a day to decide with the
 reporting judgement. With the fleet's credential expired, both copies read as expired, the match
 fell through to neither side, and the last leg of the login chain moved nothing — in exactly the
 state where somebody is trying to log back in. It was reported from use within a day.
@@ -32,8 +32,8 @@ which were the only thing that remembered a refusal (SKEIN-1802).
 
 **Enforced at.**
 
-- `src/fleet/login.rs:195` — `carries_login`, presence only, and never expiry.
-- `src/fleet/login.rs:275-276` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
+- `src/fleet/login.rs:186` — `carries_login`, presence only, and never expiry.
+- `src/fleet/login.rs:266-267` — `RuntimeLogin` is reporting only: nothing that seeds or heals reads
   it.
 - `src/fleet/fleetlogin.rs:281` — the move, and the incident, where it is decided.
 - `src/fleet/fleetlogin.rs:608` — `an_expired_credential_propagates_exactly_as_far_as_a_live_one`,
