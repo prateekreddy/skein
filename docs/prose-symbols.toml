@@ -96,6 +96,8 @@ revDraftIsOlder = "the other half of that comparison — a draft written against
 revDraftedPostedOf = "the receipt for one drafted review, taken from the object when it carried one and from the row otherwise, because `Known::thin` split the review's prose off the row (SKEIN-287). Gone with the draft, and named in the PAST TENSE by `tests/ui/lift.mjs`."
 revDraftVintageHtml = "the line a row drew about a draft's vintage — its sha, whether it was older than the head, and what had been echoed or sent since. It drew the other seven, which is why they were lifted together. Named in the PAST TENSE by `tests/ui/lift.mjs`."
 # Two more from the same suites, each deleted on its own day and for its own reason.
+model_scratch_health = "the `skein doctor` check for whether another uid had taken the shared /tmp path the model CLI derives for itself. It lost its caller when SKEIN-1802 deleted src/ai, and SKEIN-1817 (be7e97d3) deleted it, since the login terminal and every box session carry CLAUDE_CODE_TMPDIR and so never meet that path. Named in the PAST TENSE by the three docs/recovery-survey.md rows that record its messages."
+scratch_verdict = "the verdict half of `model_scratch_health`, which held the three messages those survey rows quote. Deleted with it by SKEIN-1817 (be7e97d3), and named in the PAST TENSE as the `where` cell of the same three rows."
 
 # ---- proposed, not built -------------------------------------------------------------------
 observed_at = "a field of the signal shape architecture.md §2.2 designs (the table at :84). Nothing carries it yet — `src/signal.rs` is the taxonomy, and its `//!` at :35 is arguing about where the answering Source belongs in that same design."

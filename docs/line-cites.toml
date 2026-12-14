@@ -1566,18 +1566,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "Unusable { why, refused } => HealthCheck::unsatisfied("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/health/scratch.rs:74"]
-line = "return HealthCheck::unknown(format!("
-cited_by = ["docs/recovery-survey.md"]
-
-["src/health/scratch.rs:89"]
-line = "[owner, mine, path] => HealthCheck::unsatisfied("
-cited_by = ["docs/recovery-survey.md"]
-
-["src/health/scratch.rs:104"]
-line = "_ => HealthCheck::unknown(format!("
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/jobs.rs:22"]
 line = "//! **The job runs inside the box, as the wrapper's own child.** A crossing (`place::argv`'s"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
