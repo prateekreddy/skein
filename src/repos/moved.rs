@@ -217,8 +217,8 @@ fn arrived_move(id: &str) -> Result<(Repo, Move), String> {
 /// **Bring back the copy a move left here** (design, "Never running on both"): the repo runs here
 /// again, its boxes stopped until started.
 ///
-/// The machine it went to cannot be asked yet, so this is always the case the design leaves to the
-/// person: `typed` must be the repo's id, given again, after the warning that both machines will
+/// Asking the machine it went to is not built, even for a move that went over the link (design,
+/// "As built (SKEIN-1749)"), so this is always the case the design leaves to the person: `typed` must be the repo's id, given again, after the warning that both machines will
 /// work on it if it runs there too. Taking over is never automatic.
 pub fn bring_back(id: &str, typed: Option<&str>) -> Result<Repo, String> {
     let (_, gone) = arrived_move(id)?;

@@ -337,20 +337,20 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "let answer = match skein::repos::confirm_arrival(&id, &landed.code) {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:1013"]
+["src/bin/skein-server/repomove.rs:1016"]
 line = "\"{} ran out of room or could not write: {e}\","
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:1024"]
+["src/bin/skein-server/repomove.rs:1027"]
 line = "let _ = std::fs::remove_file(&partial);"
 window = "if let Err(why) = wrote {\u000blet _ = std::fs::remove_file(&partial);\u000breturn machine_refused(StatusCode::BAD_REQUEST, why);"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:1047"]
+["src/bin/skein-server/repomove.rs:1050"]
 line = "code: skein::repos::arrival_code(&bundle),"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/bin/skein-server/repomove.rs:1062"]
+["src/bin/skein-server/repomove.rs:1065"]
 line = "pub(super) async fn machine_repo_start("
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -2069,67 +2069,67 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"invalid box name {name:?}: a box name is at most 128 letters, digits, `.`, `_` and `-`, \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:156"]
+["src/volume.rs:158"]
 line = "if let Some(target) = moved_to() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:157"]
+["src/volume.rs:159"]
 line = "return Err(format!("
 window = "if let Some(target) = moved_to() {\u000breturn Err(format!(\u000b\"this installation was moved to {target}, and $SKEIN_HOME still points at {}.\\n\\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:166"]
+["src/volume.rs:168"]
 line = "return Err(format!("
 window = "if migrating_path(home).exists() {\u000breturn Err(format!(\u000b\"{} holds a half-finished move: something copied into it and did not finish, so what \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:175"]
+["src/volume.rs:177"]
 line = "Some(found) if found > SCHEMA => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:183"]
+["src/volume.rs:185"]
 line = "Some(found) if found < SCHEMA => Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:226"]
+["src/volume.rs:228"]
 line = "Err(format!("
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:475"]
+["src/volume.rs:477"]
 line = "// on the commonest refusal (the fleet is up, which is now always) it left one on every attempt."
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:504"]
+["src/volume.rs:506"]
 line = "\"{} already holds a skein installation ({marker} is there). Move onto an empty \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:524"]
+["src/volume.rs:526"]
 line = "return Err(format!("
 window = "// they are told to type cannot drift from what the warden would run.\u000breturn Err(format!(\u000b\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:525"]
+["src/volume.rs:527"]
 line = "\"the fleet sandbox {sandbox} is up, and its boxes are reading the volume you are \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:592"]
+["src/volume.rs:594"]
 line = "return Err(format!("
 window = "if have < want {\u000breturn Err(format!(\u000b\"{} has {} free and this needs about {} ({} plus a tenth). Free some room or choose \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:621"]
+["src/volume.rs:623"]
 line = "\"copying to {} failed, and the half-copy is left in place with its MIGRATING marker so \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume.rs:712"]
+["src/volume.rs:714"]
 line = "pub const INSTANCE_SCOPED: &[&str] = &[\"fleet-agent.token\", \"fleet-agent.port\", \"warden/secret\"];"
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume.rs:724"]
+["src/volume.rs:726"]
 line = "pub const CARRIED: &[&str] = &["
 cited_by = ["docs/designs/jobs-on-another-machine.md"]
 
-["src/volume.rs:768"]
+["src/volume.rs:770"]
 line = "fn repoint(source: &Path, target: &Path, apply: bool) -> Result<usize, String> {"
 cited_by = ["docs/designs/move-a-repo.md"]
 
@@ -2161,33 +2161,33 @@ cited_by = ["docs/designs/move-a-repo.md"]
 line = "Git worktrees here still point at their original paths, so do not run git \\"
 cited_by = ["docs/designs/move-a-repo.md"]
 
-["src/volume/repo.rs:246"]
+["src/volume/repo.rs:250"]
 line = "\"this installation was moved to {moved}, so what is here is the old copy. Set \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:252"]
+["src/volume/repo.rs:256"]
 line = "\"{} holds a half-finished move of the whole skein. Nothing was written. Delete it \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:649"]
+["src/volume/repo.rs:599"]
+line = "fn discard(import: &Import, manifest: &Manifest, receipt: &Receipt) -> String {"
+cited_by = ["docs/designs/move-a-repo.md"]
+
+["src/volume/repo.rs:776"]
 line = "\"{file} names the repo {:?}, which is not a usable id. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:661"]
+["src/volume/repo.rs:788"]
 line = "\"{file} names the box {:?}, which is not a box of {id}. Nothing was imported. Pack \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:752"]
+["src/volume/repo.rs:878"]
 line = "\"the free space at {} could not be read. Nothing was imported. \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/volume/repo.rs:780"]
-line = "Err(Stop::Bad(why)) => {"
-cited_by = ["docs/designs/move-a-repo.md"]
-
-["src/volume/repo.rs:783"]
-line = "place; the refused unit was discarded. {id} is not registered here. Pack it \\"
-cited_by = ["docs/recovery-survey.md"]
+["src/volume/repo.rs:953"]
+line = "\"refused: {why}. {id} is not registered here. Pack it again on the machine it \\"
+cited_by = ["docs/designs/move-a-repo.md", "docs/recovery-survey.md"]
 
 ["src/volume/seal.rs:1"]
 line = "//! `skein migrate seal` and `unseal`: a finished backup, encrypted under a passphrase the owner holds."
