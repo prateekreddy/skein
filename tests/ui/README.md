@@ -157,8 +157,8 @@ it was written; there are forty now, and a stale alternation is indistinguishabl
 by its output alone. A check that cannot fail is worse than no check, because it is trusted.
 
 So it does not carry a list. It reads the names out of the call sites that create the fixtures —
-`Scratch::boxes` and `Scratch::temp` in `tests/*.rs`, `mkdtempSync` and `freshFixture` in
-`tests/ui/` — prints them, and **refuses to run at all when it derives none**, so a rename it stops
+`Scratch::boxes`, `Scratch::temp` and `Scratch::exec` in `tests/*.rs`, `mkdtempSync` and
+`freshFixture` in `tests/ui/` — prints them, and **refuses to run at all when it derives none**, so a rename it stops
 recognising fails loudly instead of quietly printing zero.
 
 **Then it derived the right names and tried them in the wrong place.** The scan read

@@ -78,8 +78,11 @@ struct Fixture {
 }
 
 /// All four directory shapes, a nested worktree, and a credential directory nothing may enter.
+///
+/// Under `Scratch::exec`, not `Scratch::temp`: the stub `docker` and the fsmonitor hook are run from
+/// here, and a `noexec` temp directory would refuse them (SKEIN-1820).
 fn fixture(tag: &str) -> Fixture {
-    let scratch = Scratch::temp(&format!("migrate-plan-{tag}"));
+    let scratch = Scratch::exec(&format!("migrate-plan-{tag}"));
     let base = scratch.path().to_path_buf();
     let home = base.join("home");
     let root = base.join("fleet");
