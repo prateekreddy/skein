@@ -1241,10 +1241,6 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"skein: could not point dockerd at the workload cgroup ({e}); containers in {sandbox} stay \\"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/install.rs:245"]
-line = "return Err(format!(\"invalid session name {session:?}\"));"
-cited_by = ["docs/recovery-survey.md"]
-
 ["src/fleet/login.rs:195"]
 line = "pub(super) fn carries_login(bytes: &[u8]) -> bool {"
 cited_by = ["docs/decisions/propagation-is-not-reporting.md"]
@@ -1330,19 +1326,15 @@ cited_by = ["docs/recovery-survey.md"]
 line = "fn parse_resources(out: &str) -> Option<FleetResources> {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/server.rs:51"]
-line = "return Err(format!(\"invalid session name {session:?}\"));"
-cited_by = ["docs/recovery-survey.md"]
-
-["src/fleet/server.rs:166"]
+["src/fleet/server.rs:160"]
 line = "/// session; the same call with a short one created it. `MAX_IMSGSIZE` is 16384 and the header eats"
 cited_by = ["docs/prose-symbols.toml"]
 
-["src/fleet/server.rs:306"]
+["src/fleet/server.rs:300"]
 line = "fn door_settles(sandbox: &str, port: u16) -> bool {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/fleet/server.rs:501"]
+["src/fleet/server.rs:495"]
 line = "\"the cockpit's port :{port} in {sandbox} is not held by the doorway, so do not publish \\"
 cited_by = ["docs/recovery-survey.md"]
 
@@ -2080,11 +2072,11 @@ cited_by = ["docs/recovery-survey.md"]
 line = "\"the gateway at {base} could not be reached ({})\","
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:488"]
+["src/update.rs:496"]
 line = "if sandbox.is_empty() || !believed_running() {"
 cited_by = ["docs/recovery-survey.md"]
 
-["src/update.rs:750"]
+["src/update.rs:758"]
 line = "if sandbox.is_empty() {"
 cited_by = ["docs/recovery-survey.md"]
 

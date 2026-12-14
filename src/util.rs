@@ -2267,7 +2267,7 @@ mod tests {
 
     /// **A string becomes a [`Name`] only by passing the check** (SKEIN-537), so a sink that takes
     /// `&Name` cannot be handed a path escape or a shell word. That the field cannot be filled by
-    /// hand is the `compile_fail` example on [`Name`]; this is the other half, that the constructor
+    /// hand is the example on [`Name`] that must not compile; this is the other half, that the constructor
     /// refuses what `valid_name` refuses and keeps what it keeps.
     ///
     /// **What would make this fail:** `Name::new` building its value without asking
