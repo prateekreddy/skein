@@ -249,6 +249,10 @@ mod tests {
     #[test]
     fn a_box_counts_the_commits_no_remote_has_and_its_uncommitted_paths() {
         use std::process::Command;
+        // Under the env lock although it sets nothing: every `git` here reads `GIT_DIR` and the
+        // rest of git's environment, and a test in this binary points `GIT_DIR` elsewhere while it
+        // holds the lock (SKEIN-1853).
+        let _g = env_lock();
         let dir = tempdir();
         let git = |args: &[&str]| {
             let out = Command::new("git")
@@ -325,6 +329,10 @@ mod tests {
     #[test]
     fn a_save_bundles_each_branch_no_remote_has_and_the_file_clones_on_its_own() {
         use std::process::Command;
+        // Under the env lock although it sets nothing: every `git` here reads `GIT_DIR` and the
+        // rest of git's environment, and a test in this binary points `GIT_DIR` elsewhere while it
+        // holds the lock (SKEIN-1853).
+        let _g = env_lock();
         let dir = tempdir();
         let git = |at: &std::path::Path, args: &[&str]| -> String {
             let out = Command::new("git")
@@ -483,6 +491,10 @@ mod tests {
     #[test]
     fn a_checkout_read_from_outside_its_box_runs_none_of_the_box_s_git_config() {
         use std::process::Command;
+        // Under the env lock although it sets nothing: every `git` here reads `GIT_DIR` and the
+        // rest of git's environment, and a test in this binary points `GIT_DIR` elsewhere while it
+        // holds the lock (SKEIN-1853).
+        let _g = env_lock();
         let dir = tempdir();
         let marks = tempdir();
         let git = |args: &[&str]| {

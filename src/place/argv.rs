@@ -591,7 +591,21 @@ impl Place {
     /// guarding the address rather than the connection, so that asking *what skein would run*
     /// costs a fixture it does not need.
     pub(crate) fn spawning(&self, argv: Vec<String>) -> Vec<String> {
-        if let Some(instead) = seam::taken(&argv) {
+        self.spawning_as(argv, seam::taken)
+    }
+
+    /// [`Self::spawning`], for [`Self::write`]: a command that is sent a body on its stdin, so a
+    /// stand-in for it has to read that body (SKEIN-1168, see `seam::doing_nothing`).
+    pub(crate) fn spawning_write(&self, argv: Vec<String>) -> Vec<String> {
+        self.spawning_as(argv, seam::taken_writing)
+    }
+
+    fn spawning_as(
+        &self,
+        argv: Vec<String>,
+        taken: fn(&[String]) -> Option<Vec<String>>,
+    ) -> Vec<String> {
+        if let Some(instead) = taken(&argv) {
             return instead;
         }
         // **A refusal is not a crossing.** For an address that cannot be reached from here the argv
