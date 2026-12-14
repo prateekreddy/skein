@@ -470,6 +470,12 @@ fn box_side_state(name: &Name) -> Vec<std::path::PathBuf> {
 ///
 /// Every directory is attempted even when an earlier one fails, because they are independent and
 /// the first is the one with teeth.
+///
+/// **The box's start records go too** (SKEIN-760): `starts/<box>.err`, `.step`, and a `.starting`
+/// whose process is gone, through [`forget_failed_start`]. Only a start that worked cleared them
+/// before this, so a box destroyed after a failed start handed that failure — its reason, its step
+/// and its row on the board — to the next box created with its name. A start of the name running
+/// now is a new box on its way, and its records are its own, so they are left alone.
 pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
     let Some(checked) = Name::new(name) else {
         return Err(format!("unusable box name {name:?}"));
@@ -497,6 +503,11 @@ pub fn forget_departed_box(name: &str) -> Result<Vec<String>, String> {
             // Never made, or already swept. Both are the state this is trying to reach.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => trouble.push(format!("{} could not be removed: {e}", dir.display())),
+        }
+    }
+    if !start_in_progress(name) {
+        if let Err(why) = forget_failed_start(name) {
+            trouble.push(why);
         }
     }
     match trouble.is_empty() {
@@ -1525,6 +1536,54 @@ mod tests {
         assert!(
             !std::path::Path::new(&crate::substrate::box_requests_dir("web-main")).exists(),
             "the destroyed box's substrate drop-box outlived it"
+        );
+    }
+
+    /// **A destroyed box's failed start is not the next box's** (SKEIN-760).
+    ///
+    /// The box failed a start, so `starts/web-main.err` and `.step` say why and where. It is
+    /// destroyed — its tree goes, as `destroy_script` takes it, and the sweep runs — and a box is
+    /// created again under the same name. That new box must read as having no failure at all: not
+    /// the reason, not the step, and not a row on the board kept for a failed create.
+    ///
+    /// The failure is asserted present before the destroy, since an absence that was never a
+    /// presence proves nothing.
+    ///
+    /// **What would make this fail**: [`forget_departed_box`] not clearing the start records —
+    /// every assertion after the recreate goes red, the first being *"the new web-main reports the
+    /// destroyed one's failure"*.
+    #[test]
+    fn a_destroyed_boxs_failed_start_is_not_reported_for_a_new_box_of_its_name() {
+        let _lock = env_lock();
+        let dir = crate::testutil::tempdir();
+        let (root, _pins) = pinned_fleet(&dir);
+        plant_fleet(&root, &["web-main"], &[]);
+        remember_start_failure("web-main", "the clone timed out");
+        std::fs::write(skein_home().join("starts").join("web-main.step"), "clone").unwrap();
+        assert_eq!(
+            start_failure_now("web-main").as_deref(),
+            Some("the clone timed out"),
+            "the failure was never recorded, so its absence below would prove nothing"
+        );
+        assert_eq!(last_failed_step("web-main"), Some(StartStep::Clone));
+
+        std::fs::remove_dir_all(root.join("web-main")).unwrap();
+        forget_departed_box("web-main").expect("a box that is gone is answerable");
+        plant_fleet(&root, &["web-main"], &[]);
+
+        assert_eq!(
+            start_failure_now("web-main"),
+            None,
+            "the new web-main reports the destroyed one's failure"
+        );
+        assert_eq!(
+            failed_start_step("web-main").map(|v| v.step),
+            None,
+            "the new web-main reports the step the destroyed one failed at"
+        );
+        assert!(
+            boxes_with_start_records().is_empty(),
+            "the board keeps a failed-create row for a name whose box was destroyed"
         );
     }
 
