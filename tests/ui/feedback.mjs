@@ -168,9 +168,23 @@ const inboxItem = async words => {
   await page.locator("#inboxlist .qrow", { hasText: words }).click();
   await until(w => document.querySelector("#inboxdetail .idask")?.textContent === w, words);
 };
-/** Open the box with its settings beside it. */
+/** Open the box with its settings beside it, and wait until the settings this opening reads are
+ * drawn (SKEIN-1860).
+ *
+ * Opening a box whose panel is already open reads its settings again (`showBox` calls
+ * `loadBoxSettings`), and while that read is out the panel keeps the rows it last drew; when the
+ * read lands, `renderBoxSettings` draws every row afresh. A check that acted on the old rows raced
+ * that redraw. `/api/sync` is the real server's, so on a slow server (CI's coverage build) the
+ * redraw could land between `fill` and `Enter`: Enter went to a new, empty field, nothing was saved,
+ * and the check timed out waiting for a row that was never written. So the rows already drawn are
+ * marked, and this waits for rows without the mark, however long the read takes. */
 const boxSettings = async () => {
-  await page.evaluate(n => { openBox(n); if (!boxSetOpen) toggleBoxSettings(); }, BOX);
+  await page.evaluate(n => {
+    document.querySelector("#boxset .bsrows")?.setAttribute("data-before", "");
+    openBox(n);
+    if (!boxSetOpen) toggleBoxSettings();
+  }, BOX);
+  await page.locator("#boxset .bsrows:not([data-before])").waitFor({ timeout: 30000 });
   await page.locator("#bsstop").waitFor();
 };
 
