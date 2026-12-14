@@ -264,7 +264,9 @@ export function boxSettingRows(cur, connections = []) {
       ? "For developing and debugging skein itself: it reads every other box's credentials and conversations, "
         + "acts at fleet scope, holds the fleet agent token, and the mount cover is off for it, so nothing "
         + "hides the other boxes' files from it. Keep it to the one box you develop skein in."
-      : "Off: the box sees only its own repo's files.",
+      // What the switch itself controls, and no more: whether the box gets the mount cover is the
+      // Mount cover row's to say, and an unmatched box is uncovered with this switch off.
+      : "Off: this box is not the skein developer box.",
   });
   // The mount cover, read-only: it follows from the switch above and from whether the box's name
   // matches a repository, so there is nothing here to set (SKEIN-846 served it, SKEIN-864 draws it).
