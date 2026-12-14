@@ -145,6 +145,14 @@ fn cli_entry_is_nameable(entry: &str) -> bool {
     cli_entry_parts(entry).is_some()
 }
 
+/// Is `entry` the shape of an entry of any kind the depot holds: what [`fill_entry`] may have
+/// recorded a failure for ([`Rollouts::failed`]).
+fn any_entry_is_nameable(entry: &str) -> bool {
+    cli_entry_is_nameable(entry)
+        || toolchain_is_nameable(entry)
+        || typescript_entry_is_nameable(entry)
+}
+
 /// `typescript@<version>`, a plain version, and nothing else.
 fn typescript_entry_is_nameable(entry: &str) -> bool {
     entry
@@ -1692,12 +1700,18 @@ pub fn let_go_of_unneeded() -> Option<String> {
 /// An entry a placed box records, running or stopped, is kept: that box's launcher bound it, and
 /// its record is the only thing that says so ([`kept`]). The rest is removed, and the record of
 /// tests forgets every name the depot can no longer hold that no box records, both under the
-/// depot's lock ([`depot::remove_stranded`]). Returns a line for the server's log when it removed
-/// an entry or could not decide; nothing for a stranded entry a box still binds, which is the same
-/// every pass until that box is placed again.
+/// depot's lock ([`depot::remove_stranded`]). So do the record of failed fills, for a name no kind
+/// of the depot's can hold that no box records, and the rollouts, for a component [`kind_of`] does
+/// not know, with the rollback it kept (SKEIN-1867): no view reads either, since [`view`] walks
+/// [`CLIS`] and [`RUST`] and shows no failed fill. Returns a line for the server's log when it
+/// removed an entry or could not decide; nothing for a stranded entry a box still binds, which is
+/// the same every pass until that box is placed again.
 pub fn let_go_of_stranded() -> Option<String> {
+    let r = rollouts();
     let nothing_stranded = depot::stranded(&AGENT_CLI).is_empty()
-        && rollouts().tested.keys().all(|k| cli_entry_is_nameable(k));
+        && r.tested.keys().all(|k| cli_entry_is_nameable(k))
+        && r.failed.keys().all(|k| any_entry_is_nameable(k))
+        && r.current.keys().all(|c| kind_of(c).is_some());
     if nothing_stranded {
         return None;
     }
@@ -1705,6 +1719,9 @@ pub fn let_go_of_stranded() -> Option<String> {
         update_rollouts(|r| {
             r.tested
                 .retain(|k, _| cli_entry_is_nameable(k) || bound.contains(k));
+            r.failed
+                .retain(|k, _| any_entry_is_nameable(k) || bound.contains(k));
+            r.current.retain(|c, _| kind_of(c).is_some());
             Ok(())
         })
     };
@@ -2583,6 +2600,100 @@ mod tests {
             unreadable_at.is_dir(),
             "removed with a placement record unread"
         );
+    }
+
+    /// **The record of a CLI skein no longer runs is let go with it** (SKEIN-1867): a failed fill of
+    /// `codex@0.166.0` and a `codex` rollout with its rollback, from a `versions.json` written
+    /// before SKEIN-1511, with no stranded entry in the depot. Each is gone after one pass; a
+    /// failed fill a stopped box records stays, and so do a failed toolchain fill and the `claude`
+    /// rollout.
+    ///
+    /// What would make it fail: the forgetting not reaching [`Rollouts::failed`] (the codex failure
+    /// stays) or not checking what boxes bind there (`codex@0.165.0`'s goes); not reaching
+    /// [`Rollouts::current`] (the `codex` rollout stays); or the early return of
+    /// [`let_go_of_stranded`] reading only the depot and `tested`, so a pass with nothing else
+    /// stale does nothing: each half runs alone, a failure first and then a rollout.
+    #[test]
+    fn the_record_of_a_cli_skein_no_longer_runs_is_let_go_unless_a_box_records_it() {
+        let _g = env_lock();
+        let dir = tempdir();
+        let _pins = let_go_fleet(&dir);
+        let unbound = "codex@0.166.0";
+        let bound = "codex@0.165.0";
+        let toolchain = format!("1.80.0-{}", host_triple());
+        assert!(toolchain_is_nameable(&toolchain), "{toolchain}");
+        let claude = format!("claude@{}", pinned("claude").unwrap());
+        crate::place::record_place(
+            "stopped-main",
+            &crate::place::PlaceRecord {
+                versions: Some(BTreeMap::from([("codex".into(), bound.to_string())])),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let fixture = serde_json::json!({
+            "current": {
+                "claude": { "entry": claude, "previous": null, "at": 1 },
+            },
+            "failed": {
+                unbound: "npm said no",
+                bound: "npm said no",
+                toolchain.as_str(): "rustup said no",
+            },
+        });
+        std::fs::write(home.join("versions.json"), fixture.to_string()).unwrap();
+        // The stale keys are there before the pass, read through the real record, and nothing is
+        // stranded in the depot or `tested`: only the new arms can find them.
+        let before = rollouts();
+        assert!(before.failed.contains_key(unbound), "{before:?}");
+        assert!(depot::stranded(&AGENT_CLI).is_empty());
+        assert!(before.tested.is_empty());
+
+        assert_eq!(let_go_of_stranded(), None, "nothing was in the depot");
+        let after = rollouts();
+        assert!(
+            !after.failed.contains_key(unbound),
+            "the failed fill of {unbound} was kept: {:?}",
+            after.failed
+        );
+        assert!(
+            after.failed.contains_key(bound),
+            "a failed fill a box records was forgotten: {:?}",
+            after.failed
+        );
+        assert!(after.failed.contains_key(&toolchain), "{:?}", after.failed);
+        assert!(after.current.contains_key("claude"), "{:?}", after.current);
+
+        // Only the rollout is stale now: the bound failure, kept above, would run the pass by
+        // itself every time, so it goes, as it would once that box is placed again.
+        update_rollouts(|r| {
+            r.failed.remove(bound);
+            r.current.insert(
+                "codex".into(),
+                Rolled {
+                    entry: unbound.into(),
+                    previous: Some(bound.into()),
+                    at: 1,
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(rollouts().current.contains_key("codex"));
+        assert_eq!(let_go_of_stranded(), None);
+        let after = rollouts();
+        assert!(
+            !after.current.contains_key("codex"),
+            "the codex rollout and its rollback were kept: {:?}",
+            after.current
+        );
+        assert_eq!(
+            after.current.get("claude").map(|c| c.entry.as_str()),
+            Some(claude.as_str())
+        );
+        assert!(after.failed.contains_key(&toolchain), "{:?}", after.failed);
     }
 
     /// The version one patch above the floor.
