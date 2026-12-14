@@ -261,6 +261,28 @@ fn skein_asks_the_warden_a_person_approves_and_sbx_runs_once() {
         panic!("the warden never said which port it bound, so there is nothing to ask:\n{seen}")
     });
 
+    // **NAMED: the pairing hint names the port the warden got, not the one it asked for**
+    // (SKEIN-459). This warden asked for port 0, so a hint built from the request says
+    // `SKEIN_WARDEN=127.0.0.1:0` — an address skein can be pointed at and that answers nothing.
+    // The hint is shown whenever the bound port is not where skein looks, which a port the OS
+    // chose practically never is; when it is shown it must name the port the warden is listening
+    // on. Breaking it: print the requested `{port}` in warden/src/main.rs again.
+    let hinted = seen
+        .split_once("export SKEIN_WARDEN=127.0.0.1:")
+        .map(|(_, rest)| {
+            rest.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+        });
+    if port != skein::warden_client::DEFAULT_PORT {
+        assert_eq!(
+            hinted.as_deref(),
+            Some(port.to_string().as_str()),
+            "the warden is listening on {port}, which is not where skein looks, so its pairing \
+             hint must tell skein to look at {port}:\n{seen}"
+        );
+    }
+
     // **NAMED: two checkouts can run `cargo test` at once, which is what SKEIN-436 is.** Asked of
     // the real mechanism rather than of the source — a second warden, started while this one is up
     // and holding its port, asking for a port exactly the way this one did. With a number written

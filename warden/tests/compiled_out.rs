@@ -25,20 +25,13 @@
 //! on success, swept by pid on the next run, and `$SKEIN_TESTS_KEEP_SCRATCH` and
 //! `$SKEIN_TESTS_NO_SKIP` now mean the same thing here as everywhere else in the suite.
 //!
-//! **What is not shared, and why.** `common::REQUIREMENTS` and the cross-checks that hold it
-//! against the code (`tests/platform_gates.rs`, `tools/noskip-check.py::attribute`) walk
-//! `tests/*.rs` under `env!("CARGO_MANIFEST_DIR")` — the `skein` package's own test directory —
-//! and `tools/noskip-check.py`'s `test` gate is `cargo test --all`, which does run this binary, but
-//! its `attribute()` maps only `src/**` and `tests/<name>.rs`; a site in `warden/tests/*.rs` matches
-//! neither and comes back attributed to no binary. So a skip here still panics under
-//! `$SKEIN_TESTS_NO_SKIP=1` — `common::skip` does not care which package called it — but
-//! `noskip-check.py`'s per-binary report cannot yet say "declares `cargo`, and this machine has
-//! it", only that an unattributed refusal happened, in the "reported, not counted" half of its
-//! output rather than the "no excuse for this" half. Making the workspace's second package visible
-//! to those two files' own self-checks (`integration_sources`, `capability_probes`, and the rest of
-//! `tests/platform_gates.rs`, each of which asserts its list is exactly the files in `tests/`) is a
-//! change to shared, heavily cross-checked machinery well past this one binary, and is filed as
-//! SKEIN-1148 rather than done here without the room to prove it against every one of those checks.
+//! **And it is held to `common::REQUIREMENTS` like any binary in `tests/`** (SKEIN-1148). It once
+//! was not: `tests/platform_gates.rs` walked only the `skein` package's `tests/`, and
+//! `tools/noskip-check.py::attribute` mapped only `src/**` and `tests/<name>.rs`, so a skip here
+//! still panicked under `$SKEIN_TESTS_NO_SKIP=1` but came back attributed to no binary and was
+//! reported rather than counted. Both now read every workspace member's `tests/` as well, by the
+//! `members` line of the root `Cargo.toml`, and this binary is the `compiled_out` row, needing
+//! `cargo`.
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
