@@ -531,6 +531,18 @@ can just run `skein` / `skein-server` with no prefix:
 | `SKEIN_SHELL_CMD` | shell-terminal command (the **Shell** tab) — `{name}`/`{dir}` substituted | the box's `skein-shell` tmux session (`shell_argv`, `src/sandbox.rs`) |
 | `SKEIN_LS_CMD` | fleet-liveness probe (run via `sh -c`); must emit the `sbx ls --json` shape. A running box shows `live` regardless of `lastSeen`; on any failure skein falls back to `lastSeen` | none: inside the fleet `sbx ls` cannot be asked, and boxes are read from their placement records (`src/sbx.rs`) |
 | `SKEIN_RESUME_CMD` | one-click "continue" template — `{name}`/`{prompt}`/`{runtime}` substituted | runtime adapter's native headless resume |
+| `SKEIN_NO_API_AUTH` | `1`, `true`, `yes` or `on` turns off the API token check, so every route answers whoever reaches the port (`switch_set` and `authorised`, `src/apiauth.rs`). For a `skein-server` run outside a fleet, by an owner who has some other boundary. **Refused inside a fleet**: a server under the fleet's doorway or inside a box serves only the reason why, because every box shares the cockpit's network (`off_switch_refused`, `src/apiauth.rs`; [Opening the cockpit](../README.md#opening-the-cockpit)) | off |
+| `SKEIN_WARDEN` | `host:port` of the host warden. Set it when the warden was started on another port; the warden's own start line prints the export (`Warden::configured`, `src/warden_client.rs`) | `host.docker.internal:7879` |
+
+`bootstrap.sh` reads a few more. They are not read from `.env`: put them on the `sbx exec … env …
+bash < bootstrap.sh` line, as [Getting started](../README.md#getting-started) does.
+
+| var | what | default |
+|-----|------|---------|
+| `SKEIN_FLEET_MEMORY`, `SKEIN_FLEET_CPUS` | the sandbox's `-m` and `--cpus`, said again to the install. It refuses unless they match what the sandbox got, then records them in `fleet-size` so an update need not say them again (`bootstrap.sh`, the `declared_mem` block). The numbers to choose are in the README's [sizing table](../README.md#getting-started) | none: the install refuses |
+| `SKEIN_SOURCE_URL` | the repository the fleet builds skein from: a fork, or a private mirror with an `sbx secret` behind it. The cockpit's Update passes its own value on (`bootstrap_env`, `src/fleet/server.rs`) | `https://github.com/prateekreddy/skein.git` |
+| `SKEIN_SOURCE_REF` | the branch, tag or sha to build | the remote's `HEAD` |
+| `SKEIN_NET_STALL_SECS` | seconds a download may stall before the install gives up on it; a whole number, or it is ignored | `60` |
 
 > The `*_CMD` templates run via `sh -c`; values you substitute are shell-quoted, but only
 > point them at trusted commands.
