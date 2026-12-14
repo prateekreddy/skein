@@ -113,7 +113,7 @@
 // check, so a throw or a Ctrl-C skipped it, and it never covered the tmux server anyway, because
 // that server is not `skein-server`'s child to take with it.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
@@ -1191,11 +1191,13 @@ export function fromWorktree(p, repo = REPO, others = otherWorktrees(repo)) {
  * in there, whatever it is called and wherever it lives.
  *
  * **What it cannot see is a lane that is a separate CLONE rather than a worktree of this one**,
- * because git holds no record tying the two together — so a process of such a lane carrying this
- * worktree in a breadcrumb reads as this worktree's, which is SKEIN-990 returning for that one
- * shape. It is written down here rather than guarded against, because the guard would have to be a
- * rule about what a checkout's path looks like, and a rule about paths is the thing this file keeps
- * proving it cannot have.
+ * because git holds no record tying the two together — and nor, the same way, a lane that WAS a
+ * worktree and has been removed, which the coordinator does to every lane it merges (SKEIN-1852).
+ * So this list is not the only source of rivals: [`whose`] also reads the process's own
+ * `$CARGO_MANIFEST_DIR` ([`foreignManifest`]) and, for a process naming this worktree only in
+ * `OLDPWD`, where it is standing ([`passedThrough`]). Neither is a rule about what a checkout's
+ * path looks like — the first is what cargo says the run's crate is, the second is the kernel's
+ * answer — which is the kind of rule this file keeps proving it cannot have.
  *
  * **It refuses when the answer does not contain `repo` itself.** `git worktree list` names the
  * worktree it is run in, always, plus the main checkout — so a reply without this one is not "no
@@ -1271,16 +1273,107 @@ function names(text, checkout, all) {
  * Lanes live at `<checkout>/.worktrees/<lane>`, so `<checkout>/` is a textual prefix of every path
  * in a lane. Read as a mention, it made the main checkout a rival of every process of every lane,
  * and an orphan standing outside both came out `unclear`: a gate run from a lane was green over
- * that lane's own leak. [`names`] takes the nested checkouts out before it asks. */
+ * that lane's own leak. [`names`] takes the nested checkouts out before it asks.
+ *
+ * **And a rival is not only what git lists** (SKEIN-1852). A lane's orphan outlives the lane, so its
+ * own `$CARGO_MANIFEST_DIR` is a rival whether or not git still knows the directory
+ * ([`foreignManifest`]), and a process that names this worktree only in `OLDPWD` and stands
+ * outside it, somewhere that is not a fixture, is where it stands ([`passedThrough`]). Neither
+ * stops reading `OLDPWD`: this worktree's own script that has `cd`'d into its fixture is still
+ * this worktree's. */
 export function whose(p, repo = REPO, others = otherWorktrees(repo)) {
   if (p.envState !== "read") return "elsewhere";
-  const all = [repo, ...others];
+  const manifest = foreignManifest(p, repo, others);
+  const all = [repo, ...others, ...(manifest ? [manifest] : [])];
   if (!names(p.env, repo, all)) return "elsewhere";
   const rivals = others.filter(w => names(p.env, w, all) || names(p.args, w, all));
-  if (!rivals.length) return "mine";
+  if (manifest && !rivals.includes(manifest)) rivals.push(manifest);
+  if (!rivals.length) return passedThrough(p, repo, all) ? "elsewhere" : "mine";
   const standing = standsIn(p.pid, [repo, ...rivals]);
   if (standing === repo) return "mine";
   return standing ? "elsewhere" : "unclear";
+}
+
+/** The crate root `p` says it was built from, when that is not a crate of this checkout — or `null`.
+ *
+ * **git's list of lanes is a record of the lanes that are still there, and a leak outlives its
+ * lane** (SKEIN-1852). The coordinator removes a lane's worktree when it merges it, and a fixture
+ * that lane stranded goes on running with `$CARGO_MANIFEST_DIR` and its cwd naming a directory git
+ * no longer lists — and, because the agent that started it `cd`'d there from this worktree, with
+ * `OLDPWD=<this worktree>`. [`otherWorktrees`] then supplies no rival, and [`whose`] answered
+ * "mine" off the breadcrumb alone: exit 1 in this worktree over another lane's leak.
+ *
+ * `$CARGO_MANIFEST_DIR` is not a breadcrumb. cargo sets it to the root of the crate whose test
+ * binary it is running, every process that binary starts inherits it, and it does not move when a
+ * process `cd`s — so it names the checkout a run came FROM, which is exactly the fact git can no
+ * longer supply once that checkout is gone. It is therefore a rival in its own right, whether or not
+ * git lists it, and [`whose`] breaks the tie on it by where the process stands, as it does for a
+ * rival git named.
+ *
+ * A manifest directory is this checkout's own when it is this checkout's root, or a directory
+ * inside it holding a `Cargo.toml` that is not inside another checkout git lists (`warden/` today —
+ * read off the disk, not listed here). A directory inside this checkout with no `Cargo.toml` is a
+ * lane that used to be nested here and is gone, which is the main checkout's view of this same
+ * item. */
+function foreignManifest(p, repo, others) {
+  const entry = p.envVars.filter(v => v.startsWith("CARGO_MANIFEST_DIR=")).pop();
+  const dir = entry ? entry.slice("CARGO_MANIFEST_DIR=".length).replace(/\/+$/, "") : "";
+  if (!dir.startsWith("/") || dir === repo) return null;
+  const inside = (path, c) => path === c || path.startsWith(`${c}/`);
+  if (inside(dir, repo) && !others.some(o => inside(dir, o) && o.length > repo.length)
+    && existsSync(join(dir, "Cargo.toml"))) return null;
+  return dir;
+}
+
+/** Does `p` name this worktree only as somewhere it has BEEN, while standing somewhere that is
+ * neither this worktree nor a fixture?
+ *
+ * **The other half of SKEIN-1852, for a process with no manifest to settle it.** Its `OLDPWD` names
+ * this worktree, nothing else in its environment does, and the kernel says it is standing in a
+ * directory outside this worktree — a lane git has forgotten, or a separate clone git never knew
+ * (the blind spot [`otherWorktrees`] writes down). A breadcrumb says which way it came, and where it
+ * stands says where it is; the second is [`whose`]'s tie-breaker everywhere else, and it is the
+ * answer here.
+ *
+ * **Except where it stands is a fixture, because that is where this worktree's own fixture scripts
+ * go.** A script a suite here starts `cd`s into its fixture and keeps this worktree in `OLDPWD` and
+ * nowhere else — so simply not reading `OLDPWD` would make this run's real leak somebody else's,
+ * which is the silent direction this file exists to not have. A fixture directory names no checkout
+ * at all, so standing in one adds no evidence against the breadcrumb, and the breadcrumb stands.
+ * "A fixture" is the derived prefixes' own answer ([`fixtureRegex`]), never a list of paths here;
+ * the shared fixture root is covered by it, since its own name matches a derived prefix (SKEIN-979).
+ *
+ * What this cannot see: a lane whose directory name begins with a fixture prefix (SKEIN-918's
+ * shape) reads as a fixture here, so such a lane's breadcrumb-only orphan is still read as this
+ * worktree's. That is the loud direction, and a lane named that way is caught by its manifest above
+ * whenever cargo started it. An unreadable cwd is no evidence, and leaves the breadcrumb standing. */
+function passedThrough(p, repo, all) {
+  const held = p.envVars.filter(v => !v.startsWith("OLDPWD=")).join(" ");
+  if (names(held, repo, all)) return false;
+  const cwd = cwdOf(p.pid);
+  if (!cwd || cwd === repo || cwd.startsWith(`${repo}/`)) return false;
+  return !fixtureDirs(repo).test(`${cwd}/`);
+}
+
+/** [`fixtureRegex`] over this repository's derived prefixes, built once per repository — and only
+ * when [`passedThrough`] has a cwd to ask about, so that a caller handing [`whose`] a fabricated
+ * repository for a row with no process behind it never derives from a tree that is not there. */
+const fixtureDirCache = new Map();
+function fixtureDirs(repo) {
+  if (!fixtureDirCache.has(repo)) fixtureDirCache.set(repo, fixtureRegex(fixturePrefixes(repo).prefixes));
+  return fixtureDirCache.get(repo);
+}
+
+/** Where `pid` is standing, from `/proc/<pid>/cwd`, or `null` when that cannot be read. A directory
+ * removed under it reads back as `<path> (deleted)`; the suffix is taken off, because a lane removed
+ * under its own orphan is the case [`foreignManifest`] exists for, and the path is still where the
+ * process is. */
+function cwdOf(pid) {
+  try {
+    return readlinkSync(`/proc/${pid}/cwd`).replace(/ \(deleted\)$/, "");
+  } catch {
+    return null;
+  }
 }
 
 /** Which of `checkouts` this pid's working directory is inside, or `null` — the kernel's answer,
@@ -1295,12 +1388,8 @@ export function whose(p, repo = REPO, others = otherWorktrees(repo)) {
  * boundary is [`worktreeRegex`]'s, for its reason: `/var/tmp/skein-wt-leak` must not claim a
  * process standing in `/var/tmp/skein-wt-leakblind`. */
 function standsIn(pid, checkouts) {
-  let cwd;
-  try {
-    cwd = readlinkSync(`/proc/${pid}/cwd`);
-  } catch {
-    return null;
-  }
+  const cwd = cwdOf(pid);
+  if (!cwd) return null;
   let best = null;
   for (const c of checkouts) {
     if ((cwd === c || cwd.startsWith(`${c}/`)) && (!best || c.length > best.length)) best = c;
