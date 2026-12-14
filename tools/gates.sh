@@ -214,6 +214,7 @@ gates() {
     "module-check|yes|python3 tools/module-check.py" \
     "source-check|yes|python3 tools/source-check.py" \
     "env-lock-check|yes|python3 tools/env-lock-check.py" \
+    "shell-path-check|yes|python3 tools/shell-path-check.py" \
     "fleet-pin-check|yes|python3 tools/fleet-pin-check.py" \
     "box-script-check|yes|python3 tools/box-script-check.py" \
     "prose-check|yes|python3 tools/prose-check.py" \
