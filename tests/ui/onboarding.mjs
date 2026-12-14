@@ -518,7 +518,15 @@ await check("one press adds the repo and starts its first box, with nothing stop
   }
   if (!(await dialog.evaluate(el => el.hidden)))
     throw new Error(`the add-repo dialog never closed: ${((await dialog.textContent()) || "").trim().slice(0, 400)}`);
-  const where = await page.evaluate(() => ({ place: NX.place, box: NX.box, tabs: NX.tabs.slice() }));
+  // The dialog closes before the cockpit has reloaded the box list and opened the box
+  // (repo-add.js: closeAddRepo, then await loadBoxes, then openBox), so the box is waited for,
+  // not read once at the moment the dialog hides.
+  const onBox = () => page.evaluate(() => ({ place: NX.place, box: NX.box, tabs: NX.tabs.slice() }));
+  let where = await onBox();
+  for (const t1 = Date.now(); Date.now() - t1 < 15_000; await settle(250)) {
+    where = await onBox();
+    if (where.place === "box" && where.box === "my-project-main" && where.tabs.includes("my-project-main")) break;
+  }
   if (where.place !== "box" || where.box !== "my-project-main" || !where.tabs.includes("my-project-main"))
     throw new Error(`the add did not end on the box it started: ${JSON.stringify(where)}`);
   const modal = await page.evaluate(() => [...document.querySelectorAll("[role=dialog]")].filter(el => el.offsetParent).map(el => el.getAttribute("aria-label")));
