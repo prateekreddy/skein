@@ -199,7 +199,7 @@ fn read_key(input: Option<&serde_json::Value>) -> u64 {
 
 /// The characters of a tool result's text, and whether it also carried a block that is not text.
 ///
-/// An image, or the `tool_reference` a tool search answers with, costs tokens and has no
+/// An image, or the reference to a tool that a tool search answers with, costs tokens and has no
 /// characters, so a gap holding one would inflate the ratio; the second value keeps such a gap
 /// out of it. On one box's 990 transcripts it moved the ratio only from 0.461 to 0.459, so it is
 /// not what makes that ratio high; dense code and JSON in the results are the likelier reason, and
