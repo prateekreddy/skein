@@ -200,7 +200,8 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
         // neither is meant to be load-bearing alone.
         if !valid_name(name) {
             return Err(format!(
-                "{name:?} is not a box name — nothing was copied out"
+                "{} Nothing was copied out.",
+                crate::util::box_name_refusal(name)
             ));
         }
         // Checked against the disk rather than against `places`, and before anything is written.
@@ -211,17 +212,11 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
         // file. A save reported about work that is not in it is the one failure the report cannot
         // show you.
         if !std::path::Path::new(&box_root(name)).join("tree").is_dir() {
-            return Err(format!(
-                "there is no box named {name} in {sandbox} — {} holds no checkout, and an archive \
-                 of nothing reads exactly like a save. Nothing was copied out.",
-                box_root(name)
-            ));
+            return Err(no_checkout_to_save(name, &sandbox, &box_root(name)));
         }
     }
     if wanted.is_empty() {
-        return Err(format!(
-            "no box is placed in {sandbox}, so there is nothing to save"
-        ));
+        return Err(nothing_to_save(&sandbox));
     }
     let fleet = own_sandbox(&sandbox);
     room_to_copy_out(&fleet)?;
@@ -247,6 +242,33 @@ pub fn save_boxes(only: &[String]) -> Result<Vec<SavedBox>, String> {
         })
         .collect())
 }
+
+/// A save named a box with no checkout (SKEIN-752). The words were true and stopped there: the
+/// step is the listing of the boxes there are, or a save with no name, which takes every checkout
+/// on disk ([`checkouts_on_disk`]) and so cannot name one that is not there.
+fn no_checkout_to_save(name: &str, sandbox: &str, root: &str) -> String {
+    format!(
+        "there is no box named {name} in {sandbox} — {root} holds no checkout, and an archive of \
+         nothing reads exactly like a save. Nothing was copied out. `skein ls` lists the boxes \
+         there are, and `skein save` with no name saves every one that has a checkout."
+    )
+}
+
+/// A save with no name, on a fleet with no checkout on disk (SKEIN-752). It used to say no box
+/// was *placed*, which is not what [`checkouts_on_disk`] counts, and stop; there is nothing to do,
+/// and the sentence says so rather than leave the reader looking for the step.
+fn nothing_to_save(sandbox: &str) -> String {
+    format!(
+        "no box in {sandbox} has a checkout, so there is nothing to save and nothing to do: no \
+         box's work is in there to lose."
+    )
+}
+
+/// What a save says when it could not measure the room it needs and goes on (SKEIN-752). It used
+/// to hand the reader the risk and no lever; the lever is the report the save prints, which names
+/// each box it could not copy and why ([`SavedBox::error`]).
+const SPACE_UNMEASURED: &str = "skein: could not measure the space this needs, so it is copying \
+     without that check. A box that does not fit is reported below as NOT SAVED, with why.";
 
 /// Refuse a copy-out that would fill the host disk, before a byte of it is written.
 ///
@@ -284,7 +306,7 @@ fn room_to_copy_out(fleet: &Place) -> Result<(), String> {
     let (Some(boxes), Some(free)) = (read("boxes"), read("free")) else {
         // Unmeasurable is not the same as too small, and refusing on it would make a resize
         // impossible for anyone whose `df` says something unexpected.
-        eprintln!("skein: could not measure the space this needs; continuing");
+        eprintln!("{}", SPACE_UNMEASURED);
         return Ok(());
     };
     let needed = boxes + boxes / 5;
@@ -384,7 +406,7 @@ pub(crate) fn checkouts_on_disk() -> Result<Vec<String>, String> {
     let roots = match std::fs::read_dir(&root) {
         Ok(roots) => roots,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("listing {root}: {e}")),
+        Err(e) => return Err(crate::place::unlistable(&root, &e)),
     };
     let mut names = Vec::new();
     for entry in roots {
@@ -756,5 +778,45 @@ mod tests {
 
         std::env::remove_var("SKEIN_FLEET_ROOT");
         std::env::remove_var("SKEIN_HOME");
+    }
+
+    /// **A save that has nothing to copy says what to do instead** (SKEIN-752). A name with no
+    /// checkout is pointed at the listing and at a save with no name, which cannot miss; a fleet
+    /// with no checkout at all is told there is nothing to do.
+    ///
+    /// **What would make this fail:** either sentence going back to stopping at the refusal.
+    #[test]
+    fn a_save_with_nothing_to_copy_says_what_to_do_instead() {
+        assert!(no_checkout_to_save("web-mian", "skein-fleet", "/r/web-mian").contains(
+            "`skein ls` lists the boxes there are, and `skein save` with no name saves every one \
+             that has a checkout"
+        ));
+        assert!(nothing_to_save("skein-fleet").contains("nothing to save and nothing to do"));
+    }
+
+    /// **A save given a bad name says what a name is, and one that could not measure says where
+    /// a box that did not fit is reported** (SKEIN-752). The name is refused through the real
+    /// [`save_boxes`], before it touches the disk.
+    ///
+    /// **What would make this fail:** the name refusal going back to "is not a box name", or the
+    /// unmeasured line going back to "continuing" with nothing after it.
+    #[test]
+    fn a_save_given_a_bad_name_or_no_measure_says_what_next() {
+        let _g = env_lock();
+        let home = tempdir();
+        let root = tempdir();
+        std::env::set_var("SKEIN_HOME", &home);
+        std::env::set_var("SKEIN_FLEET_ROOT", root.as_ref() as &std::path::Path);
+        let refused = save_boxes(&["bad name!".to_string()]);
+        std::env::remove_var("SKEIN_FLEET_ROOT");
+        std::env::remove_var("SKEIN_HOME");
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why
+                    .contains("a box name is at most 128 letters, digits, `.`, `_` and `-`")),
+            "{refused:?}"
+        );
+        assert!(SPACE_UNMEASURED.contains("reported below as NOT SAVED, with why"));
     }
 }

@@ -96,11 +96,7 @@ pub fn expired_logins() -> Vec<ExpiredLogin> {
 /// `the_host_and_the_launcher_agree_on_what_a_login_is`.
 pub fn sync_fleet_login(sandbox: &str) {
     for (rel, why) in sync_fleet_login_with(sandbox, true) {
-        eprintln!(
-            "skein: could not read the {rel} login out of {sandbox} ({why}) — the host's kept copy \
-             is left exactly as it was, because a read that failed says nothing about what is in \
-             there."
-        );
+        eprintln!("{}", login_unread(rel, sandbox, &why, true));
     }
 }
 
@@ -111,7 +107,7 @@ pub fn sync_fleet_login(sandbox: &str) {
 /// it was called to finish.
 pub fn sync_fleet_login_saving_only(sandbox: &str) {
     for (rel, why) in sync_fleet_login_with(sandbox, false) {
-        eprintln!("skein: could not read the {rel} login out of {sandbox} ({why}) — left alone.");
+        eprintln!("{}", login_unread(rel, sandbox, &why, false));
     }
 }
 
@@ -164,8 +160,8 @@ fn sync_fleet_login_with(sandbox: &str, allow_restore: bool) -> Vec<(&'static st
                     let _ = crate::secret::make_dir(parent);
                     if crate::secret::write_bytes(&host, &in_sandbox).is_err() {
                         eprintln!(
-                            "skein: could not save the {rel} login out of {sandbox} — the copy \
-                             that was already there is untouched"
+                            "{}",
+                            login_unsaved(rel, sandbox, &host.display().to_string())
                         );
                     }
                 }
@@ -184,13 +180,63 @@ fn sync_fleet_login_with(sandbox: &str, allow_restore: bool) -> Vec<(&'static st
                 );
                 let saved = saved.expect("Restore is only returned when the host has a copy");
                 if let Err(e) = fleet.write(&restore, &saved, Duration::from_secs(30)) {
-                    eprintln!("skein: could not restore the {rel} login into {sandbox}: {e}");
+                    eprintln!("{}", login_unrestored(rel, sandbox, &e));
                 }
             }
             LoginMove::Neither => {}
         }
     }
     unread
+}
+
+/// A login file skein could not read out of the sandbox (SKEIN-752). Both readers retry by
+/// themselves: [`heal_logins`] reads it once a minute through [`sync_fleet_login_saving_only`], and
+/// every box start reads it through [`sync_fleet_login`]. So the step is to do nothing unless the
+/// line comes back, and then the reason in it is what to fix. `whole` is the box-start wording,
+/// which also says why the host's copy was left alone.
+fn login_unread(rel: &str, sandbox: &str, why: &str, whole: bool) -> String {
+    let left = match whole {
+        true => {
+            "the host's kept copy is left exactly as it was, because a read that failed says \
+                 nothing about what is in there"
+        }
+        false => "left alone",
+    };
+    format!(
+        "skein: could not read the {rel} login out of {sandbox} ({why}) — {left}. skein reads it \
+         again within a minute; if this keeps coming back, the reason in brackets is what to fix."
+    )
+}
+
+/// The host's kept copy of a login could not be written (SKEIN-752). The minute's heal saves it
+/// again whenever the sandbox's copy is the newer, so this clears by itself once `path` takes a
+/// write; the path is named because it is the host's file, and the one thing to check.
+fn login_unsaved(rel: &str, sandbox: &str, path: &str) -> String {
+    format!(
+        "skein: could not save the {rel} login out of {sandbox} — the copy that was already there \
+         is untouched. skein saves it again within a minute; if this keeps coming back, {path} is \
+         what it cannot write."
+    )
+}
+
+/// A login could not be put back into the sandbox, which happens only at a box start
+/// ([`sync_fleet_login`] is the one caller that restores) (SKEIN-752). The next box start tries
+/// again, and `skein login` signs the sandbox in directly, without the kept copy.
+fn login_unrestored(rel: &str, sandbox: &str, e: &str) -> String {
+    format!(
+        "skein: could not restore the {rel} login into {sandbox}: {e}. A box started now may have \
+         to sign in; the next box start tries again, and `skein login` signs the fleet in directly."
+    )
+}
+
+/// `skein login` whose login program exited non-zero — most often a person leaving it (SKEIN-752).
+/// Nothing is handed to the boxes on that path ([`after_login`] runs only on a clean exit), so the
+/// step is the same command again.
+fn login_exited(runtime: &str, sandbox: &str, code: i32) -> String {
+    format!(
+        "login in {sandbox} exited {code}, so nothing was handed to the boxes. `skein login \
+         {runtime}` starts it again."
+    )
 }
 
 /// Which way a login should move between the sandbox and the host's kept copy.
@@ -302,7 +348,7 @@ pub fn fleet_login(runtime: &str) -> Result<(), String> {
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     match run_attached(program, &args)? {
         0 => Ok(()),
-        code => Err(format!("login in {sandbox} exited {code}")),
+        code => Err(login_exited(runtime, &sandbox, code)),
     }
 }
 
@@ -877,5 +923,40 @@ mod tests {
 
         std::env::remove_var("SKEIN_HOME");
         std::env::remove_var("SKEIN_FLEET_ROOT");
+    }
+
+    /// **A login that could not be read or put back says what tries again** (SKEIN-752): the
+    /// minute's heal reads it, and a box start restores it.
+    ///
+    /// **What would make this fail:** either line going back to saying only what was not damaged.
+    #[test]
+    fn a_login_that_could_not_be_read_or_restored_says_what_tries_again() {
+        assert!(login_unread(
+            ".claude/.credentials.json",
+            "skein-fleet",
+            "timed out",
+            true
+        )
+        .contains("skein reads it again within a minute; if this keeps coming back"));
+        assert!(
+            login_unrestored(".claude/.credentials.json", "skein-fleet", "e").contains(
+                "the next box start tries again, and `skein login` signs the fleet in directly"
+            )
+        );
+    }
+
+    /// **A kept copy that could not be written names its file, and a login left early names the
+    /// command again** (SKEIN-752).
+    ///
+    /// **What would make this fail:** the save line dropping the path, or the exit going back to a
+    /// bare code.
+    #[test]
+    fn a_login_not_saved_or_left_early_says_what_next() {
+        assert!(
+            login_unsaved(".claude/.credentials.json", "skein-fleet", "/v/kept.json")
+                .contains("/v/kept.json is what it cannot write")
+        );
+        assert!(login_exited("claude", "skein-fleet", 130)
+            .contains("nothing was handed to the boxes. `skein login claude` starts it again"));
     }
 }
