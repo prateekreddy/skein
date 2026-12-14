@@ -37,12 +37,10 @@ another repo is found and reached the same way, and that is the one thing that c
 between repos.
 
 Prefer it for anything conversational — it is synchronous, and the other box can answer
-rather than merely receive. The mailbox keeps the two jobs messaging cannot do, for a box
-of this repo, addressed by name:
-
-- **the box is not running.** A message needs a live session; mail waits on disk and is
-  delivered at the box's next turn boundary, whenever that is.
-- **the box's agent cannot be messaged.** A Codex box has no `SendMessage`; it reads mail.
+rather than merely receive. The mailbox keeps the job messaging cannot do, for a box of this
+repo, addressed by name: **the box is not running.** A message needs a live session; mail
+waits on disk and is delivered at the box's next turn boundary, whenever that is. (It had a
+second job, a Codex box with no `SendMessage`, until SKEIN-1511 removed Codex.)
 
 Durability is the real distinction: mail is a file, so it survives a box that dies before
 reading it. A message to a session that goes away is simply gone.

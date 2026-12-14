@@ -351,7 +351,7 @@ Everything below describes what is left, and it is left because the engine does 
 | The folder-trust dialog and the login screen (`Blocked::Trust`, `Blocked::Auth`), on the row | they come before the mod's `session.start` | nothing more: SKEIN-1628 reports both as the `agent_trust` and `agent_login` health checks from the kit's boot record (`health::prompts`), so the row's screen reading is no longer the only place they are said |
 | The quota screen (`usage limit reached`, also `Blocked::Auth`) | it comes before the mod reports, and no file in the box says it | a quota signal from the engine or the account |
 | An agent that exited to a shell in a session made before the launch record below (`Screen::Dead`) | no session, so no mod, and no guard ran to say so | every agent session remade since SKEIN-1678 |
-| A runtime other than Claude: a gone window only, since `classify_pane` has no other grammar | no mod | nothing while Codex is on hold |
+| A runtime other than Claude: a gone window only, since `classify_pane` has no other grammar | no mod | nothing: Claude is the only runtime since SKEIN-1511 |
 | A state from a newer mod than this build, and a hook edge of `done` | left to `fuse_status` by `engine_decides` | nothing: the edge alone would answer both |
 | The task line of a session on a mod from before the prompt line (the terminal title, read in `load_views`) | that mod does not write `prompt` | every running session restarted onto the current mod |
 
