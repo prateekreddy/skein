@@ -78,7 +78,8 @@ reason. An exemption for a site that no longer exists is a finding too — a sta
 permission nobody granted.
 
 RULE TWO — the restore (`restore_findings` below, and read its comment for what it deliberately
-does NOT check). Per `#[test]`, with the same-file helpers it reaches folded in: a variable the
+does NOT check). Per `#[test]`, with the helpers it reaches in its module folded in (SKEIN-911; a
+name spelled twice there leaves the test unjudged rather than paired): a variable the
 test sets by a literal name must also be removed by a literal name, or read before being set — the
 save-and-put-back shape. `docs/env-restore.toml` is the debt of 115 scopes that were not, on the
 day the rule was written; a finding not in that file fails the build, and an entry in it that no
@@ -747,31 +748,80 @@ def named_touches(body):
     return out
 
 
-def reached(name, fns, bodies, seen=None):
-    """Names of the same file's non-`#[test]` fns that `name` reaches, transitively.
+def reached(body, helpers):
+    """(names `body` reaches, transitively, that resolve to ONE fn; names it reaches spelled twice).
 
-    The mirror of `callers_of`: rule one asks who calls a helper, rule two asks what a test calls,
-    because a fixture and its teardown are usually two helpers and the pairing only exists across
-    the pair. `tests/review_queue.rs::setup` is the shape — twenty tests, one fixture, and the
-    fixture is where every `set_var` lives.
+    `helpers` is {name: [body, …]}: every outermost non-`#[test]` fn in a test region of the
+    MODULE (`modules_of`), so a fixture in `src/gitgate/testkit.rs` is found from a test in
+    `src/gitgate/mint.rs`. The mirror of `callers_of`: rule one asks who calls a helper, rule two
+    asks what a test calls, because a fixture and its teardown are usually two helpers and the
+    pairing only exists across the pair. `tests/review_queue.rs::setup` is the shape — twenty
+    tests, one fixture, and the fixture is where every `set_var` lives.
+
+    **A name spelled more than once in the module is not resolved** (SKEIN-911). `callers_of` can
+    take the union over every fn of a name, because there a collision only adds a caller to a set
+    that must be entirely locked. Here the bodies are folded into the blob whose `set_var`s and
+    `remove_var`s are netted off, so the union would let another file's `teardown` pay off this
+    file's leak, and picking one would be a guess. Such a name is returned in the second set, its
+    bodies are not walked, and `restore_findings` decides whether the collision could matter.
+    `union=True` walks every spelling instead, which is how it decides.
     """
-    if seen is None:
-        seen = set()
-    for fn in fns:
-        n = fn["name"]
-        if n == name or n in seen or is_test_fn(fn):
-            continue
-        if re.search(r"\b" + re.escape(n) + r"\s*\(", bodies.get(name, "")):
+    return _walk(body, helpers, union=False)
+
+
+def _walk(body, helpers, union):
+    seen, twice, frontier = set(), set(), [body]
+    while frontier:
+        b = frontier.pop()
+        for n, (call, defs) in helpers.items():
+            if n in seen or not call.search(b):
+                continue
             seen.add(n)
-            reached(n, fns, bodies, seen)
-    return seen
+            if len(defs) > 1:
+                twice.add(n)
+                if not union:
+                    continue
+            frontier.extend(defs)
+    return seen - twice if not union else seen, twice
 
 
-def restore_findings():
+def module_helpers(sources, groups, root):
+    """{module: {name: (call regex, [body, …])}} and [(unit, module, [#[test] bodies])] per region.
+
+    One pass over the tree for `restore_findings`, so a test can reach a fixture in any file of its
+    module. Outermost fns only: a nested fn is part of the blob of the one that encloses it, not a
+    scope of its own — the opposite of what rule one wants.
+    """
+    helpers, tests = {}, []
+    for path, whole_file in sources:
+        module = groups.get(os.path.abspath(path)) or test_binary(path, root) or os.path.abspath(path)
+        text = uncommented(open(path, encoding="utf-8").read())
+        unit = unit_name(path, root)
+        table = helpers.setdefault(module, {})
+        for lo, hi in test_regions(text, whole_file):
+            fns = functions(text, lo, hi)
+            top = [
+                f
+                for f in fns
+                if not any(g is not f and g["start"] < f["start"] and g["end"] >= f["end"] for g in fns)
+            ]
+            for f in top:
+                body = text[f["body_start"]:f["end"]]
+                if is_test_fn(f):
+                    tests.append((unit, module, f["name"], body))
+                else:
+                    n = f["name"]
+                    if n not in table:
+                        table[n] = (re.compile(r"\b" + re.escape(n) + r"\s*\("), [])
+                    table[n][1].append(body)
+    return helpers, tests
+
+
+def restore_findings(sources=None, groups=None, root=ROOT):
     """{scope key: [variable names it sets and never puts back]}, plus how much went unjudged.
 
-    Unit of judgement is the `#[test]`, not the function body, with every same-file helper it
-    reaches folded into one blob — nested `fn`s included, since a fixture that restores from `Drop`
+    Unit of judgement is the `#[test]`, not the function body, with every helper of its module it
+    reaches (`reached`) folded into one blob — nested `fn`s included, since a fixture that restores from `Drop`
     keeps its `remove_var`s in a nested `impl Drop` (`tests/merge_train_shape.rs::empty_home`).
 
     ## What this deliberately does NOT check, and why
@@ -789,14 +839,16 @@ def restore_findings():
         shape below. So a scope containing one is not judged at all. That is the largest hole by far, and it is where the second half of SKEIN-693 lives:
         `review::scope::your_own_pull_requests_are_read_and_reviewed_in_one_call` never calls its
         teardown, but a sibling in the same blob does, and this rule cannot tell them apart.
-      · **A helper in another file is invisible — to THIS rule.** `reached` resolves by name within
-        one file, so a test whose fixture lives in `src/review/testkit.rs` while the test is in
-        `src/review/scope.rs` shows no touch and is not paired. Rule one's `callers_of` stopped
-        being file-bound in SKEIN-904 and this did not follow it, on purpose: widening `callers_of`
-        can only add a caller to a set that must be entirely locked, so a name collision there
-        becomes a finding, while widening this would fold another file's body into the blob whose
-        `set_var`s and `remove_var`s are then netted off against each other — a collision here
-        cancels a leak. Written down as its own item rather than done as a side effect of that one.
+      · **A helper whose name is spelled twice in the module disables the scope**, when either
+        spelling could change the verdict. Helpers are resolved over the whole module since
+        SKEIN-911 — a test in `src/gitgate/mint.rs` reaches `fresh_home` in `testkit.rs` — but by
+        name, and folding the wrong `teardown` into the blob would net its `remove_var`s off
+        against this test's `set_var`s: a collision would CANCEL a leak, where in rule one's
+        `callers_of` it can only add a finding. So the blob is built from the names that resolve
+        to one fn; the colliding ones are then walked as a union, and if that union touches the
+        environment by a name the blob does not, the scope is counted and not judged, beside the
+        non-literal `remove_var` below. If it touches nothing new, it cannot move the verdict and
+        the scope is judged as usual.
       · **A `set_var` whose name is not a literal is not paired.** Six of them here. Only the name
         is lost, so this under-reports and never invents a finding.
       · **Order is not checked.** `remove_var("X"); set_var("X", v);` reads as paired and leaks.
@@ -816,47 +868,40 @@ def restore_findings():
     tests, and any test there that stopped calling `setup` would read the last one's `$SKEIN_HOME`.
     So those 27 scopes are judged here and exempt there, on purpose.
     """
+    groups = modules_of() if groups is None else groups
+    sources = rust_files() if sources is None else sources
+    helpers, tests = module_helpers(sources, groups, root)
     findings, judged, skipped, pinned = {}, 0, 0, 0
-    for path, whole_file in rust_files():
-        text = uncommented(open(path, encoding="utf-8").read())
-        unit = unit_name(path)
-        for lo, hi in test_regions(text, whole_file):
-            fns = functions(text, lo, hi)
-            # Outermost only: a nested fn is part of the blob of the one that encloses it, not a
-            # scope of its own — the opposite of what rule one wants.
-            top = [
-                f
-                for f in fns
-                if not any(g is not f and g["start"] < f["start"] and g["end"] >= f["end"] for g in fns)
-            ]
-            bodies = {f["name"]: text[f["body_start"]:f["end"]] for f in fns}
-            for fn in top:
-                if not is_test_fn(fn):
-                    continue
-                blob = bodies[fn["name"]] + "".join(
-                    bodies[h] for h in sorted(reached(fn["name"], top, bodies))
-                )
-                if "env_pins(" in blob:
-                    # Converted: `EnvPins` restores from `Drop`, so there is no pairing to check.
-                    # Counted rather than ignored, because a rule whose denominator shrinks as the
-                    # debt is paid off looks like the rule losing its grip.
-                    pinned += 1
-                touched = named_touches(blob)
-                if not touched:
-                    continue
-                judged += 1
-                if any(op == "remove_var" and n is None for op, n in touched):
-                    skipped += 1
-                    continue
-                sets = {n for op, n in touched if op == "set_var" and n}
-                removed = {n for op, n in touched if op == "remove_var" and n}
-                leaked = [
-                    n
-                    for n in sorted(sets - removed)
-                    if not re.search(READ % re.escape(n), blob)
-                ]
-                if leaked:
-                    findings[f"{unit}::{fn['name']}"] = leaked
+    for unit, module, name, body in tests:
+        table = helpers.get(module, {})
+        names, twice = reached(body, table)
+        blob = body + "".join(table[h][1][0] for h in sorted(names))
+        if "env_pins(" in blob:
+            # Converted: `EnvPins` restores from `Drop`, so there is no pairing to check.
+            # Counted rather than ignored, because a rule whose denominator shrinks as the
+            # debt is paid off looks like the rule losing its grip.
+            pinned += 1
+        touched = named_touches(blob)
+        ambiguous = False
+        if twice:
+            every, _ = _walk(body, table, union=True)
+            wide = named_touches("".join(b for h in every for b in table[h][1]))
+            ambiguous = bool(set(wide) - set(touched))
+        if not touched and not ambiguous:
+            continue
+        judged += 1
+        if ambiguous or any(op == "remove_var" and n is None for op, n in touched):
+            skipped += 1
+            continue
+        sets = {n for op, n in touched if op == "set_var" and n}
+        removed = {n for op, n in touched if op == "remove_var" and n}
+        leaked = [
+            n
+            for n in sorted(sets - removed)
+            if not re.search(READ % re.escape(n), blob)
+        ]
+        if leaked:
+            findings[f"{unit}::{name}"] = leaked
     return findings, judged, skipped, pinned
 
 
@@ -935,7 +980,7 @@ def trailing_findings():
     """{scope key: [names removed after the test's own last risky line]}, plus how many `#[test]`s
     this rule actually judged (had at least one risky line to measure a position against).
 
-    Unit of judgement is the `#[test]` body ALONE — unlike rule two, same-file helpers are not
+    Unit of judgement is the `#[test]` body ALONE — unlike rule two, helpers are not
     folded in: the hazard is about ORDER within one function's control flow, and a helper reached
     by name carries no ordering information relative to the caller's own risky lines.
     """
@@ -1315,6 +1360,54 @@ SELF_CHECK_EXPECT = {
 }
 
 
+SELF_CHECK_RESTORE_TREE = {
+    # A fixture and its teardown in one file of a binary, the tests that use them in another
+    # (SKEIN-911): the one-file `reached` saw no touch in either test and judged neither.
+    "tests/sib/main.rs": "mod fixture;\nmod cases;\n",
+    "tests/sib/fixture.rs": "pub fn set_up() {\n    std::env::set_var(\"H\", \"1\");\n}\n"
+    "pub fn tear_down() {\n    std::env::remove_var(\"H\");\n}\n",
+    "tests/sib/cases.rs": "use super::fixture::*;\n#[test]\nfn paired() {\n    set_up();\n    tear_down();\n}\n"
+    "#[test]\nfn leaky() {\n    set_up();\n}\n",
+    # `tear_down` spelled twice in one binary, and only one spelling removes `K`: folding either
+    # in would be a guess, and folding the union would let `a.rs` pay off the leak.
+    "tests/twice/main.rs": "mod a;\nmod b;\nmod c;\n",
+    "tests/twice/a.rs": "pub fn tear_down() {\n    std::env::remove_var(\"K\");\n}\n",
+    "tests/twice/b.rs": "pub fn tear_down() {\n}\n",
+    "tests/twice/c.rs": "#[test]\nfn ambiguous() {\n    std::env::set_var(\"K\", \"1\");\n    b::tear_down();\n}\n",
+}
+
+
+def self_check_restore():
+    """Rule two reaches a sibling-file fixture, and a name spelled twice is counted, not paired.
+
+    Named concretely so each can be watched failing: make `module_helpers` key its table by file
+    rather than by module and `tests/sib/cases::leaky` is no longer named; make `reached` return
+    the union (`_walk(..., union=True)`) and `tests/twice/c::ambiguous` is paired off and judged.
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="env-restore-self-check-") as root:
+        paths = []
+        for rel, body in sorted(SELF_CHECK_RESTORE_TREE.items()):
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+            paths.append((path, True))
+        findings, judged, skipped, _ = restore_findings(paths, {}, root)
+    problems = []
+    if findings != {"tests/sib/cases::leaky": ["H"]}:
+        problems.append(
+            f"rule two named {findings or 'nothing'}, not `tests/sib/cases::leaky` leaking $H — a "
+            f"fixture in a sibling file of the module is not being reached (SKEIN-911)"
+        )
+    if (judged, skipped) != (3, 1):
+        problems.append(
+            f"rule two judged {judged} and skipped {skipped}, not 3 and 1 — `tear_down` is spelled "
+            f"twice in `tests/twice/`, so `ambiguous` must be counted and never paired (SKEIN-911)"
+        )
+    return problems
+
+
 def self_check():
     """Judge a small tree of each `tests/` layout and fail on any verdict it does not expect.
 
@@ -1343,6 +1436,7 @@ def self_check():
     for name in sorted(set(got) - set(SELF_CHECK_EXPECT)):
         problems.append(f"{name}: an env-touching scope the self-check did not plant")
     problems += self_check_merge()
+    problems += self_check_restore()
     return problems
 
 
@@ -1369,7 +1463,8 @@ def main():
             print(f"BAD  {k:<70} leaks {', '.join('$' + v for v in leaks[k])}")
         print(
             f"\n{tests_judged} #[test]s set or remove a variable by hand, {unjudged} of them not "
-            f"judged (a `remove_var` whose name is not a literal), {len(leaks)} leaking; "
+            f"judged (a `remove_var` whose name is not a literal, or a helper whose name is "
+            f"spelled twice in its module), {len(leaks)} leaking; "
             f"{pinned} more pin through `env_pins()` and restore by construction"
         )
         return 0
@@ -1521,7 +1616,8 @@ def main():
         f"every leak of an environment variable is a recorded one "
         f"({len(debt)} in docs/env-restore.toml, out of {tests_judged} #[test]s that set one by "
         f"hand — {unjudged} of those not judged, having a `remove_var` whose name is not a "
-        f"literal; {pinned} more pin through `env_pins()` and restore by construction)"
+        f"literal or a helper whose name is spelled twice in its module; {pinned} more pin "
+        f"through `env_pins()` and restore by construction)"
     )
     # Rule three (SKEIN-723): unlike rule two's pairing-by-name, this asks WHEN a remove_var runs
     # relative to what could panic first in the test's OWN body — see `trailing_findings`.
